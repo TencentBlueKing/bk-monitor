@@ -501,4 +501,6 @@ export default {
   '查看 Session': 'View Session',
   '查看 Trace': 'View Trace',
   前往: 'Go to',
+  'AI 诊断': 'AI Diagnosis',
+  请输入你的问题: 'Enter your question',
 };
