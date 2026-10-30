@@ -647,4 +647,8 @@ export default {
   '{name} 版本低于 {version}': '{name} version is lower than {version}',
   '可能出现采集失败或无数据上报，是否继续采集？':
     'Collection may fail or no data may be reported. Continue collecting?',
+  '共 {n} 个告警': 'Total {n} alarms',
+  '示例日志': 'Example log',
+  '展开更多': 'Expand more',
+  '新对话': 'New conversation',
 };

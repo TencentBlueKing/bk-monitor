@@ -37,6 +37,7 @@ publicHoistPattern:
 
 minimumReleaseAgeExclude:
   - '@blueking/rum-web@0.1.5'
+  - '@blueking/chat-x@3.1.0-beta.6 || 3.1.1'
 
 allowBuilds:
   '@biomejs/biome': true
