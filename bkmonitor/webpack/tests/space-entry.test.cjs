@@ -29,9 +29,11 @@ const basic = (id, access = 'allowed') => ({
 
 function setup({ url = '?bizId=17#/settings', recent, build, token, child, response = basic(17) } = {}) {
   const location = new URL(url, 'https://example.test/');
-  const window = { location, site_url: '/', i18n: { t: key => key }, __BK_WEWEB_DATA__: { token, $baseStore: child } };
+  const window = Object.assign(new EventTarget(), {
+    location, site_url: '/', i18n: { t: key => key }, __BK_WEWEB_DATA__: { token, $baseStore: child },
+  });
   const requests = [], states = [], mounts = [], messages = [];
-  const root = { replaceChildren(...nodes) { messages.push(nodes[0].textContent); } };
+  const root = { isConnected: true, replaceChildren(...nodes) { messages.push(nodes[0].textContent); } };
   const globals = {
     window, location, history: { replaceState(_state, _title, href) { location.href = href; } },
     localStorage: { getItem: () => recent, setItem() {} },
@@ -97,7 +99,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
       './router-config': { isInCommonRoute: () => false, getRouteRootName() {}, getRouteConfigById() {} },
     }).default;
   }
-  return { window, location, entry, requests, states, mounts, messages, pinia, mount, start, createRouter };
+  return { window, location, root, entry, requests, states, mounts, messages, pinia, mount, start, createRouter };
 }
 
 for (const shell of ['monitor-pc', 'trace', 'apm', 'fta-solutions']) {
@@ -112,6 +114,7 @@ for (const shell of ['monitor-pc', 'trace', 'apm', 'fta-solutions']) {
     assert.deepEqual(h.window.space_list.map(s => s.id), [17]);
     const directory = h.requests.find(r => r.name === 'directory');
     assert.deepEqual(directory.params, { show_all: false, show_detail: false });
+    assert.equal(directory.config.needMessage, false);
     directory.resolve([space(18), space(17)]);
     await flush();
     assert.deepEqual((shell === 'trace' ? h.pinia.bizList : h.states.at(-1).bizList).map(s => s.id), [17, 18]);
@@ -217,18 +220,110 @@ test('APM child follows Vuex changes and detaches the subscription on unmount', 
   assert.deepEqual(h.requests, []);
 });
 
-test('a failed directory request preserves the current space and can be retried', async () => {
-  const h = setup();
-  h.mount('monitor-pc');
+for (const shell of ['monitor-pc', 'trace']) {
+  test(shell + ' fills its store when a consumer retries the failed directory request', async () => {
+    const h = setup();
+    h.mount(shell);
+    await flush();
+    h.requests.find(r => r.name === 'directory').reject(new Error('unavailable'));
+    await flush();
+    assert.equal(h.window.space_list_state, 'deferred');
+    assert.deepEqual(h.window.space_list.map(s => s.id), [17]);
+    assert.deepEqual(h.messages, ['空间目录加载失败，请刷新页面重试']);
+    const retry = h.window.loadSpaceDirectory();
+    assert.deepEqual(h.requests.at(-1).params, { show_all: false, show_detail: false });
+    h.requests.at(-1).resolve([space(17), space(18)]);
+    const spaces = await retry;
+    assert.equal(h.window.space_list_state, 'full');
+    assert.deepEqual(spaces.map(s => s.id), [17, 18]);
+    assert.deepEqual(shell === 'trace' ? h.pinia.bizList : h.states.at(-1).bizList, spaces);
+  });
+}
+
+function mountTraceChild(host) {
+  const child = setup();
+  child.window.__POWERED_BY_BK_WEWEB__ = true;
+  child.window.rawWindow = host.window;
+  // bk-weweb forwards the sandbox's window event listeners to the raw window.
+  child.window.addEventListener = host.window.addEventListener.bind(host.window);
+  child.window.removeEventListener = host.window.removeEventListener.bind(host.window);
+  child.window.space_list = child.pinia.bizList = host.window.space_list;
+  child.window.space_list_state = host.window.space_list_state;
+  child.window.__BK_WEWEB_DATA__.setUnmountCallback = callback => { child.unmount = callback; };
+  child.mount('trace');
+  return child;
+}
+
+for (const outcome of ['resolve', 'reject']) {
+  test('unmounting Trace detaches only its own directory consumer before ' + outcome, async () => {
+    const host = setup();
+    host.mount('monitor-pc');
+    await flush();
+    const current = host.window.space_list;
+    const departed = mountTraceChild(host);
+    departed.unmount();
+    const detached = mountTraceChild(host);
+    detached.root.isConnected = false;
+    const active = mountTraceChild(host);
+    const directories = host.requests.filter(r => r.name === 'directory');
+    assert.equal(directories.length, 1);
+    if (outcome === 'resolve') directories[0].resolve([space(17), space(18)]);
+    else directories[0].reject(new Error('unavailable'));
+    await flush();
+    for (const child of [departed, detached]) {
+      assert.equal(child.window.space_list_state, 'deferred');
+      assert.equal(child.window.space_list, current);
+      assert.equal(child.pinia.bizList, current);
+      assert.deepEqual(child.messages, []);
+    }
+    if (outcome === 'resolve') {
+      assert.equal(active.window.space_list_state, 'full');
+      assert.deepEqual(active.pinia.bizList.map(s => s.id), [17, 18]);
+      assert.deepEqual(host.states.at(-1).bizList, active.pinia.bizList);
+    } else {
+      assert.deepEqual(host.messages, ['空间目录加载失败，请刷新页面重试']);
+      assert.deepEqual(active.messages, []);
+    }
+  });
+}
+
+test('a host retry fills the host store and the still-mounted Trace consumers after a shared failure', async () => {
+  const host = setup();
+  host.mount('monitor-pc');
   await flush();
-  h.requests.find(r => r.name === 'directory').reject(new Error('unavailable'));
+  const current = host.window.space_list;
+  const active = mountTraceChild(host);
+  const departed = mountTraceChild(host);
+  const detached = mountTraceChild(host);
+  host.requests.find(r => r.name === 'directory').reject(new Error('unavailable'));
   await flush();
-  assert.equal(h.window.space_list_state, 'deferred');
-  assert.deepEqual(h.window.space_list.map(s => s.id), [17]);
-  assert.deepEqual(h.messages, ['空间目录加载失败，请刷新页面重试']);
-  const retry = h.window.loadSpaceDirectory();
-  h.requests.at(-1).resolve([space(17), space(18)]);
-  assert.equal((await retry).length, 2);
+  const retry = host.window.loadSpaceDirectory();
+  departed.unmount();
+  detached.root.isConnected = false;
+  assert.equal(host.requests.filter(r => r.name === 'directory').length, 2);
+  host.requests.at(-1).resolve([space(18), space(17)]);
+  const spaces = await retry;
+  assert.deepEqual(active.pinia.bizList, spaces);
+  assert.equal(active.window.space_list_state, 'full');
+  assert.deepEqual(host.states.at(-1).bizList, spaces);
+  for (const child of [departed, detached]) {
+    assert.equal(child.window.space_list_state, 'deferred');
+    assert.equal(child.pinia.bizList, current);
+    assert.deepEqual(child.messages, []);
+  }
+});
+
+test('Trace accepts a successful directory promise from an older host', async () => {
+  const host = setup();
+  const current = [space(17)];
+  const full = [...current, space(18)];
+  host.window.space_list = current;
+  host.window.space_list_state = 'deferred';
+  host.window.loadSpaceDirectory = () => Promise.resolve(full);
+  const trace = mountTraceChild(host);
+  await flush();
+  assert.deepEqual(trace.pinia.bizList, full);
+  assert.equal(trace.window.space_list_state, 'full');
 });
 
 test('a business switch requests basic for the new target before committing it', async () => {

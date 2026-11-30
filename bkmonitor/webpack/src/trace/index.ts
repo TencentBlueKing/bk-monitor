@@ -74,11 +74,19 @@ if (window.__POWERED_BY_BK_WEWEB__) {
     $Message: bkUiMessage,
     $authorityStore: useAuthorityStore(),
   } as any;
-  hydrateSpaceDirectory(spaces => {
-    useAppStore().bizList = spaces;
-  }, window.rawWindow);
+  const container = document.getElementById('app');
+  const stopDirectory = hydrateSpaceDirectory(
+    spaces => {
+      useAppStore().bizList = spaces;
+    },
+    window.rawWindow,
+    () => container?.isConnected === true
+  );
   // 微前端模式下，主动卸载当前 vue 实例
-  window.__BK_WEWEB_DATA__?.setUnmountCallback?.(() => app.unmount());
+  window.__BK_WEWEB_DATA__?.setUnmountCallback?.(() => {
+    stopDirectory?.();
+    app.unmount();
+  });
 } else {
   getBasicSpaceContext()
     .then(data => {
