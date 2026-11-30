@@ -108,6 +108,16 @@ def test_check_unique_operation_ids_ignores_missing_operation_id():
     check_unique_operation_ids(merged)
 
 
+def test_check_openapi_schema_types_rejects_type_list():
+    schema = {"type": "object", "properties": {"limit": {"type": ["string", "null"]}}}
+    merged = {"/mcp/a/": {"post": {"requestBody": {"content": {"application/json": {"schema": schema}}}}}}
+    with pytest.raises(ValueError, match=r"properties\.limit: OpenAPI 3\.0 schema type must be a string"):
+        merge_resources.check_openapi_schema_types(merged)
+
+    schema["properties"]["limit"] = {"type": "string", "nullable": True}
+    merge_resources.check_openapi_schema_types(merged)
+
+
 def test_alert_mcp_resource_groups_are_disjoint():
     """告警查询与处置 MCP 必须保持独立，查询资源固定为当前 12 个。"""
     query_paths = _load_paths(_ALERT_MCP_FILE)
@@ -729,11 +739,23 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
     merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
     personal_token_exports = {"export_profile_pprof"}
     enabled = set()
+    hidden_files = ("operation_mcp.yaml", "ops_mcp.yaml", "openclaw_recovering_mcp.yaml")
+    hidden_paths = {
+        path for filename in hidden_files for path in _load_paths(_RESOURCES_DIR / "internal/user" / filename)
+    }
     for path, methods in merged.items():
         for operation in methods.values():
-            config = operation["x-bk-apigateway-resource"]["authConfig"]
+            resource = operation["x-bk-apigateway-resource"]
+            config = resource["authConfig"]
+            if path in hidden_paths:
+                assert not config.get("oauth2PersonalClientEnabled")
+                assert resource["isPublic"] is False
             if not config.get("oauth2PersonalClientEnabled"):
+                if path.startswith("/mcp/"):
+                    assert resource["isPublic"] is False
                 continue
+            assert resource["isPublic"] is True
+            assert operation["tags"] == [merge_resources.PERSONAL_TOKEN_TAG]
             name = operation["operationId"]
             assert config["userVerifiedRequired"] is True
             assert config["appVerifiedRequired"] is False

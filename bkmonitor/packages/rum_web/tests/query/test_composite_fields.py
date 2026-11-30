@@ -61,7 +61,8 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
     for name, field in composites.items():
         assert field["is_list"]
         assert field["is_real"] == (name != "virtual.browser")
-        assert field["is_searchable"] and field["is_agg"] and field["supported_operations"]
+        assert field["is_searchable"] and field["supported_operations"]
+        assert field["is_agg"] == (name != "attributes.session.id")
         assert field["extra_config"]["composite"]["primary"] == name
         layout = field["extra_config"]["composite"]
         members = {
@@ -72,18 +73,27 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
         assert layout.keys() == {"primary", "sections"}
         assert all(section.keys() <= {"items", "badges", "separator"} for section in layout["sections"])
         assert all(
-            item.keys() <= {"field_name", "show_if"}
+            item.keys() <= {"field_name", "show_if", "type"}
             for section in layout["sections"]
             for item in [*section.get("items", []), *section.get("badges", [])]
         )
         assert layout["primary"] in members
         assert members <= fields.keys(), name
         if name == "span_name":
-            assert "attributes.action.target.tag" in members
+            assert "attributes.action.target.selector" in members
             assert "attributes.action.target.name" not in members
         assert fields[layout["primary"]]["is_searchable"]
+    id_fields = ["attributes.session.id"] if mode == "session" else ["attributes.session.id", "attributes.view.id"]
+    for name in id_fields:
+        assert not fields[name]["is_agg"]
+        assert fields[name]["is_searchable"] and fields[name]["supported_operations"]
     assert set(config["display_fields"]) <= fields.keys()
+    device_fields = next(group["field_names"] for group in config["groups"] if group["name"] == "DEVICE_BROWSER")
+    assert "virtual.viewport" in device_fields
+    assert "attributes.browser.viewport.width" not in device_fields
+    assert "attributes.browser.viewport.height" not in device_fields
     assert "virtual.browser" in config["display_fields"]
+    assert fields["virtual.browser"]["field_alias"] == "终端"
     assert "resource.user_agent.name" in fields
     assert "resource.user_agent.name" not in config["display_fields"]
     assert all(not name.startswith("display.") for group in config["groups"] for name in group["field_names"])
@@ -148,10 +158,10 @@ def test_page_column_has_identical_members_in_span_and_view():
     page = fields["span"]["attributes.view.url_template"]["extra_config"]["composite"]
     assert page == fields["view"]["attributes.view.url_template"]["extra_config"]["composite"]
     assert page["primary"] == "attributes.view.url_template"
-    assert page["sections"][1]["items"][0]["field_name"] == "attributes.view.url"
+    assert page["sections"][1]["items"] == [{"field_name": "attributes.view.url", "type": "link"}]
     assert page["sections"][0]["badges"] == [
-        {"field_name": "virtual.viewport"},
         {"field_name": "attributes.view.loading_type"},
+        {"field_name": "virtual.viewport"},
     ]
 
 
@@ -222,6 +232,19 @@ def test_list_response_returns_raw_values_and_virtual_strings(mocker, mode):
     assert result["virtual.viewport"] == "1440 x 900"
 
 
+@pytest.mark.parametrize("precomputed", [False, True])
+def test_view_config_web_vitals_use_short_alias_and_hover(precomputed):
+    fields = {field["field_name"]: field for field in view_config("view", precomputed)["fields"]}
+    for metric in ("lcp", "inp", "cls", "fcp", "ttfb"):
+        field = fields[f"web_vitals.{metric}"]
+        assert field["field_alias"] == metric.upper()
+        hover = field["extra_config"]["hover"]
+        assert "hover" not in field
+        assert str(hover["title"]).startswith(f"{metric.upper()}（")
+        assert hover["source"]["url"] == f"https://web.dev/articles/{metric}"
+    assert "hover" not in fields["duration"].get("extra_config", {})
+
+
 def test_view_config_includes_frontend_selection_rules():
     fields = {field["field_name"]: field for field in view_config("span")["fields"]}
     layout = fields["span_name"]["extra_config"]["composite"]
@@ -230,9 +253,18 @@ def test_view_config_includes_frontend_selection_rules():
         "attributes.span_type": ["resource"],
         "attributes.resource.type": ["xhr", "fetch"],
     }
+    assert [name for name, item in badges.items() if item.get("show_if") == {"attributes.span_type": ["view"]}] == [
+        "attributes.view.loading_type",
+        "virtual.viewport",
+    ]
     subtitle = layout["sections"][1]
+    assert {item["field_name"]: item["type"] for item in subtitle["items"] if "type" in item} == {
+        "attributes.view.url": "link",
+        "attributes.url.full": "link",
+    }
     assert {item["field_name"]: item["show_if"] for item in subtitle["items"]} == {
-        "attributes.action.target.tag": {"attributes.span_type": ["action"]},
+        "attributes.action.target.selector": {"attributes.span_type": ["action"]},
+        "status.message": {"attributes.span_type": ["error"]},
         "attributes.view.url": {"attributes.span_type": ["view"]},
         "attributes.url.full": {"attributes.span_type": ["resource"]},
     }
