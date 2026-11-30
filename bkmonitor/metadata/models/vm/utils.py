@@ -440,7 +440,6 @@ def report_metadata_data_link_status_info(data_link_name: str, biz_id: str, kind
     @param status: 数据链路状态
     """
     try:
-        logger.info("try to report metadata data link status info,data_link_name->[%s]", data_link_name)
         status_number = DataLinkResourceStatus.get_choice_value(status)
         metrics.METADATA_DATA_LINK_STATUS_INFO.labels(data_link_name=data_link_name, biz_id=biz_id, kind=kind).set(
             status_number
