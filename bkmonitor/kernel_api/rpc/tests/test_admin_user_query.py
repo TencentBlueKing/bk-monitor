@@ -118,3 +118,75 @@ def test_permission_denial_precedes_config_access(user_data, monkeypatch, name, 
     assert not call(name, query, bk_biz_id=2)["allowed"]
     p.is_allowed_by_biz.assert_called_with(2, action)
     dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("name", endpoint.BUSINESS_ID_QUERIES)
+def test_new_queries_require_business_id_even_with_space(name):
+    with pytest.raises(CustomException, match="bk_biz_id"):
+        call(name, {}, space_uid="bkci__project")
+
+
+@pytest.mark.parametrize(
+    "name,query,action,alternative",
+    [
+        ("metric.search", {"query": "cpu", "page": 2}, ActionEnum.EXPLORE_METRIC, ActionEnum.VIEW_RULE),
+        ("metric.detail", {"metric_id": "cpu"}, ActionEnum.EXPLORE_METRIC, ActionEnum.VIEW_RULE),
+        ("alarm_source.plugin_list", {}, ActionEnum.VIEW_BUSINESS, ActionEnum.MANAGE_COLLECTION),
+        ("alarm_source.instance_detail", {"instance_id": 2}, ActionEnum.VIEW_BUSINESS, ActionEnum.MANAGE_COLLECTION),
+    ],
+)
+def test_new_business_queries_use_product_actions_and_server_scope(
+    user_data, monkeypatch, name, query, action, alternative
+):
+    permission, _ = user_data
+    dispatch = Mock(return_value={"data": {"items": [], "total": 1}})
+    monkeypatch.setattr(endpoint.KernelRPCRegistry, "execute", dispatch)
+    permission.is_allowed_by_biz.return_value = False
+    assert not call(name, query, bk_biz_id=-12)["allowed"]
+    dispatch.assert_not_called()
+    for grant in (action, alternative):
+        permission.is_allowed_by_biz.side_effect = lambda biz, check: biz == -12 and check == grant
+        assert call(name, query, bk_biz_id=-12)["allowed"]
+        expected = {**query, "bk_biz_id": -12, "bk_tenant_id": "ops"}
+        if name == "alarm_source.plugin_list":
+            expected["is_latest"] = True
+        dispatch.assert_called_with("admin." + name, expected)
+
+
+@pytest.mark.parametrize("name", ["apm.trace_list", "apm.span_list", "apm.trace_detail"])
+def test_trace_queries_need_business_and_application(user_data, monkeypatch, name):
+    permission, _ = user_data
+    row = {"trace_id": "t", "span_id": "s", "resource": {"service.name": "api"}, "attributes": {"hidden": 1}}
+    data = {"spans": {"items": [row]}} if name == "apm.trace_detail" else {"items": [row]}
+    dispatch = Mock(return_value={"data": data, "warnings": []})
+    monkeypatch.setattr(endpoint.KernelRPCRegistry, "execute", dispatch)
+    for app_name in ["app1", "app3"]:
+        assert not call(name, {"app_name": app_name, "trace_id": "t"}, bk_biz_id=-12)["allowed"]
+    query = {"app_name": "app2", "trace_id": "t"}
+    permission.is_allowed_by_biz.return_value = False
+    assert not call(name, query, bk_biz_id=-12)["allowed"]
+    dispatch.assert_not_called()
+    permission.is_allowed_by_biz.return_value = True
+    result = call(name, query, bk_biz_id=-12)["result"]
+    item = result.get("spans", result)["items"][0]
+    assert item["trace_id"] == "t" and "resource" not in item and "attributes" not in item
+    dispatch.assert_called_once_with("admin." + name, {**query, "bk_biz_id": -12, "bk_tenant_id": "ops"})
+
+
+def test_issue_activity_requires_visible_parent(user_data, monkeypatch):
+    from kernel_api.rpc.functions.admin.evidence import incidents
+
+    permission, _ = user_data
+    permission.is_allowed_by_biz.side_effect = lambda biz, action: action == ActionEnum.VIEW_EVENT
+    parents = Mock()
+    monkeypatch.setattr(incidents, "scoped_docs", lambda model, params: parents)
+    owned = parents.filter.return_value
+    owned.filter.return_value.count.return_value = 0
+    activities = Mock(return_value={"data": {"items": []}})
+    monkeypatch.setattr(incidents, "activities", activities)
+    assert not call("issue.activity_list", {"issue_id": "other"}, bk_biz_id=-12)["allowed"]
+    parents.filter.assert_called_once_with("term", assignee="alice")
+    activities.assert_not_called()
+    owned.filter.return_value.count.return_value = 1
+    assert call("issue.activity_list", {"issue_id": "mine"}, bk_biz_id=-12)["allowed"]
+    assert activities.call_args.args[0]["bk_biz_id"] == -12

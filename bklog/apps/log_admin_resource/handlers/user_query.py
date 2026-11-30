@@ -6,6 +6,10 @@ from apps.exceptions import ValidationError
 from apps.iam.handlers.actions import ActionEnum
 from apps.iam.handlers.permission import Permission
 from apps.iam.handlers.resources import ResourceEnum
+from apps.log_admin_resource.handlers import log_query
+from apps.log_admin_resource.schema import validate_params
+from apps.utils.local import del_local_param, get_request, set_local_param
+from apps.utils.thread import generate_request
 from apps.log_admin_resource.handlers.iam_decision import _evaluate_one
 from apps.log_admin_resource.handlers.inspection import request_tenant_spaces, require_request_tenant_id
 from apps.log_databus.models import CollectorConfig
@@ -13,6 +17,13 @@ from apps.log_search.models import LogIndexSet
 
 NAME = "bklog.user_query"
 OPERATIONS = ("bklog.collector.list", "bklog.collector.detail", "bklog.index_set.list", "bklog.index_set.detail")
+LOG_QUERIES = {
+    "bklog.log.fields": ("fields", "common_fields"),
+    "bklog.log.search": ("items", "total", "pagination", "truncation"),
+    "bklog.log.aggregate": ("aggregation", "buckets", "stats"),
+    "bklog.log.context": ("items", "anchor_index", "pagination", "truncation"),
+    "bklog.clustering.pattern.search": ("items", "enrichment"),
+}
 COLLECTOR_FIELDS = (
     "collector_config_id",
     "bk_biz_id",
@@ -48,10 +59,63 @@ def visible_rows(permission, action, resource, rows, key, title, biz):
     return rows.filter(**{key + "__in": visible})
 
 
+def read_index_logs(name, query, space, permission, username, tenant):
+    validate_params(query, log_query.FUNCTIONS[name]["params_schema"])
+    source = query["source"]
+    expected_type = "clustering" if name == "bklog.clustering.pattern.search" else "index_set"
+    if source["type"] != expected_type:
+        raise ValidationError("用户态查询仅支持指定索引集")
+    rows = LogIndexSet.objects.filter(space_uid=space.space_uid, index_set_id=source["index_set_id"])
+    index_set = visible_rows(
+        permission, ActionEnum.SEARCH_LOG, ResourceEnum.INDICES, rows, "index_set_id", "index_set_name", space.bk_biz_id
+    ).first()
+    if index_set is None:
+        return {"allowed": False, "result": None}
+    if name == "bklog.log.context":
+        anchor = query["context_anchor"]
+        if anchor["index_set_id"] != index_set.index_set_id:
+            raise ValidationError("上下文锚点必须属于本次索引集")
+        sort_fields = set(log_query.context_sort_fields(index_set, index_set.scenario_id))
+        if anchor["sort_values"].keys() - sort_fields or anchor["identity"].keys() - set(
+            log_query.CONTEXT_IDENTITY_FIELDS
+        ):
+            raise ValidationError("上下文锚点仅允许该索引集的排序字段和来源标识")
+    # BK-LOG 的检索偏好和业务脱敏策略从当前请求读取用户名。
+    previous = get_request(peaceful=True)
+    request = generate_request(username)
+    request.META["HTTP_X_BK_TENANT_ID"] = tenant
+    set_local_param("request", request)
+    try:
+        target = log_query.index_set_source(expected_type, index_set, space.bk_biz_id)
+        data = log_query.HANDLERS[name](query, source=target)
+    finally:
+        if previous is None:
+            del_local_param("request")
+        else:
+            set_local_param("request", previous)
+    fields = (*LOG_QUERIES[name], "status", "warnings")
+    return {"allowed": True, "result": {key: data[key] for key in fields if key in data}}
+
+
+CONFIG_QUERY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "page": {"type": "integer", "minimum": 1},
+        "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+        "collector_config_id": {"type": "integer"},
+        "index_set_id": {"type": "integer"},
+        "keyword": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
+
+
 def read_user_query(params):
     tenant = require_request_tenant_id()
     name = params["operation"]
     query = params.get("query", {})
+    if name in LOG_QUERIES and not params.get("bk_biz_id"):
+        raise ValidationError("必须指定具体 bk_biz_id")
     spaces = request_tenant_spaces()
     if params.get("bk_biz_id") is None and not params.get("space_uid"):
         raise ValidationError("必须指定 bk_biz_id 或 space_uid")
@@ -72,8 +136,11 @@ def read_user_query(params):
         raise ValidationError("日志 IAM 暂不可用")
     if not decision["allowed"]:
         return denied
+    if name in LOG_QUERIES:
+        return read_index_logs(name, query, space, permission, params["username"], tenant)
     if name not in OPERATIONS:
         raise ValidationError("未知的用户态查询")
+    validate_params(query, CONFIG_QUERY_SCHEMA)
     collector = name.startswith("bklog.collector.")
     if collector:
         rows = CollectorConfig.objects.filter(bk_biz_id=space.bk_biz_id)
@@ -117,21 +184,11 @@ FUNCTIONS = {
             "type": "object",
             "required": ["operation", "username", "query"],
             "properties": {
-                "operation": {"enum": list(OPERATIONS), "type": "string"},
+                "operation": {"enum": list(OPERATIONS) + list(LOG_QUERIES), "type": "string"},
                 "username": {"type": "string", "minLength": 1},
                 "bk_biz_id": {"type": "integer"},
                 "space_uid": {"type": "string"},
-                "query": {
-                    "type": "object",
-                    "properties": {
-                        "page": {"type": "integer", "minimum": 1},
-                        "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
-                        "collector_config_id": {"type": "integer"},
-                        "index_set_id": {"type": "integer"},
-                        "keyword": {"type": "string"},
-                    },
-                    "additionalProperties": False,
-                },
+                "query": {"type": "object"},
             },
             "additionalProperties": False,
         },
