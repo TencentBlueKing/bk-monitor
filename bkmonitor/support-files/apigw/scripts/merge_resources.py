@@ -47,6 +47,20 @@ def check_openapi_schema_types(node, location: str = "$.paths"):
             check_openapi_schema_types(value, f"{location}[{index}]")
 
 
+_COMBINATOR_LABELS = {
+    "oneOf": "满足以下有且仅有一项",
+    "anyOf": "至少满足以下一项",
+}
+_INLINE_COMBINATOR_LABELS = {
+    "oneOf": "满足有且仅有一项",
+    "anyOf": "至少满足一项",
+}
+
+
+def _format_value(value) -> str:
+    return f"`{json.dumps(value, ensure_ascii=False)}`"
+
+
 def _schema_type(schema: dict) -> str:
     schema_type = schema.get("type") or " / ".join(
         dict.fromkeys(filter(None, map(_schema_type, schema.get("oneOf") or schema.get("anyOf") or [])))
@@ -59,22 +73,110 @@ def _schema_type(schema: dict) -> str:
 def _schema_description(schema: dict, description: str = "") -> str:
     parts = [description or schema.get("description", "")]
     if "enum" in schema:
-        parts.append("可选值：" + "、".join(f"`{json.dumps(value, ensure_ascii=False)}`" for value in schema["enum"]))
+        parts.append("可选值：" + "、".join(_format_value(value) for value in schema["enum"]))
     if "default" in schema:
-        parts.append(f"默认值：`{json.dumps(schema['default'], ensure_ascii=False)}`")
+        parts.append(f"默认值：{_format_value(schema['default'])}")
     return " ".join(filter(None, parts)).replace("|", "\\|").replace("\n", " ")
 
 
-def _schema_rows(schema: dict, prefix: str = "") -> list[tuple[str, str, bool, str]]:
+def _conditional_required(schema: dict) -> set[str]:
+    fields = set()
+    for key in _COMBINATOR_LABELS:
+        for branch in schema.get(key) or []:
+            fields.update(branch.get("required") or [])
+            fields.update(_conditional_required(branch))
+    return fields
+
+
+def _schema_rows(schema: dict, prefix: str = "") -> list[tuple[str, str, str, str]]:
     rows = []
     required = set(schema.get("required") or [])
+    conditional = _conditional_required(schema) - required
     for name, prop in (schema.get("properties") or {}).items():
         field = f"{prefix}{name}"
-        rows.append((field, _schema_type(prop), name in required, _schema_description(prop)))
+        required_label = "是" if name in required else ("条件必填" if name in conditional else "否")
+        rows.append((field, _schema_type(prop), required_label, _schema_description(prop)))
         rows.extend(_schema_rows(prop, f"{field}."))
         if prop.get("items"):
             rows.extend(_schema_rows(prop["items"], f"{field}[]."))
     return rows
+
+
+def _field_constraints(schema: dict, field: str) -> list[str]:
+    constraints = []
+    if "const" in schema:
+        constraints.append(f"`{field}` = {_format_value(schema['const'])}")
+    elif "enum" in schema:
+        values = schema["enum"]
+        if len(values) == 1:
+            constraints.append(f"`{field}` = {_format_value(values[0])}")
+        else:
+            constraints.append(f"`{field}` 为 " + "、".join(_format_value(value) for value in values))
+    if "minItems" in schema:
+        constraints.append(f"`{field}` 至少 {schema['minItems']} 项")
+    for name, prop in (schema.get("properties") or {}).items():
+        constraints.extend(_field_constraints(prop, f"{field}.{name}"))
+    if schema.get("items"):
+        constraints.extend(_field_constraints(schema["items"], f"{field}[]"))
+    for key, label in _INLINE_COMBINATOR_LABELS.items():
+        branches = [text for branch in schema.get(key) or [] if (text := _format_field_branch(branch, field))]
+        if branches:
+            constraints.append(f"{label}（{' / '.join(branches)}）")
+    return constraints
+
+
+def _format_field_branch(branch: dict, field: str) -> str:
+    text = "、".join(_field_constraints(branch, field))
+    if text and branch.get("title"):
+        return f"{branch['title']}：{text}"
+    return text
+
+
+def _format_object_branch(branch: dict, prefix: str = "") -> str:
+    conditions = []
+    extra = []
+    for name, prop in (branch.get("properties") or {}).items():
+        field = f"{prefix}{name}"
+        constraints = _field_constraints(prop, field)
+        if ("const" in prop or "enum" in prop) and constraints:
+            conditions.append(constraints[0])
+            extra.extend(constraints[1:])
+        else:
+            extra.extend(constraints)
+
+    parts = []
+    if conditions:
+        parts.append("、".join(conditions))
+    if branch.get("required"):
+        required_fields = "、".join(f"`{prefix}{name}`" for name in branch["required"])
+        parts.append(f"必填 {required_fields}")
+    if extra:
+        parts.append("、".join(extra))
+    for key, label in _INLINE_COMBINATOR_LABELS.items():
+        sub_branches = [text for sub in branch.get(key) or [] if (text := _format_object_branch(sub, prefix))]
+        if sub_branches:
+            parts.append(f"{label}（{' / '.join(sub_branches)}）")
+
+    text = "；".join(parts)
+    if text and branch.get("title"):
+        return f"{branch['title']}：{text}"
+    return text
+
+
+def _constraint_sections(schema: dict, scope: str = "") -> list[list[str]]:
+    prefix = f"{scope}." if scope else ""
+    sections = []
+    for key, label in _COMBINATOR_LABELS.items():
+        branches = [text for branch in schema.get(key) or [] if (text := _format_object_branch(branch, prefix))]
+        if branches:
+            heading = f"`{scope}` 参数组合约束（{label}）：" if scope else f"参数组合约束（{label}）："
+            sections.append([heading, *(f"- {branch}" for branch in branches)])
+    for name, prop in (schema.get("properties") or {}).items():
+        field = f"{prefix}{name}"
+        sections.extend(_constraint_sections(prop, field))
+        if prop.get("items"):
+            sections.extend(_constraint_sections(prop["items"], f"{field}[]"))
+    return sections
 
 
 def render_resource_doc(path: str, method: str, operation: dict) -> str:
@@ -83,7 +185,7 @@ def render_resource_doc(path: str, method: str, operation: dict) -> str:
         (
             param["name"],
             _schema_type(param["schema"]),
-            param.get("required", False),
+            "是" if param.get("required", False) else "否",
             _schema_description(param["schema"], param.get("description", "")),
         )
         for param in operation.get("parameters", [])
@@ -103,14 +205,11 @@ def render_resource_doc(path: str, method: str, operation: dict) -> str:
     ]
     if rows:
         lines += ["| 参数 | 类型 | 必填 | 说明 |", "|---|---|---|---|"]
-        lines += [
-            f"| {field} | {schema_type} | {'是' if required else '否'} | {desc} |"
-            for field, schema_type, required, desc in rows
-        ]
+        lines += [f"| {field} | {schema_type} | {required} | {desc} |" for field, schema_type, required, desc in rows]
     else:
         lines.append("无")
-    if body_schema.get("oneOf") or body_schema.get("anyOf"):
-        lines += ["", "部分参数存在组合约束（如二选一必填），以参数说明为准。"]
+    for section in _constraint_sections(body_schema):
+        lines += ["", *section]
     lines += ["", "### 返回结果", "", "沿用网关标准的 result、code、message、data 响应结构。", ""]
     return "\n".join(lines)
 

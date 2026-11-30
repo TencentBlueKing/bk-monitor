@@ -805,6 +805,31 @@ def test_personal_token_resources_get_generated_docs(tmp_path):
     assert "`GET /mcp/get_dashboard_tree_list/`" in tree_doc
     assert "| bk_biz_id | number | 是 | Business ID 业务ID |" in tree_doc
 
+    profile_doc = (tmp_path / "docs/zh/query_graph_profile.md").read_text()
+    assert "| bk_biz_id | integer | 是 |" in profile_doc
+    assert "| app_name | string | 条件必填 |" in profile_doc
+    assert "| service_name | string | 条件必填 |" in profile_doc
+    assert "| profile_id | string | 条件必填 |" in profile_doc
+    assert "| global_query | boolean | 条件必填 |" in profile_doc
+    assert (
+        "参数组合约束（满足以下有且仅有一项）：\n"
+        "- `global_query` = `false`；必填 `app_name`、`service_name`\n"
+        "- `global_query` = `true`；必填 `global_query`、`profile_id`"
+    ) in profile_doc
+
+    extract_doc = (tmp_path / "docs/zh/list_log_extract_allowed_paths.md").read_text()
+    assert "| target_node_type | string | 条件必填 |" in extract_doc
+    assert "| ip_list[].bk_host_id | integer | 条件必填 |" in extract_doc
+    assert (
+        "`ip_list[]` 参数组合约束（至少满足以下一项）：\n"
+        "- Host ID：必填 `ip_list[].bk_host_id`\n"
+        "- IP and cloud area：必填 `ip_list[].ip`、`ip_list[].bk_cloud_id`"
+    ) in extract_doc
+
+    collector_doc = (tmp_path / "docs/zh/get_log_collector_status.md").read_text()
+    assert "| task_ids | array[string / integer] | 否 |" in collector_doc
+    assert "参数组合约束" not in collector_doc
+
 
 def test_render_resource_doc_flattens_request_body():
     operation = {
@@ -829,6 +854,8 @@ def test_render_resource_doc_flattens_request_body():
                             },
                             "ids": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer"}]}},
                             "limit": {"type": "integer", "default": 10},
+                            "a": {"type": "string"},
+                            "b": {"type": "string"},
                         },
                     }
                 }
@@ -843,7 +870,9 @@ def test_render_resource_doc_flattens_request_body():
     assert '| filters[].op | string | 是 | a\\|b 可选值：`"eq"`、`"ne"` |' in doc
     assert "| ids | array[string / integer] | 否 |  |" in doc
     assert "| limit | integer | 否 | 默认值：`10` |" in doc
-    assert "部分参数存在组合约束" in doc
+    assert "| a | string | 条件必填 |  |" in doc
+    assert "| b | string | 条件必填 |  |" in doc
+    assert "参数组合约束（满足以下有且仅有一项）：\n- 必填 `a`\n- 必填 `b`" in doc
 
 
 def test_shared_read_backends_move_only_mcp_resources(tmp_path):
