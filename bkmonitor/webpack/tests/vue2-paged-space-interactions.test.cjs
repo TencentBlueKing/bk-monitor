@@ -1,0 +1,291 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const ts = require('typescript');
+
+const text = value => value;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const space = (id, name = String(id)) => ({
+  bk_biz_id: id,
+  space_name: name,
+  space_type_id: 'bkcc',
+  space_id: String(id),
+  space_uid: 'bkcc__' + id,
+});
+const page = (items = [], partial = false, next_cursor = null) => ({ items, partial, next_cursor });
+const code = new Map();
+function load(file, modules, win) {
+  if (!code.has(file)) {
+    const src = readFileSync(path.join(__dirname, '../src', file), 'utf8');
+    const { outputText } = ts.transpileModule(src, {
+      fileName: file,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        experimentalDecorators: true,
+        jsx: ts.JsxEmit.React,
+        jsxFactory: 'h',
+      },
+    });
+    code.set(file, new Function('require', 'exports', 'window', 'h', 'setTimeout', outputText));
+  }
+  const exports = {};
+  const h = (type, props, ...children) => ({ type, props, children: children.flat(Infinity) });
+  code.get(file)(
+    id => modules[id] || {},
+    exports,
+    win,
+    h,
+    () => {}
+  );
+  return exports;
+}
+function find(node, match) {
+  if (node && match(node)) return node;
+  return node?.children?.map(child => find(child, match)).find(Boolean);
+}
+function fixture(api, isSuperUser = false) {
+  const win = { i18n: { tc: text }, cc_biz_id: 3, space_list_page_supported: true };
+  const decorator = () => () => {};
+  const emit = event => (_target, _key, descriptor) => {
+    const method = descriptor.value;
+    descriptor.value = function (...args) {
+      const result = method.apply(this, args);
+      this.$emit(event, result);
+      return result;
+    };
+  };
+  const calls = [];
+  const query = kind => async params => {
+    assert.equal(params.mode, 'page');
+    calls.push({ kind, ...params });
+    return api(params, kind);
+  };
+  const deps = {
+    'vue-property-decorator': {
+      Component: c => c,
+      Emit: emit,
+      Mixins: () => class {},
+      Prop: decorator,
+      Ref: decorator,
+      Watch: decorator,
+    },
+    'vue-tsx-support': { Component: class {} },
+    'monitor-common/utils': { Debounce: decorator },
+    'monitor-common/utils/utils': { Debounce: decorator },
+    'monitor-api/modules/commons': { listSpaces: query('allowed') },
+    'monitor-api/modules/home': { bizWithAlertStatistics: query('alert') },
+    '../../common/constant': { SPACE_FIRST_CODE_COLOR_MAP: { default: {} }, SPACE_TYPE_MAP: { default: {} } },
+    './utils': { SPACE_TYPE_MAP: { default: {} } },
+  };
+  const get = file => load(file, deps, win);
+  deps['monitor-common/utils/space-directory'] = get('monitor-common/utils/space-directory.ts');
+  const List = get('monitor-pc/components/biz-select/list.tsx');
+  deps['../biz-select/list'] = deps['./list'] = List;
+  const BizSelect = get('monitor-pc/components/biz-select/biz-select.tsx');
+  deps['../../components/biz-select/biz-select'] = BizSelect;
+  const store = { getters: { bizList: [{ ...space(3), id: 3 }] }, state: { app: { isSuperUser } } };
+  function create(C, props) {
+    const c = new C();
+    for (const key of Object.getOwnPropertyNames(C.prototype)) {
+      if (key !== 'constructor' && typeof Object.getOwnPropertyDescriptor(C.prototype, key).value === 'function') {
+        c[key] = c[key].bind(c);
+      }
+    }
+    return Object.assign(c, { $store: store, $t: text, $tc: text, $nextTick: fn => fn() }, props);
+  }
+  const c = create(get('monitor-pc/components/space-select/space-select.tsx').default, {
+    remote: true,
+    value: [],
+    currentSpace: null,
+    multiple: true,
+    spaceList: [],
+    $bkPopover: () => ({}),
+  });
+  const warning = () =>
+    find(c.render(), node => node.type === 'button' && node.children.includes('部分空间未能确认，请重试'));
+  return {
+    c,
+    calls,
+    warning,
+    authorization() {
+      const selections = [];
+      deps['monitor-api/modules/iam'] = {
+        getAuthorizerByBiz: async () => '',
+        getAuthorizerList: async () => [],
+        getByAction: async () => [],
+        getExternalPermissionList: async params => {
+          selections.push(params.bk_biz_id);
+          return [];
+        },
+      };
+      const parent = create(get('monitor-pc/pages/authorization-list/authorization-list.tsx').default);
+      const props = find(parent.render(), node => node.type === BizSelect.default).props;
+      const select = create(BizSelect.default, {
+        ...props,
+        localValue: props.value,
+        showBizList: true,
+        stickyList: [],
+        storage: { set() {} },
+        popoverRef: { instance: { hide() {} } },
+        $emit: (_event, value) => props.onChange(value),
+      });
+      const click = id => {
+        const listProps = find(select.render(), node => node.type === List.default).props;
+        const list = create(List.default, { ...listProps, $emit: (_event, value) => listProps.onSelected(value) });
+        find(list.render(), node => node.props?.['data-space-id'] === id).props.onClick();
+      };
+      return { select, click, selections };
+    },
+  };
+}
+
+test('the retry button rechecks only unresolved selected IDs even when they have cached names', async () => {
+  let pass = 0;
+  const f = fixture(params => {
+    if (!params.bk_biz_ids) return page();
+    if (pass === 0) return page([space(7, 'old'), space(8), space(9)]);
+    if (pass === 1) return page([space(8), space(9)], true);
+    if (pass === 2) throw new Error('unavailable');
+    return page([space(7, 'new')], true);
+  });
+  f.c.value = [7, 8, 9];
+  f.c.created();
+  await tick();
+  pass++;
+  f.c.handleMousedown();
+  await tick();
+  for (const expectedWarning of [true, false]) {
+    pass++;
+    assert.ok(f.warning());
+    const before = f.calls.length;
+    f.warning().props.onClick();
+    await tick();
+    assert.deepEqual(
+      f.calls.slice(before).map(call => call.bk_biz_ids),
+      ['7']
+    );
+    assert.equal(!!f.warning(), expectedWarning);
+  }
+  assert.match(f.c.valueStr, /new/);
+});
+
+test('an incomplete alert lookup retries outstanding IDs through view permission before alert visibility', async () => {
+  let adminGranted = false;
+  const { c, calls, warning } = fixture((params, kind) => {
+    if (!params.bk_biz_ids) return page();
+    if (kind === 'allowed') return page(adminGranted ? [space(8)] : []);
+    return page([{ bk_biz_id: 7, bk_biz_name: 'received', has_data: true }], true);
+  });
+  c.value = [7, 8];
+  c.hasAuthApply = true;
+  c.created();
+  await tick();
+  c.handleMousedown();
+  await tick();
+  assert.ok(warning());
+  const before = calls.length;
+  adminGranted = true;
+  warning().props.onClick();
+  await tick();
+  assert.deepEqual(
+    calls.slice(before).map(call => [call.kind, call.bk_biz_ids]),
+    [['allowed', '8']]
+  );
+  assert.ok(!warning());
+  assert.equal(c.localSpaceList.find(row => row.id === 7).noAuth, true);
+  assert.equal(c.localSpaceList.find(row => row.id === 8).noAuth, undefined);
+});
+
+test('closing drops page rows and rendered options; reopening after a failed request cannot select an old result', async () => {
+  let fail = false;
+  const { c } = fixture(params => {
+    if (params.bk_biz_ids) return page([space(8, 'selected')]);
+    if (fail) throw new Error('unavailable');
+    return page([space(7), space(8, 'selected')]);
+  });
+  c.value = [8];
+  c.needAuthorityOption = true;
+  c.created();
+  await tick();
+  c.handleMousedown();
+  await tick();
+  assert.deepEqual(
+    c.pagination.data.map(row => row.id),
+    [-1, 8, 7]
+  );
+  await c.handlePopoverHidden();
+  assert.deepEqual(
+    c.localSpaceList.map(row => row.id),
+    [8]
+  );
+  assert.deepEqual(c.pagination.data, []);
+  assert.equal(c.pagination.count, 0);
+  assert.equal(c.valueStr, 'selected');
+  fail = true;
+  c.handleMousedown();
+  await tick();
+  assert.ok(c.pagination.data.some(row => row.id === -1));
+  assert.equal(
+    find(c.render(), node => node.props?.['data-space-id'] === 7),
+    undefined
+  );
+  c.highlightId = 7;
+  c.handleSearchEnter('');
+  assert.deepEqual(c.localValue, [8]);
+});
+
+test('a remote search highlights its first match, accepts Enter, and retains the highlight on continuation', async () => {
+  const { c } = fixture(params =>
+    params.query ? (params.cursor ? page([space(13)]) : page([space(11), space(12)], false, 'tail')) : page([space(7)])
+  );
+  c.handleMousedown();
+  await tick();
+  c.handleSearchChange('pinyin');
+  await tick();
+  assert.equal(c.highlightId, 11);
+  c.handleSearchEnter('pinyin');
+  assert.deepEqual(c.localValue, [11]);
+  await c.moveHighlight(1);
+  await c.loadDirectory(true);
+  assert.equal(c.highlightId, 12);
+});
+
+for (const admin of [true, false]) {
+  test(`external authorization filters and selects the parent's All option (administrator=${admin})`, async () => {
+    const f = fixture(params => {
+      if (params.query === 'qb') throw new Error('unavailable');
+      return page(params.include_demo || params.query || params.type === 'bkci' ? [] : [space(7)]);
+    }, admin);
+    const { select, click, selections } = f.authorization();
+    const ids = () => select.keyboardItems.map(row => row.id);
+    await select.loadDirectory();
+    assert.deepEqual(ids(), admin ? [0, 7] : [7]);
+    if (admin) {
+      click(0);
+      assert.equal(select.bizName, '全部');
+      assert.deepEqual(selections, [0]);
+    }
+    for (const keyword of ['全部', 'ALL', 'qb', '0', 'other']) {
+      select.handleBizSearch(keyword);
+      await tick();
+      assert.deepEqual(ids(), admin && keyword !== 'other' ? [0] : []);
+    }
+    select.handleBizSearch('');
+    await tick();
+    select.handleSearchType('bkci');
+    await tick();
+    assert.deepEqual(ids(), []);
+    select.handleSearchType('bkcc');
+    await tick();
+    assert.deepEqual(ids(), admin ? [0, 7] : [7]);
+    if (admin) {
+      select.highlightId = 7;
+      await select.moveHighlight(-1);
+      select.handleSearchEnter('');
+      assert.deepEqual(selections, [0, 0]);
+    }
+    assert.ok(f.calls.every(call => call.bk_biz_ids !== '0'));
+  });
+}
