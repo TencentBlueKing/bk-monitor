@@ -34,6 +34,7 @@ import {
 } from '../../constants';
 import { getRumSpanTypeLabel } from '../../utils/span-type-formatter';
 import { hasFieldValue } from './column-builder/column-layout';
+import ActionTargetCell from './components/action-target-cell/action-target-cell';
 import { canOpenSpanDetail, getSpanNameTooltip } from './components/field-value/detail-value';
 import { httpStatusAppearance, kindAppearance, spanTypeAppearance, statusAppearance } from './field-appearance';
 
@@ -41,6 +42,9 @@ import type { FieldRule } from '../../typings';
 
 /** 页面视角下共用的计数规则，按页面 ID 下钻到 Span 视角。 */
 const viewCount = { drillDown: { idField: VIEW_ID_FIELD, targetMode: RumModeEnum.SPAN } };
+
+/** 目标元素选择器字段：单元格按 > 切分展示，条件菜单也回取该字段原值。 */
+const ACTION_TARGET_SELECTOR_FIELD = 'attributes.action.target.selector';
 
 /** 按真实字段名登记列表中的特殊展示与交互，未登记的字段走接口元数据。 */
 const fieldRules: Readonly<Record<string, FieldRule>> = {
@@ -87,6 +91,24 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
   'attributes.http.response.status_code': { appearance: httpStatusAppearance, columnAsTag: true },
   'attributes.http.request.method': { columnAsTag: true },
   'attributes.action.frustration.type': { badge: { className: 'rum-badge-long-task' } },
+  [ACTION_TARGET_SELECTOR_FIELD]: {
+    byMode: {
+      [RumModeEnum.SPAN]: {
+        renderItem: (_value, row, _field, { rowId }) => {
+          const selector = row[ACTION_TARGET_SELECTOR_FIELD];
+          if (row[SPAN_TYPE_FIELD] !== 'action' || typeof selector !== 'string' || !selector.trim()) return;
+
+          return (
+            <ActionTargetCell
+              colId={ACTION_TARGET_SELECTOR_FIELD}
+              rowId={rowId}
+              selector={selector}
+            />
+          );
+        },
+      },
+    },
+  },
   'attributes.action.type': { badge: { className: 'rum-badge-action' } },
   'attributes.long_task.entry_type': { badge: { className: 'rum-badge-long-task' } },
   'attributes.resource.type': { badge: { className: 'rum-badge-resource' } },

@@ -31,6 +31,11 @@
         align-items: center;
         min-width: 0;
 
+        // 目标元素按可用宽度串联多个路径节点，成员需要占满正文后再交给内部测量。
+        &:has(> .rum-action-target-cell) {
+          flex: 1 1 0;
+        }
+
         > .rum-composite-separator {
           flex-shrink: 0;
           white-space: pre;
@@ -53,6 +58,11 @@
         flex: 1 1 3em;
         max-width: max-content;
       }
+    }
+
+    // 目标元素副行只有一个成员：把整行剩余宽度交给正文，节点溢出测量才能拿到准确可用宽度。
+    &.is-secondary > .rum-composite-main {
+      flex: 1 1 0;
     }
 
     > .rum-composite-badges {

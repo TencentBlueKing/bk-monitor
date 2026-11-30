@@ -77,12 +77,16 @@ export default defineComponent({
     if (!hasFieldValue(value)) return null;
 
     const rule = getFieldRule(fieldName);
+    const modeRule = rule.byMode?.[this.mode];
     const badge = placement === 'badge';
-    const target = { fieldName, rowId, searchable: !!field?.is_searched };
+    const target = {
+      fieldName,
+      rowId,
+      searchable: !!field?.is_searched,
+    };
     const tools = this.actions.hoverPopoverTools;
     if (badge && Array.isArray(value)) return renderBadgeList(value, field, target, rule.badge, tools);
 
-    const modeRule = rule.byMode?.[this.mode];
     const getTooltip = badge ? undefined : modeRule?.getTooltip;
     const appearance = rule.appearance?.(value, badge);
     const text = rule.formatText?.(this.context) ?? formatCellText(this.context, appearance?.text);
@@ -113,6 +117,10 @@ export default defineComponent({
         </CountValue>
       );
     }
+
+    const item =
+      placement === 'item' && modeRule?.renderItem?.(value, row, field, { ellipsisMode: this.ellipsisMode, rowId });
+    if (item) return item;
 
     const columnTag = placement === 'column' && rule.columnAsTag;
     const canOpenDetail = !badge && modeRule?.canOpenDetail?.(this.context);

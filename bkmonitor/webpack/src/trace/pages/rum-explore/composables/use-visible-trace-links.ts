@@ -59,6 +59,11 @@ export function useVisibleTraceLinks({ active, bizId, scrollRoot }: VisibleTrace
   const observedRows = new Map<Element, string>();
   /** 当前滚动容器的行可见性观察器。 */
   let observer: IntersectionObserver | null = null;
+  /**
+   * 观察器轮次，重建或断开后递增。
+   * Zone.js 会替换 IntersectionObserver 构造器，回调携带的是内部原生实例而非业务侧实例，不能按引用判断新旧。
+   */
+  let observerToken = 0;
   /** 当前检索轮次的中断控制器，同时防止队列被并发消费。 */
   let request: AbortController | null = null;
   /** 等待中的定时重试，清空后允许继续检索。 */
@@ -131,12 +136,12 @@ export function useVisibleTraceLinks({ active, bizId, scrollRoot }: VisibleTrace
   /**
    * @description 将进入视口且尚未入队的 Trace ID 加入检索队列。
    * @param {IntersectionObserverEntry[]} entries 本次可见性变化的行
-   * @param {IntersectionObserver} source 发出回调的观察器，用于识别重建前排队的回调
+   * @param {number} token 发出回调的观察器轮次，用于识别重建前排队的回调
    * @returns {void}
    */
-  function handleIntersect(entries: IntersectionObserverEntry[], source: IntersectionObserver) {
-    // 观察器重建后，已排队的旧回调仍可能到达。
-    if (source !== observer || !toValue(active)) return;
+  function handleIntersect(entries: IntersectionObserverEntry[], token: number) {
+    // 观察器重建或断开后，已排队的旧回调仍可能到达。
+    if (token !== observerToken || !toValue(active)) return;
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       const traceId = observedRows.get(entry.target);
@@ -152,6 +157,7 @@ export function useVisibleTraceLinks({ active, bizId, scrollRoot }: VisibleTrace
    * @returns {void}
    */
   function disconnectObserver() {
+    observerToken += 1;
     observer?.disconnect();
     observer = null;
   }
@@ -168,7 +174,8 @@ export function useVisibleTraceLinks({ active, bizId, scrollRoot }: VisibleTrace
     const root = toValue(scrollRoot) ?? null;
     if (observer?.root === root) return;
     disconnectObserver();
-    observer = new IntersectionObserver(handleIntersect, { root });
+    const token = observerToken;
+    observer = new IntersectionObserver(entries => handleIntersect(entries, token), { root });
     for (const row of observedRows.keys()) observer.observe(row);
   }
 

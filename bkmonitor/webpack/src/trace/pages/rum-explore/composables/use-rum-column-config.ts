@@ -29,6 +29,7 @@ import { get, useDebounceFn } from '@vueuse/core';
 
 import {
   DEFAULT_COLUMN_WIDTH,
+  DEFAULT_MAX_COLUMN_WIDTH,
   DEFAULT_MIN_COLUMN_WIDTH,
   isRumFieldSortable,
   RUM_FIELD_DEFAULT_COLUMN_WIDTH,
@@ -151,6 +152,7 @@ export const useRumColumnConfig = (opts: {
    */
   const baseColumns = computed<BaseTableColumn[]>(() => {
     const { leftFixedColumns, minWidth, widthMap } = get(layoutPreset) ?? {};
+    const columnMinWidth = minWidth ?? DEFAULT_MIN_COLUMN_WIDTH;
     const columns: BaseTableColumn[] = displayFields.value
       .map(name => fieldMap.value.get(name))
       .filter(Boolean)
@@ -158,8 +160,12 @@ export const useRumColumnConfig = (opts: {
         colKey: field.name,
         width: fieldsWidthConfig.value[field.name] ?? widthMap?.[field.name] ?? getDefaultColumnWidth(field),
         fixed: leftFixedColumns?.has(field.name) ? 'left' : undefined,
-        minWidth: minWidth ?? DEFAULT_MIN_COLUMN_WIDTH,
+        minWidth: columnMinWidth,
         resizable: true,
+        resize: {
+          minWidth: columnMinWidth,
+          maxWidth: DEFAULT_MAX_COLUMN_WIDTH,
+        },
         sorter: isRumFieldSortable(field),
       }));
     return columns;
