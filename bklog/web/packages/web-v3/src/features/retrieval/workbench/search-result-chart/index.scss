@@ -1,8 +1,9 @@
 .bklog-v2-echarts-container {
   position: relative;
   overflow: hidden;
-  background-color: var(--td-bg-color-container);
   padding-left: 15px;
+  background-color: var(--td-bg-color-container);
+  border-top-right-radius: var(--bklog-standard-control-radius);
 
   &.is-fold {
     height: 36px;
@@ -109,8 +110,7 @@
         .title-name {
           height: 20px;
           overflow: hidden;
-          font-family: MicrosoftYaHei-Bold, sans-serif;
-          font-weight: 700;
+          font-weight: 500;
           line-height: 20px;
           color: var(--td-text-color-primary);
           text-overflow: ellipsis;

@@ -959,7 +959,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
 
       .favorite-count {
         font-size: 12px;
-        font-weight: 700;
+        font-weight: 500;
         color: #a3b1cc;
       }
 

@@ -32,16 +32,80 @@
     }
 
     .search-bar-row > .search-btn {
-      width: 74px;
-      max-width: 74px;
+      width: 48px;
+      max-width: 48px;
       border-radius: 4px;
       margin-left: 12px;
       overflow: hidden;
     }
 
-    .is-sticky-top & {
+    &.is-normal-retrieve {
+      border-radius: var(--bklog-standard-control-radius);
+      box-shadow: var(--bklog-card-hover-shadow);
+
+      .search-bar-container {
+        border: none;
+        overflow: hidden;
+        border-radius: var(--bklog-standard-control-radius) 0 0 var(--bklog-standard-control-radius);
+
+        .search-options {
+          overflow: hidden;
+          border-right: var(--bklog-border-width) solid var(--bk-border-weak);
+          border-radius: var(--bklog-standard-control-radius) 0 0 var(--bklog-standard-control-radius);
+        }
+
+        .search-input {
+          border-radius: 0;
+        }
+      }
+
+      .search-bar-row > .search-btn {
+        margin-left: 0;
+        border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
+      }
+
+      &:has(.filter-container-wrap) {
+        .search-bar-container {
+          border-end-start-radius: 0;
+        }
+
+        .search-options {
+          border-end-start-radius: 0;
+        }
+
+        .search-bar-row > .search-btn {
+          border-end-end-radius: 0;
+        }
+
+        .filter-container-wrap {
+          border-top: var(--bklog-border-width) solid var(--bk-border-weak);
+          border-radius: 0 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius);
+          box-shadow: none;
+        }
+      }
+    }
+
+    .is-sticky-top &,
+    &.is-sticky-top {
+      border-start-start-radius: 0;
+      border-start-end-radius: 0;
+
       .search-bar-row {
-        background: #fff;
+        background: var(--bklog-surface);
+      }
+
+      &.is-normal-retrieve {
+        .search-bar-container {
+          border-start-start-radius: 0;
+        }
+
+        .search-options {
+          border-start-start-radius: 0;
+        }
+
+        .search-bar-row > .search-btn {
+          border-start-end-radius: 0;
+        }
       }
     }
   }
@@ -159,7 +223,7 @@
         }
 
         &.items .disabled {
-          color: #dcdee5;
+          color: var(--bk-text-disabled);
           cursor: not-allowed;
         }
 
@@ -236,6 +300,11 @@
             color: #4d4f56;
             cursor: pointer;
             border-radius: 2px;
+
+            &.disabled {
+              color: var(--bk-text-disabled);
+              cursor: not-allowed;
+            }
 
             &:hover {
               background: #eaebf0;

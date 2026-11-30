@@ -10,6 +10,8 @@ const tableFilterIcon = () => h('i', { class: 'bk-icon icon-funnel filter-icon' 
 export function createApplicationControlConfig(locale: GlobalConfigProvider): GlobalConfigProvider {
   return {
     ...locale,
+    // TDesign ripple paints a gray overlay on every click. MagicBox buttons do not.
+    animation: { include: ['expand', 'fade'], exclude: ['ripple'] },
     form: { requiredMark: true, requiredMarkPosition: 'left', ...locale.form },
     drawer: { closeOnEscKeydown: true, closeOnOverlayClick: true, ...locale.drawer },
     table: { size: 'medium', hideSortTips: false, ...locale.table, filterIcon: tableFilterIcon },

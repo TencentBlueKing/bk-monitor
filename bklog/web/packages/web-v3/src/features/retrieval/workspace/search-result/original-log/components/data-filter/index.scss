@@ -1,9 +1,9 @@
 @use '../../../../../../../shared/styles/theme/components/contracts' as bklogControls;
 .filter-bar-main {
   // Match the source toolbar's text metrics without changing the global theme.
-  --td-font-family: pingFang-SC, 'Microsoft Yahei', Helvetica, Aria, sans-serif;
+  --td-font-family: 'PingFang SC', 'Microsoft Yahei', Helvetica, Aria, sans-serif;
   width: 100%;
-  font-family: pingFang-SC, 'Microsoft Yahei', Helvetica, Aria, sans-serif;
+  font-family: 'PingFang SC', 'Microsoft Yahei', Helvetica, Aria, sans-serif;
 
   .filter-item-top {
     width: 100%;
@@ -142,7 +142,7 @@
   }
 
   .context-highlight-tag {
-    font-family: pingFang-SC, 'Microsoft Yahei', Helvetica, Aria, sans-serif;
+    font-family: 'PingFang SC', 'Microsoft Yahei', Helvetica, Aria, sans-serif;
     height: 22px;
     padding: 0 5px;
     margin: 2px 5px 2px 0;

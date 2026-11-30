@@ -1,14 +1,11 @@
-@use 'sass:color';
+@mixin scroller($backgroundColor: var(--bk-border-weak), $width: 4px, $trackColor: transparent) {
+  scrollbar-width: thin;
+  scrollbar-color: #{$backgroundColor} #{$trackColor};
 
-@mixin scroller($backgroundColor: #ddd, $width: 4px, $trackColor: null) {
   &::-webkit-scrollbar {
     width: $width;
-    height: 8px;
-    @if $trackColor == null {
-      background-color: color.adjust($backgroundColor, $lightness: 80%);
-    } @else {
-      background-color: $trackColor;
-    }
+    height: $width;
+    background-color: $trackColor;
   }
 
   &::-webkit-scrollbar-thumb {

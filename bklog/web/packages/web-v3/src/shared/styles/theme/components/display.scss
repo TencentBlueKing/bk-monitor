@@ -1659,13 +1659,33 @@
   }
 }
 
-:root .t-table.add-field-table .t-table__header > tr > th:not([rowspan]) {
-  height: var(--bklog-table-header-medium);
-  padding-inline: var(--bklog-space-16);
+:root .t-table.add-field-table {
+  --td-radius-default: var(--bklog-standard-control-radius);
+  --td-component-border: var(--bk-border-strong);
+  --bklog-table-cell-padding-inline: var(--bklog-space-12);
+
+  > .t-table__content {
+    overflow: hidden;
+    border-color: var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+  }
 }
 
-:root:not([theme-mode='dark']) .t-table.add-field-table .t-table__header > tr > th {
-  background-color: var(--bklog-surface-subtle);
+:root .t-table.add-field-table .t-table__header > tr > th:not([rowspan]) {
+  height: var(--bklog-table-header-medium);
+  padding-inline: var(--bklog-space-12);
+}
+
+:root:not([theme-mode='dark']) .t-table.add-field-table {
+  .t-table__header > tr > th {
+    background-color: var(--bk-bg-weak);
+    border-color: var(--bk-border-strong);
+  }
+
+  .t-table__body td,
+  .t-table__header th {
+    border-left-color: var(--bk-border-strong);
+  }
 }
 
 // Virtual tables own their estimated row height. Ordinary cells may grow with their contents.

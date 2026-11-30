@@ -801,7 +801,7 @@ export default {
 
 .table-title {
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .search-history {
@@ -867,7 +867,7 @@ export default {
 
 .progress-text {
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--td-text-color-link);
   white-space: nowrap;
 }

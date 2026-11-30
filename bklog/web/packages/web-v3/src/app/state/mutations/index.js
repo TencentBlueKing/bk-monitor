@@ -312,8 +312,10 @@ export function updateSpace(state, spaceUid) {
 
 export function updateMySpaceList(state, spaceList) {
   state.mySpaceList = normalizeSpaceList(spaceList);
-  const demoId = String(window.DEMO_BIZ_ID);
-  const demoProject = state.mySpaceList.find((item) => `${item.bk_biz_id}` === demoId);
+  const demoId = String(window.DEMO_BIZ_ID ?? '').trim();
+  const demoProject = demoId
+    ? state.mySpaceList.find((item) => [`${item.bk_biz_id}`, `${item.space_id}`, `${item.id}`].includes(demoId))
+    : undefined;
   state.demoUid = demoProject ? demoProject.space_uid : '';
 }
 

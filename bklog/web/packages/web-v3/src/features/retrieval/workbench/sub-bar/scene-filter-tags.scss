@@ -13,7 +13,7 @@
     height: 22px;
     line-height: 22px;
     padding: 0 8px;
-    background-color: var(--td-bg-color-component);
+    background-color: var(--bklog-surface-subtle);
     border-radius: 4px;
     font-size: 12px;
     color: var(--td-text-color-primary);
@@ -86,7 +86,7 @@
     height: 22px;
     line-height: 22px;
     padding: 0 8px;
-    background-color: var(--td-bg-color-component);
+    background-color: var(--bklog-surface-subtle);
     border-radius: 4px;
     font-size: 12px;
     color: var(--td-text-color-primary);
@@ -104,11 +104,12 @@
 }
 
 .tippy-box[data-theme='scene-filter-summary'] {
-  color: var(--td-text-color-primary);
-  background: var(--td-bg-color-container);
-  border: var(--bklog-border-width) solid var(--td-component-stroke);
+  overflow: hidden;
+  color: var(--bk-text-body);
+  background: var(--bklog-surface);
+  border: var(--bklog-border-width) solid var(--bk-border-strong);
   border-radius: var(--bklog-standard-control-radius);
-  box-shadow: var(--td-shadow-2);
+  box-shadow: var(--bklog-shadow-popup);
 
   .tippy-content { padding: 0; }
   .scene-filter-tags-tips-panel { display: flex; }

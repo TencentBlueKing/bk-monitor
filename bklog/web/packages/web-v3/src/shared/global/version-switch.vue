@@ -42,9 +42,9 @@
     width: 90px;
     height: 100%;
     font-size: 12px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
-    background: #ffffff;
+    background: var(--bklog-surface);
 
     span {
       margin-right: 6px;

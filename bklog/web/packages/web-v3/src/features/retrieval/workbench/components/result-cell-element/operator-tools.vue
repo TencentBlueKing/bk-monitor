@@ -455,7 +455,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         }
 
         .ai-label {
-          font-weight: 600;
+          font-weight: 500;
           color: transparent;
           background: linear-gradient(118deg, #235dfa 0%, #e28bed 100%);
           background-clip: text;

@@ -17,11 +17,19 @@
   background: #fff;
   display: flex;
   flex-direction: column;
-  margin: 0 8px;
+  margin: 0 var(--bklog-space-8);
   padding: 0 12px;
   border-radius: 4px;
 
   .is-sticky-top & {
+    margin: 0;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+
+    .fix-search-bar {
+      width: 100%;
+    }
+
     .query-hint-bar {
       right: 7px;
     }

@@ -28,6 +28,19 @@
   line-height: calc(var(--bklog-space-24) + var(--bklog-space-4));
 }
 
+:root .t-drawer__header {
+  font-size: var(--bklog-font-large);
+  font-weight: 400;
+  line-height: 24px;
+  color: var(--bk-text-strong);
+
+  .t-button {
+    font-size: var(--bklog-font-body);
+    font-weight: 400;
+    line-height: var(--bklog-line-height-body);
+  }
+}
+
 :root .bklog-info-box {
   max-inline-size: calc(100vw - 2 * var(--bklog-space-16));
 
@@ -215,7 +228,7 @@
 }
 
 :root:not([theme-mode='dark']) [data-tippy-root] :is([data-theme='bklog-basic-light'], [data-theme='bklog-light']) {
-  border-radius: var(--bklog-panel-radius);
+  border-radius: var(--bklog-standard-control-radius);
 }
 
 

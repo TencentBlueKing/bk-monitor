@@ -9,12 +9,12 @@
             width: 44px;
             height: 20px;
             line-height: 20px;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
             margin: 0 2px;
 
             &:hover {
-                background: #E1ECFF;
-                color: #3A84FF;
+                background: var(--bklog-brand-tint);
+                color: var(--bklog-brand-primary);
             }
 
             i {
@@ -46,10 +46,10 @@
     width: 1px;
     height: 14px;
     transform: scaleX(-1);
-    background: #DCDEE5;
+    background: var(--bklog-panel-divider);
 }
 
 .bk-dropdown-menu .bk-dropdown-content li :hover {
-    background: #E1ECFF !important;
-    color: #3A84FF;
+    background: var(--bklog-brand-tint) !important;
+    color: var(--bklog-brand-primary);
 }

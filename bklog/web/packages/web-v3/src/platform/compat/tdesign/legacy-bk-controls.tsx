@@ -48,6 +48,13 @@ import BkSearchSelect from '@/shared/ui/bk-search-select';
 import BkTagInput from '@/shared/ui/bk-tag-input';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { overlayRegistry } from '@/shared/global/overlay/overlay-registry.js';
+import forbidden from '@/shared/assets/exception/403.svg';
+import notFound from '@/shared/assets/exception/404.svg';
+import serverError from '@/shared/assets/exception/500.svg';
+import building from '@/shared/assets/exception/building.svg';
+import empty from '@/shared/assets/exception/empty.svg';
+import searchEmpty from '@/shared/assets/exception/search-empty.svg';
+import login from '@/shared/assets/exception/login.svg';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 
 const mode3 = { compatConfig: { MODE: 3 } };
@@ -955,6 +962,17 @@ const BK_EXCEPTION_TEXT: Record<string, string> = {
   building: '建设中',
 };
 
+const BK_EXCEPTION_IMAGE: Record<string, string> = {
+  empty,
+  'search-empty': searchEmpty,
+  login,
+  403: forbidden,
+  404: notFound,
+  500: serverError,
+  503: serverError,
+  building,
+};
+
 const BkException = defineComponent({
   name: 'bk-exception',
   inheritAttrs: false,
@@ -982,10 +1000,19 @@ const BkException = defineComponent({
         {
           ...attrs,
           class: ['bk-exception', `bk-exception-${scene}`, attrs.class],
+          'data-bklog-exception-layout': 'illustrated',
           type: BK_EXCEPTION_TYPE[props.type] || 'empty',
           size: scene === 'page' ? 'large' : 'medium',
         },
-        { title: () => title },
+        {
+          image: () =>
+            h('img', {
+              src: BK_EXCEPTION_IMAGE[props.type] || empty,
+              class: 'exception-image',
+              alt: '',
+            }),
+          title: () => title,
+        },
       );
     };
   },

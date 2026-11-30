@@ -15,24 +15,24 @@
     line-height: 26px;
     font-size: 12px;
     text-align: center;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     cursor: pointer;
     .tab-icon {
       font-size: 14px;
       margin-right: 4px;
-      color: #4d4f56;
+      color: inherit;
     }
     &.active {
-      background: #ffffff;
+      background: var(--bklog-surface);
       box-shadow: 0 1px 2px 0 #00000014;
       border-radius: 2px;
-      color: #313238;
+      color: var(--bklog-brand-primary);
     }
     .tab-count {
       font-family: RobotoMono-Medium;
       font-weight: 500;
       font-size: 12px;
-      color: #a3b1cc;
+      color: var(--bk-text-caption);
       margin-left: 4px;
     }
   }

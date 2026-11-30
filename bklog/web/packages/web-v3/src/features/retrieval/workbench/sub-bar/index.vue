@@ -55,7 +55,12 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       type: Boolean,
       default: true,
     },
+    isFavoriteShown: {
+      type: Boolean,
+      default: false,
+    },
   });
+  const emit = defineEmits(['toggle-favorite']);
   const route = useRoute();
   const router = useRouter();
   const store = useApplicationStore();
@@ -432,14 +437,23 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 </script>
 <template>
   <div class="subbar-container">
+    <div
+      v-if="props.showFavorites && !isMonitorTraceComponent"
+      class="collection-box"
+      :class="{ active: props.isFavoriteShown }"
+      @click="emit('toggle-favorite')"
+    >
+      <span class="bklog-icon bklog-shoucangjia"></span>
+    </div>
+    <span
+      v-if="props.showFavorites && !isMonitorTraceComponent"
+      class="custom-border"
+    />
     <RetrieveTypeSwitch
       v-if="isSceneRetrieveEnabled"
       :style="{ margin: `0 ${retrieveType === RetrieveType.Normal ? 8 : 0}px 0 8px` }"
     />
-    <div
-      :style="{ 'margin-left': props.showFavorites ? '4px' : '0' }"
-      class="box-biz-select"
-    >
+    <div class="box-biz-select">
       <IndexSetChoice
         v-if="retrieveType === RetrieveType.Normal"
         width="100%"
@@ -465,7 +479,6 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       class="box-right-option"
     >
       <TimeSetting ref="timeSettingRef" />
-      <span class="custom-border" />
       <AutoRefresh class="custom-border-right" />
       <ShareLink v-if="!isExternal" />
       <FieldSetting
@@ -494,7 +507,6 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       </div>
       <VersionSwitch
         v-if="!isSceneMode"
-        style="border-left: 1px solid #eaebf0"
         version="v2"
       />
     </div>
@@ -503,11 +515,27 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 <style lang="scss">
 @use './index.scss' as *;
   .box-right-option {
+    > * {
+      position: relative;
+    }
+
+    > * + *::before {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      width: 1px;
+      height: 14px;
+      pointer-events: none;
+      content: '';
+      background: var(--bk-border-strong);
+      transform: translateY(-50%);
+    }
+
     .more-setting {
       height: 100%;
 
       &:hover {
-        background: #f5f7fa;
+        background: var(--bklog-surface-hover);
       }
     }
 
@@ -516,26 +544,18 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       align-items: center;
       height: 100%;
       line-height: 20px;
-      border-right: 1px solid #eaebf0;
 
       &:hover {
-        background: #f5f7fa;
+        background: var(--bklog-surface-hover);
       }
 
       &.query-params-wrap {
-        .__bk_date_picker__ {
-          color: #4d4f56;
+        .bkdp.bkdp-trigger {
+          color: var(--bklog-standard-control-text);
 
-          .date-icon {
-            color: #4d4f56;
-          }
-
-          .date-content {
-            padding: 0;
-
-            & > svg {
-              fill: #4d4f56;
-            }
+          .bkdp-content > svg {
+            color: inherit;
+            fill: currentColor;
           }
         }
       }

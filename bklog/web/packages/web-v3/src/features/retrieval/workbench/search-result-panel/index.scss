@@ -1,5 +1,6 @@
 .search-result-panel {
-  background-color: #fff;
+  background-color: var(--bklog-surface);
+  border-top-right-radius: var(--bklog-standard-control-radius);
 
   &.flex {
     position: relative;
@@ -16,7 +17,6 @@
       &.is-show {
         top: 0;
         height: calc(100vh - var(--offset-search-bar) - var(--header-height) - 100px);
-        transform: translateX(-8px);
       }
 
       &.is-close {
@@ -34,11 +34,12 @@
     .split-line {
       width: 100%;
       margin: 0;
-      border-bottom: var(--bklog-border-width) solid var(--td-component-stroke);
+      border-bottom: var(--bklog-border-width) solid var(--bk-border-weak);
     }
 
     .search-result-content {
       position: relative;
+      border-top-right-radius: var(--bklog-standard-control-radius);
 
       @keyframes bklog-skeleton-shimmer {
         100% {
@@ -63,7 +64,8 @@
         position: relative;
         width: 100%;
         overflow: hidden;
-        background: #fff;
+        background: var(--bklog-surface);
+        border-top-right-radius: var(--bklog-standard-control-radius);
         transition: height .2s ease;
 
         &.is-fold {
