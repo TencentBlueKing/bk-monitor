@@ -7,40 +7,42 @@
 
   // Mixin: 基础 light 样式
   @mixin bklog-basic-light-theme {
-    border: var(--bklog-border-width) solid var(--td-component-stroke);
-    border-radius: var(--bklog-panel-radius);
-    box-shadow: var(--bklog-shadow-popup, var(--td-shadow-2));
-    color: var(--td-text-color-primary);
-    background-color: var(--td-bg-color-container);
+    overflow: hidden;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
 
     .tippy-content {
       padding: 0;
     }
 
     .tippy-arrow {
-      color: var(--td-bg-color-container);
+      color: var(--bklog-surface);
 
       &::after {
-        background-color: var(--td-bg-color-container);
-        box-shadow: var(--bklog-shadow-popup, var(--td-shadow-2));
+        background-color: var(--bklog-surface);
+        box-shadow: var(--bklog-shadow-popup);
       }
     }
   }
 
   // Mixin: 基础 dark 样式
   @mixin bklog-basic-dark-theme {
-    border: var(--bklog-border-width) solid var(--td-component-stroke);
-    border-radius: var(--bklog-panel-radius);
-    box-shadow: var(--bklog-shadow-popup, var(--td-shadow-2));
-    color: var(--td-text-color-anti);
-    background-color: var(--bklog-tooltip-surface, var(--td-gray-color-13));
+    overflow: hidden;
+    color: var(--bk-text-reverse);
+    background-color: var(--bklog-tooltip-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
 
     .tippy-arrow {
-      color: var(--bklog-tooltip-surface, var(--td-gray-color-13));
+      color: var(--bklog-tooltip-surface);
 
       &::after {
-        background-color: var(--bklog-tooltip-surface, var(--td-gray-color-13));
-        box-shadow: var(--bklog-shadow-popup, var(--td-shadow-2));
+        background-color: var(--bklog-tooltip-surface);
+        box-shadow: var(--bklog-shadow-popup);
       }
     }
   }
@@ -65,5 +67,10 @@
   [data-theme='bklog-dark'] {
     @include bklog-basic-dark-theme;
     padding: var(--bklog-space-8) var(--bklog-space-12);
+  }
+
+  .tippy-box:has(.auto-refresh-popover-content) {
+    overflow: hidden;
+    border-radius: var(--bklog-standard-control-radius);
   }
 }

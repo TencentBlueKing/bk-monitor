@@ -848,10 +848,30 @@ import { set } from "@/shared/lib/reactivity";
       }
 
       .ui-query-options {
-        border-radius: 2px;
+        border-radius: var(--bklog-panel-radius);
 
         .ui-query-option-footer {
-          border-radius: 0 0 2px 2px;
+          border-radius: 0 0 var(--bklog-panel-radius) var(--bklog-panel-radius);
+        }
+      }
+    }
+
+    &[data-theme='log-light']:has(.ui-query-options) {
+      box-sizing: border-box;
+      overflow: hidden;
+      color: var(--bk-text-body);
+      background-color: var(--bklog-surface);
+      border: var(--bklog-border-width) solid var(--bk-border-strong);
+      border-radius: var(--bklog-panel-radius);
+      box-shadow: var(--bklog-shadow-popup);
+      transform: none;
+
+      .tippy-arrow {
+        color: var(--bklog-surface);
+
+        &::after {
+          background-color: var(--bklog-surface);
+          box-shadow: var(--bklog-shadow-popup);
         }
       }
     }
@@ -880,6 +900,14 @@ import { set } from "@/shared/lib/reactivity";
         }
       }
     }
+  }
+
+  [data-tippy-root].bklog-condition-values-popup .tippy-box[data-theme='log-light'] {
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
   }
 
   .bk-tooltip-content {

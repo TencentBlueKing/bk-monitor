@@ -23,7 +23,7 @@
       <template #content>
         <div class="query-history-content" data-testid="query-history-content">
           <div class="input-box">
-            <TInput v-model="searchInput" clearable :placeholder="$t('请输入关键字')" class="search-input">
+            <TInput v-model="searchInput" clearable :placeholder="$t('请输入关键字')" class="search-input bklog-input--underline">
               <template #prefix-icon><span class="bklog-icon bklog-shoudongchaxun"></span></template>
             </TInput>
           </div>
@@ -115,8 +115,12 @@ const formatTime = (value: string) => dayjs(value).format('YYYY-MM-DD HH:mm:ssZZ
 </script>
 <style lang="scss">
 @use './query-history.scss' as *;
-.query-history-content .search-input .t-input {
-  border-color: transparent transparent var(--bklog-brand-primary, #3a84ff);
+.query-history-content .search-input.bklog-input--underline .t-input,
+.query-history-content .search-input.bklog-input--underline .t-input:is(:hover, :focus-within, .t-input--focused, .t-is-focused) {
+  border-width: 0 0 var(--bklog-border-width);
+  border-color: transparent transparent var(--bklog-brand-primary);
+  border-radius: var(--bklog-radius-none);
+  background-color: transparent;
   box-shadow: none;
 }
 .query-history-content .item-text {

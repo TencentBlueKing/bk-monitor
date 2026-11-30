@@ -8,6 +8,7 @@
   display: flex;
   width: 100%;
   height: 100%;
+  background: var(--bk-bg-page);
 
   .v3-bklog-content {
     display: flex;
@@ -16,6 +17,7 @@
     height: 100%;
     overflow-x: hidden;
     overflow-y: auto;
+    background: var(--bk-bg-page);
   }
 
   .search-result-panel {
@@ -144,7 +146,7 @@
     line-height: normal;
     color: var(--td-text-color-primary);
     font-size: 22px;
-    font-weight: 700;
+    font-weight: 500;
     margin-bottom: 24px;
   }
 

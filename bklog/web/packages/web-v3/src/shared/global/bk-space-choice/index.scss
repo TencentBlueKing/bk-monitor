@@ -11,7 +11,7 @@
     align-items: center;
     height: 32px;
     padding: 0 4px 0 8px;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     &-name {
       position: relative;
@@ -173,7 +173,7 @@
       .t-input {
         background-color: var(--bklog-navigation-header-surface, #192133);
         border: 0;
-        border-bottom: 1px solid rgba(240, 241, 245, 0.16);
+        border-bottom: 1px solid var(--bklog-navigation-divider);
         border-radius: 0;
         box-shadow: none;
       }
@@ -207,19 +207,20 @@
       }
 
       .t-input:focus-within {
-        border-bottom-color: #434e68;
+        border-bottom-color: rgba(255, 255, 255, 0.14);
         box-shadow: none;
       }
     }
 
     &-extension {
       display: flex;
+      flex-shrink: 0;
       padding: 10px 0;
       font-size: 12px;
       color: var(--bklog-navigation-selector-text, #c3d0e7);
       cursor: pointer;
       background-color: var(--bklog-navigation-selector-surface, #323c53);
-      border-top: 1px solid #434e68;
+      border-top: 1px solid var(--bklog-navigation-divider);
 
       &-item {
         flex-grow: 1;
@@ -231,7 +232,7 @@
         }
 
         &:first-child {
-          border-right: 1px solid #434e68;
+          border-right: 1px solid var(--bklog-navigation-divider);
         }
 
         &:last-child {
@@ -252,7 +253,7 @@
     max-width: 20px;
     height: 20px;
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 500;
     color: #fff;
     background: #a09e21;
     border-radius: 2px;
@@ -398,7 +399,7 @@
   align-items: center;
   padding: 8px 0;
   margin: 0 12px;
-  border-bottom: 1px solid #434e68;
+  border-bottom: 1px solid var(--bklog-navigation-divider);
 
   .space-type-item {
     display: flex;

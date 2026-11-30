@@ -240,6 +240,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
             :loading="activeIndex === index && isRequesting"
             :placeholder="$t('请选择 或 输入')"
             :bdi-dir="textDir"
+            border-color="var(--bk-border-strong)"
             max-width="460px"
             @focus="() => handleChoiceFocus(index)"
             @blur="() => handleChoiceBlur(index)"
@@ -269,7 +270,8 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
     align-items: center;
     padding: 0 10px 0px 10px;
     background: #ffffff;
-    border-radius: 0 0 2px 2px;
+    border-top: var(--bklog-border-width) solid var(--bk-border-weak);
+    border-radius: 0 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius);
     box-shadow: 0 2px 4px 0 #19192914;
 
     .filter-setting-btn {
@@ -283,7 +285,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
     .empty-tips {
       font-size: 12px;
-      color: #979ba5;
+      color: var(--bk-text-disabled);
     }
   }
 
@@ -324,11 +326,11 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       color: #313238;
       white-space: nowrap;
       text-overflow: ellipsis;
-      border-top-left-radius: 3px;
-      border-bottom-left-radius: 3px;
-      border-left: 1px solid #dbdde1;
-      border-top: 1px solid #dbdde1;
-      border-bottom: 1px solid #dbdde1;
+      border-top-left-radius: var(--bklog-standard-control-radius);
+      border-bottom-left-radius: var(--bklog-standard-control-radius);
+      border-left: var(--bklog-border-width) solid var(--bk-border-strong);
+      border-top: var(--bklog-border-width) solid var(--bk-border-strong);
+      border-bottom: var(--bklog-border-width) solid var(--bk-border-strong);
       line-height: 32px;
       height: 32px;
       border-right: none;
@@ -339,8 +341,8 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       width: auto;
       height: 32px;
       border: none;
-      border-top: 1px solid #dbdde1;
-      border-bottom: 1px solid #dbdde1;
+      border-top: var(--bklog-border-width) solid var(--bk-border-strong);
+      border-bottom: var(--bklog-border-width) solid var(--bk-border-strong);
       border-left: none;
       border-right: none;
       border-radius: 0;
@@ -401,18 +403,22 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       border-left: none;
       border-radius: 0;
 
+      :deep(ul.bklog-tag-choice-input::after) {
+        color: var(--bk-text-disabled);
+      }
+
       &:not(.is-focus) {
-        border-top-right-radius: 3px;
-        border-bottom-right-radius: 3px;
-        border-right: 1px solid #dbdde1;
-        border-top: 1px solid #dbdde1;
-        border-bottom: 1px solid #dbdde1;
+        border-top-right-radius: var(--bklog-standard-control-radius);
+        border-bottom-right-radius: var(--bklog-standard-control-radius);
+        border-right: var(--bklog-border-width) solid var(--bk-border-strong);
+        border-top: var(--bklog-border-width) solid var(--bk-border-strong);
+        border-bottom: var(--bklog-border-width) solid var(--bk-border-strong);
       }
 
       &.is-focus {
-        border-top-right-radius: 3px;
-        border-top: 1px solid #3a84ff;
-        border-bottom: 1px solid #3a84ff;
+        border-top-right-radius: var(--bklog-standard-control-radius);
+        border-top: var(--bklog-border-width) solid #3a84ff;
+        border-bottom: var(--bklog-border-width) solid #3a84ff;
 
         &.is-ellipsis {
           border-bottom-color: transparent;
@@ -441,9 +447,9 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       > div {
         &:last-child {
           &:not(.is-choice-active) {
-            border-top-right-radius: 3px;
-            border-bottom-right-radius: 3px;
-            border-right: 1px solid #3a84ff;
+            border-top-right-radius: var(--bklog-standard-control-radius);
+            border-bottom-right-radius: var(--bklog-standard-control-radius);
+            border-right: var(--bklog-border-width) solid #3a84ff;
             padding-right: 4px;
           }
         }
@@ -453,9 +459,9 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
     > div {
       &:last-child {
         &:not(.value-select) {
-          border-top-right-radius: 3px;
-          border-bottom-right-radius: 3px;
-          border-right: 1px solid #dbdde1;
+          border-top-right-radius: var(--bklog-standard-control-radius);
+          border-bottom-right-radius: var(--bklog-standard-control-radius);
+          border-right: var(--bklog-border-width) solid var(--bk-border-strong);
           padding-right: 4px;
         }
       }

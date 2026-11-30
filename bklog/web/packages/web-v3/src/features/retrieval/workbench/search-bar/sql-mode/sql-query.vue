@@ -94,6 +94,20 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
     return refEditorParent.value?.contains(e.target) ?? false;
   };
 
+  const syncSqlSuggestWidth = (popper, reference) => {
+    if (!popper || !reference?.getBoundingClientRect) {
+      return;
+    }
+
+    const row = reference.closest?.('.search-bar-row');
+    const btn = row?.querySelector(':scope > .search-btn');
+    const rightEdge = btn ?? row ?? reference;
+    const width = Math.round(rightEdge.getBoundingClientRect().right - reference.getBoundingClientRect().left);
+    if (width > 0) {
+      popper.style.setProperty('width', `${width}px`);
+    }
+  };
+
   const { modelValue, delayShowInstance, getTippyInstance, handleContainerClick, hideTippyInstance } = useFocusInput(
     props,
     {
@@ -111,27 +125,37 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
         hideOnClick: false,
         appendTo: props.popupAppendToBody ? document.body : undefined,
         zIndex: props.popupAppendToBody ? window.__bk_zIndex_manager?.nextZIndex?.() : undefined,
-        popperOptions: props.popupAppendToBody
-          ? {
-              strategy: 'fixed',
-              modifiers: [
-                {
-                  name: 'preventOverflow',
-                  options: {
-                    boundary: document.body,
-                    padding: 8,
+        popperOptions: {
+          ...(props.popupAppendToBody ? { strategy: 'fixed' } : {}),
+          modifiers: [
+            ...(props.popupAppendToBody
+              ? [
+                  {
+                    name: 'preventOverflow',
+                    options: {
+                      boundary: document.body,
+                      padding: 8,
+                    },
                   },
-                },
-                {
-                  name: 'flip',
-                  options: {
-                    boundary: document.body,
-                    padding: 8,
+                  {
+                    name: 'flip',
+                    options: {
+                      boundary: document.body,
+                      padding: 8,
+                    },
                   },
-                },
-              ],
-            }
-          : undefined,
+                ]
+              : []),
+            {
+              name: 'sqlSuggestMatchQueryButton',
+              enabled: true,
+              phase: 'beforeWrite',
+              fn: ({ state }) => {
+                syncSqlSuggestWidth(state.elements.popper, state.elements.reference);
+              },
+            },
+          ],
+        },
       },
       onShowFn: instance => {
         emit('popup-change', { isShow: true });
@@ -141,7 +165,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
         }
 
         if (refSqlQueryOption.value?.beforeShowndFn?.()) {
-          instance.popper?.style.setProperty('width', '100%');
+          syncSqlSuggestWidth(instance.popper, instance.reference);
           return true;
         }
 
@@ -389,7 +413,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
       font-family: 'Roboto Mono', Consolas, Menlo, Courier, monospace;
       font-size: 12px;
       line-height: 30px;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
       pointer-events: none;
       transform: translateY(-50%);
 
@@ -427,7 +451,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
             color: #b17313;
 
             .ͼb {
-              font-weight: bold;
+              font-weight: 500;
               color: #7c609e;
               font-family: RobotoMono-BoldItalic;
               font-style: italic;
@@ -469,21 +493,38 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
 <style lang="scss">
   [data-tippy-root] .tippy-box {
     &[data-theme^='log-light'] {
-      color: #63656e;
-      background-color: #fff;
-      box-shadow: 0 2px 6px 0 #0000001a;
+      color: var(--bk-text-body);
+      background-color: var(--bklog-surface);
+      box-shadow: var(--bklog-shadow-popup);
 
       .tippy-content {
         padding: 0;
       }
 
       .tippy-arrow {
-        color: #fff;
+        color: var(--bklog-surface);
 
         &::after {
-          background-color: #fff;
-          box-shadow: 0 2px 6px 0 #0000001a;
+          background-color: var(--bklog-surface);
+          box-shadow: var(--bklog-shadow-popup);
         }
+      }
+    }
+
+    &[data-theme^='log-light']:has(.sql-query-container) {
+      overflow: hidden;
+      width: 100%;
+      color: var(--bk-text-body);
+      background-color: var(--bklog-surface);
+      border: var(--bklog-border-width) solid var(--bk-border-strong);
+      border-radius: var(--bklog-panel-radius);
+      box-shadow: var(--bklog-shadow-popup);
+
+      .sql-query-container {
+        overflow: hidden;
+        width: 100%;
+        border: 0;
+        border-radius: inherit;
       }
     }
   }

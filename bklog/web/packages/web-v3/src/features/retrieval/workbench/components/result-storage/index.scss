@@ -1,5 +1,6 @@
 .bklog-v3-storage {
   display: flex;
+  gap: var(--bklog-space-8);
   align-items: center;
 
   .switch-label{
@@ -20,7 +21,7 @@
     height: 21px;
     margin-top: 2px;
     cursor: pointer;
-    background-color: var(--td-bg-color-component);
+    background-color: var(--bk-bg-strong);
     border-radius: 50%;
   }
 
@@ -29,8 +30,8 @@
     display: flex;
     align-items: center;
     height: 32px;
-    margin: 0px 12px;
-    background-color: var(--td-bg-color-component);
+    margin: 0;
+    background-color: var(--bk-bg-strong);
     border-radius: 4px;
 
     .sort-time {
@@ -85,7 +86,7 @@
       }
 
       .bklog-shezhi {
-        color: var(--td-text-color-placeholder);
+        color: var(--bk-text-strong);
       }
     }
 
@@ -139,28 +140,39 @@
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    width: min(326px, calc(100vw - 2 * var(--bklog-space-16)));
+    width: min(352px, calc(100vw - 2 * var(--bklog-space-16)));
     max-height: calc(100dvh - 2 * var(--bklog-space-16));
-    padding: 7px 3px;
+    padding: var(--bklog-space-12);
 
     .sort-setting-title {
-      font-size: 14px;
-      color: var(--td-text-color-primary);
-      margin-bottom: 8px;
-      font-weight: bold;
+      margin-bottom: var(--bklog-space-8);
+      font-size: var(--bklog-font-action);
+      font-weight: 500;
+      line-height: var(--bklog-line-height-action);
+      color: var(--bk-text-strong);
     }
 
     .sort-setting-list {
       min-height: 0;
       max-height: 300px;
       overflow: auto;
-      margin-bottom: 12px;
+      margin-bottom: var(--bklog-space-12);
+
+      .sort-field-add {
+        margin-inline-start: 0;
+        font-size: var(--bklog-font-body);
+        line-height: var(--bklog-line-height-body);
+
+        .bklog-icon {
+          font-size: var(--bklog-font-body);
+        }
+      }
     }
 
     .sort-setting-actions {
       display: flex;
       flex-shrink: 0;
-      margin-left: 20px;
+      margin-left: 0;
 
       // V2 bk-button + bk-button-small：最小 64px，高 26px，左右 12px，字号 12px。
       .t-button {
@@ -170,7 +182,7 @@
         padding: 0 12px;
         font-size: var(--bklog-font-body, 12px);
         line-height: 24px;
-        border-radius: var(--bklog-radius-control, 2px);
+        border-radius: var(--bklog-standard-control-radius);
       }
 
       .mr8 {

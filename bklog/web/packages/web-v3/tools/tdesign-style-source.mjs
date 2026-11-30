@@ -79,7 +79,8 @@ export function normalizeStyle(text) {
 
 /** Resolve only known semantic var() calls, including nested function fallbacks.
  * Quoted CSS strings are left intact. No external parser dependency is needed. */
-export function resolveSemanticVariables(value, resolve) {
+export function resolveSemanticVariables(value, resolve, depth = 0) {
+  if (depth > 8) return value;
   let output = '', quote = '';
   for (let i = 0; i < value.length; i++) {
     const char = value[i];
@@ -103,8 +104,8 @@ export function resolveSemanticVariables(value, resolve) {
     if (depth !== 0) { output += value.slice(i); break; }
     const token = value.slice(i + 4, comma < 0 ? end : comma).trim();
     const fallback = comma < 0 ? undefined : value.slice(comma + 1, end).trim();
-    const replacement = token.startsWith('--bklog-') ? resolve(token, fallback) : undefined;
-    output += replacement === undefined ? value.slice(i, end + 1) : replacement;
+    const replacement = token.startsWith('--bk-') ? resolve(token, fallback) : undefined;
+    output += replacement === undefined ? value.slice(i, end + 1) : resolveSemanticVariables(replacement, resolve, depth + 1);
     i = end;
   }
   return output;

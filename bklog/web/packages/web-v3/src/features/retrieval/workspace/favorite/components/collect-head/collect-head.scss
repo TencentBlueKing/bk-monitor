@@ -8,7 +8,7 @@
 
     .collect-head-box-left-title {
       font-size: 14px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .collect-head-box-left-num {
@@ -19,9 +19,9 @@
       margin: 0 4px;
       font-family: RobotoMono-Medium;
       font-size: 12px;
-      font-weight: 700;
+      font-weight: 500;
       line-height: 16px;
-      color: #fff;
+      color: var(--bk-text-reverse);
       text-align: center;
       letter-spacing: 0;
       background: #a3b1cc;
@@ -30,7 +30,7 @@
   }
 
   .collect-head-box-right {
-    color: #4d4f56;
+    color: var(--bk-text-body);
 
     .box-icon {
       margin-left: 12px;

@@ -47,6 +47,7 @@ import type { IndexSetItem, TagItem } from './use-choice';
 import useIndexSetList from './use-index-set-list';
 import { buildTagNameMap, resolveTagSearchSync, type TagFilterState } from './tag-search-sync';
 
+import { formatIndexSetDisplayName } from './format-display-name';
 import './index-set-list.scss';
 
 const SEARCH_KEYS = ['index_set_name', 'index_set_id', 'bk_biz_id', 'collector_config_id'] as const;
@@ -500,7 +501,7 @@ export default defineComponent({
               <span class='group-icon'>
                 <i class='bklog-icon bklog-suoyin-mulu' />
               </span>
-              {item.index_set_name}
+              {formatIndexSetDisplayName(item.index_set_name)}
             </bdi>
           </div>
           <div class='index-set-tags'>
@@ -577,11 +578,11 @@ export default defineComponent({
           <div class='footer'>
             <div class='row-lable'>
               <div>
-                <i18n style='font-size: 12px; color: #4d4f56;' path='已选择{0}个索引集'>
-                  <span style='color: #3A84FF; font-weight: 700;'>{props.value.length}</span>
+                <i18n style='font-size: var(--bklog-font-body); color: var(--bk-text-body);' path='已选择{0}个索引集'>
+                  <span style='color: var(--bklog-brand-primary); font-weight: 500;'>{props.value.length}</span>
                 </i18n>
                 ,{' '}
-                <span style='color: #3A84FF;font-size: 12px;cursor: pointer;' onClick={handleClearValues}>
+                <span style='color: var(--bklog-brand-primary);font-size: var(--bklog-font-body);cursor: pointer;' onClick={handleClearValues}>
                   {$t('清空选择')}
                 </span>
               </div>
@@ -620,17 +621,17 @@ export default defineComponent({
                   }}
                 >
                   <span
-                    style='color: #DCDEE5; font-size: 14px; margin-right: 4px;'
+                    style='color: var(--bk-text-disabled); font-size: var(--bklog-font-action); margin-right: 4px;'
                     class='bklog-icon bklog-lc-star-shape'
                   />
-                  <span style='font-size: 12px;color: #3A84FF;'>{$t('收藏该组合')}</span>
+                  <span style='font-size: var(--bklog-font-body);color: var(--bklog-brand-primary);'>{$t('收藏该组合')}</span>
                 </BklogPopover>
               )}
             </div>
             <div class='row-item-list'>
               {props.value.map((item: any, index: number) => (
                 <span key={`${item.unique_id}-${index}`} class='row-value-item'>
-                  {item.index_set_name}
+                  {formatIndexSetDisplayName(item.index_set_name)}
                   <span class='bklog-icon bklog-close' onClick={(e) => handleDeleteCheckedItem(e, item)} />
                 </span>
               ))}
@@ -741,7 +742,7 @@ export default defineComponent({
             <TInput
               style='width: 100%; margin-right: 12px;'
               placeholder={$t('请输入 索引集、采集项 搜索')}
-              suffixIcon={() => <i class='bk-icon icon-search' style={{ color: '#979ba5' }} />}
+              suffixIcon={() => <i class='bk-icon icon-search' style={{ color: 'var(--bk-text-caption)' }} />}
               value={searchText.value}
               clearable
               onChange={(value) => handleSearchTextChange(String(value ?? ''))}

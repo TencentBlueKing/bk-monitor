@@ -163,6 +163,7 @@ export default defineComponent({
           {
             appendTo: document.body,
             arrow: false,
+            theme: 'bklog-basic-light',
             offset: [0, 0],
             onShown: ({ popper }: { popper: HTMLElement }) => {
               if (focusOnOpen && document.activeElement === triggerRef.value) {

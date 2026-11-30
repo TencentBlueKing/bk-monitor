@@ -186,16 +186,18 @@ defineExpose({ shadowSort });
 .custom-select-list {
   .custom-select-item {
     display: flex;
-    column-gap: 8px;
+    column-gap: var(--bklog-space-8);
     align-items: center;
-    justify-content: center;
-    margin-bottom: 8px;
+    justify-content: flex-start;
+    margin-bottom: var(--bklog-space-8);
 
     .bklog-ketuodong {
-      width: 18px;
-      font-size: 18px;
-      color: var(--td-text-color-placeholder);
-      text-align: left;
+      flex: none;
+      width: var(--bklog-space-16);
+      font-size: var(--bklog-font-large);
+      line-height: 1;
+      color: var(--bk-text-caption);
+      text-align: center;
       cursor: move;
     }
   }
@@ -243,12 +245,15 @@ defineExpose({ shadowSort });
 
 .sort-field-add {
   gap: var(--bklog-space-4);
-  margin-inline-start: var(--bklog-space-20);
+  margin-inline-start: 0;
+  font-size: var(--bklog-font-body);
+  line-height: var(--bklog-line-height-body);
   color: var(--td-text-color-link);
 }
 
 .sort-field-remove {
-  color: var(--td-text-color-secondary);
+  flex: none;
+  color: var(--bk-text-caption);
 
   &:hover {
     color: var(--td-error-color);

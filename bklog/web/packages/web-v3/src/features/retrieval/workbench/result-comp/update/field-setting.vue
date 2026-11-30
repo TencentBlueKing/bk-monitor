@@ -260,7 +260,7 @@ defineExpose({ shadowVisible });
         align-items: center;
         height: 44px;
         padding: 0px 8px 0px 16px;
-        font-weight: 700;
+        font-weight: 500;
         line-height: 40px;
         color: #313238;
         background: #fafbfd;
@@ -454,7 +454,7 @@ defineExpose({ shadowVisible });
         }
 
         .status {
-          font-weight: 700;
+          font-weight: 500;
 
           &.icon-arrows-down-line {
             color: #ea3636;

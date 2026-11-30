@@ -492,7 +492,7 @@ export default defineComponent({
                           <div>{t('与模板解除绑定后，不再跟随模板变更')}；</div>
                           <div>
                             <i18n path='相关规则配置将落地到  {0}，可在 {0} 继续调整'>
-                              <span style='font-weight: 700'>{t('自定义')}</span>
+                              <span style='font-weight: 500'>{t('自定义')}</span>
                             </i18n>
                             。
                           </div>

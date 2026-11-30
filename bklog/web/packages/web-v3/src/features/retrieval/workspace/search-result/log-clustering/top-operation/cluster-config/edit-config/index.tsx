@@ -348,7 +348,7 @@ export default defineComponent({
                 <p style='height: 24px; font-size: 12px'>{t('过滤规则')}</p>
                 <filter-rule ref={filterRuleRef} data={formData.value.filter_rules} />
               </div>
-              <p style='font-weight: 700;font-size: 12px'>{t('聚类规则')}</p>
+              <p style='font-weight: 500;font-size: 12px'>{t('聚类规则')}</p>
               <RuleOperate
                 ref={ruleOperateRef}
                 style='margin-bottom: 8px'

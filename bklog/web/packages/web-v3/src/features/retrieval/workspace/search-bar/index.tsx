@@ -78,7 +78,6 @@ export default defineComponent({
     const shortcutKeyStyle = {
       width: '20px',
       height: '20px',
-      background: '#A3B1CC',
       borderRadius: '10px',
       color: '#ffffff',
       fontSize: '14px',
@@ -561,7 +560,7 @@ export default defineComponent({
                         style={{ width: '18px', height: '18px' }}
                       />
                       {t('AI 模式')}
-                      <span style={shortcutKeyStyle}>
+                      <span class='ai-shortcut-key' style={shortcutKeyStyle}>
                         <i class='bklog-icon bklog-key-tab'></i>
                       </span>
                     </span>

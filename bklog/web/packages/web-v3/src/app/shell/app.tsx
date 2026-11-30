@@ -266,8 +266,8 @@ export default defineComponent({
       const platform = window.navigator.platform.toLowerCase();
       const fontFamily =
         platform.indexOf('win') === 0
-          ? 'Microsoft Yahei, pingFang-SC, Helvetica, Aria, sans-serif'
-          : 'pingFang-SC, Microsoft Yahei, Helvetica, Aria, sans-serif';
+          ? 'Microsoft Yahei, "PingFang SC", Helvetica, Aria, sans-serif'
+          : '"PingFang SC", Microsoft Yahei, Helvetica, Aria, sans-serif';
       document.body.style.fontFamily = fontFamily;
       store.updateState({ runVersion: window.RUN_VER || '' });
 

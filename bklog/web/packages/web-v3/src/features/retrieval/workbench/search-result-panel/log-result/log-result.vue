@@ -186,6 +186,8 @@ import { ServicesInstance } from '@/platform/services';
 <style lang="scss">
   .bklog-result-box {
     position: relative;
+    display: flex;
+    flex-direction: column;
 
     .bklog-skeleton-loading {
       position: absolute;

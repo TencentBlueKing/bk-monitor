@@ -9,6 +9,17 @@
 
 // This value list follows its input border box; Tippy content padding must not inset it.
 .bklog-condition-values-popup {
-  .tippy-box { width: 100%; max-width: none; }
-  .tippy-content { padding: 0; }
+  .tippy-box {
+    width: 100%;
+    max-width: none;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
+  }
+
+  .tippy-content {
+    padding: 0;
+  }
 }

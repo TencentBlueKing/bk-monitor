@@ -3,7 +3,7 @@
   width: 100%;
 
   overflow-y: auto;
-  background: #fff;
+  background: var(--bklog-surface);
 
   .control-list {
     padding: 0;
@@ -21,7 +21,7 @@
     align-items: center;
     font-size: 12px;
     line-height: 32px;
-    background-color: #fff;
+    background-color: var(--bklog-surface);
 
     .item-type-icon {
       display: flex;
@@ -40,43 +40,43 @@
       min-width: 150px;
       padding: 0 8px;
       font-family: Roboto-Regular;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .item-description {
       flex: 2;
       margin-left: 24px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
 
       .item-callout {
         padding: 0 4px;
         font-family: Roboto-Regular;
-        color: #313238;
-        background-color: #f4f6fa;
+        color: var(--bk-text-strong);
+        background-color: var(--bk-bg-page);
       }
     }
 
     &.active {
-      background: #f5f7fa;
+      background: var(--bk-bg-page);
 
       .item-text {
-        color: #313238;
+        color: var(--bk-text-strong);
       }
 
       .item-callout {
-        background-color: #fff;
+        background-color: var(--bklog-surface);
       }
     }
 
     &:not(.active) {
       &:hover {
         cursor: pointer;
-        background: #f5f7fa;
+        background: var(--bk-bg-page);
       }
     }
 
     &.is-hover {
-      background: #f5f7fa;
+      background: var(--bk-bg-page);
     }
   }
 
@@ -91,7 +91,7 @@
     &.active,
     &.is-hover {
       .item-type-icon {
-        color: #313238;
+        color: var(--bk-text-strong);
         background: #fce5c0;
       }
     }
@@ -154,11 +154,11 @@
   /*   tips查询语法 样式*/
   .history-title-item.list-item {
     cursor: default;
-    background-color: #fff;
-    border-top: 1px solid #dcdee5;
+    background-color: var(--bklog-surface);
+    border-top: var(--bklog-border-width) solid var(--bk-border-strong);
 
     .item-text {
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
   }
 }

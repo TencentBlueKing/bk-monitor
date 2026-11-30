@@ -346,7 +346,7 @@ export default defineComponent({
             const dataIndex = params[0].dataIndex;
             const timestamp = sortedTimes[dataIndex];
             const time = dayjs(timestamp).format('YYYY-MM-DD HH:mm:ss');
-            let html = `<div style="margin-bottom:4px;font-weight:bold;">${time}</div>`;
+            let html = `<div style="margin-bottom:4px;font-weight: 500;">${time}</div>`;
             params.forEach((p: any) => {
               if (p.value !== null && p.value !== undefined) {
                 html += `<div style="display:flex;align-items:center;gap:4px;">

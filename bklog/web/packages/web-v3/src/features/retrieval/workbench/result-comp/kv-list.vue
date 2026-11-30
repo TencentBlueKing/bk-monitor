@@ -1120,11 +1120,11 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     }
 
     .log-item:nth-child(even) {
-      background-color: #f5f7fa;
+      background-color: var(--bk-bg-weak);
     }
 
     .log-item:nth-child(odd) {
-      background-color: #ffffff;
+      background-color: var(--bklog-surface);
     }
 
     .log-item {
@@ -1180,7 +1180,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           align-items: center;
           justify-content: center;
           width: 12px;
-          margin-right: 4px;
+          margin-right: var(--bklog-space-8);
           font-size: 12px;
           color: #4d4f56;
           cursor: pointer;

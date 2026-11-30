@@ -14,10 +14,10 @@
     width: 88px;
     height: 32px;
     font-size: 12px;
-    color: var(--td-text-color-primary);
+    color: var(--bklog-standard-control-text);
     cursor: pointer;
-    background-color: var(--td-bg-color-component);
-    border-radius: 2px;
+    background-color: var(--bklog-surface-subtle);
+    border-radius: var(--bklog-standard-control-radius);
 
     &:hover {
       background-color: var(--td-bg-color-component-hover);
@@ -49,6 +49,28 @@
 }
 
 .retrieve-history-popover {
+  --td-radius-medium: var(--bklog-standard-control-radius);
+  --td-shadow-2: var(--bklog-shadow-popup);
+  --td-text-color-primary: var(--bk-text-strong);
+  --td-text-color-secondary: var(--bk-text-body);
+  --td-text-color-placeholder: var(--bk-text-caption);
+  --td-text-color-link: var(--bklog-brand-primary);
+  --td-bg-color-container: var(--bklog-surface);
+  --td-bg-color-container-hover: var(--bk-bg-page);
+  --td-bg-color-component-hover: var(--bk-bg-page);
+  --td-brand-color: var(--bklog-brand-primary);
+  --td-brand-color-light: var(--bklog-brand-tint);
+  --td-component-stroke: var(--bk-border-strong);
+
+  .t-popup__content {
+    overflow: hidden;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
+  }
+
   .light-theme {
     padding: 6px 0;
   }
@@ -61,10 +83,13 @@
     left: 5px;
   }
 
-  .search-input{
-    .t-input__inner{
-      border-color:transparent transparent var(--td-brand-color)
-    }
+  .search-input.bklog-input--underline .t-input,
+  .search-input.bklog-input--underline .t-input:is(:hover, :focus-within, .t-input--focused, .t-is-focused) {
+    border-width: 0 0 var(--bklog-border-width);
+    border-color: transparent transparent var(--bklog-brand-primary);
+    border-radius: var(--bklog-radius-none);
+    background-color: transparent;
+    box-shadow: none;
   }
 }
 
@@ -171,10 +196,10 @@
     justify-content: center;
     height: 32px;
     font-size: 12px;
-    color: var(--td-text-color-primary);
+    color: var(--bklog-standard-control-text);
     cursor: pointer;
-    background-color: var(--td-bg-color-component);
-    border-radius: 2px;
+    background-color: var(--bklog-surface-subtle);
+    border-radius: var(--bklog-standard-control-radius);
 
     &:hover {
       background-color: var(--td-bg-color-component-hover);
@@ -207,6 +232,28 @@
 }
 
 .retrieve-history-popover {
+  --td-radius-medium: var(--bklog-standard-control-radius);
+  --td-shadow-2: var(--bklog-shadow-popup);
+  --td-text-color-primary: var(--bk-text-strong);
+  --td-text-color-secondary: var(--bk-text-body);
+  --td-text-color-placeholder: var(--bk-text-caption);
+  --td-text-color-link: var(--bklog-brand-primary);
+  --td-bg-color-container: var(--bklog-surface);
+  --td-bg-color-container-hover: var(--bk-bg-page);
+  --td-bg-color-component-hover: var(--bk-bg-page);
+  --td-brand-color: var(--bklog-brand-primary);
+  --td-brand-color-light: var(--bklog-brand-tint);
+  --td-component-stroke: var(--bk-border-strong);
+
+  .t-popup__content {
+    overflow: hidden;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
+  }
+
   .light-theme {
     padding: 6px 0;
   }
@@ -219,10 +266,13 @@
     left: 5px;
   }
 
-  .search-input{
-    .t-input__inner{
-      border-color:transparent transparent var(--td-brand-color)
-    }
+  .search-input.bklog-input--underline .t-input,
+  .search-input.bklog-input--underline .t-input:is(:hover, :focus-within, .t-input--focused, .t-is-focused) {
+    border-width: 0 0 var(--bklog-border-width);
+    border-color: transparent transparent var(--bklog-brand-primary);
+    border-radius: var(--bklog-radius-none);
+    background-color: transparent;
+    box-shadow: none;
   }
 }
 
@@ -332,7 +382,7 @@
 
   .title {
     margin: 10px 0 4px;
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .detail {
@@ -358,7 +408,7 @@
 
   .title {
     margin: 10px 0 4px;
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .detail {
