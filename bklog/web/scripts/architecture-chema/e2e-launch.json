@@ -1,0 +1,36 @@
+{
+  "globalSmokeDir": "/data/workspace/GLOBAL_SMOKE/bklog-web",
+  "casesDir": "/data/workspace/GLOBAL_SMOKE/bklog-web/cases",
+  "caseDocsDir": "/data/workspace/GLOBAL_SMOKE/bklog-web/测试用例",
+  "mockSource": "/data/workspace/GLOBAL_SMOKE/bklog-web/mock",
+  "defaultScene": "retrieve-16176",
+  "task": {
+    "id": "retrieve-16176-e2e",
+    "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
+    "priority": ["P0"],
+    "includeDetail": false,
+    "entryIncludes": "/retrieve",
+    "excludeIds": ["APP-002"]
+  },
+  "scenes": {
+    "retrieve-16176": {
+      "task": {
+        "id": "retrieve-16176-e2e",
+        "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
+        "priority": ["P0"],
+        "includeDetail": false,
+        "entryIncludes": "/retrieve",
+        "excludeIds": ["APP-002"]
+      }
+    },
+    "manage-log-collection": {
+      "task": {
+        "id": "manage-log-collection-e2e",
+        "modules": ["COLLECT", "INDEX", "CLEAN", "SOURCE", "ARCHIVE", "EXTRACT", "MASK", "REPORT", "CLIENT", "CLUSTER"],
+        "priority": [],
+        "includeDetail": true,
+        "entryIncludes": ["/manage", "/template-manage"]
+      }
+    }
+  }
+}

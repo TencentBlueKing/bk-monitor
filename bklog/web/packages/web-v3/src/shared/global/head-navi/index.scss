@@ -160,11 +160,25 @@
 
     @include clearfix;
 
-    .t-popup {
-      display: flex;
+    .head-navi-version-switch {
       flex-shrink: 0;
-      align-items: center;
+      margin-inline-end: var(--bklog-space-12);
     }
+
+    .setting {
+      position: relative;
+      font-size: 15px;
+      cursor: pointer;
+
+      &::before {
+        position: relative;
+        z-index: var(--bklog-z-raised);
+      }
+
+      &.active,
+      &:hover {
+        color: #d3d9e4;
+      }
 
     .setting {
       font-size: var(--bklog-font-large);

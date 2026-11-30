@@ -16,11 +16,11 @@ PAGE: CompositeFieldConfig = {
         {
             "items": [{"field_name": "attributes.view.url_template"}],
             "badges": [
-                {"field_name": "virtual.viewport"},
                 {"field_name": "attributes.view.loading_type"},
+                {"field_name": "virtual.viewport"},
             ],
         },
-        {"items": [{"field_name": "attributes.view.url"}]},
+        {"items": [{"field_name": "attributes.view.url", "type": "link"}]},
     ],
 }
 ENVIRONMENT: CompositeFieldConfig = {
@@ -44,9 +44,11 @@ SESSION: CompositeFieldConfig = {
         },
     ],
 }
+_VIEW = {"attributes.span_type": ["view"]}
 _RESOURCE = {"attributes.span_type": ["resource"]}
 _HTTP_REQUEST = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch"]}
 _ACTION = {"attributes.span_type": ["action"]}
+_ERROR = {"attributes.span_type": ["error"]}
 
 
 SPAN_NAME: CompositeFieldConfig = {
@@ -54,10 +56,8 @@ SPAN_NAME: CompositeFieldConfig = {
         {
             "items": [{"field_name": "span_name"}],
             "badges": [
-                {
-                    "field_name": "virtual.viewport",
-                    "show_if": {"attributes.span_type": ["view"]},
-                },
+                {"field_name": "attributes.view.loading_type", "show_if": _VIEW},
+                {"field_name": "virtual.viewport", "show_if": _VIEW},
                 {"field_name": "attributes.resource.type", "show_if": _RESOURCE},
                 {"field_name": "attributes.http.request.method", "show_if": _HTTP_REQUEST},
                 {"field_name": "attributes.http.response.status_code", "show_if": _HTTP_REQUEST},
@@ -67,17 +67,19 @@ SPAN_NAME: CompositeFieldConfig = {
                 },
                 {"field_name": "attributes.action.type", "show_if": _ACTION},
                 {"field_name": "attributes.action.frustration.type", "show_if": _ACTION},
-                {"field_name": "events.attributes.exception.type", "show_if": {"attributes.span_type": ["error"]}},
+                {"field_name": "events.attributes.exception.type", "show_if": _ERROR},
             ],
         },
         {
             "items": [
-                {"field_name": "attributes.action.target.tag", "show_if": _ACTION},
+                {"field_name": "attributes.action.target.selector", "show_if": _ACTION},
+                {"field_name": "status.message", "show_if": _ERROR},
                 {
                     "field_name": "attributes.view.url",
-                    "show_if": {"attributes.span_type": ["view"]},
+                    "type": "link",
+                    "show_if": _VIEW,
                 },
-                {"field_name": "attributes.url.full", "show_if": _RESOURCE},
+                {"field_name": "attributes.url.full", "type": "link", "show_if": _RESOURCE},
             ],
         },
     ],
