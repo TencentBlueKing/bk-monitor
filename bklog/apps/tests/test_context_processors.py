@@ -196,6 +196,28 @@ class LogAccessGuideContextTest(SimpleTestCase):
                 ):
                     self._assert_guide_urls(self._context(is_external), expected_access, expected_permission)
 
+    def test_document_center_root_is_normalized_with_trailing_slash(self):
+        roots = (
+            (
+                "https://apps.example.test/bk--docs--center",
+                "https://apps.example.test/bk--docs--center/",
+            ),
+            (
+                "https://apps.example.test/bk--docs--center/",
+                "https://apps.example.test/bk--docs--center/",
+            ),
+            (
+                "https://apps.example.test/bk--docs--center///",
+                "https://apps.example.test/bk--docs--center/",
+            ),
+            ("https://docs.example.test/docs?lang=zh", "https://docs.example.test/docs/?lang=zh"),
+            ("", ""),
+            (None, ""),
+        )
+        for doc_url, expected in roots:
+            with self.subTest(doc_url=doc_url), override_settings(BK_DOC_URL=doc_url):
+                self.assertEqual(self._context()["BK_DOC_URL"], expected)
+
     def test_existing_document_fields_are_unchanged(self):
         for run_ver in ("tencent", "ee"):
             for is_external in (None, "false", "true"):

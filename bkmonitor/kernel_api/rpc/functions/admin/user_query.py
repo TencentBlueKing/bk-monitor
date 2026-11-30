@@ -118,6 +118,29 @@ group(
 group("bcs_cluster", ActionEnum.VIEW_BUSINESS, {"detail": "cluster_id", "list": "cluster_id"})
 
 
+# 新的业务查询显式要求业务 ID。已有接口继续接受单独的 space_uid。
+BUSINESS_ID_QUERIES = {
+    "metric.search": (ActionEnum.EXPLORE_METRIC, "query data_source_label page page_size"),
+    "metric.detail": (ActionEnum.EXPLORE_METRIC, "metric_id"),
+    "alarm_source.plugin_list": (ActionEnum.VIEW_BUSINESS, "plugin_id version keyword status"),
+    "alarm_source.plugin_detail": (ActionEnum.VIEW_BUSINESS, "plugin_id version page page_size"),
+    "alarm_source.instance_list": (ActionEnum.VIEW_BUSINESS, "plugin_id version instance_id data_id name"),
+    "alarm_source.instance_detail": (ActionEnum.VIEW_BUSINESS, "instance_id page page_size"),
+    "issue.list": (ActionEnum.VIEW_EVENT, "issue_id status start_time end_time"),
+    "issue.activity_list": (ActionEnum.VIEW_EVENT, "issue_id"),
+    "apm.trace_list": (
+        ActionEnum.VIEW_APM_APPLICATION,
+        "app_name start_time end_time trace_id span_id parent_span_id filters query_string sort query_mode",
+    ),
+    "apm.trace_detail": (ActionEnum.VIEW_APM_APPLICATION, "app_name start_time end_time trace_id page page_size"),
+    "apm.span_list": (
+        ActionEnum.VIEW_APM_APPLICATION,
+        "app_name start_time end_time trace_id span_id parent_span_id filters query_string sort",
+    ),
+}
+OPERATIONS.update({name: (action, set(fields.split())) for name, (action, fields) in BUSINESS_ID_QUERIES.items()})
+
+
 PUBLIC_USER_GROUP_READS = {
     "alarm_config.user_group_list": alarm_config.list_configs,
     "alarm_config.user_group_detail": alarm_config.get_config,
@@ -148,7 +171,10 @@ def application_data(name, params, permission, action):
     apps = model.objects.filter(bk_tenant_id=params["bk_tenant_id"], bk_biz_id=params["bk_biz_id"])
     listing = name.endswith(".application_list")
     if not listing:
-        apps = apps.filter(id=params["application_id"]) if is_apm else apps.filter(app_name=params["app_name"])
+        if is_apm and "application_id" in params:
+            apps = apps.filter(id=params["application_id"])
+        else:
+            apps = apps.filter(app_name=params["app_name"])
     keyword = params.get("keyword")
     if keyword:
         from django.db.models import Q
@@ -179,7 +205,48 @@ def application_data(name, params, permission, action):
         return grafana._page(rows, params)
     if not apps.exists():
         return None
-    return KernelRPCRegistry.execute("admin." + name, params)["data"]
+    response = KernelRPCRegistry.execute("admin." + name, params)
+    data = response["data"]
+    if name == "apm.trace_list":
+        fields = (
+            "trace_id",
+            "trace_duration",
+            "span_count",
+            "service_count",
+            "error_count",
+            "root_service",
+            "root_span_name",
+            "min_start_time",
+            "max_end_time",
+        )
+        items = [{key: row[key] for key in fields if key in row} for row in data["items"]]
+        return {**data, "items": items, "warnings": response["warnings"]}
+    if name in ("apm.span_list", "apm.trace_detail"):
+        page = data["spans"] if name == "apm.trace_detail" else data
+        fields = (
+            "trace_id",
+            "span_id",
+            "parent_span_id",
+            "span_name",
+            "kind",
+            "start_time",
+            "end_time",
+            "elapsed_time",
+            "service_name",
+            "span_type",
+            "duration_ms",
+        )
+        items = []
+        for span in page["items"]:
+            item = {key: span[key] for key in fields if key in span}
+            if "service_name" not in item:
+                item["service_name"] = (span.get("resource") or {}).get("service.name")
+            if isinstance(span.get("status"), dict):
+                item["status"] = {"code": span["status"]["code"]} if "code" in span["status"] else {}
+            items.append(item)
+        page = {**page, "items": items}
+        return {**data, "spans": page} if name == "apm.trace_detail" else page
+    return data
 
 
 def dashboard_data(name, p, permission):
@@ -223,8 +290,21 @@ def read_config(name, params, space, permission, action):
         elif report_type != "custom_metric":
             raise CustomException(message="不支持该自定义上报类型")
     if not permission.is_allowed_by_biz(biz, action):
-        if name != "uptime_check.task_list" or not permission.is_allowed_by_biz(biz, ActionEnum.VIEW_BUSINESS):
+        alternative = None
+        if name == "uptime_check.task_list":
+            alternative = ActionEnum.VIEW_BUSINESS
+        elif name.startswith("metric."):
+            alternative = ActionEnum.VIEW_RULE
+        elif name.startswith("alarm_source."):
+            alternative = ActionEnum.MANAGE_COLLECTION
+        if alternative is None or not permission.is_allowed_by_biz(biz, alternative):
             return None
+    if name.startswith("issue."):
+        from kernel_api.rpc.functions.admin.evidence.incidents import user_issue_query
+
+        return user_issue_query(name, p, permission)
+    if name == "alarm_source.plugin_list" and not p.get("version"):
+        p["is_latest"] = True
     if name.startswith("record_rule_v4."):
         p["space_uid"] = space.space_uid
     if name in PUBLIC_USER_GROUP_READS:
@@ -237,6 +317,8 @@ def read_config(name, params, space, permission, action):
         ).first()
         return {"cluster": bcs_cluster._serialize_bcs_cluster(cluster)} if cluster else None
     response = KernelRPCRegistry.execute("admin." + name, p)
+    if name in ("alarm_source.instance_detail", "alarm_source.plugin_detail") and not response["data"]["total"]:
+        return None
     if name == "collect_config.target_status" and response["warnings"]:
         # 管理接口用 warning 表示节点管理故障，不能把降级的空列表当成用户查询成功。
         raise CustomException(message="无法获取采集目标状态")
@@ -282,6 +364,8 @@ def user_query(params):
         fields = fields | {"page", "page_size"}
     if not isinstance(query, dict) or query.keys() - fields:
         raise CustomException(message="不支持的查询参数")
+    if name in BUSINESS_ID_QUERIES and params.get("bk_biz_id") is None:
+        raise CustomException(message="必须指定 bk_biz_id")
     space = resolve_space(params, tenant)
     result = None
     if space and space.get_bk_biz_id() != 0:

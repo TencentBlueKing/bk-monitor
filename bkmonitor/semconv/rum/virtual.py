@@ -29,7 +29,7 @@ VIEWPORT = FieldSpec(
 )
 BROWSER = FieldSpec(
     field_name="virtual.browser",
-    field_alias=_("浏览器"),
+    field_alias=_("终端"),
     field_type="keyword",
     is_real=False,
     extra_config={

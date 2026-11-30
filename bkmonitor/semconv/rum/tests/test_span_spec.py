@@ -273,6 +273,9 @@ class TestSpanSpec:
         """枚举字段携带正确的 option_values 类型。"""
         assert SpanSpec.from_field(path).option_values is expected
 
+    def test_resource_type_choices_use_raw_values_as_labels(self):
+        assert ResourceType.choices() == [(member.value, member.value) for member in ResourceType]
+
     def test_view_loading_type_choices(self):
         """页面加载类型枚举展示名称与设计规范对齐。"""
         choices: list[tuple[str, str]] = [(value, str(label)) for value, label in ViewLoadingType.choices()]

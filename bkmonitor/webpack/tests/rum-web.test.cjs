@@ -6,12 +6,12 @@ const test = require('node:test');
 const ts = require('typescript');
 
 const projectRoot = path.resolve(__dirname, '..');
-const configFile = path.join(projectRoot, 'src/monitor-pc/open-telemetry.ts');
+const configFile = path.join(projectRoot, 'src/monitor-pc/rum-web.ts');
 const appRequire = createRequire(configFile);
 const Vue = appRequire('vue');
 const Vuex = appRequire('vuex');
 const VueRouter = appRequire('vue-router');
-const adapter = appRequire('@blueking/open-telemetry/vue-router3');
+const { resolveConfig } = appRequire('@blueking/rum-web');
 Vue.use(Vuex);
 Vue.use(VueRouter);
 
@@ -20,7 +20,7 @@ const configCode = ts.transpileModule(fs.readFileSync(configFile, 'utf8'), {
 }).outputText;
 
 function harness(t, options = {}) {
-  const calls = { actions: [], events: [], errors: [], timings: [], console: [], updates: [] };
+  const calls = { actions: [], events: [], console: [], updates: [] };
   const oldHandler = Vue.config.errorHandler;
   Vue.config.errorHandler = options.errorHandler;
   const owner = {
@@ -45,25 +45,26 @@ function harness(t, options = {}) {
       unrelated: () => {},
     },
   });
-  const router = new VueRouter({ mode: 'abstract', routes: [{ path: '/trace/rum', component: {} }] });
+  const router = new VueRouter({ mode: 'abstract', routes: [
+    { path: '/trace/rum', component: {} },
+    { path: '/rum/:appName', component: {}, children: [{ path: 'details', component: {} }] },
+    { path: '/share/:token', component: {} },
+  ] });
   class RumSpy {
-    constructor(config) { this.config = config; }
+    constructor(config) { this.config = resolveConfig(config); }
     reportAction(event) { calls.actions.push(event); }
     reportCustomEvent(event) { calls.events.push(event); }
-    reportError(error, context) { calls.errors.push({ error, context }); }
-    addTiming(name) { calls.timings.push(name); }
-    isViewActive() { return Boolean(this.config.tracking.view.source.getCurrent()); }
+    isViewActive() { return true; }
   }
   const module = { exports: {} };
   new Function('require', 'module', 'exports', 'window', 'URL', 'process', configCode)(
     name => {
-      if (name === '@blueking/open-telemetry') return { BkOpenTelemetry: RumSpy };
-      if (name === '@blueking/open-telemetry/vue-router3') return adapter;
+      if (name === '@blueking/rum-web') return { BkRumWeb: RumSpy };
       if (name === 'vue') return { default: Vue };
       throw new Error(`Unexpected dependency: ${name}`);
     }, module, module.exports, owner, URL, { env: { NODE_ENV: 'test' } }
   );
-  const instance = module.exports.initOpenTelemetry(router, store, options.apiBaseUrl);
+  const instance = module.exports.initRumWeb(router, store, options.apiBaseUrl);
   const plugin = instance?.config.extensions.plugins[0];
   const start = () => plugin?.init({
     setRuntimeAttributes(attributes) {
@@ -79,34 +80,55 @@ test('SDK disabled or missing endpoint installs no integration', t => {
   const h = harness(t, { window: { rum: { enabled: false, endpoint: 'https://rum.example.com' } } });
   assert.equal(h.instance, undefined);
   h.owner.rum = { enabled: true };
-  assert.equal(h.exports.initOpenTelemetry(h.router, h.store), undefined);
+  assert.equal(h.exports.initRumWeb(h.router, h.store), undefined);
   h.store.commit('app/SET_BIZ_ID', 1);
   assert.equal(h.calls.updates.length, 0);
 });
 
 test('all requested collectors are enabled and tracing retains the actual API path', t => {
   const h = harness(t, { apiBaseUrl: 'https://api.example.com/monitor/' });
-  const tracking = h.instance.config.tracking;
-  assert.equal(tracking.error.captureConsole, true);
+  const { tracking, view, transport, user } = h.instance.config;
+  assert.equal(view.tracking, 'auto');
+  assert.notEqual(tracking.error, false);
+  assert.deepEqual(user, { id: 'test-user' });
+  assert.equal(transport.endpoint, 'https://rum.example.com/v1/rum');
   assert.equal(tracking.cspViolation, true);
   assert.equal(tracking.websocket, true);
   assert.equal(tracking.device, undefined);
   assert.equal(tracking.longTask, true);
-  assert.deepEqual(tracking.request.allowedTracingUrls, ['https://monitor.example.com', 'https://api.example.com/monitor/']);
+  const allows = tracking.request.allowedTracingUrls;
+  assert.equal(allows('/local-api'), true);
+  assert.equal(allows('https://api.example.com/monitor'), true);
+  assert.equal(allows('https://api.example.com/monitor/data?q=x'), true);
+  assert.equal(allows('https://api.example.com/monitoring'), false);
+  assert.equal(allows('https://monitor.example.com.invalid/'), false);
+  assert.equal(allows('https://other.example/?next=https://monitor.example.com'), false);
+  assert.equal(allows('https://[invalid'), false);
   assert.deepEqual(tracking.request.excludedUrls, tracking.view.excludedActivityUrls);
-  assert.equal(h.exports.initOpenTelemetry(h.router, h.store), h.instance);
+  assert.equal(h.exports.initRumWeb(h.router, h.store), h.instance);
 });
 
 test('relative API base resolves to the project origin', t => {
   const h = harness(t, { apiBaseUrl: '/api/monitor/' });
-  assert.deepEqual(h.instance.config.tracking.request.allowedTracingUrls, [
-    'https://monitor.example.com', 'https://monitor.example.com/api/monitor/',
-  ]);
+  const allows = h.instance.config.tracking.request.allowedTracingUrls;
+  assert.equal(allows('/api/monitor/data'), true);
+  assert.equal(allows('https://other.example/api/monitor/data'), false);
+});
+
+test('hash views use the matched route template for each supplied URL', t => {
+  const h = harness(t);
+  const { getViewUrlTemplate, getRequestUrlTemplate } = h.instance.config.hooks;
+  assert.equal(getViewUrlTemplate('/app/?bizId=1#/rum/cart/details?tab=a'), '/rum/:appName/details');
+  assert.equal(getViewUrlTemplate('/app/#/rum/checkout/details?tab=b'), '/rum/:appName/details');
+  assert.equal(getViewUrlTemplate('/app/#!/share/example'), '/share/:token');
+  assert.equal(getViewUrlTemplate('/share/example'), '/share/:token');
+  assert.equal(getRequestUrlTemplate('/api/share/example/detail?q=1'), '/api/share/:token/detail');
+  assert.equal(getRequestUrlTemplate('/api/users/123'), '/api/users/:id');
 });
 
 test('URL redaction keeps route paths and removes credentials, queries and anchors', t => {
   const h = harness(t);
-  const redact = h.instance.config.privacy.redactUrl;
+  const redact = h.instance.config.hooks.redactUrl;
   assert.equal(
     redact('https://user:pass@monitor.example.com/app/?external=value#/trace/rum?internal=value#anchor'),
     'https://monitor.example.com/app/#/trace/rum'
@@ -139,26 +161,20 @@ test('switch actions retain business IDs without adding business, space or tenan
   }
 });
 
-test('Vue errors preserve the original handler and suppress only its duplicate console error', t => {
-  const decisions = [];
-  let h;
-  const original = (error, vm, info) => decisions.push({
-    error, vm, info,
-    sent: h.instance.config.tracking.beforeSend({ attributes: { 'error.source': 'console' } }, { type: 'error', error }),
-  });
-  h = harness(t, { errorHandler: original });
+test('Vue errors report a custom failure with the component stack and preserve the original handler', t => {
+  const forwarded = [];
+  const original = (...args) => forwarded.push(args);
+  const h = harness(t, { errorHandler: original });
   h.start();
   const error = new Error('render failure');
   const parent = new Vue({ name: 'Root' });
   const child = new Vue({ name: 'Chart', parent });
   Vue.config.errorHandler(error, child, 'render');
-  assert.equal(h.calls.errors.length, 1);
-  assert.equal(h.calls.errors[0].error, error);
-  assert.equal(h.calls.errors[0].context.componentStack, 'Chart\nRoot');
-  assert.deepEqual(h.calls.errors[0].context.attributes, { 'error.framework': 'vue', 'vue.info': 'render' });
-  assert.equal(decisions[0].sent, false);
-  assert.equal(decisions[0].vm, child);
-  assert.notEqual(h.instance.config.tracking.beforeSend({ attributes: { 'error.source': 'console' } }, { type: 'error', error }), false);
+  assert.deepEqual(h.calls.events, [{
+    name: 'vue_error', error,
+    attributes: { 'error.framework': 'vue', 'vue.info': 'render', 'vue.component_stack': 'Chart\nRoot' },
+  }]);
+  assert.deepEqual(forwarded, [[error, child, 'render']]);
   h.stop();
   assert.equal(Vue.config.errorHandler, original);
 });
@@ -168,7 +184,7 @@ test('default Vue error handler keeps local logging and shutdown preserves a new
   h.start();
   const error = new Error('mounted failure');
   Vue.config.errorHandler(error, null, 'mounted');
-  assert.equal(h.calls.errors.length, 1);
+  assert.equal(h.calls.events.length, 1);
   assert.deepEqual(h.calls.console, [[error]]);
   const replacement = () => {};
   Vue.config.errorHandler = replacement;
@@ -182,7 +198,6 @@ test('app ready waits for navigation and Vue tick, then reports once across coll
   assert.equal(h.calls.events.length, 0);
   await h.router.push('/trace/rum');
   await Vue.nextTick();
-  assert.deepEqual(h.calls.timings, ['app_ready']);
   assert.deepEqual(h.calls.events, [{ name: 'app_ready' }]);
   h.stop();
   h.start();
@@ -200,7 +215,6 @@ test('shutdown before initial navigation does not report a stale readiness event
   await h.router.push('/trace/rum');
   await Vue.nextTick();
   assert.equal(h.calls.events.length, 0);
-  assert.equal(h.calls.timings.length, 0);
 });
 
 test('strategy success reports before navigation without changing the disabled-SDK flow', () => {
@@ -213,18 +227,18 @@ test('strategy success reports before navigation without changing the disabled-S
   }).outputText;
   for (const name of ['strategy-config-edit', 'strategy-config-add', 'strategy-config-clone']) {
     const calls = [];
-    const sdk = { reportAction: event => calls.push(event), addTiming: name => calls.push(name) };
-    const save = new Function('bkOTInstance', code)(sdk);
+    const sdk = { reportAction: event => calls.push(event) };
+    const save = new Function('rumWeb', code)(sdk);
     const page = { needCheck: true, $route: { name }, $router: { push: target => calls.push(target) } };
     save.call(page);
     assert.deepEqual(calls, [
       { name: 'strategy_save', attributes: { 'strategy.operation': name === 'strategy-config-edit' ? 'edit' : 'create' } },
-      'strategy_saved', { name: 'strategy-config' },
+      { name: 'strategy-config' },
     ]);
     assert.equal(page.needCheck, false);
   }
   const targets = [];
-  const disabledSave = new Function('bkOTInstance', code)(undefined);
+  const disabledSave = new Function('rumWeb', code)(undefined);
   const page = { needCheck: true, $router: { push: target => targets.push(target) } };
   disabledSave.call(page);
   assert.deepEqual(targets, [{ name: 'strategy-config' }]);
