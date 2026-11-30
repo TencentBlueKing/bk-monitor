@@ -34,6 +34,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
   });
   const requests = [], states = [], mounts = [], messages = [];
   const root = { isConnected: true, replaceChildren(...nodes) { messages.push(nodes[0].textContent); } };
+  const vue2Root = { isConnected: true };
   const globals = {
     window, location, history: { replaceState(_state, _title, href) { location.href = href; } },
     localStorage: { getItem: () => recent, setItem() {} },
@@ -58,7 +59,10 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
   class Vue {
     static config = {};
     constructor(config) {
-      if (config?.el) mounts.push(config.router ? 'app' : 'pending');
+      if (config?.el) {
+        this.$el = vue2Root;
+        mounts.push(config.router ? 'app' : 'pending');
+      }
     }
     $destroy() {}
   }
@@ -99,7 +103,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
       './router-config': { isInCommonRoute: () => false, getRouteRootName() {}, getRouteConfigById() {} },
     }).default;
   }
-  return { window, location, root, entry, requests, states, mounts, messages, pinia, mount, start, createRouter };
+  return { window, location, root, vue2Root, entry, requests, states, mounts, messages, pinia, mount, start, createRouter };
 }
 
 for (const shell of ['monitor-pc', 'trace', 'apm', 'fta-solutions']) {
@@ -240,17 +244,18 @@ for (const shell of ['monitor-pc', 'trace']) {
   });
 }
 
-function mountTraceChild(host) {
+function mountDirectoryChild(host, shell = 'trace') {
   const child = setup();
   child.window.__POWERED_BY_BK_WEWEB__ = true;
+  child.window.__BK_WEWEB_APP_KEY__ = shell;
   child.window.rawWindow = host.window;
   // bk-weweb forwards the sandbox's window event listeners to the raw window.
   child.window.addEventListener = host.window.addEventListener.bind(host.window);
   child.window.removeEventListener = host.window.removeEventListener.bind(host.window);
   child.window.space_list = child.pinia.bizList = host.window.space_list;
   child.window.space_list_state = host.window.space_list_state;
-  child.window.__BK_WEWEB_DATA__.setUnmountCallback = callback => { child.unmount = callback; };
-  child.mount('trace');
+  if (shell === 'trace') child.window.__BK_WEWEB_DATA__.setUnmountCallback = callback => { child.unmount = callback; };
+  child.mount(shell);
   return child;
 }
 
@@ -260,11 +265,11 @@ for (const outcome of ['resolve', 'reject']) {
     host.mount('monitor-pc');
     await flush();
     const current = host.window.space_list;
-    const departed = mountTraceChild(host);
+    const departed = mountDirectoryChild(host);
     departed.unmount();
-    const detached = mountTraceChild(host);
+    const detached = mountDirectoryChild(host);
     detached.root.isConnected = false;
-    const active = mountTraceChild(host);
+    const active = mountDirectoryChild(host);
     const directories = host.requests.filter(r => r.name === 'directory');
     assert.equal(directories.length, 1);
     if (outcome === 'resolve') directories[0].resolve([space(17), space(18)]);
@@ -292,9 +297,9 @@ test('a host retry fills the host store and the still-mounted Trace consumers af
   host.mount('monitor-pc');
   await flush();
   const current = host.window.space_list;
-  const active = mountTraceChild(host);
-  const departed = mountTraceChild(host);
-  const detached = mountTraceChild(host);
+  const active = mountDirectoryChild(host);
+  const departed = mountDirectoryChild(host);
+  const detached = mountDirectoryChild(host);
   host.requests.find(r => r.name === 'directory').reject(new Error('unavailable'));
   await flush();
   const retry = host.window.loadSpaceDirectory();
@@ -320,11 +325,40 @@ test('Trace accepts a successful directory promise from an older host', async ()
   host.window.space_list = current;
   host.window.space_list_state = 'deferred';
   host.window.loadSpaceDirectory = () => Promise.resolve(full);
-  const trace = mountTraceChild(host);
+  const trace = mountDirectoryChild(host);
   await flush();
   assert.deepEqual(trace.pinia.bizList, full);
   assert.equal(trace.window.space_list_state, 'full');
 });
+
+for (const outcome of ['success', 'retry']) {
+  test('a detached FTA ignores a late directory ' + outcome + ' while the active FTA updates', async t => {
+    const host = setup();
+    host.mount('monitor-pc');
+    await flush();
+    const current = host.window.space_list;
+    const departed = mountDirectoryChild(host, 'fta-solutions');
+    const active = mountDirectoryChild(host, 'fta-solutions');
+    // Vue2 replaces the mount placeholder with the rendered root.
+    departed.root.isConnected = active.root.isConnected = false;
+    departed.vue2Root.isConnected = false;
+    const subscribe = t.mock.method(departed.window, 'addEventListener');
+    const first = host.requests.find(r => r.name === 'directory');
+    if (outcome === 'retry') {
+      first.reject(new Error('unavailable'));
+      await flush();
+      assert.equal(subscribe.mock.callCount(), 0);
+      assert.deepEqual(departed.messages, []);
+      host.window.loadSpaceDirectory();
+    }
+    host.requests.filter(r => r.name === 'directory').at(-1).resolve([space(17), space(18)]);
+    await flush();
+    assert.equal(departed.window.space_list_state, 'deferred');
+    assert.equal(departed.states.at(-1).bizList, current);
+    assert.deepEqual(active.states.at(-1).bizList.map(s => s.id), [17, 18]);
+    assert.deepEqual(host.states.at(-1).bizList, active.states.at(-1).bizList);
+  });
+}
 
 test('a business switch requests basic for the new target before committing it', async () => {
   const h = setup({ response: basic(18, 'denied') });
