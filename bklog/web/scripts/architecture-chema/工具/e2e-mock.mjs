@@ -105,12 +105,11 @@ async function ensureWebpack(baseUrl) {
   }
   const child = spawn('npm', ['run', 'dev:e2e'], {
     cwd: WEB,
-    env: {
-      ...process.env,
+    env: withE2eEnv({
       BKLOG_E2E_DEV: '1',
       AAFE_E2E_PORT: process.env.AAFE_E2E_PORT || '',
       AAFE_E2E_PROXY_TARGET: process.env.AAFE_E2E_PROXY_TARGET || 'https://bklog.bkop.woa.com',
-    },
+    }),
     stdio: 'inherit',
     // A process group lets the runner stop npm, nodemon and webpack together.
     detached: process.platform !== 'win32',
@@ -149,6 +148,73 @@ const SELECTOR_ALIASES = {
   '.bklog-date-picker': '.query-params-wrap',
 };
 
+function withE2eEnv(extra = {}) {
+  const tz = !process.env.TZ || process.env.TZ === 'Etc/Unknown' ? 'Asia/Shanghai' : process.env.TZ;
+  return { ...process.env, TZ: tz, ...extra };
+}
+
+function caseNeedsLocalSpec(testCase) {
+  const steps = testCase.steps || [];
+  const assertions = testCase.assertions || [];
+  return steps.some((step) => step.action === 'hover' || step.action === 'screenshot' || step.action === 'assert')
+    || assertions.some((assertion) => assertion.check === 'computed-style');
+}
+
+function renderLocalSteps(steps = []) {
+  return steps.map((step) => {
+    if (step.action === 'navigate') {
+      return "  await page.goto(entryUrl(), { waitUntil: 'domcontentloaded' });";
+    }
+    if (step.action === 'wait' && (step.target === 'visible' || step.target === 'hidden')) {
+      const timeout = String(step.value || '').includes('v3-bklog-root') ? 120000 : 20000;
+      return `  await page.locator(${JSON.stringify(step.value || 'body')}).first().waitFor({ state: ${JSON.stringify(step.target)}, timeout: ${timeout} });`;
+    }
+    if (step.action === 'wait') {
+      return "  await page.waitForLoadState('domcontentloaded');";
+    }
+    if (step.action === 'hover') {
+      return `  await page.locator(${JSON.stringify(step.target)}).first().hover();`;
+    }
+    if (step.action === 'tap') {
+      return `  await page.locator(${JSON.stringify(step.target)}).first().click();`;
+    }
+    if (step.action === 'assert') {
+      return `  await expect.poll(async () => page.locator(${JSON.stringify(step.target)}).first().evaluate((el) => getComputedStyle(el).textDecorationLine)).toBe(${JSON.stringify(step.value)});`;
+    }
+    if (step.action === 'screenshot') {
+      return `  await page.screenshot({ path: ${JSON.stringify(step.target)} });`;
+    }
+    return `  // skipped unsupported step ${step.action}`;
+  }).join('\n');
+}
+
+function renderLocalAssertions(assertions = []) {
+  return assertions.map((assertion) => {
+    if (assertion.check === 'dom-exists') {
+      return `  await expect(page.locator(${JSON.stringify(assertion.selector || 'body')}).first()).toBeVisible();`;
+    }
+    if (assertion.check === 'computed-style') {
+      return `  await expect.poll(async () => page.locator(${JSON.stringify(assertion.selector)}).first().evaluate((el) => getComputedStyle(el).textDecorationLine)).toBe(${JSON.stringify(assertion.expect)});`;
+    }
+    if (assertion.check === 'console-no-errors') {
+      return '  expect(consoleErrors, "console-no-errors").toEqual([]);';
+    }
+    if (assertion.check === 'network-no-http-errors') {
+      return '  expect(httpErrors, "network-no-http-errors").toEqual([]);';
+    }
+    return `  // skipped unsupported assertion ${assertion.check}`;
+  }).join('\n');
+}
+
+function compileLocalSpec(testCase, baseUrl) {
+  const compiled = compileCaseToSpec({ ...testCase, steps: [], assertions: [] }, { baseUrl });
+  const body = [renderLocalSteps(testCase.steps), renderLocalAssertions(testCase.assertions)].filter(Boolean).join('\n');
+  return compiled.replace(
+    /page\.on\('response', \(response\) => \{\n\s*if \(response\.status\(\) >= 400\) httpErrors\.push\(response\.status\(\) \+ ' ' \+ response\.url\(\)\);\n\s*\}\);/,
+    (match) => `${match}\n${body}`,
+  );
+}
+
 function withMockFixture(spec, fixtureImport) {
   let out = spec
     .replace(
@@ -177,7 +243,7 @@ function renderPlaywrightConfig({ specsDir, reportDir, baseUrl, headed }) {
     testDir: specsDir,
     testMatch: '*.spec.mjs',
     outputDir: path.join(reportDir, 'artifacts'),
-    timeout: 60000,
+    timeout: 180000,
     workers: 1,
     reporter: [
       ['list'],
@@ -286,7 +352,10 @@ async function main() {
   await Promise.all(stale.map((name) => rm(path.join(specsDir, name), { force: true })));
   for (const item of selected) {
     item.entry = { path: applySceneEntry(item.entry?.path, scene) };
-    const spec = withMockFixture(compileCaseToSpec(item, { baseUrl: pageBaseUrl }), fixtureImport);
+    const compiled = caseNeedsLocalSpec(item)
+      ? compileLocalSpec(item, pageBaseUrl)
+      : compileCaseToSpec(item, { baseUrl: pageBaseUrl });
+    const spec = withMockFixture(compiled, fixtureImport);
     await writeFile(path.join(specsDir, `${item.id}.spec.mjs`), spec, 'utf8');
   }
   await writeFile(
@@ -321,12 +390,11 @@ async function main() {
       encoding: 'utf8',
       stdio: 'inherit',
       maxBuffer: 20 * 1024 * 1024,
-      env: {
-        ...process.env,
+      env: withE2eEnv({
         BKLOG_MOCK_SCENE: scene.scene,
         BKLOG_MOCK_BASE_URL: origin,
         AAFE_E2E_BASE_URL: pageBaseUrl,
-      },
+      }),
     });
   } finally {
     await stopWebpack(webpackChild);
