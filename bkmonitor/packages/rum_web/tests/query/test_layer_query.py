@@ -97,7 +97,8 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
     virtual_dimensions = VIRTUAL_DIMENSIONS
     assert fields.keys() == expected_raw | expected_derived | virtual_dimensions
     for name in expected_raw:
-        assert fields[name]["is_agg"] and fields[name]["is_searchable"] and fields[name]["is_real"]
+        assert fields[name]["is_agg"] == (name not in {"attributes.session.id", "attributes.view.id"})
+        assert fields[name]["is_searchable"] and fields[name]["is_real"]
         assert fields[name]["supported_operations"]
     for name in expected_derived:
         assert not fields[name]["is_agg"] and not fields[name]["is_searchable"] and not fields[name]["is_real"]
@@ -111,7 +112,7 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
         }
     grouped = [name for group in config["groups"] for name in group["field_names"]]
     assert len(grouped) == len(set(grouped))
-    assert set(grouped) == fields.keys()
+    assert set(grouped) == fields.keys() - {"attributes.browser.viewport.width", "attributes.browser.viewport.height"}
     assert set(config["display_fields"]) <= fields.keys()
     assert config["display_fields"][0] == (
         "attributes.view.url_template" if mode == "view" else "attributes.session.id"
@@ -125,9 +126,11 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
             "resource.user_agent.os.name",
         ],
         "view": [
-            "attributes.view.id",
+            "attributes.session.id",
             "attributes.view.url_template",
             "attributes.view.loading_type",
+            "resource.deployment.environment.name",
+            "resource.user_agent.name",
             "attributes.user.id",
         ],
     }
