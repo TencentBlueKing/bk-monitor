@@ -35,6 +35,7 @@ def single_tenant(settings):
         ("rt", 1, 0, 0),
         ("data_label", 0, 1, 0),
         ("rt_and_data_label", 1, 1, 0),
+        ("space", 0, 0, 2),
         ("all", 1, 1, 2),
     ],
 )

@@ -2,7 +2,7 @@
 
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 
-ROUTE_MODES = {"none", "rt", "data_label", "rt_and_data_label", "all"}
+ROUTE_MODES = {"none", "rt", "data_label", "rt_and_data_label", "space", "all"}
 
 
 class UpgradeRouter(SpaceTableIDRedis):
@@ -22,7 +22,7 @@ def refresh_routes(*, table_ids=(), spaces=(), mode="rt_and_data_label", is_publ
         router.push_table_id_detail(bk_tenant_id=bk_tenant_id, table_id_list=table_ids, is_publish=is_publish)
     if table_ids and mode in {"data_label", "rt_and_data_label", "all"}:
         router.push_data_label_table_ids(bk_tenant_id=bk_tenant_id, table_id_list=table_ids, is_publish=is_publish)
-    if mode == "all":
+    if mode in {"space", "all"}:
         for space_type, space_id in spaces:
             router.push_space_table_ids(space_type, space_id, is_publish=is_publish)
-    return {"mode": mode, "table_ids": table_ids, "spaces": spaces if mode == "all" else []}
+    return {"mode": mode, "table_ids": table_ids, "spaces": spaces if mode in {"space", "all"} else []}
