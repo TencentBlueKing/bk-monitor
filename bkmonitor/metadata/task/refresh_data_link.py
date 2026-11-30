@@ -9,9 +9,10 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+import time
 
 from alarm_backends.core.lock.service_lock import share_lock
-from metadata.task.bkbase import bulk_refresh_data_link_status
+from metadata.task.bkbase import DATA_LINK_REFRESH_INTERVAL, bulk_refresh_data_link_status
 
 logger = logging.getLogger("metadata")
 
@@ -22,4 +23,7 @@ def refresh_data_link_status():
     批量发现并同步链路组件，同时刷新组件状态及链路整体状态。
     """
     logger.info("refresh_data_link_status: cron task started, dispatch bulk reconcile task")
-    bulk_refresh_data_link_status.delay()
+    bulk_refresh_data_link_status.apply_async(
+        headers={"data_link_refresh_period": int(time.time()) // DATA_LINK_REFRESH_INTERVAL},
+        expires=DATA_LINK_REFRESH_INTERVAL,
+    )
