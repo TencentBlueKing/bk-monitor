@@ -61,9 +61,10 @@ export class FormSpacePages {
     }
     const ids = new Set(this.items.map(row => row.bk_biz_id));
     let cursor = this.pager.nextCursor;
+    let readPage = this.pager.nextPage;
     try {
       while (cursor && ids.size < this.limit) {
-        const page = await querySpaceDirectory({
+        const page = await readPage({
           query: this.query,
           cursor,
           pageSize: Math.min(100, this.limit - ids.size),
@@ -76,6 +77,7 @@ export class FormSpacePages {
         }
         for (const row of page.items) ids.add(row.bk_biz_id);
         cursor = page.nextCursor;
+        readPage = page.readLocalPage ?? readPage;
       }
       if (revision === this.revision) return Array.from(ids).slice(0, this.limit);
     } catch {
@@ -167,15 +169,17 @@ export async function resolveSelectedSpaces(
   ];
   const byId = new Map(known.map(item => [Number(item.bk_biz_id), item]));
   let partial = false;
+  let readPage = querySpaceDirectory;
   const missing = requested.filter(id => !byId.has(id));
   for (let start = 0; start < missing.length; start += 100) {
     const group = missing.slice(start, start + 100);
     let cursor: string | undefined;
     do {
-      const page = await querySpaceDirectory({ bkBizIds: group, pageSize: group.length, cursor });
+      const page = await readPage({ bkBizIds: group, pageSize: group.length, cursor });
       partial ||= page.partial === true;
       for (const item of page.items) byId.set(Number(item.bk_biz_id), item);
       cursor = page.nextCursor || undefined;
+      readPage = page.readLocalPage ?? readPage;
     } while (cursor);
   }
   if (requireComplete && partial && requested.some(id => !byId.has(id))) throw new Error('Incomplete space directory');

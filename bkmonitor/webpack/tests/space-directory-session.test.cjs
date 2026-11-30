@@ -1,0 +1,160 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { setup, space, transpile } = require('./helpers/space-directory-harness.cjs');
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const ids = page => page.items.map(row => row.id);
+const business = id => ({ bk_biz_id: id, bk_biz_name: String(id) });
+
+for (const delegated of [false, true]) {
+  test(`a ${delegated ? 'hosted' : 'standalone'} selector keeps each legacy read within one search`, async () => {
+    const host = setup();
+    host.window.querySpaceDirectory = host.directory.querySpaceDirectory;
+    const app = delegated ? setup({ rawWindow: host.window }) : host;
+    const pager = new app.directory.SpaceDirectoryPager();
+    const first = pager.reset({ pageSize: 1 });
+    host.normal[0].resolve([space(1), space(2), space(3)]);
+    await first;
+    const other = new app.directory.SpaceDirectoryPager();
+    const search = other.reset({ query: 'changed', pageSize: 1 });
+    assert.equal(host.normal.length, 2);
+    host.normal[1].resolve([space(4, 'changed'), space(5, 'changed')]);
+    await search;
+    await pager.next();
+    await other.next();
+    await pager.next();
+    assert.deepEqual(ids(pager), [1, 2, 3]);
+    assert.deepEqual(ids(other), [4, 5]);
+    assert.equal(host.normal.length, 2);
+    pager.close();
+    const reopened = pager.reset({ pageSize: 1 });
+    assert.equal(host.normal.length, 3);
+    host.normal[2].resolve({ items: [space(7)], next_cursor: null });
+    await reopened;
+    assert.deepEqual(ids(pager), [7]);
+    if (delegated) assert.equal(app.normal.length, 0);
+  });
+}
+
+test('an alert fallback expires on a new query and a fresh page can revoke the prior receipt', async () => {
+  const h = setup();
+  const pager = new h.directory.SpaceDirectoryPager(h.directory.queryAlertSpaceDirectory);
+  const first = pager.reset({ pageSize: 1 });
+  h.alerts[0].resolve({
+    business_list: [1, 2, 3].map(business),
+    business_with_permission: [business(1)],
+    business_with_alert: [2, 3].map(business),
+  });
+  await first;
+  await pager.next();
+  assert.deepEqual(ids(pager), [2, 3]);
+  assert.equal(h.alerts.length, 1);
+  const refreshed = pager.reset({ query: '3' });
+  assert.equal(h.alerts.length, 2);
+  h.alerts[1].resolve({ items: [], next_cursor: null });
+  await refreshed;
+  assert.deepEqual(ids(pager), []);
+});
+
+test('all matching form values and further visible pages reuse the same legacy read', async () => {
+  const h = setup();
+  const { FormSpacePages } = transpile(
+    'monitor-common/utils/space-selection.ts',
+    { './space-directory': h.directory },
+    h.window
+  );
+  const pages = new FormSpacePages(205);
+  const first = pages.search();
+  h.normal[0].resolve(Array.from({ length: 210 }, (_, i) => space(i + 1)));
+  await first;
+  assert.equal((await pages.allMatching()).length, 205);
+  assert.equal(pages.items.length, 100);
+  await pages.fetchPage();
+  assert.equal(pages.items.length, 200);
+  assert.equal(h.normal.length, 1);
+});
+
+test('an older client can hand a local offset back to the host without sending it to a paged server', async () => {
+  const h = setup();
+  const allowed = h.directory.querySpaceDirectory({ pageSize: 1, cursor: 'local:1' });
+  assert.deepEqual(h.normal[0].params, { show_all: false, show_detail: false });
+  h.normal[0].resolve([space(1), space(2)]);
+  assert.deepEqual(ids(await allowed), [2]);
+  const alerts = h.directory.queryAlertSpaceDirectory({ pageSize: 1, cursor: 'local:1' });
+  assert.deepEqual(h.alerts[0].params, {});
+  h.alerts[0].resolve({
+    business_list: [1, 2].map(business),
+    business_with_permission: [],
+    business_with_alert: [1, 2].map(business),
+  });
+  assert.deepEqual(ids(await alerts), [2]);
+});
+
+test('an in-progress legacy cursor cannot read across identities', async () => {
+  const h = setup(),
+    pager = new h.directory.SpaceDirectoryPager();
+  const first = pager.reset({ pageSize: 1 });
+  h.normal[0].resolve([space(1), space(2)]);
+  await first;
+  h.window.uin = 'new actor';
+  await assert.rejects(pager.next(), /identity changed/);
+  assert.deepEqual(ids(pager), [1]);
+  const refreshed = pager.reset({ pageSize: 1 });
+  assert.deepEqual(ids(pager), []);
+  h.normal[1].resolve({ items: [space(3)], next_cursor: null });
+  await refreshed;
+  assert.deepEqual(ids(pager), [3]);
+});
+
+test('a failed bookmark continuation keeps confirmed rows and another open retries the bookmarks', async () => {
+  const h = setup(),
+    pager = new h.directory.SpaceDirectoryPager();
+  const saved = { spaceUids: ['bkcc__1', 'bkcc__2'] };
+  const open = pager.reset({}, saved);
+  h.normal[0].resolve({ items: [space(9)], next_cursor: null });
+  await tick();
+  h.normal[1].resolve({ items: [space(1)], next_cursor: 'more' });
+  await tick();
+  h.normal[2].reject(new Error('bookmarks unavailable'));
+  await open;
+  assert.equal(pager.partial, true);
+  assert.deepEqual(ids(pager), [1, 9]);
+  const retry = pager.reset({}, saved);
+  h.normal[3].resolve({ items: [space(9)], next_cursor: null });
+  await tick();
+  h.normal[4].resolve({ items: [space(1), space(2)], next_cursor: null });
+  await retry;
+  assert.equal(pager.partial, false);
+  assert.deepEqual(ids(pager), [1, 2, 9]);
+});
+
+test('all saved UID and ID batches are read, including sparse continuations', async () => {
+  const h = setup(),
+    pager = new h.directory.SpaceDirectoryPager();
+  const saved = Array.from({ length: 205 }, (_, i) => i + 1);
+  const search = pager.reset({}, { bkBizIds: saved, spaceUids: saved.map(i => `bkcc__${i + 205}`), includeDemo: true });
+  h.normal[0].resolve({ items: [space(415)], next_cursor: 'listing' });
+  await tick();
+  let i = 1;
+  const batches = { bk_biz_ids: [], space_uids: [] };
+  let demos = 0;
+  while (i < h.normal.length) {
+    const { params, resolve } = h.normal[i++];
+    const field = params.space_uids ? 'space_uids' : 'bk_biz_ids';
+    const batch = params[field].split(',');
+    if (!params.cursor) {
+      batches[field].push(batch.length);
+      if (params.include_demo) demos++;
+      resolve({ items: [], next_cursor: 'bookmarks' });
+    } else {
+      assert.equal(params.cursor, 'bookmarks');
+      resolve({ items: batch.map(key => space(Number(key.replace('bkcc__', '')))), next_cursor: null });
+    }
+    await tick();
+  }
+  await search;
+  assert.deepEqual(batches, { bk_biz_ids: [100, 100, 5], space_uids: [100, 100, 5] });
+  assert.equal(demos, 1);
+  assert.deepEqual(ids(pager), [...saved, ...saved.map(id => id + 205), 415]);
+  assert.equal(pager.nextCursor, 'listing');
+});
