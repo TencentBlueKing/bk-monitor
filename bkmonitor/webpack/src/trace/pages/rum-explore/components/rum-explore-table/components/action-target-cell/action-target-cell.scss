@@ -4,7 +4,6 @@
   // 占满复合单元格正文的剩余宽度，作为 CollapseTags 溢出测量的可用宽度。
   flex: 1 1 0;
   min-width: 0;
-  font-family: Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   line-height: 20px;
   color: inherit;
@@ -71,13 +70,13 @@
     flex-direction: column;
     width: min(557px, calc(100vw - 32px));
     max-height: 45vh;
-    font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-size: 14px;
     line-height: $line-height;
 
     .rum-action-target-title {
       flex-shrink: 0;
       padding: 12px 17px;
+      font-size: 14px;
       font-weight: 500;
       color: #232529;
       border-bottom: 1px solid var(--rum-action-target-border);
@@ -100,14 +99,15 @@
       }
 
       .rum-action-target-section-title {
+        font-size: 14px;
         font-weight: 500;
       }
 
       .rum-action-target-selector {
         display: block;
         padding: 11px 13px;
-        font-family: Menlo, Monaco, Consolas, monospace;
         font-size: 12px;
+        font-weight: 400;
         line-height: 20px;
         background: #f7f9fc;
         border: 1px solid var(--rum-action-target-border);
@@ -123,6 +123,7 @@
         row-gap: $row-gap;
         padding: 0;
         margin: 0;
+        font-size: 14px;
         font-weight: 500;
         color: #7b8ba8;
         list-style: none;

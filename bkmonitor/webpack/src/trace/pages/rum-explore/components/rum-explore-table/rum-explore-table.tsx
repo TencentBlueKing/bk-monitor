@@ -299,6 +299,53 @@ export default defineComponent({
     /** 当前展示列的字段 key 列表，供字段设置组件使用 */
     const displayFieldKeys = computed(() => props.baseColumns.map(col => col.colKey));
 
+    /**
+     * 列设置列：与展示列一起组成传给表格的列配置。
+     * 列配置引用必须跨渲染稳定，否则每次数据追加 / 加载态变化都会让表格重建所有列的单元格渲染函数。
+     */
+    const fieldSettingColumn = computed<BaseTableColumn>(() => {
+      // 显式读取列设置相关入参：它们变化时重建列配置，title 闭包与同一份快照保持一致
+      const { defaultFieldKeys, displayableFields, fixedDisplayList } = props;
+      const targetList = displayFieldKeys.value;
+      return {
+        colKey: '__col_setting__',
+        width: 32,
+        minWidth: 32,
+        fixed: 'right',
+        align: 'center',
+        resizable: false,
+        thClassName: '__table-custom-setting-col__',
+        title: (() =>
+          (
+            <ExploreFieldSetting
+              class='table-field-setting'
+              defaultFields={defaultFieldKeys}
+              dragHandle='.list-item-left'
+              fixedDisplayList={fixedDisplayList}
+              popoverTheme='rum-explore-field-setting'
+              showFieldName={true}
+              sourceList={displayableFields}
+              targetList={targetList}
+              onConfirm={fields => emit('displayFieldChange', fields)}
+            />
+          ) as unknown as SlotReturnValue) as BaseTableColumn['title'],
+        cellRenderer: () => null,
+      };
+    });
+
+    /** 表格实际渲染的列：仅在列集合或列设置相关入参变化时重建，滚动加载等状态变化复用同一引用 */
+    const finalColumns = computed<BaseTableColumn[]>(() =>
+      props.showSettings ? [...columns.value, fieldSettingColumn.value] : columns.value
+    );
+
+    /** 骨架单元格渲染保持引用稳定，避免触发 CommonTable 的列配置重算 */
+    const renderLoadingCell = (column: BaseTableColumn, rowIndex: number) =>
+      renderRumLoadingCell(
+        column.colKey,
+        rowIndex,
+        !!fieldMap.value.get(column.colKey)?.composite
+      ) as unknown as SlotReturnValue;
+
     /** 受控高亮行 keys：行点击 / 键盘高亮与 events / span 详情抽屉共用（activeRowKey）；computed 保持引用稳定，避免重复触发 CommonTable 同步 */
     const activeRowKeys = computed(() => (props.activeRowKey ? [props.activeRowKey] : []));
 
@@ -405,7 +452,9 @@ export default defineComponent({
       closeMenu,
       columns,
       displayFieldKeys,
+      finalColumns,
       memberAnalysisMenu,
+      renderLoadingCell,
       selectField,
       showPopover,
       resolvedFieldMap: fieldMap,
@@ -443,37 +492,6 @@ export default defineComponent({
           <CommonTable
             ref='tableRef'
             class={['rum-explore-table', { 'is-refreshing': refreshing }]}
-            columns={[
-              ...this.columns,
-              ...(this.showSettings
-                ? ([
-                    {
-                      colKey: '__col_setting__',
-                      width: 32,
-                      minWidth: 32,
-                      fixed: 'right',
-                      align: 'center',
-                      resizable: false,
-                      thClassName: '__table-custom-setting-col__',
-                      title: (() =>
-                        (
-                          <ExploreFieldSetting
-                            class='table-field-setting'
-                            defaultFields={this.defaultFieldKeys}
-                            dragHandle='.list-item-left'
-                            fixedDisplayList={this.fixedDisplayList}
-                            popoverTheme='rum-explore-field-setting'
-                            showFieldName={true}
-                            sourceList={this.displayableFields}
-                            targetList={this.displayFieldKeys}
-                            onConfirm={fields => this.$emit('displayFieldChange', fields)}
-                          />
-                        ) as unknown as SlotReturnValue) as BaseTableColumn['title'],
-                      cellRenderer: () => null,
-                    },
-                  ] as BaseTableColumn[])
-                : []),
-            ]}
             data={
               showSkeleton
                 ? Array.from({ length: RUM_TABLE_SKELETON_ROW_COUNT }, (_, index) => ({
@@ -524,19 +542,14 @@ export default defineComponent({
                   ) as unknown as SlotReturnValue)
                 : null
             }
-            loadingCell={(column, rowIndex) =>
-              renderRumLoadingCell(
-                column.colKey,
-                rowIndex,
-                !!this.resolvedFieldMap.get(column.colKey)?.composite
-              ) as unknown as SlotReturnValue
-            }
             activeRowKeys={this.activeRowKeys}
             activeRowType='single'
             autoFillSpace={!this.data.length && !this.loading}
+            columns={this.finalColumns}
             headerAffixedTop={headerAffixedTop}
             horizontalScrollAffixedBottom={this.horizontalScrollAffixedBottom}
             loading={showSkeleton}
+            loadingCell={this.renderLoadingCell}
             rowKey={this.tableRowKey}
             sort={this.tableSort}
             onActiveChange={(rowKeys: Array<number | string>) => this.$emit('activeChange', rowKeys)}
