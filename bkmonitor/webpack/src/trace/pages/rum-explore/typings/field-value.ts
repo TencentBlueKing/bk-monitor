@@ -83,6 +83,8 @@ export interface FieldRule {
   itemTextClass?: string;
   /** 根据字段原值和标签位置生成图标、配色及备用文案。 */
   appearance?: (value: unknown, badge: boolean) => FieldAppearance;
+  /** 自定义字段展示文本，返回 undefined 时使用通用格式化。 */
+  formatText?: (context: ValueContext) => string | undefined;
 }
 
 /** Trace 的 kind 图标定义兼容通用的表格渲染回调。 */

@@ -85,7 +85,7 @@ export default defineComponent({
     const modeRule = rule.byMode?.[this.mode];
     const getTooltip = badge ? undefined : modeRule?.getTooltip;
     const appearance = rule.appearance?.(value, badge);
-    const text = formatCellText(this.context, appearance?.text);
+    const text = rule.formatText?.(this.context) ?? formatCellText(this.context, appearance?.text);
     const badgeStyle = badge ? rule.badge : undefined;
     const icon = badgeStyle?.resolveIcon
       ? renderFieldIcon(badgeStyle.resolveIcon(value), 'rum-field-badge-icon')

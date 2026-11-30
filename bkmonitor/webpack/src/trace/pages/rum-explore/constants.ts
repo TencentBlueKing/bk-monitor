@@ -168,8 +168,7 @@ interface ISpanTypeMeta {
 /**
  * span 类型的展示元数据。
  *
- * 类型列表本身由 view_config 接口的 span_type_display_fields 驱动，这里只负责图标与文案；
- * 接口新增类型时未命中的走 attributes.span_type 的 option_values 别名兜底，不影响功能。
+ * 类型列表由 view_config 接口的 span_type_display_fields 驱动，这里提供图标、颜色与文案。
  */
 export const SPAN_TYPE_META: Record<string, ISpanTypeMeta> = {
   view: { icon: ViewIcon, label: 'View', color: '#49B4D8' },
@@ -180,8 +179,8 @@ export const SPAN_TYPE_META: Record<string, ISpanTypeMeta> = {
   action: { icon: ActionIcon, label: 'Action', color: '#DE7CC7' },
   websocket: { icon: WebsocketIcon, label: 'Websocket', color: '#6DA861' },
   custom: { icon: CustomIcon, label: 'Custom', color: '#8F9FBD' },
-  /** session 无设计稿 svg，图标走内置的 icon-Session；文案仍取后台别名（会话） */
-  session: { icon: '', fontIcon: 'icon-monitor icon-Session', color: '#3A84FF' },
+  /** session 使用内置字库图标 */
+  session: { icon: '', fontIcon: 'icon-monitor icon-Session', label: 'Session', color: '#3A84FF' },
 };
 
 export const SPAN_TYPE_META_ICON = {
