@@ -519,8 +519,9 @@ export default defineComponent({
       scheduleSetRange(start0, nextEnd, true);
     };
 
-    /** 结束拖拽：清理监听并恢复 document 默认行为 */
+    /** 结束拖拽：清理监听并恢复 document 默认行为，并确保图表同步到最终位置 */
     const stopDrag = () => {
+      const wasDragging = dragging.value.type !== '';
       dragging.value.type = '';
       document.removeEventListener('mousemove', handleDragging);
       document.removeEventListener('mouseup', stopDrag);
@@ -531,8 +532,35 @@ export default defineComponent({
         docDefaultHandlers.value = null;
       }
 
-      // 清除拖拽期间的全局鼠标手势（移除 overlay，onUnmounted 也会调用 stopDrag 兜底）
       clearDragCursor();
+
+      if (!wasDragging) return;
+
+      // 取消可能残留的 rAF 和节流 trailing，再用最终索引立即同步图表，
+      // 避免 trailing 在 ~80ms 后用旧 range 再次 dispatch 导致图表回跳
+      const pending = rafState.value.pending;
+      cancelPendingRangeUpdate();
+      syncChartsThrottled.cancel({ upcomingOnly: true });
+
+      // pending 同时承载两类更新：滑块驱动图表（shouldSync:true）和图表 dataZoom
+      // 驱动滑块（shouldSync:false）。无论哪种，pending 都代表最新的范围更新，应
+      // 应用到滑块状态，不应丢弃——否则图表 dataZoom 后立即拖顶部滑块会丢失范围
+      if (pending) {
+        sliderRange.value = [pending.startIdx, pending.endIdx];
+        dataWindowSize.value = pending.endIdx - pending.startIdx + 1;
+      }
+
+      // shouldSync=false 表示范围由图表 dataZoom 驱动，图表已是目标状态，不需要反向同步；
+      // shouldSync=true 或 pending 为 null（拖拽期间 rAF 已执行，trailing 被 cancel）
+      // 时需要同步图表确保对齐
+      if (pending && !pending.shouldSync) return;
+
+      const startIdx = pending ? pending.startIdx : sliderRange.value[0];
+      const endIdx = pending ? pending.endIdx : sliderRange.value[1];
+      const startValue = timeAxis.value[startIdx];
+      const endValue = timeAxis.value[endIdx];
+      if (startValue == null || endValue == null || endIdx <= startIdx) return;
+      syncChartsDataZoom({ startValue, endValue });
     };
 
     watch(
@@ -562,10 +590,10 @@ export default defineComponent({
 
     onUnmounted(() => {
       document.removeEventListener('mousedown', handleDocumentMouseDown);
-      cancelPendingRangeUpdate();
-      // 组件卸载时永久取消节流同步，避免 trailing 在卸载后执行旧回调
-      syncChartsThrottled.cancel();
       stopDrag();
+      cancelPendingRangeUpdate();
+      // 组件卸载时永久取消节流同步（在 stopDrag 之后，避免被 stopDrag 的 upcomingOnly 重新打开）
+      syncChartsThrottled.cancel();
     });
 
     /** 处理事件点击（定位自定义事件菜单） */
