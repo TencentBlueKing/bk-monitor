@@ -689,12 +689,23 @@ class DisablePluginCollectResource(Resource):
         instances = EventPluginInstance.objects.filter(id__in=validated_data["ids"])
         if "bk_biz_id" in validated_data:
             instances = instances.filter(bk_biz_id=validated_data["bk_biz_id"])
+        by_id = {instance.id: instance for instance in instances}
+        requested_ids = list(dict.fromkeys(validated_data["ids"]))
         disabled_ids = []
-        for instance in instances:
-            if not instance.data_id:
-                # 没有dataid, 无法操作
+        failed_ids = []
+        unprocessed_ids = []
+        for index, instance_id in enumerate(requested_ids):
+            instance = by_id.get(instance_id)
+            if instance is None or not instance.data_id:
+                unprocessed_ids.append(instance_id)
                 continue
-            manager = get_manager(instance)
-            manager.switch(False)
-            disabled_ids.append(instance.id)
-        return {"disabled_ids": disabled_ids}
+            try:
+                get_manager(instance).switch(False)
+            except Exception:
+                # DataID 可能已停用而实例保存失败。保留已完成结果，后续实例不再执行。
+                logger.exception("Failed to disable event plugin instance %s", instance_id)
+                failed_ids.append(instance_id)
+                unprocessed_ids.extend(requested_ids[index + 1 :])
+                break
+            disabled_ids.append(instance_id)
+        return {"disabled_ids": disabled_ids, "failed_ids": failed_ids, "unprocessed_ids": unprocessed_ids}

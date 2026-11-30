@@ -48,7 +48,7 @@ def test_disable_batch(mocker):
     query.return_value.filter.assert_called_once_with(bk_biz_id=9)
     assert manager.call_args_list == [mocker.call(one), mocker.call(two)]
     assert manager.return_value.switch.call_args_list == [mocker.call(False), mocker.call(False)]
-    assert result == {"disabled_ids": [1, 3]}
+    assert result == {"disabled_ids": [1, 3], "failed_ids": [], "unprocessed_ids": [2]}
 
 
 @pytest.mark.parametrize(
@@ -74,7 +74,11 @@ def test_disable_single_updates_datasource_and_instance(mocker):
     save = mocker.patch.object(instance, "save")
     mocker.patch.object(EventPluginInstance.objects, "filter", return_value=[instance])
     instance.event_plugin = SimpleNamespace(plugin_type=PluginType.HTTP_PUSH)
-    assert DisablePluginCollectResource().request({"id": 7}) == {"disabled_ids": [7]}
+    assert DisablePluginCollectResource().request({"id": 7}) == {
+        "disabled_ids": [7],
+        "failed_ids": [],
+        "unprocessed_ids": [],
+    }
     api.metadata.modify_data_id.assert_called_once_with({"data_id": 42, "is_enable": False, "operator": "tester"})
     assert instance.is_enabled is False
     save.assert_called_once_with(update_fields=["is_enabled"])
@@ -89,3 +93,24 @@ def test_business_permission_allows_scoped_request(mocker):
     check = mocker.patch("fta_web.event_plugin.views.BusinessActionPermission.has_permission", return_value=True)
     view.check_permissions(request)
     check.assert_called_once_with(request, view)
+
+
+def test_disable_batch_reports_partial_failure(mocker):
+    instances = [EventPluginInstance(id=i, data_id=40 + i, is_enabled=True, update_user="tester") for i in (3, 2, 1)]
+    for instance in instances:
+        instance.event_plugin = SimpleNamespace(plugin_type=PluginType.HTTP_PUSH)
+        mocker.patch.object(instance, "save")
+    instances[1].save.side_effect = RuntimeError("save failed")
+    mocker.patch.object(EventPluginInstance.objects, "filter", return_value=instances)
+    api = mocker.Mock()
+    mocker.patch("bkmonitor.event_plugin.accessor.api", new=api)
+    mocker.patch("bkmonitor.event_plugin.accessor.get_request_username", return_value="tester")
+
+    result = DisablePluginCollectResource().request({"ids": [9, 1, 1, 2, 3]})
+
+    assert result == {"disabled_ids": [1], "failed_ids": [2], "unprocessed_ids": [9, 3]}
+    assert api.metadata.modify_data_id.call_args_list == [
+        mocker.call({"data_id": 41, "is_enable": False, "operator": "tester"}),
+        mocker.call({"data_id": 42, "is_enable": False, "operator": "tester"}),
+    ]
+    instances[0].save.assert_not_called()
