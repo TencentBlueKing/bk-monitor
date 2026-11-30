@@ -133,7 +133,7 @@ if (hasRouteHash) {
           k8sV2EnableList: (!data.K8S_V2_BIZ_LIST?.length ? [] : data.K8S_V2_BIZ_LIST).slice(),
           defaultBizId: window.default_biz_id || '',
         });
-        new Vue({
+        const { $el: root } = new Vue({
           el: '#app',
           router,
           store,
@@ -149,7 +149,11 @@ if (hasRouteHash) {
         Vue.prototype.$http = Axios;
         Vue.prototype.$ELEMENT = { size: '', zIndex: 3000 };
         Vue.prototype.$authorityStore = Authority;
-        hydrateSpaceDirectory(bizList => store.commit('app/SET_APP_STATE', { bizList }));
+        hydrateSpaceDirectory(
+          bizList => store.commit('app/SET_APP_STATE', { bizList }),
+          window,
+          window.__POWERED_BY_BK_WEWEB__ ? () => root.isConnected : undefined
+        );
         Api.model
           .enhancedContext({
             space_uid: spaceUid || undefined,

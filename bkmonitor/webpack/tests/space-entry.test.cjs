@@ -360,6 +360,31 @@ for (const outcome of ['success', 'retry']) {
   });
 }
 
+for (const outcome of ['success', 'retry']) {
+  test('embedded monitor-pc leaves its directory consumer before a late ' + outcome, async t => {
+    const pc = setup();
+    pc.window.__POWERED_BY_BK_WEWEB__ = true;
+    pc.mount('monitor-pc');
+    await flush();
+    const current = pc.window.space_list;
+    const active = mountDirectoryChild(pc);
+    const subscribe = t.mock.method(pc.window, 'addEventListener');
+    pc.vue2Root.isConnected = false;
+    const first = pc.requests.find(r => r.name === 'directory');
+    if (outcome === 'retry') {
+      first.reject(new Error('unavailable'));
+      await flush();
+      assert.equal(subscribe.mock.callCount(), 0);
+      assert.deepEqual(pc.messages, []);
+      pc.window.loadSpaceDirectory();
+    }
+    pc.requests.filter(r => r.name === 'directory').at(-1).resolve([space(17), space(18)]);
+    await flush();
+    assert.equal(pc.states.at(-1).bizList, current);
+    assert.deepEqual(active.pinia.bizList.map(s => s.id), [17, 18]);
+  });
+}
+
 test('a business switch requests basic for the new target before committing it', async () => {
   const h = setup({ response: basic(18, 'denied') });
   h.start(basic(17));
