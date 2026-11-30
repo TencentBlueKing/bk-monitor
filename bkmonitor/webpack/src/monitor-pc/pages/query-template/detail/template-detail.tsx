@@ -30,6 +30,7 @@ import MonitorTab from '../../../components/monitor-tab/monitor-tab';
 import DeleteConfirm, { type DeleteConfirmEvent } from '../components/query-template-table/components/delete-confirm';
 import { TemplateDetailTabEnum } from '../constants';
 import { fetchQueryTemplateDetail, fetchQueryTemplateRelation } from '../service';
+import { resolveTemplateSpaceNames } from '../service/space-names';
 import ConfigPanel from './components/config-panel';
 import ConsumePanel from './components/consume-panel';
 
@@ -69,6 +70,7 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
   activeTab: TemplateDetailTabEnumType = TemplateDetailTabEnum.CONFIG;
   /** 查询模板配置信息 */
   templateBaseInfo = null;
+  spaceNames: Record<number, string> = {};
   /** 查询模板消费场景列表数据 */
   relationInfo = null;
   /** 删除二次确认 popover 实例 */
@@ -85,6 +87,15 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
   /** 删除按钮是否可以使用 */
   get canDelete() {
     return this.templateBaseInfo?.can_delete && this.relationInfo?.total === 0;
+  }
+
+  @Watch('templateBaseInfo')
+  async loadSpaceNames(info) {
+    this.spaceNames = {};
+    if (!info) return;
+    const ids = [info.bk_biz_id, ...(info.space_scope || [])];
+    const names = await resolveTemplateSpaceNames(ids, this.$store.getters.bizIdMap);
+    if (this.templateBaseInfo === info) this.spaceNames = names;
   }
 
   @Watch('sliderShow')
@@ -140,7 +151,7 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
         this.handlePopoverHide();
       },
     });
-    // @ts-ignore
+    // @ts-expect-error
     instance.deleteConfirmConfig = {
       id: this.templateId,
       templateName: this.templateBaseInfo.name,
@@ -238,7 +249,7 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
     }
     if (this.templateBaseInfo?.bk_biz_id !== this.$store.getters.bizId) {
       const bizId = this.templateBaseInfo?.bk_biz_id;
-      const bizName = this.$store.getters.bizIdMap.get(bizId)?.name;
+      const bizName = this.spaceNames[bizId] || bizId;
       const url = `${location.origin}${location.pathname}?bizId=${bizId}${location.hash}`;
       return (
         <i18n
@@ -268,7 +279,7 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
     }
     if (this.templateBaseInfo?.bk_biz_id !== this.$store.getters.bizId) {
       const bizId = this.templateBaseInfo?.bk_biz_id;
-      const bizName = this.$store.getters.bizIdMap.get(bizId)?.name;
+      const bizName = this.spaceNames[bizId] || bizId;
       const url = `${location.origin}${location.pathname}?bizId=${bizId}${location.hash}`;
 
       return (
@@ -357,7 +368,7 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
         >
           <MonitorTab
             class='template-detail-tabs'
-            // @ts-ignore
+            // @ts-expect-error
             active={this.activeTab}
             on-tab-change={v => this.handleTabChange(v)}
           >
@@ -368,6 +379,7 @@ export default class TemplateDetail extends tsc<TemplateDetailProps, TemplateDet
             >
               <ConfigPanel
                 v-bkloading={{ isLoading: this.baseLoading }}
+                spaceNames={this.spaceNames}
                 templateInfo={this.templateBaseInfo}
               />
             </bk-tab-panel>

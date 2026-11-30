@@ -52,13 +52,16 @@ function fixture() {
 const clusterPath = 'monitor-pc/pages/resource-register/cluster-config.tsx';
 const sharePath = 'trace/pages/trace-explore/components/favorite-box/components/group-tree/components/render-favorite/components/share-favorite.tsx';
 
-test('opening resource registration space types renders authorized options from the shared directory', async () => {
+test('resource registration keeps confirmed space types and retries unavailable types from the menu', async () => {
   const { window, deps, messages } = fixture();
   const queries = [];
+  let retry = false;
   window.space_list_page_supported = true;
   deps['monitor-api/modules/commons'].listSpaces = async params => {
     queries.push(params);
-    return { items: params.type === 'bkcc' ? [row(2)] : [], next_cursor: null };
+    if (!retry && params.type === 'bksaas') throw new Error('not available');
+    if (!retry && params.type === 'bkci') return { items: [], partial: true, next_cursor: null };
+    return { items: ['bkcc', 'bkci'].includes(params.type) ? [row(2)] : [], next_cursor: null };
   };
   deps['monitor-common/utils'] = { random: () => 'fixture' };
   deps['monitor-common/utils/space-directory'] = loadModule('monitor-common/utils/space-directory.ts', deps, window);
@@ -84,11 +87,23 @@ test('opening resource registration space types renders authorized options from 
   await menu().props.onToggle(false);
   assert.equal(queries.length, 0);
   await menu().props.onToggle(true);
-  assert.deepEqual(messages, []);
   assert.deepEqual(queries.map(q => q.type).sort(), ['bcs', 'bkcc', 'bkci', 'bksaas', 'default']);
   assert.ok(queries.every(q => q.mode === 'page' && q.page_size === 1));
-  more.spaceTypes = moreProps().spaceTypes;
-  assert.deepEqual(menu().children.map(option => [option.props.id, option.props.name]), [['bkcc', '业务']]);
+  const options = () => menu().children.filter(item => item?.type === 'bk-option').map(item => item.props.id);
+  const updateProps = () => Object.assign(more, moreProps());
+  updateProps();
+  assert.deepEqual(options(), ['bkcc']);
+  const retryButton = find(menu(), 'bk-button');
+  assert.ok(retryButton);
+  retry = true;
+  await retryButton.props.onClick();
+  updateProps();
+  assert.deepEqual(options().sort(), ['bkcc', 'bkci']);
+  assert.deepEqual(queries.slice(5).map(q => q.type).sort(), ['bkci', 'bksaas']);
+  assert.equal(find(menu(), 'bk-button'), undefined);
+  await menu().props.onToggle(false);
+  updateProps();
+  assert.deepEqual(options().sort(), ['bkcc', 'bkci']);
 });
 
 test('resource submit resolves every selected space and never posts a partial scope', async () => {

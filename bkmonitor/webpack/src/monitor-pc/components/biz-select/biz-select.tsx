@@ -120,7 +120,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     if (changed) {
       this.bizListFilter = this.getBizListFilter();
       if (!append && !this.keyword && !this.searchTypeId) this.demoPageRow = this.pages.items.find(row => row.is_demo);
-      if (!append) this.resetHighlight(!this.keyword);
+      if (!append) this.resetHighlight(!this.keyword && !this.searchTypeId);
     }
     return changed;
   }
@@ -260,6 +260,8 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       this.pages.close();
       this.bizListFilter = [];
       if (!this.showBizList) return;
+      this.bizListFilter = this.getBizListFilter();
+      this.resetHighlight(false);
     }
     this.applyBizSearch(version);
   }
@@ -283,7 +285,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     this.popoverRef.instance.hide();
     this.localValue = id;
     this.getFirstCodeBgColor();
-    this.handleCacheBizId(id);
+    if (id !== 0) this.handleCacheBizId(id);
     return id;
   }
   /** 仅对需要展示的项做字段物化，避免 20 万级全量拷贝 */
@@ -348,7 +350,10 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       return preArr.length ? (nextArr.length ? preArr.concat(nextArr) : preArr) : nextArr;
     };
 
-    for (const item of this.paged ? this.pages.items : this.bizList) {
+    // 外部授权页只为管理员在列表首位提供“全部”；该选项由页面定义，不在空间目录内。
+    const allOption = this.paged && this.bizList[0]?.id === 0 ? this.bizList[0] : null;
+    const rows = this.paged ? this.pages.items : this.bizList;
+    for (const item of allOption ? [allOption, ...rows] : rows) {
       let preciseMatch = false;
       // 类型筛选：不命中直接跳过
       if (this.searchTypeId) {
@@ -359,7 +364,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
         if (!typeMatched) continue;
       }
       // 无关键字时跳过字符串匹配（空串 indexOf 恒真，会误触发全量 toLocaleLowerCase）
-      if (keyword && !this.paged) {
+      if (keyword && (!this.paged || item === allOption)) {
         const nameLc = item.space_name_lc ?? item.space_name?.toLocaleLowerCase() ?? '';
         const spaceIdLc = item.space_id_lc ?? `${item.space_id ?? ''}`.toLocaleLowerCase();
         const idStr = item.id_str ?? `${item.id}`;
@@ -538,7 +543,9 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   handleSearchType(typeId: string) {
     this.searchTypeId = typeId === this.searchTypeId ? '' : typeId;
     if (this.paged) {
-      this.bizListFilter = [];
+      this.pages.close();
+      this.bizListFilter = this.getBizListFilter();
+      this.resetHighlight(false);
       void this.loadDirectory();
       return;
     }

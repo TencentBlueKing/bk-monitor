@@ -137,61 +137,95 @@ export default class SpaceSelect extends tsc<
   alertPages = new SpaceDirectoryPager(queryAlertSpaceDirectory);
   selectedRows: ISpaceItem[] = [];
   selectedRequest = 0;
-  selectionIncomplete = false;
+  unconfirmedSelectionIds: number[] = [];
+
+  get selectionIncomplete() {
+    return this.unconfirmedSelectionIds.length > 0;
+  }
+
+  get directoryIncomplete() {
+    return this.pages.failed || this.pages.partial || this.alertPages.failed || this.alertPages.partial;
+  }
 
   get paged() {
     return this.remote && supportsSpaceDirectoryPages();
   }
 
-  async resolveSelection(value: number[], refresh = false) {
+  async resolveSelection(value: number[], refresh = false, lookupIds = value) {
     const request = ++this.selectedRequest;
     if (!this.paged) return;
-    this.selectionIncomplete = false;
     const selected = new Set(value);
     const known = new Map<number, ISpaceItem>();
     for (const row of [...this.selectedRows, ...this.alertPages.items, ...this.pages.items]) {
       if (selected.has(row.id)) known.set(row.id, row);
     }
     this.selectedRows = [...known.values()];
-    const found = new Set(this.selectedRows.map(row => row.id));
-    const missing = value.filter(id => Number.isFinite(id) && !specialIds.includes(id) && (refresh || !found.has(id)));
+    let unconfirmed: number[] = [];
+    const previousFailures = new Set(this.unconfirmedSelectionIds);
+    const missing = lookupIds.filter(
+      id =>
+        selected.has(id) &&
+        Number.isFinite(id) &&
+        !specialIds.includes(id) &&
+        (refresh || previousFailures.has(id) || !known.has(id))
+    );
     for (let i = 0; i < missing.length; i += 100) {
       const ids = missing.slice(i, i + 100);
       const page = await querySpaceDirectory({ bkBizIds: ids, pageSize: 100 }).catch(() => null);
       if (request !== this.selectedRequest) return;
       if (!page) {
-        this.selectionIncomplete = true;
+        unconfirmed = unconfirmed.concat(missing.slice(i));
         break;
       }
       const resolved = new Set(page.items.map(row => row.id));
       const checked = page.partial ? resolved : new Set(ids);
-      this.selectedRows = this.selectedRows.filter(row => !checked.has(row.id)).concat(page.items);
+      for (const id of checked) known.delete(id);
+      for (const row of page.items) known.set(row.id, row);
+      const remaining = ids.filter(id => !resolved.has(id));
       if (page.partial) {
-        this.selectionIncomplete = true;
+        unconfirmed.push(...remaining);
         continue;
       }
-      if (this.hasAuthApply) {
-        const remaining = ids.filter(id => !resolved.has(id));
-        if (remaining.length) {
-          const alerts = await queryAlertSpaceDirectory({ bkBizIds: remaining, pageSize: 100 }).catch(() => null);
-          if (request !== this.selectedRequest) return;
-          if (alerts) this.selectedRows.push(...alerts.items);
-          if (!alerts || alerts.partial) this.selectionIncomplete = true;
+      if (this.hasAuthApply && remaining.length) {
+        const alerts = await queryAlertSpaceDirectory({ bkBizIds: remaining, pageSize: 100 }).catch(() => null);
+        if (request !== this.selectedRequest) return;
+        for (const row of alerts?.items || []) known.set(row.id, row);
+        if (!alerts || alerts.partial) {
+          const foundAlerts = new Set(alerts?.items.map(row => row.id));
+          unconfirmed.push(...remaining.filter(id => !foundAlerts.has(id)));
         }
       }
     }
+    // 点查期间可以继续多选；只更新仍被选中的 ID，并保留用户从当前页新选的行。
+    const current = new Set(this.localValue);
+    for (const row of this.selectedRows) {
+      if (!selected.has(row.id)) known.set(row.id, row);
+    }
+    this.selectedRows = [...known.values()].filter(row => current.has(row.id));
+    this.unconfirmedSelectionIds = unconfirmed.filter(id => current.has(id));
     if (missing.length) this.initLocalSpaceList();
   }
 
   async loadDirectory(append = false) {
     if (!this.isOpen || !this.paged) return false;
+    const session = this.selectionSession;
     const options = { query: this.searchValue, type: this.searchTypeId };
     const pagers = this.hasAuthApply ? [this.pages, this.alertPages] : [this.pages];
     const changed = (
       await Promise.all(pagers.map(pager => (append ? pager.next() : pager.reset(options)).catch(() => false)))
     ).some(Boolean);
-    if (changed) this.initLocalSpaceList();
-    return changed;
+    if (
+      !changed ||
+      !this.isOpen ||
+      this.selectionSession !== session ||
+      this.searchValue !== options.query ||
+      this.searchTypeId !== options.type
+    ) {
+      return false;
+    }
+    this.initLocalSpaceList();
+    if (!append || this.highlightId == null) this.resetHighlight(!options.query && !options.type);
+    return true;
   }
   /* 空间类型列表 */
   spaceTypeIdList = [];
@@ -424,6 +458,11 @@ export default class SpaceSelect extends tsc<
     this.setPaginationData(true);
   }
   setPaginationData(isInit = false) {
+    if (this.paged && !this.isOpen) {
+      this.pagination.data = [];
+      this.pagination.count = 0;
+      return;
+    }
     const showData = [];
     const prevArr = [];
     const nextArr = [];
@@ -522,11 +561,13 @@ export default class SpaceSelect extends tsc<
     this.popInstance?.show?.();
     this.isOpen = true;
     if (this.paged) {
+      this.initLocalSpaceList();
       void this.resolveSelection(this.localValue, true);
       void this.loadDirectory();
+    } else {
+      this.sortSpaceList();
+      this.setPaginationData(true);
     }
-    this.sortSpaceList();
-    this.setPaginationData(true);
     this.resetHighlight(true);
     setTimeout(() => {
       if (session !== this.selectionSession || !this.isOpen) return;
@@ -587,6 +628,9 @@ export default class SpaceSelect extends tsc<
       this.selectedRequest++;
       this.pages.close();
       this.alertPages.close();
+      this.localSpaceList = this.localSpaceList.filter(row => row.isCheck);
+      this.selectedRows = this.localSpaceList.filter(row => !row.isSpecial);
+      this.setPaginationData(true);
     }
     for (const item of this.localSpaceList) {
       item.show = true;
@@ -617,6 +661,7 @@ export default class SpaceSelect extends tsc<
       this.pages.close();
       this.alertPages.close();
       this.pagination.data = [];
+      this.highlightId = null;
     }
     this.applySearch(value, this.selectionSession);
   }
@@ -723,7 +768,6 @@ export default class SpaceSelect extends tsc<
   }
   /* 获取当前选中的值 */
   getLocalValue() {
-    this.selectedRequest++;
     const value = [];
     const valueList = [];
     const strList = [];
@@ -744,6 +788,7 @@ export default class SpaceSelect extends tsc<
       value.push(...this.localValue.filter(id => !displayed.has(id)));
       const selected = new Set(value);
       this.selectedRows = this.localSpaceList.filter(row => selected.has(row.id) && !row.isSpecial);
+      this.unconfirmedSelectionIds = this.unconfirmedSelectionIds.filter(id => selected.has(id));
     }
     this.localValue = value;
     this.isErr = !this.localValue.length;
@@ -752,6 +797,11 @@ export default class SpaceSelect extends tsc<
   /* 清空 */
   handleClear() {
     if (!this.multiple || this.disabled) return;
+    if (this.paged) {
+      this.selectedRequest++;
+      this.selectedRows = [];
+      this.unconfirmedSelectionIds = [];
+    }
     this.localValue = [];
     this.valueStr = '';
     this.valueStrList = [];
@@ -830,7 +880,7 @@ export default class SpaceSelect extends tsc<
   }
 
   scrollHighlightIntoView() {
-    if (this.highlightId == null || this.highlightId === '') return;
+    if (!this.wrapRef || this.highlightId == null || this.highlightId === '') return;
     this.$nextTick(() => {
       const el = this.wrapRef?.querySelector?.(`[data-space-id="${this.highlightId}"]`) as HTMLElement;
       el?.scrollIntoView?.({ block: 'nearest' });
@@ -1143,22 +1193,19 @@ export default class SpaceSelect extends tsc<
                   {this.$t('加载更多')}
                 </button>
               )}
-              {this.paged &&
-                (this.selectionIncomplete ||
-                  this.pages.failed ||
-                  this.pages.partial ||
-                  this.alertPages.failed ||
-                  this.alertPages.partial) && (
-                  <button
-                    type='button'
-                    onClick={() => {
-                      void this.resolveSelection(this.localValue);
-                      void this.loadDirectory();
-                    }}
-                  >
-                    {this.$t('部分空间未能确认，请重试')}
-                  </button>
-                )}
+              {this.paged && (this.selectionIncomplete || this.directoryIncomplete) && (
+                <button
+                  type='button'
+                  onClick={() => {
+                    if (this.selectionIncomplete) {
+                      void this.resolveSelection(this.localValue, true, this.unconfirmedSelectionIds);
+                    }
+                    if (this.directoryIncomplete) void this.loadDirectory();
+                  }}
+                >
+                  {this.$t('部分空间未能确认，请重试')}
+                </button>
+              )}
             </div>
           </div>
         </div>

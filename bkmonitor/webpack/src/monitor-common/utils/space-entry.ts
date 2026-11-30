@@ -145,24 +145,42 @@ export function isAidevPermissionPending(data: Record<string, any>) {
 
 let directoryRequest: Promise<ISpaceItem[]> | undefined;
 let updateKnownSpaces: DirectoryUpdate | undefined;
+const directoryReadyEvent = 'bk-monitor:space-directory-ready';
 
 /** 独立应用挂载后加载目录。微前端共享宿主发起的在途请求。 */
-export function hydrateSpaceDirectory(update: DirectoryUpdate, host = window) {
+export function hydrateSpaceDirectory(update: DirectoryUpdate, host = window, isMounted = () => true) {
   if (host?.space_list_page_supported === true) {
-    updateKnownSpaces = update;
-    return;
+    const applyKnown = (spaces: ISpaceItem[]) => {
+      if (isMounted()) update(mergeSpaceList(spaces));
+    };
+    updateKnownSpaces = applyKnown;
+    return () => {
+      if (updateKnownSpaces === applyKnown) updateKnownSpaces = undefined;
+    };
   }
   if (!host?.loadSpaceDirectory) return;
-  void host
-    .loadSpaceDirectory()
-    .then(spaces => {
-      window.space_list = spaces;
-      window.space_list_state = 'full';
-      update(spaces);
-    })
-    .catch(() => {
-      bkMessage({ theme: 'error', message: window.i18n.t('空间目录加载失败，请刷新页面重试') });
-    });
+  let active = true;
+  const apply = (spaces: ISpaceItem[]) => {
+    if (!active || !isMounted()) return;
+    window.space_list = spaces;
+    window.space_list_state = 'full';
+    update(spaces);
+  };
+  const onRetrySuccess = () => {
+    if (host.space_list_state !== 'full') return;
+    window.removeEventListener(directoryReadyEvent, onRetrySuccess);
+    apply(host.space_list);
+  };
+  void host.loadSpaceDirectory().then(apply, () => {
+    if (!active || !isMounted()) return;
+    // 组件可独立重试。监听当前窗口，让微前端沙箱在卸载时也能释放订阅。
+    window.addEventListener(directoryReadyEvent, onRetrySuccess);
+    if (host === window) bkMessage({ theme: 'error', message: window.i18n.t('空间目录加载失败，请刷新页面重试') });
+  });
+  return () => {
+    active = false;
+    window.removeEventListener(directoryReadyEvent, onRetrySuccess);
+  };
 }
 
 let switchRequest = 0;
@@ -196,7 +214,7 @@ export async function getSpaceSwitchAccess(
       const row = data.SPACE_LIST.find((space: ISpaceItem) => space.bk_biz_id === id);
       const known = window.space_list || [];
       if (row && !known.some(space => space.bk_biz_id === id)) {
-        updateKnownSpaces(mergeSpaceList([...known, row]));
+        updateKnownSpaces([...known, row]);
       }
     }
     checkedBizId = id;
@@ -211,10 +229,11 @@ export function showSpaceAccessError() {
 
 function loadSpaceDirectory(): Promise<ISpaceItem[]> {
   if (window.space_list_state !== 'deferred') return Promise.resolve(window.space_list);
-  directoryRequest ??= listSpaces({ show_all: false, show_detail: false }, { needBiz: false })
+  directoryRequest ??= listSpaces({ show_all: false, show_detail: false }, { needBiz: false, needMessage: false })
     .then(spaces => {
       const list = mergeSpaceList(spaces);
       window.space_list_state = 'full';
+      window.dispatchEvent(new Event(directoryReadyEvent));
       return list;
     })
     .finally(() => {

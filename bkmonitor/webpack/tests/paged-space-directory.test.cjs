@@ -1,42 +1,6 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const ts = require('typescript');
-
-const root = path.join(__dirname, '../src');
-function transpile(file, modules, window) {
-  const { outputText } = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      jsx: ts.JsxEmit.React,
-      experimentalDecorators: true,
-    },
-  });
-  const exports = {};
-  Function('require', 'exports', 'window', outputText)(id => modules[id] || {}, exports, window);
-  return exports;
-}
-const space = (id, name = String(id)) => ({
-  bk_biz_id: id, space_name: name, space_id: String(id), space_type_id: 'bkcc', space_uid: 'bkcc__' + id,
-});
-function requestQueue() {
-  const requests = [];
-  const send = (params, config) => new Promise((resolve, reject) => {
-    requests.push({ params, config, resolve, reject });
-  });
-  return { requests, send };
-}
-function setup(window = { space_list_page_supported: true, i18n: { tc: text => text } }) {
-  const normal = requestQueue(), alerts = requestQueue();
-  const directory = transpile('monitor-common/utils/space-directory.ts', {
-    'monitor-api/modules/commons': { listSpaces: normal.send },
-    'monitor-api/modules/home': { bizWithAlertStatistics: alerts.send },
-    'bk-magic-vue/lib/utils/pinyin': { default: { isSupported: () => false } },
-  }, window);
-  return { directory, normal: normal.requests, alerts: alerts.requests, window };
-}
+const { setup, space, transpile } = require('./helpers/space-directory-harness.cjs');
 
 test('a page uses one scoped request, shares only the in-flight call and preserves server order', async () => {
   const h = setup();
@@ -106,12 +70,14 @@ test('a legacy full-array response supports local pinyin, secondary type and fil
   h.normal[0].resolve(rows);
   const first = await a;
   assert.deepEqual(first.items.map(x => x.id), [-5]);
-  const second = await h.directory.querySpaceDirectory({ query: 'bj', type: 'bcs', pageSize: 1, cursor: first.nextCursor });
+  const second = await first.readLocalPage({ query: 'bj', type: 'bcs', pageSize: 1, cursor: first.nextCursor });
   assert.deepEqual(second.items.map(x => x.id), [-7]);
   assert.equal(second.nextCursor, null);
-  assert.deepEqual((await h.directory.querySpaceDirectory({ bkBizIds: [9] })).items.map(x => x.id), [9]);
+  const selected = h.directory.querySpaceDirectory({ bkBizIds: [9] });
+  h.normal[1].resolve(rows);
+  assert.deepEqual((await selected).items.map(x => x.id), [9]);
   assert.deepEqual((await h.directory.querySpaceDirectory({ bkBizIds: [] })).items, []);
-  assert.equal(h.normal.length, 1);
+  assert.equal(h.normal.length, 2);
 });
 
 test('alert context stays distinct from view permission, including partial results and errors', async () => {
@@ -164,15 +130,17 @@ test('legacy FTA objects separate authorized, received-only and unapplied histor
   const h = setup();
   const business = n => ({ bk_biz_id: n, bk_biz_name: 'space-' + n });
   const all = h.directory.queryAlertSpaceDirectory();
-  h.alerts[0].resolve({
+  const legacy = {
     business_list: [business(1), business(2), business(3)],
     business_with_permission: [business(1)],
     business_with_alert: [business(2)],
-  });
+  };
+  h.alerts[0].resolve(legacy);
   assert.deepEqual((await all).items.map(row => [row.id, row.noAuth, row.hasData]), [[2, true, true]]);
-  const selected = await h.directory.queryAlertSpaceDirectory({ bkBizIds: [1, 2, 3, 4] });
-  assert.deepEqual(selected.items.map(row => [row.id, row.noAuth, row.hasData]), [[2, true, true], [3, true, false]]);
-  assert.equal(h.alerts.length, 1);
+  const selected = h.directory.queryAlertSpaceDirectory({ bkBizIds: [1, 2, 3, 4] });
+  h.alerts[1].resolve(legacy);
+  assert.deepEqual((await selected).items.map(row => [row.id, row.noAuth, row.hasData]), [[2, true, true], [3, true, false]]);
+  assert.equal(h.alerts.length, 2);
 });
 
 test('failed next request keeps the authorized rows and cursor for retry', async () => {

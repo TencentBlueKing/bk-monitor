@@ -34,10 +34,16 @@ export interface AlertSpaceDirectoryRecord extends ISpaceItem {
   noAuth: true;
 }
 
+export type ReadSpaceDirectoryPage<T extends ISpaceItem = ISpaceItem> = (
+  options: SpaceDirectoryQuery
+) => Promise<SpaceDirectoryPage<T>>;
+
 export interface SpaceDirectoryPage<T extends ISpaceItem = ISpaceItem> {
   items: T[];
   nextCursor: null | string;
   partial?: boolean;
+  /** 同一次查询可在旧版全量响应中继续翻页或查找置顶空间。 */
+  readLocalPage?: ReadSpaceDirectoryPage<T>;
 }
 
 export interface SpaceDirectoryQuery {
@@ -84,7 +90,7 @@ async function legacyPage<T extends ISpaceItem>(
     if (items.length === size) break;
     items.push(normalizeRow(row));
   }
-  return { items, nextCursor: i < list.length ? 'local:' + i : null };
+  return { items, nextCursor: i < list.length ? `local:${i}` : null };
 }
 
 function matchesLegacyQuery(row: ISpaceItem, query: string, pinyin?: typeof Pinyin) {
@@ -114,20 +120,24 @@ function normalizeRow<T extends ISpaceItem>(row: T): T {
   return { ...row, id: row.bk_biz_id, name: row.space_name, text: row.space_name };
 }
 
+function queryLegacyDirectory<T extends ISpaceItem>(
+  options: SpaceDirectoryQuery,
+  scope: string,
+  rowsFor: (query: SpaceDirectoryQuery) => T[]
+) {
+  const readLocalPage = async (query: SpaceDirectoryQuery): Promise<SpaceDirectoryPage<T>> => {
+    const page = await legacyPage(rowsFor(query), query);
+    if (scope !== directoryScope()) throw new Error('Space directory identity changed');
+    return { ...page, readLocalPage };
+  };
+  return readLocalPage(options);
+}
+
 const pending = new Map<string, Promise<SpaceDirectoryPage>>();
-let legacyReply: undefined | { rows: ISpaceItem[]; scope: string };
 interface LegacyAlertRow {
   bk_biz_id: number;
   bk_biz_name: string;
 }
-let legacyAlerts:
-  | undefined
-  | {
-      byId: Map<number, LegacyAlertRow>;
-      granted: Set<number>;
-      received: Set<number>;
-      scope: string;
-    };
 
 /** One open selector owns its search, cursor and accumulated rows. */
 export class SpaceDirectoryPager {
@@ -135,22 +145,23 @@ export class SpaceDirectoryPager {
   private generation = 0;
   private options: SpaceDirectoryQuery = {};
   private pending = false;
+  private readLocalPage?: SpaceDirectoryPage['readLocalPage'];
   private scope: string;
   private async fetch(references: SpaceDirectoryQuery[] = [], replace = false) {
     const generation = this.generation;
     this.pending = true;
     try {
-      let page = await this.queryPage({ ...this.options, cursor: this.cursor ?? undefined });
+      let page = await this.nextPage({ ...this.options, cursor: this.cursor ?? undefined });
       if (generation !== this.generation) return false;
       const saved = await Promise.all(
-        references.map(query => this.queryPage(query).catch(() => ({ items: [], nextCursor: null, partial: true })))
+        references.map(query => this.fetchReferences(query, page.readLocalPage ?? this.queryPage))
       );
       if (generation !== this.generation) return false;
       const previous = replace ? [] : this.items;
       const ids = new Set(previous.map(row => row.bk_biz_id));
       // A legacy replica ignores a server cursor. Resume in its already-returned array past known records.
       while (page.nextCursor?.startsWith('local:') && page.items.every(row => ids.has(row.bk_biz_id))) {
-        page = await this.queryPage({ ...this.options, cursor: page.nextCursor });
+        page = await (page.readLocalPage ?? this.queryPage)({ ...this.options, cursor: page.nextCursor });
         if (generation !== this.generation) return false;
       }
       const additions = [];
@@ -164,6 +175,7 @@ export class SpaceDirectoryPager {
       }
       this.items = previous.concat(additions);
       this.cursor = page.nextCursor;
+      this.readLocalPage = page.nextCursor ? page.readLocalPage : undefined;
       this.partial ||= page.partial === true || saved.some(result => result.partial);
       this.failed = false;
       return true;
@@ -174,12 +186,43 @@ export class SpaceDirectoryPager {
       if (generation === this.generation) this.pending = false;
     }
   }
+
+  private async fetchReferences(query: SpaceDirectoryQuery, readPage: ReadSpaceDirectoryPage) {
+    const generation = this.generation;
+    const items: ISpaceItem[] = [];
+    let partial = false;
+    // 仅查 DEMO 时也需要一批请求。
+    const count = query.bkBizIds?.length || query.spaceUids?.length || 1;
+    for (let start = 0; start < count; start += 100) {
+      const batch = {
+        bkBizIds: query.bkBizIds?.slice(start, start + 100),
+        spaceUids: query.spaceUids?.slice(start, start + 100),
+        includeDemo: start === 0 && query.includeDemo,
+        pageSize: 100,
+      };
+      let cursor: string | undefined;
+      try {
+        do {
+          const page = await readPage({ ...batch, cursor });
+          if (generation !== this.generation) return { items, partial };
+          items.push(...page.items);
+          partial ||= page.partial === true;
+          cursor = page.nextCursor ?? undefined;
+          readPage = page.readLocalPage ?? readPage;
+        } while (cursor);
+      } catch {
+        if (generation !== this.generation) break;
+        partial = true;
+      }
+    }
+    return { items, partial };
+  }
   failed = false;
   items: ISpaceItem[] = [];
 
   partial = false;
 
-  constructor(private readonly queryPage = querySpaceDirectory) {}
+  constructor(private readonly queryPage: ReadSpaceDirectoryPage = querySpaceDirectory) {}
   get hasMore() {
     return this.cursor !== null;
   }
@@ -191,10 +234,15 @@ export class SpaceDirectoryPager {
     return this.cursor;
   }
 
+  get nextPage() {
+    return this.readLocalPage ?? this.queryPage;
+  }
+
   close() {
     this.generation++;
     this.pending = false;
     this.cursor = null;
+    this.readLocalPage = undefined;
     this.items = [];
     this.partial = false;
     this.failed = false;
@@ -215,12 +263,12 @@ export class SpaceDirectoryPager {
     this.items = previous;
     this.scope = scope;
     this.options = options;
-    const references = [];
+    const references: SpaceDirectoryQuery[] = [];
     if (!options.query && !options.type) {
       if (saved?.bkBizIds?.length || saved?.includeDemo) {
-        references.push({ bkBizIds: saved.bkBizIds?.slice(0, 100), pageSize: 100, includeDemo: saved.includeDemo });
+        references.push({ bkBizIds: saved.bkBizIds, includeDemo: saved.includeDemo });
       }
-      if (saved?.spaceUids?.length) references.push({ spaceUids: saved.spaceUids.slice(0, 100), pageSize: 100 });
+      if (saved?.spaceUids?.length) references.push({ spaceUids: saved.spaceUids });
     }
     return this.fetch(references, true);
   }
@@ -231,16 +279,19 @@ export async function queryAlertSpaceDirectory(
   options: SpaceDirectoryQuery = {}
 ): Promise<SpaceDirectoryPage<AlertSpaceDirectoryRecord>> {
   const scope = directoryScope();
-  if (legacyAlerts?.scope === scope) return legacyAlertPage(options);
+  // Older consumers only hand back the offset. It is meaningful in the legacy response, never on the server.
+  const localCursor = options.cursor?.startsWith('local:');
   const data = await bizWithAlertStatistics(
-    {
-      mode: 'page',
-      page_size: options.pageSize ?? 20,
-      query: options.query || undefined,
-      type: options.type || undefined,
-      cursor: options.cursor || undefined,
-      bk_biz_ids: options.bkBizIds?.join(','),
-    },
+    localCursor
+      ? {}
+      : {
+          mode: 'page',
+          page_size: options.pageSize ?? 20,
+          query: options.query || undefined,
+          type: options.type || undefined,
+          cursor: options.cursor || undefined,
+          bk_biz_ids: options.bkBizIds?.join(','),
+        },
     { needBiz: false }
   );
   if (scope !== directoryScope()) throw new Error('Space directory identity changed');
@@ -248,13 +299,23 @@ export async function queryAlertSpaceDirectory(
     if (![data?.business_list, data?.business_with_permission, data?.business_with_alert].every(Array.isArray)) {
       throw new Error('Invalid alert space directory response');
     }
-    legacyAlerts = {
-      scope,
-      byId: new Map(data.business_list.map((row: LegacyAlertRow) => [row.bk_biz_id, row])),
-      granted: new Set(data.business_with_permission.map((row: LegacyAlertRow) => row.bk_biz_id)),
-      received: new Set(data.business_with_alert.map((row: LegacyAlertRow) => row.bk_biz_id)),
+    const byId = new Map<number, LegacyAlertRow>(data.business_list.map((row: LegacyAlertRow) => [row.bk_biz_id, row]));
+    const granted = new Set<number>(data.business_with_permission.map((row: LegacyAlertRow) => row.bk_biz_id));
+    const received = new Set<number>(data.business_with_alert.map((row: LegacyAlertRow) => row.bk_biz_id));
+    const rowsFor = (ids: Iterable<number>) => {
+      const rows: AlertSpaceDirectoryRecord[] = [];
+      for (const id of ids) {
+        const row = byId.get(id);
+        if (row && !granted.has(id)) rows.push(alertRow(row, received.has(id)));
+      }
+      return rows;
     };
-    return legacyAlertPage(options);
+    let receiptRows: AlertSpaceDirectoryRecord[];
+    return queryLegacyDirectory(options, scope, query => {
+      if (query.bkBizIds) return rowsFor(query.bkBizIds);
+      receiptRows ??= rowsFor(received);
+      return receiptRows;
+    });
   }
   if (!(data.next_cursor === null || typeof data.next_cursor === 'string')) {
     throw new Error('Invalid alert space directory cursor');
@@ -269,14 +330,15 @@ export async function queryAlertSpaceDirectory(
 /** Store only concurrent requests; permission changes take effect on the next open/search. */
 export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<SpaceDirectoryPage> {
   const host = owner();
-  if (host !== window && host.querySpaceDirectory) return host.querySpaceDirectory(options);
+  if (host !== window && host.querySpaceDirectory?.supportsScopedLegacyPages === true) {
+    return host.querySpaceDirectory(options);
+  }
   if ((options.bkBizIds?.length === 0 && !options.includeDemo) || options.spaceUids?.length === 0)
     return Promise.resolve({ items: [], nextCursor: null });
   const scope = directoryScope();
-  if (legacyReply?.scope === scope) return legacyPage(legacyReply.rows, options);
   if (!supportsSpaceDirectoryPages()) {
     const directory = host.loadSpaceDirectory?.() ?? Promise.resolve(host.space_list || []);
-    return directory.then(rows => legacyPage(rows, options));
+    return directory.then(rows => queryLegacyDirectory(options, scope, () => rows));
   }
   const params = {
     mode: 'page',
@@ -290,14 +352,12 @@ export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<
   };
   const key = JSON.stringify([scope, params]);
   if (pending.has(key)) return pending.get(key);
-  const job = listSpaces(params, { needBiz: false })
+  const request = options.cursor?.startsWith('local:') ? { show_all: false, show_detail: false } : params;
+  const job = listSpaces(request, { needBiz: false })
     .then(data => {
       if (scope !== directoryScope()) throw new Error('Space directory identity changed');
       // During a rolling downgrade an older replica ignores mode and replies with the authorized array.
-      if (Array.isArray(data)) {
-        legacyReply = { scope, rows: data };
-        return legacyPage(data, { ...options, cursor: undefined });
-      }
+      if (Array.isArray(data)) return queryLegacyDirectory(options, scope, () => data);
       if (!Array.isArray(data?.items) || !(data.next_cursor === null || typeof data.next_cursor === 'string')) {
         throw new Error('Invalid space directory page');
       }
@@ -307,6 +367,9 @@ export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<
   pending.set(key, job);
   return job;
 }
+
+// 旧宿主可能一直复用首个全量响应，子应用只委托明确按查询管理旧数据的实现。
+querySpaceDirectory.supportsScopedLegacyPages = true;
 
 function alertRow(row: LegacyAlertRow, hasData: boolean): AlertSpaceDirectoryRecord {
   return {
@@ -325,14 +388,4 @@ function alertRow(row: LegacyAlertRow, hasData: boolean): AlertSpaceDirectoryRec
     hasData,
     noAuth: true,
   };
-}
-
-function legacyAlertPage(options: SpaceDirectoryQuery) {
-  const { byId, received, granted } = legacyAlerts;
-  const rows = [];
-  for (const id of options.bkBizIds || received) {
-    const row = byId.get(id);
-    if (row && !granted.has(id)) rows.push(alertRow(row, received.has(id)));
-  }
-  return legacyPage<AlertSpaceDirectoryRecord>(rows, options);
 }
