@@ -63,11 +63,8 @@ const CATEGORY_PREDICATES: Record<
     String(record?.origin_data?.attributes?.span_type ?? '') === RumTimelineFilterCategoryEnum.ACTION,
   [RumTimelineFilterCategoryEnum.ERROR]: record => {
     const attributes: Record<string, unknown> = record?.origin_data?.attributes ?? {};
-    return (
-      String(attributes.span_type ?? '') === 'error' ||
-      attributes.error === true ||
-      attributes['outcome.type'] === 'error'
-    );
+    const statusCode = record?.origin_data?.status.code || 0;
+    return String(attributes.span_type ?? '') === 'error' || attributes.error === true || statusCode === 2;
   },
   [RumTimelineFilterCategoryEnum.SLOW_NODE]: record => {
     const elapsed = record?.origin_data?.elapsed_time;

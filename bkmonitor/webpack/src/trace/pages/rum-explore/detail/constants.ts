@@ -132,13 +132,23 @@ export const BADGE_COLOR = {
   default: { bgColor: '#8F9FBD', color: '#FFFFFF' },
 } as const;
 
-/** attributes.outcome.type 徽标配色，与表格列的状态语义保持一致 */
-export const OUTCOME_BADGE_COLOR: Record<string, { bgColor: string; color: string }> = {
-  success: { bgColor: '#21A380', color: '#FFFFFF' },
-  warning: { bgColor: '#FF9C01', color: '#FFFFFF' },
-  error: { bgColor: '#EA3636', color: '#FFFFFF' },
-  timeout: { bgColor: '#FF9C01', color: '#FFFFFF' },
-  abort: { bgColor: '#8F9FBD', color: '#FFFFFF' },
+/** status.code  */
+export const STATUS_CODE_META: Record<string, { bgColor: string; color: string; text: string }> = {
+  0: {
+    text: window.i18n.t('未设置'),
+    bgColor: '#8F9FBD',
+    color: '#FFFFFF',
+  },
+  1: {
+    text: window.i18n.t('正常'),
+    bgColor: '#21A380',
+    color: '#FFFFFF',
+  },
+  2: {
+    text: window.i18n.t('异常'),
+    bgColor: '#EA3636',
+    color: '#FFFFFF',
+  },
 };
 
 /** Web Vitals 评级的展示配置 */

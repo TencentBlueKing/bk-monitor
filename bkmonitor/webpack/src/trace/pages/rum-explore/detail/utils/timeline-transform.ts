@@ -184,7 +184,7 @@ export function buildViewVM(
     actionCount: children.filter(child => getAttributes(recordMap.get(child.span_id)).span_type === 'action').length,
     errorCount: countSubtree(children, recordMap, item => {
       const attributes = getAttributes(item);
-      return attributes.span_type === 'error' || attributes.error === true || attributes['outcome.type'] === 'error';
+      return attributes.span_type === 'error' || attributes.error === true || item?.origin_data?.status.code === 2;
     }),
     durationText: isValidNumber(duration) ? formatDuration(Number(duration), '', 2, 'ms') : '',
   };
@@ -261,15 +261,18 @@ function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] 
   return metrics;
 }
 
-/** 统计子树中满足条件的节点数 */
+/** 按 span_id 去重统计子树中满足条件的节点数；后台可能把同一节点挂到多个父节点下 */
 function countSubtree(
   nodes: IRumTimelineNode[],
   recordMap: Map<string, IRumTimelineRecord>,
   predicate: (record?: IRumTimelineRecord) => boolean
 ): number {
-  return nodes.reduce(
-    (sum, node) =>
-      sum + (predicate(recordMap.get(node.span_id)) ? 1 : 0) + countSubtree(node.children ?? [], recordMap, predicate),
-    0
-  );
+  const visited = new Set<string>();
+  const count = (list: IRumTimelineNode[]): number =>
+    list.reduce((sum, node) => {
+      if (visited.has(node.span_id)) return sum;
+      visited.add(node.span_id);
+      return sum + (predicate(recordMap.get(node.span_id)) ? 1 : 0) + count(node.children ?? []);
+    }, 0);
+  return count(nodes);
 }
