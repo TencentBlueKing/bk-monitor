@@ -10,13 +10,13 @@ from rest_framework import serializers
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.time_tools import utc2biz_str
-from core.drf_resource import resource
 from kernel_api.resource.mcp_response import MCPResource
 from kernel_api.unified_mcp.permissions import _principal
 from monitor_web.collecting.resources.backend import (
     BatchRetryConfigResource,
     CloneCollectConfigResource,
     CollectConfigDetailResource,
+    CollectConfigListResource,
     DeleteCollectConfigResource,
     GetCollectLogDetailResource,
     RetryTargetNodesResource,
@@ -256,34 +256,6 @@ class ListMetricCollectorsResource(MetricCollectorMCPMixin, MCPResource):
         user = self._current_user(bk_biz_id)
         order = _normalize_order(validated_request_data["order"])
 
-        if validated_request_data["refresh_status"]:
-            search_dict: dict[str, Any] = {}
-            if validated_request_data["search"].strip():
-                search_dict["fuzzy"] = validated_request_data["search"].strip()
-            if validated_request_data.get("collect_type"):
-                search_dict["collect_type"] = validated_request_data["collect_type"]
-            if validated_request_data["plugin_id"].strip():
-                search_dict["plugin_id"] = validated_request_data["plugin_id"].strip()
-            if validated_request_data["status"].strip():
-                search_dict["status"] = validated_request_data["status"].strip()
-            result = resource.collecting.collect_config_list(
-                bk_biz_id=bk_biz_id,
-                refresh_status=True,
-                search=search_dict or None,
-                order=order,
-                page=validated_request_data["page"],
-                limit=validated_request_data["page_size"],
-            )
-            config_list = [
-                item for item in result.get("config_list", []) if item.get("collect_type") not in EXCLUDED_COLLECT_TYPES
-            ]
-            return {
-                "count": result.get("total", len(config_list)),
-                "page": validated_request_data["page"],
-                "page_size": validated_request_data["page_size"],
-                "results": config_list,
-            }
-
         queryset = (
             CollectConfigMeta.objects.select_related(
                 "deployment_config",
@@ -311,6 +283,8 @@ class ListMetricCollectorsResource(MetricCollectorMCPMixin, MCPResource):
         page = validated_request_data["page"]
         page_size = validated_request_data["page_size"]
         page_configs = list(ordered[(page - 1) * page_size : page * page_size])
+        if validated_request_data["refresh_status"] and page_configs:
+            CollectConfigListResource().get_realtime_data(page_configs, user.tenant_id)
 
         results = []
         for config in page_configs:

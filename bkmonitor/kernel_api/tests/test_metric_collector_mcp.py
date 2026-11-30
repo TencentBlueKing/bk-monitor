@@ -217,3 +217,68 @@ def test_retry_switches_between_single_instance_and_batch_and_route_works(authen
     )
     assert resp_batch.status_code == 200
     batch_retry.assert_called_once_with(bk_biz_id=2, id=10)
+
+
+def test_list_collectors_refresh_status_paginates_after_excluding_unsupported_types(authenticated, mocker):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+
+    config = SimpleNamespace(
+        id=21,
+        bk_biz_id=2,
+        name="redis-metrics",
+        collect_type="Exporter",
+        plugin_id="redis_exporter",
+        label="component",
+        target_object_type="HOST",
+        last_operation="CREATE",
+        operation_result="DEPLOYING",
+        cache_data={"total_instance_count": 2, "error_instance_count": 0},
+        update_user="alice",
+        update_time=None,
+        deployment_config=SimpleNamespace(
+            target_node_type="INSTANCE",
+            target_nodes=[{"bk_host_id": 1}, {"bk_host_id": 2}],
+            subscription_id=901,
+            plugin_version=SimpleNamespace(
+                config_version=1,
+                info_version=2,
+                info=SimpleNamespace(plugin_display_name="Redis Exporter"),
+            ),
+        ),
+    )
+
+    queryset = mocker.MagicMock()
+    queryset.select_related.return_value = queryset
+    queryset.filter.return_value = queryset
+    queryset.exclude.return_value = queryset
+    queryset.order_by.return_value = queryset
+    queryset.count.return_value = 3
+    queryset.__getitem__.return_value = [config]
+    mocker.patch.object(metric_collector_mcp.CollectConfigMeta, "objects", queryset)
+
+    def _refresh(configs, bk_tenant_id):
+        assert configs == [config]
+        assert bk_tenant_id == "tenant-a"
+        configs[0].operation_result = "SUCCESS"
+        configs[0].cache_data = {"total_instance_count": 2, "error_instance_count": 1}
+
+    refresh_mock = mocker.patch.object(
+        metric_collector_mcp.CollectConfigListResource,
+        "get_realtime_data",
+        side_effect=_refresh,
+    )
+
+    result = metric_collector_mcp.ListMetricCollectorsResource().request(
+        bk_biz_id="2",
+        refresh_status=True,
+        page=1,
+        page_size=1,
+    )
+
+    queryset.exclude.assert_called_once_with(collect_type__in=metric_collector_mcp.EXCLUDED_COLLECT_TYPES)
+    refresh_mock.assert_called_once_with([config], "tenant-a")
+    assert result["count"] == 3
+    assert len(result["results"]) == 1
+    assert result["results"][0]["operation_result"] == "SUCCESS"
+    assert result["results"][0]["error_instance_count"] == 1
