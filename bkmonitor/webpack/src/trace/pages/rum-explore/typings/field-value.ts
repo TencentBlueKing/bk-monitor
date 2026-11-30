@@ -26,7 +26,7 @@
 import type { CSSProperties } from 'vue';
 
 import type { CellIconConfig } from '../components/rum-explore-table/components/cell-icon/cell-icon';
-import type { SPAN_KIND_MAPS } from '../constants';
+import type { RumEllipsisModeType, SPAN_KIND_MAPS } from '../constants';
 import type { IRumCountDrillDown } from './common';
 import type { RumModeType } from './enum';
 import type { IRumSpanRecord } from './record';
@@ -123,4 +123,19 @@ interface FieldModeRule {
     /** 专用提示使用的悬浮层主题。 */
     theme: string;
   };
+  /** 自定义复合正文渲染。返回 undefined 时使用标准字段值。 */
+  renderItem?: (
+    value: unknown,
+    row: IRumSpanRecord,
+    field: IRumField | undefined,
+    options: RenderItemOptions
+  ) => JSX.Element | undefined;
+}
+
+/** 自定义复合正文渲染可用的页面级展示选项。 */
+interface RenderItemOptions {
+  /** 单元格文本省略方式。 */
+  ellipsisMode: RumEllipsisModeType;
+  /** 当前记录的表格行标识，供自定义渲染挂条件菜单等交互使用。 */
+  rowId: string;
 }

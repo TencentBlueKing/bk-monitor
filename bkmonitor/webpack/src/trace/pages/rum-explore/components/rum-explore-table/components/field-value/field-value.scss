@@ -162,6 +162,10 @@
 
     &.rum-badge-view {
       --rum-badge-tint: #4f90d1;
+
+      &:has(> .rum-field-badge-icon) {
+        padding-inline-start: 1px;
+      }
     }
 
     &.explore-table-condition-menu:is(:hover, :focus-visible) {

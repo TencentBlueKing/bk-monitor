@@ -1,0 +1,179 @@
+.rum-action-target-cell {
+  display: flex;
+
+  // 占满复合单元格正文的剩余宽度，作为 CollapseTags 溢出测量的可用宽度。
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 20px;
+  color: inherit;
+
+  // 单元格空白区域不参与命中，悬浮与点击只由路径内容触发（命中区由 CollapseArrayCell 恢复）。
+  pointer-events: none;
+
+  // 整块路径可点击弹出条件菜单。
+  &.explore-table-condition-menu {
+    cursor: pointer;
+  }
+
+  // 复用 collapse-array-cell 的折叠与测量，按路径样式覆盖色板、下划线与文本颜色。
+  .collapse-array-col.bk-common-tag-show {
+    --collapse-array-accent-color: #7b8ba8;
+    --collapse-array-underline-color: #3a84ff;
+
+    // 常驻下划线：默认透明占位改为跟随文本色，覆盖节点、分隔符与 +N。
+    .item-tags,
+    .collapse-tag {
+      border-bottom-color: currentcolor;
+    }
+
+    .collapse-tag {
+      font-weight: 700;
+    }
+
+    // 值文本沿用二级行颜色，悬浮时随外层统一高亮。
+    .item-tags .collapse-array-value-item .collapse-array-value-text {
+      color: inherit;
+    }
+
+    // 元素已包裹尖括号，不再拼接分隔符，仅保留元素间距。
+    .item-tags .collapse-array-value-item {
+      column-gap: 0;
+    }
+  }
+
+  // 悬浮路径任意位置时整条路径（含分隔符与 +N）按可点击色高亮。
+  &:has(.item-tags:hover, .collapse-tag-visible:hover) {
+    color: #3a84ff;
+
+    .collapse-array-col.bk-common-tag-show {
+      --collapse-array-accent-color: #3a84ff;
+    }
+  }
+}
+
+[data-tippy-root] .tippy-box[data-theme~='rum-action-target-popover'] {
+  --rum-action-target-border: #e6ebf5;
+
+  color: #49576b;
+  background-color: #fff;
+  border: 0;
+  border-radius: 6px;
+  box-shadow:
+    0 2px 7px rgb(25 25 41 / 12%),
+    inset 0 0 0 1px var(--rum-action-target-border);
+
+  .rum-action-target-details {
+    $line-height: 22px;
+
+    display: flex;
+    flex-direction: column;
+    width: min(557px, calc(100vw - 32px));
+    max-height: 45vh;
+    font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-size: 14px;
+    line-height: $line-height;
+
+    .rum-action-target-title {
+      flex-shrink: 0;
+      padding: 12px 17px;
+      font-weight: 500;
+      color: #232529;
+      border-bottom: 1px solid var(--rum-action-target-border);
+    }
+
+    .rum-action-target-content {
+      display: flex;
+      flex: 1 1 auto;
+      flex-direction: column;
+      row-gap: 12px;
+      min-height: 0;
+      padding: 14px 17px;
+      overflow-y: hidden;
+      scrollbar-gutter: stable;
+      overflow-wrap: anywhere;
+
+      // 与 issues 表格 tooltip 一致：默认隐藏滚动条，悬停时再显示。
+      &:hover {
+        overflow-y: auto;
+      }
+
+      .rum-action-target-section-title {
+        font-weight: 500;
+      }
+
+      .rum-action-target-selector {
+        display: block;
+        padding: 11px 13px;
+        font-family: Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        line-height: 20px;
+        background: #f7f9fc;
+        border: 1px solid var(--rum-action-target-border);
+        border-radius: 4px;
+      }
+
+      .rum-action-target-path {
+        $row-gap: 6px;
+        $dot-center-x: 10px;
+        $dot-center-y: $line-height * 0.5;
+
+        display: grid;
+        row-gap: $row-gap;
+        padding: 0;
+        margin: 0;
+        font-weight: 500;
+        color: #7b8ba8;
+        list-style: none;
+
+        li {
+          position: relative;
+          padding-left: 24px;
+
+          .rum-action-target-path-dot {
+            position: absolute;
+            top: $dot-center-y;
+            left: $dot-center-x;
+            z-index: 1;
+            width: 8px;
+            height: 8px;
+            background-color: #c1cde5;
+            border-radius: 50%;
+            box-shadow: 0 0 0 2px #fff;
+            transform: translate(-50%, -50%);
+          }
+
+          &:not(:last-child)::after {
+            position: absolute;
+            top: $dot-center-y;
+            bottom: -($dot-center-y + $row-gap);
+            left: $dot-center-x;
+            width: 1px;
+            content: '';
+            background: var(--rum-action-target-border);
+            transform: translateX(-50%);
+          }
+
+          &.is-target {
+            color: #3974ff;
+
+            .rum-action-target-path-dot {
+              background-color: #3974ff;
+            }
+          }
+
+          .rum-action-target-marker {
+            margin-left: 8px;
+
+            // 图标字体按行内基线对齐：middle 让箭头落在文字光学中心，避免 flex 居中后字形偏上。
+            .icon-monitor {
+              margin-right: 2px;
+              vertical-align: middle;
+            }
+          }
+        }
+      }
+    }
+  }
+}
