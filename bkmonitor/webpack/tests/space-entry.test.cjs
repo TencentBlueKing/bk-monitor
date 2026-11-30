@@ -102,6 +102,24 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
   return { window, location, root, entry, requests, states, mounts, messages, pinia, mount, start, createRouter };
 }
 
+test('paged Trace drops late known-space writes after its container detaches or the app unmounts', async () => {
+  for (const teardown of ['detach', 'unmount']) {
+    const h = setup({ response: null });
+    h.start(basic(17));
+    const host = { space_list_page_supported: true };
+    const seen = [];
+    const stop = h.entry.hydrateSpaceDirectory(rows => seen.push(rows), host, () => h.root.isConnected);
+    assert.equal(h.requests.length, 0);
+    const pending = h.entry.getSpaceSwitchAccess(18, '#/settings');
+    if (teardown === 'detach') h.root.isConnected = false;
+    else stop();
+    h.requests[0].resolve(basic(18));
+    await pending;
+    assert.deepEqual(seen, []);
+    assert.deepEqual(h.window.space_list.map(row => row.bk_biz_id), [17]);
+  }
+});
+
 for (const shell of ['monitor-pc', 'trace', 'apm', 'fta-solutions']) {
   test(shell + ' mounts on a paged backend without fetching a directory', async () => {
     const h = setup({ response: { ...basic(17), SPACE_LIST_PAGE_SUPPORTED: true } });
