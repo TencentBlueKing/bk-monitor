@@ -12,6 +12,8 @@ import abc
 import json
 import logging
 
+from contextlib import nullcontext
+
 import requests
 from blueapps.account.conf import ConfFixture
 from blueapps.account.utils import load_backend
@@ -21,6 +23,7 @@ from django.utils import translation
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
 from requests.exceptions import HTTPError, ReadTimeout
+from urllib3.exceptions import ReadTimeoutError
 
 from bkm_space.api import SpaceApi
 from bkm_space.define import Space
@@ -271,26 +274,28 @@ class APIResource(CacheResource, metaclass=abc.ABCMeta):
                 if not is_stream and not file_data:
                     self.record_request_data_to_span("request.body", kwargs.get("json") or kwargs.get("data") or "")
                 result = self.session.request(**kwargs)
-        except ReadTimeout as error:
-            # 上报API调用失败统计指标
+
+            with result if self.stream_json_decoder is not None else nullcontext():
+                if self.stream_json_decoder is not None:
+                    result.raw.decode_content = True
+                try:
+                    result.raise_for_status()
+                except HTTPError as err:
+                    logger.exception(f"【模块：{self.module_name}】请求APIGW错误：{err}，请求url: {request_url} ")
+                    detail = result.raw.read() if self.stream_json_decoder is not None else err.response.content
+                    self.report_api_failure_metric(
+                        error_code=getattr(err, "code", 0), exception_type=type(err).__name__
+                    )
+                    raise BKAPIError(system_name=self.module_name, url=self.action, result=str(detail)) from err
+
+                if is_stream:
+                    return self.handle_stream_response(result)
+                result_json = (
+                    self.stream_json_decoder(result.raw) if self.stream_json_decoder is not None else result.json()
+                )
+        except (ReadTimeout, ReadTimeoutError) as error:
             self.report_api_failure_metric(error_code=getattr(error, "code", 0), exception_type=type(error).__name__)
-            raise BKAPIError(system_name=self.module_name, url=self.action, result=_("接口返回结果超时"))
-
-        try:
-            result.raise_for_status()
-        except HTTPError as err:
-            logger.exception(f"【模块：{self.module_name}】请求APIGW错误：{err}，请求url: {request_url} ")
-            self.report_api_failure_metric(error_code=getattr(err, "code", 0), exception_type=type(err).__name__)
-            raise BKAPIError(system_name=self.module_name, url=self.action, result=str(err.response.content))
-
-        if is_stream:
-            return self.handle_stream_response(result)
-        if self.stream_json_decoder is not None:
-            with result:
-                result.raw.decode_content = True
-                result_json = self.stream_json_decoder(result.raw)
-        else:
-            result_json = result.json()
+            raise BKAPIError(system_name=self.module_name, url=self.action, result=_("接口返回结果超时")) from error
 
         if not isinstance(result_json, dict):
             return result_json

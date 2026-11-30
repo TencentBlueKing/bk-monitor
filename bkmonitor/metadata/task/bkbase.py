@@ -49,7 +49,7 @@ from metadata.models.vm.utils import report_metadata_data_link_status_info
 from metadata.service.sync_metadata import sync_kafka_metadata, sync_vm_metadata
 from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
 from metadata.task.utils import chunk_list
-from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
+from metadata.tools.constants import TASK_FINISHED_FAILURE, TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.tools.redis_lock import DistributedLock
 from metadata.utils.bkbase import sync_bkbase_result_table_meta
 from metadata.utils.redis_tools import RedisTools, bkbase_redis_client
@@ -729,6 +729,7 @@ class DataLinkRefreshStats:
     updated_count: int = 0
     terminated_count: int = 0
     untrusted_batch_count: int = 0
+    retry_needed: bool = False
 
 
 def _normalize_data_link_tenant_id(bk_tenant_id: str | None) -> str:
@@ -1512,17 +1513,17 @@ def _mark_component_links_untrusted(components: list[Any], untrusted_links: set[
             untrusted_links.add((_normalize_data_link_tenant_id(component.bk_tenant_id), component.data_link_name))
 
 
-def _get_data_link_discovery_tenant_ids() -> set[str]:
+def _get_data_link_discovery_tenant_ids() -> set[str] | None:
     """获取远端组件发现范围；失败时由本地批次继续兜底刷新。"""
     try:
         tenants = api.bk_login.list_tenant()
     except Exception as error:  # pylint: disable=broad-except
         logger.exception("bulk_refresh_data_link_status: list tenants failed, error->[%s]", error)
-        return set()
+        return None
 
     if not isinstance(tenants, list):
         logger.warning("bulk_refresh_data_link_status: ignore invalid tenant list->[%s]", tenants)
-        return set()
+        return None
 
     tenant_ids = set()
     for tenant in tenants:
@@ -1547,6 +1548,9 @@ def _reconcile_data_link_components(
     biz_id_by_link: dict[DataLinkStatusKey, int] = {}
     stats = DataLinkRefreshStats()
     discovery_tenant_ids = _get_data_link_discovery_tenant_ids()
+    if discovery_tenant_ids is None:
+        stats.retry_needed = True
+        discovery_tenant_ids = set()
 
     # ResultTable 必须先于依赖其 table_id 的 VM/SurrealDB/Doris Binding 落库。
     component_items = sorted(
@@ -1565,6 +1569,8 @@ def _reconcile_data_link_components(
         batch_keys.update((tenant, ns) for tenant in discovery_tenant_ids for ns in DATA_LINK_DISCOVERY_NAMESPACES)
 
         for bk_tenant_id, namespace in sorted(batch_keys):
+            if check_lease is not None:
+                check_lease()
             batch_start = time.monotonic()
             tenants = tenants_by_batch.get((bk_tenant_id, namespace), [])
             tenant_filter = Q(bk_tenant_id__in=tenants)
@@ -1594,6 +1600,7 @@ def _reconcile_data_link_components(
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
                 stats.untrusted_batch_count += 1
+                stats.retry_needed = True
                 continue
 
             try:
@@ -1614,6 +1621,7 @@ def _reconcile_data_link_components(
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
                 stats.untrusted_batch_count += 1
+                stats.retry_needed = True
                 continue
 
             if parsed_configs is None:
@@ -1626,6 +1634,8 @@ def _reconcile_data_link_components(
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
                 stats.untrusted_batch_count += 1
+                if configs != []:
+                    stats.retry_needed = True
                 continue
 
             if kind in STORAGE_BINDING_KIND_MAP:
@@ -1704,6 +1714,7 @@ def _reconcile_data_link_components(
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
                 stats.untrusted_batch_count += 1
+                stats.retry_needed = True
                 continue
 
             stats.created_count += len(created_components)
@@ -1808,12 +1819,13 @@ def bulk_refresh_data_link_status():
         if cache.exists(completed_key):
             logger.info("bulk_refresh_data_link_status: period %s already finished", period)
             return
-        _bulk_refresh_data_link_status(check_lease)
+        if not _bulk_refresh_data_link_status(check_lease):
+            return
         check_lease()
         cache.set(completed_key, 1, ex=DATA_LINK_REFRESH_INTERVAL)
 
 
-def _bulk_refresh_data_link_status(check_lease):
+def _bulk_refresh_data_link_status(check_lease) -> bool:
     metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
         task_name="bulk_refresh_data_link_status", status=TASK_STARTED, process_target=None
     ).inc()
@@ -1850,9 +1862,12 @@ def _bulk_refresh_data_link_status(check_lease):
         metrics.METADATA_DATA_LINK_REFRESH_TOTAL.labels(operation=operation).inc(count)
 
     metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
-        task_name="bulk_refresh_data_link_status", status=TASK_FINISHED_SUCCESS, process_target=None
+        task_name="bulk_refresh_data_link_status",
+        status=TASK_FINISHED_FAILURE if refresh_stats.retry_needed else TASK_FINISHED_SUCCESS,
+        process_target=None,
     ).inc()
     metrics.METADATA_CRON_TASK_COST_SECONDS.labels(
         task_name="bulk_refresh_data_link_status", process_target=None
     ).observe(cost_time)
     metrics.report_all()
+    return not refresh_stats.retry_needed
