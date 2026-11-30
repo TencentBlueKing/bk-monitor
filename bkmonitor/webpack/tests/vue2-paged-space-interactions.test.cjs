@@ -109,7 +109,7 @@ function fixture(api, isSuperUser = false) {
     c,
     calls,
     warning,
-    authorization() {
+    authorization(iam = {}) {
       const selections = [];
       deps['monitor-api/modules/iam'] = {
         getAuthorizerByBiz: async () => '',
@@ -119,6 +119,7 @@ function fixture(api, isSuperUser = false) {
           selections.push(params.bk_biz_id);
           return [];
         },
+        ...iam,
       };
       const parent = create(get('monitor-pc/pages/authorization-list/authorization-list.tsx').default);
       const props = find(parent.render(), node => node.type === BizSelect.default).props;
@@ -136,7 +137,7 @@ function fixture(api, isSuperUser = false) {
         const list = create(List.default, { ...listProps, $emit: (_event, value) => listProps.onSelected(value) });
         find(list.render(), node => node.props?.['data-space-id'] === id).props.onClick();
       };
-      return { select, click, selections };
+      return { parent, select, click, selections };
     },
   };
 }
@@ -314,6 +315,83 @@ test('a remote search highlights its first match, accepts Enter, and retains the
   await c.moveHighlight(1);
   await c.loadDirectory(true);
   assert.equal(c.highlightId, 12);
+});
+
+test('switching external authorization through All reads aggregate records and skips single-business settings', async () => {
+  const calls = [];
+  const stub =
+    (name, result) =>
+    async ({ bk_biz_id: id }) => {
+      calls.push([name, id]);
+      return result(id);
+    };
+  const { parent } = fixture(() => page(), true).authorization({
+    getExternalPermissionList: stub('records', id => [{ scope: id }]),
+    getApplyRecordList: stub('approval', id => [{ scope: id }]),
+    getByAction: stub('resources', id => [{ uid: String(id) }]),
+    getAuthorizerList: stub('roles', id => ['role-' + id]),
+    getAuthorizerByBiz: stub('member', id => 'member-' + id),
+  });
+  parent.$store.getters.bizId = 2;
+  parent.created();
+  await tick();
+  assert.deepEqual(parent.bizCMDBRoleList, ['role-2']);
+  parent.showMemberSelect();
+  parent.showDialog({ action_id: 'view_grafana' });
+  parent.handleBizChange(0);
+  await tick();
+  assert.deepEqual(
+    calls.filter(([, id]) => id === 0).map(([name]) => name),
+    ['records', 'resources']
+  );
+  assert.deepEqual(parent.totalListData, [{ scope: 0 }]);
+  assert.deepEqual(parent.resourceList, [{ uid: '0' }]);
+  assert.deepEqual(parent.bizCMDBRoleList, []);
+  assert.equal(parent.memberSelect, '');
+  assert.equal(parent.memberValue, '');
+  assert.equal(parent.isEditMember || parent.visible, false);
+  assert.equal(parent.rowData, null);
+  parent.handleAngleTabChange('approval');
+  await tick();
+  assert.ok(calls.some(([name, id]) => name === 'approval' && id === 0));
+  parent.handleBizChange(2);
+  await tick();
+  assert.deepEqual(parent.bizCMDBRoleList, ['role-2']);
+  assert.equal(parent.memberSelect, 'member-2');
+  assert.deepEqual(parent.resourceList, [{ uid: '2' }]);
+});
+
+test('late external authorization responses cannot overwrite a newer visit to the same business', async () => {
+  const delayed = {};
+  const hold = key =>
+    new Promise(resolve => {
+      delayed[key] = resolve;
+    });
+  let visit = 0;
+  const { parent } = fixture(() => page(), true).authorization({
+    getAuthorizerList: () => (visit === 1 ? hold('roles') : Promise.resolve(['new-role'])),
+    getAuthorizerByBiz: () => (visit === 1 ? hold('member') : Promise.resolve('new-member')),
+    getByAction: () => (visit === 1 ? hold('resources') : Promise.resolve([{ uid: 'new' }])),
+    getExternalPermissionList: () => (visit === 2 ? hold('records') : Promise.resolve([{ visit }])),
+  });
+  visit = 1;
+  parent.handleBizChange(2);
+  await tick();
+  visit = 2;
+  parent.handleBizChange(0);
+  visit = 3;
+  parent.handleBizChange(2);
+  await tick();
+  delayed.records([{ visit: 2 }]);
+  await tick();
+  assert.deepEqual(parent.totalListData, [{ visit: 3 }]);
+  delayed.roles(['old-role']);
+  delayed.member('old-member');
+  delayed.resources([{ uid: 'old' }]);
+  await tick();
+  assert.deepEqual(parent.bizCMDBRoleList, ['new-role']);
+  assert.equal(parent.memberSelect, 'new-member');
+  assert.deepEqual(parent.resourceList, [{ uid: 'new' }]);
 });
 
 for (const admin of [true, false]) {
