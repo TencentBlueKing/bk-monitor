@@ -1,0 +1,63 @@
+{
+  "method": "POST",
+  "url": "/api/v1/iam/meta/check_allowed/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/iam/meta/check_allowed/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 08:14:09 GMT",
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Language, Cookie, Accept-Encoding",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9jigo1-180172912",
+    "connection": "close",
+    "access-control-allow-credentials": "true",
+    "referrer-policy": "same-origin",
+    "allow": "POST, OPTIONS",
+    "access-control-allow-origin": "{{baseUrl}}",
+    "content-length": "104",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "referer": "{{baseUrl}}",
+      "traceparent": "00-d481345b224010ba54f6d1b2d3c7e0c1-9128383625c8703d-01",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "content-type": "application/json",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": {
+      "action_ids": [
+        "manage_desensitize_rule"
+      ],
+      "resources": [
+        {
+          "type": "space",
+          "id": "bkcc__5000140"
+        }
+      ]
+    }
+  },
+  "body": {
+    "result": true,
+    "data": [
+      {
+        "action_id": "manage_desensitize_rule",
+        "is_allowed": true
+      }
+    ],
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:14:09.893Z"
+}

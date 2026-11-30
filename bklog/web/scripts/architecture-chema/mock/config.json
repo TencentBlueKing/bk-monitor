@@ -1,0 +1,35 @@
+{
+  "baseUrl": "http://appdev.woa.com:8001",
+  "baseUrlEnv": "BKLOG_MOCK_BASE_URL",
+  "defaultScene": "retrieve-16176",
+  "e2eSettings": "../../local.settings.e2e.js",
+  "task": {
+    "id": "retrieve-16176-e2e",
+    "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
+    "priority": ["P0"],
+    "includeDetail": false,
+    "entryIncludes": "/retrieve",
+    "excludeIds": ["APP-002"]
+  },
+  "scenes": {
+    "retrieve-16176": {
+      "task": {
+        "id": "retrieve-16176-e2e",
+        "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
+        "priority": ["P0"],
+        "includeDetail": false,
+        "entryIncludes": "/retrieve",
+        "excludeIds": ["APP-002"]
+      }
+    },
+    "manage-log-collection": {
+      "task": {
+        "id": "manage-log-collection-e2e",
+        "modules": ["COLLECT", "INDEX", "CLEAN", "SOURCE", "ARCHIVE", "EXTRACT", "MASK", "REPORT", "CLIENT", "CLUSTER"],
+        "priority": [],
+        "includeDetail": true,
+        "entryIncludes": ["/manage", "/template-manage"]
+      }
+    }
+  }
+}
