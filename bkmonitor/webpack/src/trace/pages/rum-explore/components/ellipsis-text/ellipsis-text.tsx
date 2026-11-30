@@ -107,15 +107,39 @@ const createMeasurer = (source: HTMLElement) => {
 /** 共享 ResizeObserver：所有单元格共用一个观察器，按元素分发回调 */
 const resizeCallbacks = new WeakMap<Element, Set<(width: number) => void>>();
 let sharedResizeObserver: ResizeObserver = null;
+/** 本帧待重算的宽度：observer 回调只记录，重算合并到帧末尾统一执行 */
+const pendingResizeWidths = new Map<Element, number>();
+/** 本帧待补算的单元格：重新进入视口后补做一次截断，与宽度重算共用一个帧任务 */
+const pendingVisibleTasks = new Set<() => void>();
+let resizeFrameId = 0;
+
+/**
+ * 一帧只处理一次：宽度变化与重新进入视口都登记成帧任务统一执行。
+ * 放在 rAF 里而不是 deliver 阶段，避免在观察回调中读写布局引发重排抖动。
+ */
+const flushFrameTasks = () => {
+  resizeFrameId = 0;
+  pendingResizeWidths.forEach((width, element) => {
+    for (const handler of resizeCallbacks.get(element) ?? []) {
+      handler(width);
+    }
+  });
+  pendingResizeWidths.clear();
+  for (const task of pendingVisibleTasks) task();
+  pendingVisibleTasks.clear();
+};
+
+const scheduleFrameTask = () => {
+  if (!resizeFrameId) resizeFrameId = requestAnimationFrame(flushFrameTasks);
+};
 
 const observeResize = (element: Element, callback: (width: number) => void) => {
   if (!sharedResizeObserver) {
     sharedResizeObserver = new ResizeObserver(entries => {
-      entries.forEach(entry => {
-        resizeCallbacks.get(entry.target)?.forEach(handler => {
-          handler(entry.contentRect.width);
-        });
-      });
+      for (const entry of entries) {
+        pendingResizeWidths.set(entry.target, entry.contentRect.width);
+      }
+      scheduleFrameTask();
     });
   }
   let callbacks = resizeCallbacks.get(element);
@@ -135,6 +159,50 @@ const unobserveResize = (element: Element, callback: (width: number) => void) =>
   if (callbacks.size > 0) return;
   resizeCallbacks.delete(element);
   sharedResizeObserver?.unobserve(element);
+};
+
+/** 不在可视区内的单元格：宽度变化只记下来，测量等回到视口再做 */
+const hiddenCells = new Set<Element>();
+const visibleCallbacks = new WeakMap<Element, Set<() => void>>();
+let sharedIntersectionObserver: IntersectionObserver = null;
+
+/** 未收到过可见性通知的单元格按可见处理，避免首次渲染漏算 */
+const isCellHidden = (element: Element) => !!element && hiddenCells.has(element);
+
+const observeVisibility = (element: Element, callback: () => void) => {
+  if (!sharedIntersectionObserver) {
+    sharedIntersectionObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) {
+          hiddenCells.add(entry.target);
+          continue;
+        }
+        hiddenCells.delete(entry.target);
+        // 回到视口只登记补算，测量同样放到帧任务里，不在观察回调中读写布局
+        for (const handler of visibleCallbacks.get(entry.target) ?? []) {
+          pendingVisibleTasks.add(handler);
+        }
+      }
+      if (pendingVisibleTasks.size > 0) scheduleFrameTask();
+    });
+  }
+  let callbacks = visibleCallbacks.get(element);
+  if (!callbacks) {
+    callbacks = new Set();
+    visibleCallbacks.set(element, callbacks);
+    sharedIntersectionObserver.observe(element);
+  }
+  callbacks.add(callback);
+};
+
+const unobserveVisibility = (element: Element, callback: () => void) => {
+  const callbacks = visibleCallbacks.get(element);
+  if (!callbacks) return;
+  callbacks.delete(callback);
+  if (callbacks.size > 0) return;
+  visibleCallbacks.delete(element);
+  hiddenCells.delete(element);
+  sharedIntersectionObserver?.unobserve(element);
 };
 
 /**
@@ -256,29 +324,56 @@ export default defineComponent({
       truncateMiddle(element, text, element.clientWidth);
     };
 
-    /** 宽度变化回调：只有宽度真的变了才重算，避免高度等变化引起无效重排 */
+    /** 不可见期间攒下的宽度变化，回到视口后补算一次 */
+    let pendingRecompute = false;
+
+    /**
+     * 宽度变化回调：只有宽度真的变了才重算，避免高度等变化引起无效重排。
+     * 不在可视区时只更新宽度，测量等回到视口再补做。
+     */
     const handleResize = (width: number) => {
       if (props.mode !== RumEllipsisModeEnum.MIDDLE || Math.abs(width - observedWidth) < 1) return;
       observedWidth = width;
+      if (isCellHidden(observedElement)) {
+        pendingRecompute = true;
+        return;
+      }
       updateMiddleText();
     };
 
-    /** 只有中间省略需要观察宽度；观察单元格而不是根元素，根元素会随截断收缩导致循环 */
+    /** 重新进入视口：只有屏幕外攒过宽度变化才补算，来回滚动不重复测量 */
+    const handleVisible = () => {
+      if (!pendingRecompute) return;
+      pendingRecompute = false;
+      updateMiddleText();
+    };
+
+    /** 解绑当前单元格的观察器，重新绑定时也要清掉不可见期间攒下的状态 */
+    const unbindCell = () => {
+      if (!observedElement) return;
+      unobserveResize(observedElement, handleResize);
+      unobserveVisibility(observedElement, handleVisible);
+      // 已登记但还没执行的补算一并撤销，避免组件卸载后仍触发测量
+      pendingVisibleTasks.delete(handleVisible);
+      observedElement = null;
+      // 置 0 让首次回调通过过滤，列重建后也能重新计算一次
+      observedWidth = 0;
+      pendingRecompute = false;
+    };
+
+    /** 只有中间省略需要观察宽度与可见性；观察单元格而不是根元素，根元素会随截断收缩导致循环 */
     const syncResizeObserver = () => {
       const element = rootRef.value;
       if (props.mode !== RumEllipsisModeEnum.MIDDLE || !element) {
-        if (observedElement) unobserveResize(observedElement, handleResize);
-        observedElement = null;
-        observedWidth = 0;
+        unbindCell();
         return;
       }
       const target = element.closest('td') ?? element.parentElement ?? element;
       if (target === observedElement) return;
-      if (observedElement) unobserveResize(observedElement, handleResize);
+      unbindCell();
       observedElement = target;
-      // 置 0 让首次回调通过过滤，列重建后也能重新计算一次
-      observedWidth = 0;
       observeResize(target, handleResize);
+      observeVisibility(target, handleVisible);
     };
 
     const refresh = () => {
@@ -298,8 +393,7 @@ export default defineComponent({
       syncResizeObserver();
     });
     onBeforeUnmount(() => {
-      if (observedElement) unobserveResize(observedElement, handleResize);
-      observedElement = null;
+      unbindCell();
     });
 
     return { rootRef, displayText, isTruncated };
