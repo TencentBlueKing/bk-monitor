@@ -179,7 +179,8 @@ export default class SpaceSelect extends tsc<
       }
       const resolved = new Set(page.items.map(row => row.id));
       const checked = page.partial ? resolved : new Set(ids);
-      this.selectedRows = this.selectedRows.filter(row => !checked.has(row.id)).concat(page.items);
+      for (const id of checked) known.delete(id);
+      for (const row of page.items) known.set(row.id, row);
       const remaining = ids.filter(id => !resolved.has(id));
       if (page.partial) {
         unconfirmed.push(...remaining);
@@ -188,14 +189,20 @@ export default class SpaceSelect extends tsc<
       if (this.hasAuthApply && remaining.length) {
         const alerts = await queryAlertSpaceDirectory({ bkBizIds: remaining, pageSize: 100 }).catch(() => null);
         if (request !== this.selectedRequest) return;
-        if (alerts) this.selectedRows.push(...alerts.items);
+        for (const row of alerts?.items || []) known.set(row.id, row);
         if (!alerts || alerts.partial) {
           const foundAlerts = new Set(alerts?.items.map(row => row.id));
           unconfirmed.push(...remaining.filter(id => !foundAlerts.has(id)));
         }
       }
     }
-    this.unconfirmedSelectionIds = unconfirmed;
+    // 点查期间可以继续多选；只更新仍被选中的 ID，并保留用户从当前页新选的行。
+    const current = new Set(this.localValue);
+    for (const row of this.selectedRows) {
+      if (!selected.has(row.id)) known.set(row.id, row);
+    }
+    this.selectedRows = [...known.values()].filter(row => current.has(row.id));
+    this.unconfirmedSelectionIds = unconfirmed.filter(id => current.has(id));
     if (missing.length) this.initLocalSpaceList();
   }
 
@@ -761,7 +768,6 @@ export default class SpaceSelect extends tsc<
   }
   /* 获取当前选中的值 */
   getLocalValue() {
-    this.selectedRequest++;
     const value = [];
     const valueList = [];
     const strList = [];

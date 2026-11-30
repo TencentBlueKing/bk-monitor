@@ -171,6 +171,70 @@ test('the retry button rechecks only unresolved selected IDs even when they have
   assert.match(f.c.valueStr, /new/);
 });
 
+test('adding a page option during selected-ID verification preserves the retry for still-selected IDs', async () => {
+  let pending;
+  const { c, calls, warning } = fixture(params => {
+    if (!params.bk_biz_ids) return page([space(8)]);
+    return pending || page(params.bk_biz_ids.split(',').map(id => space(Number(id))));
+  });
+  c.value = [7, 9];
+  c.created();
+  await tick();
+  let reject;
+  pending = new Promise((_resolve, fail) => {
+    reject = fail;
+  });
+  c.handleMousedown();
+  await tick();
+  c.handleSelectOption(c.pagination.data.find(row => row.id === 8));
+  reject(new Error('verification failed'));
+  pending = null;
+  await tick();
+  assert.ok(warning());
+  const before = calls.length;
+  warning().props.onClick();
+  await tick();
+  assert.deepEqual(
+    calls.slice(before).map(call => call.bk_biz_ids),
+    ['7,9']
+  );
+  assert.deepEqual(new Set(c.selectedRows.map(row => row.id)), new Set([7, 8, 9]));
+  assert.ok(!warning());
+});
+
+test('a delayed verification updates retained IDs and leaves removed IDs and closed sessions alone', async () => {
+  let pending;
+  const { c } = fixture(params =>
+    params.bk_biz_ids ? pending || page([space(7, 'old'), space(9)]) : page([space(8)])
+  );
+  c.value = [7, 9];
+  c.$emit = () => {};
+  c.created();
+  await tick();
+  let complete;
+  pending = new Promise(resolve => {
+    complete = resolve;
+  });
+  c.handleMousedown();
+  await tick();
+  c.handleSelectOption(c.pagination.data.find(row => row.id === 8));
+  c.handleSelectOption(c.pagination.data.find(row => row.id === 9));
+  complete(page([space(7, 'new'), space(9, 'removed')]));
+  await tick();
+  assert.deepEqual(new Set(c.selectedRows.map(row => row.id)), new Set([7, 8]));
+  assert.match(c.valueStr, /new/);
+  assert.ok(!c.localSpaceList.some(row => row.id === 9));
+  pending = new Promise(resolve => {
+    complete = resolve;
+  });
+  const lookup = c.resolveSelection(c.localValue, true);
+  await c.handlePopoverHidden();
+  complete(page([space(7, 'late')]));
+  await lookup;
+  assert.match(c.valueStr, /new/);
+  assert.ok(!c.selectedRows.some(row => row.space_name === 'late'));
+});
+
 test('an incomplete alert lookup retries outstanding IDs through view permission before alert visibility', async () => {
   let adminGranted = false;
   const { c, calls, warning } = fixture((params, kind) => {
