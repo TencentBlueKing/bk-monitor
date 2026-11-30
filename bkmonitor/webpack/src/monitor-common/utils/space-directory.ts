@@ -34,12 +34,16 @@ export interface AlertSpaceDirectoryRecord extends ISpaceItem {
   noAuth: true;
 }
 
+export type ReadSpaceDirectoryPage<T extends ISpaceItem = ISpaceItem> = (
+  options: SpaceDirectoryQuery
+) => Promise<SpaceDirectoryPage<T>>;
+
 export interface SpaceDirectoryPage<T extends ISpaceItem = ISpaceItem> {
   items: T[];
   nextCursor: null | string;
   partial?: boolean;
   /** 同一次查询可在旧版全量响应中继续翻页或查找置顶空间。 */
-  readLocalPage?: (options: SpaceDirectoryQuery) => Promise<SpaceDirectoryPage<T>>;
+  readLocalPage?: ReadSpaceDirectoryPage<T>;
 }
 
 export interface SpaceDirectoryQuery {
@@ -183,7 +187,7 @@ export class SpaceDirectoryPager {
     }
   }
 
-  private async fetchReferences(query: SpaceDirectoryQuery, readPage: typeof querySpaceDirectory) {
+  private async fetchReferences(query: SpaceDirectoryQuery, readPage: ReadSpaceDirectoryPage) {
     const generation = this.generation;
     const items: ISpaceItem[] = [];
     let partial = false;
@@ -218,7 +222,7 @@ export class SpaceDirectoryPager {
 
   partial = false;
 
-  constructor(private readonly queryPage = querySpaceDirectory) {}
+  constructor(private readonly queryPage: ReadSpaceDirectoryPage = querySpaceDirectory) {}
   get hasMore() {
     return this.cursor !== null;
   }
@@ -326,7 +330,9 @@ export async function queryAlertSpaceDirectory(
 /** Store only concurrent requests; permission changes take effect on the next open/search. */
 export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<SpaceDirectoryPage> {
   const host = owner();
-  if (host !== window && host.querySpaceDirectory) return host.querySpaceDirectory(options);
+  if (host !== window && host.querySpaceDirectory?.supportsScopedLegacyPages === true) {
+    return host.querySpaceDirectory(options);
+  }
   if ((options.bkBizIds?.length === 0 && !options.includeDemo) || options.spaceUids?.length === 0)
     return Promise.resolve({ items: [], nextCursor: null });
   const scope = directoryScope();
@@ -361,6 +367,9 @@ export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<
   pending.set(key, job);
   return job;
 }
+
+// 旧宿主可能一直复用首个全量响应，子应用只委托明确按查询管理旧数据的实现。
+querySpaceDirectory.supportsScopedLegacyPages = true;
 
 function alertRow(row: LegacyAlertRow, hasData: boolean): AlertSpaceDirectoryRecord {
   return {

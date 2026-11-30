@@ -27,6 +27,7 @@
 import { querySpaceDirectory, SpaceDirectoryPager, supportsSpaceDirectoryPages } from './space-directory';
 
 import type { ISpaceItem } from '../typings';
+import type { ReadSpaceDirectoryPage } from './space-directory';
 
 /** Adds the form's failure state and its established select-all limit to a directory pager. */
 export class FormSpacePages {
@@ -169,7 +170,7 @@ export async function resolveSelectedSpaces(
   ];
   const byId = new Map(known.map(item => [Number(item.bk_biz_id), item]));
   let partial = false;
-  let readPage = querySpaceDirectory;
+  let readPage: ReadSpaceDirectoryPage = querySpaceDirectory;
   const missing = requested.filter(id => !byId.has(id));
   for (let start = 0; start < missing.length; start += 100) {
     const group = missing.slice(start, start + 100);

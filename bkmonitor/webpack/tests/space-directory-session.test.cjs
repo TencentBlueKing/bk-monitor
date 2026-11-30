@@ -36,6 +36,34 @@ for (const delegated of [false, true]) {
   });
 }
 
+test('a child rechecks permissions with its own API when the host can return a completed legacy reply', async () => {
+  let hostReads = 0;
+  const host = {
+    space_list_page_supported: true,
+    querySpaceDirectory: async () => {
+      hostReads++;
+      return { items: [space(1), space(2)], nextCursor: null };
+    },
+  };
+  const app = setup({ rawWindow: host });
+  const pager = new app.directory.SpaceDirectoryPager();
+  assert.equal(app.normal.length, 0);
+  const first = pager.reset({ pageSize: 1 });
+  assert.equal(hostReads, 0);
+  assert.equal(app.normal[0].params.mode, 'page');
+  app.normal[0].resolve([space(1), space(2)]);
+  await first;
+  await pager.next();
+  assert.deepEqual(ids(pager), [1, 2]);
+  pager.close();
+  const fresh = pager.reset({ pageSize: 1 });
+  app.normal[1].resolve({ items: [space(9)], next_cursor: null });
+  await fresh;
+  assert.deepEqual(ids(pager), [9]);
+  assert.equal(app.normal.length, 2);
+  assert.equal(hostReads, 0);
+});
+
 test('an alert fallback expires on a new query and a fresh page can revoke the prior receipt', async () => {
   const h = setup();
   const pager = new h.directory.SpaceDirectoryPager(h.directory.queryAlertSpaceDirectory);
