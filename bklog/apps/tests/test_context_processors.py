@@ -204,3 +204,58 @@ class LogAccessGuideContextTest(SimpleTestCase):
                     self.assertEqual(context["BK_DOC_URL"], COMMUNITY_DOC_URL)
                     self.assertEqual(context["COLLECTOR_GUIDE_URL"], COLLECTOR_GUIDE_URL)
                     self.assertEqual(context["IS_EXTERNAL"], "false" if is_external is None else is_external)
+
+
+@override_settings(
+    DEFAULT_HTTPS_HOST="",
+    DEPLOY_MODE="",
+    PAAS_API_HOST="https://paas.example.test",
+    BK_PAAS_HOST="https://paas.example.test",
+    EXTERNAL_PAAS_HOST="https://external.example.test",
+    SITE_URL="/",
+    STATIC_URL="/static/",
+    HEADER_CONFIG={"en": "Log", "zh": "日志"},
+    TITLE_MENU_CONFIG={"en": "Log", "zh": "日志"},
+    MENU_LOGO_URL="logo.svg",
+    BK_DOC_URL=COMMUNITY_DOC_URL,
+    BK_LOG_ACCESS_GUIDE_URL=INTERNAL_GUIDE_URL,
+    BK_LOG_PERMISSION_GUIDE_URL=INTERNAL_PERMISSION_GUIDE_URL,
+    COLLECTOR_GUIDE_URL=COLLECTOR_GUIDE_URL,
+    BK_COMPONENT_API_URL=None,
+    BK_USER_WEB_API_URL_FRONTEND="https://user-web.example.test/api/bk-user-web/prod/",
+)
+class UserSelectorContextTest(SimpleTestCase):
+    """页面注入的人员选择器地址与网关地址取值。"""
+
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def _context(self, esb_disabled, multi_tenant, use_apigw):
+        with override_settings(
+            ESB_DISABLED=esb_disabled,
+            ENABLE_MULTI_TENANT_MODE=multi_tenant,
+            USE_APIGW=use_apigw,
+        ):
+            request = self.factory.get("/")
+            request.user = SimpleNamespace(is_superuser=False)
+            return mysetting(request)
+
+    def test_esb_disabled_single_tenant_injects_legacy_selector_endpoint(self):
+        context = self._context(True, False, True)
+        self.assertEqual(context["BK_LOGIN_URL"], "/api/v1/list_users/")
+        self.assertEqual(context["BK_USER_WEB_API_URL"], "https://user-web.example.test/api/bk-user-web/prod/")
+
+    def test_multi_tenant_injects_gateway_root(self):
+        context = self._context(True, True, True)
+        self.assertEqual(context["BK_LOGIN_URL"], "https://paas.example.test/api/bk-user-web/prod")
+
+    def test_esb_selector_endpoint_is_used_without_apigw(self):
+        context = self._context(False, False, False)
+        self.assertEqual(
+            context["BK_LOGIN_URL"],
+            "https://paas.example.test/api/c/compapi/v2/usermanage/fs_list_users/",
+        )
+
+    def test_apigw_branch_injects_gateway_root(self):
+        context = self._context(False, False, True)
+        self.assertEqual(context["BK_LOGIN_URL"], "https://paas.example.test/api/bk-user-web/prod")
