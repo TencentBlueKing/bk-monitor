@@ -32,6 +32,7 @@ import {
   VIEW_ID_FIELD,
   VIEW_URL_FIELD,
 } from '../../constants';
+import { getRumSpanTypeLabel } from '../../utils/span-type-formatter';
 import { hasFieldValue } from './column-builder/column-layout';
 import { canOpenSpanDetail, getSpanNameTooltip } from './components/field-value/detail-value';
 import { httpStatusAppearance, kindAppearance, spanTypeAppearance, statusAppearance } from './field-appearance';
@@ -53,7 +54,11 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
   [VIEW_URL_FIELD]: {
     byMode: { [RumModeEnum.VIEW]: { canOpenDetail: ({ row }) => hasFieldValue(row[VIEW_ID_FIELD]) } },
   },
-  [SPAN_TYPE_FIELD]: { appearance: spanTypeAppearance },
+  [SPAN_TYPE_FIELD]: {
+    appearance: spanTypeAppearance,
+    formatText: ({ placement, value }) =>
+      placement === 'column' && typeof value === 'string' ? getRumSpanTypeLabel(value) : undefined,
+  },
   kind: { appearance: kindAppearance },
   'attributes.outcome.type': {
     /**

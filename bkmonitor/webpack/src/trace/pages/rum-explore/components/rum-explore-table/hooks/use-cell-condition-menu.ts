@@ -90,6 +90,15 @@ export const useCellConditionMenu = ({ delegationRoot, menuRef, rowKey }: UseCel
   };
 
   /**
+   * @description 收起条件菜单：先重置菜单目标，再隐藏 popover。
+   * 打开新目标前也会复用它，确保旧浮层销毁时触发的 onHide 不会覆盖新目标。
+   */
+  const closeMenu = () => {
+    setActiveConditionMenu();
+    handlePopoverHide();
+  };
+
+  /**
    * @description 解析菜单 popover 的内容与挂载目标
    * @param {HTMLElement} triggerDom 命中的单元格文本节点
    * @returns 再次点击同一单元格时返回空（表现为收起），否则返回菜单内容与挂载目标
@@ -99,12 +108,14 @@ export const useCellConditionMenu = ({ delegationRoot, menuRef, rowKey }: UseCel
       triggerDom === menuAnchor.value &&
       triggerDom.dataset.rowId === activeConditionMenuTarget.rowId &&
       triggerDom.dataset.colId === activeConditionMenuTarget.colId;
-    setActiveConditionMenu();
+    // 销毁旧浮层会触发关闭回调，必须在写入新目标前完成。
+    closeMenu();
     if (isSameTarget) return;
     const sourceValue = getCellComplexValue(triggerDom.dataset.rowId, triggerDom.dataset.colId, {
       index: triggerDom.dataset.index ? Number(triggerDom.dataset.index) : null,
     });
-    if (sourceValue === undefined || sourceValue === null) return;
+    const content = menuRef.value?.$el;
+    if (sourceValue === undefined || sourceValue === null || !content) return;
     menuAnchor.value = triggerDom;
     setActiveConditionMenu({
       rowId: triggerDom.dataset.rowId,
@@ -113,7 +124,7 @@ export const useCellConditionMenu = ({ delegationRoot, menuRef, rowKey }: UseCel
     });
     const { isEllipsisActive } = isEllipsisActiveSingleLine(triggerDom.parentElement);
     return {
-      content: menuRef.value?.$el,
+      content,
       popoverTarget: isEllipsisActive ? triggerDom.parentElement : triggerDom,
     };
   };
@@ -150,19 +161,8 @@ export const useCellConditionMenu = ({ delegationRoot, menuRef, rowKey }: UseCel
     if (!triggerDom) return;
     event.preventDefault();
     const options = getContentOptions(triggerDom);
-    if (options?.content == null) {
-      handlePopoverHide();
-      return;
-    }
+    if (!options) return;
     handlePopoverShow(options.popoverTarget || triggerDom, options.content);
-  };
-
-  /**
-   * @description 菜单项点击后收起菜单并重置目标
-   */
-  const closeMenu = () => {
-    setActiveConditionMenu();
-    handlePopoverHide();
   };
 
   /**
@@ -212,7 +212,7 @@ export const useCellConditionMenu = ({ delegationRoot, menuRef, rowKey }: UseCel
     /** 收起菜单并重置目标 */
     closeMenu,
     /** 收起菜单（滚动等场景） */
-    hideMenu: handlePopoverHide,
+    hideMenu: closeMenu,
     /** 重新绑定事件委托（委托根节点会随显隐重建时调用）：左键菜单委托、右键菜单与左键收起一起重绑 */
     rebindListeners,
   };
