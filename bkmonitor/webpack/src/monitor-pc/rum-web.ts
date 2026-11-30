@@ -26,8 +26,7 @@
 
 import Vue from 'vue';
 
-import { BkOpenTelemetry } from '@blueking/open-telemetry';
-import { vueRouter3Source } from '@blueking/open-telemetry/vue-router3';
+import { BkRumWeb } from '@blueking/rum-web';
 
 import type VueRouter from 'vue-router';
 import type { Store } from 'vuex';
@@ -40,6 +39,7 @@ const ROBOT_INFO_URL = 'commons/fetch_robot_info/';
  * 新增排除项时只追加路径，并同时作用于请求采集与页面活动窗口。
  */
 const IGNORED_POLLING_PATHS = ['/static_version.txt', '/notice/announcements'];
+const SHARE_TOKEN_PATH = /(\/share\/)[^/]+/gi;
 
 const isIgnoredPollingUrl = (url: string): boolean => {
   try {
@@ -58,16 +58,15 @@ const redactRumUrl = (url: string): string => {
     parsed.password = '';
     parsed.search = '';
     // 分享凭据既可能在 pathname 中，也可能在 hash 路由中。
-    const maskShareToken = (path: string) => path.replace(/(\/share\/)[^/]+/gi, '$1***');
-    parsed.pathname = maskShareToken(parsed.pathname);
-    parsed.hash = maskShareToken(parsed.hash.match(/^#!?\/[^?#]*/)?.[0] || '');
+    parsed.pathname = parsed.pathname.replace(SHARE_TOKEN_PATH, '$1***');
+    parsed.hash = (parsed.hash.match(/^#!?\/[^?#]*/)?.[0] || '').replace(SHARE_TOKEN_PATH, '$1***');
     return parsed.href;
   } catch {
     return '';
   }
 };
 
-export let bkOTInstance: BkOpenTelemetry | undefined;
+export let rumWeb: BkRumWeb | undefined;
 
 const getComponentStack = (vm: null | Vue) => {
   const names: string[] = [];
@@ -78,21 +77,21 @@ const getComponentStack = (vm: null | Vue) => {
 };
 
 // 初始化蓝鲸 RUM 上报 SDK，仅在后端下发 window.rum.enabled 且提供 endpoint 时启用
-export const initOpenTelemetry = (
+export const initRumWeb = (
   router: VueRouter,
   store: Store<unknown>,
   apiBaseUrl?: string
-): BkOpenTelemetry | undefined => {
-  if (bkOTInstance) return bkOTInstance;
-  if (!window.rum?.enabled || !window.rum.endpoint) return;
+): BkRumWeb | undefined => {
+  if (rumWeb) return rumWeb;
+  if (!window.rum?.enabled || !window.rum.endpoint?.trim()) return;
 
   const cleanupCallbacks: Array<() => void> = [];
-  const forwardingVueErrors = new Set<unknown>();
-  const originalConsoleError = window.console.error.bind(window.console);
+  const apiBase = apiBaseUrl ? new URL(apiBaseUrl, window.location.href) : undefined;
+  const apiPath = apiBase?.pathname.replace(/\/+$/, '');
   let appReadyReported = false;
 
   // 构造后默认 autoStart；session.sampleRate 默认 1（全量）
-  const instance: BkOpenTelemetry = new BkOpenTelemetry({
+  const instance: BkRumWeb = new BkRumWeb({
     application: {
       name: 'bk-monitor',
       environment: process.env.NODE_ENV,
@@ -107,36 +106,42 @@ export const initOpenTelemetry = (
     },
     tracking: {
       view: {
-        // 使用成功导航与路由模板，保留 :appName 等参数名；同页查询条件变化不新建 View。
-        source: vueRouter3Source(router),
+        // SDK 会分别查询本次与上次导航的 URL，按传入的 hash 匹配路由记录。
+        getUrlTemplate(url) {
+          const { hash, pathname } = new URL(url, window.location.href);
+          const path = hash.match(/^#!?(\/[^?#]*)/)?.[1] || pathname;
+          const { matched } = router.match(path);
+          return matched[matched.length - 1]?.path || '/';
+        },
         // 轮询类请求不延长 View Loading Time
         excludedActivityUrls: [ROBOT_INFO_URL, isIgnoredPollingUrl],
       },
       request: {
         excludedUrls: [ROBOT_INFO_URL, isIgnoredPollingUrl],
         // 复用 Axios 的实际 API 基地址，跨域仅放行该路径及其子路径。
-        allowedTracingUrls: [
-          window.location.origin,
-          ...(apiBaseUrl ? [new URL(apiBaseUrl, window.location.href).href] : []),
-        ],
+        allowedTracingUrls(url) {
+          try {
+            const { origin, pathname } = new URL(url, window.location.href);
+            if (origin === window.location.origin) return true;
+            return origin === apiBase?.origin && (pathname === apiPath || pathname.startsWith(`${apiPath}/`));
+          } catch {
+            return false;
+          }
+        },
+        // 请求模板取自原始 URL，需单独屏蔽分享凭据。
+        getUrlTemplate(url) {
+          const { pathname } = new URL(url, window.location.href);
+          const template = pathname.replace(SHARE_TOKEN_PATH, '$1:token');
+          return template !== pathname ? template : undefined;
+        },
       },
       blankScreen: {
         // SPA 挂载根节点，避免对整页 body 误判白屏
         rootSelector: '#app',
       },
       longTask: true,
-      error: { captureConsole: true },
       cspViolation: true,
       websocket: true,
-      beforeSend: (event, context) => {
-        // 原 Vue handler 仍可打印错误，同次转发不再生成第二条 console 错误。
-        if (
-          context.type === 'error' &&
-          event.attributes['error.source'] === 'console' &&
-          forwardingVueErrors.has(context.error)
-        )
-          return false;
-      },
     },
     context: {
       user: { id: window.username },
@@ -171,19 +176,15 @@ export const initOpenTelemetry = (
 
             const previousErrorHandler = Vue.config.errorHandler;
             const errorHandler: typeof Vue.config.errorHandler = (error, vm, info) => {
-              forwardingVueErrors.add(error);
               try {
-                instance.reportError(error, {
-                  componentStack: getComponentStack(vm),
-                  attributes: { 'error.framework': 'vue', 'vue.info': info },
+                instance.reportCustomEvent({
+                  name: 'vue_error',
+                  error: error instanceof Error ? error : new Error(String(error)),
+                  attributes: { 'error.framework': 'vue', 'vue.info': info, 'vue.component_stack': getComponentStack(vm) },
                 });
               } finally {
-                try {
-                  if (previousErrorHandler) previousErrorHandler.call(null, error, vm, info);
-                  else originalConsoleError(error);
-                } finally {
-                  forwardingVueErrors.delete(error);
-                }
+                if (previousErrorHandler) previousErrorHandler.call(null, error, vm, info);
+                else window.console.error(error);
               }
             };
             Vue.config.errorHandler = errorHandler;
@@ -197,7 +198,6 @@ export const initOpenTelemetry = (
               void Vue.nextTick(() => {
                 if (!active || appReadyReported || !instance.isViewActive()) return;
                 appReadyReported = true;
-                instance.addTiming('app_ready');
                 instance.reportCustomEvent({ name: 'app_ready' });
               });
             });
@@ -209,6 +209,6 @@ export const initOpenTelemetry = (
       ],
     },
   });
-  bkOTInstance = instance;
+  rumWeb = instance;
   return instance;
 };
