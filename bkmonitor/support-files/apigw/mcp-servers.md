@@ -9,7 +9,7 @@
 
 ## Server 与权限
 
-声明包含 16 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+声明包含 20 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
@@ -44,12 +44,16 @@ Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled
 | log-collector | 17 | 17 | — | 17 |
 | log-extract | 7 | — | — | 7 |
 | recording-rule | 7 | 7 | — | 7 |
+| uptime-check-query | — | — | — | 6 |
+| uptime-check-edit | — | — | — | 7 |
+| metric-collector-query | — | — | — | 6 |
+| metric-collector-edit | — | — | — | 6 |
 | unified | 5 | 5 | — | 5 |
 | operation-data-query（不公开，已排除） | 3 | — | — | — |
-| Server 总数 | 8 | 8 | 10 | 16 |
+| Server 总数 | 8 | 8 | 10 | 20 |
 
-本次只管理表中 16 个公开 Server。BKOP 已有的内部运营 Server 不由本次同步删除，若没有其他变更，
-其网关列表发布后预计共 17 个；BKTE、BK2GAME 预计各 16 个。
+本次只管理表中 20 个公开 Server。BKOP 已有的内部运营 Server 不由本次同步删除，若没有其他变更，
+其网关列表发布后预计共 21 个；BKTE、BK2GAME 预计各 20 个。
 
 已有同名 Server 的工具均被保留。BKTE 的 `log-query` 补充 `search_index_set_context`，`alarm` 补充
 `get_strategy_snapshot` 与 `get_strategy_detail`，`alarm-handling` 补充 `create_alarm_notice_group`；
