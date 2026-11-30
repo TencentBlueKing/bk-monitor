@@ -1351,6 +1351,7 @@ def test_dynamic_configuration_round_trip_rebuilds_catalog(monkeypatch, redis_en
         redis_cache=redis,
         json=json,
         logger=logging.getLogger("test"),
+        kms=NS(enabled=lambda: False),
     )
     db = {}
     model = NS(get=lambda key, default, **kwargs: db.get(key, default), set=lambda key, value: db.update({key: value}))

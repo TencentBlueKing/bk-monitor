@@ -10,14 +10,11 @@ import requests
 
 from core.drf_resource.exceptions import CustomException
 from kernel_api.rpc.functions.admin import vm_query
-from metadata.models.data_link.vm_query_cluster import VmQueryClusterConfig
-
-pytestmark = pytest.mark.django_db(databases="__all__")
 
 PARAMS = {
     "bk_tenant_id": "tenant-a",
-    "namespace": "bkmonitor",
-    "name": "query-a",
+    "storage": "storage-a",
+    "config": {"host": "vm-a", "port": 80},
     "query": 'sum(rate(http_requests_total{job="app"}[5m]))',
     "mode": "range",
     "start": 1000,
@@ -34,21 +31,53 @@ SUCCESS = {
 
 
 @pytest.fixture
-def cluster():
-    return VmQueryClusterConfig.objects.create(
-        bk_tenant_id="tenant-a",
-        namespace="bkmonitor",
-        name="query-a",
-        cluster_name="logical-a",
-        cluster_domain="vm-a.svc.cluster.local",
-        num_replicas=3,
-        monitor_storage_clusters=["storage-a"],
-        status="Ok",
-        k8s_cluster="cluster-a",
-        k8s_namespace="vm",
-        version="1.0",
-        origin_config={},
-    )
+def cluster(mocker):
+    resource = {
+        "metadata": {"name": "storage-a"},
+        "status": {"phase": "Ok"},
+        "spec": {
+            "selectHost": "vm-a",
+            "commonSelectHost": "vm-a",
+            "historySelectHost": "vm-history",
+            "selectPort": 80,
+            "insertHost": "write-only",
+            "password": "not-for-discovery",
+        },
+    }
+
+    def get_resource(**kwargs):
+        return (
+            resource
+            if kwargs
+            == {"bk_tenant_id": "tenant-a", "namespace": "bkmonitor", "kind": "vmstorages", "name": "storage-a"}
+            else None
+        )
+
+    mocker.patch.object(vm_query.api.bkdata, "get_data_link", side_effect=get_resource)
+    return resource
+
+
+def test_config_discovery_is_live_paginated_and_projected(cluster, mocker):
+    other = {**cluster, "metadata": {"name": "another"}}
+    retired = {**cluster, "status": {"phase": "Terminated"}}
+    listing = mocker.patch.object(vm_query.api.bkdata, "list_data_link", return_value=[other, cluster, retired])
+    result = vm_query.storage_config_list({"bk_tenant_id": "tenant-a", "page": 2, "page_size": 1})["data"]
+    listing.assert_called_once_with(bk_tenant_id="tenant-a", namespace="bkmonitor", kind="vmstorages")
+    assert result == {
+        "total": 2,
+        "page": 2,
+        "page_size": 1,
+        "items": [
+            {
+                "name": "storage-a",
+                "selectHost": "vm-a",
+                "commonSelectHost": "vm-a",
+                "historySelectHost": "vm-history",
+                "strategySelectHost": None,
+                "selectPort": 80,
+            }
+        ],
+    }
 
 
 @pytest.fixture
@@ -61,33 +90,19 @@ def http(mocker):
     return factory, session, response
 
 
-@pytest.mark.parametrize(
-    "domain,base_url",
-    [
-        ("vm-a.svc.cluster.local", "http://vm-a.svc.cluster.local"),
-        ("vm-a.svc.cluster.local:8481", "http://vm-a.svc.cluster.local:8481"),
-        ("http://vm-a.svc.cluster.local", "http://vm-a.svc.cluster.local"),
-        ("https://query.example.com", "https://query.example.com"),
-        ("https://query.example.com:9443", "https://query.example.com:9443"),
-        ("[::1]", "http://[::1]"),
-    ],
-)
-def test_resolves_stored_domain_and_posts_unmodified_promql(cluster, http, domain, base_url):
-    cluster.cluster_domain = domain
-    cluster.save()
-    _, session, _ = http
-    result = vm_query.query(PARAMS)
-    assert result["meta"]["safety_level"] == "read"
-    assert result["data"]["cluster"] == {key: PARAMS[key] for key in ("bk_tenant_id", "namespace", "name")}
+def test_only_current_endpoints_are_queried(cluster, http):
+    result = vm_query.query_by_config(PARAMS)
+    assert result["data"]["config"] == PARAMS["config"]
     assert result["data"]["response"] == SUCCESS
+    _, session, _ = http
+    assert session.post.call_args.args == ("http://vm-a:80/select/0/prometheus/api/v1/query_range",)
     assert session.trust_env is False
-    args, kwargs = session.post.call_args
-    assert args[0] == f"{base_url}/select/0/prometheus/api/v1/query_range"
-    assert kwargs["data"] == {"query": PARAMS["query"], "start": 1000, "end": 1600, "step": 60, "timeout": "30s"}
-    assert kwargs["allow_redirects"] is False
-    assert kwargs["stream"] is True
-    assert kwargs["headers"] == {"Accept": "application/json"}
-    assert "auth" not in kwargs
+    assert session.post.call_args.kwargs["allow_redirects"] is False
+    cluster["spec"].update(selectHost="new-host", commonSelectHost="new-host")
+    with pytest.raises(CustomException) as err:
+        vm_query.query_by_config(PARAMS)
+    assert err.value.data["code"] == "TARGET_REMOVED"
+    assert session.post.call_count == 1
 
 
 def test_real_http_post_uses_only_the_stored_endpoint(cluster):
@@ -110,10 +125,11 @@ def test_real_http_post_uses_only_the_stored_endpoint(cluster):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            cluster.cluster_domain = f"127.0.0.1:{server.server_port}"
-            cluster.save()
+            cluster["spec"].update(selectHost="127.0.0.1", selectPort=server.server_port)
             expression = 'sum(rate(requests_total{label="a&b + 中文"}[5m]))'
-            result = vm_query.query({**PARAMS, "query": expression})
+            result = vm_query.query_by_config(
+                {**PARAMS, "query": expression, "config": {"host": "127.0.0.1", "port": server.server_port}}
+            )
             assert result["data"]["response"] == SUCCESS
             assert received["path"] == "/select/0/prometheus/api/v1/query_range"
             assert received["auth"] is None
@@ -126,15 +142,16 @@ def test_real_http_post_uses_only_the_stored_endpoint(cluster):
 
 def test_instant_and_updated_domain_are_resolved_each_time(cluster, http):
     _, session, response = http
-    cluster.cluster_domain = "https://query.example.com:9443"
-    cluster.save()
+    cluster["spec"].update(historySelectHost="query.example.com", selectPort=9443)
     response.iter_content.return_value = [
         json.dumps({"status": "success", "data": {"resultType": "scalar", "result": [1000, "1"]}}).encode()
     ]
     params = {k: v for k, v in PARAMS.items() if k not in {"start", "end", "step"}}
-    result = vm_query.query({**params, "mode": "instant", "time": 1000})
+    result = vm_query.query_by_config(
+        {**params, "mode": "instant", "time": 1000, "config": {"host": "query.example.com", "port": 9443}}
+    )
     assert result["data"]["response"]["data"]["resultType"] == "scalar"
-    assert session.post.call_args.args[0] == "https://query.example.com:9443/select/0/prometheus/api/v1/query"
+    assert session.post.call_args.args[0] == "http://query.example.com:9443/select/0/prometheus/api/v1/query"
     assert session.post.call_args.kwargs["data"]["time"] == 1000
 
 
@@ -143,7 +160,9 @@ def test_instant_and_updated_domain_are_resolved_each_time(cluster, http):
     [
         {"bk_tenant_id": "other"},
         {"namespace": "other"},
-        {"name": "missing"},
+        {"storage": "missing"},
+        {"config": {"host": "write-only", "port": 80}},
+        {"config": {"host": "vm-a", "port": 81}},
         {"bk_tenant_id": "__all__"},
         {"bk_tenant_id": ""},
         {"query": " "},
@@ -167,16 +186,15 @@ def test_instant_and_updated_domain_are_resolved_each_time(cluster, http):
 )
 def test_invalid_or_out_of_scope_requests_never_connect(cluster, http, changes):
     with pytest.raises(CustomException):
-        vm_query.query({**PARAMS, **changes})
+        vm_query.query_by_config({**PARAMS, **changes})
     http[0].assert_not_called()
 
 
 def test_terminated_cluster_does_not_connect(cluster, http):
-    cluster.status = "Terminated"
-    cluster.save()
+    cluster["status"]["phase"] = "Terminated"
     with pytest.raises(CustomException) as error:
-        vm_query.query(PARAMS)
-    assert error.value.data["code"] == "CLUSTER_TERMINATED"
+        vm_query.query_by_config(PARAMS)
+    assert error.value.data["code"] == "TARGET_REMOVED"
     http[0].assert_not_called()
 
 
@@ -195,10 +213,9 @@ def test_terminated_cluster_does_not_connect(cluster, http):
     ],
 )
 def test_invalid_stored_endpoints_are_rejected(cluster, http, domain):
-    cluster.cluster_domain = domain
-    cluster.save()
+    cluster["spec"]["selectHost"] = domain
     with pytest.raises(CustomException):
-        vm_query.query(PARAMS)
+        vm_query.query_by_config({**PARAMS, "config": {"host": domain, "port": 80}})
     http[0].assert_not_called()
 
 
@@ -221,30 +238,30 @@ def test_upstream_errors_are_explicit(cluster, http, status, payload, code):
     http[2].status_code = status
     http[2].iter_content.return_value = [payload]
     with pytest.raises(CustomException) as error:
-        vm_query.query(PARAMS)
+        vm_query.query_by_config(PARAMS)
     assert error.value.data["code"] == code
 
 
 def test_response_limit_and_timeout(cluster, http, monkeypatch):
     monkeypatch.setattr(vm_query, "MAX_RESPONSE_BYTES", 5)
     with pytest.raises(CustomException) as error:
-        vm_query.query(PARAMS)
+        vm_query.query_by_config(PARAMS)
     assert error.value.data["code"] == "RESULT_TOO_LARGE"
     http[1].post.side_effect = requests.Timeout()
     with pytest.raises(CustomException) as error:
-        vm_query.query(PARAMS)
+        vm_query.query_by_config(PARAMS)
     assert error.value.data["code"] == "UPSTREAM_TIMEOUT"
 
 
 def test_total_series_and_point_limits(cluster, http, monkeypatch):
     monkeypatch.setattr(vm_query, "MAX_SERIES", 0)
     with pytest.raises(CustomException) as error:
-        vm_query.query(PARAMS)
+        vm_query.query_by_config(PARAMS)
     assert error.value.data["code"] == "RESULT_TOO_LARGE"
     monkeypatch.setattr(vm_query, "MAX_SERIES", 1000)
     monkeypatch.setattr(vm_query, "MAX_POINTS", 2)
     with pytest.raises(CustomException) as error:
-        vm_query.query(PARAMS)
+        vm_query.query_by_config(PARAMS)
     assert error.value.data["code"] == "RESULT_TOO_LARGE"
 
 
@@ -255,7 +272,19 @@ def test_forwards_optional_lookback_and_cache_controls(cluster, http, mode):
         for key in ("start", "end", "step"):
             params.pop(key)
         params.update(mode="instant", time=1000)
-    vm_query.query(params)
+    vm_query.query_by_config(params)
     data = http[1].post.call_args.kwargs["data"]
     assert data["max_lookback"] == 30
     assert data["nocache"] == "1"
+
+
+def test_removed_storage_or_bkbase_failure_never_dispatches(mocker, http):
+    read = mocker.patch.object(vm_query.api.bkdata, "get_data_link", return_value=None)
+    with pytest.raises(CustomException) as missing:
+        vm_query.query_by_config(PARAMS)
+    assert missing.value.data["code"] == "TARGET_REMOVED"
+    read.side_effect = vm_query.BKAPIError(result="unavailable")
+    with pytest.raises(CustomException) as upstream:
+        vm_query.query_by_config(PARAMS)
+    assert upstream.value.data["code"] == "STORAGE_CONFIG_UNAVAILABLE"
+    http[0].assert_not_called()

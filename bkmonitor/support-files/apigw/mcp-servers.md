@@ -9,7 +9,8 @@
 
 ## Server 与权限
 
-声明包含 16 个公开业务 Server。`name` 使用现有名称的后缀，例如 `alarm`，网关生成
+声明包含 16 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+`name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
 全部声明的 Server 使用 Streamable HTTP，开启 OAuth2 公开客户端模式和个人令牌，关闭原始响应。
@@ -70,7 +71,7 @@ python -m pytest -c /dev/null -p no:cacheprovider \
 
 线上验收需在每个环境发布后单独完成：
 
-1. 确认资源版本 `0.0.10` 已在目标 stage 生效，MCP 同步日志中的 Server 名称和数量与声明一致。
+1. 确认当前声明的资源版本已在目标 stage 生效，MCP 同步日志中的 Server 名称和数量与声明一致。
 2. 若网关返回 `pending`，等待网关异步同步完成，回读 Server 清单；命令退出成功不等于异步同步已经完成。
 3. 对照声明检查 `tools/list`，确认补充工具可见、现有应用授权保留，且内部运营入口未被新增注册。
 4. 使用当前用户凭据执行指标、日志、告警等只读查询，分别验证业务成功与权限不足时的响应。

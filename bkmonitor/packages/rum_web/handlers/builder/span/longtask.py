@@ -13,14 +13,14 @@ from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, named
 
 
 class LongTaskSpanOverview(SpanOverview):
-    BADGES = named("elapsed_time", "attributes.outcome.type")
+    BADGES = named("elapsed_time")
 
 
 class LongTaskKeyInfoSection(KeyInfoSection):
     DATA = (
         group("duration", "elapsed_time", "attributes.long_task.blocking_duration"),
-        group("action", "attributes.action.id"),
-        group("attribution", "attributes.long_task.entry_type", "attributes.long_task.name"),
+        group("action", "attributes.action.ids"),
+        group("attribution", "attributes.long_task.entry_type"),
     )
 
 

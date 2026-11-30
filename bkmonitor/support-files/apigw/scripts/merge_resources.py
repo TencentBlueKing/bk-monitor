@@ -4,6 +4,9 @@ from pathlib import Path
 
 import yaml
 
+# 开启个人令牌而公开的内部接口在文档中心统一归入该分组
+PERSONAL_TOKEN_TAG = "用户态接口"
+
 
 def check_unique_operation_ids(merged_data: dict):
     """校验合并后所有资源的 operationId 全局唯一。
@@ -25,6 +28,22 @@ def check_unique_operation_ids(merged_data: dict):
                     f"apigateway requires globally-unique operationId"
                 )
             seen[operation_id] = origin
+
+
+def check_openapi_schema_types(node, location: str = "$.paths"):
+    """校验合并后所有 Schema 的 type 为字符串。
+
+    resources.yaml 声明 OpenAPI 3.0.1，数组形式的 type（Draft7 / OpenAPI 3.1）会被网关以
+    `40002 校验失败` 拒绝；可空字段须写成 `nullable: true`。
+    """
+    if isinstance(node, dict):
+        if isinstance(node.get("type"), list):
+            raise ValueError(f"{location}: OpenAPI 3.0 schema type must be a string, got {node['type']}")
+        for key, value in node.items():
+            check_openapi_schema_types(value, f"{location}.{key}")
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            check_openapi_schema_types(value, f"{location}[{index}]")
 
 
 def merge_resources(resources_dir: Path):
@@ -57,14 +76,22 @@ def merge_resources(resources_dir: Path):
                         # 补充标签
                         method_data["tags"] = method_data.get("tags") or [file.name.split(".")[0]]
 
-                        # 设置public
-                        method_data["x-bk-apigateway-resource"]["isPublic"] = public_dir == "external"
+                        # 设置public；开启个人令牌的内部接口须对用户可见，才能在授权范围中选择
+                        personal_token_public = public_dir == "internal" and bool(
+                            auth_config.get("oauth2PersonalClientEnabled")
+                        )
+                        method_data["x-bk-apigateway-resource"]["isPublic"] = (
+                            public_dir == "external" or personal_token_public
+                        )
+                        if personal_token_public:
+                            method_data["tags"] = [PERSONAL_TOKEN_TAG]
                         method_data["x-bk-apigateway-resource"]["allowApplyPermission"] = True
 
                 merged_data.update(data)
 
     # 写入前校验 operationId 全局唯一，避免重复定义被带到部署时才由网关报错
     check_unique_operation_ids(merged_data)
+    check_openapi_schema_types(merged_data)
 
     # 生成合并后的资源
     resources = {
