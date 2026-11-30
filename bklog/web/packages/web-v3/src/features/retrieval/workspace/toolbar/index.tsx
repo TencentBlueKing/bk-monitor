@@ -49,19 +49,11 @@ export default defineComponent({
 
     return () => (
       <div class='v3-bklog-toolbar'>
-        {!window.__IS_MONITOR_TRACE__ && (
-          <div
-            class={`collection-box ${isFavoriteShown.value ? 'active' : ''}`}
-            onClick={handleCollectionShowChange}
-          >
-            <span
-              style={{ color: isFavoriteShown.value ? '#3A84FF' : '' }}
-              class='bklog-icon bklog-shoucangjia'
-            ></span>
-          </div>
-        )}
-
-        <SubBar></SubBar>
+        <SubBar
+          showFavorites={!window.__IS_MONITOR_TRACE__}
+          isFavoriteShown={isFavoriteShown.value}
+          onToggleFavorite={handleCollectionShowChange}
+        />
       </div>
     );
   },

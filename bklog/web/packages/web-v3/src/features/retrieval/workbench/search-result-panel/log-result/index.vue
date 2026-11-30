@@ -355,14 +355,14 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      row-gap: var(--bklog-space-4);
-      padding: var(--bklog-space-12) var(--bklog-space-8) var(--bklog-space-12) 0;
+      row-gap: var(--bklog-space-8);
+      padding: var(--bklog-space-8);
       background: var(--td-bg-color-container);
-      // border-bottom: 1px solid #dfe0e5;
+      border-bottom: var(--bklog-border-width) solid var(--bk-border-strong);
 
       &.trace-log-panel {
-        padding-top: 6px;
-        padding-bottom: 6px;
+        padding-top: var(--bklog-space-8);
+        padding-bottom: var(--bklog-space-8);
       }
     }
 
@@ -385,7 +385,8 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       align-items: center;
       justify-content: flex-end;
       min-width: 0;
-      margin-left: 16px;
+      margin-left: 0;
+      gap: var(--bklog-space-8);
 
       > :not(.light-search) {
         flex-shrink: 0;
@@ -397,11 +398,11 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
         justify-content: center;
         width: var(--bklog-control-size-medium);
         height: var(--bklog-control-size-medium);
-        margin-inline-start: calc(var(--bklog-space-8) + var(--bklog-space-2));
+        margin-inline-start: 0;
         padding: 0;
         border: 0;
         cursor: pointer;
-        background-color: var(--td-bg-color-component);
+        background-color: var(--bk-bg-strong);
         border-radius: var(--bklog-standard-control-radius);
         transition: background-color 0.2s;
 
@@ -435,16 +436,37 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
         background: var(--td-bg-color-container);
 
         :deep(.bklog-v3-tag-highlight) {
+          box-sizing: border-box;
+          display: flex;
           flex: 0 1 auto;
+          align-items: center;
           width: 400px;
           min-width: 0;
+          height: var(--bklog-control-size-medium);
+          min-height: var(--bklog-control-size-medium);
+          max-height: var(--bklog-control-size-medium);
+          padding-left: 0;
+          background: var(--bklog-surface);
           border-radius: 0;
         }
 
         :deep(.bklog-v3-tag-highlight .bklog-tag-choice-input) {
+          display: flex;
+          align-items: center;
           width: 100%;
           min-width: 0;
           max-width: 100%;
+          height: 100%;
+          margin-bottom: 0;
+          padding-left: var(--bklog-space-8);
+
+          &::after {
+            left: var(--bklog-space-8);
+            top: 50%;
+            color: var(--bk-text-disabled);
+            line-height: 1;
+            transform: translate3d(0, -50%, 0);
+          }
         }
 
         .bklog-v3-match-mode {
@@ -461,7 +483,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
           padding: 0px 0px;
           color: var(--td-text-color-secondary);
           text-align: center;
-          background: var(--td-bg-color-secondarycontainer);
+          background: var(--bk-bg-weak);
           border-top: 1px solid var(--td-border-level-2-color);
           border-right: none;
           border-bottom: 1px solid var(--td-border-level-2-color);
@@ -486,9 +508,10 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
     .left-operate {
       flex: 0 0 auto;
       flex-wrap: nowrap;
+      gap: var(--bklog-space-8);
       align-items: center;
 
-      @include flex-justify(space-between);
+      @include flex-justify(flex-start);
 
       > div {
         flex-shrink: 0;

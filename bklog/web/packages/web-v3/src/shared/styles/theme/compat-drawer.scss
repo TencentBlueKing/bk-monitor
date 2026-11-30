@@ -47,6 +47,10 @@
     height: 52px;
     min-height: 52px;
     padding: 0 20px;
+    font-size: var(--bklog-font-large);
+    font-weight: 400;
+    line-height: 24px;
+    color: var(--bk-text-strong);
   }
 
   @include actions.management-actions;
@@ -74,8 +78,8 @@
 // Non-modal and embedded drawers use a trailing close icon.
 .bklog-drawer-embedded {
   --bklog-drawer-header-height: calc(2 * var(--bklog-space-24));
-  --bklog-drawer-header-font-size: var(--bklog-font-action);
-  --bklog-drawer-header-line-height: var(--bklog-line-height-action);
+  --bklog-drawer-header-font-size: var(--bklog-font-large);
+  --bklog-drawer-header-line-height: 24px;
 }
 
 :is(.bklog-drawer-nonmodal, .bklog-drawer-embedded) > .t-drawer__content-wrapper {
@@ -84,7 +88,9 @@
     min-height: var(--bklog-drawer-header-height, var(--bklog-navigation-header-height));
     padding: var(--bklog-space-12) var(--bklog-space-24);
     font-size: var(--bklog-drawer-header-font-size, var(--bklog-font-large));
+    font-weight: 400;
     line-height: var(--bklog-drawer-header-line-height, var(--bklog-space-24));
+    color: var(--bk-text-strong);
   }
 
   &:has(> .t-drawer__close-btn) > .t-drawer__header {

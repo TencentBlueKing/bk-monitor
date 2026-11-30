@@ -1,0 +1,49 @@
+// Primary design palette. Secondary --bklog-* tokens reference these when the hex matches.
+:root {
+  --bk-color-brand-01: #3069f0;
+  --bk-color-brand-02: #3974ff;
+  --bk-color-brand-03: #6190ff;
+  --bk-color-brand-04: #b0c8ff;
+  --bk-color-brand-05: #c7d8ff;
+  --bk-color-brand-06: #e5edff;
+  --bk-color-brand-07: #f0f4ff;
+
+  --bk-color-success-01: #1d8f70;
+  --bk-color-success-02: #23ad89;
+  --bk-color-success-03: #50bda1;
+  --bk-color-success-04: #92d6c4;
+  --bk-color-success-05: #c1e5dc;
+  --bk-color-success-06: #e1f5f0;
+  --bk-color-success-07: #edfaf6;
+
+  --bk-color-warning-01: #e58d05;
+  --bk-color-warning-02: #f5a11d;
+  --bk-color-warning-03: #ffb646;
+  --bk-color-warning-04: #ffce81;
+  --bk-color-warning-05: #ffdca6;
+  --bk-color-warning-06: #ffefd6;
+  --bk-color-warning-07: #fff3e0;
+
+  --bk-color-danger-01: #db2c2c;
+  --bk-color-danger-02: #e54040;
+  --bk-color-danger-03: #f55858;
+  --bk-color-danger-04: #faafaf;
+  --bk-color-danger-05: #ffdbdb;
+  --bk-color-danger-06: #ffebeb;
+  --bk-color-danger-07: #fff0f0;
+
+  --bk-text-strong: #232529;
+  --bk-text-body: #49576b;
+  --bk-text-caption: #7b8ba8;
+  --bk-text-disabled: #c1cde5;
+  --bk-text-reverse: #ffffff;
+
+  --bk-border-form: #c1cde5;
+  --bk-border-strong: #dde3f0;
+  --bk-border-weak: #e6ebf5;
+
+  --bk-bg-strong: #edf1f7;
+  --bk-bg-page: #f2f6fc;
+  --bk-bg-weak: #f7f9fc;
+  --bk-bg-white: #ffffff;
+}

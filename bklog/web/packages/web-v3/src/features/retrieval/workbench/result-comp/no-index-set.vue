@@ -154,7 +154,7 @@ import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
           height: 88px;
           margin: 40px 0 0;
           font-size: 14px;
-          font-weight: 600;
+          font-weight: 500;
           line-height: 24px;
           color: #63656e;
 

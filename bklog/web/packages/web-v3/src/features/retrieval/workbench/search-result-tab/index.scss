@@ -5,7 +5,7 @@
   align-items: center;
   padding-top: var(--bklog-space-8);
   margin: 0 var(--bklog-space-8) 0 0;
-  background: var(--bklog-surface-hover);
+  background: var(--bk-bg-page);
   border-radius: var(--bklog-space-2) var(--bklog-space-2) 0 0;
 
   &>div>span {
@@ -58,9 +58,10 @@
     font-size: var(--bklog-font-body);
     line-height: var(--bklog-line-height-body);
     color: var(--bklog-text-primary);
+    font-weight: 500;
     text-align: center;
     cursor: pointer;
-    background-color: var(--bklog-panel-divider);
+    background-color: var(--bk-border-weak);
     border-start-start-radius: var(--bklog-panel-radius);
     border-start-end-radius: var(--bklog-panel-radius);
 
@@ -69,7 +70,7 @@
     }
 
     &.active {
-      font-weight: 700;
+      font-weight: 500;
       color: var(--bklog-brand-primary);
       background: var(--bklog-surface);
     }

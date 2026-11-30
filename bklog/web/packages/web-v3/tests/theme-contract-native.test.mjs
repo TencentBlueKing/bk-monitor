@@ -8,11 +8,12 @@ const css = compile('src/shared/styles/theme/tdesign-bklog.scss').css;
 const root = postcss.parse(css);
 test('semantic TDesign mapping resolves every business token and retains critical control contracts', () => {
   const declarations = new Map();
-  root.walkDecls(decl => { if (decl.prop.startsWith('--bklog-')) declarations.set(decl.prop, decl.value); });
+  root.walkDecls(decl => { if (/^--bk(?:log)?-/.test(decl.prop)) declarations.set(decl.prop, decl.value); });
   root.walkDecls(decl => {
-    for (const [,token] of decl.value.matchAll(/var\((--bklog-[\w-]+)/g)) assert.ok(declarations.has(token), `undefined semantic token ${token}`);
+    for (const [,token] of decl.value.matchAll(/var\((--bk(?:log)?-[\w-]+)/g)) assert.ok(declarations.has(token), `undefined semantic token ${token}`);
   });
-  assert.equal(declarations.get('--bklog-brand-primary'), '#3974ff');
+  assert.equal(declarations.get('--bk-color-brand-02'), '#3974ff');
+  assert.equal(declarations.get('--bklog-brand-primary'), 'var(--bk-color-brand-02)');
   assert.equal(declarations.get('--bklog-control-size-small'), '26px');
   assert.equal(declarations.get('--bklog-control-size-medium'), '32px');
   assert.equal(declarations.get('--bklog-control-size-large'), '38px');

@@ -170,10 +170,6 @@ import { ServicesInstance } from '@/platform/services';
     return isSearching.value ? ' bklog-icon bklog-zanting' : ' bklog-icon bklog-shoudongchaxun';
   });
 
-  const isShowQueryText = computed(
-    () => isLogPlatform.value && btnIconName.value === ' bklog-icon bklog-shoudongchaxun',
-  );
-
   // 场景化检索模式下，未选择任何过滤条件时禁用查询按钮
   const isSceneMode = computed(() => store.isSceneMode);
   const isSceneFilterEmpty = computed(() => store.isSceneFilterEmpty);
@@ -811,6 +807,8 @@ import { ServicesInstance } from '@/platform/services';
       {
         'trace-log-bar': isMonitorTrace,
         'log-platform': isLogPlatform,
+        'is-scene-retrieve': isSceneMode,
+        'is-normal-retrieve': !isSceneMode,
       },
     ]"
   >
@@ -976,9 +974,8 @@ import { ServicesInstance } from '@/platform/services';
           theme="primary"
           :disabled="isQueryBtnDisabled"
           :aria-label="isSearching ? $t('暂停') : $t('查询')"
-          :class="['bklog-query-action', { 'search-query-btn': isShowQueryText }]"
+          class="bklog-query-action"
         ><template #icon><span aria-hidden="true" :class="['bklog-query-action__icon', btnIconName]"></span></template>
-          {{ isShowQueryText ? $t('查询') : '' }}
         </t-button>
       </div>
     </div>

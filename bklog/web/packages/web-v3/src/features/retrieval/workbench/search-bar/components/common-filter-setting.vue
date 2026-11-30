@@ -4,7 +4,8 @@
     :visible="popoverVisible"
     placement="bottom-left"
     trigger="click"
-    :overlay-inner-style="{ padding: '0', background: '#fff', width: '682px', overflow: 'hidden' }"
+    overlay-inner-class-name="bklog-filter-setting-overlay"
+    :overlay-inner-style="{ padding: '0' }"
     @visible-change="handleVisibleChange"
   >
     <slot name="trigger">
@@ -312,26 +313,39 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 <style lang="scss">
   @use '../../../../../shared/styles/mixins/scroller' as *;
 
-  .bklog-filter-setting-panel {
+  .t-popup__content.bklog-filter-setting-overlay {
+    box-sizing: border-box;
     width: 682px;
-    background: #fff;
+    overflow: hidden;
+    color: var(--bk-text-body);
+    background: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
   }
+
+  .bklog-filter-setting-panel {
+    width: 100%;
+    background: var(--bklog-surface);
 
   .bklog-common-field-filter {
     .fields-list-container {
       display: flex;
+      width: 100%;
+      min-width: 0;
       padding: 0;
 
       .total-fields-list,
       .visible-fields-list {
-        width: 320px;
+        flex: 1 1 0;
+        min-width: 0;
+        width: auto;
         height: 344px;
-        border: 1px solid #dcdee5;
-        border-bottom: none;
+        border: 0;
 
         .text-action {
           font-size: 12px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
         }
 
@@ -341,17 +355,17 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
           align-items: center;
           height: 44px;
           padding: 0 16px;
-          font-weight: 700;
+          font-weight: 500;
           line-height: 40px;
-          color: #313238;
-          background: #fafbfd;
-          border-top: 1px solid #dcdee5;
-          border-bottom: 1px solid #dcdee5;
+          color: var(--bk-text-strong);
+          background: var(--bk-bg-weak);
+          border: 0;
+          border-bottom: var(--bklog-border-width) solid var(--bk-border-weak);
 
           .bklog-info-fill {
             margin-left: 8px;
             font-size: 14px;
-            color: #979ba5;
+            color: var(--bk-text-caption);
             outline: none;
           }
 
@@ -376,13 +390,13 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
             height: 32px;
             background: transparent;
             border: 0;
-            border-bottom: 1px solid var(--bklog-surface-component-hover, #eaebf0);
+            border-bottom: 1px solid var(--bk-border-weak);
             border-radius: 0;
             box-shadow: none;
           }
 
           .left-icon {
-            color: #979ba5;
+            color: var(--bk-text-caption);
           }
         }
 
@@ -406,18 +420,18 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
               margin-right: 4px;
               width: 18px;
               font-size: 14px;
-              color: #4d4f56;
+              color: var(--bk-text-body);
               text-align: left;
               cursor: move;
             }
 
             &.sortable-ghost-class {
-              background: #eaf3ff;
+              background: var(--bklog-brand-tint);
               transition: background 0.2s linear;
             }
 
             &:hover {
-              background: #eaf3ff;
+              background: var(--bklog-brand-tint);
             }
 
             .field-type-icon {
@@ -426,8 +440,8 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
               justify-content: center;
               width: 16px;
               height: 16px;
-              background: #dcdee5;
-              border-radius: 2px;
+              background: var(--bk-border-strong);
+              border-radius: var(--bklog-radius-control);
 
               &.full-text {
                 position: relative;
@@ -457,7 +471,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
                 padding: 0 4px;
                 font-size: 12px;
                 line-height: 20px;
-                color: #63656e;
+                color: var(--bk-text-body);
                 letter-spacing: 0;
               }
 
@@ -465,7 +479,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
                 font-size: 12px;
                 font-weight: 400;
                 line-height: 20px;
-                color: #9b9da1;
+                color: var(--bk-text-caption);
                 letter-spacing: 0;
               }
             }
@@ -474,12 +488,11 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
       }
 
       .total-fields-list {
-        border-right: none;
+        border: 0;
       }
 
       .visible-fields-list {
-        width: 320px;
-        border-left: none;
+        border: 0;
 
         .permanent-list {
           /* stylelint-disable-next-line declaration-no-important */
@@ -502,7 +515,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
           z-index: var(--bklog-z-page);
           width: 24px;
           font-size: 16px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           text-align: right;
           cursor: pointer;
           opacity: 0;
@@ -531,7 +544,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
           right: 12px;
           display: none;
           font-size: 16px;
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
           text-align: right;
           cursor: pointer;
         }
@@ -541,7 +554,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
         }
 
         .delete:hover {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
       }
 
@@ -551,7 +564,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
         align-items: center;
         justify-content: center;
         width: 1px;
-        background-color: #dcdee5;
+        background-color: var(--bk-border-weak);
 
         .bklog-double-arrow {
           position: absolute;
@@ -563,10 +576,10 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
           width: 33px;
           height: 33px;
           font-size: 12px;
-          color: #989ca5;
+          color: var(--bk-text-caption);
 
           pointer-events: none;
-          background: #fafbfd;
+          background: var(--bk-bg-weak);
           border-radius: 50%;
         }
       }
@@ -579,10 +592,12 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
       width: 100%;
       height: 51px;
       padding: 0 24px;
-      background-color: #fafbfd;
-      border: 1px solid #dcdee5;
-      border-radius: 0 0 2px 2px;
+      background-color: var(--bk-bg-weak);
+      border: 0;
+      border-top: var(--bklog-border-width) solid var(--bk-border-weak);
+      border-radius: 0;
     }
+  }
   }
 
   .common-filter-popper {

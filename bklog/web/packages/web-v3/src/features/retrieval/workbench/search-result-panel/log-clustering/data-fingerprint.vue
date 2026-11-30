@@ -1585,7 +1585,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       border-bottom: 1px solid #eaebf0;
 
       .user {
-        font-weight: 700;
+        font-weight: 500;
       }
 
       .content {

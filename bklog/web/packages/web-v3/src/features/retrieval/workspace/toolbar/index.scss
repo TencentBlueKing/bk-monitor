@@ -1,9 +1,12 @@
 .v3-bklog-toolbar {
+  --td-radius-default: var(--bklog-standard-control-radius);
+  --td-radius-medium: var(--bklog-standard-control-radius);
   z-index: var(--bklog-z-toolbar, 5);
   display: flex;
   align-items: center;
   justify-items: center;
-  background-color: #ffff;
+  color: var(--bklog-standard-control-text);
+  background-color: var(--bklog-surface);
 
   .collection-box {
     display: flex;
@@ -12,18 +15,22 @@
     justify-content: center;
     width: 32px;
     height: 32px;
-    margin-left: 8px;
     font-size: 18px;
+    color: var(--bklog-standard-control-text);
     cursor: pointer;
-    background-color: #f0f1f5;
-    border-radius: 2px;
+    background-color: var(--bklog-surface-subtle);
+    border-radius: var(--bklog-standard-control-radius);
 
     &.active {
-      background-color: #e1ecff;
+      background-color: var(--bklog-brand-tint);
+
+      .bklog-icon {
+        color: var(--bklog-brand-primary);
+      }
     }
 
     &:hover {
-      background-color: #eaebf0;
+      background-color: var(--bklog-surface-component-hover);
     }
   }
 
@@ -65,6 +72,10 @@
       flex-shrink: 0;
       align-self: stretch;
       margin-left: auto;
+    }
+
+    .bkdp-trigger {
+      border-radius: var(--bklog-standard-control-radius);
     }
   }
 }

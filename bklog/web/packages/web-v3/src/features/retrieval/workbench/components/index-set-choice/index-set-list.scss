@@ -54,11 +54,11 @@
         padding: 0 8px;
         margin-right: 4px;
         font-size: 12px;
-        color: var(--td-text-color-primary);
+        color: var(--bk-text-body);
         white-space: nowrap;
         cursor: pointer;
         background: var(--td-bg-color-component);
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
 
         &.is-active {
           color: var(--td-text-color-link);
@@ -71,6 +71,7 @@
         position: absolute;
         top: 0;
         bottom: 0;
+        color: var(--bk-text-caption);
         cursor: pointer;
 
         &.left-icon {
@@ -103,7 +104,6 @@
       padding-bottom: 12px;
       overflow-x: hidden;
       overflow-y: auto;
-      border-right: solid 1px var(--td-component-stroke);
 
       .index-set-item {
         display: flex;
@@ -113,7 +113,7 @@
         padding-left: 3px;
         font-size: 12px;
         line-height: 32px;
-        color: var(--td-text-color-primary);
+        color: var(--bk-text-body);
         cursor: pointer;
 
         .favorite-icon {
@@ -133,6 +133,7 @@
 
         .group-icon {
           padding: 2px;
+          margin-inline-end: var(--bklog-space-4);
           font-size: 16px;
         }
 
@@ -201,10 +202,10 @@
             padding: 0 8px;
             margin-right: 4px;
             font-size: 12px;
-            color: var(--td-text-color-primary);
+            color: var(--bk-text-body);
 
             background: var(--td-bg-color-component);
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
 
@@ -265,7 +266,7 @@
         }
 
         &:hover {
-          color: var(--td-text-color-primary);
+          color: var(--bk-text-body);
           background: var(--td-bg-color-container-hover);
 
           .favorite-icon {
@@ -352,7 +353,7 @@
         .bklog-v3-index-set-list {
           .index-set-item {
             &.active {
-              color: var(--td-text-color-primary);
+              color: var(--bk-text-body);
               background: var(--td-bg-color-container);
 
               .index-set-tags {
@@ -362,7 +363,7 @@
               }
 
               &:hover {
-                color: var(--td-text-color-primary);
+                color: var(--bk-text-body);
                 background: var(--td-bg-color-container-hover);
 
                 .favorite-icon {
@@ -447,7 +448,7 @@
       height: 8px;
       pointer-events: none;
       content: '';
-      background-image: linear-gradient(180deg, #00000000 0%, #00000014 99%);
+      background-image: linear-gradient(180deg, #00000000 0%, #0000000a 99%);
       transform: scaleY(-1);
     }
   }

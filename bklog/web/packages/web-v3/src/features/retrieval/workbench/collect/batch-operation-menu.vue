@@ -504,7 +504,7 @@ watch(moveToGroupAddGroup, (val) => {
         background: #f0f1f5;
 
         .count {
-          font-weight: 700;
+          font-weight: 500;
         }
       }
 

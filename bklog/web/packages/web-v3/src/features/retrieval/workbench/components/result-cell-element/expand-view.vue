@@ -479,14 +479,14 @@ import { SearchIcon } from 'tdesign-icons-vue-next';
   .expand-view-wrapper {
     width: 100%;
     color: var(--td-text-color-primary);
-    background-color: var(--td-bg-color-secondarycontainer);
+    background-color: var(--bk-bg-weak);
 
     .view-tab {
       display: flex;
       justify-content: space-between;
       padding-right: 15px;
       font-size: 0;
-      background-color: var(--td-bg-color-secondarycontainer);
+      background-color: var(--bk-bg-weak);
 
       .tab-left {
         span {
@@ -509,7 +509,7 @@ import { SearchIcon } from 'tdesign-icons-vue-next';
           &.activeJson {
             position: relative;
             font-size: 12px;
-            font-weight: 700;
+            font-weight: 500;
           }
 
           &.activeKv::after {
@@ -544,15 +544,26 @@ import { SearchIcon } from 'tdesign-icons-vue-next';
           width: 200px;
           height: 22px;
           margin-right: 10px;
+          background: transparent;
+
+          :deep(.t-input__wrap),
+          :deep(.t-input),
+          :deep(.t-input__inner) {
+            background: transparent;
+          }
 
           :deep(.t-input) {
             height: 22px;
             min-height: 0;
             padding: 0;
-            background: var(--td-bg-color-secondarycontainer);
             border: 0;
             border-radius: 0;
             box-shadow: inset 0 -1px var(--td-component-stroke);
+
+            &:is(:hover, :focus-within, .t-is-focused, .t-input--focused) {
+              background: transparent;
+              box-shadow: inset 0 -1px var(--td-component-stroke);
+            }
           }
 
           :deep(.t-input__inner) {
@@ -562,7 +573,6 @@ import { SearchIcon } from 'tdesign-icons-vue-next';
             padding: 0 36px 0 0;
             font-size: var(--bklog-font-body, 12px);
             line-height: 22px;
-            background: transparent;
           }
 
           :deep(.t-input__suffix) {
@@ -603,7 +613,7 @@ import { SearchIcon } from 'tdesign-icons-vue-next';
 
     .view-content {
       padding: 2px 15px 14px 15px;
-      background-color: var(--td-bg-color-secondarycontainer);
+      background-color: var(--bk-bg-weak);
 
       :deep(.vjs-tree) {
         /* stylelint-disable-next-line declaration-no-important */

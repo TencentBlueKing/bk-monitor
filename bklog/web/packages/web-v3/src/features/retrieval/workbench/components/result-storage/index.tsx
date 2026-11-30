@@ -286,7 +286,7 @@ export default defineComponent({
           </div>
         )}
         <Checkbox
-          style='margin: 0 12px 0 12px'
+          style='margin: 0'
           class='bklog-option-item'
           theme='primary'
           checked={showRowIndex.value}
@@ -296,7 +296,7 @@ export default defineComponent({
         </Checkbox>
 
         <Checkbox
-          style='margin: 0 12px 0 0'
+          style='margin: 0'
           class='bklog-option-item'
           theme='primary'
           checked={isWrap.value}
@@ -307,7 +307,7 @@ export default defineComponent({
 
         {isUnionSearch.value && !isSceneMode.value && (
           <Checkbox
-            style='margin: 0 12px 0 0'
+            style='margin: 0'
             class='bklog-option-item'
             theme='primary'
             checked={isShowSourceField.value}

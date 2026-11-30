@@ -184,7 +184,7 @@ export default defineComponent({
     const renderFavoriteList = () => (
       <CommonList
         itemIcon={{
-          color: '#F8B64F',
+          color: 'var(--bk-color-warning-03)',
           onClick: (e: { stopPropagation: () => void; }, item: unknown) => {
             e.stopPropagation();
             cancelFavorite(item, 'favorite');

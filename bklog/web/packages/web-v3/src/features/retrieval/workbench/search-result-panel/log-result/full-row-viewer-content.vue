@@ -1055,7 +1055,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     }
 
     &.active {
-      font-weight: 600;
+      font-weight: 500;
       color: var(--bklog-json-action-color);
     }
   }

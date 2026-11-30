@@ -61,11 +61,13 @@
 
 :root .bklog-input--underline > .t-input {
   --bklog-search-inset: var(--bklog-space-2);
+  --td-radius-default: var(--bklog-radius-none);
 
   padding-inline: var(--bklog-space-2);
-  border-inline-width: 0;
-  border-block-start-width: 0;
+  border-style: solid;
+  border-width: 0 0 var(--bklog-border-width);
   border-radius: var(--bklog-radius-none);
+  box-shadow: none;
 }
 
 // TagInput and multi-select TagInput share the outlined input padding and compact chip styling.
@@ -184,9 +186,24 @@
 
   .bklog-input--underline > .t-input {
     --td-border-level-2-color: var(--bklog-standard-control-border-disabled);
+    --td-brand-color-focus: transparent;
+
+    border-color: transparent transparent var(--bk-border-form);
+    background-color: transparent;
+
+    &:is(:hover, :focus-within, .t-input--focused, .t-is-focused) {
+      border-width: 0 0 var(--bklog-border-width);
+      border-color: transparent transparent var(--bklog-brand-primary);
+      border-radius: var(--bklog-radius-none);
+      background-color: transparent;
+      box-shadow: none;
+    }
 
     &.t-is-disabled {
       --td-border-level-2-color: var(--bklog-surface-subtle);
+
+      border-color: transparent transparent var(--bk-border-form);
+      background-color: transparent;
     }
   }
 }

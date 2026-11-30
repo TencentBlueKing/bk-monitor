@@ -6,7 +6,7 @@
   >
     <span
       v-log-tooltip.top="$t('告警')"
-      :style="{ color: badgeCount !== 0 ? 'red' : '' }"
+      :style="{ color: badgeCount !== 0 ? 'var(--bklog-status-error)' : '' }"
       :class="`bklog-icon bklog-${badgeCount !== 0 ? 'gaojing-filled' : 'gaojing-line'}`"
     ></span>
     <span class="warn-table-text">{{ $t('告警') }}</span>
@@ -14,7 +14,7 @@
       v-if="ownPendingCount !== 0"
       style="margin-top: -12px; margin-left: -3px"
       :count="ownPendingCount"
-      :color="'#ea3636'"
+      color="var(--bklog-status-error)"
     />
 
     <div v-show="false">
@@ -23,13 +23,13 @@
         class="bklog-warning-wrapper"
       >
         <t-tabs
-          style="width: 580px; background-color: var(--bklog-surface, #fff)"
+          style="width: 580px; background-color: var(--bklog-surface)"
           :value="active"
           theme="card"
           @change="handleTabChange"
         >
           <template #action>
-            <div style="display: flex; align-items: center; justify-content: center; background-color: #f0f1f5">
+            <div style="display: flex; align-items: center; justify-content: center; background-color: var(--bk-bg-strong)">
               <div
                 v-if="active === 'mission'"
                 class="selector-owner"
@@ -57,7 +57,7 @@
               </div>
               <div
                 class="selector-more"
-                style="margin: 0 12px; color: #3a84ff; cursor: pointer"
+                style="margin: 0 12px; color: var(--bklog-brand-primary); cursor: pointer"
                 @click="handleJumpMonitor()"
               >
                 {{ $t('更多')
@@ -128,7 +128,7 @@
                 <div
                   class="bklog-table-col-alert-name"
                   :style="{
-                    color: '#3a84ff',
+                    color: 'var(--bklog-brand-primary)',
                     cursor: 'pointer',
                     '--severity-color': getLevelColor(row.severity),
                   }"
@@ -153,7 +153,7 @@
               </template>
               <template #operation="{ row }">
                 <div
-                  style="color: #3a84ff; cursor: pointer"
+                  style="color: var(--bklog-brand-primary); cursor: pointer"
                   @click="() => handleViewLogInfo(row)"
                 >
                   {{ $t('查看日志') }}
@@ -731,11 +731,20 @@ import { asDictionary } from '@/shared/utils/typed-record';
     padding: 0;
   }
 
+  [data-tippy-root] .tippy-box:has(.bklog-warning-wrapper) {
+    overflow: hidden;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--bklog-shadow-popup);
+  }
+
   .bklog-warning-wrapper {
     .t-tabs,
     .t-tabs__content,
     .t-tab-panel {
-      background-color: var(--bklog-surface, #fff);
+      background-color: var(--bklog-surface);
     }
 
     .t-tabs__header,
@@ -743,7 +752,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
     .t-tabs__operations,
     .t-tabs__nav-container.t-tabs__nav--card {
       height: 42px;
-      background-color: var(--bklog-surface-component, #f0f1f5);
+      background-color: var(--bk-bg-strong);
     }
 
     .t-tabs__operations--right {
@@ -755,7 +764,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
     .t-tabs__nav-item.t-tabs__nav--card {
       height: 42px;
       padding: 0 16px;
-      color: var(--bklog-text-primary, #313238);
+      color: var(--bk-text-strong);
       background-color: transparent;
       border: none;
 
@@ -768,7 +777,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
       .panel-name {
         font-size: 13px;
         line-height: 42px;
-        color: var(--bklog-text-primary, #313238);
+        color: var(--bk-text-strong);
       }
 
       &:hover:not(.t-is-active) {
@@ -776,8 +785,8 @@ import { asDictionary } from '@/shared/utils/typed-record';
       }
 
       &.t-is-active {
-        color: var(--bklog-text-primary, #313238);
-        background-color: var(--bklog-surface, #fff);
+        color: var(--bk-text-strong);
+        background-color: var(--bklog-surface);
 
         &::before {
           position: absolute;
@@ -787,7 +796,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
           width: 100%;
           height: 5px;
           content: '';
-          background-color: var(--bklog-brand-primary, #3a84ff);
+          background-color: var(--bklog-brand-primary);
         }
       }
     }
@@ -802,7 +811,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
 
     .t-table {
       font-size: var(--bklog-font-body, 12px);
-      color: var(--bklog-text-secondary, #63656e);
+      color: var(--bk-text-body);
 
       .t-table__content {
         border: none;
@@ -819,11 +828,11 @@ import { asDictionary } from '@/shared/utils/typed-record';
 
       thead th {
         font-weight: 400;
-        color: var(--bklog-text-secondary, #63656e);
+        color: var(--bk-text-body);
         white-space: nowrap;
         overflow-wrap: normal;
-        background-color: var(--bklog-surface, #fff);
-        border-bottom: 1px solid var(--bklog-border-muted, #dcdee5);
+        background-color: var(--bklog-surface);
+        border-bottom: 1px solid var(--bk-border-strong);
 
         .t-table__th-cell-inner,
         .t-table__cell--title {
@@ -838,7 +847,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
       .warning-table-empty {
         display: block;
         padding: 48px 0;
-        color: var(--bklog-text-placeholder, #979ba5);
+        color: var(--bk-text-caption);
       }
 
       .warning-table-skeleton-row {
@@ -869,17 +878,17 @@ import { asDictionary } from '@/shared/utils/typed-record';
       }
 
       &.t-table--striped > .t-table__content > table > tbody > tr {
-        background-color: var(--bklog-surface, #fff);
+        background-color: var(--bklog-surface);
 
         &:nth-of-type(odd) {
-          background-color: var(--bklog-surface-disabled, #fafbfd);
+          background-color: var(--bk-bg-weak);
         }
       }
     }
 
     .strategy-name {
       overflow: hidden;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       text-overflow: ellipsis;
       white-space: nowrap;
       cursor: pointer;
@@ -920,8 +929,8 @@ import { asDictionary } from '@/shared/utils/typed-record';
     height: 32px;
     padding: 4px 4px;
     font-size: 12px;
-    background-color: #dcdee5;
-    border-radius: 4px;
+    background-color: var(--bk-bg-strong);
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   .selector-more {
@@ -935,14 +944,14 @@ import { asDictionary } from '@/shared/utils/typed-record';
     justify-content: center; /* 水平居中 */
     width: 100%;
     height: 100%;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
     transition: background-color 0.3s;
   }
 
   .option.selected {
-    color: #3a84ff; /* 蓝色 */
-    background-color: #ffffff;
+    color: var(--bklog-brand-primary);
+    background-color: var(--bklog-surface);
   }
 </style>

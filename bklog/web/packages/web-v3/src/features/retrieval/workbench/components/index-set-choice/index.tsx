@@ -31,6 +31,7 @@ import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch, type
 import { getOsCommandLabel } from '../../../../../shared/lib/util';
 import BklogPopover from '../../../../../shared/ui/bklog-popover/index';
 import EllipsisTagList from '../../../../../shared/ui/ellipsis-tag-list/index';
+import { formatIndexSetDisplayName } from './format-display-name';
 import Content from './content';
 
 
@@ -288,12 +289,13 @@ export default defineComponent({
             v-slots={{
                 item: (v: { index_set_name: any; lightenName: any; }) => (
                   <span class='index-set-value-item'>
-                    <span class='index-set-name'>{v.index_set_name}</span>
+                    <span class='index-set-name'>{formatIndexSetDisplayName(v.index_set_name)}</span>
                     <span class='index-set-lighten-name'>{v.lightenName}</span>
                   </span>
                 ),
               }}
           />
+          <span class='indexset-shortcut'>{shortcutKey}</span>
           <span class='bklog-icon bklog-arrow-down-filled-2' />
         </BklogPopover>
       );

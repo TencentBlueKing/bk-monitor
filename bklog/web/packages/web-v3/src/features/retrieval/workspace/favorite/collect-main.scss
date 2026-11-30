@@ -8,7 +8,7 @@
       width: 100%;
       height: 32px;
       .icon-search {
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
       .t-input {
         height: 100%;
@@ -24,7 +24,7 @@
         background: transparent;
         &::placeholder {
           font-size: var(--bklog-font-body, 12px);
-          color: var(--bklog-text-placeholder, #979ba5);
+          color: var(--bk-text-disabled);
         }
       }
     }

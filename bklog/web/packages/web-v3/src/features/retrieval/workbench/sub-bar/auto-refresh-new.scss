@@ -12,18 +12,13 @@
     height: 20px;
     margin: 0 var(--bklog-space-2);
     padding: 0;
-    color: var(--td-text-color-secondary);
+    color: var(--bklog-standard-control-text);
     font: inherit;
     line-height: var(--bklog-line-height-body);
     cursor: pointer;
     background: transparent;
     border: 0;
-    border-radius: 2px;
-
-    &:hover {
-      color: var(--td-text-color-link);
-      background: var(--td-brand-color-light);
-    }
+    border-radius: var(--bklog-standard-control-radius);
 
     &:focus-visible {
       outline: var(--bklog-border-width) solid var(--td-brand-color);
@@ -51,16 +46,27 @@
 }
 
 .bklog-dropdown-popup.auto-refresh-popover-content {
+  --td-text-color-link: var(--bklog-brand-primary);
+  --td-brand-color-light: var(--bklog-brand-tint);
+
   height: 100%;
+  overflow: hidden;
+  color: var(--bk-text-body);
+  border-radius: var(--bklog-standard-control-radius);
 
   .bk-dropdown-list {
-    width: 80px;
+    width: max-content;
+    min-width: calc(var(--bklog-space-16) * 7);
     max-height: 174px;
     overflow-y: auto;
 
+    > li > a {
+      white-space: nowrap;
+    }
+
     > li > a.is-current {
-      color: var(--td-text-color-link);
-      background-color: var(--td-brand-color-light);
+      color: var(--bklog-brand-primary);
+      background-color: var(--bklog-brand-tint);
     }
   }
 }

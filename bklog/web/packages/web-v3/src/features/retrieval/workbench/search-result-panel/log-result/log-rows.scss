@@ -10,7 +10,8 @@
   margin-top: 0;
   overflow: hidden;
   overscroll-behavior-x: contain;
-  border-top: var(--bklog-border-width) solid var(--td-component-stroke);
+  vertical-align: top;
+  border-top: 0;
 
   .bklog-requsting-loading {
     text-align: center;
@@ -43,7 +44,7 @@
     min-width: 100%;
     min-height: 32px;
     background-color: var(--td-bg-color-container);
-    border-bottom: var(--bklog-border-width) solid var(--td-component-stroke);
+    border-bottom: var(--bklog-border-width) solid var(--bk-border-strong);
     // 跳过视口外日志行的布局和绘制；浏览器会保留已测量高度，避免滚动条跳动。
     content-visibility: auto;
     contain-intrinsic-size: auto 32px;
@@ -71,7 +72,7 @@
       font-family: var(--table-fount-family);
       font-size: var(--table-fount-size);
       line-height: 32px;
-      color: var(--table-fount-color);
+      color: var(--bk-text-body);
 
       .bklog-row-cell {
         align-self: flex-start;
@@ -97,6 +98,11 @@
         &.left,
         &.right {
           align-self: stretch;
+        }
+
+        &.left {
+          padding-left: 0;
+          padding-right: 0;
         }
 
         .bklog-expand-icon {
@@ -130,21 +136,21 @@
           font-family: var(--table-fount-family);
           font-size: var(--table-fount-size);
           line-height: 32px;
-          color: var(--table-fount-color);
+          color: var(--bk-text-strong);
           text-align: left;
           text-overflow: ellipsis;
           vertical-align: middle;
           cursor: pointer;
-          background-color: var(--td-bg-color-secondarycontainer);
+          background-color: var(--bk-bg-weak);
 
           .bklog-header-cell {
             display: flex;
             align-items: center;
             height: auto;
             font-family: Roboto-Regular;
-            font-weight: bold;
+            font-weight: 500;
             line-height: 1;
-            color: var(--td-text-color-primary);
+            color: var(--bk-text-strong);
 
             .bk-table-caret-wrapper {
               position: relative;
@@ -249,8 +255,8 @@
     .expand-view-wrapper {
       position: sticky;
       left: 0;
-      width: calc(100vw - var(--left-collection-width) - var(--left-field-setting-width) - 38px);
-      border-top: var(--bklog-border-width) solid var(--td-component-stroke);
+      width: calc(100vw - var(--left-collection-width, 0px) - var(--left-field-setting-width, 0px) - var(--bklog-space-8) - var(--bklog-space-12));
+      border-top: var(--bklog-border-width) solid var(--bk-border-strong);
 
       .view-content {
         &.kv-view-content {
@@ -293,8 +299,8 @@
       overflow: visible;
       line-height: 32px;
       visibility: visible;
-      background-color: var(--td-bg-color-secondarycontainer);
-      border-top: var(--bklog-border-width) solid var(--td-component-stroke);
+      background-color: var(--bk-bg-weak);
+      border-top: 0;
 
       .bklog-list-row {
         z-index: var(--bklog-z-base);
@@ -309,7 +315,7 @@
         min-width: 3.09px;
         height: 100%;
         content: '';
-        background-color: var(--td-bg-color-secondarycontainer);
+        background-color: var(--bk-bg-weak);
       }
     }
 
@@ -425,7 +431,7 @@
       margin: 0;
       color: var(--td-text-color-primary);
       font-size: var(--td-font-size-title-large);
-      font-weight: 700;
+      font-weight: 500;
       line-height: var(--td-line-height-title-large);
       text-align: center;
     }
@@ -448,7 +454,7 @@
         min-width: 0;
         padding: var(--bklog-space-12) var(--bklog-space-16);
         color: var(--td-text-color-secondary);
-        background: var(--td-bg-color-secondarycontainer);
+        background: var(--bk-bg-weak);
         border-radius: var(--bklog-panel-radius);
         font-size: var(--bklog-font-body);
         line-height: var(--bklog-line-height-body);
@@ -458,7 +464,7 @@
           margin: 0 0 var(--bklog-space-8);
           color: var(--td-text-color-primary);
           font-size: var(--bklog-font-action);
-          font-weight: 700;
+          font-weight: 500;
           line-height: var(--bklog-line-height-action);
         }
 

@@ -866,9 +866,12 @@ import { asDictionary } from '@/shared/utils/typed-record';
   div.sql-query-container {
     position: relative;
     display: flex;
+    overflow: hidden;
+    width: 100%;
     line-height: 1;
-    border: 1px solid #dcdee5;
-    border-radius: 2px;
+    background: var(--bklog-surface);
+    border: var(--bklog-border-width) solid var(--bk-border-strong);
+    border-radius: var(--bklog-panel-radius);
 
     .sql-field-list {
       position: relative;
@@ -884,9 +887,9 @@ import { asDictionary } from '@/shared/utils/typed-record';
         align-items: center;
         flex: 0 0 48px;
         padding-inline: 16px;
-        background-color: #fafbfd;
-        border-bottom: 1px solid #dcdee5;
-        border-radius: 2px 2px 0 0;
+        background-color: var(--bk-bg-weak);
+        border-bottom: var(--bklog-border-width) solid var(--bk-border-strong);
+        border-radius: var(--bklog-panel-radius) var(--bklog-panel-radius) 0 0;
         gap: 16px;
 
         .ui-shortcut-key {
@@ -910,20 +913,20 @@ import { asDictionary } from '@/shared/utils/typed-record';
               height: 16px;
               padding: 0 4px;
               font-size: 11px;
-              font-weight: 700;
-              color: #a3b1cc;
-              background-color: #a3b1cc29;
-              border: 1px solid #a3b1cc4d;
-              border-radius: 2px;
+              font-weight: 500;
+              color: var(--bk-text-caption);
+              background-color: var(--bk-bg-strong);
+              border: var(--bklog-border-width) solid var(--bk-border-form);
+              border-radius: var(--bklog-standard-control-radius);
 
               &.bklog-arrow-down-filled,
               &.bklog-enter-3 {
                 width: 16px;
                 height: 16px;
                 padding: 0;
-                background: #a3b1cc;
-                border-radius: 2px;
-                color: #fff;
+                background: var(--bk-text-caption);
+                border-radius: var(--bklog-standard-control-radius);
+                color: var(--bk-text-reverse);
                 font-size: 12px;
                 border: none;
               }
@@ -936,7 +939,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
 
             .value {
               margin-left: 4px;
-              color: #4d4f56;
+              color: var(--bk-text-body);
             }
 
             &:last-child {
@@ -954,14 +957,14 @@ import { asDictionary } from '@/shared/utils/typed-record';
               width: 16px;
               height: 16px;
               padding: 0;
-              background: #a3b1cc;
-              border-radius: 2px;
+              background: var(--bk-text-caption);
+              border-radius: var(--bklog-standard-control-radius);
               font-size: 14px;
-              color: #fff;
+              color: var(--bk-text-reverse);
             }
 
             .value {
-              color: #63656e;
+              color: var(--bk-text-body);
             }
           }
 
@@ -969,8 +972,8 @@ import { asDictionary } from '@/shared/utils/typed-record';
             .label {
               height: 16px;
               background: #8474f3;
-              border-radius: 2px;
-              color: #fff;
+              border-radius: var(--bklog-standard-control-radius);
+              color: var(--bk-text-reverse);
               border: none;
               padding: 0 4px;
               display: inline-flex;
@@ -1006,7 +1009,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
             }
 
             .ai-parse-value {
-              color: #63656e;
+              color: var(--bk-text-body);
               font-size: 12px;
             }
 
@@ -1016,7 +1019,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
               }
 
               .ai-parse-value {
-                color: #313238;
+                color: var(--bk-text-strong);
               }
             }
           }
@@ -1029,7 +1032,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
           overflow: hidden;
           text-overflow: ellipsis;
           font-size: 12px;
-          color: #313238;
+          color: var(--bk-text-strong);
         }
 
         .sql-syntax-link {
@@ -1037,7 +1040,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
           align-items: center;
           flex-shrink: 0;
           height: 100%;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
           font-size: 12px;
           margin-left: auto;

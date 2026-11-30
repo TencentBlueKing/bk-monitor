@@ -2,8 +2,9 @@
   display: flex;
   align-items: center;
   padding: 2px 4px;
-  background-color: #f0f1f5;
-  border-radius: 4px;
+  color: var(--bklog-standard-control-text);
+  background-color: var(--bklog-surface-subtle);
+  border-radius: var(--bklog-standard-control-radius);
   height: 32px;
 
 
@@ -12,16 +13,17 @@
     padding: 1px 8px;
     height: 24px;
     line-height: 24px;
-    font-size: 13px;
+    font-size: var(--bklog-font-special);
     font-weight: 500;
     cursor: pointer;
-    border-radius: 4px;
+    color: var(--bk-text-strong);
+    border-radius: var(--bklog-standard-control-radius);
     transition: all 0.2s;
 
     &.is-active {
-      background-color: #fff;
-      color: #3a84ff;
-      box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.04);
+      background-color: var(--bklog-surface);
+      color: var(--bklog-brand-primary);
+      box-shadow: var(--bklog-card-shadow);
     }
   }
 }

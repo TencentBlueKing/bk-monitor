@@ -1260,7 +1260,7 @@ export const getRowFieldValue = (row, field) => {
 };
 
 /** 表格内字体样式 */
-export const TABLE_FOUNT_FAMILY = 'Menlo, Monaco, Consolas, Courier, PingFang SC, Microsoft Yahei, monospace';
+export const TABLE_FOUNT_FAMILY = 'Menlo, Monaco, Consolas, Courier, "PingFang SC", "Microsoft Yahei", monospace';
 
 /**
  * @desc: 计算字符串像素长度

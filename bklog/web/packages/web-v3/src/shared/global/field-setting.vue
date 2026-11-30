@@ -684,6 +684,10 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
     align-items: center;
     justify-content: space-between;
     width: 100%;
+    font-size: var(--bklog-font-large);
+    font-weight: 400;
+    line-height: 24px;
+    color: var(--bk-text-strong);
   }
 
   .index-config-load-error {
@@ -722,14 +726,14 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
         width: 100%;
         padding-top: 16px;
         font-size: 14px;
-        font-weight: 700;
-        color: #313238;
+        font-weight: 500;
+        color: var(--bk-text-strong);
       }
 
       .setting-title {
         padding-top: 10px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--bk-text-strong);
       }
 
       .setting-desc {

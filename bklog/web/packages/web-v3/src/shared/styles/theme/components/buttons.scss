@@ -1,4 +1,17 @@
 :root {
+  // Kill TDesign click ripple. Variant rules in tdesign CSS set --ripple-color;
+  // match those selectors so the overlay never paints, even outside ConfigProvider.
+  .t-button,
+  .t-button--ghost,
+  .t-button:not(.t-is-disabled):not(.t-button--ghost),
+  .t-button--variant-base:not(.t-is-disabled):not(.t-button--ghost),
+  .t-button--variant-base.t-button--theme-primary:not(.t-is-disabled):not(.t-button--ghost),
+  .t-button--variant-base.t-button--theme-success:not(.t-is-disabled):not(.t-button--ghost),
+  .t-button--variant-base.t-button--theme-warning:not(.t-is-disabled):not(.t-button--ghost),
+  .t-button--variant-base.t-button--theme-danger:not(.t-is-disabled):not(.t-button--ghost) {
+    --ripple-color: transparent;
+  }
+
   // Figma Button specifies 12 / 14 / 16px text for the three sizes.
   :where(.t-button:not(.t-size-s):not(.t-size-l)) {
     font-size: var(--bklog-font-action);

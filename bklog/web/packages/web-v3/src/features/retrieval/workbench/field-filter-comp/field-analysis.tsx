@@ -520,9 +520,9 @@ export default class FieldAnalysis extends Vue {
     return `<div id="monitor-chart-tooltips">
       <ul class="tooltips-content">
         <li class="tooltips-content-item" style="align-items: center;">
-          <span class="item-name" style="color: #fff;font-weight: bold;">${params[0].axisValue}:</span>
+          <span class="item-name" style="color: #fff;font-weight: 500;">${params[0].axisValue}:</span>
           <div class="item-value-box">
-            <span class="item-value" style="color: #fff;font-weight: bold;">${params[0].value}</span>
+            <span class="item-value" style="color: #fff;font-weight: 500;">${params[0].value}</span>
           </div>
         </li>
       </ul>

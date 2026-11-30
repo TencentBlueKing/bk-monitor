@@ -20,17 +20,17 @@
         height: 32px;
         padding: 0 12px;
         cursor: pointer;
-        background: #ffffff;
+        background: var(--bklog-surface);
 
         &:not(.active) {
           &:hover {
-            background: #f5f7fa;
+            background: var(--bklog-surface-hover);
           }
         }
 
         &.active {
-          color: #3a84ff;
-          background: #e1ecff;
+          color: var(--bklog-brand-primary);
+          background: var(--bklog-brand-tint);
         }
       }
     }
@@ -85,12 +85,12 @@
 
         &:not(.empty-section) {
           &.active {
-            background: #f5f7fa;
+            background: var(--bklog-surface-hover);
           }
 
           &.is-hover,
           &:hover {
-            background: #f5f7fa;
+            background: var(--bklog-surface-hover);
           }
 
           &.is-hidden-item {

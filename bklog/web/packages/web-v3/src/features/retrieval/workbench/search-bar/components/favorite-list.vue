@@ -96,9 +96,9 @@ import { computed } from 'vue';
           <bk-exception
             class="exception-wrap-item exception-part exception-gray"
             scene="part"
-            type="empty"
+            type="search-empty"
           >
-            <span style="color: #979ba5">{{ $t('暂无匹配的收藏项') }}</span>
+            <span class="favorite-empty-text">{{ $t('暂无匹配的收藏项') }}</span>
           </bk-exception>
         </template>
       </div>
@@ -113,7 +113,7 @@ import { computed } from 'vue';
       min-height: 95px;
       max-height: 200px;
       overflow: auto;
-      border-top: 1px solid #ecedf2;
+      border-top: 1px solid var(--bk-border-weak);
 
       .query-list-title {
         padding: 0 12px;
@@ -121,11 +121,11 @@ import { computed } from 'vue';
         margin-bottom: 10px;
         font-size: 12px;
         line-height: 22px;
-        color: #313238;
+        color: var(--bk-text-strong);
 
         .count {
-          font-weight: bold;
-          color: #3a84ff;
+          font-weight: 500;
+          color: var(--bklog-brand-primary);
         }
       }
 
@@ -133,13 +133,22 @@ import { computed } from 'vue';
         margin-bottom: 8px;
 
         :deep(.bk-exception) {
-          .exception-image {
-            width: 110px;
-            height: 50px;
+          .t-empty__image {
+            margin-block-start: var(--bklog-space-8);
           }
 
-          .bk-exception-text.part-text {
-            font-size: 12px;
+          .t-empty__image,
+          .exception-image {
+            width: calc(var(--bklog-exception-image-part-width) / 2);
+            height: calc(var(--bklog-exception-image-part-height) / 2);
+            min-block-size: calc(var(--bklog-exception-image-part-height) / 2);
+          }
+
+          .t-empty__title,
+          .bk-exception-text,
+          .favorite-empty-text {
+            color: var(--bk-text-caption);
+            font-size: var(--bklog-font-body);
           }
         }
       }
@@ -159,9 +168,9 @@ import { computed } from 'vue';
           min-width: 64px;
           margin-left: 4px;
           font-size: 12px;
-          font-weight: 700;
+          font-weight: 500;
           // color: #3a84ff;
-          color: #313238;
+          color: var(--bk-text-strong);
           text-align: center;
 
           // background: #f0f5ff;
@@ -171,27 +180,27 @@ import { computed } from 'vue';
           margin: 0 8px;
           font-family: 'Roboto Mono', Consolas, Menlo, Courier, monospace;
           font-size: 12px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
         }
 
         .list-item-text {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
 
         &:hover,
         &.active {
-          background-color: #f4f6fa;
+          background-color: var(--bk-bg-page);
         }
 
         &:hover {
           cursor: pointer;
-          background-color: #eaf3ff;
+          background-color: var(--bklog-brand-tint);
         }
       }
 
       &.no-data {
         .favorite-list {
-          height: 95px;
+          height: calc(95px + var(--bklog-space-8));
           margin-bottom: 0;
 
           .bk-exception {

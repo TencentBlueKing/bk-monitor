@@ -2,7 +2,7 @@
 .biz-list-wrap {
   $bg-dark: var(--bklog-navigation-header-surface, #192133);
   $color-dark: var(--bklog-navigation-selector-text, #c3d0e7);
-  $border-dark: #2c354d;
+  $border-dark: var(--bklog-navigation-divider, rgba(255, 255, 255, 0.08));
 
   cursor: initial;
 
@@ -179,8 +179,12 @@
       height: 1px;
       pointer-events: none;
       content: '';
-      background: #434e68;
+      background: var(--td-component-stroke, #eaebf0);
     }
+  }
+
+  &.dark .last-common-item::after {
+    background: var(--bklog-navigation-divider);
   }
 
   .list-item-left {

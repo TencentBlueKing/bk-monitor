@@ -13,26 +13,39 @@
     padding: 12px;
 
     .king-input {
+      --td-bg-color-component: var(--bk-bg-strong);
+      --td-bg-color-component-hover: var(--bk-bg-strong);
       width: 100%;
 
       .t-input__inner {
-        background-color: var(--td-bg-color-component);
+        background-color: var(--bk-bg-strong);
         border: 1px solid transparent;
 
         &:hover {
           cursor: pointer;
-          background-color: var(--td-bg-color-component-hover);
+          background-color: var(--bk-bg-strong);
         }
       }
 
       .t-input {
         font-size: var(--bklog-font-body, 12px);
-        background-color: var(--td-bg-color-component);
+        background-color: var(--bk-bg-strong);
         border: 1px solid transparent;
 
         &:hover {
           cursor: pointer;
-          background-color: var(--td-bg-color-component-hover);
+          background-color: var(--bk-bg-strong);
+        }
+
+        &.t-input--focused,
+        &:focus-within {
+          background-color: var(--bklog-surface);
+          border-color: var(--bklog-brand-primary);
+          box-shadow: none;
+
+          .t-input__inner {
+            background-color: var(--bklog-surface);
+          }
         }
       }
     }
@@ -42,7 +55,7 @@
       width: 1px;
       height: 100%;
       margin: 0 16px;
-      background-color: var(--td-component-stroke);
+      background-color: var(--bk-border-weak);
     }
 
     :deep(.bk-tooltip) {
@@ -160,12 +173,12 @@
     color: var(--td-text-color-secondary);
 
     .title {
-      font-weight: 700;
+      font-weight: 500;
       @include flex-align();
     }
 
     .is-selected {
-      border-bottom: var(--bklog-border-width, 1px) solid var(--td-brand-color-light);
+      border-bottom: var(--bklog-border-width, 1px) solid var(--bk-border-weak);
     }
 
     .fields-container {
@@ -227,14 +240,14 @@
       }
 
       &.optional-field {
-        border-bottom: var(--bklog-border-width) solid var(--td-component-stroke);
+        border-bottom: var(--bklog-border-width) solid var(--bk-border-weak);
       }
 
       .title {
         padding: 0 12px;
         margin-bottom: 8px;
         font-size: 12px;
-        font-weight: 700;
+        font-weight: 500;
         color: var(--td-text-color-primary);
       }
 

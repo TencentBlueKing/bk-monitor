@@ -915,7 +915,7 @@ export default {
         }
 
         .status {
-          font-weight: 700;
+          font-weight: 500;
 
           &.icon-arrows-down-line {
             color: var(--td-error-color);
