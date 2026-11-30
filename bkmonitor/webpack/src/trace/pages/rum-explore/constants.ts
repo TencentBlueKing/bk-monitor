@@ -373,6 +373,12 @@ export const DEFAULT_COLUMN_WIDTH = 220;
 export const DEFAULT_MIN_COLUMN_WIDTH = 100;
 
 /**
+ * 表格列拖拽最大宽度：TDesign 在列未配置 resize.maxWidth 时默认限制为 600px，
+ * 这里按设计放宽到 1880px。
+ */
+export const DEFAULT_MAX_COLUMN_WIDTH = 1880;
+
+/**
  * 按字段元信息推导的默认列宽。
  * 用户列宽缓存与视角预设（如 SPAN_COLUMN_WIDTH_MAP）都未命中时才使用，用于让时间/耗时/带单位/枚举类字段
  * 在不逐个登记的情况下也能拿到合适的宽度。
