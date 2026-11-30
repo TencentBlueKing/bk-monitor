@@ -73,14 +73,18 @@ if (window.__BK_WEWEB_APP_KEY__) {
     bkUrl: window.bk_url,
   });
 
-  new Vue({
+  const { $el: root } = new Vue({
     el: '#app',
     router,
     store,
     i18n,
     render: h => h(App),
   });
-  hydrateSpaceDirectory(bizList => store.commit('app/SET_APP_STATE', { bizList }), window.rawWindow);
+  hydrateSpaceDirectory(
+    bizList => store.commit('app/SET_APP_STATE', { bizList }),
+    window.rawWindow,
+    () => root.isConnected
+  );
   Vue.prototype.$bus = new Vue();
   Vue.prototype.$api = Api;
   Vue.prototype.$authorityStore = Authority;
