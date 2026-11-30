@@ -32,11 +32,6 @@ def stamp_discovery_schedule(headers, **kwargs):
     headers.setdefault(DISCOVERY_SCHEDULED_AT, time.time())
 
 
-@before_task_publish.connect(sender=__name__ + ".metadata_task_refresh_data_link_refresh_data_link_status")
-def stamp_data_link_schedule(headers, **kwargs):
-    headers.setdefault("data_link_refresh_scheduled_at", time.time())
-
-
 def task_duration(task_name, queue_name=None):
     def wrapper(_func):
         @functools.wraps(_func)

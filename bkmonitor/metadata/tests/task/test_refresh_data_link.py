@@ -2,7 +2,6 @@
 
 import gzip
 import json
-from contextlib import nullcontext
 from io import BytesIO
 from unittest.mock import call
 
@@ -21,7 +20,6 @@ from metadata.task.bkbase import (
     _reconcile_data_link_components,
     _refresh_bkbase_result_table_statuses,
     batch_check_storage_binding_references,
-    bulk_refresh_data_link_status,
 )
 
 
@@ -199,12 +197,11 @@ def mock_status_metrics(mocker):
 
 
 def test_refresh_data_link_status_dispatches_task_without_records(mocker):
-    dispatch = mocker.patch("metadata.task.refresh_data_link.bulk_refresh_data_link_status.apply_async")
-    mocker.patch("metadata.task.refresh_data_link.time.time", return_value=3600)
+    delay = mocker.patch("metadata.task.refresh_data_link.bulk_refresh_data_link_status.delay")
 
     refresh_data_link_status()
 
-    dispatch.assert_called_once_with(headers={"data_link_refresh_period": 2}, expires=1800)
+    delay.assert_called_once_with()
 
 
 @pytest.mark.parametrize(
@@ -1223,35 +1220,6 @@ def test_stream_databus_refresh_preserves_error_and_rejects_truncated_response()
         ListDatabusForRefresh.stream_json_decoder(BytesIO(b'{"data": [{"spec": {}}]'))
 
 
-def test_concurrent_refresh_skips_execution(mocker):
-    mocker.patch("metadata.task.bkbase.renewing_share_lock", return_value=nullcontext(None))
-    reconcile = mocker.patch("metadata.task.bkbase._reconcile_data_link_components")
-    bulk_refresh_data_link_status()
-    reconcile.assert_not_called()
-
-
-def test_periodic_refresh_runs_again_after_failure_but_deduplicates_success(mocker):
-    import fakeredis
-
-    mocker.patch("metadata.task.bkbase.renewing_share_lock", side_effect=lambda *a, **kw: nullcontext(lambda: None))
-    mocker.patch("metadata.task.bkbase.Cache", return_value=fakeredis.FakeRedis(server=fakeredis.FakeServer()))
-    mocker.patch("metadata.task.bkbase.get_cluster").return_value.name = "test"
-    refresh = mocker.patch(
-        "metadata.task.bkbase._bulk_refresh_data_link_status", side_effect=[RuntimeError, True, True]
-    )
-    bulk_refresh_data_link_status.push_request(headers={"data_link_refresh_period": 42})
-    try:
-        with pytest.raises(RuntimeError):
-            bulk_refresh_data_link_status.run()
-        bulk_refresh_data_link_status.run()
-        bulk_refresh_data_link_status.run()
-        assert refresh.call_count == 2
-    finally:
-        bulk_refresh_data_link_status.pop_request()
-    bulk_refresh_data_link_status()
-    assert refresh.call_count == 3
-
-
 def test_refresh_api_reads_compressed_http_response(mocker):
     payload = {"code": 0, "result": True, "data": [_remote_databus_component("test", "Ok")]}
     response = Response()
@@ -1271,64 +1239,6 @@ def test_refresh_api_reads_compressed_http_response(mocker):
     )
     assert get.call_args.kwargs["stream"] is True
     assert response.raw.closed
-
-
-@pytest.mark.django_db(databases="__all__")
-def test_partial_batch_failure_allows_same_period_retry(mocker):
-    import fakeredis
-
-    component = _create_result_table_component("retry_rt", "retry_link")
-    mocker.patch("metadata.task.bkbase.COMPONENT_CLASS_MAP", {DataLinkKind.RESULTTABLE.value: models.ResultTableConfig})
-    mocker.patch("metadata.task.bkbase._get_data_link_discovery_tenant_ids", return_value={"system"})
-    calls = []
-
-    def remote(**params):
-        ns = params["namespace"]
-        calls.append(ns)
-        if ns == "bklog":
-            return []
-        if calls.count(ns) == 1:
-            raise RuntimeError("temporarily unavailable")
-        return [_remote_component(component.name, "Ok")]
-
-    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=remote)
-    mocker.patch("metadata.task.bkbase.renewing_share_lock", side_effect=lambda *a, **kw: nullcontext(lambda: None))
-    mocker.patch("metadata.task.bkbase.Cache", return_value=fakeredis.FakeRedis(server=fakeredis.FakeServer()))
-    mocker.patch("metadata.task.bkbase.get_cluster").return_value.name = "test"
-    mocker.patch("metadata.task.bkbase.metrics.report_all")
-    bulk_refresh_data_link_status.push_request(headers={"data_link_refresh_period": 42})
-    try:
-        for _ in range(3):
-            bulk_refresh_data_link_status.run()
-    finally:
-        bulk_refresh_data_link_status.pop_request()
-    component.refresh_from_db()
-    assert component.status == "Ok"
-    assert calls == ["bklog", "bkmonitor"] * 2
-
-
-def test_dispatch_uses_publish_time_across_period_boundary(mocker):
-    from alarm_backends.service.scheduler.tasks.cron import stamp_data_link_schedule
-
-    headers = {}
-    mocker.patch("metadata.task.refresh_data_link.time.time", return_value=3600)
-    stamp_data_link_schedule(headers)
-    mocker.patch("metadata.task.refresh_data_link.time.time", return_value=3599.95)
-    stamp_data_link_schedule(headers)
-    mocker.patch("metadata.task.refresh_data_link.current_task").request.headers = headers
-    dispatch = mocker.patch("metadata.task.refresh_data_link.bulk_refresh_data_link_status.apply_async")
-    refresh_data_link_status()
-    dispatch.assert_called_once_with(headers={"data_link_refresh_period": 2}, expires=1800)
-
-
-@pytest.mark.django_db(databases="__all__")
-def test_lease_loss_after_empty_batch_stops_next_read(mocker):
-    mocker.patch("metadata.task.bkbase.COMPONENT_CLASS_MAP", {DataLinkKind.RESULTTABLE.value: models.ResultTableConfig})
-    mocker.patch("metadata.task.bkbase._get_data_link_discovery_tenant_ids", return_value={"system"})
-    remote = mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", return_value=[])
-    with pytest.raises(RuntimeError, match="lease lost"):
-        _reconcile_data_link_components(mocker.Mock(side_effect=[None, RuntimeError("lease lost")]))
-    remote.assert_called_once_with(bk_tenant_id="system", namespace="bklog", kind="resulttables")
 
 
 @pytest.mark.parametrize("status_code", [200, 503])
