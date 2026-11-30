@@ -29,12 +29,14 @@ import { type PropType, computed, ref as deepRef, defineComponent, nextTick, onM
 import { Button, Checkbox, Loading, Popover, Switcher } from 'bkui-vue';
 import dayjs from 'dayjs';
 import { fitPosition } from 'monitor-ui/chart-plugins/utils';
+import { throttle } from 'throttle-debounce';
 import { useI18n } from 'vue-i18n';
 
 import ExceptionComp from '../../../../components/exception';
 import { allowsRealtimeEvents } from '../snapshot-analysis';
 import CustomEventMenu from './custom-event-menu';
 import MetricChart from './metric-chart';
+import useDragCursor from './useDragCursor';
 import useMetrics from './useMetrics';
 
 import type { IEventTagsItem, IMetricItem } from '../types/topo';
@@ -69,6 +71,7 @@ export default defineComponent({
   },
   setup(props) {
     const { t } = useI18n();
+    const { setDragCursor, clearDragCursor } = useDragCursor();
     // 事件分析开关状态
     const showEventAnalyze = deepRef(false);
     // 是否展示事件分析弹窗
@@ -154,6 +157,13 @@ export default defineComponent({
     );
 
     /**
+     * 拖拽期间节流同步图表 dataZoom，降低 ECharts 重渲染频率（~12fps），
+     * slider 仍走 rAF 每帧更新保持流畅。非拖拽场景（初始化/图表 init 对齐）
+     * 走原 syncChartsDataZoom 立即同步。
+     */
+    const syncChartsThrottled = throttle(80, syncChartsDataZoom);
+
+    /**
      * 所有图表共享的 x 轴时间轴（时间戳数组，单位 ms）。
      *
      * 为什么这里用“时间轴”做中转：
@@ -171,9 +181,7 @@ export default defineComponent({
     const DEFAULT_WINDOW_SIZE = 50;
     const DEFAULT_WINDOW_RATIO = 0.05;
     const MAX_DEFAULT_WINDOW_SIZE = 2000;
-    // 无可展示的曲线点时保留缩放区域的占位样式
-    const hasNoDataPoints = computed(() => timeAxis.value.length === 0);
-    // 数据点过少时隐藏缩放文本和滑块
+    // 数据点不足时保留缩放区域的占位样式，并隐藏缩放文本和滑块
     const isSliderHidden = computed(() => timeAxis.value.length <= DEFAULT_WINDOW_SIZE);
     /**
      * 最小窗口（单位：点数）。
@@ -215,6 +223,9 @@ export default defineComponent({
       trackWidth: 1,
     });
 
+    // 是否正在拖拽 slider（用于 render 里禁用 transition，避免闪动）
+    const isDragging = computed(() => dragging.value.type !== '');
+
     /**
      * 用 rAF 合并拖拽过程中的高频更新：
      * - UI 更新（window 位置/宽度）
@@ -226,6 +237,14 @@ export default defineComponent({
         pending: null,
       }
     );
+
+    const cancelPendingRangeUpdate = () => {
+      if (rafState.value.id) {
+        window.cancelAnimationFrame(rafState.value.id);
+      }
+      rafState.value.id = 0;
+      rafState.value.pending = null;
+    };
 
     /**
      * 从接口返回的指标数据中提取时间戳（各指标图表的 x 轴时间范围一致，因此可以从第一条指标里抽）
@@ -271,6 +290,7 @@ export default defineComponent({
     const scheduleSetRange = (startIdx: number, endIdx: number, shouldSync: boolean) => {
       const axisLen = timeAxis.value.length;
       if (axisLen < 2) {
+        cancelPendingRangeUpdate();
         // 数据点不足 2 个时无法形成窗口，兜底为 [0,0]
         sliderRange.value = [0, 0];
         dataWindowSize.value = axisLen;
@@ -316,7 +336,14 @@ export default defineComponent({
 
         // 按需同步到图表
         if (!pending.shouldSync) return;
-        syncChartsDataZoom({ startValue: timeAxis.value[nextStart], endValue: timeAxis.value[nextEnd] });
+        const range = { startValue: timeAxis.value[nextStart], endValue: timeAxis.value[nextEnd] };
+        if (dragging.value.type) {
+          // 拖拽期间节流同步，降低 ECharts 重渲染频率
+          syncChartsThrottled(range);
+        } else {
+          // 非拖拽（数据初始化、图表 init 对齐）立即同步
+          syncChartsDataZoom(range);
+        }
       });
     };
 
@@ -325,6 +352,9 @@ export default defineComponent({
      * 规则：默认选中“尾部 50 条”（与 ECharts dataZoom-slider 默认行为一致）。
      */
     const refreshAxisAndRange = (data: IMetricItem[]) => {
+      cancelPendingRangeUpdate();
+      // 清理拖拽节流同步的 trailing timer，避免旧 range 在时间轴重建后被派发到新图表实例
+      syncChartsThrottled.cancel({ upcomingOnly: true });
       const axis = getTimeAxis(data);
       timeAxis.value = axis;
       if (!axis.length) {
@@ -431,11 +461,21 @@ export default defineComponent({
 
       document.addEventListener('mousemove', handleDragging);
       document.addEventListener('mouseup', stopDrag);
+
+      // 拖拽期间统一全局鼠标手势（全屏 overlay，见 setDragCursor）
+      setDragCursor(type === 'bar' ? 'grab' : 'ew-resize');
     };
 
     const handleDragging = (event: MouseEvent) => {
       if (!timeAxis.value.length) return;
       if (!dragging.value.type) return;
+
+      // 鼠标左键已松开（如移出浏览器窗口外松开）时主动结束拖拽，
+      // 避免 mouseup 未触发导致拖拽状态/overlay 残留
+      if ((event.buttons & 1) === 0) {
+        stopDrag();
+        return;
+      }
 
       const axisLen = timeAxis.value.length;
       const trackWidth = Math.max(dragging.value.trackWidth, 1);
@@ -490,6 +530,9 @@ export default defineComponent({
         document.ondragstart = docDefaultHandlers.value.ondragstart || null;
         docDefaultHandlers.value = null;
       }
+
+      // 清除拖拽期间的全局鼠标手势（移除 overlay，onUnmounted 也会调用 stopDrag 兜底）
+      clearDragCursor();
     };
 
     watch(
@@ -519,6 +562,9 @@ export default defineComponent({
 
     onUnmounted(() => {
       document.removeEventListener('mousedown', handleDocumentMouseDown);
+      cancelPendingRangeUpdate();
+      // 组件卸载时永久取消节流同步，避免 trailing 在卸载后执行旧回调
+      syncChartsThrottled.cancel();
       stopDrag();
     });
 
@@ -653,8 +699,8 @@ export default defineComponent({
       timeAxis,
       sliderRange,
       dataWindowSize,
-      hasNoDataPoints,
       isSliderHidden,
+      isDragging,
       handleChartDataZoom,
       handleChartInitWithSync,
       handleChartDestroy,
@@ -795,7 +841,7 @@ export default defineComponent({
           </div>
         )}
         {/* 图表缩放 */}
-        {this.hasNoDataPoints && <div class='metric-wrap-header metric-wrap-header--no-data' />}
+        {this.isSliderHidden && this.isNodeView && <div class='metric-wrap-header metric-wrap-header--no-data' />}
         {!this.isSliderHidden && (
           <div class='metric-wrap-header'>
             <div class={['metric-slider-wrap', { 'metric-slider-wrap--full-width': !this.isNodeView }]}>
@@ -815,7 +861,7 @@ export default defineComponent({
                       '--window-width': `${((this.dataWindowSize - 1) / Math.max(this.timeAxis.length - 1, 1)) * 100}%`,
                       '--window-left': `${(this.sliderRange?.[0] / Math.max(this.timeAxis.length - 1, 1)) * 100}%`,
                     }}
-                    class='metric-slider__window'
+                    class={['metric-slider__window', { 'metric-slider__window--dragging': this.isDragging }]}
                     onMousedown={(e: MouseEvent) => this.startDrag('bar', e)}
                   >
                     {/* 滑块左把手 */}
