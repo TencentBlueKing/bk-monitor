@@ -65,6 +65,8 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         "trace_id",
         "span_id",
         "parent_span_id",
+        "attributes.session.id",
+        "attributes.view.id",
     }
 
     VIRTUAL_OPERATORS = {FilterOperator.EQUAL, FilterOperator.NOT_EQUAL}
