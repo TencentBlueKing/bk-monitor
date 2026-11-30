@@ -249,21 +249,31 @@ export default class ClusterConfig extends tsc<object> {
   }
 
   spaceTypes: { id: string; name: string }[] = [];
+  unresolvedSpaceTypes: string[] = [];
+  private spaceTypesRequest = 0;
+
   async loadSpaceTypes(open: boolean) {
-    if (!open) return;
-    try {
-      const types = await Promise.all(
-        [...new Set([...DIRECTORY_SPACE_TYPES, ...Object.keys(SPACE_TYPE_MAP)])].map(async type => {
-          const { items } = await querySpaceDirectory({ type, pageSize: 1 });
-          return items.length ? type : null;
-        })
-      );
-      this.spaceTypes = types
-        .filter(Boolean)
-        .map(id => ({ id, name: String(SPACE_TYPE_MAP[id]?.name || this.$t('未知')) }));
-    } catch {
-      this.$bkMessage({ theme: 'error', message: this.$t('空间目录加载失败，请刷新页面重试') });
+    const request = ++this.spaceTypesRequest;
+    if (!open) {
+      this.unresolvedSpaceTypes = [];
+      return;
     }
+    const allTypes = [...new Set([...DIRECTORY_SPACE_TYPES, ...Object.keys(SPACE_TYPE_MAP)])];
+    const retry = this.unresolvedSpaceTypes.length > 0;
+    const types = retry ? this.unresolvedSpaceTypes : allTypes;
+    const pages = await Promise.all(types.map(type => querySpaceDirectory({ type, pageSize: 1 }).catch(() => null)));
+    if (request !== this.spaceTypesRequest) return;
+    const confirmed = new Set(retry ? this.spaceTypes.map(type => type.id) : []);
+    types.forEach((type, index) => {
+      if (pages[index]?.items.length) confirmed.add(type);
+    });
+    this.spaceTypes = allTypes
+      .filter(type => confirmed.has(type))
+      .map(id => ({ id, name: String(SPACE_TYPE_MAP[id]?.name || this.$t('未知')) }));
+    this.unresolvedSpaceTypes = types.filter((_, index) => {
+      const page = pages[index];
+      return !page || (page.partial && !page.items.length);
+    });
   }
 
   /* 资源类别的切换 */
@@ -611,6 +621,7 @@ export default class ClusterConfig extends tsc<object> {
                 data={this.formData.moreConfig}
                 selected-type={this.selectedType}
                 spaceTypes={this.spaceTypes}
+                spaceTypesIncomplete={this.unresolvedSpaceTypes.length > 0}
                 onChange={this.handleMoreDataChange}
                 onOpenSpaceTypes={this.loadSpaceTypes}
               />
