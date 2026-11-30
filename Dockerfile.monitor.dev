@@ -28,7 +28,8 @@ RUN code-server --install-extension ms-python.python && \
 
 # npm加入PATH环境变量
 ENV PATH="/usr/local/lib/nodejs/node-v24.22.2-linux-x64/bin:${PATH}"
-RUN npm install -g npm@latest pnpm
+COPY bkmonitor/webpack/package.json /tmp/monitor-webpack/package.json
+RUN npm install -g npm@latest "$(node -p "require('/tmp/monitor-webpack/package.json').packageManager")" && pnpm --version
 
 # 安装python依赖
 RUN pip install --upgrade --no-cache-dir pip==20.2.3 setuptools==57.5.0
