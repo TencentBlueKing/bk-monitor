@@ -192,6 +192,7 @@ export default {
   'Trace 检索': 'Trace Search',
   'Tracing 检索': 'Tracing Search',
   'RUM 检索': 'RUM Search',
+  'Profiling 检索': 'Profiling Search',
 
   流水线事件: 'Pipeline Event',
   '关联后，会自动获取相关观测数据，包括事件等。注意：流水线选择完成之后，必须同步配置启动参数。':

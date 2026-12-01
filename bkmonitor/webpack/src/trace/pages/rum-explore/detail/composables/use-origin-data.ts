@@ -85,10 +85,17 @@ export function useOriginData(
       return formatDuration(Number(value), '', 2, 'ms');
     };
 
-    /** Span 块：顶层标量字段，嵌套字段各自有独立块 */
+    /** Span 块：保留顶层字段，并将 status 子字段铺平成同级行 */
     const spanRows = Object.entries(data)
       .filter(([key]) => !ORIGIN_NESTED_KEYS.has(key))
-      .map(([key, value]) => toRow(key, value, '', resolveOriginDisplay));
+      .flatMap(([key, value]) => {
+        if (key === 'status' && value && typeof value === 'object' && !Array.isArray(value)) {
+          return Object.entries(value).map(([fieldName, fieldValue]) =>
+            toRow(`${key}.${fieldName}`, fieldValue, '', resolveOriginDisplay)
+          );
+        }
+        return [toRow(key, value, '', resolveOriginDisplay)];
+      });
     const attributeRows = toRows(data.attributes, 'attributes', resolveOriginDisplay);
     const resourceRows = toRows(data.resource, 'resource', resolveOriginDisplay);
 
