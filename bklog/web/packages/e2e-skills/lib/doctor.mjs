@@ -62,13 +62,22 @@ export function runDoctor({ startDir = packageRootFromMeta() } = {}) {
       settingsReady = false;
     }
   }
+  const requiredSceneIds = ['manage-log-collection', 'collect-bkdata-select-dialog', 'retrieve-16176'];
+  const requiredScenes = (() => {
+    const mockDir = layout.mockDir;
+    if (!mockDir) return { required: requiredSceneIds, missing: [...requiredSceneIds] };
+    const missing = requiredSceneIds.filter((scene) => !existsSync(path.join(mockDir, scene, 'manifest.json')));
+    return { required: requiredSceneIds, missing };
+  })();
+
   const ok =
     Boolean(e2eMock) &&
     Boolean(devE2e) &&
     layout.ready &&
     existsSync(playwrightBin) &&
     Boolean(aafeCompile) &&
-    settingsReady;
+    settingsReady &&
+    requiredScenes.missing.length === 0;
 
   return {
     ok,
@@ -88,6 +97,7 @@ export function runDoctor({ startDir = packageRootFromMeta() } = {}) {
     aafeError,
     localSettingsE2e: settingsPath,
     localSettingsReady: settingsReady,
+    requiredScenes,
     hint: ok
       ? null
       : [
@@ -105,6 +115,9 @@ export function runDoctor({ startDir = packageRootFromMeta() } = {}) {
             : null,
           !layout.hasMockDir
             ? `Put mock scenes under ${layout.mockDir || '<dataRoot>/architecture-chema/mock'}`
+            : null,
+          requiredScenes.missing.length
+            ? `Missing mock scenes: ${requiredScenes.missing.join(', ')} under ${layout.mockDir || '<dataRoot>/architecture-chema/mock'}`
             : null,
           layout.configError,
         ]

@@ -5,6 +5,42 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/shared/assets/images/new-logo.svg" />
     <title>日志平台</title>
+    <script>
+      (function () {
+        function normalizeRunWebVersion(value) {
+          var normalized = String(value == null ? '' : value).trim().toUpperCase();
+          return normalized === 'V2' || normalized === 'V3' ? normalized : '';
+        }
+
+        function getRunWebVersionFromQuery() {
+          var sources = [location.search || ''];
+          var hash = location.hash || '';
+          var hashQueryIndex = hash.indexOf('?');
+          if (hashQueryIndex >= 0) {
+            sources.push(hash.slice(hashQueryIndex));
+          }
+          for (var i = 0; i < sources.length; i += 1) {
+            if (!sources[i]) continue;
+            var params = new URLSearchParams(sources[i]);
+            var matched = '';
+            params.forEach(function (val, key) {
+              if (!matched && String(key).toUpperCase() === 'RUN_WEB_VERSION') {
+                matched = normalizeRunWebVersion(val);
+              }
+            });
+            if (matched) return matched;
+          }
+          return '';
+        }
+
+        try {
+          var fromQuery = getRunWebVersionFromQuery();
+          window.RUN_WEB_VERSION = fromQuery || normalizeRunWebVersion(window.RUN_WEB_VERSION) || 'V3';
+        } catch (e) {
+          window.RUN_WEB_VERSION = normalizeRunWebVersion(window.RUN_WEB_VERSION) || 'V3';
+        }
+      })();
+    </script>
     <style>
       html,
       body {

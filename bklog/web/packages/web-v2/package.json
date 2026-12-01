@@ -15,7 +15,7 @@
     "build:trace": "cross-env MONITOR_APP=trace bkmonitor-cli build --log && node ./scripts/prefix-css.js && node ./scripts/update-version.js ../../../monitor-trace-retrieve",
     "analyze:apm": "cross-env MONITOR_APP=apm bkmonitor-cli build --log -a",
     "analyze:trace": "cross-env MONITOR_APP=trace bkmonitor-cli build --log -a",
-    "clean": "rimraf ../../../static/dist/*",
+    "clean": "rimraf ../../../static/dist/v2/*",
     "analyze": "npm run clean && bkmonitor-cli build -a",
     "format": "prettier --write \"src/**/*.{js,ts,tsx,vue}\"",
     "format:check": "prettier --check \"src/**/*.{js,ts,tsx,vue}\"",

@@ -467,6 +467,10 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
             line-height: 1;
             transform: translate3d(0, -50%, 0);
           }
+
+          > li.bklog-choice-value-item {
+            margin-top: 0;
+          }
         }
 
         .bklog-v3-match-mode {
