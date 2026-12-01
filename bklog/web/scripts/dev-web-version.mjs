@@ -9,10 +9,9 @@
  * local Vite/webpack development: /api/v1/meta/index_html_environment/.
  * This server only proxies /api (etc.) using packages/web-v2/local.settings.js.
  *
- * Inject version:
- *   ?RUN_WEB_VERSION=V2|V3
- *   localStorage.RUN_WEB_VERSION
- *   /static/dist/run-web-version.js
+ * Version resolution priority:
+ *   1) URL query (?RUN_WEB_VERSION=V2|V3 or hash query #/...?RUN_WEB_VERSION=V2|V3)
+ *   2) Injected window.RUN_WEB_VERSION (server runtime / index_html_environment / run-web-version.js)
  *
  * Usage:
  *   node scripts/dev-web-version.mjs

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { productionOutput } from '../tools/production-paths.mjs';
 import { productionHtml, environmentTemplate } from '../tools/production-delivery.mjs';
 import { verifyProductionBuild } from '../tools/verify-production-build.mjs';
@@ -112,6 +113,74 @@ esac
   assert.match(rootIndex, /js\/v2\.js/);
   assert.ok(existsSync(join(fakeDist, 'run-web-version.js')));
   assert.equal(existsSync(join(fakeDist, 'stale-root.txt')), false);
+});
+
+test('RUN_WEB_VERSION prioritizes URL query (search/hash) over injected window.RUN_WEB_VERSION without localStorage leakage', () => {
+  const chooserHtml = readFileSync(new URL('../../../scripts/index-web-version.html', import.meta.url), 'utf8');
+  const scriptMatch = chooserHtml.match(/<body>[\s\S]*?<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'chooser script not found');
+  const catalog = {
+    v2: { css: [{ href: 'css/v2.css' }], js: [{ src: 'js/v2.js', module: false }], links: [] },
+    v3: { css: [{ href: 'assets/v3.css' }], js: [{ src: 'assets/v3.js', module: true }], links: [] },
+  };
+  const scriptBody = scriptMatch[1].replace('{/*BKLOG_VERSION_CATALOG*/}', JSON.stringify(catalog));
+
+  const runCase = ({ search = '', hash = '', injected = '', stored = '' }) => {
+    const appendedScripts = [];
+    const appendedLinks = [];
+    const win = {
+      AJAX_URL_PREFIX: '/api/v1/',
+      BK_LOGIN_URL: 'https://login.example.invalid/',
+      BK_STATIC_URL: '/static/dist',
+      RUN_WEB_VERSION: injected,
+    };
+    const sandbox = {
+      window: win,
+      location: { search, hash },
+      URLSearchParams,
+      localStorage: {
+        getItem: () => stored,
+        setItem: () => {
+          throw new Error('localStorage.setItem must not be called');
+        },
+      },
+      document: {
+        createElement: tag => ({ tag }),
+        head: { appendChild: el => appendedLinks.push(el) },
+        body: { appendChild: el => appendedScripts.push(el) },
+        getElementById: () => ({ textContent: '' }),
+      },
+      console,
+    };
+    vm.runInNewContext(scriptBody, sandbox);
+    return { version: win.RUN_WEB_VERSION, staticUrl: win.BK_STATIC_URL, scripts: appendedScripts.map(s => s.src) };
+  };
+
+  // 1. URL search query overrides injected version
+  const fromSearch = runCase({ search: '?RUN_WEB_VERSION=V2', injected: 'V3' });
+  assert.equal(fromSearch.version, 'V2');
+  assert.equal(fromSearch.staticUrl, '/static/dist/v2');
+  assert.deepEqual(fromSearch.scripts, ['/static/dist/v2/js/v2.js']);
+
+  // 2. URL hash query overrides injected version (case-insensitive)
+  const fromHash = runCase({ hash: '#/retrieve?spaceUid=demo&run_web_version=v2', injected: 'V3' });
+  assert.equal(fromHash.version, 'V2');
+  assert.deepEqual(fromHash.scripts, ['/static/dist/v2/js/v2.js']);
+
+  // 3. No URL query -> uses injected value, ignoring stale localStorage
+  const fromInjected = runCase({ injected: 'v2', stored: 'V3' });
+  assert.equal(fromInjected.version, 'V2');
+  assert.deepEqual(fromInjected.scripts, ['/static/dist/v2/js/v2.js']);
+
+  // 4. Invalid URL query falls back to injected value
+  const invalidQuery = runCase({ search: '?RUN_WEB_VERSION=unknown', injected: 'V2' });
+  assert.equal(invalidQuery.version, 'V2');
+  assert.deepEqual(invalidQuery.scripts, ['/static/dist/v2/js/v2.js']);
+
+  // 5. Missing query + unrendered placeholder falls back to default V3
+  const fallbackDefault = runCase({ injected: '${RUN_WEB_VERSION}', stored: 'V2' });
+  assert.equal(fallbackDefault.version, 'V3');
+  assert.deepEqual(fallbackDefault.scripts, ['/static/dist/v3/assets/v3.js']);
 });
 
 test('legacy V1 deployment syncs in real time from installed @blueking/log-web matching package.json', t => {

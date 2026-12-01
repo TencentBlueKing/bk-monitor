@@ -45,7 +45,9 @@
     --bklog-result-tools-sticky-top: calc(var(--top-searchbar-height, 0px) + var(--scene-toolbar-height, 0px));
 
     .bklog-result-container.show-header {
-      overflow: visible;
+      // 保留纵向 visible 以支持表头 position: sticky，同时横向 clip 裁切超出容器宽度的表头
+      overflow-x: clip;
+      overflow-y: visible;
 
       .bklog-row-container {
         overflow: visible;
