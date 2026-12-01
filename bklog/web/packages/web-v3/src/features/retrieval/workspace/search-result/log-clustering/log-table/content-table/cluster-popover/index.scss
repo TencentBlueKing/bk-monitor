@@ -1,9 +1,12 @@
 .pattern-line {
   cursor: pointer;
+  font-family: var(--table-fount-family);
+  font-size: var(--table-fount-size);
+  line-height: var(--bklog-line-height-body);
 
   mark {
-    color: #313238;
-    background: #f0f1f5;
+    color: var(--bk-text-strong);
+    background: var(--bklog-surface-component);
   }
 }
 
@@ -23,11 +26,11 @@
     align-items: center;
 
     &.top-line {
-      border-top: 1px solid #eaebf0;
+      border-top: 1px solid var(--bklog-surface-component-hover);
     }
 
     &:hover {
-      background: #f5f7fa;
+      background: var(--bklog-surface-hover);
     }
   }
 

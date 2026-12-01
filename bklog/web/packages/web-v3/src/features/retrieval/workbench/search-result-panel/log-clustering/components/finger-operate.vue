@@ -583,7 +583,7 @@ import { ServicesInstance } from '@/platform/services';
     }
 
     .bk-option:hover {
-      background: #f4f6fa;
+      background: var(--bk-bg-page);
     }
   }
 
@@ -598,12 +598,12 @@ import { ServicesInstance } from '@/platform/services';
       .title {
         display: inline-block;
         margin-bottom: 6px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .notice {
         font-size: 14px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
         cursor: pointer;
       }
 
@@ -612,16 +612,16 @@ import { ServicesInstance } from '@/platform/services';
         padding: 6px 30px;
         margin: 6px 0 14px 0;
         line-height: 20px;
-        color: #63656e;
-        background: #f0f1f5;
-        border-radius: 2px;
+        color: var(--bk-text-body);
+        background: var(--bklog-surface-component);
+        border-radius: var(--bklog-standard-control-radius);
 
         .icon-info {
           position: absolute;
           top: 8px;
           left: 8px;
           font-size: 16px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
       }
 
@@ -662,13 +662,13 @@ import { ServicesInstance } from '@/platform/services';
 
   .disabled-icon {
     cursor: not-allowed;
-    background-color: #fff;
-    border-color: #dcdee5;
+    background-color: var(--bklog-surface);
+    border-color: var(--bk-border-strong);
 
     &:hover,
     .bklog-icon {
-      color: #c4c6cc;
-      border-color: #dcdee5;
+      color: var(--bk-text-disabled);
+      border-color: var(--bk-border-strong);
     }
   }
 
@@ -679,25 +679,25 @@ import { ServicesInstance } from '@/platform/services';
     width: 26px;
     height: 26px;
     cursor: pointer;
-    border: 1px solid #c4c6cc;
-    border-radius: 2px;
+    border: 1px solid var(--bk-border-form);
+    border-radius: var(--bklog-standard-control-radius);
     outline: none;
     transition: boder-color 0.2s;
 
     &:hover {
-      border-color: #979ba5;
+      border-color: var(--bk-text-caption);
       transition: boder-color 0.2s;
     }
 
     &:active {
-      border-color: #3a84ff;
+      border-color: var(--bklog-brand-primary);
       transition: boder-color 0.2s;
     }
 
     .icon-more {
       width: 16px;
       font-size: 16px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
   }
 
@@ -710,20 +710,20 @@ import { ServicesInstance } from '@/platform/services';
   .btn-subscription {
     margin-right: 20px;
     font-size: 14px;
-    color: #63656e;
+    color: var(--bk-text-body);
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     &.selected {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
 
     &:hover {
-      background: #f0f1f5;
+      background: var(--bklog-surface-component);
     }
 
     &:active {
-      background-color: #e1ecff;
+      background-color: var(--bk-color-brand-06);
     }
   }
 </style>

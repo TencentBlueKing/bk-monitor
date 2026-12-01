@@ -2,7 +2,7 @@
   position: relative;
   min-height: 42px;
   cursor: pointer;
-  background: #fff;
+  background: var(--bklog-surface);
 
   &.is-error {
     input {
@@ -13,12 +13,12 @@
 
       &:hover {
         cursor: pointer;
-        background-color: #fafbfd;
-        border: 1px solid #a3c5fd;
+        background-color: var(--bklog-surface-disabled);
+        border: 1px solid var(--bk-color-brand-04);
       }
 
       &:focus {
-        border-color: #3a84ff;
+        border-color: var(--bklog-brand-primary);
       }
     }
 
@@ -42,7 +42,7 @@
     }
 
     .bk-input--number-control {
-      background-color: #fafbfd;
+      background-color: var(--bklog-surface-disabled);
     }
   }
 
@@ -94,12 +94,12 @@
 
         &:hover {
           cursor: pointer;
-          background-color: #fafbfd;
-          border: 1px solid #a3c5fd;
+          background-color: var(--bklog-surface-disabled);
+          border: 1px solid var(--bk-color-brand-04);
         }
 
         &:focus {
-          border-color: #3a84ff;
+          border-color: var(--bklog-brand-primary);
         }
       }
 
@@ -117,7 +117,7 @@
     right: 10px;
     display: flex;
     font-size: 14px;
-    color: #ea3636;
+    color: var(--bk-color-danger-02);
   }
 
   .clear-icon {
@@ -125,10 +125,10 @@
     top: 13px;
     right: 10px;
     font-size: 16px;
-    color: #c4c6cc;
+    color: var(--bk-text-disabled);
     display: none;
     a &:hover {
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
   }
 

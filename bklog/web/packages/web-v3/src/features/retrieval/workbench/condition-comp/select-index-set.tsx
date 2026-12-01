@@ -920,7 +920,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
             <div class='label-tag-container'>
               <div
                 ref='tagBox'
-                style={{ color: '#4D4F56' }}
+                style={{ color: 'var(--bk-text-body)' }}
                 class='tag-box'
               >
                 {this.showLabelSelectList().map(item => (
@@ -996,7 +996,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
             <div class='top-clear'>
               <span>{`${this.historyListNum}/10`}</span>
               <span
-                style={{ color: '#4D4F56' }}
+                style={{ color: 'var(--bk-text-body)' }}
                 class='clear-btn'
                 onClick={e => this.handleDeleteHistory(null, e, true)}
               >
@@ -1010,7 +1010,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
           )}
           {this.isAloneType ? (
             <ul
-              style={{ color: '#4D4F56' }}
+              style={{ color: 'var(--bk-text-body)' }}
               class='history-alone-list'
             >
               {this.historyLoading ? (
@@ -1125,7 +1125,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
           <div class='title'>
             <div class='index-select'>
               <i18n
-                style='color: #979BA5;'
+                style='color: var(--bk-text-caption);'
                 path='已选择{0}个索引集'
               >
                 {this.selectedItemList.length}
@@ -1148,7 +1148,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                       }}
                     >
                       <bk-form-item property='favoriteName'>
-                        <span style='color: #63656E;'>{this.$t('收藏名称')}</span>
+                        <span style='color: var(--bk-text-body);'>{this.$t('收藏名称')}</span>
                         <bk-input
                           v-model={this.verifyData.favoriteName}
                           clearable
@@ -1199,7 +1199,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
             {this.selectedItemList.map((item: IndexSetOption) => (
               <TTag
                 key={item.id ?? item.index_set_id}
-                style='background: var(--bklog-surface-disabled, #FAFBFD);'
+                style='background: var(--bklog-surface-disabled);'
                 variant={"outline"}
                 closable
                 onClose={() => this.handleCloseSelectTag(item)} data-v2-display='tag'
@@ -1251,7 +1251,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                 'group-name': () => {
                   return group.name && group.children.length ? (
                     <div
-                      style={{ color: '#4D4F56' }}
+                      style={{ color: 'var(--bk-text-body)' }}
                       class='group-title'
                     >
                       <span>{group.name}</span>
@@ -1280,7 +1280,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                         {indexHandDom(item)}
                         {item.isNotVal && <i class='not-val' />}
                         <span
-                          style={{ color: '#4D4F56' }}
+                          style={{ color: 'var(--bk-text-body)' }}
                           class='index-name'
                           onMouseenter={e => this.handleHoverIndexName(e, item)}
                         >

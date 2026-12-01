@@ -885,7 +885,7 @@ import { ServicesInstance } from '@/platform/services';
           >
             <div
               v-show="!inspectResponse.is_legal"
-              style="color: #ea3636"
+              style="color: var(--bk-color-danger-02)"
               class="bklog-icon bklog-circle-alert-filled bklog-keyword-validate"
               @mouseenter="handleMouseenterInspect"
               @mouseleave="handleMouseleaveInspect"
@@ -1039,15 +1039,15 @@ import { ServicesInstance } from '@/platform/services';
       width: 28px;
       height: 28px;
       margin-right: 4px;
-      color: #4d4f56;
+      color: var(--bk-text-body);
       cursor: pointer;
-      background: #fafbfd;
-      border: 1px solid #dcdee5;
-      border-radius: 2px;
+      background: var(--bklog-surface-disabled);
+      border: 1px solid var(--bk-border-strong);
+      border-radius: var(--bklog-standard-control-radius);
       box-shadow: 0 1px 3px 1px #0000001f;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
   }

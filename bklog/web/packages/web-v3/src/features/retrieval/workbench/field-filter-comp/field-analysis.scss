@@ -13,7 +13,7 @@
   %num-box-extend {
     width: 48%;
     background: var(--td-bg-color-container-hover);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     @include flex-center();
   }
@@ -266,7 +266,7 @@
   display: flex;
   flex-direction: column;
   font-size: 12px;
-  border-radius: 4px;
+  border-radius: var(--bklog-standard-control-radius);
   border-radius: 10px;
 
   .tooltips-header {
@@ -302,7 +302,7 @@
         flex-shrink: 0;
         margin-right: 5px;
         font-weight: 500;
-        color: #fff;
+        color: var(--bk-text-reverse);
 
         &.is-warp {
           overflow: hidden;
@@ -324,7 +324,7 @@
           padding: 0 5px;
           margin-left: auto;
           font-weight: 500;
-          color: #fff;
+          color: var(--bk-text-reverse);
           background-color: rgba(1, 1, 1, 0.8);
           border-radius: 3px;
         }

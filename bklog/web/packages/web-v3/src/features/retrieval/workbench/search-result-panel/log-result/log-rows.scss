@@ -81,7 +81,7 @@
 
         mark {
           background-color: rgb(250, 238, 177);
-          border-radius: 2px;
+          border-radius: var(--bklog-standard-control-radius);
           padding: 1px 0px;
         }
 
@@ -197,7 +197,7 @@
             font-size: 14px;
             color: var(--td-text-color-secondary);
             background: var(--td-bg-color-component);
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
 
           .bklog-ext {
@@ -290,13 +290,13 @@
       top: 0;
       z-index: var(--bklog-z-toolbar);
       pointer-events: none;
-      box-sizing: content-box;
+      box-sizing: border-box;
       display: none;
-      width: fit-content;
       width: 100%;
-      min-width: 100%;
+      max-width: 100%;
+      min-width: 0;
       height: 32px;
-      overflow: visible;
+      overflow: hidden;
       line-height: 32px;
       visibility: visible;
       background-color: var(--bk-bg-weak);
@@ -304,9 +304,11 @@
 
       .bklog-list-row {
         z-index: var(--bklog-z-base);
-        width: 100%;
+        width: max-content;
+        min-width: 100%;
         padding: 0;
         pointer-events: auto;
+        will-change: transform;
       }
 
       &::before {
@@ -357,7 +359,7 @@
       &.others,
       &.level_7 {
         &::before {
-          background: #dcdee5;
+          background: var(--bk-border-strong);
         }
       }
 

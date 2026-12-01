@@ -23,8 +23,8 @@
     margin: 0 6px 0 0;
     font-size: var(--font-size);
     line-height: 22px;
-    background: #f0f1f5;
-    border-radius: 2px;
+    background: var(--bklog-surface-component);
+    border-radius: var(--bklog-standard-control-radius);
 
     &.width-limit-tag {
       display: inline-flex;
@@ -49,7 +49,7 @@
     height: 8px;
     margin-right: 2px;
     background: #ffe6e6;
-    border: 1px solid #ea3636;
+    border: 1px solid var(--bk-color-danger-02);
     border-radius: 50%;
   }
 
@@ -61,7 +61,7 @@
     font-size: var(--font-size);
     line-height: 22px;
     text-align: center;
-    background: #f0f1f5;
+    background: var(--bklog-surface-component);
 
     & ~ .select-tag {
       pointer-events: none;
@@ -81,5 +81,5 @@
   line-height: 20px;
   color: #A5B4CE;
   background-color: white;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 }

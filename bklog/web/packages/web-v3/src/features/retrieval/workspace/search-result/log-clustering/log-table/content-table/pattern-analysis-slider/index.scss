@@ -1,6 +1,6 @@
 .pattern-analysis-slider {
   .bk-sideslider-wrapper {
-    background: #f5f7fa;
+    background: var(--bklog-surface-hover);
   }
 
   .slider-header {
@@ -16,8 +16,8 @@
       display: inline-flex;
       align-items: center;
       padding: 2px 4px;
-      background: #e6e9f0;
-      border-radius: 4px;
+      background: var(--bk-border-weak);
+      border-radius: var(--bklog-standard-control-radius);
       font-weight: 500;
       font-size: 12px;
       height: 20px;
@@ -27,7 +27,7 @@
     display: inline-block;
     width: 1px;
     height: 12px;
-    background-color: #C4C6CC;
+    background-color: var(--bk-text-disabled);
    }
 
   }
@@ -38,7 +38,7 @@
     padding: 24px 24px 12px 24px;
     height: 100%;
     overflow-y: auto;
-    background: #f5f7fa;
+    background: var(--bklog-surface-hover);
   }
 
   .analysis-header {
@@ -48,11 +48,11 @@
       display: inline-flex;
       align-items: center;
       padding: 4px 12px;
-      background: #e6e9f0;
-      border-radius: 4px;
+      background: var(--bk-border-weak);
+      border-radius: var(--bklog-standard-control-radius);
       font-weight: 500;
       font-size: 14px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
   }
 
@@ -63,11 +63,11 @@
     padding: 12px 16px;
     background: #fff4e1;
     border: 1px solid #ffd580;
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
     margin-bottom: 16px;
 
     .alert-icon {
-      color: #ff9c01;
+      color: var(--bk-color-warning-02);
       font-size: 18px;
       line-height: 1;
       padding-top: 2px;
@@ -106,8 +106,8 @@
         align-items: center;
         gap: 12px;
         padding: 11px 16px;
-        background: #fff;
-        border-radius: 6px;
+        background: var(--bklog-surface);
+        border-radius: var(--bklog-panel-radius);
 
       .stat-icon {
         width: 52px;
@@ -115,15 +115,15 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: #F0F5FF;
-        border-radius: 4px;
-        color: #3a84ff;
+        background: var(--bk-color-brand-07);
+        border-radius: var(--bklog-standard-control-radius);
+        color: var(--bklog-brand-primary);
         font-size: 18px;
         font-weight: 500;
 
         &.all {
-          background: #F0F5FF;
-          color: #3a84ff;
+          background: var(--bk-color-brand-07);
+          color: var(--bklog-brand-primary);
           font-size: 20px;
           font-weight: 500;
         }
@@ -176,8 +176,8 @@
       min-width: 0;
       display: flex;
       flex-direction: column;
-      background: #fff;
-      border-radius: 4px;
+      background: var(--bklog-surface);
+      border-radius: var(--bklog-standard-control-radius);
 
       .section-title {
         flex-shrink: 0;
@@ -198,7 +198,7 @@
           min-width: 16px;
           height: 16px;
           padding: 0 4px;
-          background: #f0f1f5;
+          background: var(--bklog-surface-component);
           border-radius: 10px;
           font-size: 12px;
           font-weight: 500;
@@ -221,8 +221,8 @@
         padding: 0 12px;
         font-weight: 500;
         height: 42px;
-        background: #f5f7fa;
-        border-bottom: 1px solid #EAEBF0;
+        background: var(--bklog-surface-hover);
+        border-bottom: 1px solid var(--bklog-surface-component-hover);
 
         .col-index {
           width: 24px;
@@ -250,7 +250,7 @@
           align-items: center;
           padding: 0 12px;
           height: 48px;
-          border-bottom: 1px solid  #EAEBF0;
+          border-bottom: 1px solid  var(--bklog-surface-component-hover);
           cursor: pointer;
           position: relative;
 
@@ -259,7 +259,7 @@
           }
 
           &:hover {
-            background: #f5f7fa;
+            background: var(--bklog-surface-hover);
 
             .col-value .hover-icon,
             .col-value .bklog-jump {
@@ -268,7 +268,7 @@
           }
 
           &.active {
-            background: linear-gradient(90deg, #E1ECFF 0%, rgba(240, 245, 255, 0.2) 100%);
+            background: linear-gradient(90deg, var(--bk-color-brand-06) 0%, rgba(240, 245, 255, 0.2) 100%);
 
             &::before {
               content: '';
@@ -277,20 +277,20 @@
               top: 0;
               width: 6px;
               height: 48px;
-              background-color: #3A84FF;
+              background-color: var(--bklog-brand-primary);
             }
           }
 
           .col-index {
             width: 24px;
-            color: #63656e;
+            color: var(--bk-text-body);
             font-size: 12px;
           }
 
           .col-value {
             flex: 1;
             font-size: 12px;
-            color: #313238;
+            color: var(--bk-text-strong);
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -304,10 +304,10 @@
               align-items: center;
               justify-content: center;
               opacity: 0;
-              border-radius: 4px;
+              border-radius: var(--bklog-standard-control-radius);
               margin-top: 2px;
               font-size: 14px;
-              color: #3a84ff;
+              color: var(--bklog-brand-primary);
               cursor: pointer;
               transition: opacity 0.2s, color 0.2s, background-color 0.2s;
             }
@@ -345,14 +345,14 @@
 
               .progress-bar {
                 height: 4px;
-                background: #f0f1f5;
-                border-radius: 2px;
+                background: var(--bklog-surface-component);
+                border-radius: var(--bklog-standard-control-radius);
                 overflow: hidden;
 
                 .progress-fill {
                   height: 100%;
-                  background: #3A84FF;
-                  border-radius: 2px;
+                  background: var(--bklog-brand-primary);
+                  border-radius: var(--bklog-standard-control-radius);
                   transition: width 0.3s ease;
                 }
               }
@@ -368,14 +368,14 @@
       display: flex;
       flex-direction: column;
       gap: 16px;
-      border-radius: 4px;
+      border-radius: var(--bklog-standard-control-radius);
       min-height: 0;
       overflow: hidden;
 
       .trend-section {
         flex-shrink: 0;
-        background: #fff;
-        border-radius: 4px;
+        background: var(--bklog-surface);
+        border-radius: var(--bklog-standard-control-radius);
         padding: 12px;
       }
 
@@ -384,8 +384,8 @@
         min-height: 0;
         display: flex;
         flex-direction: column;
-        background: #fff;
-        border-radius: 4px;
+        background: var(--bklog-surface);
+        border-radius: var(--bklog-standard-control-radius);
         padding: 12px;
       }
 
@@ -398,24 +398,24 @@
         align-items: center;
         font-size: 14px;
         font-weight: 500;
-        color: #313238;
+        color: var(--bk-text-strong);
         margin-bottom: 12px;
 
         .vs-text {
-          color: #313238;
+          color: var(--bk-text-strong);
           font-weight: 500;
           margin-left: 8px;
         }
         .vs-letter {
-          color: #3A84FF;
+          color: var(--bklog-brand-primary);
           margin-right: 8px;
         }
       }
 
       .trend-chart {
         .chart-placeholder {
-          background: #fafbfd;
-          border-radius: 4px;
+          background: var(--bklog-surface-disabled);
+          border-radius: var(--bklog-standard-control-radius);
           padding: 8px;
 
           .chart-line {
@@ -435,7 +435,7 @@
 
             span {
               font-size: 10px;
-              color: #979ba5;
+              color: var(--bk-text-caption);
             }
           }
 
@@ -451,7 +451,7 @@
               align-items: center;
               gap: 4px;
               font-size: 11px;
-              color: #63656e;
+              color: var(--bk-text-body);
 
               .legend-dot {
                 width: 8px;
@@ -473,17 +473,17 @@
 
         .sample-item {
           padding: 8px 10px;
-          background: #FFFFFF;
-          color: #3A84FF;
-          border-radius: 4px;
+          background: var(--bklog-surface);
+          color: var(--bklog-brand-primary);
+          border-radius: var(--bklog-standard-control-radius);
           border: 1px solid#E4E9F2;
 
           .sample-time {
             padding: 6px 8px;
             height: 24px;
             font-size: 12px;
-            background-color: #F0F5FF;
-            color: #3A84FF;
+            background-color: var(--bk-color-brand-07);
+            color: var(--bklog-brand-primary);
             margin-bottom: 4px;
             display: inline-block;
             border-radius: 10px;
@@ -493,7 +493,7 @@
 
           .sample-content {
             font-size: 12px;
-            color: #313238;
+            color: var(--bk-text-strong);
             line-height: 1.5;
             word-break: break-all;
             overflow: hidden;
@@ -526,8 +526,8 @@
 
   // 基础骨架块
   .skeleton-block {
-    background: #ebeef5;
-    border-radius: 4px;
+    background: var(--bk-border-weak);
+    border-radius: var(--bklog-standard-control-radius);
     animation: skeleton-pulse 1.5s ease-in-out infinite;
   }
 
@@ -535,7 +535,7 @@
   .skeleton-icon {
     width: 52px;
     height: 52px;
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
     flex-shrink: 0;
   }
 
@@ -559,7 +559,7 @@
   // 进度条占位
   .skeleton-progress {
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   // 值分布表骨架行
@@ -594,7 +594,7 @@
 
         .skeleton-chart-line {
           height: 1px;
-          background: #f0f1f5;
+          background: var(--bklog-surface-component);
         }
       }
 
@@ -604,7 +604,7 @@
         left: 4px;
         right: 4px;
         height: 80%;
-        border-radius: 4px;
+        border-radius: var(--bklog-standard-control-radius);
         background: linear-gradient(180deg, rgba(235, 238, 245, 0.6) 0%, rgba(235, 238, 245, 0.1) 100%);
       }
     }
@@ -620,8 +620,8 @@
 
   // 相关样本骨架
   .skeleton-sample-item {
-    border: 1px solid #eaebf0 !important;
-    background: #fff !important;
+    border: 1px solid var(--bklog-surface-component-hover) !important;
+    background: var(--bklog-surface) !important;
     padding: 12px !important;
   }
 

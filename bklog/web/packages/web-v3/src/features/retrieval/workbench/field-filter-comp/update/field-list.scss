@@ -62,7 +62,7 @@
 .field-template-menu-theme.light-theme {
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   box-shadow: none;
 
   .dropdown-content {

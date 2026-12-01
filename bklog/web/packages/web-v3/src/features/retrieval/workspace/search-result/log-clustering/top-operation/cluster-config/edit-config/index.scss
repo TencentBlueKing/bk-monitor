@@ -30,13 +30,13 @@
 
         .bk-icon {
           font-size: 14px;
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
         }
 
         .tip {
           margin-left: 4px;
           font-size: 12px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
       }
     }

@@ -164,7 +164,7 @@ export default defineComponent({
                                   <div style='display: flex; align-items: center;'>
                                     <span style='width: calc(100% - 20px);'>{row.name}</span>
                                     <i
-                                      style='font-size: 16px; margin-left: 5px; color: #3A84FF; cursor: pointer;'
+                                      style='font-size: 16px; margin-left: 5px; color: var(--bklog-brand-primary); cursor: pointer;'
                                       class='bklog-icon bklog-copy-2'
                                       onClick={() => handleCopy(row.name)}
                                     ></i>

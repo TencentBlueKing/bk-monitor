@@ -712,7 +712,7 @@ export const generateIframeSrcdoc = (isDev: boolean) => {
       width: 100%;
       height: 100%;
       font-size: 14px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
   </style>
   <link rel="stylesheet" href="${cssUrl}">

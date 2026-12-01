@@ -18,7 +18,7 @@
       position: relative;
 
       .error-main-title {
-        color: #313238;
+        color: var(--bk-text-strong);
         font-size: 24px;
         font-face: MicrosoftYaHei;
         font-weight: 500;
@@ -26,7 +26,7 @@
       }
 
       .bk-assist {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -36,7 +36,7 @@
         height: 2px;
         bottom: 3px;
         right: 3px;
-        border-bottom: 1px dashed #c4c6cc;
+        border-bottom: 1px dashed var(--bk-border-form);
       }
     }
 
@@ -58,7 +58,7 @@
       z-index: var(--bklog-z-nav);
       margin-right: 15px;
       font-size: 42px;
-      color: #ea3636;
+      color: var(--bk-color-danger-02);
     }
 
     .time-tips {
@@ -72,25 +72,25 @@
         padding: 4px;
         margin: 0 8px;
         font-size: 32px;
-        color: #3a84ff;
-        background: #f0f1f5;
-        border-radius: 4px;
+        color: var(--bklog-brand-primary);
+        background: var(--bklog-surface-component);
+        border-radius: var(--bklog-standard-control-radius);
       }
     }
 
     .error-message {
       width: 848px;
       padding: 8px 16px;
-      background: #fff0f0;
+      background: var(--bk-color-danger-07);
       border-radius: 8px;
       margin-top: 16px;
       font-size: 12px;
       line-height: 20px;
-      color: #313238;
+      color: var(--bk-text-strong);
       font-weight: 400;
 
       .error-reason {
-        color: #e71818;
+        color: var(--bk-color-danger-01);
         margin-right: 16px;
       }
 
@@ -111,7 +111,7 @@
       .step-item {
         width: 240px;
         height: 320px;
-        background: #f5f7fa;
+        background: var(--bklog-surface-hover);
         border-radius: 12px;
 
         .image-content {
@@ -131,7 +131,7 @@
           width: 240px;
           font-size: 14px;
           line-height: 20px;
-          color: #63656e;
+          color: var(--bk-text-body);
 
           .title-box {
             display: flex;
@@ -160,7 +160,7 @@
               }
 
               .icon-close-circle-shape {
-                color: #ea3636;
+                color: var(--bk-color-danger-02);
               }
             }
 
@@ -168,25 +168,25 @@
               font-family: MicrosoftYaHei-Bold;
               font-weight: 500;
               font-size: 20px;
-              color: #313238;
+              color: var(--bk-text-strong);
             }
           }
 
           .description-text {
             font-family: MicrosoftYaHei;
             font-size: 12px;
-            color: #4d4f56;
+            color: var(--bk-text-body);
             padding: 12px 26px 0 44px;
             line-height: 20px;
           }
         }
 
         .finish {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
 
         .link {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
 
           span {

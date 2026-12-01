@@ -416,7 +416,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       cursor: pointer;
       background: transparent;
       border: 0;
-      border-radius: 2px;
+      border-radius: var(--bklog-standard-control-radius);
 
       .bklog-icon,
       .icon {

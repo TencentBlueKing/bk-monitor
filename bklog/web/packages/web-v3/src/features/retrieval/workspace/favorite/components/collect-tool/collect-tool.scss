@@ -75,15 +75,15 @@
     font-size: 12px;
     padding: 5px 14px;
     text-align: center;
-    background: #ffffff;
-    border: 1px solid #c4c6cc;
-    border-radius: 2px;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-form);
+    border-radius: var(--bklog-standard-control-radius);
     color: var(--bk-text-body);
     cursor: pointer;
   }
   .tool-btn-ok {
     background: var(--bklog-brand-primary);
-    color: #fff;
+    color: var(--bk-text-reverse);
     border: none;
     margin-right: 8px;
   }
@@ -94,7 +94,7 @@
   color: var(--bk-text-body);
   .collect-tool-add-group-title {
     .title-point {
-      color: #ea3636;
+      color: var(--bk-color-danger-02);
       margin-left: 4px;
     }
   }

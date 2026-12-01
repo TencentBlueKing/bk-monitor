@@ -361,7 +361,7 @@ defineExpose({
     display: flex;
     align-items: center;
     font-size: 12px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
 
     .bklog-wholesale-editor {
       margin-right: 4px;
@@ -418,7 +418,7 @@ defineExpose({
           top: 14px;
           z-index: var(--bklog-z-page);
           font-size: var(--bklog-font-large, 16px);
-          color: var(--bklog-status-error, #ea3636);
+          color: var(--bklog-status-error, var(--bk-color-danger-02));
           cursor: pointer;
         }
       }
@@ -462,15 +462,15 @@ defineExpose({
       height: 52px;
       margin-right: 16px;
       border: 0;
-      background: #3a84ff;
+      background: var(--bklog-brand-primary);
       color: white;
       cursor: pointer;
     }
   }
   .t-table__header th {
-    background: var(--bklog-surface-component, #f0f1f5);
+    background: var(--bklog-surface-component);
     height: 43px;
-    color: var(--bklog-text-primary, #313238);
+    color: var(--bklog-text-primary, var(--bk-text-strong));
   }
   .submit-container {
     text-align: left;

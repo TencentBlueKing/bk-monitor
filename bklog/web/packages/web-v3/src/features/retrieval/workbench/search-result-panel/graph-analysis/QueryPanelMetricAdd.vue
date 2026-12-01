@@ -194,7 +194,7 @@
     &-footer {
       height: 42px;
       padding: 0 16px;
-      background: #fafbfd;
+      background: var(--bklog-surface-disabled);
       box-shadow: inset 0 1px 0 0 #0000001f;
     }
 
@@ -203,7 +203,7 @@
       line-height: 32px;
 
       &:hover {
-        background: #f5f7fa;
+        background: var(--bklog-surface-hover);
       }
 
       &-disabled {
@@ -212,16 +212,16 @@
         &,
         .text-gray,
         .bkvision-icon {
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
         }
       }
 
       &-active {
-        color: #3a84ff;
-        background: #e1ecff;
+        color: var(--bklog-brand-primary);
+        background: var(--bk-color-brand-06);
 
         .text-gray {
-          color: #699df4;
+          color: var(--bklog-brand-hover);
         }
 
         &:hover {
@@ -233,7 +233,7 @@
     &-radio-box {
       width: 126px;
       padding: 8px 16px;
-      background: #f5f7fa;
+      background: var(--bklog-surface-hover);
     }
 
     &-radio-title {

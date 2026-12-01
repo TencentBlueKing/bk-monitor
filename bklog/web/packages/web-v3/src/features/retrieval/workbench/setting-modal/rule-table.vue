@@ -197,10 +197,10 @@
           <bk-input
             v-model.trim="logOriginal"
             :input-style="{
-              'background-color': '#313238',
+              'background-color': 'var(--bk-text-strong)',
               height: '100px',
               'line-height': '24px',
-              color: '#C4C6CC',
+              color: 'var(--bk-text-disabled)',
               borderRadius: '2px',
             }"
             :disabled="!globalEditable || logOriginalRequest"
@@ -463,7 +463,7 @@
       width: 100%;
       min-width: 1460px;
       height: 460px;
-      background: #fff;
+      background: var(--bklog-surface);
       transition: bottom 0.3s;
 
       .debug-tool {
@@ -473,10 +473,10 @@
         height: 40px;
         padding-left: 26px;
         font-size: 14px;
-        color: #313238;
+        color: var(--bk-text-strong);
         cursor: pointer;
-        background: #f0f1f5;
-        box-shadow: 0 -1px 0 0 #dcdee5;
+        background: var(--bklog-surface-component);
+        box-shadow: 0 -1px 0 0 var(--bk-border-strong);
 
         .icon-play-shape {
           margin-right: 4px;
@@ -507,9 +507,9 @@
         font-size: 12px;
         line-height: 24px;
         color: #000;
-        background: #fafbfd;
-        border: 1px solid#DCDEE5;
-        border-radius: 2px;
+        background: var(--bklog-surface-disabled);
+        border: 1px solidvar(--bk-border-strong);
+        border-radius: var(--bklog-standard-control-radius);
       }
 
       &.is-hidden {
@@ -520,8 +520,8 @@
     .table-row {
       min-height: 44px;
       font-size: 12px;
-      background-color: #fafbfd;
-      border-bottom: 1px solid #dcdee5;
+      background-color: var(--bklog-surface-disabled);
+      border-bottom: 1px solid var(--bk-border-strong);
 
       .icon {
         margin: 0 10px 0 4px;
@@ -530,7 +530,7 @@
       .bklog-drag-dots {
         width: 16px;
         font-size: 14px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
         text-align: left;
         cursor: move;
         opacity: 0;
@@ -538,12 +538,12 @@
       }
 
       &.sortable-ghost-class {
-        background: #eaf3ff;
+        background: var(--bk-color-brand-06);
         transition: background 0.2s linear;
       }
 
       &:hover {
-        background: #eaf3ff;
+        background: var(--bk-color-brand-06);
         transition: background 0.2s linear;
 
         .bklog-drag-dots {
@@ -553,11 +553,11 @@
       }
 
       &.table-row-li {
-        background-color: #fff;
+        background-color: var(--bklog-surface);
         transition: background 0.3s;
 
         &:hover {
-          background-color: #f0f1f5;
+          background-color: var(--bklog-surface-component);
         }
       }
 
@@ -601,7 +601,7 @@
       align-items: center;
       justify-content: center;
       height: 200px;
-      border-bottom: 1px solid #dcdee5;
+      border-bottom: 1px solid var(--bk-border-strong);
 
       .icon-empty {
         font-size: 80px;
@@ -614,14 +614,14 @@
 
       :deep(.bk-form-textarea:focus) {
         /* stylelint-disable-next-line declaration-no-important */
-        background-color: #313238 !important;
-        border-radius: 2px;
+        background-color: var(--bk-text-strong) !important;
+        border-radius: var(--bklog-standard-control-radius);
       }
 
       :deep(.bk-form-textarea[disabled]) {
         /* stylelint-disable-next-line declaration-no-important */
-        background-color: #313238 !important;
-        border-radius: 2px;
+        background-color: var(--bk-text-strong) !important;
+        border-radius: var(--bklog-standard-control-radius);
       }
 
       :deep(.bk-textarea-wrapper) {

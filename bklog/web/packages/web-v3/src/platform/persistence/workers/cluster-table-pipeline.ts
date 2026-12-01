@@ -198,20 +198,29 @@ export function buildGroupedList(raw: ClusterPatternRow[], groupBy: string[]) {
   };
 }
 
+const hasAssignedOwner = (ownerList: string[]) =>
+  ownerList.some(owner => owner != null && String(owner).trim() !== '');
+
 const createFilterFn = (filterSort: ClusterFilterSort) => {
   const owners = filterSort.filter.owners ?? [];
   const remark = filterSort.filter.remark ?? [];
   const isRemarked = remark[0] === 'remarked';
-  const ownersMap = owners.reduce<Record<string, boolean>>((map, item) => Object.assign(map, { [item]: true }), {});
+  const includeNoOwner = owners.includes('no_owner');
+  const namedOwners = owners.filter(item => item !== 'no_owner');
+  const namedOwnerMap = namedOwners.reduce<Record<string, boolean>>(
+    (map, item) => Object.assign(map, { [item]: true }),
+    {},
+  );
   const filterOwners = owners.length > 0;
   const filterRemark = remark.length > 0;
-  const noOwner = owners.length === 1 && owners[0] === 'no_owner';
 
   return (item: ITableItem) => {
     let result = true;
     if (filterOwners) {
       const ownerList = getOwnerList(item.data?.owners);
-      result = noOwner ? ownerList.length > 0 : ownerList.some(owner => !!ownersMap[owner]);
+      const matchNoOwner = includeNoOwner && !hasAssignedOwner(ownerList);
+      const matchNamed = namedOwners.length > 0 && ownerList.some(owner => !!namedOwnerMap[owner]);
+      result = matchNoOwner || matchNamed;
     }
     if (filterRemark && result) {
       result = isRemarked ? (item.data?.remark ?? []).length > 0 : !item.data?.remark?.length;

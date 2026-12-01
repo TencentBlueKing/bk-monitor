@@ -51,7 +51,7 @@
 .rule-template-unbind-main {
   .warn-title {
     font-size: 16px;
-    color: #313238;
+    color: var(--bk-text-strong);
     margin-bottom: 16px;
   }
 
@@ -97,13 +97,13 @@
   .switch-title {
     font-size: var(--bklog-font-action, 14px);
     line-height: 22px;
-    color: var(--bklog-text-primary, #313238);
+    color: var(--bklog-text-primary, var(--bk-text-strong));
   }
   .switch-description {
     margin-top: 8px;
     font-size: var(--bklog-font-body, 12px);
     line-height: var(--bklog-line-height-body, 20px);
-    color: var(--bklog-text-secondary, #63656e);
+    color: var(--bklog-text-secondary, var(--bk-text-body));
   }
 }
 
@@ -120,7 +120,7 @@
     max-width: none;
     font-size: var(--bklog-font-body, 12px);
     line-height: var(--bklog-line-height-body, 20px);
-    color: var(--bklog-text-secondary, #63656e);
+    color: var(--bklog-text-secondary, var(--bk-text-body));
   }
   .warn-title {
     line-height: 22px;

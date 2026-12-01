@@ -46,15 +46,47 @@
     align-items: center;
     justify-content: center;
     gap: var(--bklog-space-4);
-    height: 100%;
-    font-size: 12px;
-    color: var(--bklog-brand-primary);
+    box-sizing: border-box;
+    height: var(--bklog-control-size-medium);
+    padding: 0 var(--bklog-space-12);
+    font-family: inherit;
+    font-size: var(--bklog-font-body);
+    font-weight: 400;
+    line-height: var(--bklog-line-height-body);
+    color: var(--bklog-navigation-header-text);
+    white-space: nowrap;
     cursor: pointer;
-    background: var(--bklog-surface);
+    background: transparent;
+    border: 0;
+    border-radius: var(--bklog-standard-control-radius);
+    outline: none;
+    appearance: none;
 
-    &:hover {
-      color: var(--bklog-text-inverse);
-      background: color-mix(in srgb, var(--bklog-brand-primary) 32%, var(--bklog-navigation-selector-surface));
+    .bklog-icon {
+      font-size: var(--bklog-font-large);
+      line-height: 1;
+    }
+
+    &:hover,
+    &:active {
+      color: var(--bklog-navigation-selector-text);
+      background: var(--bklog-navigation-selector-surface);
+    }
+
+    &:focus-visible {
+      outline: var(--bklog-border-width) solid var(--bklog-brand-primary);
+      outline-offset: var(--bklog-space-2);
+    }
+
+    &.is-dark {
+      color: var(--bklog-navigation-header-text);
+      background: transparent;
+
+      &:hover,
+      &:active {
+        color: var(--bklog-navigation-selector-text);
+        background: var(--bklog-navigation-selector-surface);
+      }
     }
   }
 </style>

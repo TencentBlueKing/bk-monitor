@@ -203,6 +203,20 @@ export default defineComponent({
       return <V3Searchbar class={stickyClass} />;
     };
 
+    const renderSceneEmptyDetail = () => {
+      const text = t(
+        '场景化检索默认搜索全量日志，为保证检索体验及集群稳定性，请通过顶部标签过滤数据后查看日志。可随时修改标签过滤内容',
+      );
+      const marks = ['稳定性，', 'stability, '];
+      for (const mark of marks) {
+        const idx = text.indexOf(mark);
+        if (idx >= 0) {
+          return [text.slice(0, idx + mark.length), <br />, text.slice(idx + mark.length)];
+        }
+      }
+      return text;
+    };
+
     /**
      * 渲染场景化检索空状态提示
      */
@@ -216,11 +230,7 @@ export default defineComponent({
         >
           <h1 class='scene-empty-tip-title'>{t('当前日志未过滤')}</h1>
           <div class='scene-empty-tip-desc'>{t('请先按照标签过滤日志范围后，再进行日志检索')}</div>
-          <div class='scene-empty-tip-detail'>
-            {t(
-              '场景化检索默认搜索全量日志，为保证检索体验及集群稳定性，请通过顶部标签过滤数据后查看日志。可随时修改标签过滤内容',
-            )}
-          </div>
+          <div class='scene-empty-tip-detail'>{renderSceneEmptyDetail()}</div>
         </EmptyStatus>
       </div>
     );

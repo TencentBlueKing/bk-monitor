@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton, Dialog as TDialog, Empty as TEmpty, Table as TTable, Textarea as TTextarea } from 'tdesign-vue-next';
+import { Button as TButton, Dialog as TDialog, Table as TTable, Textarea as TTextarea } from 'tdesign-vue-next';
 import { computed, defineComponent, ref, nextTick } from 'vue';
 
 import { messageError } from '@/shared/lib/message';
@@ -47,7 +47,7 @@ export default defineComponent({
     const tableData = computed(() => splitResult.value.map((text, index) => ({ id: index, text })));
     const { $t } = useLocale();
     const style = {
-      color: '#3A84FF',
+      color: 'var(--bklog-brand-primary)',
       padding: '2px 4px',
       cursor: 'pointer',
     };
@@ -201,7 +201,9 @@ export default defineComponent({
                 data={tableData.value}
                 empty={() => (
                   <div class='batch-input-empty'>
-                    <TEmpty type='empty' title={$t('请先在左侧输入并解析')} />
+                    <bk-exception type='empty' scene='part'>
+                      {$t('请先在左侧输入并解析')}
+                    </bk-exception>
                   </div>
                 )}
                 maxHeight={316}

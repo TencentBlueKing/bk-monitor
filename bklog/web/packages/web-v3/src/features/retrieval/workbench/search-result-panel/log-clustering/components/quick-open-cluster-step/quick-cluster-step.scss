@@ -30,7 +30,7 @@
     z-index: var(--bklog-z-nav);
     margin-right: 14px;
     font-size: 24px;
-    color: #ea3636;
+    color: var(--bk-color-danger-02);
 
     &::after {
       position: absolute;
@@ -41,7 +41,7 @@
       width: 28px;
       height: 28px;
       content: ' ';
-      background: #FFDDDD;
+      background: var(--bk-color-danger-05);
       border-radius: 50%;
     }
   }
@@ -55,9 +55,9 @@
       padding: 4px;
       margin: 0 8px;
       font-size: 32px;
-      color: #3A84FF;
-      background: #F0F1F5;
-      border-radius: 4px;
+      color: var(--bklog-brand-primary);
+      background: var(--bklog-surface-component);
+      border-radius: var(--bklog-standard-control-radius);
     }
   }
 
@@ -69,7 +69,7 @@
 
     .error-reason {
       font-size: 18px;
-      color: #EA3636;
+      color: var(--bk-color-danger-02);
     }
 
     .error {
@@ -113,7 +113,7 @@
       /* stylelint-disable-next-line font-family-no-missing-generic-family-keyword */
       font-family: Impact, Impact-Regular;
       font-size: 24px;
-      color: #a3c5fd;
+      color: var(--bk-color-brand-04);
     }
 
     .bk-icon {
@@ -125,14 +125,14 @@
     }
 
     .icon-close-circle-shape {
-      color: #ea3636;
+      color: var(--bk-color-danger-02);
     }
   }
 
   .title {
     font-size: 14px;
     font-weight: 500;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .step-description {
@@ -140,7 +140,7 @@
     margin-top: 26px;
     font-size: 14px;
     line-height: 20px;
-    color: #63656e;
+    color: var(--bk-text-body);
   }
 
   .description-text {
@@ -148,11 +148,11 @@
   }
 
   .finish {
-    color: #979BA5;
+    color: var(--bk-text-caption);
   }
 
   .link {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
 
     span {

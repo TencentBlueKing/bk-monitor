@@ -29,7 +29,7 @@ import { Loading as TLoading } from '@/shared/ui/loading/native';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { computed, defineComponent, ref, watch } from 'vue';
-import { Input as TInput, Empty as TEmpty } from 'tdesign-vue-next';
+import { Input as TInput } from 'tdesign-vue-next';
 
 import useLocale from '@/shared/composables/use-locale';
 
@@ -130,10 +130,10 @@ export default defineComponent({
     const renderEmpty = (emptyType: string) => {
       return (
         <TLoading class='data-empty-box' loading={favoriteLoading.value}>
-          <TEmpty
+          <bk-exception
             class='exception-wrap-item exception-part'
-            type='empty'
-            title={emptyType === 'search-empty' ? t('bk.exception.searchEmpty') : t('暂无数据')}
+            scene='part'
+            type={emptyType === 'search-empty' ? 'search-empty' : 'empty'}
           />
         </TLoading>
       );

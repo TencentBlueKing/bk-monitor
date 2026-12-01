@@ -2,7 +2,7 @@
 .strategy-container {
   height: 26px;
   margin-right: 12px;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   @include flex-center();
 
   .new-built-container {
@@ -11,9 +11,9 @@
     .edit-strategy-box {
       padding: 4px 5px;
       margin-left: 8px;
-      color: #fff;
+      color: var(--bk-text-reverse);
       cursor: pointer;
-      border-radius: 2px;
+      border-radius: var(--bklog-standard-control-radius);
       @include flex-center();
     }
 
@@ -31,7 +31,7 @@
     }
 
     .increase {
-      background: #FFB848;
+      background: var(--bk-color-warning-03);
 
       &:hover {
         background: #FFD695;
@@ -60,7 +60,7 @@
 
   .info-btn {
     margin-left: 4px;
-    color: #3A84FF;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
   }
 }
@@ -68,7 +68,7 @@
 .strategy-popover {
   .operator {
     margin-left: 6px;
-    color: #3A84FF;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
   }
 }

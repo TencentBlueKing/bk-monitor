@@ -113,7 +113,7 @@
     text-align: center;
     background: var(--td-bg-color-container);
     border: 1px solid var(--td-component-stroke);
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
     box-shadow: var(--td-shadow-1);
   }
 
@@ -123,7 +123,7 @@
     margin: 0 auto 16px;
 
 
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
     @include loading-shimmer;
   }
 
@@ -159,7 +159,7 @@
     padding: 12px 16px;
     text-align: left;
     background: var(--td-bg-color-secondarycontainer);
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   .standalone-related-log-loading-step {

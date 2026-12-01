@@ -170,9 +170,9 @@ export default class QuickOpenCluster extends tsc<IProps> {
           <div style='display: flex; justify-content: space-between'>
             <i
               class='bk-icon icon-info'
-              style='color: #979BA5; font-size: 14px; margin: 2px 4px 0 0;'>
+              style='color: var(--bk-text-caption); font-size: 14px; margin: 2px 4px 0 0;'>
             </i>
-            <div style='font-size: 12px; color: #63656E;'>
+            <div style='font-size: 12px; color: var(--bk-text-body);'>
               <p>${$i18n.t('可在更多操作中管理日志聚类，包含以下能力：')}</p>
               <p>1. ${$i18n.t('启用或停用日志聚类')}</p>
               <p>2. ${$i18n.t('正则管理')}</p>
@@ -181,10 +181,10 @@ export default class QuickOpenCluster extends tsc<IProps> {
           <div style='display: flex; justify-content: flex-end; margin-top: 8px;'>
             <div
               id='i-know'
-              style='color: #FFF;
-              background: #3A84FF;
+              style='color: var(--bk-text-reverse);
+              background: var(--bklog-brand-primary);
               padding: 4px 8px;
-              border-radius: 2px;
+              border-radius: var(--bklog-standard-control-radius);
               font-size: 12px;
               cursor: pointer;'>
               ${$i18n.t('知道了')}

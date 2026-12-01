@@ -7,15 +7,15 @@
     margin-bottom: 6px;
     overflow-y: auto;
     font-size: 12px;
-    color: #63656e;
-    border-bottom: 1px solid #eaebf0;
+    color: var(--bk-text-body);
+    border-bottom: 1px solid var(--bklog-surface-component-hover);
     padding: 12px 12px 0 12px;
 
     .remark-item {
       width: 100%;
       display: flex;
-      background: #f5f7fa;
-      border-radius: 4px;
+      background: var(--bklog-surface-hover);
+      border-radius: var(--bklog-standard-control-radius);
       padding: 6px 8px;
       margin-bottom: 4px;
 
@@ -27,7 +27,7 @@
         }
 
         .relate-info {
-          color: #979ba5;
+          color: var(--bk-text-caption);
           font-weight: 400;
           display: flex;
 
@@ -40,16 +40,16 @@
       .operates {
         font-size: 14px;
         cursor: pointer;
-        color: #979ba5;
+        color: var(--bk-text-caption);
         display: flex;
         gap: 8px;
 
         .icon-edit-line:hover {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
 
         .icon-delete:hover {
-          color: #ea3636;
+          color: var(--bk-color-danger-02);
         }
       }
     }

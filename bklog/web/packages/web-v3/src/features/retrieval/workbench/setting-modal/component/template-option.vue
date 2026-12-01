@@ -179,25 +179,25 @@
       flex-shrink: 0;
       margin-left: 6px;
       font-size: 16px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       cursor: pointer;
 
       .edit-icon:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       .icon-check-line {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       .icon-close-line-2 {
-        color: #d7473f;
+        color: var(--bklog-status-error-active);
       }
     }
 
     .input-error {
       :deep(.t-input__inner) {
-        border: 1px solid var(--bklog-status-error-active, #d7473f);
+        border: 1px solid var(--bklog-status-error-active);
       }
     }
 

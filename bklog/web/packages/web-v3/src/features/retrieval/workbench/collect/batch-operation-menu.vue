@@ -365,7 +365,7 @@ watch(moveToGroupAddGroup, (val) => {
     height: 32px;
     padding: 0 12px;
     font-size: 12px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     cursor: pointer;
 
     .icon-angle-right {
@@ -373,7 +373,7 @@ watch(moveToGroupAddGroup, (val) => {
     }
 
     &:hover {
-      background: #f5f7fa;
+      background: var(--bklog-surface-hover);
     }
   }
 }
@@ -381,14 +381,14 @@ watch(moveToGroupAddGroup, (val) => {
 .tippy-popper.batch-move-to-group-menu {
   .tippy-tooltip {
     padding: 0;
-    border: 1px solid #dcdee5;
+    border: 1px solid var(--bk-border-strong);
     box-shadow: 0 2px 6px 0 #0000001a;
   }
 }
 
 .batch-move-to-group-menu-content {
   width: 240px;
-  background-color: #fff;
+  background-color: var(--bklog-surface);
 
   .group-list {
     max-height: 180px;
@@ -400,11 +400,11 @@ watch(moveToGroupAddGroup, (val) => {
       padding: 0 13px;
       font-size: 12px;
       line-height: 32px;
-      color: #4d4f56;
+      color: var(--bk-text-body);
       cursor: pointer;
 
       &:hover {
-        background: #f5f7fa;
+        background: var(--bklog-surface-hover);
       }
     }
   }
@@ -413,20 +413,20 @@ watch(moveToGroupAddGroup, (val) => {
     min-height: 40px;
     padding: 0 12px;
     text-align: center;
-    background: #fafbfd;
-    border-top: 1px solid #dcdee5;
+    background: var(--bklog-surface-disabled);
+    border-top: 1px solid var(--bk-border-strong);
     border-radius: 0 0 2px 2px;
 
     .add-group-btn {
       font-size: 12px;
       line-height: 40px;
-      color: #4d4f56;
+      color: var(--bk-text-body);
       cursor: pointer;
 
       .icon-monitor {
         margin-right: 5px;
         font-size: 14px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 
@@ -442,12 +442,12 @@ watch(moveToGroupAddGroup, (val) => {
       .icon-check-line {
         margin: 0 10px;
         font-size: 16px;
-        color: #299e56;
+        color: var(--bk-color-success-01);
       }
 
       .icon-close-line-2 {
         font-size: 16px;
-        color: #e71818;
+        color: var(--bk-color-danger-01);
       }
     }
   }
@@ -457,7 +457,7 @@ watch(moveToGroupAddGroup, (val) => {
 .batch-operation-menu {
   .tippy-tooltip {
     padding: 4px 0;
-    border: 1px solid #dcdee5;
+    border: 1px solid var(--bk-border-strong);
     box-shadow: 0 2px 6px 0 #0000001a;
   }
 }
@@ -465,7 +465,7 @@ watch(moveToGroupAddGroup, (val) => {
 .batch-move-to-group-menu {
   .tippy-tooltip {
     padding: 0;
-    border: 1px solid #dcdee5;
+    border: 1px solid var(--bk-border-strong);
     box-shadow: 0 2px 6px 0 #0000001a;
   }
 }
@@ -478,7 +478,7 @@ watch(moveToGroupAddGroup, (val) => {
     .title {
       margin: 18px 0 24px;
       font-size: 20px;
-      color: #313238;
+      color: var(--bk-text-strong);
       text-align: center;
     }
 
@@ -487,21 +487,21 @@ watch(moveToGroupAddGroup, (val) => {
       margin-bottom: 16px;
       font-size: 14px;
       line-height: 46px;
-      color: #63656e;
-      background: #f5f7fa;
-      border-radius: 2px;
+      color: var(--bk-text-body);
+      background: var(--bklog-surface-hover);
+      border-radius: var(--bklog-standard-control-radius);
     }
 
     .favorite-list {
-      border: 1px solid #eaebf0;
-      border-radius: 2px;
+      border: 1px solid var(--bklog-surface-component-hover);
+      border-radius: var(--bklog-standard-control-radius);
 
       .list-title {
         padding: 0 16px;
         font-size: 14px;
         line-height: 32px;
-        color: #313238;
-        background: #f0f1f5;
+        color: var(--bk-text-strong);
+        background: var(--bklog-surface-component);
 
         .count {
           font-weight: 500;
@@ -518,16 +518,16 @@ watch(moveToGroupAddGroup, (val) => {
           overflow: hidden;
           font-size: 12px;
           line-height: 32px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
           text-overflow: ellipsis;
           white-space: nowrap;
 
           &:nth-child(n) {
-            background: #fff;
+            background: var(--bklog-surface);
           }
 
           &:nth-child(2n) {
-            background: #fafbfd;
+            background: var(--bklog-surface-disabled);
           }
         }
       }
@@ -536,7 +536,7 @@ watch(moveToGroupAddGroup, (val) => {
 
   .bk-dialog-footer {
     padding: 16px 32px 24px;
-    background-color: #fff;
+    background-color: var(--bklog-surface);
     border: none;
 
     .footer-wrap {

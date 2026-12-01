@@ -16,7 +16,7 @@
     @include flex-center();
 
     &:hover {
-      background: #eaf3ff;
+      background: var(--bk-color-brand-06);
     }
   }
 
@@ -27,7 +27,7 @@
     @include flex-center();
 
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 
@@ -38,7 +38,7 @@
     @include flex-justify(left);
 
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 
@@ -84,7 +84,7 @@
 
     &.focus-text,
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 

@@ -131,7 +131,7 @@ import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
     .main-tip {
       margin-bottom: 30px;
       font-size: 18px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .index-manage-container {
@@ -147,8 +147,8 @@ import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
         align-items: center;
         width: 346px;
         height: 200px;
-        background: #fff;
-        border-radius: 2px;
+        background: var(--bklog-surface);
+        border-radius: var(--bklog-standard-control-radius);
 
         .index-manage-tips {
           height: 88px;
@@ -156,11 +156,11 @@ import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
           font-size: 14px;
           font-weight: 500;
           line-height: 24px;
-          color: #63656e;
+          color: var(--bk-text-body);
 
           p:last-child {
             font-weight: normal;
-            color: #979ba5;
+            color: var(--bk-text-caption);
           }
         }
 
@@ -173,7 +173,7 @@ import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
     .side-tip {
       margin-bottom: 30px;
       font-size: 14px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
   }
 </style>

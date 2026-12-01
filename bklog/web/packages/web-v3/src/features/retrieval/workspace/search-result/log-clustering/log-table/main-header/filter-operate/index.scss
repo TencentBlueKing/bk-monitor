@@ -8,13 +8,13 @@
   cursor: pointer;
   .funnel-icon {
     font-size: 13px;
-    color: #c4c6cc;
+    color: var(--bk-text-disabled);
   }
   .is-funnel-active {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
   &:focus-visible {
-    outline: 1px solid #3a84ff;
+    outline: 1px solid var(--bklog-brand-primary);
   }
 }
 .cluster-header-filter-content {
@@ -27,13 +27,13 @@
       height: 32px;
       padding: 0 6px;
       border: 0;
-      border-bottom: 1px solid var(--bklog-border-muted, #dcdee5);
+      border-bottom: 1px solid var(--bklog-border-muted, var(--bk-border-strong));
       border-radius: 0;
       box-shadow: none;
       font-size: var(--bklog-font-body, 12px);
     }
     .t-input__prefix-icon {
-      color: var(--bklog-text-disabled, #c4c6cc);
+      color: var(--bklog-text-disabled, var(--bk-text-disabled));
       font-size: var(--bklog-font-action, 14px);
     }
     .t-input__inner {
@@ -60,7 +60,7 @@
     line-height: var(--bklog-line-height-small, 16px);
   }
   .option-name {
-    color: #63656e;
+    color: var(--bk-text-body);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -70,13 +70,13 @@
     align-items: center;
     justify-content: space-between;
     height: 30px;
-    border-top: 1px solid #dcdee5;
+    border-top: 1px solid var(--bk-border-strong);
   }
   .operate-btns .t-button {
     padding: 0 8px;
   }
   .cluster-header-filter-empty {
     padding: 10px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 }

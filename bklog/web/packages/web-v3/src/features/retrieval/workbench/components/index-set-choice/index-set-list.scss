@@ -429,7 +429,7 @@
             font-size: 12px;
             color: var(--td-text-color-primary);
             background: var(--td-bg-color-component);
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
 
             .bklog-icon {
               margin-left: 4px;

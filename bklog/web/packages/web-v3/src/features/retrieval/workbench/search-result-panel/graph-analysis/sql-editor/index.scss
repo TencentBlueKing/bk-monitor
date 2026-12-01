@@ -133,14 +133,14 @@
         height: 28px;
         line-height: 26px;
         color: var(--bklog-editor-header-text);
-        background-color: #313238;
-        border: 1px solid #63656e;
+        background-color: var(--bk-text-strong);
+        border: 1px solid var(--bk-text-body);
         border-radius: var(--bklog-radius-control);
         transition: border-color 0.3s ease-in-out;
 
         &:hover {
           color: var(--bklog-editor-header-text);
-          border-color: #979ba5;
+          border-color: var(--bk-text-caption);
         }
       }
     }

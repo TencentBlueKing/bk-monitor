@@ -256,7 +256,7 @@
         margin-left: 4px;
         color: white;
         background-color: #29bc9e;
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
       }
     }
 
@@ -267,10 +267,10 @@
       margin-left: 4px;
       font-size: 22px;
       line-height: 24px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       text-align: center;
-      background: #e1ecff;
-      border-radius: 2px;
+      background: var(--bk-color-brand-06);
+      border-radius: var(--bklog-standard-control-radius);
     }
   }
 </style>

@@ -23,15 +23,15 @@
     padding-right: 8px;
     cursor: pointer;
     background-color: transparent;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
     margin-left: 6px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     font-size: 12px;
 
     &:hover,
     &.focus {
       color: #2d3542;
-      background-color: #f0f1f5;
+      background-color: var(--bklog-surface-component);
     }
 
     .jump-input {
@@ -50,7 +50,7 @@
     align-items: center;
 
     .jump-btn {
-      color: #4d4f56;
+      color: var(--bk-text-body);
       cursor: pointer;
       transition: all 0.2s;
       display: flex;
@@ -59,7 +59,7 @@
       font-size: 20px;
 
       &.is-disabled {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
     }
   }

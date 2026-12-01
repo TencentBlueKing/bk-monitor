@@ -29,12 +29,41 @@
       }
 
       .field-list-sticky {
-        top: var(--top-searchbar-height);
+        position: sticky;
+        top: calc(var(--top-searchbar-height) + var(--scene-toolbar-height, 0px));
+        z-index: var(--bklog-z-field-sticky, 8);
+        align-self: start;
 
         &.is-show {
-          top: 0;
-          position: relative;
-          height: calc(100vh - var(--top-searchbar-height) - 150px);
+          display: flex;
+          flex-direction: column;
+          height: calc(
+            100vh - var(--header-height) - var(--top-searchbar-height) - var(--scene-toolbar-height, 0px)
+          );
+          overflow: visible;
+
+          .search-field-filter-new {
+            display: flex;
+            flex: 1;
+            flex-direction: column;
+            min-height: 0;
+            overflow: visible;
+          }
+
+          .field-filter-box {
+            display: flex;
+            flex: 1;
+            flex-direction: column;
+            min-height: 0;
+            height: auto;
+          }
+
+          .field-filter-container-new {
+            flex: 1;
+            min-height: 0;
+            height: auto;
+            overflow-y: auto;
+          }
         }
       }
     }
@@ -42,7 +71,9 @@
 
   .search-result-panel.flex .search-result-content .original-log-panel {
     // Both sticky offsets are relative to the results scroll container.
-    --bklog-result-tools-sticky-top: calc(var(--top-searchbar-height, 0px) + var(--scene-toolbar-height, 0px));
+    --bklog-result-tools-sticky-top: calc(
+      var(--top-searchbar-height, 0px) + var(--scene-toolbar-height, 0px)
+    );
 
     .bklog-result-container.show-header {
       overflow: visible;
@@ -53,6 +84,9 @@
         &.row-header {
           top: calc(var(--bklog-result-tools-sticky-top) + var(--bklog-result-tools-height, 0px));
           left: calc(var(--left-collection-width) + var(--left-field-setting-width) + 8px);
+          width: 100%;
+          max-width: 100%;
+          overflow: hidden;
 
           .right {
             right: 8px;
@@ -83,20 +117,8 @@
   &.is-sticky-top {
     .search-result-panel {
       &.flex {
-        .field-list-sticky {
-          &.is-show {
-            position: fixed;
-            top: calc(var(--top-searchbar-height) + var(--header-height) + var(--scene-toolbar-height, 0px) + var(--notice-component-height, 0px));
-            bottom: 0;
-            left: calc(var(--left-collection-width) + 8px);
-            height: calc(100vh - var(--top-searchbar-height) - var(--header-height) - var(--scene-toolbar-height, 0px) - var(--notice-component-height, 0px));
-
-            .field-filter-box {
-              .field-filter-container-new {
-                height: calc(100vh - var(--top-searchbar-height) - var(--scene-toolbar-height, 0px) - 100px - var(--notice-component-height, 0px));
-              }
-            }
-          }
+        .field-list-sticky.is-show {
+          top: calc(var(--top-searchbar-height) + var(--scene-toolbar-height, 0px));
         }
       }
     }
@@ -137,35 +159,47 @@
       margin-top: 0;
 
       > .empty-text {
-        margin-bottom: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        max-width: 560px;
+        margin: 0 auto;
+        color: inherit;
+        font-size: inherit;
+        line-height: inherit;
       }
     }
   }
 
   &-title {
-    line-height: normal;
-    color: var(--td-text-color-primary);
-    font-size: 22px;
+    margin: 0 0 var(--bklog-space-8);
+    font-size: var(--bklog-font-large);
     font-weight: 500;
-    margin-bottom: 24px;
+    line-height: 24px;
+    color: var(--bk-text-strong);
   }
 
   &-desc {
-    line-height: normal;
-    color: var(--td-text-color-primary);
-    font-size: 17px;
-    margin-bottom: 24px;
+    margin: 0 0 var(--bklog-space-12);
+    font-size: var(--bklog-font-action);
+    font-weight: 400;
+    line-height: var(--bklog-line-height-action);
+    color: var(--bk-text-body);
   }
 
   &-detail {
-    line-height: normal;
-    font-size: 14px;
-    // color: #c4c6cc;
-    color: #4d4f56;
+    max-width: 480px;
+    margin: 0;
+    font-size: var(--bklog-font-body);
+    font-weight: 400;
+    line-height: var(--bklog-line-height-body);
+    color: var(--bk-text-caption);
+    white-space: normal;
+    overflow-wrap: break-word;
   }
 
   .segment-span-tag {
     margin-left: 8px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 }

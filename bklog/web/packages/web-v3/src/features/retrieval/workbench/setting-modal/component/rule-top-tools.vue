@@ -833,8 +833,8 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
         .btn-hover {
           &:hover {
-            color: #3a84ff;
-            border: 1px solid #3a84ff;
+            color: var(--bklog-brand-primary);
+            border: 1px solid var(--bklog-brand-primary);
           }
         }
       }
@@ -845,9 +845,9 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     }
 
     .cluster-table {
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-bottom: none;
-      border-radius: 2px;
+      border-radius: var(--bklog-standard-control-radius);
     }
   }
 

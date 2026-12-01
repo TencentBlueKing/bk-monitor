@@ -24,11 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Alert as TAlert } from 'tdesign-vue-next';
-
-import { Checkbox as TCheckbox } from 'tdesign-vue-next';
-
-import { Button as TButton } from 'tdesign-vue-next';
+import { Alert as TAlert, Checkbox as TCheckbox, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 
 import { computed, defineComponent, ref, watch } from 'vue';
 import useLocale from '@/shared/composables/use-locale';
@@ -56,16 +52,8 @@ export default defineComponent({
   setup(props, { emit, expose }) {
     const { t } = useLocale();
 
-    const popoverRef = ref(null);
     const group = ref<string[]>([]);
     const isShowPopoverInstance = ref(false);
-    const tippyOptions = ref({
-      theme: 'light',
-      trigger: 'manual',
-      hideOnClick: false,
-      offset: '16',
-      interactive: true,
-    });
 
     const groupList = computed(() =>
       props.fingerOperateData.groupList.filter(
@@ -87,8 +75,46 @@ export default defineComponent({
 
     const closePopover = () => {
       isShowPopoverInstance.value = false;
-      popoverRef.value.instance.hide();
     };
+
+    const openPopover = () => {
+      initLocalValue();
+      emit('click-trigger');
+      isShowPopoverInstance.value = true;
+    };
+
+    const handleTriggerClick = () => {
+      if (!props.clusterSwitch) return;
+      if (isShowPopoverInstance.value) {
+        closePopover();
+        return;
+      }
+      openPopover();
+    };
+
+    const handleVisibleChange = (visible: boolean, context?: { trigger?: string; e?: Event }) => {
+      if (!visible && context?.trigger === 'document') {
+        const target = context.e?.target as HTMLElement | undefined;
+        if (target?.closest?.('.quick-filter-selected-ext, .bk-select-dropdown, .t-select__dropdown')) {
+          return;
+        }
+      }
+      isShowPopoverInstance.value = visible;
+    };
+
+    const renderAlertMessage = () => (
+      <i18n path='满足临时的分组需求，刷新不会保存（如需固化下来，请使用“{0}”功能)'>
+        <span class='quick-filter-alert-phrase'>
+          <button
+            class='quick-filter-alert-link'
+            type='button'
+            onClick={() => emit('open-dimension-split')}
+          >
+            {t('维度拆分')}
+          </button>
+        </span>
+      </i18n>
+    );
 
     const handleConfirm = () => {
       emit('handle-finger-operate', 'fingerOperateData', {
@@ -110,54 +136,24 @@ export default defineComponent({
       group.value = finger.selectGroupList;
     };
 
-    const handleShowPopover = () => {
-      emit('click-trigger');
-      if (!isShowPopoverInstance.value) {
-        popoverRef.value.instance.show();
-      } else {
-        popoverRef.value.instance.hide();
-      }
-      isShowPopoverInstance.value = !isShowPopoverInstance.value;
-    };
-
     expose({
       getValue: () => group.value,
-      hide: () => {
-        popoverRef.value.instance.hide();
-        isShowPopoverInstance.value = false;
-      },
-      show: () => {
-        popoverRef.value.instance.show();
-        isShowPopoverInstance.value = true;
-      },
+      hide: closePopover,
+      show: openPopover,
     });
 
     return () => (
-      <bk-popover
+      <TPopup
         v-slots={{
           content: () => (
-            <div>
-              <div class='temporary-group-popover '>
+            <div class='temporary-group-popover'>
                 <div class='title-main'>{t('临时分组')}</div>
                 <TAlert
                   v-slots={{
-                    message: () => (
-                      <div>
-                        <i18n path='满足临时的分组需求，刷新不会保存（如需固化下来，请使用“{0}”功能)'>
-                          <TButton
-                            
-                            theme='primary'
-                            style='font-size: var(--bklog-font-body, 12px)'
-                            onClick={() => emit('open-dimension-split')} variant={(true) ? 'text' : ('base')}
-                          >
-                            {t('维度拆分')}
-                          </TButton>
-                        </i18n>
-                      </div>
-                    ),
+                    message: renderAlertMessage,
                   }}
                   theme={'info'}
-                  style='color: var(--bklog-text-strong, #4D4F56)' data-v2-display='alert'
+                  style='color: var(--bklog-text-strong, var(--bk-text-body))' data-v2-display='alert'
                 ></TAlert>
                 <div class='piece-item'>
                   <span class='title'>{t('分组')}</span>
@@ -188,7 +184,6 @@ export default defineComponent({
                 </div>
                 <div class='popover-button'>
                   <TButton
-                    style='margin-right: 8px'
                     size='small'
                     theme='primary'
                     onClick={handleConfirm}
@@ -204,27 +199,24 @@ export default defineComponent({
                   </TButton>
                 </div>
               </div>
-            </div>
           ),
         }}
-        ref={popoverRef}
-        width={400}
+        overlayClassName='quick-filter-panel-popover'
         disabled={!props.clusterSwitch}
-        onShow={initLocalValue}
-        tippy-options={tippyOptions.value}
-        placement='bottom-start'
+        showArrow={false}
+        trigger='manual'
+        visible={isShowPopoverInstance.value}
+        placement='bottom-left'
+        onVisibleChange={handleVisibleChange}
       >
-        <div
-          class='quick-filter-trigger-main'
-          onClick={handleShowPopover}
-        >
+        <div class='quick-filter-trigger-main' onClick={handleTriggerClick}>
           <log-icon
             type='group'
             class='trigger-icon'
           />
           <span>{t('临时分组')}</span>
         </div>
-      </bk-popover>
+      </TPopup>
     );
   },
 });
