@@ -9,6 +9,7 @@ from bk_monitor_base.uptime_check import (
     BEAT_STATUS,
     UptimeCheckNode,
     UptimeCheckTask,
+    UptimeCheckTaskModel,
     UptimeCheckTaskProtocol,
     UptimeCheckTaskStatus,
     control_task,
@@ -24,6 +25,7 @@ from bk_monitor_base.uptime_check import (
 from django.conf import settings
 from django.utils.translation import gettext as _
 from rest_framework import serializers
+from rest_framework.exceptions import NotFound
 
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.common_utils import host_key
@@ -105,9 +107,13 @@ def _check_task_name_conflict(
 
 
 def _get_owned_task(*, bk_tenant_id: str, bk_biz_id: int, task_id: int) -> UptimeCheckTask:
-    task = get_task(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id, task_id=task_id)
+    detail = _("拨测任务 %(task_id)s 在当前业务下不存在") % {"task_id": task_id}
+    try:
+        task = get_task(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id, task_id=task_id)
+    except UptimeCheckTaskModel.DoesNotExist as exc:
+        raise NotFound(detail) from exc
     if task.bk_biz_id != bk_biz_id:
-        raise serializers.ValidationError({"task_id": f"拨测任务 {task_id} 不属于业务 {bk_biz_id}"})
+        raise NotFound(detail)
     return task
 
 

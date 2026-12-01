@@ -22,9 +22,10 @@ from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.definitions import Roles
 from constants.mcp import get_mcp_permission_action_by_server_name
 from core.drf_resource.routers import ResourceRouter
-from kernel_api.resource import uptime_check_mcp
+from kernel_api.resource import unified_mcp, uptime_check_mcp
 from kernel_api.unified_mcp import dispatcher
 from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, load_tool_registry
+from kernel_api.views.v4 import unified_mcp as unified_views
 from kernel_api.views.v4 import uptime_check_mcp as mcp_views
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -177,6 +178,40 @@ def test_unverified_user_rejected(authenticated):
     request.jwt.user["verified"] = False
     with pytest.raises(PermissionDenied):
         uptime_check_mcp.ListUptimeCheckGroupsResource().request(bk_biz_id="2")
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "tool_name"),
+    [("get_task", "get_uptime_check_task"), ("get_task_status", "get_uptime_check_task_status")],
+)
+def test_missing_task_is_not_found_in_standalone_and_unified(authenticated, mocker, settings, endpoint, tool_name):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    request.unified_mcp_permission_checked = True
+    settings.MCP_NATIVE_PERMISSION_TOOLS = []
+    mocker.patch.object(unified_mcp, "get_request", return_value=request)
+    mocker.patch.object(uptime_check_mcp, "get_task", side_effect=uptime_check_mcp.UptimeCheckTaskModel.DoesNotExist)
+    refresh = mocker.patch.object(uptime_check_mcp, "refresh_task_status")
+
+    router = ResourceRouter()
+    router.register_module(mcp_views)
+    router.register_module(unified_views)
+    urlconf = (path("api/v4/", include(router.urls)),)
+    factory = APIRequestFactory()
+    args = {"bk_biz_id": "2", "task_id": 101}
+    standalone_url = f"/api/v4/uptime_check_mcp/{endpoint}/"
+    unified_url = "/api/v4/unified_mcp/execute_tool/"
+    for api_request in (
+        factory.get(standalone_url, args),
+        factory.post(unified_url, {"tool_name": tool_name, "tool_args": args}, format="json"),
+    ):
+        match = resolve(api_request.path, urlconf=urlconf)
+        response = match.func(api_request, **match.kwargs)
+        assert response.status_code == 200
+        assert response.data["code"] == 404
+        assert response.data["result"] is False
+        assert "拨测任务 101 在当前业务下不存在" in response.data["message"]
+    refresh.assert_not_called()
 
 
 def test_write_tools_require_confirm_true(authenticated):

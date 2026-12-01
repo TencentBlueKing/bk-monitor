@@ -9,7 +9,7 @@
 - refresh_task_status: 含公共节点的多订阅场景下的状态聚合与业务隔离
 """
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -789,6 +789,54 @@ class TestRefreshTaskStatusMultiSubscription:
         节点管理返回 ``(tasks, total_count)`` 元组，``tasks`` 元素只需要 ``status`` 字段。
         """
         return [{"status": status}], 1
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            UptimeCheckTaskStatus.NEW_DRAFT,
+            UptimeCheckTaskStatus.STOPING,
+            UptimeCheckTaskStatus.STOPED,
+            UptimeCheckTaskStatus.STOP_FAILED,
+        ],
+    )
+    @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+    def test_refresh_leaves_draft_and_stop_states_unchanged(
+        self,
+        mock_batch_result: MagicMock,
+        task_with_subs: UptimeCheckTaskModel,
+        biz_id: int,
+        status: UptimeCheckTaskStatus,
+    ) -> None:
+        """草稿和停用状态不根据节点管理的订阅结果刷新。"""
+        task_with_subs.status = status.value
+        task_with_subs.save(update_fields=["status"])
+        mock_batch_result.return_value = self._mock_status(CollectStatus.SUCCESS)
+
+        result = refresh_task_status(bk_tenant_id="default", bk_biz_id=biz_id, task_ids=[task_with_subs.pk])
+
+        mock_batch_result.assert_not_called()
+        assert result == {}
+        task_with_subs.refresh_from_db()
+        assert task_with_subs.status == status.value
+
+    @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+    def test_refresh_preserves_stop_during_subscription_lookup(
+        self, mock_batch_result: MagicMock, task_with_subs: UptimeCheckTaskModel, biz_id: int
+    ) -> None:
+        """节点管理请求期间完成的停用不会被写回的启动状态覆盖。"""
+
+        def stop_while_fetching(**kwargs: object) -> tuple[list[dict[str, str]], int]:
+            UptimeCheckTaskModel.objects.filter(pk=task_with_subs.pk).update(status=UptimeCheckTaskStatus.STOPED.value)
+            return self._mock_status(CollectStatus.SUCCESS)
+
+        mock_batch_result.side_effect = stop_while_fetching
+
+        result = refresh_task_status(bk_tenant_id="default", bk_biz_id=biz_id, task_ids=[task_with_subs.pk])
+
+        assert mock_batch_result.call_count == 2
+        assert result == {}
+        task_with_subs.refresh_from_db()
+        assert task_with_subs.status == UptimeCheckTaskStatus.STOPED.value
 
     # --- 业务隔离与订阅查询 -------------------------------------------------
 
