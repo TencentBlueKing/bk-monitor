@@ -167,7 +167,8 @@
 
     .setting {
       position: relative;
-      font-size: 15px;
+      font-size: var(--bklog-font-large);
+      color: inherit;
       cursor: pointer;
 
       &::before {
@@ -179,10 +180,6 @@
       &:hover {
         color: #d3d9e4;
       }
-
-    .setting {
-      font-size: var(--bklog-font-large);
-      color: inherit;
     }
 
     .select-business {

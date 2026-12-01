@@ -1,0 +1,19 @@
+sequenceDiagram
+  participant P as StandaloneContextLogPage
+  participant B as useStandaloneRelatedPage
+  participant V as useContextRelatedLog
+  participant A as common.request
+  P->>B: init()
+  B-->>P: pageReady / targetRow / indexSetId
+  opt pageReady
+    P->>V: init()
+    V->>V: flattenLogParams / resetLogs
+    V->>A: retrieve/getContentLog
+    A-->>V: list / zero_index / count_start
+    alt 定位有效
+      V->>V: 拆分目标前后日志并定位
+    else 无法定位
+      V->>V: 显示无法定位上下文
+    end
+  end
+  Note over P,V: 卸载 dispose；滚动触发 top/down 请求

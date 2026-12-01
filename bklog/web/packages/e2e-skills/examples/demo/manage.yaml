@@ -1,0 +1,22 @@
+version: 1
+id: DEMO-MANAGE-001
+module: COLLECT
+priority: P0
+title: 合成管理表单名称冲突后保留输入
+entry: /
+steps:
+  - action: goto
+  - action: waitVisible
+    selector: '#log'
+  - action: fill
+    selector: '#name'
+    value: duplicate
+  - action: click
+    selector: '#save'
+assertions:
+  - check: text
+    selector: '#error'
+    value: 名称已存在
+  - check: value
+    selector: '#name'
+    value: duplicate

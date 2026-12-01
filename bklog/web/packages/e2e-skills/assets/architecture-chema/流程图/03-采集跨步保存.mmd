@@ -1,0 +1,19 @@
+sequenceDiagram
+  participant U as 用户
+  participant P as CreateOperation
+  participant C as 当前步骤组件
+  participant D as 确认框
+  U->>P: handleStepChange(targetStep)
+  P->>C: hasConfigChanged()
+  alt 无修改
+    P->>P: step = targetStep
+  else 有修改
+    P->>D: 是否保存本次操作
+    D->>C: handleSubmitSave(saveOnly, callback)
+    C-->>P: callback(success)
+    alt success
+      P->>P: step = targetStep
+    else 保存失败
+      P->>P: 保持当前步骤
+    end
+  end

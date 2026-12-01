@@ -1,0 +1,5960 @@
+{
+  "metadata": {
+    "schema_version": 1,
+    "requirement": "138231892",
+    "code_commit": "f39f466d4aec268f9f9255a82d8d183286b3baca",
+    "branch": "codex/log-full-coverage-138231892",
+    "excluded": [
+      "packages/web-v1/**"
+    ],
+    "review_level": "源码入口与业务域梳理；尚未产品实测",
+    "case_status": "not-run"
+  },
+  "apis": [
+    {
+      "id": "alert_strategy/alertList",
+      "url": "/alert_strategy/:index_set_id/alert_records/",
+      "method": "POST",
+      "source": "src/services/alert_strategy.js",
+      "line": 31,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "alert_strategy/strategyList",
+      "url": "/alert_strategy/:index_set_id/strategy_records/",
+      "method": "POST",
+      "source": "src/services/alert_strategy.js",
+      "line": 35,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "alert_strategy/getLogRelatedInfo",
+      "url": "/alert_strategy/:index_set_id/log_related_info/",
+      "method": "GET",
+      "source": "src/services/alert_strategy.js",
+      "line": 43,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/getRepositoryList",
+      "url": "/databus/storage/list_repository/",
+      "method": "GET",
+      "source": "src/services/archive.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/createRepository",
+      "url": "/meta/esb/create_es_snapshot_repository/",
+      "method": "POST",
+      "source": "src/services/archive.js",
+      "line": 34,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/deleteRepository",
+      "url": "/meta/esb/delete_es_snapshot_repository/",
+      "method": "POST",
+      "source": "src/services/archive.js",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/getArchiveList",
+      "url": "/databus/archive/",
+      "method": "GET",
+      "source": "src/services/archive.js",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/createArchive",
+      "url": "/databus/archive/",
+      "method": "POST",
+      "source": "src/services/archive.js",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/editArchive",
+      "url": "/databus/archive/:archive_config_id",
+      "method": "PUT",
+      "source": "src/services/archive.js",
+      "line": 58,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/deleteArchive",
+      "url": "/databus/archive/:archive_config_id/",
+      "method": "DELETE",
+      "source": "src/services/archive.js",
+      "line": 64,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/archiveConfig",
+      "url": "/databus/archive/:archive_config_id/",
+      "method": "GET",
+      "source": "src/services/archive.js",
+      "line": 70,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/restoreList",
+      "url": "/databus/restore/",
+      "method": "GET",
+      "source": "src/services/archive.js",
+      "line": 76,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/getAllArchives",
+      "url": "/databus/archive/list_archive/",
+      "method": "GET",
+      "source": "src/services/archive.js",
+      "line": 82,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/createRestore",
+      "url": "/databus/restore/",
+      "method": "POST",
+      "source": "src/services/archive.js",
+      "line": 88,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/editRestore",
+      "url": "/databus/restore/:restore_config_id/",
+      "method": "PUT",
+      "source": "src/services/archive.js",
+      "line": 94,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/deleteRestore",
+      "url": "/databus/restore/:restore_config_id/",
+      "method": "DELETE",
+      "source": "src/services/archive.js",
+      "line": 100,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "archive/getRestoreStatus",
+      "url": "/databus/restore/batch_get_state/",
+      "method": "POST",
+      "source": "src/services/archive.js",
+      "line": 106,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "ARCHIVE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "auth/create",
+      "url": "/auth/groups/",
+      "method": "POST",
+      "source": "src/services/auth.js",
+      "line": 30,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "auth/remove",
+      "url": "/auth/groups/:group_id/",
+      "method": "DELETE",
+      "source": "src/services/auth.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "auth/update",
+      "url": "/auth/groups/:group_id/",
+      "method": "PUT",
+      "source": "src/services/auth.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "auth/checkAllowed",
+      "url": "/iam/meta/check_allowed/",
+      "method": "POST",
+      "source": "src/services/auth.js",
+      "line": 49,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "auth/getApplyData",
+      "url": "/iam/meta/get_apply_data/",
+      "method": "POST",
+      "source": "src/services/auth.js",
+      "line": 54,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/getAuthorizerList",
+      "url": "/external_permission/get_maintainer/",
+      "method": "GET",
+      "source": "src/services/authorization.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/createOrUpdateAuthorizer",
+      "url": "/external_permission/maintainer/",
+      "method": "POST",
+      "source": "src/services/authorization.js",
+      "line": 38,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/getAuthorizer",
+      "url": "/external_permission/authorizer/",
+      "method": "GET",
+      "source": "src/services/authorization.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/getApplyRecordList",
+      "url": "/external_permission/apply_record/",
+      "method": "GET",
+      "source": "src/services/authorization.js",
+      "line": 50,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/getExternalPermissionList",
+      "url": "/external_permission/",
+      "method": "GET",
+      "source": "src/services/authorization.js",
+      "line": 56,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/deleteExternalPermission",
+      "url": "/external_permission/drop/",
+      "method": "POST",
+      "source": "src/services/authorization.js",
+      "line": 62,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/createOrUpdateExternalPermission",
+      "url": "/external_permission/create_or_update/",
+      "method": "POST",
+      "source": "src/services/authorization.js",
+      "line": 68,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/getByAction",
+      "url": "/external_permission/resource_by_action/",
+      "method": "GET",
+      "source": "src/services/authorization.js",
+      "line": 74,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "authorization/getActionList",
+      "url": "/external_permission/action/",
+      "method": "GET",
+      "source": "src/services/authorization.js",
+      "line": 80,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "AUTH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "biz/list",
+      "url": "/bizs/",
+      "method": "GET",
+      "source": "src/services/biz.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/getCleanStash",
+      "url": "/databus/collectors/:collector_config_id/clean_stash/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/updateCleanStash",
+      "url": "/databus/collectors/:collector_config_id/create_clean_stash/",
+      "method": "POST",
+      "source": "src/services/clean.js",
+      "line": 34,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/cleanList",
+      "url": "/databus/clean/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/refreshClean",
+      "url": "/databus/clean/:collector_config_id/refresh/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/sync",
+      "url": "/databus/clean/sync/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/cleanTemplate",
+      "url": "/databus/clean_template/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 61,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/cleanTemplateOperators",
+      "url": "/databus/clean_template/operators/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 67,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/cleanTemplateCollectors",
+      "url": "/databus/clean_template/:clean_template_id/collectors/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 73,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/syncCleanTemplateCollectors",
+      "url": "/databus/clean_template/:clean_template_id/sync/",
+      "method": "POST",
+      "source": "src/services/clean.js",
+      "line": 79,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/templateDetail",
+      "url": "/databus/clean_template/:clean_template_id/",
+      "method": "GET",
+      "source": "src/services/clean.js",
+      "line": 85,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/createTemplate",
+      "url": "/databus/clean_template/",
+      "method": "POST",
+      "source": "src/services/clean.js",
+      "line": 91,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/updateTemplate",
+      "url": "/databus/clean_template/:clean_template_id/",
+      "method": "PUT",
+      "source": "src/services/clean.js",
+      "line": 97,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/deleteTemplate",
+      "url": "/databus/clean_template/:clean_template_id/",
+      "method": "DELETE",
+      "source": "src/services/clean.js",
+      "line": 103,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/getEtlPreview",
+      "url": "/databus/clean_template/etl_preview/",
+      "method": "POST",
+      "source": "src/services/clean.js",
+      "line": 109,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/getTemplateEtlPreview",
+      "url": "/databus/clean_template/:clean_template_id/etl_preview/",
+      "method": "POST",
+      "source": "src/services/clean.js",
+      "line": 115,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "clean/deleteParsing",
+      "url": "/databus/clean/:collector_config_id/destroy_clean/",
+      "method": "DELETE",
+      "source": "src/services/clean.js",
+      "line": 121,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "client-log/getOpenidList",
+      "url": "/tgpa/openid_list/",
+      "method": "GET",
+      "source": "src/services/client-log.ts",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "client-log/getTaskList",
+      "url": "/tgpa/task_list/",
+      "method": "GET",
+      "source": "src/services/client-log.ts",
+      "line": 34,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "client-log/getClientInfo",
+      "url": "/tgpa/client_info/",
+      "method": "GET",
+      "source": "src/services/client-log.ts",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "client-log/syncTask",
+      "url": "/tgpa/task/sync/",
+      "method": "POST",
+      "source": "src/services/client-log.ts",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "client-log/getTaskStatus",
+      "url": "/tgpa/task/status/",
+      "method": "POST",
+      "source": "src/services/client-log.ts",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getStorage",
+      "url": "/databus/storage/cluster_groups/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/globals",
+      "url": "/meta/globals/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 33,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/addCollection",
+      "url": "/databus/collectors/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 38,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/updateCollection",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "PUT",
+      "source": "src/services/collect.js",
+      "line": 43,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/onlyUpdateCollection",
+      "url": "/databus/collectors/:collector_config_id/only_update/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 49,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/fastUpdateCollection",
+      "url": "/databus/collectors/:collector_config_id/fast_update/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 55,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/onlyCreateCollection",
+      "url": "/databus/collectors/only_create/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 61,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/applyItsmTicket",
+      "url": "/databus/collect_itsm/:collector_config_id/apply_itsm_ticket/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 66,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/queryItsmTicket",
+      "url": "/databus/collect_itsm/:collector_config_id/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 71,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/fieldCollection",
+      "url": "/databus/collectors/:collector_config_id/update_or_create_clean_config/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 77,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getEtlPreview",
+      "url": "/databus/collectors/:collector_config_id/etl_preview/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 82,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getCheckTime",
+      "url": "/databus/collectors/:collector_config_id/etl_time/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 87,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/details",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 92,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getCollectList",
+      "url": "/databus/collectors/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 98,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getAllCollectors",
+      "url": "/databus/collectors/list_collectors/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 103,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getCollectorPlugins",
+      "url": "/databus/collector_plugins/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 108,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getCollectStatus",
+      "url": "/databus/collectors/batch_subscription_status/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 113,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/startCollect",
+      "url": "/databus/collectors/:collector_config_id/start/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 119,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/stopCollect",
+      "url": "/databus/collectors/:collector_config_id/stop/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 124,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/deleteCollect",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "DELETE",
+      "source": "src/services/collect.js",
+      "line": 129,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getBizTopo",
+      "url": "/bizs/:bk_biz_id/topo/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 135,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getExtractBizTopo",
+      "url": "/log_extract/strategies/topo/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 140,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getHostByIp",
+      "url": "/bizs/:bk_biz_id/host_instance_by_ip/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 145,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getHostByNode",
+      "url": "/bizs/:bk_biz_id/host_instance_by_node/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 150,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getTemplateTopo",
+      "url": "/bizs/:bk_biz_id/template_topo/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 155,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getHostByTemplate",
+      "url": "/bizs/:bk_biz_id/get_nodes_by_template/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 160,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getIssuedClusterList",
+      "url": "/databus/collectors/:collector_config_id/task_status/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 165,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/retry",
+      "url": "/databus/collectors/:collector_config_id/retry/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 170,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/regexDebug",
+      "url": "/databus/collectors/:collector_id/regex_debug/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 175,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getNodeAgentStatus",
+      "url": "/bizs/:bk_biz_id/list_agent_status/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 184,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getDynamicGroupList",
+      "url": "/bizs/:bk_biz_id/list_dynamic_group/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 189,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getDynamicGroup",
+      "url": "/bizs/:bk_biz_id/get_dynamic_group/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 194,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getPreCheck",
+      "url": "/databus/collectors/pre_check/?bk_biz_id=:bk_biz_id&collector_config_name_en=:collector_config_name_en",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 199,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/createWeWork",
+      "url": "/esb_api/wework/create_chat/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 204,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/runCheck",
+      "url": "/databus/check_collector/run_check_collector/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 210,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getCheckInfos",
+      "url": "/databus/check_collector/get_check_collector_infos/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 216,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/reviewToken",
+      "url": "/databus/collectors/:collector_config_id/report_token/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 222,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getStorageUsage",
+      "url": "/index_set/storage_usage/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 227,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/newCollectList",
+      "url": "/databus/log_access/collector/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 234,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getIndexGroupList",
+      "url": "/index_group/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 241,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/addIndexGroup",
+      "url": "/index_group/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 249,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/updateIndexGroup",
+      "url": "/index_group/:index_set_id/",
+      "method": "PUT",
+      "source": "src/services/collect.js",
+      "line": 256,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/delIndexGroup",
+      "url": "/index_group/:index_set_id/",
+      "method": "DELETE",
+      "source": "src/services/collect.js",
+      "line": 264,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/addIndexSetsToGroup",
+      "url": "/index_group/:index_set_id/add_index_sets/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 272,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/removeIndexSetsFromGroup",
+      "url": "/index_group/:index_set_id/remove_index_sets/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 280,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/collectorFieldEnums",
+      "url": "/databus/log_access/collector_field_enums/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 288,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getCollectorStatus",
+      "url": "/databus/log_access/collector_status/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 295,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getTaskLogList",
+      "url": "/tgpa/task/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 301,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/createCollectionTask",
+      "url": "/tgpa/task/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 307,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getTaskIndexSetId",
+      "url": "/tgpa/task/index_set_id/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 313,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getUserReportList",
+      "url": "/tgpa/report/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 319,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/syncUserReport",
+      "url": "/tgpa/report/sync/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 325,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getFileStatus",
+      "url": "/tgpa/report/file_status/",
+      "method": "POST",
+      "source": "src/services/collect.js",
+      "line": 331,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getSyncRecord",
+      "url": "/tgpa/report/sync_record/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 337,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getTgpaCount",
+      "url": "/tgpa/count/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 343,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "collect/getUsernameList",
+      "url": "/tgpa/task/username_list/",
+      "method": "GET",
+      "source": "src/services/collect.js",
+      "line": 349,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT",
+        "CLEAN",
+        "CLIENT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/create",
+      "url": "/databus/collectors/",
+      "method": "POST",
+      "source": "src/services/container.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/update",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "PUT",
+      "source": "src/services/container.js",
+      "line": 38,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getDetail",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getNameSpace",
+      "url": "/databus/collectors/list_namespace/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 50,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getPodTree",
+      "url": "/databus/collectors/list_topo/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 56,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getNodeLabelList",
+      "url": "/databus/collectors/get_labels/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 62,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getHitResult",
+      "url": "/databus/collectors/match_labels/",
+      "method": "POST",
+      "source": "src/services/container.js",
+      "line": 68,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getWorkLoadType",
+      "url": "/databus/collectors/list_workload_type/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 74,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getWorkLoadName",
+      "url": "/databus/collectors/get_workload/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 80,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getBcsList",
+      "url": "/databus/collectors/list_bcs_clusters/",
+      "method": "GET",
+      "source": "src/services/container.js",
+      "line": 86,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/yamlJudgement",
+      "url": "/databus/collectors/validate_container_config_yaml/",
+      "method": "POST",
+      "source": "src/services/container.js",
+      "line": 92,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/containerConfigsToYaml",
+      "url": "databus/collectors/container_configs_to_yaml/",
+      "method": "POST",
+      "source": "src/services/container.js",
+      "line": 98,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "container/getLabelHitView",
+      "url": "/databus/collectors/preview_containers/",
+      "method": "POST",
+      "source": "src/services/container.js",
+      "line": 104,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "custom/createCustom",
+      "url": "/databus/collectors/custom_create/",
+      "method": "POST",
+      "source": "src/services/custom.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "custom/setCustom",
+      "url": "/databus/collectors/:collector_config_id/custom_update/",
+      "method": "POST",
+      "source": "src/services/custom.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "dashboard/getDashboardDirectoryTree",
+      "url": "/grafana/get_dashboard_directory_tree/",
+      "method": "GET",
+      "source": "src/services/dashboard.js",
+      "line": 2,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "GRAPH",
+        "DASH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "dashboard/createDashboardDirectory",
+      "url": "/grafana/create_dashboard_or_folder/",
+      "method": "POST",
+      "source": "src/services/dashboard.js",
+      "line": 7,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "GRAPH",
+        "DASH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "dashboard/saveToDashboard",
+      "url": "/grafana/save_to_dashboard/",
+      "method": "POST",
+      "source": "src/services/dashboard.js",
+      "line": 12,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "GRAPH",
+        "DASH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "docs/getDocLink",
+      "url": "/get_docs_link/",
+      "method": "GET",
+      "source": "src/services/docs.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "example/getTest",
+      "url": "/api/test/:id/test/",
+      "method": "POST",
+      "source": "src/services/example.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/getStrategyList",
+      "url": "/log_extract/strategies/",
+      "method": "GET",
+      "source": "src/services/extract-manage.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/createStrategy",
+      "url": "/log_extract/strategies/",
+      "method": "POST",
+      "source": "src/services/extract-manage.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/updateStrategy",
+      "url": "/log_extract/strategies/:strategy_id/",
+      "method": "PUT",
+      "source": "src/services/extract-manage.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/deleteStrategy",
+      "url": "/log_extract/strategies/:strategy_id/",
+      "method": "DELETE",
+      "source": "src/services/extract-manage.js",
+      "line": 42,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/getLogExtractLinks",
+      "url": "/log_extract/links/",
+      "method": "GET",
+      "source": "src/services/extract-manage.js",
+      "line": 48,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/getLogExtractLinkDetail",
+      "url": "/log_extract/links/:link_id/",
+      "method": "GET",
+      "source": "src/services/extract-manage.js",
+      "line": 54,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/createLogExtractLink",
+      "url": "/log_extract/links/",
+      "method": "POST",
+      "source": "src/services/extract-manage.js",
+      "line": 60,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/updateLogExtractLink",
+      "url": "/log_extract/links/:link_id/",
+      "method": "PUT",
+      "source": "src/services/extract-manage.js",
+      "line": 66,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract-manage/deleteLogExtractLink",
+      "url": "/log_extract/links/:link_id/",
+      "method": "DELETE",
+      "source": "src/services/extract-manage.js",
+      "line": 72,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getTaskList",
+      "url": "/log_extract/tasks/",
+      "method": "GET",
+      "source": "src/services/extract.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getTaskDetail",
+      "url": "/log_extract/tasks/:id/",
+      "method": "GET",
+      "source": "src/services/extract.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getTopoIpList",
+      "url": "/log_extract/explorer/topo/",
+      "method": "GET",
+      "source": "src/services/extract.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getAvailableExplorerPath",
+      "url": "/log_extract/explorer/strategies/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 43,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getExplorerList",
+      "url": "/log_extract/explorer/list_file/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 49,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/createDownloadTask",
+      "url": "/log_extract/tasks/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 55,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/reDownloadFile",
+      "url": "/log_extract/tasks/recreate/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 61,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/pollingTaskStatus",
+      "url": "/log_extract/tasks/polling/",
+      "method": "GET",
+      "source": "src/services/extract.js",
+      "line": 67,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getDownloadUrl",
+      "url": "/log_extract/tasks/download/",
+      "method": "GET",
+      "source": "src/services/extract.js",
+      "line": 73,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getExtractLinkList",
+      "url": "/log_extract/tasks/link_list/",
+      "method": "GET",
+      "source": "src/services/extract.js",
+      "line": 79,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/trees",
+      "url": "/log_extract/explorer/trees/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 85,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/queryHosts",
+      "url": "/log_extract/explorer/query_hosts/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 91,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/queryHostIdInfos",
+      "url": "/log_extract/explorer/query_host_id_infos/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 97,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "extract/getIpListDisplayName",
+      "url": "/bizs/:bk_biz_id/get_display_name/",
+      "method": "POST",
+      "source": "src/services/extract.js",
+      "line": 102,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "EXTRACT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/getFavorite",
+      "url": "/search/favorite/:id/",
+      "method": "GET",
+      "source": "src/services/favorite.js",
+      "line": 30,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/getFavoriteList",
+      "url": "/search/favorite/",
+      "method": "GET",
+      "source": "src/services/favorite.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/getFavoriteByGroupList",
+      "url": "/search/favorite/list_by_group/",
+      "method": "GET",
+      "source": "src/services/favorite.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/createFavorite",
+      "url": "/search/favorite/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 51,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/updateFavorite",
+      "url": "/search/favorite/:id/",
+      "method": "PUT",
+      "source": "src/services/favorite.js",
+      "line": 58,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/deleteFavorite",
+      "url": "/search/favorite/:favorite_id/",
+      "method": "DELETE",
+      "source": "src/services/favorite.js",
+      "line": 65,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/getGroupList",
+      "url": "/search/favorite_group/",
+      "method": "GET",
+      "source": "src/services/favorite.js",
+      "line": 72,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/createGroup",
+      "url": "/search/favorite_group/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 79,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/updateGroupName",
+      "url": "/search/favorite_group/:group_id/",
+      "method": "PUT",
+      "source": "src/services/favorite.js",
+      "line": 86,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/deleteGroup",
+      "url": "/search/favorite_group/:group_id/",
+      "method": "DELETE",
+      "source": "src/services/favorite.js",
+      "line": 93,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/getSearchFields",
+      "url": "/search/favorite/get_search_fields/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 100,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/getGenerateQuery",
+      "url": "/search/favorite/generate_query/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 107,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/batchFavoriteUpdate",
+      "url": "/search/favorite/batch_update/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 114,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/batchFavoriteDelete",
+      "url": "/search/favorite/batch_delete/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 121,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/groupUpdateOrder",
+      "url": "/search/favorite_group/update_order/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 128,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "favorite/checkKeywords",
+      "url": "/search/favorite/inspect/",
+      "method": "POST",
+      "source": "src/services/favorite.js",
+      "line": 135,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "FAVORITE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "graph-analysis/searchSQL",
+      "url": "/search/index_set/:index_set_id/chart/",
+      "method": "POST",
+      "source": "src/services/graph-analysis.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "GRAPH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "graph-analysis/generateSql",
+      "url": "/search/index_set/:index_set_id/generate_sql/",
+      "method": "POST",
+      "source": "src/services/graph-analysis.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "GRAPH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "graph-analysis/asyncDownload",
+      "url": "/search/index_set/:index_set_id/export_chart_data/",
+      "method": "POST",
+      "source": "src/services/graph-analysis.js",
+      "line": 36,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "GRAPH"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/getGrokList",
+      "url": "/databus/grok/",
+      "method": "GET",
+      "source": "src/services/grok.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/createGrok",
+      "url": "/databus/grok/",
+      "method": "POST",
+      "source": "src/services/grok.js",
+      "line": 34,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/updateGrok",
+      "url": "/databus/grok/:id/",
+      "method": "PUT",
+      "source": "src/services/grok.js",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/deleteGrok",
+      "url": "/databus/grok/:id/",
+      "method": "DELETE",
+      "source": "src/services/grok.js",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/getUpdatedByList",
+      "url": "/databus/grok/updated_by_list/",
+      "method": "GET",
+      "source": "src/services/grok.js",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/debugGrok",
+      "url": "/databus/grok/debug/",
+      "method": "POST",
+      "source": "src/services/grok.js",
+      "line": 58,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "grok/searchGrok",
+      "url": "/databus/grok/search/",
+      "method": "GET",
+      "source": "src/services/grok.js",
+      "line": 64,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLEAN"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "index/getMyProjectList",
+      "url": "/meta/projects/mine/",
+      "method": "GET",
+      "source": "src/services/index.js",
+      "line": 61,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "index/getMySpaceList",
+      "url": "/meta/spaces/mine/",
+      "method": "GET",
+      "source": "src/services/index.js",
+      "line": 66,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "index/frontendEventReport",
+      "url": "/frontend_event/report/",
+      "method": "POST",
+      "source": "src/services/index.js",
+      "line": 70,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/list",
+      "url": "/index_set/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/info",
+      "url": "/index_set/:index_set_id/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 38,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/create",
+      "url": "/index_set/",
+      "method": "POST",
+      "source": "src/services/indexSet.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/update",
+      "url": "/index_set/:index_set_id/",
+      "method": "PUT",
+      "source": "src/services/indexSet.js",
+      "line": 50,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/remove",
+      "url": "/index_set/:index_set_id/",
+      "method": "DELETE",
+      "source": "src/services/indexSet.js",
+      "line": 56,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/index",
+      "url": "/index_set/:index_set_id/index/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 62,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/indexes",
+      "url": "/index_set/:index_set_id/indices/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 68,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/getSpaceByIndexId",
+      "url": "/index_set/:index_set_id/space/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 76,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/createIndex",
+      "url": "/index_set/:index_set_id/index/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 82,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/removeIndex",
+      "url": "/index_set/:index_set_id/index/:index_id/",
+      "method": "POST",
+      "source": "src/services/indexSet.js",
+      "line": 88,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/mark",
+      "url": "/index_set/:index_set_id/mark_favorite/",
+      "method": "POST",
+      "source": "src/services/indexSet.js",
+      "line": 94,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/cancelMark",
+      "url": "/index_set/:index_set_id/cancel_favorite/",
+      "method": "POST",
+      "source": "src/services/indexSet.js",
+      "line": 100,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/getIndexTimes",
+      "url": "/admin/index_set/:index_set_id/history/date_histogram/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 106,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/getIndexFrequency",
+      "url": "/admin/index_set/:index_set_id/history/user_terms/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 112,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/getIndexSpent",
+      "url": "/admin/index_set/:index_set_id/history/duration_terms/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 118,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "indexSet/getIndexHistory",
+      "url": "/admin/index_set/:index_set_id/history/",
+      "method": "GET",
+      "source": "src/services/indexSet.js",
+      "line": 124,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/trees",
+      "url": "/ipchooser/topo/trees/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/queryHosts",
+      "url": "/ipchooser/topo/query_hosts/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 38,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/queryPath",
+      "url": "/ipchooser/topo/query_path/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/agentStatistics",
+      "url": "/ipchooser/topo/agent_statistics/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 50,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/queryHostIdInfos",
+      "url": "/ipchooser/topo/query_host_id_infos/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 56,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/details",
+      "url": "/ipchooser/host/details/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 62,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/check",
+      "url": "/ipchooser/host/check/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 68,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/globalConfig",
+      "url": "/ipchooser/config/global/",
+      "method": "GET",
+      "source": "src/services/ip-chooser.js",
+      "line": 74,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/getConfig",
+      "url": "/ipchooser/config/batch_get/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 80,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/updateConfig",
+      "url": "/ipchooser/config/update_config/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 86,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/dynamicGroups",
+      "url": "/ipchooser/dynamic_group/groups/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 92,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/executeDynamicGroup",
+      "url": "/ipchooser/dynamic_group/execute/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 98,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/groupAgentStatistics",
+      "url": "/ipchooser/dynamic_group/agent_statistics/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 104,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/templates",
+      "url": "/ipchooser/template/templates/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 110,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/templateNodes",
+      "url": "/ipchooser/template/nodes/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 116,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/templateHosts",
+      "url": "/ipchooser/template/hosts/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 122,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "ip-chooser/templateAgentStatistics",
+      "url": "/ipchooser/template/agent_statistics/",
+      "method": "POST",
+      "source": "src/services/ip-chooser.js",
+      "line": 128,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/getLinkList",
+      "url": "/databus/data_link/",
+      "method": "GET",
+      "source": "src/services/link-configuration.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/getLinkDetail",
+      "url": "/databus/data_link/:data_link_id/",
+      "method": "GET",
+      "source": "src/services/link-configuration.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/createLink",
+      "url": "/databus/data_link/",
+      "method": "POST",
+      "source": "src/services/link-configuration.js",
+      "line": 42,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/updateLink",
+      "url": "/databus/data_link/:data_link_id/",
+      "method": "PUT",
+      "source": "src/services/link-configuration.js",
+      "line": 47,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/deleteLink",
+      "url": "/databus/data_link/:data_link_id/",
+      "method": "DELETE",
+      "source": "src/services/link-configuration.js",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/getClusterList",
+      "url": "/databus/data_link/get_cluster_list/",
+      "method": "GET",
+      "source": "src/services/link-configuration.js",
+      "line": 58,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "link-configuration/getSearchObjectAttribute",
+      "url": "/databus/collectors/search_object_attribute/",
+      "method": "GET",
+      "source": "src/services/link-configuration.js",
+      "line": 63,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/getConfig",
+      "url": "/clustering_config/:index_set_id/config/",
+      "method": "GET",
+      "source": "src/services/log-clustering.ts",
+      "line": 156,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/getDefaultConfig",
+      "url": "/clustering_config/default_config/",
+      "method": "GET",
+      "source": "src/services/log-clustering.ts",
+      "line": 161,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/debug",
+      "url": "/clustering_config/debug/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 166,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/sampleLog",
+      "url": "/clustering_config/:index_set_id/sample_log/",
+      "method": "GET",
+      "source": "src/services/log-clustering.ts",
+      "line": 171,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/clusterSearch",
+      "url": "/pattern/:index_set_id/search/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 193,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/closeClean",
+      "url": "/databus/collectors/:collector_config_id/close_clean/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 198,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/updateStrategies",
+      "url": "/clustering_monitor/:index_set_id/update_strategies/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 203,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/getFingerLabels",
+      "url": "/pattern/:index_set_id/labels/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 208,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/updateNewClsStrategy",
+      "url": "/clustering_monitor/:index_set_id/update_new_cls_strategy/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 213,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/checkRegexp",
+      "url": "/clustering_config/check_regexp/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 218,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/setRemark",
+      "url": "/pattern/:index_set_id/remark/ ",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 224,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/updateRemark",
+      "url": "/pattern/:index_set_id/update_remark/ ",
+      "method": "PUT",
+      "source": "src/services/log-clustering.ts",
+      "line": 230,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/deleteRemark",
+      "url": "/pattern/:index_set_id/delete_remark/ ",
+      "method": "DELETE",
+      "source": "src/services/log-clustering.ts",
+      "line": 236,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/setOwner",
+      "url": "/pattern/:index_set_id/owner/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 242,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/getOwnerList",
+      "url": "/pattern/:index_set_id/list_owners/",
+      "method": "GET",
+      "source": "src/services/log-clustering.ts",
+      "line": 248,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/updateInitGroup",
+      "url": "/pattern/:index_set_id/group_fields/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 254,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/ruleTemplate",
+      "url": "/regex_template/?space_uid=:space_uid",
+      "method": "GET",
+      "source": "src/services/log-clustering.ts",
+      "line": 270,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/createTemplate",
+      "url": "/regex_template/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 276,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/updateTemplateName",
+      "url": "/regex_template/:regex_template_id/",
+      "method": "PATCH",
+      "source": "src/services/log-clustering.ts",
+      "line": 282,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/deleteTemplate",
+      "url": "/regex_template/:regex_template_id/",
+      "method": "DELETE",
+      "source": "src/services/log-clustering.ts",
+      "line": 288,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/updatePatternStrategy",
+      "url": "/pattern/:index_set_id/pattern_strategy/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 294,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/placeholderDistribution",
+      "url": "/pattern/:index_set_id/placeholder_distribution/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 300,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/placeholderTrend",
+      "url": "/pattern/:index_set_id/placeholder_trend/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 306,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "log-clustering/placeholderSamples",
+      "url": "/pattern/:index_set_id/placeholder_samples/",
+      "method": "POST",
+      "source": "src/services/log-clustering.ts",
+      "line": 312,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "CLUSTER"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/getDesensitize",
+      "url": "desensitize/rule/:rule_id/",
+      "method": "GET",
+      "source": "src/services/masking.js",
+      "line": 30,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/desensitizeDebug",
+      "url": "/desensitize/rule/debug/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/getMaskingConfig",
+      "url": "/index_set/:index_set_id/desensitize/config/retrieve/",
+      "method": "GET",
+      "source": "src/services/masking.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/getMaskingSearchStr",
+      "url": "/search/index_set/:index_set_id/search/original/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 51,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/getConfigPreview",
+      "url": "/desensitize/rule/preview/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 58,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/matchMaskingRule",
+      "url": "/desensitize/rule/match/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 65,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/getMaskingRuleList",
+      "url": "/desensitize/rule/?space_uid=:space_uid&rule_type=:rule_type",
+      "method": "GET",
+      "source": "src/services/masking.js",
+      "line": 73,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/deleteRule",
+      "url": "/desensitize/rule/:rule_id/",
+      "method": "DELETE",
+      "source": "src/services/masking.js",
+      "line": 81,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/startDesensitize",
+      "url": "/desensitize/rule/:rule_id/start/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 88,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/stopDesensitize",
+      "url": "/desensitize/rule/:rule_id/stop/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 95,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/updateDesensitize",
+      "url": "/desensitize/rule/:rule_id/",
+      "method": "PUT",
+      "source": "src/services/masking.js",
+      "line": 102,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/createDesensitize",
+      "url": "/desensitize/rule/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 109,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/createDesensitizeConfig",
+      "url": "/index_set/:index_set_id/desensitize/config/create/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 116,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/updateDesensitizeConfig",
+      "url": "/index_set/:index_set_id/desensitize/config/update/",
+      "method": "PUT",
+      "source": "src/services/masking.js",
+      "line": 123,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/deleteDesensitizeConfig",
+      "url": "/index_set/:index_set_id/desensitize/config/delete/",
+      "method": "DELETE",
+      "source": "src/services/masking.js",
+      "line": 130,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "masking/getDesensitizeState",
+      "url": "/index_set/desensitize/config/state/",
+      "method": "POST",
+      "source": "src/services/masking.js",
+      "line": 137,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "MASK"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/type",
+      "url": "/meta/msg_type/",
+      "method": "GET",
+      "source": "src/services/meta.js",
+      "line": 30,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/language",
+      "url": "/meta/language/",
+      "method": "GET",
+      "source": "src/services/meta.js",
+      "line": 36,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/updateLanguage",
+      "url": "/meta/language/",
+      "method": "POST",
+      "source": "src/services/meta.js",
+      "line": 42,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/scenario",
+      "url": "/meta/scenario/",
+      "method": "GET",
+      "source": "src/services/meta.js",
+      "line": 48,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/menu",
+      "url": "/meta/menu/",
+      "method": "GET",
+      "source": "src/services/meta.js",
+      "line": 54,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/getMaintainerApi",
+      "url": "/meta/biz_maintainer/",
+      "method": "GET",
+      "source": "src/services/meta.js",
+      "line": 60,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/getUserGuide",
+      "url": "/meta/user_guide/",
+      "method": "GET",
+      "source": "src/services/meta.js",
+      "line": 66,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "meta/updateUserGuide",
+      "url": "/meta/update_user_guide/",
+      "method": "POST",
+      "source": "src/services/meta.js",
+      "line": 72,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "migrate/getUpgradeList",
+      "url": "/upgrade_record/",
+      "method": "GET",
+      "source": "src/services/migrate.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "migrate/getTaskLog",
+      "url": "/upgrade_record/:bkdata_data_id/task_log/",
+      "method": "GET",
+      "source": "src/services/migrate.js",
+      "line": 34,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "migrate/startTask",
+      "url": "/upgrade_record/start_task/",
+      "method": "POST",
+      "source": "src/services/migrate.js",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "migrate/getIndexInfo",
+      "url": "/upgrade_record/:bkdata_data_id/index_info/",
+      "method": "GET",
+      "source": "src/services/migrate.js",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "migrate/setIndexInfo",
+      "url": "/upgrade_record/:bkdata_data_id/set_index_date/",
+      "method": "POST",
+      "source": "src/services/migrate.js",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/list",
+      "url": "/monitor/policy/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/create",
+      "url": "/monitor/policy/",
+      "method": "POST",
+      "source": "src/services/monitor.js",
+      "line": 38,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/remove",
+      "url": "/monitor/policy/:policy_id/",
+      "method": "DELETE",
+      "source": "src/services/monitor.js",
+      "line": 44,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/start",
+      "url": "/monitor/policy/:policy_id/start/",
+      "method": "POST",
+      "source": "src/services/monitor.js",
+      "line": 50,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/stop",
+      "url": "/monitor/policy/:policy_id/stop/",
+      "method": "POST",
+      "source": "src/services/monitor.js",
+      "line": 56,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/updata",
+      "url": "/monitor/policy/:policy_id/",
+      "method": "PUT",
+      "source": "src/services/monitor.js",
+      "line": 62,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/particulars",
+      "url": "/monitor/policy/:policy_id/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 68,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/type",
+      "url": "/monitor/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 74,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/levels",
+      "url": "/monitor/alarm/levels/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 80,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/alarm",
+      "url": "/monitor/alarm/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 86,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/shields",
+      "url": "/monitor/shields/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 92,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/shieldsType",
+      "url": "/monitor/shields/type/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 98,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/addShields",
+      "url": "/monitor/shields/",
+      "method": "POST",
+      "source": "src/services/monitor.js",
+      "line": 104,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/removeShields",
+      "url": "/monitor/shields/:shield_id/",
+      "method": "DELETE",
+      "source": "src/services/monitor.js",
+      "line": 110,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/shieldsInfo",
+      "url": "/monitor/shields/:shield_id/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 116,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/updateShields",
+      "url": "/monitor/shields/:shield_id/",
+      "method": "PUT",
+      "source": "src/services/monitor.js",
+      "line": 122,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "monitor/index",
+      "url": "/monitor/index_set/",
+      "method": "GET",
+      "source": "src/services/monitor.js",
+      "line": 128,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "new-report/getExistReports",
+      "url": "/report/get_reports/",
+      "method": "GET",
+      "source": "src/services/new-report.ts",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "REPORT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "new-report/sendReport",
+      "url": "/report/send/",
+      "method": "POST",
+      "source": "src/services/new-report.ts",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "REPORT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "new-report/createOrUpdateReport",
+      "url": "/report/create_or_update/",
+      "method": "POST",
+      "source": "src/services/new-report.ts",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "REPORT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "new-report/getVariables",
+      "url": "/report/get_variables/",
+      "method": "GET",
+      "source": "src/services/new-report.ts",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "REPORT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "particulars/detailsList",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "GET",
+      "source": "src/services/particulars.js",
+      "line": 31,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "particulars/collectList",
+      "url": "/databus/collectors/:collector_config_id/subscription_status/",
+      "method": "GET",
+      "source": "src/services/particulars.js",
+      "line": 36,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "particulars/retryList",
+      "url": "/databus/collectors/:collector_config_id/subscription_run/",
+      "method": "POST",
+      "source": "src/services/particulars.js",
+      "line": 41,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "particulars/dataList",
+      "url": "/esb/databus/collectors/:collector_config_id/tail/",
+      "method": "GET",
+      "source": "src/services/particulars.js",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "COLLECT"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "plugins/models",
+      "url": "/api/plugins/smart_monitor/models/",
+      "method": "GET",
+      "source": "src/services/plugins.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "project/getMyProjectList",
+      "url": "/api/test/:id/test/",
+      "method": "GET",
+      "source": "src/services/project.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "result-tables/list",
+      "url": "/result_table/",
+      "method": "GET",
+      "source": "src/services/result-tables.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "result-tables/traceMatchList",
+      "url": "/result_table/trace_fields_match/",
+      "method": "POST",
+      "source": "src/services/result-tables.js",
+      "line": 37,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "result-tables/info",
+      "url": "/result_table/:result_table_id/",
+      "method": "GET",
+      "source": "src/services/result-tables.js",
+      "line": 42,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "result-tables/adapt",
+      "url": "/result_table/adapt/",
+      "method": "POST",
+      "source": "src/services/result-tables.js",
+      "line": 47,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "INDEX"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getIndexSetList",
+      "url": "/search/index_set/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 64,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getLogTableHead",
+      "url": "/search/index_set/:index_set_id/fields/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 69,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getLogTableList",
+      "url": "/search/index_set/:index_set_id/search/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 127,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getLogChartList",
+      "url": "/search/index_set/:index_set_id/aggs/date_histogram/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 144,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getFilterBiz",
+      "url": "/bizs/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 149,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getIpBusinessList",
+      "url": "/search/index_set/:index_set_id/bizs/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 154,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getIpTree",
+      "url": "/bizs/:bk_biz_id/topo/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 158,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getOperators",
+      "url": "/search/index_set/operators/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 162,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getCloudAreaList",
+      "url": "/search/index_set/$index_set_id/:tailf/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 166,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/downloadLog",
+      "url": "/search/index_set/:index_set_id/export/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 171,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/quickDownload",
+      "url": "/search/index_set/:index_set_id/quick_export/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 175,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/unionDownloadLog",
+      "url": "/search/index_set/union_search/export/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 179,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/exportAsync",
+      "url": "/search/index_set/:index_set_id/async_export/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 183,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/unionExportAsync",
+      "url": "/search/index_set/union_async_export/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 187,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getRealTimeLog",
+      "url": "/search/index_set/:index_set_id/tail_f/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 191,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getContentLog",
+      "url": "/search/index_set/:index_set_id/context/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 195,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/saveTitleInfo",
+      "url": "/search/index_set/:index_set_id/config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 199,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getRetrieveFavorite",
+      "url": "/search/favorite/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 203,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/postRetrieveFavorite",
+      "url": "/search/favorite/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 207,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/deleteRetrieveFavorite",
+      "url": "/search/favorite/:id/",
+      "method": "DELETE",
+      "source": "src/services/retrieve.ts",
+      "line": 211,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/postFieldsConfig",
+      "url": "/search/index_set/config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 215,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getWebConsoleUrl",
+      "url": "/search/index_set/:index_set_id/bcs_web_console/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 219,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSearchHistory",
+      "url": "/search/index_set/:index_set_id/history/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 223,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getExportHistoryList",
+      "url": "/search/index_set/:index_set_id/export_history/?bk_biz_id=:bk_biz_id&page=:page&pagesize=:pagesize&show_all=:show_all&start_time=:start_time&end_time=:end_time",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 227,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getFieldsListConfig",
+      "url": "/search/index_set/list_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 231,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/createFieldsConfig",
+      "url": "/search/index_set/create_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 235,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/updateFieldsConfig",
+      "url": "/search/index_set/update_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 239,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/deleteFieldsConfig",
+      "url": "/search/index_set/delete_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 243,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getFieldsConfigByContextLog",
+      "url": "/search/index_set/:index_set_id/retrieve_config/?config_id=:config_id",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 247,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getAggsTerms",
+      "url": "/search/index_set/:index_set_id/aggs/terms/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 251,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/fieldFetchTopList",
+      "url": "/field/index_set/fetch_topk_list/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 256,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/fieldStatisticsInfo",
+      "url": "/field/index_set/statistics/info/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 261,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/fieldStatisticsTotal",
+      "url": "/field/index_set/statistics/total/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 266,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/fieldStatisticsGraph",
+      "url": "/field/index_set/statistics/graph/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 271,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/fieldDistinctCount",
+      "url": "/field/index_set/fetch_distinct_count_list/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 276,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/userGroup",
+      "url": "/clustering_monitor/search_user_groups/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 312,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/normalStrategy",
+      "url": "/clustering_monitor/:index_set_id/normal_strategy/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 317,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/newClsStrategy",
+      "url": "/clustering_monitor/:index_set_id/new_cls_strategy/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 322,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getClusteringInfo",
+      "url": "/clustering_monitor/:index_set_id/get_strategy/?strategy_type=:strategy_type",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 335,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/deleteClusteringInfo",
+      "url": "/clustering_monitor/:index_set_id/",
+      "method": "DELETE",
+      "source": "src/services/retrieve.ts",
+      "line": 340,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/createClusteringConfig",
+      "url": "/clustering_config/:index_set_id/access/create/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 345,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/updateClusteringConfig",
+      "url": "/clustering_config/:index_set_id/access/update/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 350,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getClusteringConfigStatus",
+      "url": "/clustering_config/:index_set_id/access/status/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 370,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/updateUserFiledTableConfig",
+      "url": "/search/index_set/user_custom_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 375,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/generateQueryString",
+      "url": "/search/index_set/generate_querystring/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 381,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/setIndexSetCustomConfig",
+      "url": "/search/index_set/custom_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 386,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getProxyHost",
+      "url": "/databus/collectors/proxy_host_info/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 391,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/requestGrepResult",
+      "url": "/search/index_set/$index_set_id/grep_query/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 399,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/createOrUpdateToken",
+      "url": "/share/create_or_update_token/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 404,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getShareParams",
+      "url": "share/get_share_params/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 409,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getGrepResultTotal",
+      "url": "/search/index_set/:index_set_id/grep_query/total/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 417,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getIndexSetDataByDataId",
+      "url": "/index_set/query_by_dataid/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 428,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/updateFieldsAlias",
+      "url": "/search/index_set/:index_set_id/alias_settings/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 435,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneConfigs",
+      "url": "/search/scene/scenes/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 441,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneDimensionValues",
+      "url": "/search/scene/dimension_values/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 447,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneFields",
+      "url": "/search/scene/fields/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 453,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneDateHistogram",
+      "url": "/search/scene/aggs/date_histogram/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 459,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneAggsTerms",
+      "url": "/search/scene/aggs/terms/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 465,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneFieldFetchTopList",
+      "url": "/search/scene/field/fetch_topk_list/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 471,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneFieldFetchValueList",
+      "url": "/search/scene/field/fetch_value_list/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 477,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneFieldStatisticsInfo",
+      "url": "/search/scene/field/statistics/info/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 483,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneFieldStatisticsTotal",
+      "url": "/search/scene/field/statistics/total/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 489,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneFieldStatisticsGraph",
+      "url": "/search/scene/field/statistics/graph/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 495,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneSearchHistory",
+      "url": "/search/scene/history/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 501,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneExportHistory",
+      "url": "/search/scene/export/history/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 507,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneExport",
+      "url": "/search/scene/export/sample/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 513,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/listSceneFieldCandidates",
+      "url": "/search/scene/list_field_candidates/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 519,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneAsyncExport",
+      "url": "/search/scene/export/async/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 525,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneQuickExport",
+      "url": "/search/scene/export/quick/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 531,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/getSceneUserCustomConfig",
+      "url": "/search/scene/user_custom_config/",
+      "method": "GET",
+      "source": "src/services/retrieve.ts",
+      "line": 537,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/sceneFieldsConfig",
+      "url": "/search/scene/user_custom_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 543,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/sceneListConfig",
+      "url": "/search/scene/list_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 549,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/sceneCreateConfig",
+      "url": "/search/scene/create_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 555,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/sceneUpdateConfig",
+      "url": "/search/scene/update_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 561,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/sceneDeleteConfig",
+      "url": "/search/scene/delete_config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 567,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "retrieve/sceneApplyFieldsConfig",
+      "url": "/search/scene/config/",
+      "method": "POST",
+      "source": "src/services/retrieve.ts",
+      "line": 573,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY",
+        "SCENE",
+        "RESULT",
+        "FIELDS",
+        "RELATED",
+        "GREP",
+        "CLUSTER",
+        "GRAPH",
+        "FAVORITE",
+        "EXPORT",
+        "INTEGRATION"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/list",
+      "url": "/databus/storage/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 31,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/logList",
+      "url": "/databus/storage/log_cluster/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 35,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/scenario",
+      "url": "/meta/scenario/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/create",
+      "url": "/databus/storage/?bk_biz_id=:bk_biz_id",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 45,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getProperty",
+      "url": "/bizs/get_property/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 50,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/deleteEs",
+      "url": "/databus/storage/:cluster_id/?bk_biz_id=:bk_biz_id",
+      "method": "DELETE",
+      "source": "src/services/source.js",
+      "line": 55,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/remove",
+      "url": "/source/:source_id/",
+      "method": "DELETE",
+      "source": "src/services/source.js",
+      "line": 60,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/update",
+      "url": "/databus/storage/:cluster_id/?bk_biz_id=:bk_biz_id",
+      "method": "PUT",
+      "source": "src/services/source.js",
+      "line": 65,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/updateVisibleConfig",
+      "url": "/databus/storage/:cluster_id/visible_config/",
+      "method": "PUT",
+      "source": "src/services/source.js",
+      "line": 71,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/info",
+      "url": "/databus/storage/:cluster_id/?bk_biz_id=:bk_biz_id",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 76,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/connectivityDetect",
+      "url": "/esb/databus/storage/connectivity_detect/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 81,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getNodeAttrs",
+      "url": "/databus/storage/node_attrs/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 87,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/connectionStatus",
+      "url": "/databus/storage/batch_connectivity_detect/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 92,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getCollectList",
+      "url": "/databus/collectors/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 97,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getCollectStatus",
+      "url": "/databus/collectors/batch_subscription_status/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 104,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/createCollection",
+      "url": "/databus/storage/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 109,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/deleteCollection",
+      "url": "/collectors/:collector_config_id/",
+      "method": "DELETE",
+      "source": "src/services/source.js",
+      "line": 113,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/startCollection",
+      "url": "/collectors/:collector_config_id/start/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 117,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/stopCollection",
+      "url": "/collectors/:collector_config_id/stop/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 121,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getIssuedClusterList",
+      "url": "/databus/collectors/:collector_config_id/task_status/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 126,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/detailsList",
+      "url": "/databus/collectors/:collector_config_id/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 135,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getIndexes",
+      "url": "/databus/collectors/:collector_config_id/indices_info/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 141,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/collectList",
+      "url": "/databus/collectors/:collector_config_id/subscription_status/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 146,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/retryList",
+      "url": "/databus/collectors/:collector_config_id/retry/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 151,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/dataList",
+      "url": "/esb/databus/collectors/:collector_config_id/tail/",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 156,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/issuedRetry",
+      "url": "/databus/collectors/:collector_config_id/subscription_run/",
+      "method": "POST",
+      "source": "src/services/source.js",
+      "line": 162,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "source/getEsList",
+      "url": "/databus/storage/cluster_groups",
+      "method": "GET",
+      "source": "src/services/source.js",
+      "line": 168,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "SOURCE"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionSearch",
+      "url": "/search/index_set/union_search/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 28,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionMapping",
+      "url": "/search/index_set/union_search/fields/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 34,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionDateHistogram",
+      "url": "/search/index_set/aggs/union_search/date_histogram/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 40,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionExport",
+      "url": "/search/index_set/union_search/export/",
+      "method": "GET",
+      "source": "src/services/union-search.js",
+      "line": 46,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionExportHistory",
+      "url": "/search/index_set/union_search/export_history/?bk_biz_id=:bk_biz_id&page=:page&pagesize=:pagesize&show_all=:show_all&index_set_ids=:index_set_ids&start_time=:start_time&end_time=:end_time",
+      "method": "GET",
+      "source": "src/services/union-search.js",
+      "line": 52,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionSearchHistory",
+      "url": "/search/index_set/union_search/history/?index_set_ids=:index_set_ids",
+      "method": "GET",
+      "source": "src/services/union-search.js",
+      "line": 58,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionLabelList",
+      "url": "/index_set/tag/list/",
+      "method": "GET",
+      "source": "src/services/union-search.js",
+      "line": 64,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionCreateLabel",
+      "url": "/index_set/tag/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 70,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionAddLabel",
+      "url": "/index_set/:index_set_id/tag/add/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 76,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionDeleteLabel",
+      "url": "/index_set/:index_set_id/tag/delete/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 82,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionCreateFavorite",
+      "url": "/search/favorite_union/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 88,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionDeleteFavorite",
+      "url": "/search/favorite_union/:favorite_union_id/",
+      "method": "DELETE",
+      "source": "src/services/union-search.js",
+      "line": 94,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionFavoriteList",
+      "url": "/search/favorite_union/?space_uid=:space_uid",
+      "method": "GET",
+      "source": "src/services/union-search.js",
+      "line": 100,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionHistoryList",
+      "url": "/search/index_set/option/history/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 106,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionDeleteHistory",
+      "url": "/search/index_set/option/history/delete/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 112,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "union-search/unionTerms",
+      "url": "/search/index_set/aggs/union_search/terms/",
+      "method": "POST",
+      "source": "src/services/union-search.js",
+      "line": 118,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "QUERY"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "userInfo/getUserInfo",
+      "url": "/api/user/",
+      "method": "GET",
+      "source": "src/services/userInfo.js",
+      "line": 27,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP",
+        "SHARED"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    },
+    {
+      "id": "userInfo/getUsername",
+      "url": "/meta/mine/",
+      "method": "GET",
+      "source": "src/services/userInfo.js",
+      "line": 32,
+      "status": "声明已提取；是否被业务使用需结合模块引用，非接口实测",
+      "modules": [
+        "APP",
+        "SHARED"
+      ],
+      "mapping_note": "按服务声明归属关联；未映射的辅助/历史声明保留为待确认，不计作已验证功能"
+    }
+  ]
+}

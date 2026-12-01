@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "mode": "mock",
+  "baseURL": "http://appdev.woa.com:8011",
+  "cases": [
+    "../assets/architecture-chema/cases/COLLECT-001.yaml"
+  ],
+  "legacyMock": "../assets/architecture-chema/mock/manage-log-collection",
+  "entryOverride": "/#/manage/log-collection/collection-item/list?bizId=5000140&spaceUid=bkcc__5000140",
+  "apiPrefixes": [
+    "/api/",
+    "/search/",
+    "/field/",
+    "/clustering",
+    "/bizs/",
+    "/databus/",
+    "/share/",
+    "/index_set/",
+    "/alert",
+    "/rest/",
+    "/query-api/",
+    "/apm/",
+    "/fta/",
+    "/weixin/",
+    "/version_log/",
+    "/calendars/",
+    "/favorite"
+  ]
+}

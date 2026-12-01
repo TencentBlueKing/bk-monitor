@@ -1,0 +1,75 @@
+# Tencent is pleased to support the open source community by making
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+# Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+# License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+# ---------------------------------------------------
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+# documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+# the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+# to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+# the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+# THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+# CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+# IN THE SOFTWARE.
+
+# Figma: https://www.figma.com/design/6svn8qMKtyWG5Xp8DDnG1d/管理?node-id=85-11168
+id: PR-008
+title: 详情切换高级设置 Tab 展示原始日志等配置
+priority: P1
+engine: playwright
+sources:
+  - kind: requirement
+    ref: https://github.com/xintaoLi/bk-monitor/pull/1
+    section: clean-template
+  - kind: authoritative-doc
+    path: src/views/manage-v2/log-clean/clean-template/detail-slider.tsx
+entry:
+  path: "/manage/clean-templates/list"
+preconditions:
+  - type: environment
+    name: AAFE_E2E_BASE_URL
+    description: 被测日志平台环境可访问且已登录
+    required: false
+steps:
+  - action: navigate
+    target: entry
+  - action: wait
+    target: load
+  - action: wait
+    target: visible
+    value: 'button.template-name >> nth=0'
+  - action: tap
+    target: 'button.template-name >> nth=0'
+  - action: wait
+    target: visible
+    value: '.clean-template-detail-slider >> text=清洗模板详情'
+  - action: tap
+    target: '.detail-tabs >> text=高级设置'
+  - action: wait
+    target: visible
+    value: '.setting-card >> text=原始日志'
+assertions:
+  - id: assert-original
+    check: dom-exists
+    selector: '.setting-card >> text=原始日志'
+    expect: 原始日志配置可见
+    policy: primary
+  - id: assert-time
+    check: dom-exists
+    selector: 'text=指定日志时间'
+    expect: 指定日志时间可见
+    policy: primary
+  - id: assert-fail
+    check: dom-exists
+    selector: 'text=失败日志'
+    expect: 失败日志配置可见
+    policy: primary
+  - id: assert-path
+    check: dom-exists
+    selector: 'text=路径元数据'
+    expect: 路径元数据可见
+    policy: primary

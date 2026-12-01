@@ -1,0 +1,16 @@
+sequenceDiagram
+  participant U as 用户
+  participant P as TaskCreate
+  participant F as 文本过滤与文件预览组件
+  participant A as HTTP
+  participant R as Router
+  U->>P: handleSubmit
+  P->>F: 读取选中文件、过滤及预览状态
+  P->>A: extract/createDownloadTask(data)
+  alt 成功
+    A-->>P: resolve
+    P->>R: goToHome / log-extract-task
+  else 失败
+    A-->>P: reject
+    P->>P: 解除 loading，保留可修正状态
+  end
