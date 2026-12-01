@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "git-code-get-token": {
+      "type": "http",
+      "url": "${BKLOG_COOKIE_MCP_URL}",
+      "headers": {
+        "X-Cookie-Provider-Token": "${BKLOG_COOKIE_PROVIDER_TOKEN}"
+      }
+    }
+  }
+}

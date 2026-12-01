@@ -52,10 +52,9 @@
     cursor: pointer;
     background: var(--bklog-surface);
 
-      &:hover {
-        color: var(--bklog-text-inverse);
-        background: color-mix(in srgb, var(--bklog-brand-primary) 32%, var(--bklog-navigation-selector-surface));
-      }
+    &:hover {
+      color: var(--bklog-text-inverse);
+      background: color-mix(in srgb, var(--bklog-brand-primary) 32%, var(--bklog-navigation-selector-surface));
     }
   }
 </style>

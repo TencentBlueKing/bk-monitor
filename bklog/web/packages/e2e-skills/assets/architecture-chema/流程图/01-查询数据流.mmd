@@ -1,0 +1,10 @@
+flowchart LR
+  U["URL / 本地配置 / 用户操作"] --> P["use-app-init 恢复上下文"]
+  P --> S["Store indexItem / spaceUid / indexId"]
+  S --> Q["buildRetrieveParams"]
+  Q --> A["requestIndexSetQueryAction"]
+  A --> W["retrieveSearchWorkerService.searchStream"]
+  W --> R["分批行数据与查询元信息"]
+  R --> V["Store 结果状态 / 行缓存 / 日志渲染"]
+  S --> T["TREND_GRAPH_SEARCH 与统计请求"]
+  T --> C["趋势展示"]

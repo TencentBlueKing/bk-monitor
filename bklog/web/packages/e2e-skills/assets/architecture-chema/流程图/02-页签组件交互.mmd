@@ -1,0 +1,16 @@
+sequenceDiagram
+  participant T as SearchResultTab
+  participant V as V3ResultContainer
+  participant R as Router
+  participant S as Store
+  participant H as RetrieveHelper
+  T->>V: on-input / handleTabChange
+  V->>R: debounceUpdateTabValue / replace
+  Note over V,R: 写入 tab；离开聚类清除 clusterParams
+  opt triggerTrend 为真
+    V->>S: dispatch requestIndexSetQuery
+    V->>H: 延时触发 TREND_GRAPH_SEARCH
+  end
+  R-->>V: route.query.tab 更新
+  V->>V: renderTabContent 选择结果组件
+  Note over V,H: 卸载取消 debounce 和趋势定时器

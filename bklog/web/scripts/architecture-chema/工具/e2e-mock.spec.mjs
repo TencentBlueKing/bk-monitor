@@ -18,21 +18,5 @@
  * IN THE SOFTWARE.
  */
 
-import { expect, test } from '@playwright/test';
-
-import { installMockRoutes, loadMockScene } from './load-mock-scene.mjs';
-
-test('retrieve mock e2e without remote token', async ({ page }) => {
-  const scene = await loadMockScene({
-    scene: process.env.BKLOG_MOCK_SCENE || 'retrieve-16176',
-    baseUrl: process.env.BKLOG_MOCK_BASE_URL,
-  });
-  await page.context().addCookies([
-    { name: 'bk_token', value: 'mock-e2e', url: scene.baseUrl },
-  ]);
-  await installMockRoutes(page, scene);
-  await page.goto(scene.entryUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await expect(page.locator('.v3-bklog-root')).toBeVisible({ timeout: 60000 });
-  await expect(page.locator('.search-bar-row')).toBeVisible();
-  await expect(page.locator('.v3-bklog-toolbar')).toBeVisible();
-});
+/** Compat entry → packages/e2e-skills mock-runner (e2e-mock.spec.mjs). Prefer: npm run e2e:* / bklog-e2e. */
+import '../../../packages/e2e-skills/lib/mock-runner/e2e-mock.spec.mjs';

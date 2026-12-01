@@ -1,0 +1,10 @@
+version: 1
+id: BKOP-REPLACE-WITH-TAPD-CASE
+module: RESULT
+priority: P0
+title: 根据 TAPD 填写实际操作和可观测结果
+steps:
+  - action: goto
+assertions:
+  - check: visible
+    selector: REPLACE_WITH_VERIFIED_SELECTOR

@@ -1,0 +1,6 @@
+---
+description: BKLog 自测时区分 BKOP MCP 认证与本地 Mock，并使用可执行 YAML 断言。
+alwaysApply: false
+---
+
+用户请求自测或当前任务需要 UI 回归时，加载 `.agents/skills/bklog-e2e/SKILL.md`。在线先从 TAPD 确定具体目标，再按 MCP 实时契约获取或复用登录态；Mock 不取 Token。API 未匹配应失败，测试要证明控件和状态变化。只根据实际执行结果报告通过，不用合成页面替代产品验证。不分析或修改 packages/web-v1，不自动提交、上传、回填。

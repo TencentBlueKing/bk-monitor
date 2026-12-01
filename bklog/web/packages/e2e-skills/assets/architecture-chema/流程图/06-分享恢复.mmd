@@ -1,0 +1,18 @@
+sequenceDiagram
+  participant P as Share 页面
+  participant A as HTTP
+  participant S as Store
+  participant R as Router
+  alt 缺少 linkId
+    P->>R: name=retrieve
+  else 存在 token
+    P->>A: retrieve/getShareParams(token)
+    A-->>P: result / data.store / data.route
+    alt result 成功
+      P->>S: updateStorage / updateIndexItem
+      P->>S: 更新空间及字段配置
+      P->>R: push(data.route)
+    else 失败
+      P->>P: 显示解析失败信息
+    end
+  end

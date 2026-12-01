@@ -18,20 +18,5 @@
  * IN THE SOFTWARE.
  */
 
-import { expect, test as base } from '@playwright/test';
-
-import { installMockRoutes, loadMockScene } from './load-mock-scene.mjs';
-
-export { expect };
-
-export const test = base.extend({
-  page: async ({ page }, use) => {
-    const scene = await loadMockScene({
-      scene: process.env.BKLOG_MOCK_SCENE || 'retrieve-16176',
-      baseUrl: process.env.BKLOG_MOCK_BASE_URL,
-    });
-    await page.context().addCookies([{ name: 'bk_token', value: 'mock-e2e', url: scene.baseUrl }]);
-    await installMockRoutes(page, scene);
-    await use(page);
-  },
-});
+/** Compat shim → packages/e2e-skills mock-runner (e2e-mock.fixture.mjs). Prefer: npm run e2e:* / bklog-e2e. */
+export * from '../../../packages/e2e-skills/lib/mock-runner/e2e-mock.fixture.mjs';

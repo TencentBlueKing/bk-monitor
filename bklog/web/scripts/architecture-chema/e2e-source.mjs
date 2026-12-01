@@ -18,61 +18,11 @@
  * IN THE SOFTWARE.
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_GLOBAL_SMOKE_DIR = '/data/workspace/GLOBAL_SMOKE/bklog-web';
-
-function readLaunchFile() {
-  const file = process.env.BKLOG_E2E_LAUNCH_CONFIG
-    ? path.resolve(process.env.BKLOG_E2E_LAUNCH_CONFIG)
-    : path.join(HERE, 'e2e-launch.json');
-  if (!existsSync(file)) return { file, config: {} };
-  return { file, config: JSON.parse(readFileSync(file, 'utf8')) };
-}
-
-export function launchFile() {
-  return readLaunchFile();
-}
-
-export function globalSmokeRoot() {
-  const { config } = readLaunchFile();
-  return path.resolve(process.env.BKLOG_GLOBAL_SMOKE_DIR || config.globalSmokeDir || DEFAULT_GLOBAL_SMOKE_DIR);
-}
-
-export function casesDir() {
-  const { config } = readLaunchFile();
-  return path.resolve(
-    process.env.BKLOG_E2E_CASES_DIR || config.casesDir || path.join(globalSmokeRoot(), 'cases'),
-  );
-}
-
-export function caseDocsDir() {
-  const { config } = readLaunchFile();
-  return path.resolve(
-    process.env.BKLOG_E2E_CASE_DOCS_DIR || config.caseDocsDir || path.join(globalSmokeRoot(), '测试用例'),
-  );
-}
-
-function mockDirHasScenes(dir) {
-  if (!dir || !existsSync(dir)) return false;
-  const scenes = path.join(dir, 'scenes');
-  if (existsSync(scenes)) {
-    try {
-      return readdirSync(scenes, { withFileTypes: true }).some((entry) => entry.isDirectory());
-    } catch {
-      return false;
-    }
-  }
-  return existsSync(path.join(dir, 'config.json')) || existsSync(path.join(dir, 'retrieve-16176', 'manifest.json'));
-}
-
-export function mockSource() {
-  if (process.env.BKLOG_E2E_MOCK_SOURCE) return path.resolve(process.env.BKLOG_E2E_MOCK_SOURCE);
-  const reserved = process.env.AAFE_E2E_MOCK_DIR;
-  if (reserved && mockDirHasScenes(path.resolve(reserved))) return path.resolve(reserved);
-  const { config } = readLaunchFile();
-  return path.resolve(config.mockSource || path.join(globalSmokeRoot(), 'mock'));
-}
+/** Compat re-export: #13549 API → packages/e2e-skills (external dataRoot via .aafe.config.json). */
+export {
+  caseDocsDir,
+  casesDir,
+  globalSmokeRoot,
+  launchFile,
+  mockSource,
+} from '../../packages/e2e-skills/lib/e2e-source.mjs';

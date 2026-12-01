@@ -1,8 +1,4 @@
 {
-  "globalSmokeDir": "/data/workspace/GLOBAL_SMOKE/bklog-web",
-  "casesDir": "/data/workspace/GLOBAL_SMOKE/bklog-web/cases",
-  "caseDocsDir": "/data/workspace/GLOBAL_SMOKE/bklog-web/测试用例",
-  "mockSource": "/data/workspace/GLOBAL_SMOKE/bklog-web/mock",
   "defaultScene": "retrieve-16176",
   "task": {
     "id": "retrieve-16176-e2e",
