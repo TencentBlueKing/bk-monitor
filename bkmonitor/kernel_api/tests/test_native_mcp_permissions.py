@@ -322,8 +322,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 101
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 93
+    assert len(native) == 126
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 118
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -471,6 +471,50 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(("search_log_extract_files",), "view_business_v2", "bk_log_search")
     add(("create_log_extract_task",), "create_client_log_task", "bk_log_search")
     add(("get_log_extract_download_url",), "download_client_log", "bk_log_search")
+    add(
+        (
+            "list_uptime_check_nodes",
+            "list_uptime_check_tasks",
+            "get_uptime_check_task",
+            "get_uptime_check_task_metrics",
+            "get_uptime_check_task_status",
+            "list_uptime_check_groups",
+        ),
+        "view_synthetic_v2",
+    )
+    add(
+        (
+            "run_uptime_check_test",
+            "add_uptime_check_task",
+            "update_uptime_check_task",
+            "apply_uptime_check_task",
+            "toggle_uptime_check_task",
+            "clone_uptime_check_task",
+            "remove_uptime_check_task",
+        ),
+        "manage_synthetic_v2",
+    )
+    add(("list_metric_collector_plugins", "get_metric_collector_plugin"), "view_plugin_v2")
+    add(
+        (
+            "list_metric_collectors",
+            "get_metric_collector",
+            "get_metric_collector_status",
+            "get_metric_collector_log",
+        ),
+        "view_collection_v2",
+    )
+    add(
+        (
+            "create_metric_collector",
+            "update_metric_collector",
+            "toggle_metric_collector",
+            "retry_metric_collector",
+            "clone_metric_collector",
+            "delete_metric_collector",
+        ),
+        "manage_collection_v2",
+    )
 
     # RecordingRule directly uses its business view/manage actions and has no second permission fallback.
     protected_tools = {
