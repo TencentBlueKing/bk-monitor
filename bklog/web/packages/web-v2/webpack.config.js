@@ -77,6 +77,7 @@ const logPluginConfig = {
       window.REAL_TIME_LOG_MAX_LENGTH = '\${REAL_TIME_LOG_MAX_LENGTH}'
       window.REAL_TIME_LOG_SHIFT_LENGTH = '\${REAL_TIME_LOG_SHIFT_LENGTH}'
       window.RUN_VER = '\${RUN_VER}'
+      window.RUN_WEB_VERSION = '\${RUN_WEB_VERSION}'
       window.TITLE_MENU = '\${TITLE_MENU}'
       window.MENU_LOGO_URL = '\${MENU_LOGO_URL}'
       window.APP_CODE = '\${APP_CODE}'
@@ -136,7 +137,8 @@ if (isE2eDevSettings()) {
 module.exports = (baseConfig, { app, mobile, production, fta, log: _log, email = false }) => {
   const isMonitorRetrieveBuild = ['apm', 'trace'].includes(process.env.MONITOR_APP) && production; // 判断是否监控检索构建
   const config = baseConfig;
-  const distUrl = path.resolve(__dirname, '../../../static/dist');
+  const webDistVersion = String(process.env.BKLOG_WEB_DIST_VERSION || 'v2').trim().toLowerCase() || 'v2';
+  const distUrl = path.resolve(__dirname, '../../../static/dist', webDistVersion);
   if (!production) {
     // 开发环境：复制 @blueking/log-web 到静态目录，方便开发时访问
     const logWebDistPath = path.resolve(__dirname, './node_modules/@blueking/log-web/dist');

@@ -68,6 +68,7 @@ const show = (theme: 'error' | 'success' | 'info' | 'warning', message: MessageC
   }
   return MessagePlugin[theme === 'info' ? 'info' : theme]({
     content: message as SimpleMessageContent,
+    closeBtn: true,
     duration,
     zIndex: (
       window as unknown as { __bk_zIndex_manager?: { nextMessageZIndex?: () => number } }
