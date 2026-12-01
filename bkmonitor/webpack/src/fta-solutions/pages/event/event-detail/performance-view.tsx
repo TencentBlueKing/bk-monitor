@@ -203,7 +203,9 @@ export default class PerformanceView extends tsc<IProps> {
   }
 
   handleToNodemanHost() {
-    window.open(`${this.$store.getters.bkNodeManHost}#/plugin-manager/list`);
+    const url = window.bk_nodeman_plugin_url;
+    if (!url) return;
+    window.open(url);
   }
 
   render() {

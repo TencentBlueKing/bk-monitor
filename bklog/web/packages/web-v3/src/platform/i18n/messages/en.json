@@ -2732,5 +2732,13 @@
   "content_does_not_start_with_13401": "Does not start with",
   "content_ends_with_13401": "Ends with",
   "content_does_not_end_with_13401": "Does not end with",
-  "content_could_not_retrieve_clustering_status_13401": "Could not retrieve clustering status"
+  "content_could_not_retrieve_clustering_status_13401": "Could not retrieve clustering status",
+  "label_data_processing_13560": "Data processing",
+  "label_data_platform_namespace_13560": "Data platform namespace",
+  "label_authorized_13560": "Authorized",
+  "label_authorizing_13560": "Authorizing",
+  "label_go_13560": "Go",
+  "content_select_namespace_auto_sync_13560": "After selecting a namespace, this log data will be synchronized to that namespace on the data platform.",
+  "content_log_source_auto_sync_bkbase_13560": "This log data source will be synchronized to the BKBase namespace \"{space}\". ",
+  "content_confirm_cleaning_without_affecting_collection_13560": "You can configure data cleaning and other processing without affecting the original collection. Continue?"
 }

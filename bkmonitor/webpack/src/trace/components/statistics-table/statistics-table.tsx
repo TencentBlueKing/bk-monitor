@@ -37,6 +37,8 @@ import { Loading, Message, Popover } from 'bkui-vue';
 import { AngleDownFill, AngleUpFill } from 'bkui-vue/lib/icon';
 import { traceDiagram, traceStatistics } from 'monitor-api/modules/apm_trace';
 import { random } from 'monitor-common/utils';
+import { isAidevEmbed } from 'monitor-common/utils/global-feature-map';
+import { getUrlHashValue } from 'monitor-common/utils/url';
 import { debounce } from 'throttle-debounce';
 import { useI18n } from 'vue-i18n';
 
@@ -138,6 +140,41 @@ const createCommonTableColumnFilter = (list: ITableFilter[]) => {
     },
   };
 };
+
+function openStatisticsPage(page: 'application' | 'home' | 'service', query: Record<string, string>) {
+  const target = new URL(location.href);
+  const standaloneApm = window.source_app === 'apm' && !window.__POWERED_BY_BK_WEWEB__;
+  const aidevEmbed = isAidevEmbed();
+  const app = page === 'home' ? 'trace' : 'apm';
+  const params = new URLSearchParams(query);
+  if (standaloneApm && app === 'trace') {
+    // APM 自身没有 Span 检索路由，独立 Trace 应用在部署根目录下的 trace/。
+    if (process.env.NODE_ENV === 'development') {
+      target.port = '7002';
+      target.pathname = '/';
+    } else {
+      target.pathname = `${(window.site_url || '/').replace(/\/$/, '')}/trace/`;
+    }
+  }
+  if (aidevEmbed || standaloneApm) {
+    if (aidevEmbed) target.searchParams.delete('from');
+    target.searchParams.delete('needMenu');
+    target.searchParams.delete('parentOrigin');
+    if (!target.searchParams.has('space_uid') && !target.searchParams.has('bizId') && window.cc_biz_id) {
+      target.searchParams.set('bizId', String(window.cc_biz_id));
+    }
+    const from = getUrlHashValue('from');
+    const to = getUrlHashValue('to');
+    if (from && to) {
+      params.set(app === 'trace' ? 'start_time' : 'from', from);
+      params.set(app === 'trace' ? 'end_time' : 'to', to);
+    }
+  }
+  const prefix = standaloneApm ? '' : `/${app}`;
+  target.hash = `${prefix}/${page}?${params}`;
+  window.open(target.href, '_blank', 'noopener');
+}
+
 export default defineComponent({
   name: 'StatisticsTable',
   props: IProps,
@@ -1183,27 +1220,33 @@ export default defineComponent({
     };
     /** 跳转服务 */
     const handleToService = (serviceName: string) => {
-      const hash = `#/apm/service?filter-service_name=${serviceName}&filter-app_name=${props.appName}`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      openStatisticsPage('service', { 'filter-service_name': serviceName, 'filter-app_name': props.appName });
     };
     /** 跳转接口 */
     const handleToEndpoint = (serviceName: string, endpointName: string) => {
       const filters = store.traceViewFilters;
       // 单独点击 接口 链接也要考虑是否选择 服务 分组。
-      if (filters.includes('service')) {
-        const hash = `#/apm/service?filter-app_name=${props.appName}&filter-service_name=${serviceName}&sceneType=detail&sceneId=apm_service&dashboardId=service-default-endpoint&filter-endpoint_name=${endpointName}`;
-        const url = location.href.replace(location.hash, hash);
-        window.open(url, '_blank');
+      if (filters.includes('service') && serviceName) {
+        openStatisticsPage('service', {
+          'filter-app_name': props.appName,
+          'filter-service_name': serviceName,
+          'filter-endpoint_name': endpointName,
+          sceneType: 'detail',
+          sceneId: 'apm_service',
+          dashboardId: 'service-default-endpoint',
+        });
       } else {
         handleToEndpointPreview();
       }
     };
     /** 跳转接口概览页面，是因为某些数据不带有 服务 名称 */
     const handleToEndpointPreview = () => {
-      const hash = `#/apm/application?filter-app_name=${props.appName}&sceneType=overview&sceneId=apm_application&dashboardId=endpoint`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      openStatisticsPage('application', {
+        'filter-app_name': props.appName,
+        sceneType: 'overview',
+        sceneId: 'apm_application',
+        dashboardId: 'endpoint',
+      });
     };
     /** 对比 */
     const viewCompare = debounce(300, async (traceID: string) => {
@@ -1290,9 +1333,9 @@ export default defineComponent({
           value: row?.['resource.service.name']?.value,
         });
       }
-      if (store.traceViewFilters.includes('source')) {
+      if (store.traceViewFilters.includes('source') && row['resource.sdk.name']) {
         // 查询值为 opentelemetry 就不参与该查询项
-        if ((row?.['resource.sdk.name'] as string).toLowerCase() !== 'opentelemetry') {
+        if (row['resource.sdk.name'].toLowerCase() !== 'opentelemetry') {
           query.push({
             key: 'resource.sdk.name',
             value: row?.['resource.sdk.name'],
@@ -1314,9 +1357,12 @@ export default defineComponent({
           value: [item.value],
         });
       });
-      const hash = `#/trace/home?app_name=${props.appName}&sceneMode=span&where=${encodeURIComponent(JSON.stringify(where))}&filterMode=ui`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      openStatisticsPage('home', {
+        app_name: props.appName,
+        sceneMode: 'span',
+        where: JSON.stringify(where),
+        filterMode: 'ui',
+      });
     }
 
     /**

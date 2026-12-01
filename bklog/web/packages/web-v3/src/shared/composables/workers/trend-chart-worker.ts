@@ -23,11 +23,14 @@ import { asDictionary } from '@/shared/utils/typed-record';
  */
 
 import { formatTimeStampZone } from '@/shared/global/utils/time';
+import StaticUtil from '@/features/retrieval/core/static.util';
 
 interface ProcessChartDataPayload {
+  requestId: number;
   aggs: any;
   fieldName?: string;
   gradeOptions: any[];
+  isValueMatch: boolean;
   retrieveParams: any;
   runningInterval: string;
   timezone: string;
@@ -80,15 +83,15 @@ const isMatchedGroup = (group: any, fieldValue: any, isValueMatch: boolean): boo
   if (!group) return false;
 
   if (isValueMatch) {
-    return group.values?.includes(fieldValue);
+    return group.fieldValue?.includes(String(fieldValue)) ?? false;
   }
 
   // 正则匹配
-  const pattern = group.regex;
+  const pattern = group.regExp;
   if (!pattern) return false;
 
   try {
-    const regex = new RegExp(pattern);
+    const regex = StaticUtil.getRegExp(pattern);
     return regex.test(fieldValue);
   } catch {
     return false;
@@ -101,6 +104,7 @@ const processGroupData = (
   eggs: any,
   fieldName: string,
   gradeOptions: any[],
+  isValueMatch: boolean,
   retrieveParams: any,
   runningInterval: string,
   timezone: string,
@@ -150,7 +154,7 @@ const processGroupData = (
         const item = dataset.get(dstKey);
         let newCount = item.dataMap.get(key)?.[1] ?? 0;
 
-        if (!isMatched && (dstKey === 'others' || isMatchedGroup(item.group, fieldValue, false))) {
+        if (!isMatched && (dstKey === 'others' || isMatchedGroup(item.group, fieldValue, isValueMatch))) {
           isMatched = true;
           newCount += d.doc_count ?? 0;
         }
@@ -227,23 +231,26 @@ const processDefaultData = (
 // ======= Worker 消息处理 =======
 
 self.onmessage = (event: MessageEvent<ProcessChartDataPayload>) => {
+  const { requestId } = event.data;
   try {
-    const { aggs, fieldName, gradeOptions, retrieveParams, runningInterval, timezone } = event.data;
+    const { aggs, fieldName, gradeOptions, isValueMatch, retrieveParams, runningInterval, timezone } = event.data;
 
     let result: ProcessChartDataResult;
 
     if (fieldName && gradeOptions?.length) {
-      result = processGroupData(aggs, fieldName, gradeOptions, retrieveParams, runningInterval, timezone);
+      result = processGroupData(aggs, fieldName, gradeOptions, isValueMatch, retrieveParams, runningInterval, timezone);
     } else {
       result = processDefaultData(aggs, retrieveParams, runningInterval, timezone);
     }
 
     self.postMessage({
+      requestId,
       success: true,
       data: result,
     });
   } catch (error) {
     self.postMessage({
+      requestId,
       success: false,
       error: (error as Error).message,
     });
