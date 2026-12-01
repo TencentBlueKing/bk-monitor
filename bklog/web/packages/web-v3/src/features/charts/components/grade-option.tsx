@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, nextTick, ref, watch } from 'vue';
@@ -49,78 +50,11 @@ import { toWorkerMessage } from '@/shared/lib/worker-message';
 import 'tdesign-vue-next/es/style/index.css';
 import { parseTableRowData } from '../../../shared/lib/util';
 import { GradeFieldValueType, type GradeSetting } from '../../retrieval/core/interface';
+import { getDefaultGradeOption, isGradeField } from '../../retrieval/core/grade-options';
 
 import { retrieveRowCacheService } from '@/platform/persistence/index';
 
 import './grade-option.scss';
-
-const getDefaultGradeOption = () => {
-  return {
-    disabled: false,
-    type: 'normal',
-    field: null,
-    fieldType: 'string',
-    valueType: GradeFieldValueType.VALUE,
-    settings: [
-      {
-        id: 'level_1',
-        color: '#D46D5D',
-        name: 'fatal',
-        regExp: '/\\b(?:FATAL|CRITICAL|EMERGENCY)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_2',
-        color: '#F59789',
-        name: 'error',
-        regExp: '/\\b(?:ERROR|ERR|FAIL(?:ED|URE)?)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_3',
-        color: '#F5C78E',
-        name: 'warn',
-        regExp: '/\\b(?:WARNING|WARN|ALERT|NOTICE)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_4',
-        color: '#6FC5BF',
-        name: 'info',
-        regExp: '/\\b(?:INFO|INFORMATION)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_5',
-        color: '#92D4F1',
-        name: 'debug',
-        regExp: '/\\b(?:DEBUG|DIAGNOSTIC)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_6',
-        color: '#A3B1CC',
-        name: 'trace',
-        regExp: '/\\b(?:TRACE|TRACING)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'others',
-        color: '#DCDEE5',
-        name: 'others',
-        regExp: '--',
-        fieldValue: [],
-        enable: true,
-      },
-    ],
-  };
-};
 
 export default defineComponent({
   emits: ['change'],
@@ -167,11 +101,15 @@ export default defineComponent({
     const isLoading = ref(false);
     const indexedRows = ref<Record<string, any>[]>([]);
 
-    const fieldList = computed(() =>
-      store.rawFieldList.filter((f: { es_doc_values: any; field_type: string; }) => f.es_doc_values && f.field_type === 'keyword'),
-    );
+    const fieldList = computed(() => {
+      const indexSet = useRetrieveStore().$state.flatIndexSetList.find(
+        item => String(item.index_set_id) === String(store.indexId),
+      );
+      const isCustomReport = !store.indexItem.isUnionIndex && indexSet?.collector_scenario_id === 'custom';
+      return store.rawFieldList.filter(field => isGradeField(field, isCustomReport));
+    });
 
-    const gradeOptionField = computed(() => fieldList.value.find((f: { field_name: null; }) => f.field_name === gradeOptionForm.value.field));
+    const gradeOptionField = computed(() => fieldList.value.find(f => f.field_name === gradeOptionForm.value.field));
 
     watch(
       () => [

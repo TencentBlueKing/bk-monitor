@@ -192,10 +192,11 @@ export default defineComponent({
           },
         },
         {
-          max: 50,
           message: t('不能多于{n}个字符', { n: 50 }),
           trigger: 'blur',
           validator: () => {
+            // 编辑时兼容已有的超长数据名。
+            if (props.isEdit) return true;
             const value = getCollectorConfigNameEn();
             return !value || value.length <= 50;
           },

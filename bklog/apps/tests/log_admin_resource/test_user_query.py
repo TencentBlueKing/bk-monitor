@@ -107,3 +107,83 @@ class TestUserQuery(TestCase):
             AdminResourceRegistry.call(user_query.NAME, params, app_code="reader")
         with self.assertRaises(ValidationError):
             AdminResourceRegistry.call(user_query.NAME, {**params, "bk_tenant_id": "other"}, app_code="reader")
+
+    def test_log_data_requires_business_and_index_and_uses_end_user(self):
+        from apps.utils.local import get_request, get_request_username
+
+        name = "bklog.log.search"
+        params = {
+            "username": "alice",
+            "bk_biz_id": -12,
+            "operation": name,
+            "query": {"source": {"type": "index_set", "index_set_id": 2}, "start_time": 1000, "end_time": 2000},
+        }
+        original = get_request(peaceful=True)
+
+        def search(query, *, source):
+            self.assertEqual(source["bk_biz_id"], -12)
+            self.assertEqual(source["index_set"].space_uid, "bkci__project")
+            self.assertEqual(get_request_username(), "alice")
+            self.assertEqual(get_request().META["HTTP_X_BK_TENANT_ID"], "ops")
+            self.assertEqual(query["source"]["index_set_id"], 2)
+            return {"items": [], "status": "success", "route": {"internal": True}, "warnings": []}
+
+        with patch.dict(user_query.log_query.HANDLERS, {name: Mock(side_effect=search)}):
+            handler = user_query.log_query.HANDLERS[name]
+            with self.assertRaises(ValidationError):
+                user_query.read_user_query({**params, "bk_biz_id": None, "space_uid": "bkci__project"})
+            for denied_id in (1, 3):
+                query = {**params["query"], "source": {"type": "index_set", "index_set_id": denied_id}}
+                self.assertFalse(user_query.read_user_query({**params, "query": query})["allowed"])
+            self.evaluate_one.return_value["allowed"] = False
+            self.assertFalse(user_query.read_user_query(params)["allowed"])
+            handler.assert_not_called()
+            self.evaluate_one.return_value["allowed"] = True
+            result = user_query.read_user_query(params)["result"]
+            self.assertNotIn("route", result)
+            self.assertEqual(result["status"], "success")
+            self.assertIs(get_request(peaceful=True), original)
+            handler.side_effect = RuntimeError("downstream unavailable")
+            with self.assertRaises(RuntimeError):
+                user_query.read_user_query(params)
+            self.assertIs(get_request(peaceful=True), original)
+
+    def test_log_sources_and_context_are_bound_to_authorized_index(self):
+        name = "bklog.log.context"
+        anchor = {
+            "index_set_id": 2,
+            "scenario_id": "log",
+            "identity": {"bk_host_id": 1},
+            "sort_values": {"dtEventTimeStamp": 1000, "gseIndex": 1, "iterationIndex": 0},
+        }
+        query = {"source": {"type": "index_set", "index_set_id": 2}, "context_anchor": anchor}
+        params = {"bk_biz_id": -12, "username": "alice", "operation": name}
+        with patch.dict(user_query.log_query.HANDLERS, {name: Mock()}) as handlers:
+            for override in [{"index_set_id": 1}, {"identity": {"original_search": True}}]:
+                with self.assertRaises(ValidationError):
+                    user_query.read_user_query({**params, "query": {**query, "context_anchor": {**anchor, **override}}})
+            with self.assertRaises(ValidationError):
+                user_query.read_user_query(
+                    {**params, "query": {**query, "source": {"type": "clustering", "index_set_id": 2}}}
+                )
+            handlers[name].assert_not_called()
+
+    def test_dataid_related_applies_space_instance_iam_and_exact_table_filters(self):
+        from apps.log_admin_resource.registry import AdminResourceRegistry
+
+        user_query.CollectorConfig.objects.filter(collector_config_id__in=[1, 2, 3]).update(bk_data_id=123)
+        for index_id, table in [(1, "a"), (2, "a"), (3, "a")]:
+            user_query.LogIndexSetData.objects.create(
+                index_set_id=index_id,
+                result_table_id=table,
+                type=user_query.IndexSetDataType.RESULT_TABLE.value,
+                apply_status=user_query.LogIndexSetData.Status.NORMAL,
+            )
+        query = {"bk_data_id": 123, "table_ids": ["a"], "page": 1, "page_size": 20}
+        request = {"operation": user_query.DATAID_RELATED, "username": "alice", "bk_biz_id": -12, "query": query}
+        result = AdminResourceRegistry.call(user_query.NAME, request, app_code="reader")["result"]
+        assert [r["collector_config_id"] for r in result["collectors"]["items"]] == [2]
+        assert [r["index_set_id"] for r in result["index_sets"]["items"]] == [2]
+        result = user_query.read_user_query({**request, "query": {**query, "table_ids": ["aa"]}})["result"]
+        assert not result["index_sets"]["items"]
+        assert not user_query.read_user_query({**request, "bk_biz_id": 3})["allowed"]

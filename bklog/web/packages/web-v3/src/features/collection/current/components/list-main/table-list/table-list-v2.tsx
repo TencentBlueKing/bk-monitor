@@ -62,6 +62,7 @@ import { useTableLocalSetting } from '../../../hook/use-table-local-setting';
 import TagMore, { type ITagMoreContentBounds, type ITagMoreTriggerSlotData } from '../../common-comp/tag-more';
 import type { IListItemData } from '../../../type';
 import StopTypeDialog from '../stop-type-dialog';
+import DataProcessingDialog from '../data-processing-dialog';
 import AddExistingCollectDialog from '../add-existing-collect-dialog';
 import TableComponent from '../../common-comp/table-component';
 import ClusterFilter from '@/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx';
@@ -292,6 +293,8 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const showStopTypeDialog = ref(false);
+    const showDataProcessingDialog = ref(false);
+    const processingCollectorId = ref<number | string>('');
     const showCollectIssuedSlider = ref(false);
     const currentRow = ref<ITableRowData>({} as ITableRowData);
     /**
@@ -313,6 +316,7 @@ export default defineComponent({
       authGlobalInfo,
       operateHandler,
       checkCreateAuth,
+      checkCollectionManageAuth,
       spaceUid,
       bkBizId,
       isAllowedCreate,
@@ -652,7 +656,9 @@ export default defineComponent({
       if (type === 'custom_report') {
         const excludeKey = status !== 'terminated' ? 'start' : 'stop';
         return MENU_LIST.filter(
-          item => ['clean', maskingKey, 'stop', 'start', 'delete'].includes(item.key) && item.key !== excludeKey,
+          item =>
+            ['clean', 'data_processing', maskingKey, 'stop', 'start', 'delete'].includes(item.key) &&
+            item.key !== excludeKey,
         );
       }
 
@@ -2065,11 +2071,19 @@ export default defineComponent({
       // 前置校验：视觉禁用的菜单项，点击也不应执行
       if (!getOperatorCanClick(row, key)) return;
 
-      currentRow.value = row;
       // 关闭所有 tippy 实例
       for (const instance of tippyInstances) {
         instance?.hide();
       }
+
+      if (key === 'data_processing') {
+        if (!checkCollectionManageAuth(row)) return;
+        processingCollectorId.value = row.collector_config_id ?? '';
+        showDataProcessingDialog.value = true;
+        return;
+      }
+
+      currentRow.value = row;
 
       // 启用
       if (key === 'start') {
@@ -2648,6 +2662,13 @@ export default defineComponent({
             onRefresh={() => {
               reloadList();
               showCollectIssuedSlider.value = false;
+            }}
+          />
+          <DataProcessingDialog
+            visible={showDataProcessingDialog.value}
+            collectorConfigId={processingCollectorId.value}
+            onClose={() => {
+              showDataProcessingDialog.value = false;
             }}
           />
           <StopTypeDialog

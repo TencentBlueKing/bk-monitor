@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-import { type PropType, computed, defineComponent, nextTick, onBeforeUnmount, toRef, useTemplateRef, watch } from 'vue';
+import { type PropType, computed, defineComponent, onBeforeUnmount, useTemplateRef, watch } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
@@ -31,11 +31,12 @@ import ExploreFieldSetting from '../../../trace-explore/components/explore-field
 import StatisticsList from '../../../trace-explore/components/statistics-list/statistics-list';
 import ExploreConditionMenu from '../../../trace-explore/components/trace-explore-table/components/explore-condition-menu';
 import { type IStatisticsFieldItem, useFieldStatisticsPopover } from '../../composables/use-field-statistics-popover';
-import { RUM_EXPLORE_VIEW_CLASS, RumModeEnum } from '../../constants';
+import { useVisibleTraceLinks } from '../../composables/use-visible-trace-links';
+import { type RumEllipsisModeType, RUM_EXPLORE_VIEW_CLASS, RumEllipsisModeEnum, RumModeEnum } from '../../constants';
 import { statisticsApi } from '../../services/rum-search';
 import { renderRumLoadingCell, RUM_TABLE_SKELETON_ROW_COUNT } from '../rum-explore-skeleton/rum-explore-skeleton';
 import { useCellConditionMenu } from './hooks/use-cell-condition-menu';
-import { useScenarioRenderer } from './hooks/use-scenario-renderer';
+import { useRumColumns } from './hooks/use-rum-columns';
 import { useTableScrollOptimize } from '@/hooks/use-table-scroll-optimize';
 import CommonTable from '@/pages/alarm-center/components/alarm-table/components/common-table/common-table';
 import { usePopover } from '@/pages/alarm-center/components/alarm-table/hooks/use-popover';
@@ -43,7 +44,15 @@ import ExploreTableEmpty from '@/pages/trace-explore/components/trace-explore-ta
 
 import type { TimeRangeType } from '../../../../components/time-range/utils';
 import type { BaseTableColumn } from '../../../trace-explore/components/trace-explore-table/typing';
-import type { IRumCommonParams, IRumCountDrillDown, IRumField, IRumSpanRecord, RumModeType } from '../../typings';
+import type {
+  IRumCommonParams,
+  IRumCountDrillDown,
+  IRumField,
+  IRumSpanRecord,
+  IRumTraceInfo,
+  RumModeType,
+} from '../../typings';
+import type { FieldAnalysisSelection } from './components/column-header/column-header';
 import type { ConditionChangeEvent } from '@/pages/trace-explore/typing';
 import type { SlotReturnValue, TdAffixProps } from 'tdesign-vue-next';
 
@@ -52,7 +61,7 @@ import './rum-explore-table.scss';
 export default defineComponent({
   name: 'RumExploreTable',
   props: {
-    /** 检索视角，决定表格场景渲染器（span / view / session） */
+    /** 检索视角，决定行标识及字段动作。 */
     mode: {
       type: String as PropType<RumModeType>,
       default: RumModeEnum.SPAN,
@@ -107,6 +116,11 @@ export default defineComponent({
       type: String,
       default: `.${RUM_EXPLORE_VIEW_CLASS}`,
     },
+    /** 结果集替换或手动刷新时重置 Trace 检索，追加分页时复用当前缓存。 */
+    traceLookupKey: {
+      type: String,
+      default: '',
+    },
     /** 表格排序信息,字符串格式，以id为例：倒序 => -id；正序 => id； */
     sort: {
       type: [String, Array] as PropType<string | string[]>,
@@ -154,6 +168,11 @@ export default defineComponent({
       type: String,
       default: '',
     },
+    /** 单元格文本省略方式，默认 ...yz（开头省略） */
+    ellipsisMode: {
+      type: String as PropType<RumEllipsisModeType>,
+      default: RumEllipsisModeEnum.START,
+    },
   },
   emits: {
     /** 点击 events.* 列单元格，回传该行数据与列键，供上层打开 events 数组列表抽屉 */
@@ -172,24 +191,41 @@ export default defineComponent({
     clearFilter: () => true,
     /** 点击 Span 名称 / View 页面 URL，打开该行的详情抽屉 */
     openDetail: (_row: Record<string, unknown>) => true,
+    /** 点击 Session，回传来源行与关联会话 ID。 */
+    openSessionDetail: (_row: IRumSpanRecord, _sessionId: string) => true,
+    /** 点击 Trace，回传全局检索命中的 Trace 及其所属应用。 */
+    openTraceDetail: (_trace: IRumTraceInfo) => true,
     /** 点击数量统计列，回传目标视角与跳转后携带的检索条件 */
     countClick: (_target: IRumCountDrillDown) => true,
     /** 高亮行变化回调（透传 CommonTable activeChange）：行点击 / 键盘高亮时回传，高亮状态由上层维护 */
     activeChange: (rowKeys: Array<number | string>) => Array.isArray(rowKeys),
   },
+  /**
+   * @description 连接列渲染、表格交互和关联 Trace 的可见性检索。
+   * @param props 当前表格的数据、列配置和结果集状态
+   * @param context Vue 组件上下文，用于把详情和筛选操作传给页面
+   * @returns 表格渲染所需的状态、列配置和交互方法
+   */
   setup(props, { emit }) {
     const { t } = useI18n();
-    /** hover 场景使用的 popover 工具函数（span_name 列 hover 展示 span / trace 信息，主题由各场景在展示时指定） */
+    /** Span 名称和复合列操作共用的悬浮提示，滚动时一并收起。 */
     const hoverPopoverTools = usePopover();
     /** CommonTable 组件实例 ref，用于滚动时禁用 pointerEvents、单元格事件委托 */
     const tableRef = useTemplateRef<InstanceType<typeof CommonTable>>('tableRef');
+    /** 表格根节点，用于确定 Trace 行标记及其滚动容器。 */
+    const tableElement = computed(() => tableRef.value?.$el as HTMLElement | undefined);
+    /** 当前结果集的 Trace 观察器和命中缓存，由各复合列共享。 */
+    const traceLinks = useVisibleTraceLinks({
+      active: () => !props.loading,
+      scrollRoot: () => tableElement.value?.closest(props.scrollContainerSelector) ?? null,
+    });
     /** 单元格检索条件菜单组件实例 ref，其 $el 作为 popover 内容 */
     const conditionMenuRef = useTemplateRef<InstanceType<typeof ExploreConditionMenu>>('conditionMenuRef');
     /** 触底加载前记录的滚动位置，数据追加后还原以避免仍停在底部重复触发 */
     let scrollTopBeforeLoad: null | number = null;
-    /** 本地请求锁：从发起加载到数据渲染完成期间，忽略滚动事件，避免 scrollLoading 切换间隙重复触发 */
+    /** 本地请求锁：从发起加载到滚动位置恢复后的下一帧，阻止重复触底加载。 */
     let isRequestingLock = false;
-    /** 可展示字段映射表：按字段名快速查找字段元数据 */
+    /** 复合列成员可以引用没有作为独立列展示的字段。 */
     const fieldMap = computed(() => {
       if (props.fieldMap?.size) {
         return props.fieldMap;
@@ -197,55 +233,118 @@ export default defineComponent({
       return new Map(props.displayableFields.map(field => [field.name, field]));
     });
 
-    const {
-      activeFieldName,
-      selectField,
-      showPopover,
-      statisticsListRef,
-      destroyPopover,
-      openPopover,
-      updatePopoverPosition,
-    } = useFieldStatisticsPopover('bottom');
+    const { selectField, showPopover, statisticsListRef, destroyPopover, openPopover, updatePopoverPosition } =
+      useFieldStatisticsPopover();
 
-    /** 场景渲染器：按检索模式选择场景实例，负责产出声明式列配置与表头渲染 */
-    const { defaultGetCellValue, transformColumns, tableScenarioClassName, tableRowKey } = useScenarioRenderer(
-      toRef(props, 'mode'),
-      {
-        fieldMap,
-        hoverPopoverTools,
-        /** 传 toRef 引用而非裸值：场景实例按 mode 缓存，裸值会在构造时冻结；渲染时由场景内 get() 解包取最新值 */
-        activeRowKey: toRef(props, 'activeRowKey'),
-        activeColKey: toRef(props, 'activeColKey'),
-        onEventsCellClick: (row, colKey) => emit('eventsCellClick', { colKey, row }),
-        onCellFilter: (colKey, value) => emit('conditionChange', { key: colKey, method: 'equal', value }),
-        onOpenDetail: row => emit('openDetail', row),
-        onCountClick: payload => emit('countClick', payload),
-        onFieldAnalysis: (trigger, field) => openPopover(trigger, field as unknown as IStatisticsFieldItem),
-      }
+    /** 转成共享统计面板所需的字段形状。 */
+    const toStatisticsField = (field: IRumField) =>
+      ({ ...field, levelAlias: field.alias, levelName: field.name }) as unknown as IStatisticsFieldItem;
+    /** 打开分析浮层：初始分析字段置顶，其余候选由 StatisticsList 以字段 Tab 展示。 */
+    const openFieldAnalysis = (trigger: Element, selection: FieldAnalysisSelection) => {
+      const fields = [selection.field, ...selection.candidates.filter(field => field.name !== selection.field.name)];
+      openPopover(trigger, fields.map(toStatisticsField));
+    };
+    const {
+      rowKey: tableRowKey,
+      columns,
+      tableSort,
+      toQuerySort,
+    } = useRumColumns(props, () => fieldMap.value, {
+      getTraceInfo: traceId => traceLinks.traceInfoMap.value.get(traceId),
+      hoverPopoverTools,
+      isActive: (rowId, colKey) =>
+        !!props.activeRowKey && props.activeRowKey === rowId && props.activeColKey === colKey,
+      // 复合列的分类排序直接产出请求排序，不再经过 TDesign 的列键转换。
+      onColumnSort: (order, field) => emit('sortChange', order ? `${order === 'desc' ? '-' : ''}${field}` : ''),
+      onEventsCellClick: (row, colKey) => emit('eventsCellClick', { colKey, row }),
+      onOpenDetail: row => emit('openDetail', row),
+      onCountClick: payload => emit('countClick', payload),
+      onFieldAnalysis: openFieldAnalysis,
+      onOpenSessionDetail: (row, sessionId) => emit('openSessionDetail', row, sessionId),
+      onOpenTraceDetail: trace => emit('openTraceDetail', trace),
+    });
+
+    // 切换结果集先清理旧流，再等表格 DOM 更新后注册当前行。
+    watch(() => props.traceLookupKey, traceLinks.reset);
+    watch(
+      [tableElement, columns, () => props.data, () => props.loading, () => props.traceLookupKey],
+      () => traceLinks.observeRows(props.loading ? null : tableElement.value),
+      { flush: 'post' }
     );
 
     /**
      * 单元格检索条件菜单：普通单元格左键点击弹出菜单；CLICK 类型列与数量统计列左键已用于详情 / 下钻，
      * 统一由右键弹出同一个菜单。菜单项行为与 trace 检索完全一致（复制 / 添加到本次检索 / 从本次检索中排除 / 新建检索）。
      */
-    const { activeConditionMenuTarget, cacheRows, clearCache, closeMenu, hideMenu } = useCellConditionMenu({
+    const { activeConditionMenuTarget, cacheRows, clearCache, closeMenu, hideMenu, menuAnchor } = useCellConditionMenu({
       delegationRoot: tableRef,
       menuRef: conditionMenuRef,
       rowKey: tableRowKey,
     });
 
-    /**
-     * 列展示逻辑：基础列（含列宽覆盖）-> 场景渲染注入 -> 拼接设置列。
-     * 时间列的格式化依赖 dayjs 的全局时区（由 updateTimezone 副作用设置，本身非响应式），
-     * 这里显式读取 timezone 把时区纳入依赖，时区切换后时间列才会按新时区重新格式化。
-     */
-    const columns = computed<BaseTableColumn[]>(() => {
-      void props.timezone;
-      return transformColumns(props.baseColumns);
+    const memberAnalysisMenu = computed(() => {
+      const field = fieldMap.value.get(activeConditionMenuTarget.colId);
+      const anchor = menuAnchor.value;
+      if (!field?.is_dimensions || !anchor) return [];
+      return [
+        {
+          id: 'field-analysis',
+          icon: 'icon-Chart',
+          name: t('字段分析'),
+          onClick: () => openFieldAnalysis(anchor, { field, candidates: [field] }),
+        },
+      ];
     });
 
     /** 当前展示列的字段 key 列表，供字段设置组件使用 */
     const displayFieldKeys = computed(() => props.baseColumns.map(col => col.colKey));
+
+    /**
+     * 列设置列：与展示列一起组成传给表格的列配置。
+     * 列配置引用必须跨渲染稳定，否则每次数据追加 / 加载态变化都会让表格重建所有列的单元格渲染函数。
+     */
+    const fieldSettingColumn = computed<BaseTableColumn>(() => {
+      // 显式读取列设置相关入参：它们变化时重建列配置，title 闭包与同一份快照保持一致
+      const { defaultFieldKeys, displayableFields, fixedDisplayList } = props;
+      const targetList = displayFieldKeys.value;
+      return {
+        colKey: '__col_setting__',
+        width: 32,
+        minWidth: 32,
+        fixed: 'right',
+        align: 'center',
+        resizable: false,
+        thClassName: '__table-custom-setting-col__',
+        title: (() =>
+          (
+            <ExploreFieldSetting
+              class='table-field-setting'
+              defaultFields={defaultFieldKeys}
+              dragHandle='.list-item-left'
+              fixedDisplayList={fixedDisplayList}
+              popoverTheme='rum-explore-field-setting'
+              showFieldName={true}
+              sourceList={displayableFields}
+              targetList={targetList}
+              onConfirm={fields => emit('displayFieldChange', fields)}
+            />
+          ) as unknown as SlotReturnValue) as BaseTableColumn['title'],
+        cellRenderer: () => null,
+      };
+    });
+
+    /** 表格实际渲染的列：仅在列集合或列设置相关入参变化时重建，滚动加载等状态变化复用同一引用 */
+    const finalColumns = computed<BaseTableColumn[]>(() =>
+      props.showSettings ? [...columns.value, fieldSettingColumn.value] : columns.value
+    );
+
+    /** 骨架单元格渲染保持引用稳定，避免触发 CommonTable 的列配置重算 */
+    const renderLoadingCell = (column: BaseTableColumn, rowIndex: number) =>
+      renderRumLoadingCell(
+        column.colKey,
+        rowIndex,
+        !!fieldMap.value.get(column.colKey)?.composite
+      ) as unknown as SlotReturnValue;
 
     /** 受控高亮行 keys：行点击 / 键盘高亮与 events / span 详情抽屉共用（activeRowKey）；computed 保持引用稳定，避免重复触发 CommonTable 同步 */
     const activeRowKeys = computed(() => (props.activeRowKey ? [props.activeRowKey] : []));
@@ -268,7 +367,7 @@ export default defineComponent({
         if (isEnd) {
           scrollTopBeforeLoad = scrollTop;
         }
-        // 加锁：在数据返回并渲染完成前，阻止滚动事件重复触发
+        // 在父组件更新 scrollLoading 前先锁住触底事件。
         isRequestingLock = true;
         emit('scrollToEnd');
       }
@@ -286,10 +385,19 @@ export default defineComponent({
       },
     });
 
-    // 监听数据变化：追加数据后还原滚动位置，并兼容无滚动条自动补全场景
+    // 分页状态和数据一起处理，避免请求结束时提前解除滚动保护。
     watch(
-      () => props.data,
-      (newData, oldData) => {
+      [() => props.data, () => props.scrollLoading],
+      ([newData, scrollLoading], [oldData], onCleanup) => {
+        if (scrollLoading) {
+          isRequestingLock = true;
+          return;
+        }
+        if (newData === oldData) {
+          // 追加失败时保留滚动位置，供重试成功后恢复。
+          isRequestingLock = false;
+          return;
+        }
         // 新查询（数据变少或从无到有）时清空记录的滚动位置，避免把旧位置恢复到新结果
         if (!oldData?.length || (newData?.length ?? 0) <= oldData.length) {
           scrollTopBeforeLoad = null;
@@ -297,40 +405,34 @@ export default defineComponent({
         }
         // 单元格条件菜单只能从 DOM 上拿到 rowId/colId，这里按行缓存以便回源取值
         cacheRows(newData);
-        nextTick(() => {
-          requestAnimationFrame(() => {
-            // 数据已渲染完成，释放加载锁，允许下一次触底加载
+        let frameId = requestAnimationFrame(() => {
+          const container = document.querySelector<HTMLElement>(props.scrollContainerSelector);
+          const finishScrollUpdate = () => {
+            scrollTopBeforeLoad = null;
             isRequestingLock = false;
-            const container = document.querySelector(props.scrollContainerSelector) as HTMLElement | null;
-            if (!container) return;
-            // 触底加载完成后还原滚动位置，避免浏览器粘在底部继续触发下一页
-            if (scrollTopBeforeLoad !== null) {
-              const { scrollHeight, clientHeight } = container;
-              const maxScrollTop = scrollHeight - clientHeight;
-              // 预留安全边距，避免还原后仍满足触底条件而循环加载
-              if (maxScrollTop > 0) {
-                container.scrollTop = Math.max(1, Math.min(scrollTopBeforeLoad, maxScrollTop - 2));
-              }
-              scrollTopBeforeLoad = null;
-            }
             // 仅无滚动条时自动补全，兼容屏幕过大或 dpr 很小的场景
-            handleScrollToEnd(container, true);
-          });
+            if (container) handleScrollToEnd(container, true);
+          };
+          if (!container || scrollTopBeforeLoad === null) {
+            finishScrollUpdate();
+            return;
+          }
+          const maxScrollTop = container.scrollHeight - container.clientHeight;
+          // 预留安全边距，避免还原后仍满足触底条件而循环加载。
+          if (maxScrollTop > 0) {
+            container.scrollTop = Math.max(1, Math.min(scrollTopBeforeLoad, maxScrollTop - 2));
+          }
+          // 等恢复位置产生的 scroll 事件处理完再释放锁。
+          frameId = requestAnimationFrame(finishScrollUpdate);
         });
+        onCleanup(() => cancelAnimationFrame(frameId));
       },
-      { immediate: true }
+      { immediate: true, flush: 'post' }
     );
 
     onBeforeUnmount(() => {
       destroyPopover();
     });
-
-    watch(
-      () => props.scrollLoading,
-      loading => {
-        if (!loading) isRequestingLock = false;
-      }
-    );
 
     watch(
       () => props.loading,
@@ -346,67 +448,50 @@ export default defineComponent({
     return {
       t,
       activeConditionMenuTarget,
-      activeFieldName,
       activeRowKeys,
       closeMenu,
       columns,
-      defaultGetCellValue,
       displayFieldKeys,
+      finalColumns,
+      memberAnalysisMenu,
+      renderLoadingCell,
       selectField,
       showPopover,
+      resolvedFieldMap: fieldMap,
       statisticsListRef,
       tableRef,
       tableRowKey,
-      tableScenarioClassName,
+      tableSort,
+      toQuerySort,
       destroyPopover,
       updatePopoverPosition,
     };
   },
   render() {
     const showSkeleton = this.loading && !this.data.length;
+    const refreshing = this.loading && !showSkeleton;
+    const { headerAffixedTop } = this;
+    const refreshOffsetTop = typeof headerAffixedTop === 'object' ? (headerAffixedTop?.offsetTop ?? 0) : 0;
     return (
       <div
         class='rum-explore-table-wrap'
         aria-busy={this.loading || this.scrollLoading}
       >
+        {refreshing && (
+          <div
+            style={{ top: `${refreshOffsetTop}px` }}
+            class='rum-table-refresh'
+            aria-label={this.t('加载中...')}
+            role='status'
+          />
+        )}
         <div
           class='rum-table-content'
           inert={this.loading ? true : undefined}
         >
           <CommonTable
             ref='tableRef'
-            class={`rum-explore-table ${this.tableScenarioClassName}`}
-            columns={[
-              ...this.columns,
-              ...(this.showSettings
-                ? ([
-                    {
-                      colKey: '__col_setting__',
-                      width: 32,
-                      minWidth: 32,
-                      fixed: 'right',
-                      align: 'center',
-                      resizable: false,
-                      thClassName: '__table-custom-setting-col__',
-                      title: (() =>
-                        (
-                          <ExploreFieldSetting
-                            class='table-field-setting'
-                            defaultFields={this.defaultFieldKeys}
-                            dragHandle='.list-item-left'
-                            fixedDisplayList={this.fixedDisplayList}
-                            popoverTheme='rum-explore-field-setting'
-                            showFieldName={true}
-                            sourceList={this.displayableFields}
-                            targetList={this.displayFieldKeys}
-                            onConfirm={fields => this.$emit('displayFieldChange', fields)}
-                          />
-                        ) as unknown as SlotReturnValue) as BaseTableColumn['title'],
-                      cellRenderer: () => null,
-                    },
-                  ] as BaseTableColumn[])
-                : []),
-            ]}
+            class={['rum-explore-table', { 'is-refreshing': refreshing }]}
             data={
               showSkeleton
                 ? Array.from({ length: RUM_TABLE_SKELETON_ROW_COUNT }, (_, index) => ({
@@ -443,7 +528,11 @@ export default defineComponent({
                               style={{ flex: `${Number(column.width) || 120} 0 ${Number(column.width) || 120}px` }}
                               class='rum-table-append-cell'
                             >
-                              {renderRumLoadingCell(column.colKey, rowIndex)}
+                              {renderRumLoadingCell(
+                                column.colKey,
+                                rowIndex,
+                                !!this.resolvedFieldMap.get(column.colKey)?.composite
+                              )}
                             </div>
                           ))}
                           {this.showSettings && <div class='rum-table-append-settings' />}
@@ -453,23 +542,21 @@ export default defineComponent({
                   ) as unknown as SlotReturnValue)
                 : null
             }
-            loadingCell={(column, rowIndex) =>
-              renderRumLoadingCell(column.colKey, rowIndex) as unknown as SlotReturnValue
-            }
             activeRowKeys={this.activeRowKeys}
             activeRowType='single'
             autoFillSpace={!this.data.length && !this.loading}
-            customDefaultGetRenderValue={this.defaultGetCellValue}
-            headerAffixedTop={this.headerAffixedTop}
+            columns={this.finalColumns}
+            headerAffixedTop={headerAffixedTop}
             horizontalScrollAffixedBottom={this.horizontalScrollAffixedBottom}
             loading={showSkeleton}
+            loadingCell={this.renderLoadingCell}
             rowKey={this.tableRowKey}
-            sort={this.sort}
+            sort={this.tableSort}
             onActiveChange={(rowKeys: Array<number | string>) => this.$emit('activeChange', rowKeys)}
             onColumnResizeChange={(ctx: { columnsWidth: Record<string, number> }) =>
               this.$emit('columnResizeChange', ctx.columnsWidth)
             }
-            onSortChange={(sort: string | string[]) => this.$emit('sortChange', sort)}
+            onSortChange={(sort: string | string[]) => this.$emit('sortChange', this.toQuerySort(sort))}
           />
         </div>
 
@@ -478,8 +565,6 @@ export default defineComponent({
           api={statisticsApi}
           commonParams={this.commonParams as any}
           field={this.selectField}
-          isDuration={this.selectField?.field_display_type === 'duration' || this.selectField?.field_unit === 'bytes'}
-          isInteger={['double', 'long', 'integer', 'float'].includes(this.selectField?.type)}
           isShow={this.showPopover}
           timeRange={this.timeRange as any}
           onConditionChange={(condition: ConditionChangeEvent) => this.$emit('conditionChange', condition)}
@@ -492,6 +577,7 @@ export default defineComponent({
             ref='conditionMenuRef'
             conditionKey={this.activeConditionMenuTarget.colId}
             conditionValue={this.activeConditionMenuTarget.conditionValue}
+            customMenuList={this.memberAnalysisMenu}
             onConditionChange={(condition: ConditionChangeEvent) => this.$emit('conditionChange', condition)}
             onMenuClick={this.closeMenu}
           />
