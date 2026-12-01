@@ -112,6 +112,43 @@ class TestQuixEnableRunner(TestCase):
     def run_operation(self):
         return QuixClusteringOperationRunner(self.operation.operation_id).run()
 
+    def test_source_not_ready_waits_before_creating_task(self):
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "ready": False}
+        self.assertIsNotNone(self.run_operation())
+        self.bkfara.create_task.assert_not_called()
+        self.transfer.operate_log_clustering.assert_not_called()
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.step, "prepare_source")
+
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    def test_prepare_transfer_adaptor_uses_existing_text_etl(self, collector_get):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+        collector_get.return_value.collector_scenario_id = "row"
+        collector_get.return_value.etl_config = "bk_log_text"
+        collector_get.return_value.get_bk_biz_id.return_value = 2
+        store = {"unique_field_list": ["gseIndex"], "timezone": 0, "json_field_list": []}
+        fields = [*builtin["fields"], builtin["time_field"]]
+        self.transfer.get_log_clustering_status.return_value = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": False,
+            "es_version": "7.10",
+            "source_revision": "snapshot",
+            "es_storage_config": store,
+            "result_table": {"field_list": fields, "option": builtin["option"]},
+        }
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        self.assertFalse(runner._step_prepare_source())
+        sent = self.transfer.operate_log_clustering.call_args.args[0]
+        self.assertEqual(sent["source_revision"], "snapshot")
+        self.assertEqual(sent["source_option"]["es_storage_config"], store)
+        self.assertTrue(sent["source_option"]["clean_rules"])
+        self.bkfara.create_task.assert_not_called()
+
     def test_append_mode_is_forwarded_from_saved_config_on_retry(self):
         runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
         runtime.pending_config["result_mode"] = "append"

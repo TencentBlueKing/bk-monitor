@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 import datetime
+from copy import deepcopy
 
 from django.db import transaction
 from django.utils import timezone
@@ -43,6 +44,7 @@ from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
 from apps.log_databus.constants import STORAGE_CLUSTER_TYPE
+from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet, Scenario
@@ -65,6 +67,44 @@ NON_RETRYABLE_EXCEPTIONS = (
 def link_is_ready(status: dict) -> bool:
     """metadata 汇总的链路状态：Databus 已引用聚类 Sink，且两者均为 Ok。"""
     return not status.get("errors") and bool(status.get("ready"))
+
+
+def build_source_option(collector: CollectorConfig, source: dict) -> dict:
+    from apps.log_databus.handlers.collector_scenario import CollectorScenario
+    from apps.log_databus.handlers.etl_storage import EtlStorage
+
+    # 从已与活动 TransferAdaptor 核对过的字段生成规则。只传回 V4 option，不重写 RT、ES mapping 或清洗表单。
+    table = source["result_table"]
+    etl_config = EtlStorage.get_etl_config(table, default=collector.etl_config)
+    etl = EtlStorage.get_instance(etl_config)
+
+    form = etl.parse_result_table_config(deepcopy(table))
+    fields = [field for field in form["fields"] if not field["is_built_in"]]
+    builtin = CollectorScenario.get_instance(collector.collector_scenario_id).get_built_in_config(
+        source["es_version"], etl_config, storage_cluster_type=STORAGE_CLUSTER_TYPE
+    )
+    builtin["option"]["es_unique_field_list"] = source["es_storage_config"]["unique_field_list"]
+    generated = etl.get_result_table_config(
+        fields,
+        dict(form["etl_params"], bk_biz_id=collector.get_bk_biz_id()),
+        builtin,
+        es_version=source["es_version"],
+        enable_v4=True,
+    )
+
+    def extraction(fields):
+        keys = ("real_path", "time_zone", "time_format", "time_layout", "timestamp_unit", "default_function")
+        return {
+            field["field_name"]: tuple((field.get("option") or {}).get(key) for key in keys)
+            for field in fields
+            if any((field.get("option") or {}).get(key) is not None for key in keys)
+        }
+
+    if extraction(generated["field_list"]) != extraction(table["field_list"]):
+        raise QuixClusteringConfigInvalidException("Clean field extraction or timestamp configuration changed")
+    option = generated["option"]["log_v4_data_link"]
+    option["es_storage_config"] = source["es_storage_config"]
+    return option
 
 
 class ModelParameterRejected(Exception):
@@ -176,7 +216,13 @@ class QuixClusteringOperationRunner:
             for item in self.operation.steps
             if item["status"] == ClusteringOperationStatusEnum.SUCCESS.value
         }
-        return [step for step in self.STEPS[self.operation.operation_type] if step not in finished]
+        steps = self.STEPS[self.operation.operation_type]
+        if (
+            self.operation.operation_type == ClusteringOperationTypeEnum.ENABLE.value
+            and self.operation.request_snapshot.get("prepare_source")
+        ):
+            steps = ["prepare_source", *steps]
+        return [step for step in steps if step not in finished]
 
     def _wait(self, step: str) -> int | None:
         started = self._wait_started_at(step)
@@ -236,6 +282,33 @@ class QuixClusteringOperationRunner:
 
     def _metadata_params(self, **params) -> dict:
         return {"bk_tenant_id": self.runtime.bk_tenant_id, "table_id": self.runtime.table_id, **params}
+
+    def _step_prepare_source(self) -> bool:
+        params = self._metadata_params(source_data_id=self.runtime.bk_data_id)
+        source = TransferApi.get_log_clustering_status({**params, "inspect_rules": True})
+        if source.get("consumer") != "v4":
+            raise QuixClusteringConfigInvalidException("Source is no longer a V4 Databus")
+        if not source["ready"]:
+            return False
+        collector = CollectorConfig.objects.get(
+            pk=self.runtime.collector_config_id, table_id=self.runtime.table_id, bk_data_id=self.runtime.bk_data_id
+        )
+        if source["prepared"]:
+            CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
+            return True
+
+        option = source.get("option")
+        if option is None:
+            option = build_source_option(collector, source)
+        TransferApi.operate_log_clustering(
+            {
+                **params,
+                "action": "prepare_source",
+                "source_revision": source["source_revision"],
+                "source_option": option,
+            }
+        )
+        return False
 
     def _step_create_task(self) -> bool:
         if self.runtime.bkfara_task_id:

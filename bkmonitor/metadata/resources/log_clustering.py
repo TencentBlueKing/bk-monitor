@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+import hashlib
 import json
 import logging
 from typing import Any
@@ -24,6 +25,7 @@ from bkmonitor.utils.serializers import TenantIdField
 from core.drf_resource import Resource
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
+from metadata.models.constants import DataIdCreatedFromSystem
 from metadata.models.data_link import DataLinkResourceConfigBase
 from metadata.models.data_link import utils as data_link_utils
 from metadata.models.data_link.constants import DataLinkKind, DataLinkNameScene, DataLinkResourceStatus
@@ -209,6 +211,225 @@ def get_databus_sink_refs(databus_config: dict[str, Any] | None) -> list[dict[st
     return databus_config.get("spec", {}).get("sinks", [])
 
 
+def _source_ref(link, refs, kind):
+    if len(refs) != 1:
+        raise ValidationError(f"expected one {kind} reference on source databus")
+    ref = refs[0]
+    if ref.get("kind") != kind or ref.get("namespace") != link.namespace or not ref.get("name"):
+        raise ValidationError(f"unexpected {kind} reference on source databus")
+    if settings.ENABLE_MULTI_TENANT_MODE and ref.get("tenant", link.bk_tenant_id) != link.bk_tenant_id:
+        raise ValidationError(f"unexpected tenant on {kind} reference")
+    resource = link.get_existing_component_config(kind, ref["name"], link.namespace)
+    if not resource:
+        raise ValidationError(f"{kind}({ref['name']}) does not exist")
+    return resource
+
+
+def _field_rules(fields):
+    # Consul 的 lite 模式会省略空选项及展示字段；只比较参与清洗的内容。
+    normalized = []
+    for field in fields:
+        option = dict(field.get("option") or {})
+        if (
+            (field.get("alias_name") or field["field_name"]) == "dtEventTimeStamp"
+            and not option.get("real_path")
+            and not option.get("default_function")
+            and option.get("es_type") == "date"
+            and option.get("time_format") == "yyyy-MM-dd HH:mm:ss"
+            and option.get("time_zone") == 0
+            and option.get("timestamp_unit") is None
+        ):
+            option["timestamp_unit"] = "s"
+        normalized.append(
+            (
+                field["field_name"],
+                field.get("alias_name") or "",
+                field.get("type") or field.get("field_type"),
+                option,
+                field.get("default_value"),
+                bool(field.get("is_disabled")),
+            )
+        )
+    return sorted(normalized, key=lambda field: field[:2])
+
+
+def _clean_options(options):
+    return {
+        k: v
+        for k, v in options.items()
+        if k not in {"log_v4_data_link", "enable_log_v4_data_link", "time_field"}
+        and not (k in {"separator_configs", "separator_fields_remove", "etl_flat"} and not v)
+    }
+
+
+def clustering_source(tenant, table_id, data_id, inspect_rules=True):
+    """确认当前源消费者，并返回构造 Clean 所需的清洗字段；不返回 shipper 或连接配置。"""
+    scope = {"bk_tenant_id": tenant, "table_id": table_id}
+    if not models.DataSourceResultTable.objects.filter(**scope, bk_data_id=data_id).exists():
+        raise ValidationError("collector DataID does not own this table")
+    relations = set(
+        models.BkBaseResultTable.objects.filter(bk_tenant_id=tenant, monitor_table_id=table_id)
+        .exclude(data_link_name="")
+        .values_list("data_link_name", flat=True)
+    )
+    if len(relations) > 1:
+        raise ValidationError("source table belongs to multiple V4 data links")
+    if not relations:
+        source = models.DataSource.objects.get(bk_tenant_id=tenant, bk_data_id=data_id)
+        if source.can_refresh_consul_and_gse():
+            if not models.DataBusConfig.objects.filter(
+                bk_tenant_id=tenant, namespace="bklog", bk_data_id=data_id
+            ).exists():
+                # 手迁任务使用 l_<DataID>，本地镜像未同步时也不能把它当 Transfer。
+                probe = models.DataLink(bk_tenant_id=tenant, namespace="bklog")
+                if not probe.get_existing_component_config(DataLinkKind.DATABUS.value, f"l_{data_id}", "bklog"):
+                    return {"consumer": "transfer"}
+        raise ValidationError("V4 source relation is incomplete")
+    link = get_log_clustering_datalink(tenant, table_id, check_storage=False)
+    if link.namespace != "bklog" or link.bk_data_id != data_id or link.table_ids != [table_id]:
+        raise ValidationError("V4 source is not dedicated to this table and DataID")
+    bus = get_log_clustering_databus(link)
+    remote = link.get_existing_component_config(bus.kind, bus.name, bus.namespace)
+    if not remote:
+        raise ValidationError("source databus does not exist")
+    spec = remote["spec"]
+    data = _source_ref(link, spec["sources"], DataLinkKind.DATAID.value)
+    if str(data["spec"].get("predefined", {}).get("dataId")) != str(data_id):
+        raise ValidationError("source databus consumes a different DataID")
+    if not inspect_rules:
+        return {"consumer": "v4"}
+    # apply_log_datalink 会给 GSE 来源重新注册 DataID；首次聚类不负责转移 Transfer 消费权。
+    if not models.DataSource.objects.filter(
+        bk_tenant_id=tenant, bk_data_id=data_id, created_from=DataIdCreatedFromSystem.BKDATA.value
+    ).exists():
+        raise ValidationError("source consumer ownership is not confirmed for V4")
+    if str(remote.get("metadata", {}).get("annotations", {}).get("task_stopped", "")).lower() == "true":
+        raise ValidationError("source databus is stopped")
+
+    if (spec.get("consumerGroup") or "") != (bus.consumer_group or ""):
+        raise ValidationError("source consumer group differs from metadata")
+    binding = _source_ref(link, spec["sinks"], DataLinkKind.ESSTORAGEBINDING.value)
+    raw = get_log_clustering_raw_sink(link)
+    if not raw or raw["name"] != binding["metadata"]["name"]:
+        raise ValidationError("source ES binding differs from metadata")
+    es = models.ESStorage.objects.get(**scope)
+    storage = binding["spec"]
+    alias = storage.get("write_alias", {}).get("TimeBased", {})
+    if (
+        storage["storage"]["name"] != es.storage_cluster.cluster_name
+        or alias.get("format") != "write_%Y%m%d_" + table_id.replace(".", "_")
+        or alias.get("timezone") != es.time_zone
+    ):
+        raise ValidationError("source ES storage or write alias differs from metadata")
+    if remote.get("status", {}).get("phase") != "Ok" or binding.get("status", {}).get("phase") != "Ok":
+        return {"consumer": "v4", "ready": False}
+    transforms = spec["transforms"]
+    if len(transforms) != 1 or transforms[0]["kind"] not in {"Clean", "TransferAdaptor"}:
+        raise ValidationError("unsupported source databus transforms")
+    transform = transforms[0]
+    store = {
+        "unique_field_list": storage["unique_field_list"],
+        "timezone": es.time_zone,
+        "json_field_list": storage.get("json_field_list", []),
+    }
+    options = models.ResultTableOption.batch_result_table_option([table_id], bk_tenant_id=tenant)[table_id]
+    saved = options.get("log_v4_data_link") or {}
+    if isinstance(saved, str):
+        saved = json.loads(saved)
+    if saved.get("doris_storage_config"):
+        raise ValidationError("source has another configured storage")
+    if saved.get("es_storage_config"):
+        existing = LogV4DataLinkOption.ESStorageConfig(**saved["es_storage_config"])
+        if (
+            existing.unique_field_list != store["unique_field_list"]
+            or existing.json_field_list != store["json_field_list"]
+        ):
+            raise ValidationError("configured ES keys or JSON fields differ from source binding")
+        # compose_log_configs 从 ESStorage 读取写别名时区。保留 option 中已有的时区。
+        store["timezone"] = existing.timezone
+    if transform["kind"] == "Clean":
+        if transform.get("filter_rules", "True") != "True" or transform.get("context_map", {}) != {
+            "use_default_value": "__parse_failure"
+        }:
+            raise ValidationError("source Clean uses a custom filter or context")
+        option = {"clean_rules": transform["rules"], "es_storage_config": store}
+        if saved.get("clean_rules") and saved["clean_rules"] != option["clean_rules"]:
+            raise ValidationError("source Clean rules differ from the configured rules")
+        ready = (
+            options.get("enable_log_v4_data_link") is True
+            and saved
+            and LogV4DataLinkOption(**saved) == LogV4DataLinkOption(**option)
+        )
+        result = {"consumer": "v4", "ready": True, "prepared": bool(ready), "option": option}
+    else:
+        tables = transform["result_table_list"]
+        if len(tables) != 1 or tables[0]["result_table"] != table_id:
+            raise ValidationError("TransferAdaptor does not uniquely select the source table")
+        active = tables[0]
+        consul_fields = models.ResultTableField.batch_get_fields([table_id], True, tenant)[table_id]
+        if (
+            _field_rules(active["field_list"]) != _field_rules(consul_fields)
+            or _clean_options(active["option"]) != _clean_options(options)
+            or active["option"].get("time_field", {"name": "dtEventTimeStamp", "type": "date", "unit": "millisecond"})
+            != options.get("time_field", {"name": "dtEventTimeStamp", "type": "date", "unit": "millisecond"})
+            or store["unique_field_list"] != options.get("es_unique_field_list")
+        ):
+            raise ValidationError("active TransferAdaptor fields, cleaning options or ES keys differ from metadata")
+        fields = models.ResultTableField.batch_get_fields([table_id], False, tenant)[table_id]
+        result = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": False,
+            "es_storage_config": store,
+            "result_table": {"table_id": table_id, "field_list": fields, "option": _clean_options(options)},
+            "es_version": es.storage_cluster.version,
+        }
+    result["source_revision"] = hashlib.sha256(
+        json.dumps([bus.name, spec, storage, saved, result], sort_keys=True, ensure_ascii=False, default=str).encode()
+    ).hexdigest()
+    return result
+
+
+def prepare_clustering_source(tenant, table_id, data_id, revision, option):
+    link = get_log_clustering_datalink(tenant, table_id, check_storage=False)
+    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        lock_log_clustering_datalink(link)
+        source = clustering_source(tenant, table_id, data_id)
+        if source.get("prepared"):
+            return {"prepared": True}
+        if not source.get("ready") or source["source_revision"] != revision:
+            raise ValidationError("source databus changed during preparation")
+        validated = LogV4DataLinkOption(**option)
+        expected = source.get("option")
+        if (
+            validated.doris_storage_config
+            or not validated.es_storage_config
+            or validated.es_storage_config.model_dump() != (expected or source)["es_storage_config"]
+            or (expected and expected != option)
+        ):
+            raise ValidationError("source storage or Clean rules changed")
+        current = (
+            models.ResultTableOption.objects.select_for_update()
+            .filter(bk_tenant_id=tenant, table_id=table_id, name="log_v4_data_link")
+            .first()
+        )
+        if current:
+            current_rules = json.loads(current.value).get("clean_rules")
+            if current_rules and current_rules != option["clean_rules"]:
+                raise ValidationError("proposed Clean differs from configured rules")
+        for name, value in {"log_v4_data_link": option, "enable_log_v4_data_link": True}.items():
+            encoded, value_type = models.ResultTableOption._parse_value(value)
+            models.ResultTableOption.objects.update_or_create(
+                bk_tenant_id=tenant,
+                table_id=table_id,
+                name=name,
+                defaults={"value": encoded, "value_type": value_type, "creator": "system"},
+            )
+    if not expected:
+        apply_log_datalink(bk_tenant_id=tenant, table_id=table_id)
+    return {"prepared": False}
+
+
 class SetLogClusteringConfigResource(Resource):
     """
     保存日志聚类绑定并下发 LogClusteringSink
@@ -346,13 +567,28 @@ class OperateLogClusteringResource(Resource):
         bk_tenant_id = TenantIdField(label="租户ID")
         table_id = serializers.CharField(label="监控结果表ID")
         action = serializers.ChoiceField(
-            label="动作", choices=list(CLUSTERING_ENABLE_ACTIONS) + list(SINK_REFERENCE_ACTIONS)
+            label="动作", choices=[*CLUSTERING_ENABLE_ACTIONS, *SINK_REFERENCE_ACTIONS, "prepare_source"]
         )
+
+        source_data_id = serializers.IntegerField(min_value=1, required=False)
+        source_revision = serializers.CharField(required=False)
+        source_option = serializers.DictField(required=False)
 
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         bk_tenant_id = validated_request_data["bk_tenant_id"]
         table_id = validated_request_data["table_id"]
         action = validated_request_data["action"]
+        if action == "prepare_source":
+            for key in ("source_data_id", "source_revision", "source_option"):
+                if key not in validated_request_data:
+                    raise ValidationError({key: "required for source preparation"})
+            return prepare_clustering_source(
+                bk_tenant_id,
+                table_id,
+                validated_request_data["source_data_id"],
+                validated_request_data["source_revision"],
+                validated_request_data["source_option"],
+            )
 
         datalink = get_log_clustering_datalink(bk_tenant_id, table_id)
 
@@ -398,9 +634,20 @@ class GetLogClusteringStatusResource(Resource):
         bk_tenant_id = TenantIdField(label="租户ID")
         table_id = serializers.CharField(label="监控结果表ID")
 
+        source_data_id = serializers.IntegerField(min_value=1, required=False)
+        inspect_rules = serializers.BooleanField(default=False)
+
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         bk_tenant_id = validated_request_data["bk_tenant_id"]
         table_id = validated_request_data["table_id"]
+
+        if "source_data_id" in validated_request_data:
+            return clustering_source(
+                bk_tenant_id,
+                table_id,
+                validated_request_data["source_data_id"],
+                validated_request_data.get("inspect_rules", False),
+            )
 
         datalink = get_log_clustering_datalink(bk_tenant_id, table_id, check_storage=False)
         sink = get_log_clustering_sink(datalink)

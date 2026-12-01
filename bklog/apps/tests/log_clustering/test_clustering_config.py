@@ -187,12 +187,12 @@ class TestCreateClusteringInGrayBusiness(TestCase):
         self.assertEqual(config.es_storage, "first_es")
         start.assert_called_once_with(index_set_id=index_set.index_set_id)
 
-    def test_only_v4_collector_uses_quix(self):
+    def test_actual_source_consumer_selects_quix(self):
         FeatureToggle.objects.create(name=MINI_CLUSTERING_CONFIG, status="debug", biz_id_white_list=[TEST_BK_BIZ_ID])
         params = {"clustering_fields": "log", "new_cls_strategy_enable": False, "normal_strategy_enable": False}
-        for enable_v4 in (False, True):
-            with self.subTest(enable_v4=enable_v4):
-                name = "test_v4" if enable_v4 else "test_v3"
+        for enable_v4, consumer in ((False, "transfer"), (False, "v4"), (True, "v4")):
+            with self.subTest(enable_v4=enable_v4, consumer=consumer):
+                name = f"test_{consumer}_{enable_v4}"
                 table_id = f"{TEST_BK_BIZ_ID}_bklog.{name}"
                 collector = CollectorConfig.objects.create(
                     bk_biz_id=TEST_BK_BIZ_ID,
@@ -210,6 +210,10 @@ class TestCreateClusteringInGrayBusiness(TestCase):
                 LogIndexSetData.objects.create(index_set_id=index_set.index_set_id, result_table_id=table_id)
 
                 with (
+                    patch(
+                        "apps.log_clustering.handlers.clustering_config.TransferApi.get_log_clustering_status",
+                        return_value={"consumer": consumer},
+                    ),
                     patch("apps.log_clustering.handlers.clustering_config.QuixClusteringHandler") as quix,
                     patch("apps.log_clustering.handlers.clustering_config.access_clustering.delay") as legacy_task,
                     patch(
@@ -227,7 +231,7 @@ class TestCreateClusteringInGrayBusiness(TestCase):
                 ):
                     ClusteringConfigHandler().create(index_set.index_set_id, params)
 
-                if enable_v4:
+                if consumer == "v4":
                     quix.assert_called_once_with(index_set)
                     quix.return_value.enable.assert_called_once_with(params)
                     legacy_task.assert_not_called()
