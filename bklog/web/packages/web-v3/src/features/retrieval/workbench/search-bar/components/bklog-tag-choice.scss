@@ -322,6 +322,26 @@ ul.bklog-tag-choice-input {
               }
             }
           }
+
+          &.tag-input.is-focus {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            align-content: center;
+            gap: 4px 6px;
+            box-sizing: border-box;
+            padding: 4px 6px 4px var(--bklog-space-8);
+
+            > li.bklog-choice-value-item {
+              margin: 0;
+            }
+
+            &::after {
+              top: 50%;
+              line-height: 1;
+              transform: translate3d(0, -50%, 0);
+            }
+          }
         }
 
         .bklog-tag-choice-list {
