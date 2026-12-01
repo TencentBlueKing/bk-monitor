@@ -436,16 +436,37 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
         background: var(--td-bg-color-container);
 
         :deep(.bklog-v3-tag-highlight) {
+          box-sizing: border-box;
+          display: flex;
           flex: 0 1 auto;
+          align-items: center;
           width: 400px;
           min-width: 0;
+          height: var(--bklog-control-size-medium);
+          min-height: var(--bklog-control-size-medium);
+          max-height: var(--bklog-control-size-medium);
+          padding-left: 0;
+          background: var(--bklog-surface);
           border-radius: 0;
         }
 
         :deep(.bklog-v3-tag-highlight .bklog-tag-choice-input) {
+          display: flex;
+          align-items: center;
           width: 100%;
           min-width: 0;
           max-width: 100%;
+          height: 100%;
+          margin-bottom: 0;
+          padding-left: var(--bklog-space-8);
+
+          &::after {
+            left: var(--bklog-space-8);
+            top: 50%;
+            color: var(--bk-text-disabled);
+            line-height: 1;
+            transform: translate3d(0, -50%, 0);
+          }
         }
 
         .bklog-v3-match-mode {
@@ -462,7 +483,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
           padding: 0px 0px;
           color: var(--td-text-color-secondary);
           text-align: center;
-          background: var(--td-bg-color-secondarycontainer);
+          background: var(--bk-bg-weak);
           border-top: 1px solid var(--td-border-level-2-color);
           border-right: none;
           border-bottom: 1px solid var(--td-border-level-2-color);
