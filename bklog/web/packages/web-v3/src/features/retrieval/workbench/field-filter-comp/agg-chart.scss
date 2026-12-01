@@ -70,14 +70,14 @@
           height: 6px;
           margin-bottom: 9px;
           background: var(--td-bg-color-component);
-          border-radius: 4px;
+          border-radius: var(--bklog-standard-control-radius);
 
           .percent-bar {
             position: absolute;
             height: 6px;
             width: 100%;
             background-color: var(--bar-bg-color);
-            border-radius: 4px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
       }
@@ -143,6 +143,6 @@
     line-height: 16px;
     text-align: center;
     background: var(--td-bg-color-component);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 }

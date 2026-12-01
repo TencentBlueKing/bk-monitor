@@ -268,7 +268,7 @@ export default class Strategy extends tsc<StrategyProps> {
             'span',
             {
               style: {
-                color: '#63656E',
+                color: 'var(--bk-text-body)',
               },
             },
             [this.$t('策略：') as string],

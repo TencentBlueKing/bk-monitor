@@ -73,6 +73,7 @@
     position: absolute;
     top: 64px;
     left: calc(100% - var(--bklog-space-2));
+    z-index: var(--bklog-z-page);
     display: flex;
     align-items: center;
     justify-content: center;

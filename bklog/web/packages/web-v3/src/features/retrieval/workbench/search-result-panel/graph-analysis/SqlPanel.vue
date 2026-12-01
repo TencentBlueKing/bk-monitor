@@ -172,14 +172,14 @@ LIMIT 2;`,
       .sql-editor-view-button {
         height: 28px;
         line-height: 26px;
-        color: #c4c6cc;
-        background-color: #313238;
-        border: 1px solid #63656e;
-        border-radius: 2px;
+        color: var(--bk-text-disabled);
+        background-color: var(--bk-text-strong);
+        border: 1px solid var(--bk-text-body);
+        border-radius: var(--bklog-standard-control-radius);
         transition: border-color 0.3s ease-in-out;
 
         &:hover {
-          border-color: #979ba5;
+          border-color: var(--bk-text-caption);
         }
       }
     }

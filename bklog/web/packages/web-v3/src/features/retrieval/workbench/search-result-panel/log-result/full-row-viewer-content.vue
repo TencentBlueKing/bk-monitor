@@ -1085,7 +1085,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     color: var(--td-text-color-primary);
     background: var(--td-bg-color-container);
     border: 1px solid var(--td-component-stroke);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   .full-row-dom-content {
@@ -1165,20 +1165,20 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     padding: 0 1px;
     color: inherit;
     background: var(--td-warning-color-light);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   :deep(.page-highlight) {
     padding: 0 1px;
     color: inherit;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   :deep(.full-row-search-mark) {
     padding: 0 1px;
     color: inherit;
     background: var(--td-warning-color-light);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     &.active {
       color: var(--td-text-color-primary);

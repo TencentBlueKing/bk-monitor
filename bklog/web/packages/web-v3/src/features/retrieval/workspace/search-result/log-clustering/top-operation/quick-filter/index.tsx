@@ -118,7 +118,7 @@ export default defineComponent({
       });
       Object.keys(triggerRefsMap).forEach(key => {
         if (key !== type) {
-          triggerRefsMap[key].value.hide();
+          triggerRefsMap[key].value?.hide?.();
         }
       });
 

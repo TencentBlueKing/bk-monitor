@@ -4,45 +4,45 @@
   justify-content: space-between;
 
   .email-subscription {
-    font-size: 14px;
-    color: var(--td-text-color-secondary);
+    font-size: var(--bklog-font-large);
+    color: var(--bk-text-body);
     cursor: pointer;
     width: 28px;
     height: 28px;
-    background: var(--td-bg-color-secondarycontainer);
-    border-radius: 2px;
+    background: var(--bk-bg-strong);
+    border-radius: var(--bklog-standard-control-radius);
     display: flex;
     justify-content: center;
     align-items: center;
 
     &:hover {
-      background: var(--td-bg-color-component-hover);
+      background: var(--bk-border-weak);
     }
 
     &:active {
-      background-color: var(--td-brand-color-light);
+      background-color: var(--bk-color-brand-06);
     }
 
     .is-subscribed {
-      color: var(--td-brand-color);
+      color: var(--bklog-brand-primary);
     }
   }
 
   .dropdown-list {
     width: 90px;
-    font-size: 12px;
+    font-size: var(--bklog-font-body);
 
     .item {
       display: flex;
       height: 32px;
-      padding-left: 12px;
+      padding-left: var(--bklog-space-12);
       align-items: center;
       width: 100%;
       cursor: pointer;
-      color: var(--td-text-color-primary);
+      color: var(--bk-text-body);
 
       &:hover {
-        background-color: var(--td-bg-color-container-hover);
+        background-color: var(--bklog-surface-hover);
       }
 
       .item-icon {

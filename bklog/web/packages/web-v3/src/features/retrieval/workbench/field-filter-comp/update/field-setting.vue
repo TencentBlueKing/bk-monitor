@@ -99,7 +99,7 @@ const handlePopoverHide = () => {
     cursor: pointer;
 
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 }

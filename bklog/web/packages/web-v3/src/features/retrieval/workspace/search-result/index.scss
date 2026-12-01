@@ -14,7 +14,7 @@
 
 .v3-result-panel-skeleton {
   min-height: calc(100vh - var(--header-height) - var(--top-searchbar-height) - 100px);
-  background: var(--td-bg-color-container, #fff);
+  background: var(--td-bg-color-container, var(--bklog-surface));
 }
 
 .v3-tab-pane-active {

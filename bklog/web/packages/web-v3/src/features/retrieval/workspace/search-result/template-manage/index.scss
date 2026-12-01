@@ -13,17 +13,17 @@
     height: 52px;
     min-height: 52px;
     padding-left: 12px;
-    background: #ffffff;
+    background: var(--bklog-surface);
     box-shadow: 0 3px 4px 0 #0000000a;
 
     .back-icon {
       font-size: 36px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
     }
 
     .title {
-      color: #313238;
+      color: var(--bk-text-strong);
     }
   }
 
@@ -37,7 +37,7 @@
       flex: 1;
       flex-direction: column;
       overflow: hidden;
-      background: #fff;
+      background: var(--bklog-surface);
 
       .template-config-main {
         display: flex;
@@ -56,18 +56,18 @@
 
             .title {
               font-weight: 500;
-              color: #313238;
+              color: var(--bk-text-strong);
             }
 
             .split-line {
               width: 1px;
               height: 14px;
               margin: 0 9px;
-              background: #dcdee5;
+              background: var(--bk-border-strong);
             }
 
             .template-name {
-              color: #979ba5;
+              color: var(--bk-text-caption);
             }
           }
 
@@ -84,7 +84,7 @@
                 width: 60px;
                 min-width: 60px;
                 font-size: 12px;
-                color: #4d4f56;
+                color: var(--bk-text-body);
               }
             }
           }

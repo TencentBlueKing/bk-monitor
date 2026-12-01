@@ -404,7 +404,7 @@ import { ServicesInstance } from '@/platform/services';
   :deep(.bk-dialog-body) {
     padding: 0;
     overflow: hidden;
-    background-color: #f5f6fa;
+    background-color: var(--bk-bg-page);
   }
 
   :deep(.bk-dialog-tool) {
@@ -412,8 +412,8 @@ import { ServicesInstance } from '@/platform/services';
   }
 
   @mixin container-shadow() {
-    background: #fff;
-    border-radius: 2px;
+    background: var(--bklog-surface);
+    border-radius: var(--bklog-standard-control-radius);
     box-shadow: 0px 2px 4px 0px rgba(25, 25, 41, 0.05);
   }
 
@@ -433,8 +433,8 @@ import { ServicesInstance } from '@/platform/services';
       font-size: 16px;
       line-height: 52px;
       text-align: center;
-      background-color: #fff;
-      border-bottom: 1px solid #dcdee5;
+      background-color: var(--bklog-surface);
+      border-bottom: 1px solid var(--bk-border-strong);
       // box-shadow:0 3px 6px #DEE0E7 ;
       .bk-icon {
         position: absolute;
@@ -502,7 +502,7 @@ import { ServicesInstance } from '@/platform/services';
 
               > :first-child {
                 flex-shrink: 0;
-                color: #979ba5;
+                color: var(--bk-text-caption);
               }
 
               > :last-child {
@@ -514,7 +514,7 @@ import { ServicesInstance } from '@/platform/services';
 
         .more-message {
           min-width: 102px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
         }
 
@@ -530,8 +530,8 @@ import { ServicesInstance } from '@/platform/services';
 
     %current-color,
     .current-color {
-      color: #3a84ff;
-      background-color: #e1ecff;
+      color: var(--bklog-brand-primary);
+      background-color: var(--bk-color-brand-06);
     }
   }
 </style>

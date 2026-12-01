@@ -29,7 +29,7 @@
         position: absolute;
         top: 8px;
         right: 8px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         transition:
           transform 0.3s cubic-bezier(0.4, 0, 0.2, 1),
           -webkit-transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
@@ -72,7 +72,7 @@
           display: inline-block;
           margin: 0 0 7px 12px;
           font-size: 12px;
-          color: #66768e;
+          color: var(--bk-text-caption);
         }
 
         .list-empty,
@@ -105,7 +105,7 @@
           }
 
           &.is-disable {
-            color: #66768e;
+            color: var(--bk-text-caption);
             cursor: not-allowed;
           }
 
@@ -117,7 +117,7 @@
 
           .apply-text {
             display: none;
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
             cursor: pointer;
           }
 
@@ -166,7 +166,7 @@
       padding: 0 12px;
 
       .left-icon {
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .t-input__wrap,
@@ -183,7 +183,7 @@
       }
 
       .t-input__prefix .left-icon {
-        color: var(--bklog-text-secondary, #63656e);
+        color: var(--bklog-text-secondary, var(--bk-text-body));
       }
 
       .t-input__inner {
@@ -194,7 +194,7 @@
 
         &::placeholder {
           /* stylelint-disable-next-line declaration-no-important */
-          color: #66768e !important;
+          color: var(--bk-text-caption) !important;
           background-color: var(--bklog-navigation-header-surface, #192133);
         }
 
@@ -228,7 +228,7 @@
         text-align: center;
 
         &:hover {
-          color: #fff;
+          color: var(--bk-text-reverse);
         }
 
         &:first-child {
@@ -254,9 +254,9 @@
     height: 20px;
     font-size: 12px;
     font-weight: 500;
-    color: #fff;
+    color: var(--bk-text-reverse);
     background: #a09e21;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     @include flex-center;
   }
@@ -411,6 +411,6 @@
     font-size: 12px;
     cursor: pointer;
     border: 1px solid transparent;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 }

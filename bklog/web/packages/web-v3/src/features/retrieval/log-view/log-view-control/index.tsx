@@ -50,7 +50,7 @@ export default class LogViewControl extends tsc<IProps> {
       color: [
         {
           dark: '#324260',
-          light: '#E1ECFF',
+          light: 'var(--bk-color-brand-06)',
         },
       ],
       name: window.mainComponent.$t('默认定位'),

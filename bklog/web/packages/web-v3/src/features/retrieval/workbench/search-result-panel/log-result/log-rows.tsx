@@ -126,6 +126,7 @@ export default defineComponent({
     // —— DOM 引用 ——
     const refRootElement= ref<HTMLElement>();
     const refTableHead= ref<HTMLElement>();
+    const refTableHeadRow= ref<HTMLElement>();
     const refLoadMoreElement= ref<HTMLElement>();
     const refResultRowBox= ref<HTMLElement>();
     /** 划词弹层 tippy 内容容器 */
@@ -923,7 +924,7 @@ export default defineComponent({
           return (
             <span class={['bklog-expand-icon', { 'is-expaned': config.expand }]}>
               <i
-                style={{ color: '#4D4F56', fontSize: '9px' }}
+                style={{ color: 'var(--bk-text-body)', fontSize: '9px' }}
                 class='bk-icon icon-play-shape'
               />
             </span>
@@ -1667,6 +1668,8 @@ type?: undefined; class?: undefined;
      * 同步表头 transform 与内容区 scrollLeft，实现自定义横向滚动。
      * 这是每帧都会走的热路径：写样式前先比对当前内联值，
      * 避免表头宽度这种滚动期间不会变的属性每帧触发样式重算。
+     * 平移必须打在内部行上：sticky 外壳保持可见区宽度并 overflow hidden，
+     * 否则宽列表头会连同 transform 飞出结果卡片。
      */
     const setRowboxTransform = () => {
       if (!refResultRowBox.value || !refRootElement.value) {
@@ -1680,14 +1683,27 @@ type?: undefined; class?: undefined;
         return;
       }
 
-      const nextWidth = `${scrollWidth.value}px`;
-      if (headElement.style.width !== nextWidth) {
-        headElement.style.width = nextWidth;
+      const nextClipWidth = `${offsetWidth.value}px`;
+      if (headElement.style.width !== nextClipWidth) {
+        headElement.style.width = nextClipWidth;
+      }
+      if (headElement.style.transform) {
+        headElement.style.transform = '';
+      }
+
+      const headRow = refTableHeadRow.value;
+      if (!headRow) {
+        return;
+      }
+
+      const nextRowWidth = `${scrollWidth.value}px`;
+      if (headRow.style.width !== nextRowWidth) {
+        headRow.style.width = nextRowWidth;
       }
 
       const nextTransform = `translateX(-${scrollXOffsetLeft}px)`;
-      if (headElement.style.transform !== nextTransform) {
-        headElement.style.transform = nextTransform;
+      if (headRow.style.transform !== nextTransform) {
+        headRow.style.transform = nextTransform;
       }
     };
 
@@ -1928,7 +1944,10 @@ type?: undefined; class?: undefined;
           ref={refTableHead}
           class={['bklog-row-container row-header']}
         >
-          <div class='bklog-list-row'>
+          <div
+            ref={refTableHeadRow}
+            class='bklog-list-row'
+          >
             {allColumns.value.map(column => {
               const isFullWidthColumn = !hasFullWidth && column.width === '100%';
               const cellStyle = getColumnWidth(column, isFullWidthColumn);

@@ -10,28 +10,31 @@
     width: 28px;
     height: 28px;
     font-size: 14px;
-    color: #63656e;
+    color: var(--bk-text-body);
     cursor: pointer;
-    background: #f0f1f5;
-    border-radius: 2px;
+    background: var(--bk-bg-strong);
+    border-radius: var(--bklog-standard-control-radius);
 
     &:hover {
-      background: #eaebf0;
+      background: var(--bk-border-weak);
     }
 
     &:active {
-      background-color: #e1ecff;
+      background-color: var(--bk-color-brand-06);
     }
 
     &.is-disabled {
       cursor: not-allowed;
-      background-color: #fff;
-      border-color: #dcdee5;
+      color: var(--bk-text-disabled);
+      background-color: var(--bk-bg-strong);
 
-      &:hover,
+      &:hover {
+        color: var(--bk-text-disabled);
+        background-color: var(--bk-bg-strong);
+      }
+
       .bk-icon {
-        color: #c4c6cc;
-        border-color: #dcdee5;
+        color: var(--bk-text-disabled);
       }
     }
   }

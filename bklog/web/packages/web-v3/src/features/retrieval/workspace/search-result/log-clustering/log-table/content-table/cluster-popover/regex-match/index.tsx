@@ -161,7 +161,7 @@ export default defineComponent({
             pattern: value,
             occupy: key,
             occupyOriginStr: '',
-            highlight: '#e6e9f0',
+            highlight: 'var(--bk-border-weak)',
             disabled: true,
           };
         });

@@ -149,7 +149,7 @@
     line-height: 20px;
     color: var(--td-text-color-secondary);
     border: var(--bklog-border-width) solid var(--td-component-stroke);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     .t-tag__icon-close {
       width: 16px;
@@ -194,7 +194,7 @@
             padding: 0 4px;
             line-height: 24px;
             border: none;
-            border-bottom: solid 1px var(--bklog-border-muted, #dcdee5);
+            border-bottom: solid 1px var(--bklog-border-muted, var(--bk-border-strong));
             border-radius: 0;
           }
 
@@ -229,7 +229,7 @@
           .rect {
             width: 12px;
             height: 12px;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
       }

@@ -67,7 +67,7 @@ export default () => {
   const store = useApplicationStore();
   const router = useRouter();
   const route = useRoute();
-  const searchBarHeight = ref(52);
+  const searchBarHeight = ref(48);
   const isPreApiLoaded = ref(false);
   const favoriteWidth = ref(RetrieveHelper.favoriteWidth);
   const isFavoriteShown = ref(RetrieveHelper.isFavoriteShown);
@@ -173,7 +173,13 @@ export default () => {
       '--left-collection-width': `${isFavoriteShown.value ? favoriteWidth.value : 0}px`,
       '--trend-graph-height': `${trendGraphHeight.value}px`,
       '--header-height': isMonitorIframe.value ? '0px' : '52px',
-      '--scene-toolbar-height': isSceneMode.value ? `${52 + (hasSceneFilterTags.value ? 34 : 0)}px` : '0px',
+      '--scene-toolbar-height': (() => {
+        if (!isSceneMode.value || !isSearchContextStickyTop.value) {
+          return '0px';
+        }
+        const tagHeight = hasSceneFilterTags.value ? 34 : 0;
+        return `${tagHeight + 8}px`;
+      })(),
     };
   });
 
@@ -786,14 +792,13 @@ export default () => {
 
   // 场景模式下记录原始滚动距离，用于与字段面板高度比较判断吸顶
   const sceneScrollTop = ref(0);
+  const isSceneSearchStuck = ref(false);
+
+  addEvent(RetrieveEvent.SCENE_SEARCH_STUCK, (stuck: boolean) => {
+    isSceneSearchStuck.value = Boolean(stuck);
+  });
 
   const isSceneMode = computed(() => store.isSceneMode);
-
-  // 判断场景模式下是否存在筛选标签（吸顶时标签栏占 34px）
-  const hasSceneFilterTags = computed(() => {
-    if (!isSceneMode.value) return false;
-    return !store.isSceneFilterEmpty;
-  });
 
   addEvent(RetrieveEvent.GLOBAL_SCROLL, event => {
     const scrollTop = (event.target as HTMLElement).scrollTop;
@@ -804,6 +809,9 @@ export default () => {
 
     // 场景模式需要原始 scrollTop 判断字段面板是否滚出
     sceneScrollTop.value = scrollTop;
+    if (!isSceneMode.value) {
+      isSceneSearchStuck.value = false;
+    }
   });
 
   useResizeObserve(
@@ -816,15 +824,21 @@ export default () => {
 
   /**
    * 计算检索内容的滚动位置，监听是否滚动到顶部
-   * 场景模式下：滚动距离超过字段面板高度时判定为吸顶
+   * 场景模式下：工具栏不吸顶，滚过工具栏 + 字段面板后检索条才吸顶
    * 常规模式下：阈值为二级导航栏高度（64px）
    */
+  const SCENE_SUBBAR_HEIGHT = 52;
+
   const isSearchContextStickyTop = computed(() => {
     if (isSceneMode.value) {
-      // 字段筛选面板完全滚出可视区域后才触发吸顶
-      return sceneFilterPanelHeight.value > 0 && sceneScrollTop.value >= sceneFilterPanelHeight.value + 8;
+      return isSceneSearchStuck.value;
     }
     return paddingTop.value === subBarHeight.value;
+  });
+
+  const hasSceneFilterTags = computed(() => {
+    if (!isSceneMode.value) return false;
+    return !store.isSceneFilterEmpty && isSearchContextStickyTop.value;
   });
 
   /**
@@ -832,16 +846,22 @@ export default () => {
    */
   const isSearchResultStickyTop = computed(() => {
     if (isSceneMode.value) {
-      // 场景模式下，表头吸顶时机：字段筛选面板 + 趋势图都滚出后
       return (
         sceneFilterPanelHeight.value > 0 &&
-        sceneScrollTop.value >= sceneFilterPanelHeight.value + trendGraphHeight.value
+        sceneScrollTop.value >=
+          sceneFilterPanelHeight.value + SCENE_SUBBAR_HEIGHT + trendGraphHeight.value
       );
     }
     return searchResultTop.value === subBarHeight.value + trendGraphHeight.value;
   });
 
   /** * 结束计算 ***/
+  watch(isSceneMode, sceneMode => {
+    if (!sceneMode) {
+      isSceneSearchStuck.value = false;
+    }
+  });
+
   onMounted(() => {
     RetrieveHelper.onMounted();
     store.requestFavoriteList();

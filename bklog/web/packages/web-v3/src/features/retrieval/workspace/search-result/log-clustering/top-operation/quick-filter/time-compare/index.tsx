@@ -24,9 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Switch as TSwitch } from 'tdesign-vue-next';
-
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { Switch as TSwitch, MessagePlugin as TDesignMessage, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 
 import { defineComponent, ref, watch } from 'vue';
 
@@ -59,19 +57,11 @@ export default defineComponent({
   setup(props, { emit, expose }) {
     const { t } = useLocale();
 
-    const popoverRef = ref(null);
     const patternSize = ref(0);
     const yearOnYearHour = ref(1);
     const isNear24 = ref(false);
     const isShowPopoverInstance = ref(false);
     const yearSwitch = ref(false);
-    const tippyOptions = ref({
-      theme: 'light',
-      trigger: 'manual',
-      hideOnClick: false,
-      offset: '16',
-      interactive: true,
-    });
 
     watch(
       () => [props.fingerOperateData, props.requestData.show_new_pattern],
@@ -94,7 +84,30 @@ export default defineComponent({
 
     const cancelPopover = () => {
       isShowPopoverInstance.value = false;
-      popoverRef.value.instance.hide();
+    };
+
+    const openPopover = () => {
+      emit('click-trigger');
+      isShowPopoverInstance.value = true;
+    };
+
+    const handleTriggerClick = () => {
+      if (!props.clusterSwitch) return;
+      if (isShowPopoverInstance.value) {
+        cancelPopover();
+        return;
+      }
+      openPopover();
+    };
+
+    const handleVisibleChange = (visible: boolean, context?: { trigger?: string; e?: Event }) => {
+      if (!visible && context?.trigger === 'document') {
+        const target = context.e?.target as HTMLElement | undefined;
+        if (target?.closest?.('.compared-select-option, .bk-select-dropdown, .t-select__dropdown')) {
+          return;
+        }
+      }
+      isShowPopoverInstance.value = visible;
     };
 
     const handleConfirm = () => {
@@ -137,16 +150,6 @@ export default defineComponent({
       yearOnYearHour.value = Number(matchVal[1]);
     };
 
-    const handleShowPopover = () => {
-      emit('click-trigger');
-      if (!isShowPopoverInstance.value) {
-        popoverRef.value.instance.show();
-      } else {
-        popoverRef.value.instance.hide();
-      }
-      isShowPopoverInstance.value = !isShowPopoverInstance.value;
-    };
-
     const toggleYearSelect = (isSelect: boolean) => {
       if (!isSelect) {
         changeCustomizeState(true);
@@ -157,18 +160,15 @@ export default defineComponent({
       getValue: () => ({
         year_on_year_hour: yearSwitch.value ? yearOnYearHour.value : 0,
       }),
-      hide: () => {
-        popoverRef.value.instance.hide();
-        isShowPopoverInstance.value = false;
-      },
+      hide: cancelPopover,
+      show: openPopover,
     });
 
     return () => (
-      <bk-popover
+      <TPopup
         v-slots={{
           content: () => (
-            <div>
-              <div class='time-compare-popover'>
+            <div class='time-compare-popover'>
                 <div class='title-main'>{t('时间对比')}</div>
                 <div class='piece-item'>
                   <span class='title'>{t('同比')}</span>
@@ -230,7 +230,6 @@ export default defineComponent({
                 </div>
                 <div class='popover-button'>
                   <TButton
-                    style='margin-right: 8px'
                     size='small'
                     theme='primary'
                     onClick={handleConfirm}
@@ -246,26 +245,24 @@ export default defineComponent({
                   </TButton>
                 </div>
               </div>
-            </div>
           ),
         }}
-        ref={popoverRef}
-        width={400}
+        overlayClassName='quick-filter-panel-popover'
         disabled={!props.clusterSwitch}
-        tippy-options={tippyOptions.value}
-        placement='bottom-start'
+        showArrow={false}
+        trigger='manual'
+        visible={isShowPopoverInstance.value}
+        placement='bottom-left'
+        onVisibleChange={handleVisibleChange}
       >
-        <div
-          class='quick-filter-trigger-main'
-          onClick={handleShowPopover}
-        >
+        <div class='quick-filter-trigger-main' onClick={handleTriggerClick}>
           <log-icon
             type='shijian'
             class='trigger-icon'
           />
           <span>{t('时间对比')}</span>
         </div>
-      </bk-popover>
+      </TPopup>
     );
   },
 });

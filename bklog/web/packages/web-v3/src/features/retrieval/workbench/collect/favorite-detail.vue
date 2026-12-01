@@ -245,7 +245,7 @@ watch(
     margin-bottom: 12px;
     font-size: 16px;
     line-height: 24px;
-    color: #313238;
+    color: var(--bk-text-strong);
 
     .bklog-close {
       cursor: pointer;
@@ -262,7 +262,7 @@ watch(
         width: 60px;
         margin: 6px 0;
         line-height: 20px;
-        color: #4d4f56;
+        color: var(--bk-text-body);
         text-align: right;
       }
 
@@ -303,7 +303,7 @@ watch(
 
         .edit-input-wrap {
           width: 248px;
-          background: #fff;
+          background: var(--bklog-surface);
         }
 
         .query-content-wrap {
@@ -312,8 +312,8 @@ watch(
           padding: 8px 12px;
           font-size: 12px;
           line-height: 18px;
-          background: #f0f1f5;
-          border-radius: 2px;
+          background: var(--bklog-surface-component);
+          border-radius: var(--bklog-standard-control-radius);
 
           .json-wrap {
             width: auto;

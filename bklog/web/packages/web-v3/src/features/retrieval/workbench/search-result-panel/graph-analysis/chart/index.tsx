@@ -404,7 +404,7 @@ export default defineComponent({
             <div>
               {tableData.value.length > 0 ? (
                 <span
-                  style='font-size: 12px; color: #3A84FF; cursor: pointer;'
+                  style='font-size: 12px; color: var(--bklog-brand-primary); cursor: pointer;'
                   onClick={handleAsyncDownloadData}
                 >
                   <i
@@ -416,7 +416,7 @@ export default defineComponent({
               ) : null}
               {/* {tableData.value.length > 0 ? (
                 <span
-                  style='font-size: 12px; color: #3A84FF; cursor: pointer;margin-left: 5px;'
+                  style='font-size: 12px; color: var(--bklog-brand-primary); cursor: pointer;margin-left: 5px;'
                   onClick={handleDownloadData}
                 >
                   <i

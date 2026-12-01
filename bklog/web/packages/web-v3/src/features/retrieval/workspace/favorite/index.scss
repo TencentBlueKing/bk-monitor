@@ -2,7 +2,7 @@
   position: sticky;
   top: 0;
   min-width: 120px;
-  background: #ebeef5;
+  background: var(--bk-border-weak);
 
   &.retrieve-collect-index {
     position: sticky;

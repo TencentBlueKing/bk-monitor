@@ -32,7 +32,7 @@ export interface PixiRowRenderOptions {
 
 const CHAR_WIDTH = 8.5;
 const LINE_HEIGHT = 22;
-const TEXT_COLOR = '#313238';
+const TEXT_COLOR = 'var(--bk-text-strong)';
 const MAX_SAFE_CANVAS_HEIGHT = 32000;
 const MAX_HIGHLIGHT_MATCHES = 2000;
 

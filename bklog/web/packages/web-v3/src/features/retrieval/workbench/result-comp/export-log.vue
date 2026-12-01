@@ -1117,7 +1117,7 @@ export default {
 %num-box-extend {
   width: 48%;
   background: var(--td-bg-color-container-hover);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 
   @include flex-center();
 }
@@ -1322,7 +1322,7 @@ export default {
 .download-progress-popover {
   max-width: 320px;
   padding: 0;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
@@ -1360,12 +1360,6 @@ export default {
     min-height: 0;
     padding: var(--bklog-space-8) 0 36px;
     overflow-y: auto;
-  }
-
-  .t-dialog__close {
-    position: absolute;
-    top: 8px;
-    right: 8px;
   }
 
   .t-dialog__footer:not(.t-dialog__footer--fullscreen) {

@@ -853,7 +853,7 @@ export default {
     @include loading-shimmer;
           color: transparent;
           border: 0;
-          border-radius: 4px;
+          border-radius: var(--bklog-standard-control-radius);
   }
 
   &.status-success i {
@@ -894,8 +894,8 @@ export default {
     width: min(342px, 100%);
   }
   .t-dialog__close {
-    top: 12px;
-    right: 12px;
+    inset-block-start: var(--bklog-space-16);
+    inset-inline-end: var(--bklog-space-16);
   }
   .export-table {
     .t-table__header th {

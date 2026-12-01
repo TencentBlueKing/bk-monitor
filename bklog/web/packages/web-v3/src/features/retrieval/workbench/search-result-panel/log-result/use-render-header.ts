@@ -76,7 +76,7 @@ export default () => {
       const fieldType = field.field_type;
       const isUnionSource = field?.tag === 'union-source';
       const fieldIcon = fieldTypeMap.value?.[fieldType]?.icon ?? 'bklog-icon bklog-unkown';
-      const fieldIconColor = fieldTypeMap.value?.[fieldType]?.color ?? '#EAEBF0';
+      const fieldIconColor = fieldTypeMap.value?.[fieldType]?.color ?? 'var(--bklog-surface-component-hover)';
       const fieldIconTextColor = fieldTypeMap.value?.[fieldType]?.textColor;
       const content = fieldTypeMap.value[fieldType]?.name;
       let unionContent = '';

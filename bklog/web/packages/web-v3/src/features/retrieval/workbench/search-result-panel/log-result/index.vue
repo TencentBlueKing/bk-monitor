@@ -375,7 +375,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       .switch-label {
         margin-right: 2px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
     }
 
@@ -538,7 +538,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       .bklog-option-item {
         font-size: 12px;
         line-height: 20px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
     }
 
@@ -567,13 +567,13 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
     :last-child {
       margin-left: 4px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .icon-close-circle {
       margin-left: 4px;
       font-size: 14px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       transform: rotateZ(45deg);
     }
   }

@@ -8,10 +8,10 @@
   cursor: pointer;
   padding: 0 10px 0 16px;
   position: relative;
-  background: #f5f7fa;
+  background: var(--bklog-surface-hover);
 
   &:hover {
-    background: #eaebf0;
+    background: var(--bklog-surface-component-hover);
     .item-count {
       opacity: 0;
     }
@@ -22,19 +22,19 @@
   }
 
   &.is-active {
-    background: #e1ecff;
+    background: var(--bk-color-brand-06);
 
     .item-title {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
 
     .item-count {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 
   .item-title {
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .item-count {
@@ -54,7 +54,7 @@
     position: relative;
 
     &:hover {
-      background: #fff;
+      background: var(--bklog-surface);
     }
 
     .more-icon {

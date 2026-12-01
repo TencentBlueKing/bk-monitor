@@ -884,7 +884,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         };
       },
       getFieldIconColor(type) {
-        return this.fieldTypeMap?.[type] ? this.fieldTypeMap?.[type]?.color : '#EAEBF0';
+        return this.fieldTypeMap?.[type] ? this.fieldTypeMap?.[type]?.color : 'var(--bklog-surface-component-hover)';
       },
       getFieldIconTextColor(type) {
         return this.fieldTypeMap?.[type]?.textColor;
@@ -1166,12 +1166,12 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           width: 12px;
           margin-right: 4px;
           font-size: 12px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
           cursor: pointer;
-          border-radius: 2px;
+          border-radius: var(--bklog-standard-control-radius);
 
           &:hover {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
           }
         }
 
@@ -1182,12 +1182,12 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           width: 12px;
           margin-right: var(--bklog-space-8);
           font-size: 12px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
           cursor: pointer;
-          border-radius: 2px;
+          border-radius: var(--bklog-standard-control-radius);
 
           &:hover {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
           }
         }
 
@@ -1199,9 +1199,9 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           min-width: 16px;
           margin: 0 5px 0 0;
           font-size: 14px;
-          color: #63656e;
-          background: #dcdee5;
-          border-radius: 2px;
+          color: var(--bk-text-body);
+          background: var(--bk-border-strong);
+          border-radius: var(--bklog-standard-control-radius);
         }
 
         .field-text {
@@ -1209,13 +1209,13 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           width: auto;
           overflow: hidden;
           font-family: Roboto-Regular, sans-serif;
-          color: #313238;
+          color: var(--bk-text-strong);
           word-break: normal;
           word-wrap: break-word;
 
           :deep(mark.page-highlight) {
             padding: 0;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
 
@@ -1237,7 +1237,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       // margin-left: 12px;
       font-size: 12px;
       line-height: 22px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
 
       .bklog-jump {
@@ -1251,7 +1251,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       margin-top: 8px;
       margin-left: 4px;
       font-size: 12px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
 
       span {
@@ -1262,7 +1262,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       .bklog-log-loading {
         margin-right: 4px;
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       .bklog-more {
@@ -1285,11 +1285,11 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
         // 模拟实际列表的交替背景色
         &:nth-child(even) {
-          background-color: #f5f7fa;
+          background-color: var(--bklog-surface-hover);
         }
 
         &:nth-child(odd) {
-          background-color: #ffffff;
+          background-color: var(--bklog-surface);
         }
 
         .skeleton-field-label {
@@ -1309,7 +1309,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
             min-width: 12px;
             height: 12px;
             margin-right: 8px;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
 
           // 模拟字段类型图标
@@ -1320,9 +1320,9 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
             height: 16px;
             margin-right: 5px;
             content: '';
-            background: linear-gradient(90deg, #f0f2f5 25%, #e6e9ed 50%, #f0f2f5 70%);
+            background: linear-gradient(90deg, var(--bklog-surface-hover) 25%, var(--bk-border-weak) 50%, var(--bklog-surface-hover) 70%);
             background-size: 400% 100%;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
             animation: shimmer 1.8s infinite linear;
           }
 
@@ -1332,7 +1332,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
             min-width: 80px;
             max-width: 200px;
             height: 14px;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
 
@@ -1350,12 +1350,12 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
             min-width: 100px;
             max-width: 500px;
             height: 14px;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
 
         .skeleton {
-          background: linear-gradient(90deg, #f0f2f5 25%, #e6e9ed 50%, #f0f2f5 70%);
+          background: linear-gradient(90deg, var(--bklog-surface-hover) 25%, var(--bk-border-weak) 50%, var(--bklog-surface-hover) 70%);
           background-size: 400% 100%;
           animation: shimmer 1.8s infinite linear;
         }

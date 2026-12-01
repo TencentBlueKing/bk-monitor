@@ -115,7 +115,7 @@
         display: block;
         width: 3px;
         height: 3px;
-        background: #c4c6cc;
+        background: var(--bk-border-form);
         border-radius: 50%;
       }
     }
@@ -130,7 +130,7 @@
           z-index: var(--bklog-z-nav-top);
           height: 1px;
           content: '';
-          border-bottom: dashed 1px #3a84ff;
+          border-bottom: dashed 1px var(--bklog-brand-primary);
           transform: translate(0, var(--line-offset-y));
         }
       }
@@ -154,7 +154,7 @@
           z-index: var(--bklog-z-nav-top);
           width: 1px;
           content: '';
-          border-left: dashed 1px #3a84ff;
+          border-left: dashed 1px var(--bklog-brand-primary);
           transform: translate(var(--line-offset-x), 0);
         }
       }

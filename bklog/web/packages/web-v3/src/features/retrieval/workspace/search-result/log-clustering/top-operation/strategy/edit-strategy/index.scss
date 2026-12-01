@@ -3,7 +3,7 @@
   gap: 8px;
 }
 
-.strategy-dialog {
+:root .t-dialog.strategy-dialog {
   .header-main {
     width: 100%;
     display: flex;
@@ -11,20 +11,23 @@
 
     .title-main {
       font-size: 20px;
-      color: #313238;
+      font-weight: 400;
+      line-height: 28px;
+      color: var(--bk-text-strong);
     }
 
     .split-line {
       display: inline-block;
       width: 1px;
       height: 14px;
-      background: #dcdee5;
-      margin: 0 8px;
+      background: var(--bk-border-strong);
+      margin: 0 var(--bklog-space-8);
     }
 
     .title-sub {
-      font-size: 14px;
-      color: #979ba5;
+      font-size: var(--bklog-font-action);
+      font-weight: 400;
+      color: var(--bk-text-caption);
     }
   }
 
@@ -34,15 +37,10 @@
       min-width: 0;
     }
 
-    .t-form__item:not(:last-of-type) {
-      margin-bottom: var(--bklog-space-16, 16px);
-    }
-
     .t-form__label--top {
-      min-height: 0;
-      margin-bottom: 8px;
-      line-height: var(--bklog-line-height-body, 20px);
-      color: var(--td-text-color-secondary);
+      font-size: var(--bklog-font-body);
+      line-height: var(--bklog-line-height-body);
+      color: var(--bk-text-body);
     }
 
     .t-input-number {
@@ -50,8 +48,9 @@
     }
 
     .t-form__controls > .t-tips {
-      margin: 8px 0 0;
-      line-height: var(--bklog-line-height-body, 20px);
+      margin: var(--bklog-space-8) 0 0;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bk-text-caption);
     }
   }
   .select-group {
@@ -69,7 +68,7 @@
 
   .info-btn {
     margin-left: 4px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
   }
 }
@@ -77,7 +76,7 @@
 .strategy-popover {
   .operator {
     margin-left: 6px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
   }
 }

@@ -72,7 +72,7 @@
 
       .search-options {
         border: solid 1px var(--td-component-stroke);
-        border-radius: 2px 0 0 2px;
+        border-radius: var(--bklog-standard-control-radius) 0 0 2px;
       }
 
       .search-sql-query {

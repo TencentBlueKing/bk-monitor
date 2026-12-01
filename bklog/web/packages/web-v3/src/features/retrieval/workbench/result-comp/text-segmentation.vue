@@ -238,9 +238,9 @@ import { ref, watch, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
           right: 16px;
           bottom: 10px;
           padding-left: 18px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
-          background-color: #fff;
+          background-color: var(--bklog-surface);
 
           &.show-all {
             &::before {
@@ -264,7 +264,7 @@ import { ref, watch, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
     &.hover-row {
       .bklog-text-segment {
         .btn-more-action {
-          background-color: #f5f7fa;
+          background-color: var(--bklog-surface-hover);
         }
       }
     }

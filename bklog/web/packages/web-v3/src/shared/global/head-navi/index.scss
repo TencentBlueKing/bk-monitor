@@ -3,7 +3,7 @@
 @use '../../styles/mixins/flex' as *;
 .log-search-nav {
   height: var(--bklog-navigation-header-height);
-  color: #fff;
+  color: var(--bk-text-reverse);
   background: var(--bklog-navigation-header-surface);
 
   @include clearfix;
@@ -147,7 +147,7 @@
     }
 
     .drop-menu-item > .active {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 
@@ -161,8 +161,12 @@
     @include clearfix;
 
     .head-navi-version-switch {
+      display: inline-flex;
       flex-shrink: 0;
-      margin-inline-end: var(--bklog-space-12);
+      align-items: center;
+      align-self: center;
+      height: var(--bklog-control-size-medium);
+      margin-inline-end: var(--bklog-space-8);
     }
 
     .setting {
@@ -184,7 +188,7 @@
 
     .select-business {
       margin-right: 22px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       border-color: #445060;
     }
 
@@ -319,15 +323,15 @@
   border: none !important;
 
   .bk-select-search-wrapper {
-    border: 1px solid #dcdee5;
+    border: 1px solid var(--bk-border-strong);
     border-bottom: none;
     border-top-left-radius: 2px;
     border-top-right-radius: 2px;
   }
 
   .bk-options-wrapper {
-    border-right: 1px solid #dcdee5;
-    border-left: 1px solid #dcdee5;
+    border-right: 1px solid var(--bk-border-strong);
+    border-left: 1px solid var(--bk-border-strong);
   }
 
   .bk-select-extension {
@@ -335,7 +339,7 @@
     border: none;
 
     &:hover {
-      background: #fafbfd;
+      background: var(--bklog-surface-disabled);
     }
 
     .select-business-extension {
@@ -346,11 +350,11 @@
         flex-grow: 1;
         width: 50%;
         text-align: center;
-        border: 1px solid #dcdee5;
+        border: 1px solid var(--bk-border-strong);
 
         &:nth-child(2) {
           margin-left: -1px;
-          border-left-color: #dcdee5;
+          border-left-color: var(--bk-border-strong);
         }
 
         &:first-child {
@@ -363,9 +367,9 @@
 
         &:hover {
           z-index: var(--bklog-z-base);
-          color: #3a84ff;
-          background: #f0f5ff;
-          border-color: #3a84ff;
+          color: var(--bklog-brand-primary);
+          background: var(--bk-color-brand-07);
+          border-color: var(--bklog-brand-primary);
         }
       }
     }

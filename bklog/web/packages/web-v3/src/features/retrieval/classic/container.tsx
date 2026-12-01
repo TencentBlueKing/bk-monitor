@@ -257,11 +257,11 @@ export default defineComponent({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              backgroundColor: '#f5f6fa',
+              backgroundColor: 'var(--bk-bg-page)',
               zIndex: 10,
             }}
           >
-            <div style={{ fontSize: '14px', color: '#63656e' }}>加载中...</div>
+            <div style={{ fontSize: '14px', color: 'var(--bk-text-body)' }}>加载中...</div>
           </div>
         )}
         {error.value && (
@@ -275,11 +275,11 @@ export default defineComponent({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              backgroundColor: '#f5f6fa',
+              backgroundColor: 'var(--bk-bg-page)',
               zIndex: 10,
             }}
           >
-            <div style={{ fontSize: '14px', color: '#ea3636' }}>加载失败: {error.value}</div>
+            <div style={{ fontSize: '14px', color: 'var(--bk-color-danger-02)' }}>加载失败: {error.value}</div>
           </div>
         )}
         <iframe

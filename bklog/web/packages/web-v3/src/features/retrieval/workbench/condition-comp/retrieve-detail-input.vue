@@ -706,15 +706,15 @@
       font-size: 12px;
 
       .error-message {
-        color: #ea3636;
+        color: var(--bk-color-danger-02);
       }
 
       .error-title {
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .refresh-btn {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
     }
@@ -726,9 +726,9 @@
       max-height: 360px;
       margin-top: 4px;
       overflow: auto;
-      background: #fff;
-      border: 1px solid #dcdee5;
-      border-radius: 2px;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-strong);
+      border-radius: var(--bklog-standard-control-radius);
       box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.1);
 
       @include scroller(#ccc);
@@ -738,7 +738,7 @@
         align-items: center;
         font-size: 12px;
         line-height: 32px;
-        background-color: #fff;
+        background-color: var(--bklog-surface);
 
         .item-type-icon {
           display: flex;
@@ -757,38 +757,38 @@
           min-width: 150px;
           padding: 0 8px;
           font-family: 'Roboto Mono', Consolas, Menlo, Courier, monospace;
-          color: #63656e;
+          color: var(--bk-text-body);
         }
 
         .item-description {
           flex: 2;
           margin-left: 24px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
 
           .item-callout {
             padding: 0 4px;
             font-family: 'Roboto Mono', Consolas, Menlo, Courier, monospace;
-            color: #313238;
-            background-color: #f4f6fa;
+            color: var(--bk-text-strong);
+            background-color: var(--bk-bg-page);
           }
         }
 
         &:hover,
         &.active {
-          background-color: #f4f6fa;
+          background-color: var(--bk-bg-page);
 
           .item-text {
-            color: #313238;
+            color: var(--bk-text-strong);
           }
 
           .item-callout {
-            background-color: #fff;
+            background-color: var(--bklog-surface);
           }
         }
 
         &:hover {
           cursor: pointer;
-          background-color: #eaf3ff;
+          background-color: var(--bk-color-brand-06);
         }
       }
 
@@ -861,11 +861,11 @@
 
       .history-title-item.list-item {
         cursor: default;
-        background-color: #fff;
-        border-top: 1px solid #dcdee5;
+        background-color: var(--bklog-surface);
+        border-top: 1px solid var(--bk-border-strong);
 
         .item-text {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
       }
     }

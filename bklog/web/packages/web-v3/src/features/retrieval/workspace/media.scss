@@ -59,9 +59,12 @@
 
     @include toolbar-right-option-collapse;
 
-    .search-bar-wrapper .search-bar-container .search-options {
-      width: 48px;
-      color: #313238;
+    .search-bar-wrapper.log-platform .search-bar-container .search-options {
+      flex-shrink: 0;
+      width: calc(48px + var(--bklog-space-4));
+      min-width: calc(48px + var(--bklog-space-4));
+      padding-inline-start: var(--bklog-space-4);
+      color: var(--bk-text-strong);
 
       .mode-text {
         display: none;

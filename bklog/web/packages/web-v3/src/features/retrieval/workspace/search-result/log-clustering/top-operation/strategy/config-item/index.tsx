@@ -110,7 +110,7 @@ export default defineComponent({
               'span',
               {
                 style: {
-                  color: '#63656E',
+                  color: 'var(--bk-text-body)',
                 },
               },
               [t('策略：')],

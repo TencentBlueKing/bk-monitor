@@ -133,7 +133,7 @@ export default defineComponent({
         <div class='task-progress-area'>
           <TProgress
             percentage={Number((((props.item.progressPercent ?? 0) / 100) * 100).toFixed(0))}
-            color={({'primary':'#3a84ff','success':'#2dcb56','warning':'#ff9c01','danger':'#ea3636'}[(progressTheme()) || 'primary'])}
+            color={({'primary':'var(--bklog-brand-primary)','success':'#2dcb56','warning':'var(--bk-color-warning-02)','danger':'var(--bk-color-danger-02)'}[(progressTheme()) || 'primary'])}
             label={false}
             strokeWidth={6}
           />

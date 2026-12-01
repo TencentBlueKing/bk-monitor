@@ -1,7 +1,7 @@
 .email-config-container {
   padding: 16px 24px;
   background: var(--td-bg-color-container);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   box-shadow: 0 2px 4px 0 #1919290d;
 
   &:nth-of-type(n + 2) {

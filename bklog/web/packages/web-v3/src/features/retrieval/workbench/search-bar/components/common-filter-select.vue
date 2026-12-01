@@ -269,7 +269,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
     display: flex;
     align-items: center;
     padding: 0 10px 0px 10px;
-    background: #ffffff;
+    background: var(--bklog-surface);
     border-top: var(--bklog-border-width) solid var(--bk-border-weak);
     border-radius: 0 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius);
     box-shadow: 0 2px 4px 0 #19192914;
@@ -323,7 +323,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
       padding: 0 8px;
       overflow: hidden;
       font-size: 12px;
-      color: #313238;
+      color: var(--bk-text-strong);
       white-space: nowrap;
       text-overflow: ellipsis;
       border-top-left-radius: var(--bklog-standard-control-radius);
@@ -377,14 +377,14 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
         width: 100%;
         // padding: 4px;
         padding-left: 2px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         white-space: nowrap;
 
         &[data-operator^='not contains'],
         &[data-operator^='does not exists'],
         &[data-operator^='is false'],
         &[data-operator^='!='] {
-          color: #ea3636;
+          color: var(--bk-color-danger-02);
         }
 
         &[data-operator^='exists'],
@@ -417,8 +417,8 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
       &.is-focus {
         border-top-right-radius: var(--bklog-standard-control-radius);
-        border-top: var(--bklog-border-width) solid #3a84ff;
-        border-bottom: var(--bklog-border-width) solid #3a84ff;
+        border-top: var(--bklog-border-width) solid var(--bklog-brand-primary);
+        border-bottom: var(--bklog-border-width) solid var(--bklog-brand-primary);
 
         &.is-ellipsis {
           border-bottom-color: transparent;
@@ -428,20 +428,20 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
     .bk-select-angle {
       font-size: 22px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
 
     &.is-focus {
-      border-color: #3a84ff;
+      border-color: var(--bklog-brand-primary);
       .title {
-        border-left-color: #3a84ff;
-        border-top-color: #3a84ff;
-        border-bottom-color: #3a84ff;
+        border-left-color: var(--bklog-brand-primary);
+        border-top-color: var(--bklog-brand-primary);
+        border-bottom-color: var(--bklog-brand-primary);
       }
 
       .operator-select {
-        border-top-color: #3a84ff;
-        border-bottom-color: #3a84ff;
+        border-top-color: var(--bklog-brand-primary);
+        border-bottom-color: var(--bklog-brand-primary);
       }
 
       > div {
@@ -449,7 +449,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
           &:not(.is-choice-active) {
             border-top-right-radius: var(--bklog-standard-control-radius);
             border-bottom-right-radius: var(--bklog-standard-control-radius);
-            border-right: var(--bklog-border-width) solid #3a84ff;
+            border-right: var(--bklog-border-width) solid var(--bklog-brand-primary);
             padding-right: 4px;
           }
         }

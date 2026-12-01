@@ -1,24 +1,24 @@
 .add-template-btn {
   width: 32px;
   height: 32px;
-  background: #cddffe;
-  border-radius: 2px;
+  background: var(--bk-color-brand-05);
+  border-radius: var(--bklog-standard-control-radius);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 
   &:hover {
-    background: #3a84ff;
+    background: var(--bklog-brand-primary);
 
     .add-icon {
-      color: #fff;
+      color: var(--bk-text-reverse);
     }
   }
 
   .add-icon {
     font-size: 26px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 }
 

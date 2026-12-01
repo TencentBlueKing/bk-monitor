@@ -1,7 +1,7 @@
 [data-tippy-root] .tippy-box:has(.bklog-v3-content-root) {
   color: var(--bk-text-body);
   background-color: var(--bklog-surface);
-  border: var(--bklog-border-width) solid var(--bk-border-strong);
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
   border-radius: var(--bklog-standard-control-radius);
   box-shadow: var(--bklog-shadow-popup);
   overflow: hidden;

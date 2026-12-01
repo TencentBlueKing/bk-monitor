@@ -125,11 +125,11 @@
   }
 
   .icon-folder-open-shape {
-    color: #a3c5fd;
+    color: var(--bk-color-brand-04);
   }
 
   .icon-folder-shape {
-    color: #a3c5fd;
+    color: var(--bk-color-brand-04);
   }
 
   .list_li {
@@ -137,7 +137,7 @@
     padding: 0 12px;
     margin-bottom: 4px;
     line-height: 32px;
-    background: #f5f7fa;
-    border-radius: 2px;
+    background: var(--bklog-surface-hover);
+    border-radius: var(--bklog-standard-control-radius);
   }
 </style>

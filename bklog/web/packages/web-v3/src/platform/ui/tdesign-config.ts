@@ -12,7 +12,7 @@ export function createApplicationControlConfig(locale: GlobalConfigProvider): Gl
     ...locale,
     // TDesign ripple paints a gray overlay on every click. MagicBox buttons do not.
     animation: { include: ['expand', 'fade'], exclude: ['ripple'] },
-    form: { requiredMark: true, requiredMarkPosition: 'left', ...locale.form },
+    form: { ...locale.form, requiredMark: true, requiredMarkPosition: 'right' },
     drawer: { closeOnEscKeydown: true, closeOnOverlayClick: true, ...locale.drawer },
     table: { size: 'medium', hideSortTips: false, ...locale.table, filterIcon: tableFilterIcon },
     // API / 全局提示默认提供右侧关闭操作，调用方可显式 closeBtn: false 覆盖。

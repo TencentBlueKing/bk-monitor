@@ -38,10 +38,10 @@
               >
               <span class="icon bklog-icon bklog-filled-right-arrow"></span>
             </li>
-            <TEmpty
+            <bk-exception
               v-if="emptyType"
-              size="small"
-              :title="emptyType === 'search-empty' ? $t('搜索无结果') : $t('暂无数据')"
+              scene="part"
+              :type="emptyType === 'search-empty' ? 'search-empty' : 'empty'"
             />
           </ul>
         </div>
@@ -106,7 +106,7 @@ import type { FieldDefinition, FieldView, FieldTypeStyle } from './field-setting
 import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 import VueDraggable from 'vuedraggable-vue3';
 import { preserveVue3ComponentModel } from '@/platform/compat/vue3-component-model';
-import { Input as TInput, Empty as TEmpty, Tooltip as TTooltip } from 'tdesign-vue-next';
+import { Input as TInput, Tooltip as TTooltip } from 'tdesign-vue-next';
 preserveVue3ComponentModel(VueDraggable);
 
 // 获取 store
@@ -181,7 +181,7 @@ const getFieldIcon = (fieldType: string) => {
 };
 
 const getFieldIconColor = (type: string) => {
-  return fieldTypeMap.value?.[type] ? fieldTypeMap.value?.[type]?.color : '#EAEBF0';
+  return fieldTypeMap.value?.[type] ? fieldTypeMap.value?.[type]?.color : 'var(--bklog-surface-component-hover)';
 };
 
 const getFieldIconTextColor = (type: string) => {
@@ -250,7 +250,7 @@ defineExpose({ shadowVisible });
 
       .text-action {
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -262,15 +262,15 @@ defineExpose({ shadowVisible });
         padding: 0px 8px 0px 16px;
         font-weight: 500;
         line-height: 40px;
-        color: #313238;
-        background: #fafbfd;
-        border-top: 1px solid #dcdee5;
-        border-bottom: 1px solid #dcdee5;
+        color: var(--bk-text-strong);
+        background: var(--bklog-surface-disabled);
+        border-top: 1px solid var(--bk-border-strong);
+        border-bottom: 1px solid var(--bk-border-strong);
 
         .bklog-info-fill {
           margin-left: 8px;
           font-size: 14px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
           outline: none;
         }
 
@@ -290,7 +290,7 @@ defineExpose({ shadowVisible });
 
         .t-input__wrap {
           .left-icon {
-            color: var(--bklog-text-placeholder, #979ba5);
+            color: var(--bklog-text-placeholder, var(--bk-text-caption));
           }
         }
       }
@@ -322,7 +322,7 @@ defineExpose({ shadowVisible });
           }
 
           &.sortable-ghost-class {
-            background: #eaf3ff;
+            background: var(--bk-color-brand-06);
             transition: background 0.2s linear;
           }
 
@@ -337,8 +337,8 @@ defineExpose({ shadowVisible });
             width: 16px;
             height: 16px;
             font-size: 14px;
-            background: #dcdee5;
-            border-radius: 2px;
+            background: var(--bk-border-strong);
+            border-radius: var(--bklog-standard-control-radius);
 
             &.full-text {
               position: relative;
@@ -368,7 +368,7 @@ defineExpose({ shadowVisible });
               padding: 0 4px;
               font-size: 12px;
               line-height: 20px;
-              color: #313238;
+              color: var(--bk-text-strong);
               letter-spacing: 0;
             }
 
@@ -391,12 +391,12 @@ defineExpose({ shadowVisible });
 
     .total-fields-list {
       border-right: none;
-      border-left: 1px solid #dcdee5;
+      border-left: 1px solid var(--bk-border-strong);
     }
 
     .visible-fields-list {
       width: 264px;
-      border-right: 1px solid #dcdee5;
+      border-right: 1px solid var(--bk-border-strong);
       border-left: none;
     }
 
@@ -415,7 +415,7 @@ defineExpose({ shadowVisible });
         z-index: var(--bklog-z-page);
         width: 24px;
         font-size: 16px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         text-align: right;
         cursor: pointer;
         opacity: 0;
@@ -457,7 +457,7 @@ defineExpose({ shadowVisible });
           font-weight: 500;
 
           &.icon-arrows-down-line {
-            color: #ea3636;
+            color: var(--bk-color-danger-02);
           }
 
           &.icon-arrows-up-line {
@@ -468,12 +468,12 @@ defineExpose({ shadowVisible });
         .option {
           width: 50px;
           margin: 0 8px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
 
         .delete {
           font-size: 16px;
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
           text-align: right;
           cursor: pointer;
         }
@@ -494,7 +494,7 @@ defineExpose({ shadowVisible });
         right: 12px;
         display: none;
         font-size: 16px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         text-align: right;
         cursor: pointer;
       }
@@ -511,7 +511,7 @@ defineExpose({ shadowVisible });
       align-items: center;
       justify-content: center;
       width: 1px;
-      background-color: #dcdee5;
+      background-color: var(--bk-border-strong);
 
       .bklog-double-arrow {
         position: absolute;
@@ -523,10 +523,10 @@ defineExpose({ shadowVisible });
         width: 33px;
         height: 33px;
         font-size: 12px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
 
         pointer-events: none;
-        background: #fafbfd;
+        background: var(--bklog-surface-disabled);
         border-radius: 50%;
       }
     }
@@ -539,8 +539,8 @@ defineExpose({ shadowVisible });
     width: 100%;
     height: 51px;
     padding: 0 24px;
-    background-color: #fafbfd;
-    border-top: 1px solid #dcdee5;
+    background-color: var(--bklog-surface-disabled);
+    border-top: 1px solid var(--bk-border-strong);
     border-radius: 0 0 2px 2px;
   }
 }

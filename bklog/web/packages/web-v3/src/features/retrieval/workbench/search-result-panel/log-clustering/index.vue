@@ -756,7 +756,7 @@ import { ServicesInstance } from '@/platform/services';
       align-items: center;
       height: 32px;
       margin-bottom: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       @include flex-justify(space-between);
     }
 
@@ -785,7 +785,7 @@ import { ServicesInstance } from '@/platform/services';
 
       .empty-leave {
         margin-top: 8px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
     }
@@ -801,17 +801,17 @@ import { ServicesInstance } from '@/platform/services';
     justify-content: center;
     width: 36px;
     height: 36px;
-    color: #63656e;
+    color: var(--bk-text-body);
     cursor: pointer;
-    background: #f0f1f5;
+    background: var(--bklog-surface-component);
     border: 1px solid #dde4eb;
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
     transition: all 0.2s;
 
     &:hover {
-      color: #fff;
-      background: #979ba5;
+      color: var(--bk-text-reverse);
+      background: var(--bk-text-caption);
       transition: all 0.2s;
     }
 

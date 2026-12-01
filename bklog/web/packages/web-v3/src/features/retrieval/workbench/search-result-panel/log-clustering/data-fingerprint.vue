@@ -1310,7 +1310,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     }
 
     .monospace-text {
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .auto-height-container {
@@ -1338,7 +1338,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       width: 100%;
       height: 32px;
       font-size: 12px;
-      background: #f0f1f5;
+      background: var(--bklog-surface-component);
       border-top: 1px solid #dfe0e5;
       border-bottom: 1px solid #dfe0e5;
 
@@ -1346,18 +1346,18 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
       .operate-message {
         padding-right: 6px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .operate-click {
         padding-right: 6px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
     }
 
     .finger-cluster-table {
-      color: #313238;
+      color: var(--bk-text-strong);
 
       :deep(.bk-table-body-wrapper) {
         min-height: calc(100vh - 450px);
@@ -1414,7 +1414,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
         .empty-leave {
           margin-top: 8px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
         }
       }
@@ -1439,7 +1439,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       .button-view {
         margin-left: 5px;
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
 
         .bklog-jump {
@@ -1449,14 +1449,14 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
       .hover-row {
         .show-whole-btn {
-          background-color: #f5f7fa;
+          background-color: var(--bklog-surface-hover);
         }
 
         .principal-input {
           &:hover {
             :deep(.user-selector-container) {
               /* stylelint-disable-next-line declaration-no-important */
-              background: #eaebf0 !important;
+              background: var(--bklog-surface-component-hover) !important;
             }
           }
         }
@@ -1468,14 +1468,14 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         box-shadow: none;
 
         &:not(.t-input--focused, :focus-within):hover {
-          background-color: var(--bklog-surface-component-hover, #eaebf0);
+          background-color: var(--bklog-surface-component-hover);
           border-color: transparent;
         }
 
         &.t-input--focused,
         &:focus-within {
-          background-color: var(--bklog-surface, #fff);
-          border-color: var(--bklog-brand-primary, #3a84ff);
+          background-color: var(--bklog-surface);
+          border-color: var(--bklog-brand-primary);
         }
       }
 
@@ -1485,16 +1485,16 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         width: 100%;
         height: 24px;
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
-        background: #fff;
+        background: var(--bklog-surface);
         transition: background-color 0.25s ease;
       }
 
       .hide-whole-btn {
         margin-top: 2px;
         line-height: 14px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
     }
@@ -1514,11 +1514,11 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   .bottom-tips {
     height: 43px;
     line-height: 43px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     text-align: center;
 
     span {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
     }
   }
@@ -1530,7 +1530,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     margin-left: 6px;
     font-size: 12px;
     line-height: 14px;
-    color: #ea3636;
+    color: var(--bk-color-danger-02);
     text-align: center;
     background: #fee;
     border: 1px solid #fd9c9c;
@@ -1538,7 +1538,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   }
 
   .link-color {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
 
     @extend %monospace-text;
@@ -1549,7 +1549,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   }
 
   .icon-arrows-up {
-    color: #ff5656;
+    color: var(--bk-color-danger-03);
   }
 
   .fl-ac {
@@ -1581,8 +1581,8 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       margin-bottom: 6px;
       overflow-y: auto;
       font-size: 12px;
-      color: #63656e;
-      border-bottom: 1px solid #eaebf0;
+      color: var(--bk-text-body);
+      border-bottom: 1px solid var(--bklog-surface-component-hover);
 
       .user {
         font-weight: 500;
@@ -1595,7 +1595,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
       .tools {
         align-items: center;
-        color: #979ba5;
+        color: var(--bk-text-caption);
 
         @include flex-justify(space-between);
       }
@@ -1610,11 +1610,11 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         }
 
         .icon-edit-line:hover {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
 
         .icon-delete:hover {
-          color: #ea3636;
+          color: var(--bk-color-danger-02);
         }
       }
 
@@ -1637,7 +1637,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
         .text,
         .icon {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
 
         .push {

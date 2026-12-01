@@ -459,7 +459,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
 
             .cm-not-keyword {
               .ͼb {
-                color: #ea3636;
+                color: var(--bk-color-danger-02);
               }
             }
 

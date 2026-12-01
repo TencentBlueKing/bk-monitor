@@ -168,13 +168,11 @@ export default defineComponent({
             />
             {!isExternal && (
               <email-subscription
-                style='margin: 0 8px'
                 indexId={props.indexId}
                 isClusterActive={props.isClusterActive}
               />
             )}
             <ClusterDownload
-              style='margin-right: 8px'
               indexId={props.indexId}
               isClusterActive={props.isClusterActive}
               logTableRef={props.logTableRef}
