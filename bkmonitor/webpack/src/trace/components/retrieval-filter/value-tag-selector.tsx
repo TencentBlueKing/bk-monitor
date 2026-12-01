@@ -31,7 +31,7 @@ import { useI18n } from 'vue-i18n';
 
 import AutoWidthInput from './auto-width-input';
 import { type IValue, EFieldType, VALUE_TAG_SELECTOR_EMITS, VALUE_TAG_SELECTOR_PROPS } from './typing';
-import { isNumeric, triggerShallowRef } from './utils';
+import { isNumeric, shouldHideValueDropdown, triggerShallowRef } from './utils';
 import ValueOptions from './value-options';
 import ValueTagInput from './value-tag-input';
 
@@ -54,11 +54,8 @@ export default defineComponent({
     const optionsMap = shallowRef<Map<string, string>>(new Map());
 
     const isTypeInteger = computed(() => [EFieldType.integer, EFieldType.long].includes(props.fieldInfo?.type));
-    /**
-     * keywordInput 与 keyword 输入交互一致，只隐藏候选值面板；
-     * 聚焦、输入、点击外部退出等状态仍沿用 keyword 的逻辑，isShowDropDown 照常置位。
-     */
-    const noDropdown = computed(() => props.fieldInfo?.type === EFieldType.keywordInput);
+    /** 只隐藏候选值面板，聚焦、输入、点击外部退出等状态仍沿用 keyword 的逻辑，isShowDropDown 照常置位 */
+    const noDropdown = computed(() => shouldHideValueDropdown(props.fieldInfo));
 
     init();
     watch(

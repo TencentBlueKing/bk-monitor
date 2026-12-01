@@ -190,11 +190,8 @@ export default defineComponent({
           return {
             ...item,
             isEnableOptions,
-            /** 不支持聚合或无需拉取枚举值的字符串字段没有候选值，改用无需下拉的 tag 输入框 */
-            type:
-              !isEnableOptions && [EFieldType.keyword, EFieldType.input].includes(type)
-                ? EFieldType.keywordInput
-                : type,
+            /** 不支持聚合或无需拉取枚举值的 keyword 字段没有候选值，改用无需下拉的 tag 输入框；input 保留单值输入 */
+            type: !isEnableOptions && type === EFieldType.keyword ? EFieldType.keywordInput : type,
             methods:
               item?.supported_operations?.map(s => ({
                 ...s,
