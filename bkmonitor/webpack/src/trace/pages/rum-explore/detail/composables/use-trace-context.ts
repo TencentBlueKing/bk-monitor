@@ -278,10 +278,9 @@ export function useTraceContext({
 
   const durationText = computed(() => (duration.value ? formatUnitValue(duration.value, 'ms') : ''));
 
-  /** 时间轴总时长：仅已结束（有 end_time）时展示结束横幅 */
+  /** 时间轴总时长：仅 status 为 ended 时展示结束横幅，active / expired 也会返回观测截止时间 */
   const endDurationText = computed(() => {
-    const endTime = timeline.value?.end_time;
-    if (endTime === null || endTime === undefined) return '';
+    if (timeline.value?.status !== 'ended') return '';
     return durationText.value;
   });
 
