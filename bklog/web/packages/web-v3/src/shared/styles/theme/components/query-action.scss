@@ -1,4 +1,4 @@
-// V2 search action: the caller owns 74px/48px width and stretch height.
+// Search action: the caller owns the 48px square and stretch height.
 // Font icons do not receive TDesign's built-in .t-icon sibling spacing.
 .t-button.bklog-query-action {
   display: inline-flex;
@@ -26,5 +26,9 @@
     margin: 0;
     font-size: var(--bklog-font-action);
     line-height: 24px;
+
+    &:empty {
+      display: none;
+    }
   }
 }

@@ -1,0 +1,290 @@
+[
+  {
+    "id": "MX-RESULT-01",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-02",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-03",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-04",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-05",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-06",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-07",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-08",
+    "mode": "original",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-09",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-10",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-11",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-12",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-13",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-14",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-15",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-16",
+    "mode": "original",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-17",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-18",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-19",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-20",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-21",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-22",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-23",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-24",
+    "mode": "table",
+    "wrap": false,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-25",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-26",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-27",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-28",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": false,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-29",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-30",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": false,
+    "format_date": true,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-31",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": false,
+    "execution_status": "not-run"
+  },
+  {
+    "id": "MX-RESULT-32",
+    "mode": "table",
+    "wrap": true,
+    "json_parse": true,
+    "expand_long": true,
+    "format_date": true,
+    "execution_status": "not-run"
+  }
+]

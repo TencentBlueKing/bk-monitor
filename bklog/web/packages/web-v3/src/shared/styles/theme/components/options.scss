@@ -832,6 +832,7 @@
 
 :root .bkdp.bkdp-trigger {
   height: var(--bklog-control-size-medium);
+  color: var(--bklog-standard-control-text);
 
   .bkdp-shift,
   .bkdp-content {
@@ -850,6 +851,8 @@
   .bkdp-content > svg {
     margin-right: 0;
     margin-inline-end: var(--bklog-space-4);
+    color: inherit;
+    fill: currentColor;
   }
 }
 
@@ -872,12 +875,12 @@
   }
 
   .bkdp-chip {
-    color: var(--bklog-standard-control-text);
-    background-color: var(--bklog-option-surface-hover);
+    color: var(--bk-text-body);
+    background-color: var(--bk-bg-strong);
 
     &:not(.is-disabled):hover {
-      color: var(--bklog-standard-control-text-hover);
-      background-color: var(--bklog-surface-subtle);
+      color: var(--bk-text-strong);
+      background-color: var(--bk-bg-page);
     }
 
     &.is-selected:not(.is-disabled) {
@@ -889,6 +892,10 @@
       color: var(--bklog-standard-control-border);
     }
   }
+}
+
+:root .bkdp {
+  font-family: 'PingFang SC', 'Microsoft YaHei', Helvetica, Arial, sans-serif;
 }
 
 :root .bkdp.bkdp-layer {
@@ -904,8 +911,8 @@
   height: auto;
   padding-inline: var(--bklog-space-16);
   margin-inline: calc(-1 * var(--bklog-space-16));
-  font-size: var(--bklog-font-action);
-  line-height: var(--bklog-line-height-action);
+  font-size: var(--bklog-font-body);
+  line-height: var(--bklog-line-height-body);
 
   .bkdp-zone-button {
     min-width: calc(3 * var(--bklog-space-24));

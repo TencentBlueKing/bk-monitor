@@ -541,7 +541,7 @@ export default defineComponent({
       return (
         <div class='list-count-main'>
           <i18n path='共有 {0} 条数据'>
-            <span style='font-weight:700'>{props.pagination.childCount}</span>
+            <span style='font-weight: 500'>{props.pagination.childCount}</span>
           </i18n>
         </div>
       );

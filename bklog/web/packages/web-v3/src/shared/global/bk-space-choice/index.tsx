@@ -91,7 +91,15 @@ export default defineComponent({
     const isExternal = computed(() => store.isExternal);
     // 首屏只加载当前空间，全量空间列表由 getAllSpaceList 异步补齐
     const spaceListLoading = computed(() => !store.spaceListLoaded);
-    const demoUid = computed(() => store.demoUid);
+    const demoUid = computed(() => {
+      if (store.demoUid) return store.demoUid;
+      const demoId = String((window as any).DEMO_BIZ_ID ?? '').trim();
+      if (!demoId) return '';
+      const found = mySpaceList.value.find(item =>
+        [`${item.bk_biz_id}`, `${item.space_id}`, `${item.id}`].includes(demoId),
+      );
+      return found?.space_uid ?? '';
+    });
     const demoSpace = computed(() => mySpaceList.value.find(item => item.space_uid === demoUid.value));
 
     const menuSearchInput = ref();
@@ -605,9 +613,8 @@ export default defineComponent({
                 onOpenDialog={openDialog}
               />
             </div>
-            {/* 体验DEMO按钮 */}
-            <div class='menu-select-extension'>
-              {!isExternal.value && demoUid.value && (
+            {!isExternal.value && demoUid.value && demoSpace.value && (
+              <div class='menu-select-extension'>
                 <div
                   class='menu-select-extension-item'
                   onMousedown={e => {
@@ -618,8 +625,8 @@ export default defineComponent({
                   <span class='icon bklog-icon bklog-app-store' />
                   {t('体验DEMO')}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )
       );

@@ -81,13 +81,30 @@ export default defineComponent({
     const route = useRoute();
     const userMeta = store.userMeta || {};
 
+    const menuTreeHasMatchedName = (
+      menu: import('@/app/state/menu-config').MenuConfigItem | undefined,
+      matchedNames: Array<string | symbol | undefined | null>,
+    ): boolean => {
+      if (!menu?.id) {
+        return false;
+      }
+      if (matchedNames.includes(menu.id)) {
+        return true;
+      }
+      return (menu.children ?? []).some(child => menuTreeHasMatchedName(child, matchedNames));
+    };
+
     const activeTopMenu = computed<Partial<import('@/app/state/menu-config').MenuConfigItem>>(() => {
-      const matchedList = route.matched;
-      const menuList = store.menuList;
+      const matchedNames = [...route.matched.map(record => record.name), route.name];
+      const path = route.path || '';
+      const menus = store.topMenu?.length ? store.topMenu : store.menuList;
       return (
-        menuList.find(item => {
-          return matchedList.some(record => record.name === item.id);
-        }) || {}
+        menus.find(item => {
+          if (menuTreeHasMatchedName(item, matchedNames)) {
+            return true;
+          }
+          return Boolean(item.id && (path === `/${item.id}` || path.startsWith(`/${item.id}/`)));
+        }) || { id: route.name as string }
       );
     });
 
@@ -594,13 +611,15 @@ export default defineComponent({
             <Popup
               v-slots={{
                 default: () => (
-                  <div class='icon-language-container'>
-                    <span
-                      class={{
-                        'setting bk-icon icon-cog-shape icon-language-container': true,
-                        active: store.isShowGlobalDialog || state.isShowGlobalDropdown,
-                      }}
-                    ></span>
+                  <div
+                    class={[
+                      'icon-language-container',
+                      (store.isShowGlobalDialog || state.isShowGlobalDropdown) && 'active',
+                    ]}
+                  >
+                    <div class='icon-circle-container'>
+                      <span class='setting bk-icon icon-cog-shape'></span>
+                    </div>
                   </div>
                 ),
                 content: () => (
@@ -668,7 +687,7 @@ export default defineComponent({
               default: () => (
                 <div class={['icon-language-container', state.isShowHelpDropdown && 'active']}>
                   <div class='icon-circle-container'>
-                    <span class='icon bklog-icon bklog-help'></span>
+                    <span class='icon bklog-icon bklog-circle-help-filled'></span>
                   </div>
                 </div>
               ),

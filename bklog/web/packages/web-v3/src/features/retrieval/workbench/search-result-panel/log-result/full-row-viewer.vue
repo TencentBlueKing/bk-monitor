@@ -193,9 +193,10 @@
 
     .full-row-sideslider-title {
       flex-shrink: 0;
-      font-size: 16px;
-      font-weight: 700;
-      color: var(--td-text-color-primary);
+      font-size: var(--bklog-font-large);
+      font-weight: 400;
+      line-height: 24px;
+      color: var(--bk-text-strong);
     }
 
     .full-row-sideslider-search-bar {

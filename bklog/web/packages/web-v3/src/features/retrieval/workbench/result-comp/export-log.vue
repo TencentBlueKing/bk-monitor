@@ -1000,11 +1000,11 @@ export default {
   justify-content: center;
   width: var(--bklog-control-size-medium);
   height: var(--bklog-control-size-medium);
-  margin-inline-start: calc(var(--bklog-space-8) + var(--bklog-space-2));
+  margin-inline-start: 0;
   padding: 0;
   border: 0;
   cursor: pointer;
-  background-color: var(--td-bg-color-component);
+  background-color: var(--bk-bg-strong);
   border-radius: var(--bklog-standard-control-radius);
 
   &:enabled:hover {
@@ -1103,7 +1103,7 @@ export default {
 .middle-title {
   display: block;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   line-height: 20px;
 
   &::after {
@@ -1137,7 +1137,7 @@ export default {
     .log-num {
       margin-right: 2px;
       font-size: 24px;
-      font-weight: 700;
+      font-weight: 500;
       line-height: 32px;
       color: var(--td-text-color-primary);
     }

@@ -31,6 +31,7 @@ import useLocale from '@/shared/composables/use-locale';
 
 import BkUserSelector from '@blueking/bk-user-selector/vue3';
 import { configureNativeSdkComponent } from '@/platform/compat/native-sdk-vue';
+import { resolveUserWebApiRoot } from '@/features/retrieval/core/user-api-root';
 configureNativeSdkComponent(BkUserSelector);
 
 import './index.scss';
@@ -82,8 +83,12 @@ export default defineComponent({
 
     const tenantId = computed(() => store.userMeta.bk_tenant_id);
 
-    // 开发环境放自己的本地测试地址即可
-    const apiBaseUrl = window.BK_LOGIN_URL;
+    const apiBaseUrl = resolveUserWebApiRoot({
+      nodeEnv: process.env.NODE_ENV,
+      bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
+      bkPaasApiHost: window.BK_PAAS_API_HOST,
+      pageProtocol: window.location.protocol,
+    });
 
     watch(
       () => props.value,

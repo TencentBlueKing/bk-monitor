@@ -1548,23 +1548,22 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
               v-if="!isFuzzyMatchAvailable"
               class="ui-value-label"
             >
-              <span>
+              <span class="ui-value-label-title">
                 {{ t('检索内容') }}
                 <BatchInput
                   v-if="activeFieldItem.field_name !== '*'"
                   @value-change="handleBatchInputChange"
                   @show-change="handleBatchShowChange"
                 />
-                <t-button :variant="(true) ? 'text' : ('base')"
-
-                  :disabled="condition.value.length === 0"
-                  class="ui-value-clear-btn"
-                  @click="handleClearBtnClick"
-                >
-                  {{ t('清空') }}
-                </t-button>
               </span>
-              <span />
+              <t-button
+                :variant="true ? 'text' : 'base'"
+                :disabled="condition.value.length === 0"
+                class="ui-value-clear-btn"
+                @click="handleClearBtnClick"
+              >
+                {{ t('清空') }}
+              </t-button>
             </div>
             <template v-if="isFuzzyMatchAvailable">
               <FuzzyMatchMode

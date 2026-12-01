@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "mode": "online",
+  "target": {
+    "tapdUrl": "",
+    "evidence": "",
+    "scenario": "",
+    "kind": "retrieve",
+    "url": "",
+    "spaceId": "",
+    "indexId": "",
+    "route": ""
+  },
+  "cases": [
+    "online.case.yaml"
+  ],
+  "auth": {
+    "verifyPath": "/api/v1/meta/mine/"
+  }
+}

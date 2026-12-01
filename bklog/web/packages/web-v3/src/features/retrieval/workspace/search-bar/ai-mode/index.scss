@@ -68,7 +68,7 @@
       width: 100%;
 
       &::placeholder {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
     }
 
@@ -97,6 +97,7 @@
       .ai-mode-text {
         font-size: 12px;
         line-height: 1;
+        color: var(--bk-text-strong);
       }
     }
 

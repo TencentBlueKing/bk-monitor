@@ -413,15 +413,17 @@
     </div>
 
     <div
-      class="fuzzy-match-buttons"
+      class="fuzzy-match-buttons bk-button-group"
+      data-bklog-button-group="connected"
       role="group"
       :aria-label="t('匹配模式')"
     >
-      <button
+      <t-button
         v-for="button in modeButtons"
         :key="button.id"
-        type="button"
-        :class="['fuzzy-match-button', { active: activeMode === button.id }]"
+        theme="default"
+        variant="base"
+        :aria-pressed="activeMode === button.id"
         @click.stop="handleModeClick(button.id)"
       >
         <span class="mode-label">{{ t(button.label) }}</span>
@@ -430,7 +432,7 @@
           class="mode-sample"
           >{{ button.sample }}</span
         >
-      </button>
+      </t-button>
     </div>
 
     <div
@@ -518,10 +520,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 12px;
+    margin-bottom: var(--bklog-space-4);
     font-size: 12px;
     line-height: 20px;
-    color: #4d4f56;
+    color: var(--bk-text-strong);
   }
 
   .fuzzy-match-actions,
@@ -532,7 +534,7 @@
 
   .fuzzy-match-label,
   .fuzzy-match-title {
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .fuzzy-match-clear-btn {
@@ -548,7 +550,7 @@
     height: 18px;
     margin-left: 8px;
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 500;
     line-height: 18px;
     color: #979ba5;
     cursor: pointer;
@@ -561,56 +563,42 @@
     }
   }
 
-  .fuzzy-match-buttons {
+  .fuzzy-match-buttons.bk-button-group {
+    --td-bg-color-container-active: var(--bklog-brand-tint);
+    --td-bg-color-component-active: var(--bklog-brand-tint);
+    --td-bg-color-secondarycontainer-active: var(--bklog-brand-tint);
     display: flex;
     width: 100%;
     margin-bottom: 12px;
-    overflow: hidden;
-    background: #ffffff;
-    border: 1px solid #dcdee5;
-    border-radius: 4px;
-  }
 
-  .fuzzy-match-button {
-    display: inline-flex;
-    flex: 1 1 0;
-    align-items: center;
-    justify-content: center;
-    min-width: 0;
-    height: 34px;
-    padding: 0 6px;
-    margin: 0;
-    font-size: 12px;
-    line-height: 32px;
-    color: #63656e;
-    cursor: pointer;
-    background: #ffffff;
-    border: 0;
-    border-right: 1px solid #dcdee5;
-    outline: none;
-    transition:
-      color 0.15s,
-      background 0.15s;
+    > .t-button.t-button--theme-default.t-button--variant-base {
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 0 8px;
+      font-size: 12px;
+      line-height: 20px;
+      -webkit-tap-highlight-color: var(--bklog-brand-tint);
 
-    &:last-child {
-      border-right: 0;
-    }
-
-    &:hover {
-      color: #3a84ff;
-      background: #f5f7fa;
-    }
-
-    &.active {
-      color: #3a84ff;
-      background: #e1ecff;
-
-      .mode-label {
-        font-weight: 700;
+      &:hover,
+      &:focus,
+      &:focus-visible {
+        background-color: var(--bklog-surface);
       }
 
-      .mode-sample {
-        color: #3a84ff;
+      &:active,
+      &:active:hover,
+      &.t-is-active {
+        color: var(--bklog-brand-primary);
+        background-color: var(--bklog-brand-tint);
+      }
+
+      &[aria-pressed='true'],
+      &[aria-pressed='true']:hover,
+      &[aria-pressed='true']:active,
+      &[aria-pressed='true']:focus,
+      &[aria-pressed='true']:focus-visible {
+        color: var(--bklog-brand-primary);
+        background-color: var(--bklog-brand-tint);
       }
     }
   }
@@ -622,7 +610,11 @@
 
   .mode-sample {
     margin-left: 4px;
-    color: #c4c6cc;
+    color: var(--bk-text-disabled);
+  }
+
+  .fuzzy-match-buttons .t-button[aria-pressed='true'] .mode-sample {
+    color: var(--bklog-brand-primary);
   }
 
   .fuzzy-match-tag-input {
@@ -639,12 +631,12 @@
     font-size: 12px;
     line-height: 20px;
     cursor: text;
-    background: #fff;
-    border: 1px solid #c4c6cc;
-    border-radius: 2px;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-form);
+    border-radius: var(--bklog-standard-control-radius);
 
     &:focus-within {
-      border-color: #3a84ff;
+      border-color: var(--bklog-brand-primary);
     }
   }
 
@@ -657,10 +649,10 @@
     overflow: hidden;
     font-size: 12px;
     line-height: 20px;
-    color: #63656e;
-    background: #f0f1f5;
-    border: 1px solid #dcdee5;
-    border-radius: 2px;
+    color: var(--bk-text-body);
+    background: var(--bklog-surface-component);
+    border: 1px solid var(--bk-border-strong);
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   .fuzzy-match-tag-text {
@@ -678,11 +670,11 @@
     margin-right: 4px;
     margin-left: 2px;
     font-size: 14px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     cursor: pointer;
 
     &:hover {
-      color: #ea3636;
+      color: var(--bk-color-danger-02);
     }
   }
 
@@ -704,7 +696,7 @@
     font-weight: 400;
     line-height: 20px;
     color: inherit;
-    background-color: #e1ecff;
+    background-color: var(--bklog-brand-tint);
     border: 0;
     outline: 0;
   }
@@ -715,10 +707,14 @@
     height: 22px;
     padding: 0;
     font-size: 12px;
-    color: #313238;
+    color: var(--bk-text-strong);
     background: transparent;
     border: 0;
     outline: 0;
+
+    &::placeholder {
+      color: var(--bk-text-disabled);
+    }
   }
 
   .fuzzy-match-relation {
@@ -746,36 +742,39 @@
   .fuzzy-match-relation-label {
     flex: 0 0 auto;
     margin-right: 16px;
-    font-weight: 600;
+    font-weight: 500;
     color: #4d4f56;
     white-space: nowrap;
   }
 
   .fuzzy-match-preview-card {
     padding: 12px 16px;
-    background: #fafbfd;
-    border: 1px dashed #dcdee5;
-    border-radius: 4px;
+    font-weight: 500;
+    background: var(--bk-bg-page);
+    border: 0;
+    border-radius: var(--bklog-standard-control-radius);
   }
 
   .fuzzy-match-preview {
     display: flex;
     max-width: 100%;
     font-size: 12px;
+    font-weight: 500;
     line-height: 22px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 
   .preview-label {
     flex-shrink: 0;
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .preview-value {
     max-width: 100%;
     overflow: hidden;
     font-family: Menlo, Monaco, Consolas, Courier, monospace;
-    color: #3a84ff;
+    font-weight: 500;
+    color: var(--bklog-brand-primary);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -784,7 +783,8 @@
   .fuzzy-match-desc {
     margin-top: 8px;
     font-size: 12px;
+    font-weight: 400;
     line-height: 20px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 </style>

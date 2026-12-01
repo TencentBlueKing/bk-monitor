@@ -13,7 +13,7 @@
   min-width: 1280px;
   height: 100%;
   min-height: 730px;
-  background: #f4f7fa;
+  background: var(--bk-bg-page);
 }
 
 .clear-min-height {
@@ -453,7 +453,7 @@
 :root {
   --table-fount-family: Menlo, Monaco, Consolas, Courier, 'PingFang SC', 'Microsoft Yahei', monospace;
   --table-fount-size: 12px;
-  --table-fount-color: var(--td-text-color-primary);
+  --table-fount-color: var(--bk-text-body);
 }
 
 .bk-log-drag {

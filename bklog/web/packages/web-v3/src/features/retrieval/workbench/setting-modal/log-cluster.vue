@@ -504,7 +504,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       .submit-dialog-title {
         margin-bottom: 7px;
         font-size: 16px;
-        font-weight: 700;
+        font-weight: 500;
       }
 
       .submit-dialog-text {

@@ -60,7 +60,11 @@ import { TraceCellSkeleton } from '@/pages/trace-explore/components/trace-explor
 
 import type { SelectionRange } from '../../types';
 import type { CollectionQueryState } from '../../types/collection';
-import type { CollectionExecutionColumn, CollectionResultSelection } from '../../types/collection-history';
+import type {
+  CollectionColumnFilterOptions,
+  CollectionExecutionColumn,
+  CollectionResultSelection,
+} from '../../types/collection-history';
 import type { CollectionHostResult, CollectionResultsState } from '../../types/collection-results';
 
 import './collection-history.scss';
@@ -94,6 +98,11 @@ export default defineComponent({
     resolveRange: { type: Function as PropType<() => SelectionRange>, default: undefined },
     timezone: { type: String, required: true },
     readonly: Boolean,
+    // 表格列筛选候选项由采集配置 meta 下发
+    filterOptions: {
+      type: Object as PropType<CollectionColumnFilterOptions>,
+      default: (): CollectionColumnFilterOptions => ({}),
+    },
   },
   emits: {
     change: (_value: Partial<CollectionQueryState>) => true,
@@ -174,6 +183,7 @@ export default defineComponent({
         value.task_name ||
         value.process_names.length ||
         value.process_pids.length ||
+        value.collection_type.length ||
         value.status.length
       );
     });
@@ -211,7 +221,7 @@ export default defineComponent({
         if (name) historyTaskName.value = name;
       }
     );
-    // 已生效筛选的摘要：结果列表只有状态列筛选，其余条件来自面板
+    // 已生效筛选的摘要：采集类型与状态来自表格列筛选，其余条件来自面板
     const filterSummary = computed(() => {
       const conditions: string[] = [];
       const append = (label: string, values: string[]) => {
@@ -225,6 +235,10 @@ export default defineComponent({
       // 进程名与 PID 共用面板里的「进程」入口，摘要也合并到一项
       append(t('进程'), [...value.process_names, ...value.process_pids]);
       append(
+        t('采集类型'),
+        value.collection_type.map(type => collectionTypeLabels[type] || type)
+      );
+      append(
         t('状态'),
         value.status.map(status => t((resultStatusLabels as Record<string, string>)[status] || status))
       );
@@ -234,6 +248,8 @@ export default defineComponent({
     const showFilterSummary = computed(
       () => !!filterSummary.value && h.total.value !== null && !!h.records.value.length
     );
+    // 失败信息弹窗的数据来源：当前行主机结果
+    const diagnosis = shallowRef<CollectionHostResult | null>(null);
     function patch(value: Partial<CollectionResultsState>) {
       // 筛选实际变化即退出执行范围；否则刷新仍会请求本次执行详情，列表不会按新条件变化。
       // 执行范围的条件由 displayFilters 回填，比较基准必须是展示条件，否则清空筛选会被判定为无变化
@@ -304,6 +320,7 @@ export default defineComponent({
       showFilterSummary,
       scrollContainer,
       executionBusy,
+      diagnosis,
       patch,
       open,
       openExecution,
@@ -340,6 +357,36 @@ export default defineComponent({
         {row.processes.map(item => `${item.process_name} (${item.pid})`).join('，') || '--'}
       </span>
     );
+    const renderFailureStatus = (row: CollectionHostResult) => {
+      const message = failureMessage(row);
+      return (
+        <CollectionExecutionStatus
+          v-slots={{
+            message: () => (
+              <>
+                <span>{message}</span>
+                {!!row.message && [
+                  '，',
+                  <Button
+                    key='view-detail'
+                    theme='primary'
+                    text
+                    onClick={() => {
+                      this.diagnosis = row;
+                    }}
+                  >
+                    {this.t('查看详情')}
+                  </Button>,
+                ]}
+              </>
+            ),
+          }}
+          message={message}
+          status={row.status}
+          result
+        />
+      );
+    };
     // 执行范围下优先使用后端下发的列定义，缺省时沿用固定列
     const hostColumns = this.hostColumns;
     // 结果列表使用结果侧状态文案，含解析中，与采集任务历史的文案区分
@@ -351,25 +398,25 @@ export default defineComponent({
         .filter(key => key !== 'parsing')
         .map(value => ({ value, label: this.t(resultStatusLabels[value]) })),
     };
+    // 采集类型列筛选项来自采集配置 meta，label 复用展示名
+    const labelFilter = (values: string[], labels: Record<string, string>) => ({
+      type: 'multiple' as const,
+      resetValue: [],
+      showConfirmAndReset: true,
+      list: values.map(value => ({ value, label: labels[value] || value })),
+    });
     // 状态列 hover 提示：已取消取后端下发的 message，其余只按 error_type 命中枚举取文案
     const failureMessage = (row: CollectionHostResult): string => {
       if (row.status === 'cancelled') return row.message || '';
       const message = hostErrorTypeMessage(row.error_type);
-      return message ? this.t(message) : '';
+      return message ? this.t(message) : row.status === 'failed' ? this.t('采集失败') : '';
     };
     const renderHostCell = (column: CollectionExecutionColumn, row: CollectionHostResult) => {
       const value = (row as unknown as Record<string, unknown>)[column.field];
       // ip 列保留点击查看主机结果的交互，其余按后端下发的列类型渲染
       if (column.field === 'ip') return resultLink(row, String(value ?? '--'));
       if (column.type === 'process_list') return renderProcesses(row);
-      if (column.type === 'status')
-        return (
-          <CollectionExecutionStatus
-            message={failureMessage(row)}
-            status={row.status}
-            result
-          />
-        );
+      if (column.type === 'status') return renderFailureStatus(row);
       if (column.type === 'datetime') return value ? formatCollectionTime(value as number, this.timezone) : '--';
       if (column.type === 'duration') return formatExecutionDuration(typeof value === 'number' ? value : null);
       return value ? String(value) : '--';
@@ -383,6 +430,14 @@ export default defineComponent({
             cell: (_, { row }) => renderHostCell(column, row as CollectionHostResult),
             // 后端下发的状态列同样提供列筛选，与固定列保持一致
             ...(column.type === 'status' ? { sorter: true, filter: statusFilter } : {}),
+            ...(column.field === 'collection_type'
+              ? {
+                  filter: labelFilter(
+                    this.filterOptions.collection_type || [],
+                    collectionTypeLabels as Record<string, string>
+                  ),
+                }
+              : {}),
             ...(column.type === 'text' ? { ellipsis: true } : {}),
           })),
           { colKey: operationField, title: this.t('操作'), width: 176, fixed: 'right', cell: 'operations' },
@@ -394,6 +449,10 @@ export default defineComponent({
             colKey: 'collection_type',
             title: this.t('采集类型'),
             minWidth: 150,
+            filter: labelFilter(
+              this.filterOptions.collection_type || [],
+              collectionTypeLabels as Record<string, string>
+            ),
             cell: (_, { row }) => collectionTypeLabels[row.collection_type] || '--',
           },
           {
@@ -408,13 +467,7 @@ export default defineComponent({
             title: this.t('状态'),
             width: 130,
             filter: statusFilter,
-            cell: (_, { row }) => (
-              <CollectionExecutionStatus
-                message={failureMessage(row)}
-                status={row.status}
-                result
-              />
-            ),
+            cell: (_, { row }) => renderFailureStatus(row),
           },
           { colKey: operationField, title: this.t('操作'), width: 176, fixed: 'right', cell: 'operations' },
         ];
@@ -462,10 +515,13 @@ export default defineComponent({
                   }
                 : column
             )}
+            filterValue={{
+              collection_type: this.state.filters.collection_type,
+              status: this.state.filters.status,
+            }}
             data={showSkeleton ? skeletonRows : this.tableRows}
             // 常关内置筛选结果行：筛选结果统一由 firstFullRow 渲染，空态仍由 empty 插槽接管
             filterRow={() => null}
-            filterValue={{ status: this.state.filters.status }}
             headerAffixedTop={resultsTableAffixed}
             horizontalScrollAffixedBottom={resultsTableAffixed}
             hover={!showSkeleton}
@@ -476,7 +532,13 @@ export default defineComponent({
             onBkUiSettingsChange={value => this.changeColumns(value.columns)}
             onColumnResizeChange={context => this.changeColumnWidths(context.columnsWidth)}
             onFilterChange={value =>
-              this.patch({ filters: { ...this.displayFilters, status: (value.status || []) as string[] } })
+              this.patch({
+                filters: {
+                  ...this.displayFilters,
+                  collection_type: (value.collection_type || []) as string[],
+                  status: (value.status || []) as string[],
+                },
+              })
             }
           >
             {{
@@ -612,41 +674,39 @@ export default defineComponent({
             </div>
           )}
         </div>
-        {this.selection?.scope === 'host' && (
-          <CollectionResultDetail
-            key={JSON.stringify(this.selection)}
-            bizId={this.bizId}
-            busy={h.busy.value}
-            readonly={this.readonly}
-            selection={this.selection}
-            source={this.selectedRow}
-            state={this.state}
-            timezone={this.timezone}
-            onChange={this.patch}
-            onClose={() => this.$emit('change', { result: null })}
-            onExecution={this.openExecution}
-            onRerun={h.requestRerun}
-            onShare={() => this.$emit('share')}
-          />
-        )}
-        {c.selected.value && (
-          <CollectionExecutionDetail
-            bizId={this.bizId}
-            controller={c}
-            readonly={this.readonly}
-            timezone={this.timezone}
-            onBusy={value => {
-              this.executionBusy = value;
-            }}
-            onCreated={() => this.$emit('created')}
-            onResult={value => {
-              // 仅表头「查看全部结果」走此分支，行为保持为切到执行范围的结果列表
-              c.close();
-              this.$emit('result', value, false);
-            }}
-            onShare={value => this.$emit('share', value)}
-          />
-        )}
+        <CollectionResultDetail
+          bizId={this.bizId}
+          busy={h.busy.value}
+          readonly={this.readonly}
+          selection={this.selection}
+          show={this.selection?.scope === 'host'}
+          source={this.selectedRow}
+          state={this.state}
+          timezone={this.timezone}
+          onChange={this.patch}
+          onClose={() => this.$emit('change', { result: null })}
+          onExecution={this.openExecution}
+          onRerun={h.requestRerun}
+          onShare={() => this.$emit('share')}
+        />
+        <CollectionExecutionDetail
+          bizId={this.bizId}
+          controller={c}
+          readonly={this.readonly}
+          show={!!c.selected.value}
+          timezone={this.timezone}
+          onBusy={value => {
+            this.executionBusy = value;
+          }}
+          onClose={c.close}
+          onCreated={() => this.$emit('created')}
+          onResult={value => {
+            // 仅表头「查看全部结果」走此分支，行为保持为切到执行范围的结果列表
+            c.close();
+            this.$emit('result', value, false);
+          }}
+          onShare={value => this.$emit('share', value)}
+        />
         <CollectionExecutionAction
           controller={c}
           readonly={this.readonly}
@@ -697,6 +757,20 @@ export default defineComponent({
               </div>
             ),
           }}
+        </Dialog>
+
+        <Dialog
+          width={640}
+          class='collection-error-message-dialog'
+          isShow={!!this.diagnosis}
+          title={this.t('失败信息')}
+          transfer={false}
+          onClosed={() => {
+            this.diagnosis = null;
+          }}
+        >
+          <p>{this.diagnosis?.ip}</p>
+          <pre class='collection-execution-message'>{this.diagnosis?.message || '--'}</pre>
         </Dialog>
       </section>
     );

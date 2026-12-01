@@ -232,8 +232,8 @@ export default defineComponent({
 
     const getContentView = () => {
       return (
-        <div style='width: 600px; padding: 20px; display: flex; flex-direction: column; font-size: 12px;'>
-          <div style='font-size: 20px; margin-bottom: 30px;'>
+        <div class='bklog-share-panel'>
+          <div class='bklog-share-title'>
             <span class='bklog-icon bklog-share'></span>
             <span style='margin-left: 6px;'>{t('临时分享')}</span>
           </div>
@@ -247,44 +247,44 @@ export default defineComponent({
               on-format-change={handleFormatChange}
             ></TimeRange>
           </div> */}
-          <div style='display: flex; align-items: flex-start; margin-bottom: 10px;'>
-            <span style='display: inline-block; min-width: fit-content;'>{t('时间格式')}：</span>
-            <div>
-              <div style='margin-bottom: 6px;'>
+          <div class='bklog-share-row'>
+            <span class='bklog-share-label'>{t('时间格式')}：</span>
+            <div class='bklog-share-field'>
+              <div class='bklog-share-option'>
                 <TRadio
-                  style='font-size: var(--bklog-font-body, 12px);'
+                  data-bklog-density='compact'
                   checked={timeValueType.value === 'static'}
                   onChange={(val: unknown) => val && handleTimeValueTypeChange('static')}
                 >
                   {t('静态时间')}
                 </TRadio>
-                <span style='margin-left: 8px; font-size: 10px; color: #979BA5;'>
+                <span class='bklog-share-caption'>
                   {t('会将时间转换为时间戳，按照访问人的时间进行载入')}
                 </span>
               </div>
-              <div>
+              <div class='bklog-share-option'>
                 <TRadio
-                  style='font-size: var(--bklog-font-body, 12px);'
+                  data-bklog-density='compact'
                   checked={timeValueType.value === 'dynamic'}
                   onChange={(val: unknown) => val && handleTimeValueTypeChange('dynamic')}
                 >
                   {t('动态时间')}
                 </TRadio>
-                <span style='margin-left: 8px; font-size: 10px; color: #979BA5;'>
+                <span class='bklog-share-caption'>
                   {t('会将近 xxx 这种时间保留，按照访问人的近 xxx 时间进行载入')}
                 </span>
               </div>
             </div>
           </div>
-          <div style='margin-bottom: 20px'>
-            <span>{t('时间示例')}：</span>
-            <span style='color: #979BA5;'>{placeholder.value}</span>
+          <div class='bklog-share-row'>
+            <span class='bklog-share-label'>{t('时间示例')}：</span>
+            <span class='bklog-share-example'>{placeholder.value}</span>
           </div>
 
-          <div style='display: flex; align-items: center; margin-bottom: 12px;'>
-            <span>{t('链接有效期')}:</span>
+          <div class='bklog-share-row bklog-share-row--control'>
+            <span class='bklog-share-label'>{t('链接有效期')}:</span>
             <bk-select
-              style='width: 200px; margin-left: 10px;'
+              class='bklog-share-expire'
               ext-popover-cls='bklog-v3-select-popover'
               value={expireTime.value}
               onChange={handleExpireTimeChange}
@@ -320,7 +320,7 @@ export default defineComponent({
               value={link.value}
             ></TInput>
             <TButton
-              style='margin-left: -2px; border-radius: 0 2px 2px 0; min-width: fit-content;'
+              class='bklog-share-copy-btn'
               theme='primary'
               onClick={handleShareLinkClick}
             >
@@ -335,7 +335,7 @@ export default defineComponent({
         <BklogPopover
           class='bklog-v3-select-popover-share'
           beforeHide={beforePopoverHide}
-          options={{ appendTo: document.body, hideOnClick: false, onShow: beforeShow } as any}
+          options={{ appendTo: document.body, hideOnClick: false, theme: 'bklog-basic-light', onShow: beforeShow } as any}
           trigger='click'
           v-slots={{ content: getContentView }}
         >

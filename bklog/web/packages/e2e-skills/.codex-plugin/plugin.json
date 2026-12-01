@@ -1,0 +1,24 @@
+{
+  "name": "e2e-skills",
+  "version": "0.1.0",
+  "description": "BKLog TAPD 驱动的 BKOP 在线自测、MCP 认证、本地 Mock 与 Playwright YAML",
+  "author": {
+    "name": "BKLog contributors"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "BKLog E2E Skills",
+    "shortDescription": "可安装的日志前端自测能力",
+    "longDescription": "基于 TAPD 环境信息运行 BKOP 在线测试，或独立运行本地 API Mock 与 YAML 场景。",
+    "developerName": "BKLog contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "根据 TAPD 自测描述准备 BKOP 测试",
+      "为本地变更生成并执行 Mock YAML 自测"
+    ]
+  }
+}

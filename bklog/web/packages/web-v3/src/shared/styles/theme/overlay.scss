@@ -88,14 +88,43 @@ body .t-notification {
   }
 }
 
-:is(.bk-exception-page, .bk-exception-part[data-bklog-exception-layout='illustrated']) .t-empty__image {
-  inline-size: min(100%, var(--bklog-exception-image-width, 220px));
-  min-block-size: var(--bklog-exception-image-height, 100px);
-  margin-inline: auto;
+.bk-exception .t-empty__image {
+  display: flex;
   align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.bk-exception .exception-image {
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.bk-exception-part .t-empty__image {
+  width: min(100%, var(--bklog-exception-image-part-width));
+  height: var(--bklog-exception-image-part-height);
+  min-block-size: var(--bklog-exception-image-part-height);
+  margin-inline: auto;
+}
+
+.bk-exception-part .exception-image {
+  width: var(--bklog-exception-image-part-width);
+  height: var(--bklog-exception-image-part-height);
 }
 
 .bk-exception-page {
   --bklog-exception-image-width: 440px;
   --bklog-exception-image-height: 200px;
+}
+
+.bk-exception-page .t-empty__image {
+  width: min(100%, var(--bklog-exception-image-width));
+  height: var(--bklog-exception-image-height);
+  min-block-size: var(--bklog-exception-image-height);
+  margin-inline: auto;
+}
+
+.bk-exception-page .exception-image {
+  width: var(--bklog-exception-image-width);
+  height: var(--bklog-exception-image-height);
 }

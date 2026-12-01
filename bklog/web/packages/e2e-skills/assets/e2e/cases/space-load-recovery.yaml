@@ -1,0 +1,83 @@
+# Tencent is pleased to support the open source community by making
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+#
+# Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+#
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+#
+# License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+#
+# ---------------------------------------------------
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+# documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+# the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+# to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+# the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+# THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+# CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+# IN THE SOFTWARE.
+
+id: space-load-recovery
+title: 无效空间UID首页可切业务并继续切索引集
+priority: P0
+engine: playwright
+sources:
+  - kind: change
+    path: src/views/retrieve-hub.tsx
+  - kind: change
+    path: src/global/bk-space-choice/index.tsx
+  - kind: change
+    path: src/main.js
+entry:
+  path: "/retrieve"
+preconditions:
+  - type: environment
+    name: AAFE_E2E_BASE_URL
+    description: 本机 e2e webpack 已登录且空间列表、索引集列表可用
+    required: true
+steps:
+  - action: navigate
+    target: invalid-space-uid
+  - action: wait
+    target: visible
+    value: ".bk-exception"
+  - action: click
+    target: ".biz-menu-select .menu-select-name"
+  - action: click
+    target: ".biz-list .list-item"
+  - action: wait
+    target: visible
+    value: ".v3-bklog-root"
+  - action: click
+    target: ".bklog-v3-indexset-container"
+  - action: click
+    target: ".bklog-v3-index-set-list .index-set-item"
+assertions:
+  - id: assert-keep-retrieve-url
+    check: url-contains
+    target: "/retrieve"
+    expect: 失败态不跳转 /un-authorized
+    policy: primary
+  - id: assert-unauthorized
+    check: visible
+    target: ".bk-exception"
+    expect: 首页内嵌未授权提示
+    policy: primary
+  - id: assert-space-dropdown
+    check: visible
+    target: ".biz-menu-select .menu-select-name"
+    expect: 空间下拉仍可操作
+    policy: primary
+  - id: assert-recovered-retrieve
+    check: visible
+    target: ".v3-bklog-root"
+    expect: 切到可用空间后重新挂载检索页
+    policy: primary
+  - id: assert-index-switched
+    check: visible
+    target: ".bklog-v3-indexset-container .index-set-name"
+    expect: 可继续切换索引集且路由 IndexId 变化
+    policy: primary

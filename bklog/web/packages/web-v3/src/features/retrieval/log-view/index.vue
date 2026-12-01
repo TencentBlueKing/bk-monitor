@@ -150,7 +150,7 @@
           this.normalizedFilterKey.forEach(key => {
             list.push({
               str: key,
-              style: 'color: #FF5656; font-size: 12px; font-weight: 700;',
+              style: 'color: #FF5656; font-size: 12px; font-weight: 500;',
               isUnique: true,
             });
           });

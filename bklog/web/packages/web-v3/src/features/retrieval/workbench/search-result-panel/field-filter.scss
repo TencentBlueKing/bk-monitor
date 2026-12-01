@@ -5,7 +5,7 @@
   height: 100%;
   padding: 0;
   background: var(--td-bg-color-container);
-  border-right: var(--bklog-border-width) solid var(--td-component-stroke);
+  border-right: var(--bklog-border-width) solid var(--bk-border-weak);
 
   &:not(.is-close) {
     overflow: visible;
@@ -81,13 +81,13 @@
     font-size: 12px;
     color: var(--td-text-color-secondary);
     background: var(--td-bg-color-container);
-    border: var(--bklog-border-width) solid var(--td-component-stroke);
+    border: var(--bklog-border-width) solid var(--bk-border-weak);
     border-radius: var(--bklog-panel-radius);
     box-shadow: var(--td-shadow-1);
     transform: translate(-50%, -50%);
 
     .left-title {
-      font-weight: 700;
+      font-weight: 500;
       color: var(--td-text-color-secondary);
 
       .left-title-setting {
