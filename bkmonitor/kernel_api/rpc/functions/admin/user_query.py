@@ -120,6 +120,10 @@ group("bcs_cluster", ActionEnum.VIEW_BUSINESS, {"detail": "cluster_id", "list": 
 
 # 新的业务查询显式要求业务 ID。已有接口继续接受单独的 space_uid。
 BUSINESS_ID_QUERIES = {
+    "datasource.metadata": (
+        ActionEnum.VIEW_BUSINESS,
+        "bk_data_id include page page_size detail_page sample_size sections_only",
+    ),
     "metric.search": (ActionEnum.EXPLORE_METRIC, "query data_source_label page page_size"),
     "metric.detail": (ActionEnum.EXPLORE_METRIC, "metric_id"),
     "alarm_source.plugin_list": (ActionEnum.VIEW_BUSINESS, "plugin_id version keyword status"),
@@ -299,6 +303,10 @@ def read_config(name, params, space, permission, action):
             alternative = ActionEnum.MANAGE_COLLECTION
         if alternative is None or not permission.is_allowed_by_biz(biz, alternative):
             return None
+    if name == "datasource.metadata":
+        from kernel_api.rpc.functions.admin.dataid_metadata import metadata
+
+        return metadata(params, space, permission)
     if name.startswith("issue."):
         from kernel_api.rpc.functions.admin.evidence.incidents import user_issue_query
 

@@ -19,7 +19,7 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import resource
-from kernel_api.resource import recording_rule_mcp
+from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, uptime_check_mcp
 from kernel_api.resource.apm import (
     ExportActiveProfilingResultResource,
     ExportProfilePprofResource,
@@ -414,6 +414,33 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 元数据
     "list_bcs_clusters": _resource_executor(ListBCSClusterInfoByBizResource),
     "search_spaces": _resource_executor(ListSpacesResource),
+    # 拨测
+    "list_uptime_check_nodes": _resource_executor(uptime_check_mcp.ListUptimeCheckNodesResource),
+    "list_uptime_check_tasks": _resource_executor(uptime_check_mcp.ListUptimeCheckTasksResource),
+    "get_uptime_check_task": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskResource),
+    "get_uptime_check_task_metrics": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskMetricsResource),
+    "get_uptime_check_task_status": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskStatusResource),
+    "list_uptime_check_groups": _resource_executor(uptime_check_mcp.ListUptimeCheckGroupsResource),
+    "run_uptime_check_test": _resource_executor(uptime_check_mcp.RunUptimeCheckTestResource),
+    "add_uptime_check_task": _resource_executor(uptime_check_mcp.AddUptimeCheckTaskResource),
+    "update_uptime_check_task": _resource_executor(uptime_check_mcp.UpdateUptimeCheckTaskResource),
+    "apply_uptime_check_task": _resource_executor(uptime_check_mcp.ApplyUptimeCheckTaskResource),
+    "toggle_uptime_check_task": _resource_executor(uptime_check_mcp.ToggleUptimeCheckTaskResource),
+    "clone_uptime_check_task": _resource_executor(uptime_check_mcp.CloneUptimeCheckTaskResource),
+    "remove_uptime_check_task": _resource_executor(uptime_check_mcp.RemoveUptimeCheckTaskResource),
+    # 指标采集
+    "list_metric_collector_plugins": _resource_executor(metric_collector_mcp.ListMetricCollectorPluginsResource),
+    "get_metric_collector_plugin": _resource_executor(metric_collector_mcp.GetMetricCollectorPluginResource),
+    "list_metric_collectors": _resource_executor(metric_collector_mcp.ListMetricCollectorsResource),
+    "get_metric_collector": _resource_executor(metric_collector_mcp.GetMetricCollectorResource),
+    "get_metric_collector_status": _resource_executor(metric_collector_mcp.GetMetricCollectorStatusResource),
+    "get_metric_collector_log": _resource_executor(metric_collector_mcp.GetMetricCollectorLogResource),
+    "create_metric_collector": _resource_executor(metric_collector_mcp.CreateMetricCollectorResource),
+    "update_metric_collector": _resource_executor(metric_collector_mcp.UpdateMetricCollectorResource),
+    "toggle_metric_collector": _resource_executor(metric_collector_mcp.ToggleMetricCollectorResource),
+    "retry_metric_collector": _resource_executor(metric_collector_mcp.RetryMetricCollectorResource),
+    "clone_metric_collector": _resource_executor(metric_collector_mcp.CloneMetricCollectorResource),
+    "delete_metric_collector": _resource_executor(metric_collector_mcp.DeleteMetricCollectorResource),
 }
 
 
