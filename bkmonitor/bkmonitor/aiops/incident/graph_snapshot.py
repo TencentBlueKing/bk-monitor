@@ -13,10 +13,18 @@ def has_snapshot_metrics(content, entity_ref):
     for item in analysis.get("evidence", []):
         if item.get("evidence_type") != "metric" or item.get("edge_ref"):
             continue
-        response = item.get("response") or {}
-        if response.get("meta", {}).get("status") not in ("OK", "PARTIAL"):
+        response = item.get("response")
+        if not isinstance(response, dict):
             continue
-        for point in response.get("data") or []:
+        meta = response.get("meta")
+        if not isinstance(meta, dict) or meta.get("status") not in ("OK", "PARTIAL"):
+            continue
+        data = response.get("data")
+        if not isinstance(data, list):
+            continue
+        for point in data:
+            if not isinstance(point, dict):
+                continue
             if all(type(point.get(key)) in (int, float) and math.isfinite(point[key]) for key in ("time", "value")):
                 return True
     return False

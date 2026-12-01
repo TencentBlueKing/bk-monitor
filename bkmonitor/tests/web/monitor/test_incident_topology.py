@@ -281,6 +281,45 @@ class TestTopologyGroupRoot(SimpleTestCase):
                 self.assertEqual({node["id"] for node in result["nodes"]}, {"pod-a", "pod-b"})
                 self.assertEqual([combo["id"] for combo in result["sub_combos"]], ["parent"])
 
+    def test_malformed_metric_responses_do_not_block_topology_or_later_evidence(self):
+        responses = [None, [], [1], "invalid", 1, {}, {"meta": None}, {"meta": []}, {"meta": "OK"}]
+        responses.extend(
+            {"meta": {"status": "OK"}, "data": data}
+            for data in (None, {}, {"time": 1000, "value": 1}, "invalid", 1, [None, [], "invalid", 1, {}])
+        )
+        for entity_type in ("BcsWorkload", "BcsService"):
+            for aggregate in (False, True):
+                for response in responses:
+                    for valid_later in (False, True):
+                        with self.subTest(
+                            entity_type=entity_type, aggregate=aggregate, response=response, valid_later=valid_later
+                        ):
+                            content = self.metric_content(entity_type, on_alert=True)
+                            evidence = content["graph_analysis"]["evidence"]
+                            evidence[0]["response"] = response
+                            if not valid_later:
+                                evidence[1]["response"] = response
+                            result = self.render(content, aggregate=aggregate)
+                            node_ids = {node["id"] for node in result["nodes"]}
+                            if valid_later:
+                                self.assertIn("parent", node_ids)
+                                self.assertEqual(result["sub_combos"], [])
+                                self.assertTrue(result["edges"])
+                            else:
+                                self.assertNotIn("parent", node_ids)
+                                self.assertEqual([combo["id"] for combo in result["sub_combos"]], ["parent"])
+
+    def test_malformed_points_do_not_hide_valid_points_in_the_same_curve(self):
+        for entity_type in ("BcsWorkload", "BcsService"):
+            for status in ("OK", "PARTIAL"):
+                with self.subTest(entity_type=entity_type, status=status):
+                    content = self.metric_content(
+                        entity_type, status, data=[None, [], "invalid", 1, {}, {"time": 1000, "value": 0}]
+                    )
+                    result = self.render(content)
+                    self.assertIn("parent", {node["id"] for node in result["nodes"]})
+                    self.assertEqual(result["sub_combos"], [])
+
     def test_other_entity_edge_and_unsupported_protocol_do_not_add_entry(self):
         for variant in ("other_entity", "edge", "unsupported"):
             with self.subTest(variant=variant):
