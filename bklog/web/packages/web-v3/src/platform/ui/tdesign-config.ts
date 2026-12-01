@@ -15,5 +15,7 @@ export function createApplicationControlConfig(locale: GlobalConfigProvider): Gl
     form: { requiredMark: true, requiredMarkPosition: 'left', ...locale.form },
     drawer: { closeOnEscKeydown: true, closeOnOverlayClick: true, ...locale.drawer },
     table: { size: 'medium', hideSortTips: false, ...locale.table, filterIcon: tableFilterIcon },
+    // API / 全局提示默认提供右侧关闭操作，调用方可显式 closeBtn: false 覆盖。
+    message: { closeBtn: true, ...locale.message },
   };
 }
