@@ -128,6 +128,7 @@ def validate_strategy_version(data):
 StrategySchema = Schema(
     {
         "name": And(str, lambda p: 128 >= len(p) > 0),
+        Optional("scenario", description="监控对象/场景，显式声明时优先"): And(str, lambda p: 32 >= len(p) > 0),
         Optional(
             "version",
             default=MinVersion.STRATEGY,
@@ -359,6 +360,11 @@ AssignGroupRuleSchema = Schema(
                     }
                 ],
                 Optional("notice_enabled"): bool,
+                Optional("dispatch_config"): {
+                    Optional("ai_analysis"): Or(None, {Optional("user_groups"): [str]}),
+                    Optional("noise"): bool,
+                    Optional("noise_remark"): str,
+                },
                 Optional("upgrade_config", default=lambda: {"enabled": False, "user_groups": [], "interval": 1440}): {
                     "enabled": bool,
                     "user_groups": [str],

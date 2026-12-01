@@ -168,11 +168,11 @@ conditionalSink2 --> vmBinding3[VmStorageBinding]
 | `BCS_FEDERAL_PROXY_TIME_SERIES` | 联邦代理集群时序 | `compose_bcs_federal_proxy_time_series_configs` | `ResultTableConfig` + `VMStorageBindingConfig` | `VM` |
 | `BCS_FEDERAL_SUBSET_TIME_SERIES` | 联邦子集群时序 | `compose_bcs_federal_subset_time_series_configs` | `ResultTableConfig` + `VMStorageBindingConfig` + `ConditionalSinkConfig` + `DataBusConfig` | `VM` |
 | `BASEREPORT_TIME_SERIES_V1` | 主机基础采集时序 | `compose_basereport_time_series_configs` | `ResultTableConfig` + `VMStorageBindingConfig` + `BasereportSinkConfig` + `ConditionalSinkConfig` + `DataBusConfig` | `VM` |
-| `BASE_EVENT_V1` | 基础事件 | `compose_base_event_configs` | `ResultTableConfig` + `ESStorageBindingConfig` + `DataBusConfig` | `ES` |
+| `BASE_EVENT_V1` | 基础事件 | `compose_base_event_configs` | `ResultTableConfig` + ES/Doris Binding + `DataBusConfig` | 默认 ES，显式选择 Doris |
 | `SYSTEM_PROC_PERF` | 系统进程性能 | `compose_system_proc_configs` | `ResultTableConfig` + `VMStorageBindingConfig` + `BasereportSinkConfig` + `DataBusConfig` | `VM` |
 | `SYSTEM_PROC_PORT` | 系统进程端口 | `compose_system_proc_configs` | `ResultTableConfig` + `VMStorageBindingConfig` + `BasereportSinkConfig` + `DataBusConfig` | `VM` |
 | `BK_LOG` | 日志链路 | `compose_log_configs` | `ResultTableConfig` + `ESStorageBindingConfig` + `DorisStorageBindingConfig` + `DataBusConfig` | `ES` |
-| `BK_STANDARD_V2_EVENT` | 标准自定义事件 | `compose_custom_event_configs` | `ResultTableConfig` + `ESStorageBindingConfig` + `DataBusConfig` | `ES` |
+| `BK_STANDARD_V2_EVENT` | 标准自定义事件 | `compose_custom_event_configs` | `ResultTableConfig` + ES/Doris Binding + `DataBusConfig` | 由 RT `default_storage` 选择 ES / Doris |
 
 说明：
 
@@ -187,6 +187,11 @@ conditionalSink2 --> vmBinding3[VmStorageBinding]
 单租户内置链路的 `kafka_cluster_name` 默认为空字符串，为空时使用默认 Kafka 集群，也可传入名称指定集群。
 完整 V4 链路下发成功后才清理旧 Transfer 的 Consul 配置；组装或下发失败时保留旧配置。
 重复执行会复用已注册的 Data ID 和链路组件，并重试未完成的旧配置清理。
+
+按需写入 Doris 时，在单租户入口或多租户 `create_base_event_datalink_for_bkcc()` 中传入
+`storage_type="doris"`。可通过 `storage_cluster_name` 指定本租户的 Doris 集群，省略时使用默认 Doris 集群。
+Databus 继续使用同一 DataID 和预置清洗，仅写入一个 Binding。切换前的 ES 数据通过原结果表按时间分段查询。
+重复下发 Doris 链路时需继续传入 `storage_type="doris"`；原初始化调用仍按 ES 下发。
 
 日志链路的 `log_v4_data_link.doris_storage_config` 和自定义格式链路的
 `custom_format_v4_data_link.doris_storage_config` 均支持自定义分词规则，例如：
@@ -368,43 +373,12 @@ ES/Doris 仅实际下发字段发生变化时触发同步。只修改 `custom_op
 
 ---
 
-### 9.4 VM Query 集群反向同步与查询
+### 9.4 VM Query 集群模型
 
 `VmQueryClusterConfig` 是独立的只读镜像模型，记录 `VmQueryCluster` 的资源身份、
 查询域名、部署信息、`monitorStorageClusters` 关系、状态及完整远端快照。
 它不依赖 `ClusterInfo` 或 `ClusterConfig`，也不参与 DataLink 编排、下发和远端删除。
 `metadata.name` 与 `spec.clusterName` 分别保存在 `name` 和 `cluster_name`。
-
-部署时先执行 Metadata 的 `0277_vm_query_cluster_config` 建表迁移，再启动同步任务。
-现有每小时集群同步及租户初始化会拉取 `bkmonitor` 下的 `vmqueryclusters`；
-也可在 Django 环境中按租户手动同步：
-
-```python
-from metadata.task.bkbase import sync_bkbase_vm_query_clusters
-
-success = sync_bkbase_vm_query_clusters(bk_tenant_id="system")
-```
-
-同步不受 `SYNC_BKBASE_CLUSTER_INFO_UPDATE` 限制。完整列表通过校验后才整体落库；
-远端消失的资源标记为 `Terminated`，保留最后的字段及原始快照，重新出现时恢复远端状态。
-成功返回空列表会标记该租户和 namespace 的全部 VM Query 失效；请求失败或列表非法时，
-本地记录及同步时间均保持不变。`last_synced_at` 表示最后一次成功对账时间，
-失效记录的 `origin_config` 仍是最后一次见到该资源时的远端响应。
-
-Admin 使用现有 `admin.datalink.component_list`、`component_detail`、`component_config`，
-指定 `kind="VmQueryCluster"`。列表和详情展示本地结构化字段、状态及快照，并保留失效项；
-列表支持 `search` 按资源 `name` 模糊匹配，以及 `vmstorage` 按
-`monitor_storage_clusters` 数组成员精确匹配（不是子串匹配）。两者可组合使用，
-过滤在租户、namespace 范围内且先于分页执行。
-`component_config`（或详情的 `include=["component_config"]`）按需读取 BKBase 实时配置。
-
-`admin.vm_query.query` 按 `bk_tenant_id + namespace + name` 查找本地镜像，再使用
-`cluster_domain` 无认证直查 VM select，拒绝失效集群与客户端 URL/路径/Header 覆盖。
-支持 `mode=instant + time` 或 `mode=range + start/end/step`，表达式使用 `query` 原样传递，
-时间参数为 Unix 秒。裸域名默认 HTTP 8481；请求路径固定为
-`/select/0/prometheus/api/v1/query` 或 `query_range`，通过 POST form 发送，不跟随重定向。
-查询超时 30 秒、跨度最多 31 天、每序列最多 11000 点；响应最多 5 MiB、1000 条序列和
-100000 个总采样点，超限明确报错，不静默截断。请求与结果均不经 Admin 服务直连 VM。
 
 ---
 
@@ -457,3 +431,89 @@ Admin 使用现有 `admin.datalink.component_list`、`component_detail`、`compo
 - `metadata/models/data_link/service.py`
 - `metadata/models/data_link/utils.py`
 - `metadata/models/data_link/constants.py`
+
+
+## 自定义事件使用 Doris
+
+仅覆盖 metadata 接入与查询路由；页面、事件维度自动发现及告警业务逻辑不在本次支持范围。
+未传 `default_storage` 的事件仍按原流程创建 ES 存储；不新增 RT option。
+部署时先执行 metadata 迁移 `0285_doris_storage_config`，再启用新配置。
+新增字段允许 NULL，迁移后的旧进程仍可创建 DorisStorage；新代码将旧进程写入的 NULL 按空配置处理，
+新代码创建记录时仍默认保存空对象。
+
+### 新建事件
+
+调用 `metadata.create_event_group`（集群 ID 替换为目标租户下的 Doris 集群）：
+
+```json
+{
+  "bk_tenant_id": "system",
+  "bk_data_id": 123,
+  "bk_biz_id": 2,
+  "event_group_name": "doris_events",
+  "label": "other_rt",
+  "operator": "admin",
+  "default_storage": "doris",
+  "default_storage_config": {
+    "storage_cluster_id": 201,
+    "expire_days": 7,
+    "table_type": "duplicate_table",
+    "doris_storage_config": {
+      "storage_keys": ["time", "event_name", "target"],
+      "json_fields": ["event", "dimensions"],
+      "original_json_fields": [],
+      "field_config_group": {},
+      "flush_timeout": 10
+    }
+  }
+}
+```
+
+`doris_storage_config` 另支持 `tokenizers`，格式与现有日志 Doris Binding 参数一致。
+未传配置时保存为空对象，列表和字段组按空值下发，`tokenizers` 不下发，`flush_timeout` 为 null。
+需要保留嵌套对象时显式填写示例中的 `json_fields`。表类型默认仍为 `primary_table`；示例使用
+`duplicate_table` 保留重复事件，不将同一时间、名称、目标的不同事件覆盖。
+新建事件沿用现有默认启用事件 V4 链路的行为。
+
+### 切换已有 ES 事件
+
+调用 `metadata.modify_result_table`：
+
+```json
+{
+  "bk_tenant_id": "system",
+  "table_id": "2_bkmonitor_event_123.__default__",
+  "operator": "admin",
+  "default_storage": "doris",
+  "external_storage": {
+    "doris": {
+      "storage_cluster_id": 201,
+      "expire_days": 7,
+      "table_type": "duplicate_table",
+      "doris_storage_config": {
+        "storage_keys": ["time", "event_name", "target"],
+        "json_fields": ["event", "dimensions"]
+      }
+    }
+  }
+}
+```
+
+`table_id` 使用实际事件组结果表 ID。Transfer 事件须通过原有方式启用
+`enable_v4_event_group_data_link`，再切换到 Doris；不新增或隐式开启其他开关。
+若通过修改结果表的 `option` 参数启用开关，应读取并保留已有 options 后提交，因为该参数存在全量替换语义。
+
+切换后 Databus 仅写入当前目标；保留旧 ES Storage 和 Binding 供历史查询使用，不搬迁历史数据。
+查询路由沿用 `StorageClusterRecord` 时间分段，由 `default_storage` 决定当前存储。
+
+### 更新 Doris 参数
+
+仍调用 `metadata.modify_result_table`，只传 `external_storage.doris` 中需要更新的存储字段。
+例如修改刷新间隔时，提交完整的 `doris_storage_config` 对象并将 `flush_timeout` 改为新值；
+该 JSON 对象整体替换，省略该字段则保留原值。事件链路会重新下发。
+现有日志和自定义格式链路继续读取各自 RT options，不与这个字段合并。
+
+### 验证范围
+
+本地测试覆盖创建、配置更新、ES/Doris Binding 选择、重复刷新、历史资源保留、存储回填和租户路由。
+真实 Doris 写入及 UnifyQuery 跨时间段查询仍需在测试环境联调；不以配置生成测试代替在线验收。

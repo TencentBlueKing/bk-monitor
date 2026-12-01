@@ -37,6 +37,8 @@ export interface CollectionDataType {
 export interface CollectionHostResult extends Omit<CollectionExecutionHost, 'message'> {
   collection_method: CollectionMethod;
   collection_type: CollectionType;
+  // 执行范围的结果行由执行详情透传，全局查询可能不下发
+  message?: string;
   scheduled_at: number;
   task: { name: string; schedule_type: CollectionExecutionKey['schedule_type']; task_id?: number };
 }
@@ -45,6 +47,8 @@ export interface CollectionResultParams {
   bk_biz_id: number;
   bk_host_id: number;
   finished_at: number;
+  // 多进程采集合并成一份产物，按 pid 查看单个进程；不传查看全部进程
+  pid?: number;
   scheduled_at: number;
   started_at: number;
   task_id?: number;

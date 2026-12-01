@@ -38,6 +38,7 @@ from apps.log_unifyquery.handler.scene_field import SceneFieldHandler
 from apps.log_unifyquery.handler.scene_search import SceneUnifyQueryHandler
 from apps.log_unifyquery.handler.scene_terms_aggs import SceneTermsAggsHandler
 from apps.log_unifyquery.handler.terms_aggs import UnifyQueryTermsAggsHandler
+from apps.utils.function import get_field_value
 from apps.utils.local import (
     del_local_param,
     get_local_param,
@@ -827,8 +828,9 @@ class ResourcePatternHandler(PatternHandler):
         ).query_pattern()
 
 
-def get_log_fields(params):
-    source = _resolve_source(params["source"])
+def get_log_fields(params, *, source=None):
+    if source is None:
+        source = _resolve_source(params["source"])
     _validate_time_zone(params.get("time_zone"))
     scope = params.get("scope") or SearchScopeEnum.DEFAULT.value
     if source["type"] == SOURCE_INDEX_SET:
@@ -912,8 +914,9 @@ def _scene_route_warnings(route_scope):
     return warnings
 
 
-def search_logs(params):
-    source = _resolve_source(params["source"])
+def search_logs(params, *, source=None):
+    if source is None:
+        source = _resolve_source(params["source"])
     start_time, end_time = _time_range(params)
     begin = params.get("begin", 0)
     size = params.get("size", 50)
@@ -993,8 +996,9 @@ def search_logs(params):
     )
 
 
-def aggregate_logs(params):
-    source = _resolve_source(params["source"])
+def aggregate_logs(params, *, source=None):
+    if source is None:
+        source = _resolve_source(params["source"])
     start_time, end_time = _time_range(params, maximum=MAX_AGG_RANGE_MILLISECONDS)
     query = _base_query_params(params, start_time, end_time)
     aggregation = params["aggregation"]
@@ -1101,8 +1105,9 @@ def aggregate_logs(params):
     )
 
 
-def get_log_context(params):
-    source = _resolve_source(params["source"])
+def get_log_context(params, *, source=None):
+    if source is None:
+        source = _resolve_source(params["source"])
     _validate_time_zone(params.get("time_zone"))
     anchor = _flatten_context_anchor(params["context_anchor"])
     start_time, end_time = _context_time_bounds(anchor.get("dtEventTimeStamp"))
@@ -1124,7 +1129,9 @@ def get_log_context(params):
             "begin": 0,
             "zero": True,
             "search_type_tag": "context",
-            "bk_biz_id": space_uid_to_bk_biz_id(index_set.space_uid, id=None),
+            "bk_biz_id": source["bk_biz_id"]
+            if source["type"] != SOURCE_SCENE
+            else space_uid_to_bk_biz_id(index_set.space_uid),
             "start_time": start_time,
             "end_time": end_time,
             "index_set_ids": [index_set.index_set_id],
@@ -1265,10 +1272,11 @@ def resolve_log_scene(params):
     )
 
 
-def search_clustering_patterns(params):
+def search_clustering_patterns(params, *, source=None):
     start_time, end_time = _time_range(params)
     _validate_time_zone(params.get("time_zone"))
-    source = _resolve_source(params["source"])
+    if source is None:
+        source = _resolve_source(params["source"])
     pattern_level = PatternEnum.LEVEL_05.value
     addition = [_normalize_pattern_addition(item) for item in params.get("addition") or []]
     if params.get("filter_not_clustering", True):
@@ -1349,6 +1357,17 @@ def search_clustering_patterns(params):
     )
 
 
+def index_set_source(source_type, index_set, bk_biz_id):
+    source = {
+        "type": source_type,
+        "index_set_id": index_set.index_set_id,
+        "index_set": index_set,
+        "space_uid": index_set.space_uid,
+        "bk_biz_id": bk_biz_id,
+    }
+    return _resolve_clustering_route(source) if source_type == SOURCE_CLUSTERING else source
+
+
 def _resolve_source(raw_source):
     source_type = raw_source.get("type")
     if source_type in {SOURCE_INDEX_SET, SOURCE_CLUSTERING}:
@@ -1357,16 +1376,7 @@ def _resolve_source(raw_source):
             index_set = scope_space_queryset(LogIndexSet.objects).get(index_set_id=index_set_id)
         except LogIndexSet.DoesNotExist:
             _error("log_index_set_not_found", f"index set does not exist in the Resource Call tenant: {index_set_id}")
-        source = {
-            "type": source_type,
-            "index_set_id": index_set.index_set_id,
-            "index_set": index_set,
-            "space_uid": index_set.space_uid,
-            "bk_biz_id": space_uid_to_bk_biz_id(index_set.space_uid),
-        }
-        if source_type == SOURCE_CLUSTERING:
-            return _resolve_clustering_route(source)
-        return source
+        return index_set_source(source_type, index_set, space_uid_to_bk_biz_id(index_set.space_uid))
     if source_type != SOURCE_SCENE:
         _error("log_source_invalid", f"unsupported source type: {source_type}")
 
@@ -1818,29 +1828,32 @@ def _search_result_items(source, records, projected_fields=None):
 def _project_record(record, projected_fields):
     if not projected_fields:
         return copy.deepcopy(record)
-    projected = {}
-    for field in projected_fields:
-        value = record
-        for part in field.split("."):
-            if not isinstance(value, dict) or part not in value:
-                value = ""
-                break
-            value = value[part]
-        projected[field] = value
-    return projected
+    # 脱敏后的 record 可能同时存在嵌套结构与冲突保留的扁平 dotted key，按字段别名兼容两种形态取值
+    return {field: get_field_value(record, field) for field in projected_fields}
+
+
+CONTEXT_IDENTITY_FIELDS = ("bk_host_id", "serverIp", "ip", "path", "container_id", "logfile")
+
+
+def context_sort_fields(index_set, scenario_id):
+    if index_set.sort_fields:
+        return ["dtEventTimeStamp", *index_set.sort_fields, *(index_set.target_fields or [])]
+    if scenario_id == Scenario.LOG:
+        return ["dtEventTimeStamp", "gseIndex", "iterationIndex"]
+    return ["dtEventTimeStamp", "gseindex", "_iteration_idx"]
 
 
 def _build_context_anchor(source, index_set, record):
     scenario_id = Scenario.BKDATA if source["type"] == SOURCE_CLUSTERING else index_set.scenario_id
-    if index_set.sort_fields:
-        sort_fields = ["dtEventTimeStamp", *(index_set.sort_fields or []), *(index_set.target_fields or [])]
-    elif scenario_id == Scenario.LOG:
-        sort_fields = ["dtEventTimeStamp", "gseIndex", "iterationIndex"]
-    else:
-        sort_fields = ["dtEventTimeStamp", "gseindex", "_iteration_idx"]
-    sort_values = {field: record.get(field) for field in dict.fromkeys(sort_fields)}
-    identity_fields = ["bk_host_id", "serverIp", "ip", "path", "container_id", "logfile"]
-    identity = {field: record.get(field) for field in identity_fields if record.get(field) not in (None, "")}
+    sort_fields = context_sort_fields(index_set, scenario_id)
+    # 排序字段可能配置为 a.b.c 形式，且 record 可能是脱敏后的嵌套结构，需按路径取值
+    # 保持原 record.get 的缺失语义（None），避免改变 context_anchor.sort_values 的对外形态
+    sort_values = {field: get_field_value(record, field, default=None) for field in dict.fromkeys(sort_fields)}
+    identity = {}
+    for field in CONTEXT_IDENTITY_FIELDS:
+        value = get_field_value(record, field)
+        if value not in (None, ""):
+            identity[field] = value
     result_table_id = record.get("__result_table")
     if source["type"] == SOURCE_CLUSTERING:
         result_table_id = result_table_id or source["route"]["clustered_rt"]

@@ -76,6 +76,8 @@ export default defineComponent({
     const isHighLight = computed(() => !!inputValue.value || showSelector.value || expand.value);
     const notNeedValueWrap = computed(() => NOT_VALUE_METHODS.includes(localMethod.value));
     const isTypeInteger = computed(() => [EFieldType.integer, EFieldType.long].includes(props.fieldInfo?.type));
+    /** keywordInput 与 keyword 输入交互一致，但不展示候选值下拉与展开图标 */
+    const noDropdown = computed(() => props.fieldInfo?.type === EFieldType.keywordInput);
 
     init();
     onMounted(async () => {
@@ -156,9 +158,19 @@ export default defineComponent({
     }
     function handleClickValueWrap() {
       // event.stopPropagation();
-      if (!expand.value) {
+      const justExpand = !expand.value;
+      if (justExpand) {
         expand.value = true;
         isFocus.value = true;
+      }
+      // 该类型不展开候选值下拉，只保留展开输入，展开后点击外部收起
+      if (noDropdown.value) {
+        if (justExpand) {
+          setTimeout(() => {
+            handleOnClickOutside();
+          }, 200);
+        }
+        return;
       }
       const targetEvent = {
         target: elRef.value.querySelector('.component-main > .value-wrap'),
@@ -199,7 +211,8 @@ export default defineComponent({
       showSelector.value = false;
     }
     function handleOnClickOutside() {
-      const el = document.querySelector('.resident-setting__setting-kv-selector-component-pop');
+      /** pop 容器渲染在本组件内，按实例查找，避免多行常驻设置时取到别的行的弹层 */
+      const el = elRef.value?.querySelector('.resident-setting__setting-kv-selector-component-pop') ?? null;
       clickOutsideFn = onClickOutside(
         [elRef, el],
         () => {
@@ -257,6 +270,8 @@ export default defineComponent({
       }
       localValue.value = structuredClone(localValue.value);
       handleChange();
+      /** 选中/取消选中后清空输入框与搜索值，避免搜索词残留把后续选项列表持续过滤掉 */
+      inputValue.value = '';
     }
     function handleMethodChange(item: { id: string; name: string }) {
       methodMap.value[item.id] = item.name;
@@ -319,6 +334,7 @@ export default defineComponent({
       optionsWidth,
       showSelector,
       notNeedValueWrap,
+      noDropdown,
       keyWrapMinWidth,
       handleIsChecked,
       handleMouseenter,
@@ -432,8 +448,12 @@ export default defineComponent({
             {(this.expand || !this.localValue.length) && (
               <AutoWidthInput
                 height={22}
+                placeholder={
+                  this.noDropdown
+                    ? this.t('请输入，Enter分隔')
+                    : `${this.t('请输入')} ${this.t('或')} ${this.t('选择')}`
+                }
                 isFocus={this.isFocus}
-                placeholder={`${this.t('请输入')} ${this.t('或')} ${this.t('选择')}`}
                 value={this.inputValue}
                 onBackspaceNull={this.handleBackspaceNull}
                 onBlur={this.handleBlur}
@@ -449,9 +469,11 @@ export default defineComponent({
                 />
               </div>
             ) : (
-              <div class='expand-btn'>
-                <span class='icon-monitor icon-arrow-down' />
-              </div>
+              !this.noDropdown && (
+                <div class='expand-btn'>
+                  <span class='icon-monitor icon-arrow-down' />
+                </div>
+              )
             )}
           </div>
         </div>

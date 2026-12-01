@@ -9,6 +9,7 @@ from typing import Any
 
 from apm_web.llm.resources import CalculateByRangeResource as LLMCalculateByRangeResource
 from apm_web.llm.resources import ListFlowsResource as LLMListFlowsResource
+from apm_web.llm.resources import ListSpansResource as LLMListSpansResource
 from apm_web.llm.resources import ListTracesResource as LLMListTracesResource
 from apm_web.metric.resources import CalculateByRangeResource
 from apm_web.models import Application
@@ -18,8 +19,9 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import resource
-from kernel_api.resource import recording_rule_mcp
+from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, uptime_check_mcp
 from kernel_api.resource.apm import (
+    ExportProfilePprofResource,
     GetApmSearchFiltersResource,
     GetProfileApplicationServiceResource,
     GetProfileLabelResource,
@@ -245,6 +247,12 @@ def _apm_application_resource_executor(resource_class) -> ToolExecutor:
     return execute
 
 
+def _export_profile_pprof(tool_args):
+    if not tool_args.get("global_query"):
+        _ensure_apm_application_permission(tool_args)
+    return ExportProfilePprofResource().request(**tool_args)
+
+
 def _alert_detail(tool_args: dict[str, Any]):
     return resource.alert.alert_detail.request(**tool_args)
 
@@ -331,10 +339,12 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "get_profile_type": _resource_executor(GetProfileTypeResource),
     "get_profile_label": _resource_executor(GetProfileLabelResource),
     "query_graph_profile": _resource_executor(QueryGraphProfileResource),
+    "export_profile_pprof": _export_profile_pprof,
     "calculate_by_range": _apm_application_resource_executor(CalculateByRangeResource),
     "list_apm_services": _apm_application_resource_executor(ServiceListResource),
     "llm_mcp_search_traces": _apm_application_resource_executor(LLMListTracesResource),
     "llm_mcp_search_flows": _apm_application_resource_executor(LLMListFlowsResource),
+    "llm_mcp_search_spans": _apm_application_resource_executor(LLMListSpansResource),
     "llm_mcp_calculate_by_range": _apm_application_resource_executor(LLMCalculateByRangeResource),
     # 仪表盘
     "get_dashboard_tree_list": _resource_executor(GetDirectoryTree),
@@ -373,6 +383,33 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 元数据
     "list_bcs_clusters": _resource_executor(ListBCSClusterInfoByBizResource),
     "search_spaces": _resource_executor(ListSpacesResource),
+    # 拨测
+    "list_uptime_check_nodes": _resource_executor(uptime_check_mcp.ListUptimeCheckNodesResource),
+    "list_uptime_check_tasks": _resource_executor(uptime_check_mcp.ListUptimeCheckTasksResource),
+    "get_uptime_check_task": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskResource),
+    "get_uptime_check_task_metrics": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskMetricsResource),
+    "get_uptime_check_task_status": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskStatusResource),
+    "list_uptime_check_groups": _resource_executor(uptime_check_mcp.ListUptimeCheckGroupsResource),
+    "run_uptime_check_test": _resource_executor(uptime_check_mcp.RunUptimeCheckTestResource),
+    "add_uptime_check_task": _resource_executor(uptime_check_mcp.AddUptimeCheckTaskResource),
+    "update_uptime_check_task": _resource_executor(uptime_check_mcp.UpdateUptimeCheckTaskResource),
+    "apply_uptime_check_task": _resource_executor(uptime_check_mcp.ApplyUptimeCheckTaskResource),
+    "toggle_uptime_check_task": _resource_executor(uptime_check_mcp.ToggleUptimeCheckTaskResource),
+    "clone_uptime_check_task": _resource_executor(uptime_check_mcp.CloneUptimeCheckTaskResource),
+    "remove_uptime_check_task": _resource_executor(uptime_check_mcp.RemoveUptimeCheckTaskResource),
+    # 指标采集
+    "list_metric_collector_plugins": _resource_executor(metric_collector_mcp.ListMetricCollectorPluginsResource),
+    "get_metric_collector_plugin": _resource_executor(metric_collector_mcp.GetMetricCollectorPluginResource),
+    "list_metric_collectors": _resource_executor(metric_collector_mcp.ListMetricCollectorsResource),
+    "get_metric_collector": _resource_executor(metric_collector_mcp.GetMetricCollectorResource),
+    "get_metric_collector_status": _resource_executor(metric_collector_mcp.GetMetricCollectorStatusResource),
+    "get_metric_collector_log": _resource_executor(metric_collector_mcp.GetMetricCollectorLogResource),
+    "create_metric_collector": _resource_executor(metric_collector_mcp.CreateMetricCollectorResource),
+    "update_metric_collector": _resource_executor(metric_collector_mcp.UpdateMetricCollectorResource),
+    "toggle_metric_collector": _resource_executor(metric_collector_mcp.ToggleMetricCollectorResource),
+    "retry_metric_collector": _resource_executor(metric_collector_mcp.RetryMetricCollectorResource),
+    "clone_metric_collector": _resource_executor(metric_collector_mcp.CloneMetricCollectorResource),
+    "delete_metric_collector": _resource_executor(metric_collector_mcp.DeleteMetricCollectorResource),
 }
 
 

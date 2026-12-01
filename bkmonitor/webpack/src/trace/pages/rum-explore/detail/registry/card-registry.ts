@@ -24,8 +24,9 @@
  * IN THE SOFTWARE.
  */
 // import { OUTCOME_TYPE_TONE_MAP, RUM_OUTCOME_TYPE_MAP } from '../../constants';
+import { RumRatingEnum } from '../../constants';
 import { formatUnitValueParts } from '../../utils';
-import { RumCardToneEnum, RumRatingEnum, RumTimelineFilterCategoryEnum } from '../typings';
+import { RumCardToneEnum, RumTimelineFilterCategoryEnum, VITAL_METRIC_META } from '../constants';
 
 import type {
   IRumCardDescriptor,
@@ -76,7 +77,7 @@ const isXhrLike = (ctx: IRumCardResolveCtx) => {
  * Web Vitals 指标卡描述符工厂：主值为指标值，右上角按 rating_config 阈值挂评级标签，
  * 副文案为指标全称；extraFooter 用于 TTFB 追加分段耗时说明。
  */
-const vitalCard = (): IRumCardDescriptor => (data, ctx) => {
+const vitalCard = (): IRumCardDescriptor => data => {
   const metric = String(data['attributes.vital.metric'] || data.key || '').toUpperCase();
   const value = data['attributes.vital.value'];
   const hasValue = value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -99,14 +100,22 @@ const vitalCard = (): IRumCardDescriptor => (data, ctx) => {
     [RumRatingEnum.POOR]: RumCardToneEnum.DANGER,
   };
 
-  const { value: formatValue, unit } = ctx.formatFieldParts(metric, value);
+  /**
+   * 单位口径：该卡片只注册在 view 视角的 web_vitals 分组，fields 里同类字段名为 web_vitals.*，
+   * 按指标名查不到字段元信息，故统一按 VITAL_METRIC_META 换算；
+   * CLS 无量纲（unit 为空）原样输出，未登记的指标按 ms 处理，与详情评级条的口径一致。
+   */
+  const metricUnit = VITAL_METRIC_META[metric.toLowerCase()]?.unit ?? 'ms';
+  const { text: formatValue, suffix } = metricUnit
+    ? formatUnitValueParts(value, metricUnit)
+    : { text: String(value ?? ''), suffix: '' };
 
   return [
     {
       label: metric,
       value: text(formatValue),
       hover: data.hover,
-      unit: { text: unit, tone: ratingToneMap[hitRating] },
+      unit: { text: suffix.trim(), tone: ratingToneMap[hitRating] },
       tone: ratingToneMap[hitRating],
       cardCls: `vital-card ${ratingToneMap[hitRating]}`,
     },
@@ -159,7 +168,6 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
    */
   'key_info.http_result': (data, ctx) => {
     const statusCode = data['attributes.http.response.status_code'];
-    // const outcome = String(data['attributes.outcome.type'] ?? '');
     const isSuccess = Number(statusCode) >= 200 && Number(statusCode) < 400;
     const tone = isSuccess ? RumCardToneEnum.SUCCESS : RumCardToneEnum.DANGER;
     const statusDesc = `HTTP ${text(statusCode)} · ${isSuccess ? 'OK' : t('失败')} · ${
@@ -175,7 +183,6 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
         },
       ];
     }
-    // const outcomeMeta = RUM_OUTCOME_TYPE_MAP[outcome];
     return [
       {
         label: t('HTTP 状态'),
@@ -183,12 +190,6 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
         tone,
         footer: [{ text: statusDesc.replace(`HTTP ${text(statusCode)} · `, '') }],
       },
-      // {
-      //   label: t('业务结果'),
-      //   value: outcomeMeta ? ctx.formatField('attributes.outcome.type', outcome) || outcomeMeta.label : t('未采集'),
-      //   tone: outcomeMeta ? OUTCOME_TYPE_TONE_MAP[outcome] : RumCardToneEnum.WARNING,
-      //   footer: [{ text: t('业务码、状态与消息均未上报') }],
-      // },
     ];
   },
 
@@ -223,12 +224,15 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
   /** 交付类型：缓存 / 网络，副文案给出缓存命中情况 */
   'key_info.delivery': data => {
     const deliveryType = String(data['attributes.resource.delivery_type'] ?? '');
+    /** true 命中，不返回该字段 未命中，null 无法确认*/
     const cacheHit = data['attributes.resource.cache.hit'];
     return [
       {
         label: t('交付类型'),
         value: capitalize(deliveryType) || EMPTY_TEXT,
-        footer: [{ text: `${t('缓存命中')}：${cacheHit ? t('命中') : t('未命中')}` }],
+        footer: [
+          { text: `${t('缓存命中')}：${cacheHit ? t('命中') : cacheHit === null ? t('无法确认') : t('未命中')}` },
+        ],
       },
     ];
   },
@@ -277,7 +281,7 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
   /** 关联交互：Action ID 命中时展示回查到的目标元素名，点击切换到链路上下文 */
   'long_task.key_info.action': (data, ctx) => {
     const actionName = String(ctx.related.actionName ?? '');
-    const hasAction = !!data['attributes.action.id'];
+    const hasAction = (data['attributes.action.ids'] as string[])?.length > 0;
     const clickable = hasAction && !!actionName;
     return [
       {
@@ -306,7 +310,7 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
 
   /** 主要归因：Performance Entry 名称 */
   'key_info.attribution': data => {
-    const name = String(data['attributes.long_task.name'] ?? '');
+    const name = String(data['attributes.long_task.entry_type'] ?? '');
     return [
       {
         label: t('主要归因'),

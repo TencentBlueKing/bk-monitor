@@ -31,6 +31,7 @@ import { buildWaterfall, matchRating } from '../composables/use-detail-sections'
 import {
   RATING_FALLBACK_META,
   RATING_META,
+  RUM_VIEW_LOADING_TYPE_ALIAS,
   SectionKeyEnum,
   TIMELINE_CONTEXT_SIZE,
   TIMELINE_HEAD_SIZE,
@@ -40,11 +41,11 @@ import {
   TIMELINE_TAG_BG_ALPHA,
   VITAL_METRIC_META,
 } from '../constants';
+import { RumSectionTypeEnum } from '../constants';
 import { getTimelineSpanTypeConfig } from '../registry/timeline-span-registry';
-import { RumSectionTypeEnum } from '../typings';
 import { formatDuration } from '@/components/trace-view/utils/date';
 
-import type { IRumTraceInfo } from '../services';
+import type { IRumTraceInfo } from '../../typings';
 import type { IRumWaterfallData } from '../typings';
 import type {
   IRumTimelineItemVM,
@@ -53,6 +54,7 @@ import type {
   IRumTimelineSpanVM,
   IRumTimelineViewVM,
   IRumTimelineVitalVM,
+  RumViewLoadingType,
 } from '../typings';
 
 /** 未登记类型的标签主色 */
@@ -162,11 +164,16 @@ export function buildViewVM(
   const waterfallData = record?.sections?.find(section => section.type === RumSectionTypeEnum.WATERFALL)?.data as
     | IRumWaterfallData
     | undefined;
+  /** loading_type 原始值与枚举别名：view_config 未配置别名时用前端枚举兜底 */
+  const loadingTypeValue = String(attributes['view.loading_type'] ?? '');
+  const loadingTypeText = formatField('attributes.view.loading_type', loadingTypeValue);
+  const loadingTypeAlias = RUM_VIEW_LOADING_TYPE_ALIAS[loadingTypeValue];
   return {
     spanId: viewNode.span_id,
     title: record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
-    loadingType: formatField('attributes.view.loading_type', attributes['view.loading_type']),
+    loadingType: loadingTypeText === loadingTypeValue && loadingTypeAlias ? loadingTypeAlias : loadingTypeText,
+    loadingTypeValue: loadingTypeAlias ? (loadingTypeValue as RumViewLoadingType) : '',
     vitalMetrics: buildVitalMetricsVM(getSectionData(record, SectionKeyEnum.WEB_VITALS)),
     waterfall: waterfallData?.phases?.length
       ? buildWaterfall(waterfallData, getAttributes(record).span_type)
@@ -175,6 +182,10 @@ export function buildViewVM(
       TIMELINE_REQUEST_RESOURCE_TYPES.has(getAttributes(item)['resource.type'])
     ),
     actionCount: children.filter(child => getAttributes(recordMap.get(child.span_id)).span_type === 'action').length,
+    errorCount: countSubtree(children, recordMap, item => {
+      const attributes = getAttributes(item);
+      return attributes.span_type === 'error' || attributes.error === true || item?.origin_data?.status.code === 2;
+    }),
     durationText: isValidNumber(duration) ? formatDuration(Number(duration), '', 2, 'ms') : '',
   };
 }
@@ -250,15 +261,18 @@ function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] 
   return metrics;
 }
 
-/** 统计子树中满足条件的节点数 */
+/** 按 span_id 去重统计子树中满足条件的节点数；后台可能把同一节点挂到多个父节点下 */
 function countSubtree(
   nodes: IRumTimelineNode[],
   recordMap: Map<string, IRumTimelineRecord>,
   predicate: (record?: IRumTimelineRecord) => boolean
 ): number {
-  return nodes.reduce(
-    (sum, node) =>
-      sum + (predicate(recordMap.get(node.span_id)) ? 1 : 0) + countSubtree(node.children ?? [], recordMap, predicate),
-    0
-  );
+  const visited = new Set<string>();
+  const count = (list: IRumTimelineNode[]): number =>
+    list.reduce((sum, node) => {
+      if (visited.has(node.span_id)) return sum;
+      visited.add(node.span_id);
+      return sum + (predicate(recordMap.get(node.span_id)) ? 1 : 0) + count(node.children ?? []);
+    }, 0);
+  return count(nodes);
 }

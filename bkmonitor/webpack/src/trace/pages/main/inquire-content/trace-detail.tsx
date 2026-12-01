@@ -159,6 +159,8 @@ const ARROW_KEY_OWNER_SELECTOR = [
   '[role="spinbutton"]',
   '[role="tablist"]',
 ].join(',');
+/** 顶部分类按钮（服务 / 错误 / 最大耗时）点击后能过滤或定位内容的视图，其余视图下不可点击 */
+const CLASSIFY_FILTER_PANELS: IPanelEnum[] = ['timeline', 'topo', 'statistics'];
 
 export default defineComponent({
   name: 'TraceDetail',
@@ -284,6 +286,8 @@ export default defineComponent({
     );
     /** 是否展示 span list */
     const showSpanList = computed(() => ['sequence', 'topo'].includes(state.activePanel));
+    /** 当前视图下顶部分类按钮是否可点击 */
+    const isClassifyClickable = computed(() => CLASSIFY_FILTER_PANELS.includes(state.activePanel));
     const currentTraceId = computed(() => props.traceID || traceData.value.trace_id);
     // 快捷跳转文案
     const exploreButtonName = computed(() => {
@@ -364,6 +368,7 @@ export default defineComponent({
      * @param {ISpanClassifyItem} classify
      */
     const handleSelectFilters = async (classify: ISpanClassifyItem) => {
+      if (!isClassifyClickable.value) return;
       const { filter_key: filterKey, filter_value: filterValue, app_name: appName } = classify;
       // 取消已选
       if (state.selectClassifyFilters[filterKey] === filterValue && appName === state.selectClassifyFilters.app_name) {
@@ -1005,6 +1010,7 @@ export default defineComponent({
       searchBarElem,
       exploreButtonName,
       handleSelectFilters,
+      isClassifyClickable,
       handleTabChange: panelPreference.selectPanel,
       trackFilter,
       clearSearch,
@@ -1176,6 +1182,7 @@ export default defineComponent({
                 'item-card',
                 {
                   'is-service': card.type === 'service',
+                  'is-disabled': !this.isClassifyClickable,
                   'is-selected':
                     this.selectClassifyFilters[card.filter_key] === card.filter_value &&
                     (this.selectClassifyFilters.app_name
@@ -1212,7 +1219,7 @@ export default defineComponent({
         </div>
         <div
           ref='traceMainElem'
-          class='trace-main'
+          class={['trace-main', { 'is-height-auto': this.activePanel === 'timeline' }]}
         >
           <MonitorTab
             class='trace-main-tab'

@@ -31,6 +31,8 @@ CATEGORY_ACTIONS = {
     "log_collection": "using_log_collection_mcp",
     "log_extract": "using_log_extract_mcp",
     "recording_rule": "view_recording_rule_v2",
+    "uptime_check": "using_uptime_check_mcp",
+    "metric_collection": "using_metric_collection_mcp",
     "metadata": "using_metadata_mcp",
 }
 
@@ -43,6 +45,19 @@ TOOL_ACTIONS = {
     "update_recording_rule": "manage_recording_rule_v2",
     "delete_recording_rule": "manage_recording_rule_v2",
     "apply_recording_rule": "manage_recording_rule_v2",
+    "run_uptime_check_test": "using_uptime_check_edit_mcp",
+    "add_uptime_check_task": "using_uptime_check_edit_mcp",
+    "update_uptime_check_task": "using_uptime_check_edit_mcp",
+    "apply_uptime_check_task": "using_uptime_check_edit_mcp",
+    "toggle_uptime_check_task": "using_uptime_check_edit_mcp",
+    "clone_uptime_check_task": "using_uptime_check_edit_mcp",
+    "remove_uptime_check_task": "using_uptime_check_edit_mcp",
+    "create_metric_collector": "using_metric_collection_edit_mcp",
+    "update_metric_collector": "using_metric_collection_edit_mcp",
+    "toggle_metric_collector": "using_metric_collection_edit_mcp",
+    "retry_metric_collector": "using_metric_collection_edit_mcp",
+    "clone_metric_collector": "using_metric_collection_edit_mcp",
+    "delete_metric_collector": "using_metric_collection_edit_mcp",
 }
 
 # 显式维护公开 Source：新增 APIGW MCP YAML 必须经过评审，不能因文件名匹配就自动进入目录。
@@ -69,6 +84,8 @@ SOURCE_FILES = {
     ),
     "log_extract": ("log_extract_mcp.yaml",),
     "recording_rule": ("recording_rule_mcp.yaml",),
+    "uptime_check": ("uptime_check_mcp.yaml",),
+    "metric_collection": ("metric_collector_mcp.yaml",),
     "metadata": ("metadata_mcp.yaml",),
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
@@ -210,6 +227,7 @@ for _name in (
     "list_apm_services",
     "llm_mcp_search_traces",
     "llm_mcp_search_flows",
+    "llm_mcp_search_spans",
     "llm_mcp_calculate_by_range",
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission(
@@ -217,6 +235,12 @@ for _name in (
         resource_type="apm_application",
         resource_arg="app_name",
     )
+NATIVE_PERMISSIONS["export_profile_pprof"] = _native_permission(
+    "view_apm_application_v2",
+    resource_type="apm_application",
+    resource_arg="app_name",
+    conditional={"arg": "global_query", "equals": True, "permission": _native_permission("view_business_v2")},
+)
 
 # 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
@@ -302,6 +326,47 @@ NATIVE_PERMISSIONS["get_log_extract_download_url"] = _native_permission(
     "download_client_log", system_id="bk_log_search"
 )
 
+# 拨测只读与管理复用拨测页面权限；使用公共节点由后端继续执行公共节点使用权限校验。
+for _name in (
+    "list_uptime_check_nodes",
+    "list_uptime_check_tasks",
+    "get_uptime_check_task",
+    "get_uptime_check_task_metrics",
+    "get_uptime_check_task_status",
+    "list_uptime_check_groups",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_synthetic_v2")
+for _name in (
+    "run_uptime_check_test",
+    "add_uptime_check_task",
+    "update_uptime_check_task",
+    "apply_uptime_check_task",
+    "toggle_uptime_check_task",
+    "clone_uptime_check_task",
+    "remove_uptime_check_task",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("manage_synthetic_v2")
+
+# 指标采集插件与配置分别复用插件查看、采集查看和采集管理权限。
+for _name in ("list_metric_collector_plugins", "get_metric_collector_plugin"):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_plugin_v2")
+for _name in (
+    "list_metric_collectors",
+    "get_metric_collector",
+    "get_metric_collector_status",
+    "get_metric_collector_log",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_collection_v2")
+for _name in (
+    "create_metric_collector",
+    "update_metric_collector",
+    "toggle_metric_collector",
+    "retry_metric_collector",
+    "clone_metric_collector",
+    "delete_metric_collector",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("manage_collection_v2")
+
 
 def native_tool_names() -> tuple[str, ...]:
     """读取并校验动态启用的原生权限工具白名单。"""
@@ -371,11 +436,13 @@ CAPABILITIES = {
     "get_profile_type": ("discovery",),
     "get_profile_label": ("discovery",),
     "query_graph_profile": ("query", "analysis"),
+    "export_profile_pprof": ("export",),
     "calculate_by_range": ("analysis",),
     "list_apm_services": ("discovery",),
     # LLM 观测
     "llm_mcp_search_traces": ("query",),
     "llm_mcp_search_flows": ("detail",),
+    "llm_mcp_search_spans": ("detail",),
     "llm_mcp_calculate_by_range": ("analysis",),
     # 仪表盘
     "get_dashboard_tree_list": ("discovery",),
@@ -383,6 +450,33 @@ CAPABILITIES = {
     # 资源关联
     "find_relations": ("relation",),
     "find_relations_range": ("relation",),
+    # 拨测
+    "list_uptime_check_nodes": ("discovery",),
+    "list_uptime_check_tasks": ("discovery",),
+    "get_uptime_check_task": ("detail",),
+    "get_uptime_check_task_metrics": ("query",),
+    "get_uptime_check_task_status": ("detail",),
+    "list_uptime_check_groups": ("discovery",),
+    "run_uptime_check_test": ("analysis",),
+    "add_uptime_check_task": ("mutation",),
+    "update_uptime_check_task": ("mutation",),
+    "apply_uptime_check_task": ("mutation",),
+    "toggle_uptime_check_task": ("mutation",),
+    "clone_uptime_check_task": ("mutation",),
+    "remove_uptime_check_task": ("mutation",),
+    # 指标采集
+    "list_metric_collector_plugins": ("discovery",),
+    "get_metric_collector_plugin": ("detail",),
+    "list_metric_collectors": ("discovery",),
+    "get_metric_collector": ("detail",),
+    "get_metric_collector_status": ("detail",),
+    "get_metric_collector_log": ("detail",),
+    "create_metric_collector": ("mutation",),
+    "update_metric_collector": ("mutation",),
+    "toggle_metric_collector": ("mutation",),
+    "retry_metric_collector": ("mutation",),
+    "clone_metric_collector": ("mutation",),
+    "delete_metric_collector": ("mutation",),
 }
 
 CAPABILITIES.update(
@@ -528,10 +622,12 @@ TITLES = {
     "get_profile_type": "获取 Profile 数据类型",
     "get_profile_label": "获取 Profile 标签",
     "query_graph_profile": "查询 Profile 火焰图",
+    "export_profile_pprof": "导出 Profile pprof 文件",
     "calculate_by_range": "分析 APM 指标",
     "list_apm_services": "列出 APM 服务",
     "llm_mcp_search_traces": "查询 LLM 会话",
     "llm_mcp_search_flows": "获取 LLM 执行线",
+    "llm_mcp_search_spans": "查询 LLM Span 详情",
     "llm_mcp_calculate_by_range": "分析 LLM 指标",
     "get_dashboard_tree_list": "获取仪表盘目录树",
     "get_dashboard_detail_by_uid": "获取仪表盘详情",
@@ -586,6 +682,33 @@ TITLES.update(
         "get_log_extract_download_url": "获取日志提取下载地址",
         "list_bcs_clusters": "列出 BCS 集群",
         "search_spaces": "查询业务空间",
+        # 拨测
+        "list_uptime_check_nodes": "列出拨测节点",
+        "list_uptime_check_tasks": "列出拨测任务",
+        "get_uptime_check_task": "获取拨测任务详情",
+        "get_uptime_check_task_metrics": "查询拨测任务指标",
+        "get_uptime_check_task_status": "查询拨测任务下发状态",
+        "list_uptime_check_groups": "列出拨测任务组",
+        "run_uptime_check_test": "试探拨测连通性",
+        "add_uptime_check_task": "新建拨测任务",
+        "update_uptime_check_task": "更新拨测任务",
+        "apply_uptime_check_task": "下发拨测任务",
+        "toggle_uptime_check_task": "启停拨测任务",
+        "clone_uptime_check_task": "克隆拨测任务",
+        "remove_uptime_check_task": "删除拨测任务",
+        # 指标采集
+        "list_metric_collector_plugins": "列出指标采集插件",
+        "get_metric_collector_plugin": "获取指标采集插件详情",
+        "list_metric_collectors": "列出指标采集配置",
+        "get_metric_collector": "获取指标采集配置详情",
+        "get_metric_collector_status": "查询指标采集下发状态",
+        "get_metric_collector_log": "查询指标采集下发日志",
+        "create_metric_collector": "新建指标采集配置",
+        "update_metric_collector": "更新指标采集配置",
+        "toggle_metric_collector": "启停指标采集配置",
+        "retry_metric_collector": "重试指标采集失败实例",
+        "clone_metric_collector": "克隆指标采集配置",
+        "delete_metric_collector": "删除指标采集配置",
     }
 )
 
@@ -635,6 +758,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "list_apm_services": ("list_apm_applications",),
     "llm_mcp_search_traces": ("list_apm_services",),
     "llm_mcp_search_flows": ("llm_mcp_search_traces",),
+    "llm_mcp_search_spans": ("llm_mcp_search_flows",),
     "llm_mcp_calculate_by_range": ("list_apm_services",),
     "get_dashboard_detail_by_uid": ("get_dashboard_tree_list",),
 }
@@ -674,6 +798,28 @@ PREREQUISITES.update(
         "get_log_extract_task": ("create_log_extract_task",),
         "get_log_extract_download_url": ("get_log_extract_task",),
         "list_bcs_clusters": ("search_spaces",),
+        # 拨测
+        "get_uptime_check_task": ("list_uptime_check_tasks",),
+        "get_uptime_check_task_metrics": ("list_uptime_check_tasks",),
+        "get_uptime_check_task_status": ("list_uptime_check_tasks",),
+        "run_uptime_check_test": ("list_uptime_check_nodes",),
+        "add_uptime_check_task": ("list_uptime_check_nodes", "run_uptime_check_test"),
+        "update_uptime_check_task": ("get_uptime_check_task", "list_uptime_check_nodes"),
+        "apply_uptime_check_task": ("list_uptime_check_tasks",),
+        "toggle_uptime_check_task": ("list_uptime_check_tasks",),
+        "clone_uptime_check_task": ("get_uptime_check_task",),
+        "remove_uptime_check_task": ("get_uptime_check_task",),
+        # 指标采集
+        "get_metric_collector_plugin": ("list_metric_collector_plugins",),
+        "get_metric_collector": ("list_metric_collectors",),
+        "get_metric_collector_status": ("list_metric_collectors",),
+        "get_metric_collector_log": ("get_metric_collector_status",),
+        "create_metric_collector": ("list_metric_collector_plugins", "get_metric_collector_plugin"),
+        "update_metric_collector": ("get_metric_collector",),
+        "toggle_metric_collector": ("list_metric_collectors",),
+        "retry_metric_collector": ("get_metric_collector_status",),
+        "clone_metric_collector": ("get_metric_collector",),
+        "delete_metric_collector": ("get_metric_collector",),
     }
 )
 
@@ -710,6 +856,7 @@ class ToolDefinition:
     resource_arg: str = "bk_biz_id"  # 默认从哪个参数取得业务／资源上下文。
     backend_derived_fields: tuple[str, ...] = ()  # 由服务端派生、模型无需传入的字段。
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
+    output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
 
     def normalize_standalone_args(self, tool_args):
         """适配 standalone 历史标量字符串，Schema 和资源校验仍由执行器负责。
@@ -840,7 +987,7 @@ class ToolDefinition:
 
     def schema_payload(self, catalog_version: str) -> dict[str, Any]:
         """生成 lookup_tool_schema 返回的完整调用契约。"""
-        return {
+        payload = {
             "catalog_version": catalog_version,
             "tool_name": self.name,
             "description": self.description,
@@ -857,6 +1004,10 @@ class ToolDefinition:
             "returns": "返回结构沿用现有业务 API。",
             "backend_derived_fields": list(self.backend_derived_fields),
         }
+        if self.output_schema is not None:
+            payload["output_schema"] = deepcopy(self.output_schema)
+            payload["returns"] = "业务返回字段见 output_schema。"
+        return payload
 
 
 class ToolRegistry:
@@ -933,6 +1084,13 @@ def _extract_input_schema(operation: dict[str, Any]) -> dict[str, Any]:
     if required:
         result["required"] = required
     return result
+
+
+def _extract_output_schema(operation: dict[str, Any]) -> dict[str, Any] | None:
+    """从 OpenAPI 的成功响应信封提取业务数据 Schema。"""
+    response = (operation.get("responses") or {}).get("200") or {}
+    schema = (response.get("content") or {}).get("application/json", {}).get("schema") or {}
+    return deepcopy((schema.get("properties") or {}).get("data"))
 
 
 def _normalize_public_schema(tool_name: str, schema: dict[str, Any]) -> dict[str, Any]:
@@ -1188,6 +1346,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         forwards_confirmation=forwards_confirmation,
                         backend_derived_fields=BACKEND_DERIVED_FIELDS.get(tool_name, ()),
                         native_permission=deepcopy(NATIVE_PERMISSIONS[tool_name]) if tool_name in enabled else None,
+                        output_schema=_extract_output_schema(operation),
                     )
 
     # Step 7: 校验工具、Metadata 和权限契约一一对应，避免静默漏注册或无权限开放。
@@ -1254,8 +1413,8 @@ def _cached_route_registry(base_dir: str, monitor_system_id: str) -> ToolRegistr
 
 
 def resolve_readonly_tool(method: str, path: str) -> ToolDefinition | None:
-    """从同一目录识别只读路由；仅命中工具时才加载动态权限配置。"""
+    """从目录识别只读路由和需要同样校验网关用户身份的 pprof 导出。"""
     tool = _cached_route_registry(str(settings.BASE_DIR), settings.BK_IAM_SYSTEM_ID).get_by_backend(method, path)
-    if tool is None or tool.risk != "query":
+    if tool is None or (tool.risk != "query" and tool.name != "export_profile_pprof"):
         return None
     return get_tool_registry().get(tool.name)

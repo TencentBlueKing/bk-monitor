@@ -11,7 +11,7 @@
   // 间距移交 item-tags 的右内边距，让 hover 下划线连成一条
   column-gap: 0;
 
-  // 单行显示；下划线用透明 border 占位（hover 时的下划线颜色由场景主题提供，见 span-table-theme.scss）
+  // 单行显示，透明下划线为 hover 态预留空间。
   .item-tags {
     flex-wrap: nowrap;
     border-bottom: 0.5px solid transparent;
@@ -35,6 +35,14 @@
         line-height: 20px;
         color: #4d4f56;
         white-space: nowrap;
+
+        &.explore-table-condition-menu {
+          cursor: pointer;
+
+          &:hover {
+            color: #3a84ff;
+          }
+        }
       }
     }
   }
@@ -49,6 +57,22 @@
     background: transparent;
     border-bottom: 0.5px solid transparent;
     border-radius: 0;
+  }
+
+  &:where(.is-clickable) {
+    .item-tags,
+    .collapse-tag-visible {
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    &:has(.item-tags:hover),
+    &:has(.collapse-tag:hover) {
+      .item-tags,
+      .collapse-tag {
+        border-bottom-color: var(--collapse-array-underline-color, #4d4f56);
+      }
+    }
   }
 
   // 有可见 [+N] 且本行渲染了值项时才补右内边距。

@@ -30,6 +30,7 @@ import { urlArgs } from './store/default-values';
 import { BK_LOG_STORAGE } from './store/store.type';
 import BkUserDisplayName from '@blueking/bk-user-display-name';
 import { tenantManager } from './views/retrieve-core/tenant-manager';
+import { resolveUserWebApiRoot } from './views/retrieve-core/user-api-root';
 import { updateBuiltInInitHiddenList } from './const';
 window.__VUE_PROD_HYDRATION_MISMATCH_DETAILS__ = false;
 
@@ -300,7 +301,12 @@ export default ({
       // 必填，租户 ID
       tenantId: resp.data.bk_tenant_id,
       // 必填，网关地址
-      apiBaseUrl: process.env.NODE_ENV === 'development' ? '/api/bk-user-web/prod' : window.BK_LOGIN_URL,
+      apiBaseUrl: resolveUserWebApiRoot({
+        nodeEnv: process.env.NODE_ENV,
+        bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
+        bkPaasApiHost: window.BK_PAAS_API_HOST,
+        pageProtocol: window.location.protocol,
+      }),
       // 可选，缓存时间，单位为毫秒, 默认 5 分钟, 只对单一值生效
       cacheDuration: 1000 * 60 * 5,
       // 可选，当输入为空时，显示的文本，默认为 '--'

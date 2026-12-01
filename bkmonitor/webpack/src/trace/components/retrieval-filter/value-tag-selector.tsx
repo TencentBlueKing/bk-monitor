@@ -54,6 +54,11 @@ export default defineComponent({
     const optionsMap = shallowRef<Map<string, string>>(new Map());
 
     const isTypeInteger = computed(() => [EFieldType.integer, EFieldType.long].includes(props.fieldInfo?.type));
+    /**
+     * keywordInput 与 keyword 输入交互一致，只隐藏候选值面板；
+     * 聚焦、输入、点击外部退出等状态仍沿用 keyword 的逻辑，isShowDropDown 照常置位。
+     */
+    const noDropdown = computed(() => props.fieldInfo?.type === EFieldType.keywordInput);
 
     init();
     watch(
@@ -204,6 +209,7 @@ export default defineComponent({
           await promiseTimeout(300);
           handleClick();
         }
+        handleChange();
       }
     }
     /**
@@ -271,6 +277,7 @@ export default defineComponent({
       isShowDropDown,
       inputValue,
       isTypeInteger,
+      noDropdown,
       optionsMap,
       handleBackspaceNull,
       handleClick,
@@ -293,9 +300,13 @@ export default defineComponent({
         key={key}
         height={22}
         class='mb-4 mr-4'
+        placeholder={
+          this.noDropdown
+            ? this.t('请输入，Enter分隔')
+            : this.placeholder || `${this.t('请输入')} ${this.t('或')} ${this.t('选择')}`
+        }
         fontSize={12}
         isFocus={this.isFocus}
-        placeholder={this.placeholder || `${this.t('请输入')} ${this.t('或')} ${this.t('选择')}`}
         value={this.inputValue}
         onBackspaceNull={this.handleBackspaceNull}
         onBlur={this.handleBlur}
@@ -331,7 +342,7 @@ export default defineComponent({
               ]
             : inputRender('input')}
         </div>
-        {this.isShowDropDown && (
+        {this.isShowDropDown && !this.noDropdown && (
           <ValueOptions
             fieldInfo={this.fieldInfo}
             getValueFn={this.getValueFn}

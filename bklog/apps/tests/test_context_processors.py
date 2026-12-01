@@ -1,10 +1,12 @@
 """日志接入与权限申请指引的配置与内外网契约。"""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from apps.utils.context_processors import mysetting
+from config.env import load_settings
 
 
 INTERNAL_GUIDE_URL = "https://iwiki.example.test/pages/viewpage.action?pageId=123"
@@ -45,6 +47,40 @@ class LogAccessGuideContextTest(SimpleTestCase):
     def _assert_guide_urls(self, context, access_url, permission_url):
         self.assertEqual(context["BK_LOG_ACCESS_GUIDE_URL"], access_url)
         self.assertEqual(context["BK_LOG_PERMISSION_GUIDE_URL"], permission_url)
+
+    @override_settings(BKBASE_V4_URL="https://data.example.test")
+    def test_bkbase_v4_url(self):
+        self.assertEqual(self._context()["BKBASE_V4_URL"], "https://data.example.test")
+
+    @patch(
+        "config.default.BKBASE_V4_URL", "https://override.example.test:8443/v4/webserver/#/data-set?project_id=example"
+    )
+    @patch("config.env.load_env", return_value={"settings": {"BK_DOMAIN": ".example.test"}})
+    def test_bkbase_v4_environment_override(self, _load_env):
+        self.assertEqual(load_settings()["BKBASE_V4_URL"], "https://override.example.test:8443")
+
+    @patch("config.default.BKBASE_V4_URL", "")
+    @patch("config.default.BK_DOMAIN", "")
+    @patch.dict("os.environ", {"BK_BKLOG_HOST": ""})
+    def test_bkbase_v4_deployment_url(self):
+        for config, expected in (
+            ({"BKBASE_V4_URL": "https://custom.test/ui", "BK_DOMAIN": "example.test"}, "https://custom.test"),
+            (
+                {"BK_DOMAIN": ".example.test", "BK_BKLOG_HOST": "https://logs.custom.test/"},
+                "https://bkbase.example.test",
+            ),
+            (
+                {"BK_DOMAIN": "prod.example.test", "BK_BKLOG_HOST": "https://bklog.prod.example.test/"},
+                "https://bkbase.prod.example.test",
+            ),
+            (
+                {"BK_BKLOG_HOST": "http://bklog.dev.example.test:8080/"},
+                "http://bkbase.dev.example.test:8080",
+            ),
+            ({"BK_PAAS_HOST": "https://paas.example.test/"}, "https://bkbase.example.test"),
+        ):
+            with self.subTest(config=config), patch("config.env.load_env", return_value={"settings": config}):
+                self.assertEqual(load_settings()["BKBASE_V4_URL"], expected)
 
     def test_ordinary_requests_use_configured_guide_for_all_versions(self):
         for run_ver in ("tencent", "ee", "ce", "open"):
@@ -160,6 +196,28 @@ class LogAccessGuideContextTest(SimpleTestCase):
                 ):
                     self._assert_guide_urls(self._context(is_external), expected_access, expected_permission)
 
+    def test_document_center_root_is_normalized_with_trailing_slash(self):
+        roots = (
+            (
+                "https://apps.example.test/bk--docs--center",
+                "https://apps.example.test/bk--docs--center/",
+            ),
+            (
+                "https://apps.example.test/bk--docs--center/",
+                "https://apps.example.test/bk--docs--center/",
+            ),
+            (
+                "https://apps.example.test/bk--docs--center///",
+                "https://apps.example.test/bk--docs--center/",
+            ),
+            ("https://docs.example.test/docs?lang=zh", "https://docs.example.test/docs/?lang=zh"),
+            ("", ""),
+            (None, ""),
+        )
+        for doc_url, expected in roots:
+            with self.subTest(doc_url=doc_url), override_settings(BK_DOC_URL=doc_url):
+                self.assertEqual(self._context()["BK_DOC_URL"], expected)
+
     def test_existing_document_fields_are_unchanged(self):
         for run_ver in ("tencent", "ee"):
             for is_external in (None, "false", "true"):
@@ -168,3 +226,58 @@ class LogAccessGuideContextTest(SimpleTestCase):
                     self.assertEqual(context["BK_DOC_URL"], COMMUNITY_DOC_URL)
                     self.assertEqual(context["COLLECTOR_GUIDE_URL"], COLLECTOR_GUIDE_URL)
                     self.assertEqual(context["IS_EXTERNAL"], "false" if is_external is None else is_external)
+
+
+@override_settings(
+    DEFAULT_HTTPS_HOST="",
+    DEPLOY_MODE="",
+    PAAS_API_HOST="https://paas.example.test",
+    BK_PAAS_HOST="https://paas.example.test",
+    EXTERNAL_PAAS_HOST="https://external.example.test",
+    SITE_URL="/",
+    STATIC_URL="/static/",
+    HEADER_CONFIG={"en": "Log", "zh": "日志"},
+    TITLE_MENU_CONFIG={"en": "Log", "zh": "日志"},
+    MENU_LOGO_URL="logo.svg",
+    BK_DOC_URL=COMMUNITY_DOC_URL,
+    BK_LOG_ACCESS_GUIDE_URL=INTERNAL_GUIDE_URL,
+    BK_LOG_PERMISSION_GUIDE_URL=INTERNAL_PERMISSION_GUIDE_URL,
+    COLLECTOR_GUIDE_URL=COLLECTOR_GUIDE_URL,
+    BK_COMPONENT_API_URL=None,
+    BK_USER_WEB_API_URL_FRONTEND="https://user-web.example.test/api/bk-user-web/prod/",
+)
+class UserSelectorContextTest(SimpleTestCase):
+    """页面注入的人员选择器地址与网关地址取值。"""
+
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def _context(self, esb_disabled, multi_tenant, use_apigw):
+        with override_settings(
+            ESB_DISABLED=esb_disabled,
+            ENABLE_MULTI_TENANT_MODE=multi_tenant,
+            USE_APIGW=use_apigw,
+        ):
+            request = self.factory.get("/")
+            request.user = SimpleNamespace(is_superuser=False)
+            return mysetting(request)
+
+    def test_esb_disabled_single_tenant_injects_legacy_selector_endpoint(self):
+        context = self._context(True, False, True)
+        self.assertEqual(context["BK_LOGIN_URL"], "/api/v1/list_users/")
+        self.assertEqual(context["BK_USER_WEB_API_URL"], "https://user-web.example.test/api/bk-user-web/prod/")
+
+    def test_multi_tenant_injects_gateway_root(self):
+        context = self._context(True, True, True)
+        self.assertEqual(context["BK_LOGIN_URL"], "https://paas.example.test/api/bk-user-web/prod")
+
+    def test_esb_selector_endpoint_is_used_without_apigw(self):
+        context = self._context(False, False, False)
+        self.assertEqual(
+            context["BK_LOGIN_URL"],
+            "https://paas.example.test/api/c/compapi/v2/usermanage/fs_list_users/",
+        )
+
+    def test_apigw_branch_injects_gateway_root(self):
+        context = self._context(False, False, True)
+        self.assertEqual(context["BK_LOGIN_URL"], "https://paas.example.test/api/bk-user-web/prod")

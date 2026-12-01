@@ -23,13 +23,23 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  defineComponent,
+  onBeforeUnmount,
+  onMounted,
+  shallowRef,
+  toRef,
+  useTemplateRef,
+  watch,
+} from 'vue';
 
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 
 import RetrievalFilter from '../../components/retrieval-filter/retrieval-filter';
-import { type IHandleGetUserConfig, EMethod, EMode } from '../../components/retrieval-filter/typing';
+import { type IHandleGetUserConfig, type IWhereItem, EMethod, EMode } from '../../components/retrieval-filter/typing';
 import {
   mergeWhereList,
   traceWhereChangeFormatter,
@@ -43,15 +53,18 @@ import FavoriteBox, { EditFavorite } from '../trace-explore/components/favorite-
 import TraceExploreLayout from '../trace-explore/components/trace-explore-layout';
 import { safeParseJsonValueForWhere } from '../trace-explore/utils';
 import RumDimensionPanel from './components/rum-dimension-panel';
+import RumEllipsisMode from './components/rum-ellipsis-mode';
 import RumEventsDrawer from './components/rum-events-drawer';
 import RumExploreHeader from './components/rum-explore-header';
 import RumExploreSkeleton from './components/rum-explore-skeleton/rum-explore-skeleton';
 import RumExploreTable from './components/rum-explore-table';
 import RumExploreView from './components/rum-explore-view/rum-explore-view';
 import RumSpanTypeFilter from './components/rum-span-type-filter';
+import RumTrendChart from './components/rum-trend-chart/rum-trend-chart';
 import {
   useRumActiveRow,
   useRumColumnConfig,
+  useRumDetailDrawer,
   useRumEventsDrawer,
   useRumFavorite,
   useRumFieldValues,
@@ -64,22 +77,33 @@ import {
   ALL_SPAN_TYPE,
   RUM_COLUMN_CONFIG_KEY,
   RUM_COLUMN_LAYOUT_PRESET,
-  RUM_DETAIL_SPAN_TYPES,
   RUM_RESIDENT_SETTING_KEY,
   RumModeEnum,
-  SPAN_TYPE_FIELD,
+  SPAN_TYPE_COLUMN_WIDTH_MAP,
 } from './constants';
 import RumSpanDetailSlider from './detail';
 import { OVERVIEW_ISOLATED_LINK_FIELDS } from './detail/constants';
 import { getApplicationList } from './services/rum-application';
 import EmptyStatus from '@/components/empty-status/empty-status';
 
+import type { TimeRangeType } from '../../components/time-range/utils';
 import type { ConditionChangeEvent } from '../trace-explore/typing';
 import type { IRumEventsTarget } from './composables/use-rum-events-drawer';
-import type { IRumDetailContext } from './detail';
-import type { IRumApplication, IRumColumnLayoutPreset, IRumSpanRecord } from './typings';
+import type {
+  IRumApplication,
+  IRumColumnLayoutPreset,
+  IRumCountDrillDown,
+  IRumField,
+  IRumTraceInfo,
+  RumModeType,
+} from './typings';
 
 import './rum-explore.scss';
+
+/** 点击关联 Trace 后按需加载的详情抽屉。 */
+const TraceSlider = defineAsyncComponent(
+  () => import(/* webpackChunkName: "trace-slider" */ '@/components/trace-slider/trace-slider')
+);
 
 /** 默认应用与置顶应用的用户配置 key */
 const RUM_EXPLORE_DEFAULT_APPLICATION = 'RUM_EXPLORE_DEFAULT_APPLICATION';
@@ -96,14 +120,29 @@ export default defineComponent({
     const { handleGetUserConfig: getDefaultAppConfig, handleSetUserConfig: setDefaultAppConfig } = useUserConfig();
     const { handleGetUserConfig: getThumbtackConfig, handleSetUserConfig: setThumbtackConfig } = useUserConfig();
     const { handleGetUserConfig: getResidentConfig, handleSetUserConfig: setResidentConfig } = useUserConfig();
+    /** 只读另一份用户配置，避免和常驻设置的保存 id 互相覆盖 */
+    const { handleGetUserConfig: getResidentFieldConfig } = useUserConfig();
 
     const isCollapsed = shallowRef(false);
-    /** Span 详情抽屉的上下文，为 null 时抽屉关闭 */
-    const detailContext = shallowRef<IRumDetailContext | null>(null);
-    const detailShow = shallowRef(false);
+    /** 表格 Trace 抽屉使用全局检索命中的应用和业务，空值时关闭。 */
+    const activeTraceInfo = shallowRef<IRumTraceInfo | null>(null);
     const applicationLoading = shallowRef(true);
     const applicationError = shallowRef(false);
     let disposed = false;
+    /** 切 tab 的代数。连点时只让最后一次回填常驻条件 */
+    let modeChangeSeq = 0;
+    /** 视图配置未就绪时挂起的等待，卸载时统一取消 */
+    const viewConfigWaitStops = new Set<() => void>();
+    /** 当前视角「全部」常驻字段，用来区分用户清空和「这个 tab 本来就没有该字段」 */
+    const activeResidentKeys = shallowRef<string[]>([]);
+    /** 已解析过常驻字段的「视角 + 应用」，避免同一次切换重复请求 */
+    const residentKeysReadyId = shallowRef('');
+    /** 目标 tab 的常驻字段还没解析完时先挡住检索栏，避免空条件先挂上再回填 */
+    const residentProjecting = shallowRef(false);
+    /** 视图配置失败时没能完成的投影所属的切换代数，配置恢复后据此补一次；切换代数从 1 开始，-1 表示空闲 */
+    let pendingProjectionSeq = -1;
+    /** 调整常驻字段列表时，组件会先抛出值变化；用这份快照把「移除字段」和「清空值」分开 */
+    let residentCacheBeforeFieldEdit: null | Record<string, IWhereItem> = null;
     const applicationList = shallowRef<IRumApplication[]>([]);
     const thumbtackList = shallowRef<string[]>([]);
     const defaultApplication = shallowRef('');
@@ -122,22 +161,32 @@ export default defineComponent({
           queryCtx.commonParams.value.mode === store.mode
       )
     );
-    /**
-     * 抽屉与高亮行共用的重置信号：结果集被替换（查询条件 / 排序 / 时间范围变化，换应用与换视角同样改写 commonParams）或手动刷新时变化。
-     * 手动刷新不并入 backTopSignal：后者还驱动滚动复位与整表 loading，复用会把刷新变成「回顶 + 清空列表」。
-     */
+    /** 结果集替换或手动刷新时触发重置，手动刷新保留列表滚动位置。 */
     const resetSignal = computed(() => `${tableCtx.backTopSignal.value}|${store.refreshImmediate}`);
     /** events 数组列表抽屉：状态与开关由 hook 管理，重置信号变化（结果集被替换或手动刷新）时自动收起 */
     const eventsDrawerCtx = useRumEventsDrawer(resetSignal);
-    /**
-     * 主表高亮行 key（受控单一数据源）：行点击 / 键盘高亮与 events 抽屉共用，重置信号变化时清除；
-     * 兜底行为详情抽屉的记录 ID，URL 还原的详情因此不会在首屏结果集回填前被重置清空。
-     */
+    /** RUM 行详情的开关、导航及 URL 恢复。 */
+    const detailDrawer = useRumDetailDrawer({
+      appName: toRef(store, 'appName'),
+      initialQuery: route.query,
+      mode: toRef(store, 'mode'),
+      onOpen: handleDetailOpened,
+      rows: tableCtx.tableData,
+      setUrlParams: queryCtx.setUrlParams,
+      timeRange: toRef(store, 'timeRange'),
+    });
+    /** 行点击、键盘和 events 抽屉共用的高亮状态，结果集重置时回落到详情来源行。 */
     const activeRowCtx = useRumActiveRow(resetSignal, {
       locked: eventsDrawerCtx.show,
-      fallbackRowKey: computed(() => detailContext.value?.record_id ?? ''),
+      fallbackRowKey: detailDrawer.detailRowKey,
     });
-    const configLoading = computed(() => applicationLoading.value || viewConfigCtx.loading.value);
+    const configLoading = computed(
+      () =>
+        applicationLoading.value ||
+        viewConfigCtx.loading.value ||
+        residentProjecting.value ||
+        (!!store.appName && viewConfigCtx.ready.value && residentKeysReadyId.value !== residentKeysCacheId())
+    );
     // tagValueDisplayFormatter 用于让已选条件 tag 按字段单位与枚举别名展示
     const { getFieldValues, tagValueDisplayFormatter } = useRumFieldValues(
       computed(() => viewConfigCtx.viewConfig.value.fields)
@@ -154,7 +203,11 @@ export default defineComponent({
     });
 
     /** 当前视角的列布局预设（默认列宽 / 固定列）：列配置与列设置面板共用同一份声明 */
-    const layoutPreset = computed<IRumColumnLayoutPreset>(() => RUM_COLUMN_LAYOUT_PRESET[store.mode] ?? {});
+    const layoutPreset = computed<IRumColumnLayoutPreset>(() => {
+      const preset = RUM_COLUMN_LAYOUT_PRESET[store.mode] ?? {};
+      const widths = isSpanSpecialPerspective.value ? SPAN_TYPE_COLUMN_WIDTH_MAP[store.spanType] : undefined;
+      return widths ? { ...preset, widthMap: { ...preset.widthMap, ...widths } } : preset;
+    });
 
     /** 列配置集中管理：显隐/顺序 + 列宽，并持久化到用户常驻配置 */
     const columnConfig = useRumColumnConfig({
@@ -185,6 +238,48 @@ export default defineComponent({
       priorityFields.sort((a, b) => (priorityMap.get(a.name) ?? 0) - (priorityMap.get(b.name) ?? 0));
       return [...priorityFields, ...fields.filter(field => !priorityMap.has(field.name))];
     });
+
+    /**
+     * 视图配置字段缓存：接口下发的 fields 只属于当前视角，而详情侧栏需要尽量兼容所有视角的字段。
+     * 以「应用 + 视角」为 key 缓存各视角取到的 fields，切走再切回时仍可作为补齐来源。
+     */
+    const cachedModeFields = shallowRef<Record<string, IRumField[]>>({});
+    watch(
+      () => [viewConfigCtx.ready.value, viewConfigCtx.viewConfig.value, store.appName, store.mode],
+      () => {
+        if (!viewConfigCtx.ready.value || !viewConfigCtx.viewConfig.value.fields.length) return;
+        const key = `${store.appName}|${store.mode}`;
+        cachedModeFields.value = { ...cachedModeFields.value, [key]: viewConfigCtx.viewConfig.value.fields };
+      },
+      { immediate: true }
+    );
+
+    /**
+     * 详情侧栏使用的汇总字段：以当前视角的 fields 为基础，再用其它视角缓存的字段补齐缺失项；
+     * 同名时保留当前视角的字段，缓存里的重复项丢弃。
+     */
+    const detailFields = computed<IRumField[]>(() => {
+      const current = viewConfigCtx.viewConfig.value.fields;
+      const names = new Set(current.map(field => field.name));
+      const appPrefix = `${store.appName}|`;
+      const extraFields: IRumField[] = [];
+      for (const [key, fields] of Object.entries(cachedModeFields.value)) {
+        // 只汇总当前应用的各视角字段，换应用后不沿用旧应用的配置
+        if (!key.startsWith(appPrefix)) continue;
+        for (const field of fields) {
+          if (names.has(field.name)) continue;
+          names.add(field.name);
+          extraFields.push(field);
+        }
+      }
+      return extraFields.length ? [...current, ...extraFields] : current;
+    });
+
+    /**
+     * 详情头部可点击的字段：只有属于当前视角检索字段的项，点击后生成的条件才能被当前视角解析。
+     * 检索字段取自 view_config 中 is_searched 为 true 的字段（源自接口 is_searchable），与检索条件区的候选字段同源。
+     */
+    const retrievalFieldNames = computed(() => viewConfigCtx.retrievalFields.value.map(field => field.name));
 
     const favoriteBoxRef = useTemplateRef<InstanceType<typeof FavoriteBox>>('favoriteBoxRef');
     /** 检索视图容器 ref，其根节点即表格的滚动容器，也是吸顶表头锚定的容器 */
@@ -233,6 +328,22 @@ export default defineComponent({
       timezone => updateTimezone(timezone)
     );
 
+    /** 首次进入或视角配置刷新后，补齐当前 tab 的常驻字段；失败恢复后再补一次投影 */
+    watch(
+      () => [viewConfigCtx.ready.value, store.mode, store.appName] as const,
+      async ([ready]) => {
+        if (!ready) return;
+        const seq = modeChangeSeq;
+        const allKeys = await resolveAllResidentKeys(seq);
+        if (disposed || seq !== modeChangeSeq || pendingProjectionSeq < 0 || pendingProjectionSeq !== seq) return;
+        // 失败期间 where 没有投影，检索栏不能以空条件挂上；这里按目标视角字段补一次
+        pendingProjectionSeq = -1;
+        projectModeQuery(allKeys);
+        residentProjecting.value = false;
+        queryCtx.handleQuery();
+      }
+    );
+
     /** 自动刷新 */
     let autoRefreshTimer: number = null;
     watch(
@@ -270,24 +381,166 @@ export default defineComponent({
       ]);
     }
 
+    function residentKeysCacheId(mode: RumModeType = store.mode) {
+      return `${mode}\0${store.appName}`;
+    }
+
+    function filterSearchableResidentKeys(keys: string[]) {
+      const searchable = new Set(viewConfigCtx.retrievalFields.value.map(field => field.name));
+      const result: string[] = [];
+      const seen = new Set<string>();
+      for (const key of keys) {
+        if (!key || seen.has(key) || !searchable.has(key)) continue;
+        seen.add(key);
+        result.push(key);
+      }
+      return result;
+    }
+
+    /** 等到这一次切换对应的视图配置落地；失败或被更新的切换打断时返回 false */
+    function waitForViewConfig(seq: number): Promise<boolean> {
+      if (disposed || seq !== modeChangeSeq) return Promise.resolve(false);
+      if (viewConfigCtx.ready.value) return Promise.resolve(true);
+      if (viewConfigCtx.error.value && !viewConfigCtx.loading.value) return Promise.resolve(false);
+      return new Promise(resolve => {
+        let settled = false;
+        let stop = () => {};
+        const finish = (ready: boolean) => {
+          if (settled) return;
+          settled = true;
+          stop();
+          viewConfigWaitStops.delete(cancel);
+          resolve(ready);
+        };
+        const cancel = () => finish(false);
+        stop = watch(
+          () => [viewConfigCtx.ready.value, viewConfigCtx.error.value, viewConfigCtx.loading.value] as const,
+          ([ready, error, loading]) => {
+            if (disposed || seq !== modeChangeSeq) {
+              finish(false);
+              return;
+            }
+            if (ready) finish(true);
+            else if (error && !loading) finish(false);
+          }
+        );
+        viewConfigWaitStops.add(cancel);
+      });
+    }
+
+    /**
+     * 当前视角在「全部」下的常驻字段。
+     * 用户保存过就用用户配置，否则用视图配置的 resident_fields；具体 span 类型不走这里。
+     */
+    async function resolveAllResidentKeys(seq: number) {
+      if (disposed || seq !== modeChangeSeq) return [];
+      const cacheId = residentKeysCacheId();
+      if (viewConfigCtx.ready.value && residentKeysReadyId.value === cacheId) {
+        return activeResidentKeys.value;
+      }
+      const configKey = `${RUM_RESIDENT_SETTING_KEY}_${store.mode}_${store.appName}`;
+      const savedPromise = getResidentFieldConfig<string[]>(configKey);
+      const ready = await waitForViewConfig(seq);
+      const saved = await savedPromise;
+      if (!ready || disposed || seq !== modeChangeSeq || residentKeysCacheId() !== cacheId) return [];
+      const source =
+        Array.isArray(saved) && saved.length ? saved : viewConfigCtx.viewConfig.value.resident_fields || [];
+      const keys = filterSearchableResidentKeys(source);
+      activeResidentKeys.value = keys;
+      residentKeysReadyId.value = cacheId;
+      return keys;
+    }
+
+    function appliedResidentKeys(allKeys: string[]) {
+      if (store.mode === RumModeEnum.SPAN && spanTypeCtx.activeSpanType.value) {
+        return spanTypeResidentFields.value;
+      }
+      return allKeys;
+    }
+
+    /** 按目标视角的可检索字段与常驻字段回填检索条件 */
+    function projectModeQuery(allKeys: string[]) {
+      queryCtx.where.value = queryCtx.projectWhere(viewConfigCtx.retrievalFields.value.map(field => field.name));
+      queryCtx.commonWhere.value = queryCtx.projectResidentWhere(appliedResidentKeys(allKeys));
+    }
+
+    function invalidateResidentProjection() {
+      modeChangeSeq += 1;
+      pendingProjectionSeq = -1;
+      residentProjecting.value = false;
+    }
+
     function handleAppNameChange() {
+      invalidateResidentProjection();
       queryCtx.where.value = [];
       queryCtx.commonWhere.value = [];
+      queryCtx.clearResidentValueCache();
+      queryCtx.clearWhereValueCache();
+      activeResidentKeys.value = [];
+      residentKeysReadyId.value = '';
       setDefaultAppConfig(JSON.stringify(store.appName));
       queryCtx.handleQuery();
     }
 
-    function handleModeChange() {
-      // 切换场景：排序重置为「未设置」，回落到新场景视图配置的 default_sort
+    /**
+     * 切换 Session / View / Span。
+     * 语句清空；UI 检索条件与常驻筛选按三个 tab 共用缓存回填，目标 tab 没有的 key 不参与检索也不删除。
+     * @param mode 目标视角
+     * @param shouldQuery 是否立即检索；下钻要先写上点击条件时传 false
+     * @returns 是否仍是最后一次切换。连点时较早的一次返回 false，调用方不要再改条件
+     */
+    async function handleModeChange(mode: RumModeType, shouldQuery = true) {
+      const seq = ++modeChangeSeq;
+      // 新的切换接管投影：上一次配置失败留下的待补状态作废，共用缓存保持不动
+      pendingProjectionSeq = -1;
+      // 切走前把当前 tab 的检索条件写回共用缓存；上一次切换未完成时 where 正等待回填，不能拿空值覆盖缓存
+      if (!residentProjecting.value) {
+        queryCtx.saveWhereValueCache(viewConfigCtx.retrievalFields.value.map(field => field.name));
+      }
+      // 常驻字段按视角异步取，先卸掉检索栏，等回填后再挂上，避免空值覆盖组件内部状态后填不回去
+      residentProjecting.value = true;
+      store.mode = mode;
       store.userSort = null;
-      queryCtx.handleQuery();
+      queryCtx.where.value = [];
+      queryCtx.queryString.value = '';
+      queryCtx.commonWhere.value = [];
+      try {
+        const allKeys = await resolveAllResidentKeys(seq);
+        if (disposed || seq !== modeChangeSeq) return false;
+        // 视图配置失败时字段集合不可信，project 只会把 where 写成空数组；等配置恢复后再补一次
+        if (!viewConfigCtx.ready.value) {
+          pendingProjectionSeq = seq;
+          return false;
+        }
+        projectModeQuery(allKeys);
+        if (shouldQuery) queryCtx.handleQuery();
+        return true;
+      } finally {
+        // 失败挂起时保持拦截，避免下次切换把这份空 where 当成用户清空写回缓存
+        if (seq === modeChangeSeq && pendingProjectionSeq !== seq) residentProjecting.value = false;
+      }
     }
 
-    function handleSpanTypeChange(type: string) {
+    /**
+     * 数量列下钻：切到目标视角和指定的 Span 类型，并带上点击的条件。
+     * 常驻筛选仍按目标 tab 的字段从共用缓存回填。
+     */
+    const handleCountDrillDown = async (options: IRumCountDrillDown) => {
+      store.spanType = options.spanType ?? ALL_SPAN_TYPE;
+      const applied = await handleModeChange(options.targetMode, false);
+      if (!applied || disposed) return;
+      handleConditionChange(options.condition, false);
+    };
+
+    /**
+     * 切换 span 类型只改当前生效的常驻条件：具体类型裁掉没有的字段，回到「全部」清空。
+     * 这里不写共用缓存，切到其他 tab 时仍能按 key 填回来。
+     * @param type 点击的类型；setSpanType 为 toggle 语义，重复点击回到「全部」，判断须以 activeSpanType 为准
+     * @param shouldQuery 是否立即检索；需先改写条件时传 false，由调用方在条件就绪后触发
+     */
+    function handleSpanTypeChange(type: string, shouldQuery = true) {
       spanTypeCtx.setSpanType(type);
-      // setSpanType 是 toggle 语义（再次点击已选中的类型会切回「全部」），判断必须基于切换后的 activeSpanType，不能用入参 type
       const activeType = spanTypeCtx.activeSpanType.value;
-      // 切回「全部」清空常驻条件；具体类型只保留可见常驻字段的交集，空配置也必须清空。
       if (activeType === ALL_SPAN_TYPE) {
         queryCtx.commonWhere.value = [];
       } else {
@@ -295,7 +548,7 @@ export default defineComponent({
           spanTypeResidentFields.value.includes(w.key)
         );
       }
-      queryCtx.handleQuery();
+      if (shouldQuery) queryCtx.handleQuery();
     }
 
     async function handleThumbtackChange(list: string[]) {
@@ -303,13 +556,67 @@ export default defineComponent({
       await setThumbtackConfig(JSON.stringify(list));
     }
 
+    function handleCommonWhereChange(value: IWhereItem[]) {
+      residentCacheBeforeFieldEdit = queryCtx.snapshotResidentValueCache();
+      const residentKeys = appliedResidentKeys(activeResidentKeys.value);
+      queryCtx.syncResidentValueCache(value, residentKeys);
+      queryCtx.commonWhere.value = value;
+      queryCtx.handleQuery();
+      Promise.resolve().then(() => {
+        residentCacheBeforeFieldEdit = null;
+      });
+    }
+
+    /**
+     * 常驻字段列表保存。确认设置时组件会先抛值变化，再调用这里。
+     * 从列表里移除的字段不算用户清空，把刚被同步删掉的缓存写回去。
+     */
+    async function handleSetResidentConfig(value: string) {
+      const snapshot = residentCacheBeforeFieldEdit;
+      residentCacheBeforeFieldEdit = null;
+      if (!spanTypeCtx.activeSpanType.value) {
+        try {
+          const parsed = JSON.parse(value);
+          if (Array.isArray(parsed)) {
+            const nextKeys = filterSearchableResidentKeys(parsed.map(key => String(key)));
+            activeResidentKeys.value = nextKeys;
+            residentKeysReadyId.value = residentKeysCacheId();
+            if (snapshot) {
+              const nextKeySet = new Set(nextKeys);
+              queryCtx.restoreResidentValueCache(
+                snapshot,
+                Object.keys(snapshot).filter(key => !nextKeySet.has(key))
+              );
+            }
+          }
+        } catch {
+          // 字段列表不是数组时保持当前 key，避免误把缓存当成已清空
+        }
+      }
+      return setResidentConfig(value);
+    }
+
+    function handleApplyFavorite(favorite: Parameters<typeof favoriteCtx.applyFavorite>[0]) {
+      invalidateResidentProjection();
+      queryCtx.clearResidentValueCache();
+      queryCtx.clearWhereValueCache();
+      activeResidentKeys.value = [];
+      residentKeysReadyId.value = '';
+      residentCacheBeforeFieldEdit = null;
+      favoriteCtx.applyFavorite(favorite);
+      // 收藏没改视角时，视图配置不会重新 ready，需要主动补一次常驻字段
+      if (viewConfigCtx.ready.value && residentKeysReadyId.value !== residentKeysCacheId()) {
+        void resolveAllResidentKeys(modeChangeSeq);
+      }
+    }
+
     /** 维度面板与表格单元格触发的条件追加 */
     function handleConditionChange(condition: ConditionChangeEvent, isFromDimensionFilterPanel = true) {
       const { key, method: operator, value } = condition;
       const field = viewConfigCtx.viewConfig.value.fields.find(item => item.name === key);
-      /** 范围值 */
+      /** 范围值；切视角时 viewConfig 可能异步清空，字段缺失按普通等值条件处理 */
       const isRangeValue =
-        (field.field_display_type === 'duration' && field.field_unit !== 'vital') || field.field_unit === 'bytes';
+        (field?.field_display_type === 'duration' && field?.field_unit !== 'vital') || field?.field_unit === 'bytes';
       const matched = value.match(/^(-?\d+)-(-?\d+)$/);
       if (queryCtx.filterMode.value === EMode.ui) {
         queryCtx.addCondition(
@@ -353,6 +660,9 @@ export default defineComponent({
       const query = queryCtx.buildUrlQuery();
       // 不沿用收藏：新页应用收藏条件会覆盖掉本次追加的条件
       delete query.favorite_id;
+      // 新页只还原检索态，不携带当前页正在浏览的详情抽屉
+      delete query.detailShow;
+      delete query.detailContext;
       /** 会话 / 页面 ID 跳转：新页只按点击的 ID 检索，不携带当前页面的其他过滤条件(其他过滤条件具体指滴是 检索栏(ui | queryString) 的参数 及 常驻筛选 中的参数) */
       const isIsolatedJump = OVERVIEW_ISOLATED_LINK_FIELDS.has(key);
       if (queryCtx.filterMode.value === EMode.ui) {
@@ -392,62 +702,24 @@ export default defineComponent({
     }
 
     /**
-     * 打开 Span 详情：详情所需的应用、记录 ID、类型与时间都能从列表行与当前查询条件里取到，
-     * 不额外请求列表接口。
+     * @description 打开或切换行详情时收起 Events 抽屉，并高亮当前来源行。
+     * @param {string} rowKey 当前检索视角下的来源行标识
+     * @returns {void}
      */
-    function handleOpenDetail(row: IRumSpanRecord) {
-      detailContext.value = {
-        app_name: store.appName,
-        record_id: String(row?.span_id ?? ''),
-        span_type: String(row?.[SPAN_TYPE_FIELD] ?? ''),
-        /** 微秒转化为秒 */
-        start_time: Math.floor(row.start_time / 1000000),
-        end_time: Math.floor(row.end_time / 1000000),
-      };
-      detailShow.value = true;
-      /** 打开详情时收起 events 抽屉：两者都是行数据下钻视图，避免底部抽屉与详情侧弹叠放（上/下一条切换同样走这里，随切换收起） */
+    function handleDetailOpened(rowKey: string) {
       eventsDrawerCtx.closeDrawer();
-      activeRowCtx.setActiveRowKey(detailContext.value.record_id);
-      queryCtx.setUrlParams({
-        detailShow: encodeURIComponent(JSON.stringify(detailShow.value)),
-        detailContext: encodeURIComponent(JSON.stringify(detailContext.value)),
-      });
+      activeRowCtx.setActiveRowKey(rowKey);
     }
-
-    const handleSpanDetailShowChange = (show: boolean) => {
-      detailShow.value = show;
-      if (!show) detailContext.value = null;
-      queryCtx.setUrlParams({
-        detailShow: encodeURIComponent(JSON.stringify(detailShow.value)),
-        detailContext: encodeURIComponent(JSON.stringify(detailContext.value)),
-      });
-    };
 
     /**
-     * 详情抽屉「上一条 / 下一条」共用逻辑：从当前记录出发按 step 方向查找相邻的可展示详情记录，
-     * 跳过非详情展示的 span 类型，循环到头后从另一头继续；转完一圈仍没找到则停留在当前记录。
+     * @description 关闭底部 events 抽屉后，在当前检索页打开命中的 Trace。
+     * @param {IRumTraceInfo} trace 命中的 Trace ID 及其所属业务和应用
+     * @returns {void}
      */
-    function handleStepDetail(step: -1 | 1) {
-      const tableData = tableCtx.tableData.value;
-      if (!tableData.length) return;
-      const currentIndex = Math.max(
-        0,
-        tableData.findIndex(item => item.span_id === detailContext.value?.record_id)
-      );
-      // 最多回绕一整圈，offset 走到与起点重合即说明没有其他可展示详情的记录
-      for (let offset = 1; offset <= tableData.length; offset++) {
-        const index = (currentIndex + step * offset + tableData.length) % tableData.length;
-        if (index === currentIndex) return;
-        if (RUM_DETAIL_SPAN_TYPES.has(tableData[index][SPAN_TYPE_FIELD] ?? '')) {
-          handleOpenDetail(tableData[index]);
-          return;
-        }
-      }
+    function handleOpenTraceDetail(trace: IRumTraceInfo) {
+      eventsDrawerCtx.closeDrawer();
+      activeTraceInfo.value = trace;
     }
-
-    const handlePreviousDetail = () => handleStepDetail(-1);
-
-    const handleNextDetail = () => handleStepDetail(1);
 
     /** 打开 events 抽屉：抽屉 hook 记录目标行后，把高亮行指向该行 */
     function handleEventsCellClick(target: IRumEventsTarget) {
@@ -459,6 +731,47 @@ export default defineComponent({
       tableCtx.handleSortChange(sort);
       queryCtx.setUrlParams();
     }
+
+    /** 趋势图框选前的区间，用于复位；null 表示没有待复位区间 */
+    let trendRestoreRange: TimeRangeType = null;
+    /** 趋势图上一次框选写入的区间，用于区分自身写入与外部改动 */
+    let trendZoomedRange: TimeRangeType = null;
+    /** 是否展示趋势图复位按钮；趋势图随 configLoading 重建时不清 */
+    const showTrendRestore = shallowRef(false);
+
+    function clearTrendRestore() {
+      trendRestoreRange = null;
+      trendZoomedRange = null;
+      showTrendRestore.value = false;
+    }
+
+    /** 总趋势图框选：先缓存框选前区间供复位，再与头部时间选择器一致写入时间范围并同步 URL */
+    function handleTrendDataZoomChange(value: TimeRangeType) {
+      trendRestoreRange = [...store.timeRange];
+      trendZoomedRange = value;
+      showTrendRestore.value = true;
+      store.timeRange = value;
+      queryCtx.setUrlParams();
+    }
+
+    /** 总趋势图复位：回到框选前区间，与框选共用同一写回链路 */
+    function handleTrendRestore() {
+      const restoreRange = trendRestoreRange;
+      if (!restoreRange) return;
+      clearTrendRestore();
+      store.timeRange = restoreRange;
+      queryCtx.setUrlParams();
+    }
+
+    /** 头部时间选择器、URL 初始化和收藏等外部入口改写 timeRange 后，旧区间已失效 */
+    watch(
+      () => store.timeRange,
+      value => {
+        if (!showTrendRestore.value) return;
+        if (JSON.stringify(value) === JSON.stringify(trendZoomedRange)) return;
+        clearTrendRestore();
+      }
+    );
 
     function handleCreateApp() {
       const url = location.href.replace(location.hash, '#/apm/home');
@@ -504,19 +817,15 @@ export default defineComponent({
       updateTimezone(store.timezone);
       initialize().then(() => {
         if (disposed || applicationError.value) return;
-        const query = route.query as Record<string, string>;
-        if (query.detailShow) {
-          detailShow.value = JSON.parse(decodeURIComponent(query.detailShow));
-        }
-        if (query.detailContext) {
-          // 高亮行由 detailContext 兜底派生，与页内打开详情的表现一致，无需在此写入
-          detailContext.value = JSON.parse(decodeURIComponent(query.detailContext));
-        }
+        detailDrawer.restoreDetail();
       });
     });
 
     onBeforeUnmount(() => {
       disposed = true;
+      invalidateResidentProjection();
+      for (const cancel of viewConfigWaitStops) cancel();
+      viewConfigWaitStops.clear();
       window.clearInterval(autoRefreshTimer);
     });
 
@@ -527,13 +836,15 @@ export default defineComponent({
       applicationList,
       applicationLoading,
       activeRowCtx,
+      activeTraceInfo,
       eventsDrawerCtx,
       applicationError,
       initialize,
       configLoading,
       columnConfig,
-      detailContext,
-      detailShow,
+      detailDrawer,
+      detailFields,
+      retrievalFieldNames,
       emptyType,
       layoutPreset,
       isSpanSpecialPerspective,
@@ -545,6 +856,8 @@ export default defineComponent({
       isSpanMode,
       queryCtx,
       residentSettingOnlyId,
+      resetSignal,
+      showTrendRestore,
       spanTypeCtx,
       tableCtx,
       thumbtackList,
@@ -553,27 +866,38 @@ export default defineComponent({
       getFieldValues,
       getResidentConfig,
       getResidentConfigCustom,
+      handleSetResidentConfig,
       setResidentConfig,
       handleAppNameChange,
+      handleApplyFavorite,
+      handleCommonWhereChange,
       handleConditionChange,
       handleEventsCellClick,
       handleModeChange,
-      handleOpenDetail,
+      handleOpenTraceDetail,
       handleSortChange,
       handleSpanTypeChange,
       handleThumbtackChange,
+      handleTrendDataZoomChange,
+      handleTrendRestore,
+      handleCountDrillDown,
       handleCreateApp,
       tagValueDisplayFormatter,
-      handlePreviousDetail,
-      handleNextDetail,
       handleRumSpanDetailConditionAdd,
-      handleSpanDetailShowChange,
     };
   },
   render() {
-    const { activeRowCtx, eventsDrawerCtx, favoriteCtx, queryCtx, spanTypeCtx, tableCtx, viewConfigCtx } = this;
+    const { activeRowCtx, detailDrawer, eventsDrawerCtx, favoriteCtx, queryCtx, spanTypeCtx, tableCtx, viewConfigCtx } =
+      this;
     /** 抽屉的目标行：渲染期取一次快照，既决定是否挂载抽屉，也作为 row 传入 */
     const eventsRow = eventsDrawerCtx.row.value;
+    /** 省略方式控件：span 视角挂在类型筛选右侧，其他视角挂在趋势图汇聚周期右侧 */
+    const ellipsisModeNode = () => (
+      <RumEllipsisMode
+        value={queryCtx.ellipsisMode.value}
+        onChange={queryCtx.ellipsisModeChange}
+      />
+    );
 
     return (
       <div class='rum-explore'>
@@ -585,7 +909,7 @@ export default defineComponent({
             ref='favoriteBoxRef'
             defaultFavoriteId={queryCtx.urlFavoriteId.value}
             type='rum'
-            onChange={favoriteCtx.applyFavorite}
+            onChange={this.handleApplyFavorite}
             onClose={() => {
               favoriteCtx.favoriteShow.value = false;
             }}
@@ -632,7 +956,7 @@ export default defineComponent({
                 filterMode={queryCtx.filterMode.value}
                 getValueFn={this.getFieldValues}
                 handleGetUserConfig={this.getResidentConfigCustom as IHandleGetUserConfig}
-                handleSetUserConfig={this.setResidentConfig}
+                handleSetUserConfig={this.handleSetResidentConfig}
                 isShowClear={true}
                 isShowCopy={true}
                 isShowFavorite={true}
@@ -647,10 +971,7 @@ export default defineComponent({
                 tagValueDisplayFormatter={this.tagValueDisplayFormatter}
                 where={queryCtx.where.value}
                 whereFormatter={traceWhereFormatter}
-                onCommonWhereChange={value => {
-                  queryCtx.commonWhere.value = value;
-                  queryCtx.handleQuery();
-                }}
+                onCommonWhereChange={this.handleCommonWhereChange}
                 onCopyWhere={queryCtx.copyWhere}
                 onFavorite={isEdit => favoriteCtx.saveFavorite(isEdit, () => this.favoriteBoxRef?.refreshGroupList())}
                 onModeChange={queryCtx.modeChange}
@@ -701,15 +1022,24 @@ export default defineComponent({
                       <div class='result-panel'>
                         <RumLoadStatus
                           error={tableCtx.error.value}
-                          loading={tableCtx.loading.value && !!tableCtx.tableData.value.length}
                           onRetry={tableCtx.retry}
                         />
+                        {this.configLoading ? null : (
+                          <RumTrendChart
+                            v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
+                            commonParams={queryCtx.commonParams.value}
+                            showRestore={this.showTrendRestore}
+                            onDataZoomChange={this.handleTrendDataZoomChange}
+                            onRestore={this.handleTrendRestore}
+                          />
+                        )}
                         <RumExploreView
                           ref='rumExploreViewRef'
                           v-slots={{
                             affixedTop: this.isSpanMode
                               ? () => (
                                   <RumSpanTypeFilter
+                                    v-slots={{ extra: ellipsisModeNode }}
                                     list={spanTypeCtx.chipList.value}
                                     loading={this.configLoading}
                                     value={spanTypeCtx.activeSpanType.value}
@@ -734,6 +1064,7 @@ export default defineComponent({
                                   data={tableCtx.tableData.value}
                                   defaultFieldKeys={this.columnConfig.defaultDisplayFields.value}
                                   displayableFields={this.columnConfig.displayableFields.value}
+                                  ellipsisMode={queryCtx.ellipsisMode.value}
                                   emptyType={this.emptyType}
                                   fieldMap={this.columnConfig.fieldMap.value}
                                   fixedDisplayList={this.layoutPreset.leftFixedColumns}
@@ -746,13 +1077,17 @@ export default defineComponent({
                                   sort={tableCtx.sortParams.value}
                                   timeRange={this.store.timeRange}
                                   timezone={this.store.timezone}
+                                  traceLookupKey={this.resetSignal}
                                   onActiveChange={activeRowCtx.handleActiveRowChange}
                                   onClearFilter={queryCtx.clearQuery}
                                   onColumnResizeChange={width => this.columnConfig.updateColumnResizeWidth(width)}
                                   onConditionChange={this.handleConditionChange}
+                                  onCountClick={this.handleCountDrillDown}
                                   onDisplayFieldChange={fields => this.columnConfig.updateDisplayFields(fields)}
                                   onEventsCellClick={this.handleEventsCellClick}
-                                  onOpenDetail={this.handleOpenDetail}
+                                  onOpenDetail={detailDrawer.handleOpenDetail}
+                                  onOpenSessionDetail={detailDrawer.handleOpenDetail}
+                                  onOpenTraceDetail={this.handleOpenTraceDetail}
                                   onScrollToEnd={tableCtx.handleScrollToEnd}
                                   onSortChange={this.handleSortChange}
                                 />
@@ -770,17 +1105,29 @@ export default defineComponent({
         </div>
 
         <RumSpanDetailSlider
-          context={this.detailContext}
-          fields={viewConfigCtx.viewConfig.value.fields}
-          isShow={this.detailShow}
-          mode={this.store.mode}
+          context={detailDrawer.context.value}
+          fields={this.detailFields}
+          isShow={detailDrawer.isShow.value}
+          mode={detailDrawer.mode.value}
+          retrievalFieldNames={this.retrievalFieldNames}
+          showRecordNavigation={detailDrawer.showRecordNavigation.value}
           onConditionAdd={(key, value) =>
             this.handleRumSpanDetailConditionAdd({ key, method: EMethod.eq, value }, false)
           }
-          onNext={this.handleNextDetail}
-          onPrevious={this.handlePreviousDetail}
-          onUpdate:isShow={this.handleSpanDetailShowChange}
+          onNext={detailDrawer.handleNextDetail}
+          onPrevious={detailDrawer.handlePreviousDetail}
+          onUpdate:isShow={detailDrawer.handleShowChange}
         />
+
+        {this.activeTraceInfo && (
+          <TraceSlider
+            appName={this.activeTraceInfo.app_name}
+            bizId={this.activeTraceInfo.bk_biz_id ?? window.cc_biz_id}
+            isShow={true}
+            traceId={this.activeTraceInfo.trace_id}
+            onSliderClose={() => (this.activeTraceInfo = null)}
+          />
+        )}
 
         {/* events 抽屉：贴页面底部弹出，覆盖除平台导航外的整块内容区，不随表格滚动 */}
         {eventsRow ? (

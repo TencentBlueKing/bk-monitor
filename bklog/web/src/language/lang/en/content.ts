@@ -25,6 +25,11 @@
  */
 
 export default {
+  以指定值开头: 'Starts with',
+  不以指定值开头: 'Does not start with',
+  以指定值结尾: 'Ends with',
+  不以指定值结尾: 'Does not end with',
+  获取聚类状态失败: 'Could not retrieve clustering status',
   请选择业务: 'Please select a business',
   '正则匹配：': 'Regex matching:',
   '范围匹配：': 'Range matching:',

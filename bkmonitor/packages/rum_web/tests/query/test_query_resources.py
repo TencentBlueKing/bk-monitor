@@ -24,6 +24,8 @@ from rum_web.query.resources import (
     RumRecordDetailResource,
     RumRecordsResource,
     RumStatisticsResource,
+    RumTimeSeriesResource,
+    RumTotalResource,
     RumViewConfigResource,
 )
 from rum_web.query.serializers import (
@@ -51,6 +53,8 @@ from rum_web.query.views import SearchViewSet
 EXPECTED_ROUTES = [
     # (endpoint, http_method, resource_class, level_method)
     ("list_records", "POST", RumRecordsResource, "list_records"),
+    ("time_series", "POST", RumTimeSeriesResource, "time_series"),
+    ("total", "POST", RumTotalResource, "total"),
     ("view_config", "GET", RumViewConfigResource, "view_config"),
     ("get_fields_option_values", "POST", RumFieldsOptionValuesResource, "get_fields_option_values"),
     ("generate_query_string", "POST", RumGenerateQueryStringResource, "generate_query_string"),
@@ -232,6 +236,12 @@ class TestViewConfigProtocol:
         assert isinstance(resident_fields, list)
         for field_name in resident_fields:
             assert isinstance(field_name, str)
+        assert "status.code" in resident_fields
+        assert "attributes.outcome.type" not in resident_fields
+        fields = {field["field_name"]: field for field in view_config_result["fields"]}
+        assert fields["status.code"]["field_type"] == "long"
+        assert [option["value"] for option in fields["status.code"]["option_values"]] == [0, 1, 2]
+        assert "attributes.outcome.type" not in fields
 
     def test_view_config_nested_field_origin_field_is_top_level(self, view_config_result):
         """嵌套字段的 origin_field 应为顶层字段名"""

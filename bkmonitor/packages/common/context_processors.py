@@ -24,12 +24,22 @@ from bkmonitor.commons.tools import is_ipv6_biz
 from bkmonitor.iam.my_perm import get_iam_my_perm_url
 from bkmonitor.utils import time_tools
 from bkmonitor.utils.common_utils import fetch_biz_id_from_request, safe_int
+from bkmonitor.utils.nodeman_site import get_nodeman_page_urls
 from bkmonitor.utils.request import get_request_tenant_id
 from common.log import logger
 from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import resource
 from core.errors.api import BKAPIError
 from fta_web.issue.source_analysis import is_issue_ai_analysis_enabled_for_biz
+
+
+def _ai_runtime_available():
+    backend = getattr(settings, "AI_AGENT_BACKEND", "aidev")
+    if backend != "hermes":
+        return backend == "aidev"
+    from ai_agent.services.hermes_runtime import runtime_available
+
+    return runtime_available()
 
 
 class Platform:
@@ -124,6 +134,8 @@ def get_core_context(request):
         except Exception:
             logger.error(f"Get user {username} time zone failed")
 
+    nodeman_page_urls = get_nodeman_page_urls()
+
     return {
         # healthz 自监控引用
         "PLATFORM": Platform,
@@ -153,6 +165,9 @@ def get_core_context(request):
         "CE_URL": settings.CE_URL,
         "BKLOGSEARCH_HOST": settings.BKLOGSEARCH_HOST,
         "BK_NODEMAN_HOST": settings.BK_NODEMAN_HOST,
+        # 节点管理处理页完整地址：V2/V3 路由不同，由后端按版本拼好下发，前端直接打开
+        "BK_NODEMAN_AGENT_URL": nodeman_page_urls["agent"],
+        "BK_NODEMAN_PLUGIN_URL": nodeman_page_urls["plugin"],
         # 用户管理站点（用于个人中心跳转等）
         "BK_USER_SITE_URL": settings.BK_USER_SITE_URL,
         "TAM_ID": settings.TAM_ID,
@@ -196,6 +211,7 @@ def get_basic_context(request, space_list: list[dict[str, Any]], bk_biz_id: int)
             "SPACE_LIST": space_list,
             "BK_BIZ_ID": bk_biz_id,
             "BK_TENANT_ID": get_request_tenant_id(peaceful=True) or DEFAULT_TENANT_ID,
+            "ESB_DISABLED": settings.ESB_DISABLED,
             "ENABLE_MULTI_TENANT_MODE": settings.ENABLE_MULTI_TENANT_MODE,
             # 服务拨测设置最大 duration
             "MAX_AVAILABLE_DURATION_LIMIT": settings.MAX_AVAILABLE_DURATION_LIMIT,
@@ -216,7 +232,9 @@ def get_basic_context(request, space_list: list[dict[str, Any]], bk_biz_id: int)
             # 是否开启AI助手
             "ENABLE_AI_ASSISTANT": (
                 "true"
-                if settings.AIDEV_API_BASE_URL and os.getenv("ENABLE_AI_ASSISTANT", "enabled") == "enabled"
+                if settings.AIDEV_API_BASE_URL
+                and os.getenv("ENABLE_AI_ASSISTANT", "enabled") == "enabled"
+                and _ai_runtime_available()
                 else "false"
             ),
             # APM 日志转发接口 Url
@@ -224,7 +242,9 @@ def get_basic_context(request, space_list: list[dict[str, Any]], bk_biz_id: int)
             # 是否开启事件中心AIOps功能
             "ENABLE_AIOPS_EVENT_CENTER_BIZ_LIST": settings.ENABLE_AIOPS_EVENT_CENTER_BIZ_LIST,
             # 用户管理网关接口
-            "BK_USER_WEB_API_URL": settings.BK_USER_WEB_API_URL,
+            "BK_USER_WEB_API_URL": (
+                settings.BK_USER_WEB_API_URL_FRONTEND if settings.ESB_DISABLED else settings.BK_USER_WEB_API_URL
+            ),
             # RUM 是否开启
             "RUM_BIZ_LIST": settings.RUM_BIZ_LIST,
             # Profiling 主动采集是否开启
