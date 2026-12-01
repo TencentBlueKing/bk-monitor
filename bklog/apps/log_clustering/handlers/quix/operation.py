@@ -43,7 +43,7 @@ from apps.log_clustering.handlers.quix.adapter import build_binding, build_store
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
-from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
+from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, EtlConfig, MetadataTypeEnum
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
@@ -136,7 +136,22 @@ def build_source_option(collector: CollectorConfig, source: dict) -> dict:
     if extraction(generated["field_list"]) != extraction(table["field_list"]):
         raise QuixClusteringConfigInvalidException("Clean field extraction or timestamp configuration changed")
     option = generated["option"]["log_v4_data_link"]
-    # ETL 单独生成原文列的赋值；分隔、正则和 JSON 解析的输入仍取原清洗配置。
+    # TransferAdaptor 按单个字面键从 iter_item 取解析输入，和保留原文列的来源独立。
+    if etl_config in (EtlConfig.BK_LOG_JSON, EtlConfig.BK_LOG_REGEXP, EtlConfig.BK_LOG_DELIMITER):
+        source_key = table["option"].get("separator_node_source")
+        if not isinstance(source_key, str) or not source_key:
+            raise QuixClusteringConfigInvalidException("Active separator_node_source must be a non-empty string")
+        parser_inputs = [
+            rule["operator"]
+            for rule in option["clean_rules"]
+            if rule["input_id"] == "iter_item"
+            and rule["output_id"] == "iter_string"
+            and rule["operator"]["type"] == "get"
+        ]
+        if len(parser_inputs) != 1:
+            raise QuixClusteringConfigInvalidException("Clean parser input could not be uniquely identified")
+        parser_inputs[0]["key_index"] = [{"type": "key", "value": source_key}]
+
     if source_keys.get("log", "data") != "data":
         for rule in option["clean_rules"]:
             if (

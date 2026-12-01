@@ -78,6 +78,39 @@ class TestTransferAdaptorCleanMapping(TestCase):
         self.assertEqual(assignments["iter_item", "log"], "legacy_text")
         self.assertEqual(option["es_storage_config"]["unique_field_list"], ["serverIp"])
 
+    def test_clean_reads_active_parser_input_independently_of_retained_log(self):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        for config, params, operator, sample in (
+            ("bk_log_json", {}, "json_de", '{"level":"warning"}'),
+            ("bk_log_regexp", {"separator_regexp": "(?P<level>.+)"}, "regex", "warning"),
+            ("bk_log_delimiter", {"separator": "|"}, "split_str", "warning|message"),
+        ):
+            self.collector.etl_config = config
+            builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", config)
+            table = EtlStorage.get_instance(config).get_result_table_config(
+                [], dict(params, retain_original_text=True), builtin, es_version="7.10"
+            )
+            for source_key in ("payload", "body.raw", "data"):
+                with self.subTest(config=config, source_key=source_key):
+                    table["option"]["separator_node_source"] = source_key
+                    rules = build_source_option(self.collector, dict(self.source, result_table=table))["clean_rules"]
+                    parser = next(rule for rule in rules if rule["output_id"] == "bk_separator_object")
+                    self.assertEqual(parser["operator"]["type"], operator)
+                    read = next(rule for rule in rules if rule["output_id"] == parser["input_id"])
+                    self.assertEqual((read["input_id"], read["operator"]["type"]), ("iter_item", "get"))
+                    self.assertEqual(read["operator"]["key_index"], [{"type": "key", "value": source_key}])
+                    item = {"data": "original log", source_key: sample}
+                    self.assertEqual(item[read["operator"]["key_index"][0]["value"]], sample)
+                    raw = next(rule for rule in rules if rule["output_id"] == "log")
+                    self.assertEqual(raw["operator"]["key_index"], "data")
+            for invalid in (None, "", ["payload"]):
+                with self.subTest(config=config, invalid=invalid):
+                    table["option"]["separator_node_source"] = invalid
+                    with self.assertRaises(QuixClusteringConfigInvalidException):
+                        build_source_option(self.collector, dict(self.source, result_table=table))
+
     def test_clean_restores_path_capture_rules_from_active_table(self):
         from apps.log_databus.handlers.collector_scenario import CollectorScenario
         from apps.log_databus.handlers.etl_storage import EtlStorage
