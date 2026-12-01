@@ -7,22 +7,37 @@
     <title>日志平台</title>
     <script>
       (function () {
-        try {
-          var params = new URLSearchParams(location.search || '');
-          var fromQuery = params.get('RUN_WEB_VERSION') || params.get('run_web_version');
-          if (fromQuery) {
-            window.RUN_WEB_VERSION = fromQuery;
-            try { localStorage.setItem('RUN_WEB_VERSION', fromQuery); } catch (e) {}
-          } else if (!window.RUN_WEB_VERSION) {
-            try {
-              var stored = localStorage.getItem('RUN_WEB_VERSION');
-              if (stored) window.RUN_WEB_VERSION = stored;
-            } catch (e) {}
+        function normalizeRunWebVersion(value) {
+          var normalized = String(value == null ? '' : value).trim().toUpperCase();
+          return normalized === 'V2' || normalized === 'V3' ? normalized : '';
+        }
+
+        function getRunWebVersionFromQuery() {
+          var sources = [location.search || ''];
+          var hash = location.hash || '';
+          var hashQueryIndex = hash.indexOf('?');
+          if (hashQueryIndex >= 0) {
+            sources.push(hash.slice(hashQueryIndex));
           }
-          var raw = String(window.RUN_WEB_VERSION || 'V3').toUpperCase();
-          window.RUN_WEB_VERSION = raw === 'V2' ? 'V2' : 'V3';
+          for (var i = 0; i < sources.length; i += 1) {
+            if (!sources[i]) continue;
+            var params = new URLSearchParams(sources[i]);
+            var matched = '';
+            params.forEach(function (val, key) {
+              if (!matched && String(key).toUpperCase() === 'RUN_WEB_VERSION') {
+                matched = normalizeRunWebVersion(val);
+              }
+            });
+            if (matched) return matched;
+          }
+          return '';
+        }
+
+        try {
+          var fromQuery = getRunWebVersionFromQuery();
+          window.RUN_WEB_VERSION = fromQuery || normalizeRunWebVersion(window.RUN_WEB_VERSION) || 'V3';
         } catch (e) {
-          window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V3';
+          window.RUN_WEB_VERSION = normalizeRunWebVersion(window.RUN_WEB_VERSION) || 'V3';
         }
       })();
     </script>

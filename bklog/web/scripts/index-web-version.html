@@ -20,23 +20,44 @@
           FIELD_ANALYSIS_CONFIG: 1,
         };
 
+        function normalizeRunWebVersion(value) {
+          var normalized = String(value == null ? '' : value).trim().toUpperCase();
+          return normalized === 'V2' || normalized === 'V3' ? normalized : '';
+        }
+
+        function getRunWebVersionFromQuery() {
+          var sources = [location.search || ''];
+          var hash = location.hash || '';
+          var hashQueryIndex = hash.indexOf('?');
+          if (hashQueryIndex >= 0) {
+            sources.push(hash.slice(hashQueryIndex));
+          }
+          for (var i = 0; i < sources.length; i += 1) {
+            if (!sources[i]) continue;
+            var params = new URLSearchParams(sources[i]);
+            var matched = '';
+            params.forEach(function (val, key) {
+              if (!matched && String(key).toUpperCase() === 'RUN_WEB_VERSION') {
+                matched = normalizeRunWebVersion(val);
+              }
+            });
+            if (matched) return matched;
+          }
+          return '';
+        }
+
         function resolveRunWebVersion() {
+          // 优先使用 URL Query 中的 RUN_WEB_VERSION，未指定时再使用注入的 window.RUN_WEB_VERSION
           try {
-            var params = new URLSearchParams(location.search || '');
-            var fromQuery = params.get('RUN_WEB_VERSION') || params.get('run_web_version');
+            var fromQuery = getRunWebVersionFromQuery();
             if (fromQuery) {
               window.RUN_WEB_VERSION = fromQuery;
-              try {
-                localStorage.setItem('RUN_WEB_VERSION', fromQuery);
-              } catch (e) {}
-              return;
+              return fromQuery;
             }
-            if (window.RUN_WEB_VERSION) return;
-            try {
-              var stored = localStorage.getItem('RUN_WEB_VERSION');
-              if (stored) window.RUN_WEB_VERSION = stored;
-            } catch (e) {}
           } catch (e) {}
+          var fromInjected = normalizeRunWebVersion(window.RUN_WEB_VERSION);
+          window.RUN_WEB_VERSION = fromInjected || 'V3';
+          return window.RUN_WEB_VERSION;
         }
 
         function hasServerRuntime() {
@@ -63,10 +84,9 @@
         }
 
         function loadVersionAssets() {
-          resolveRunWebVersion();
-          var raw = String(window.RUN_WEB_VERSION || 'V3').toUpperCase();
-          var ver = raw === 'V2' ? 'v2' : 'v3';
-          window.RUN_WEB_VERSION = ver.toUpperCase();
+          var resolved = resolveRunWebVersion();
+          var ver = resolved === 'V2' ? 'v2' : 'v3';
+          window.RUN_WEB_VERSION = resolved;
           var distRoot = String(window.BK_STATIC_URL || '/static/dist')
             .replace(/\/+$/, '')
             .replace(/\/v[23]$/i, '');
