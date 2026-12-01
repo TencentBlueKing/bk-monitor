@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${TITLE}</title>
+    <!--BKLOG_RUNTIME_ENV-->
+    <script src="${BK_STATIC_URL}/run-web-version.js"></script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+      (function () {
+        var catalog = {/*BKLOG_VERSION_CATALOG*/};
+        var JSON_ENV_KEYS = {
+          FEATURE_TOGGLE: 1,
+          FEATURE_TOGGLE_WHITE_LIST: 1,
+          FEATURE_TOGGLE_BLACK_LIST: 1,
+          SPACE_UID_WHITE_LIST: 1,
+          FIELD_ANALYSIS_CONFIG: 1,
+        };
+
+        function resolveRunWebVersion() {
+          try {
+            var params = new URLSearchParams(location.search || '');
+            var fromQuery = params.get('RUN_WEB_VERSION') || params.get('run_web_version');
+            if (fromQuery) {
+              window.RUN_WEB_VERSION = fromQuery;
+              try {
+                localStorage.setItem('RUN_WEB_VERSION', fromQuery);
+              } catch (e) {}
+              return;
+            }
+            if (window.RUN_WEB_VERSION) return;
+            try {
+              var stored = localStorage.getItem('RUN_WEB_VERSION');
+              if (stored) window.RUN_WEB_VERSION = stored;
+            } catch (e) {}
+          } catch (e) {}
+        }
+
+        function hasServerRuntime() {
+          return (
+            typeof window.AJAX_URL_PREFIX === 'string' &&
+            window.AJAX_URL_PREFIX.length > 0 &&
+            !!(window.BK_LOGIN_URL || window.BK_PAAS_API_HOST || window.BK_USER_WEB_API_URL)
+          );
+        }
+
+        function applyEnvConstant(data) {
+          Object.keys(data || {}).forEach(function (key) {
+            var value = data[key];
+            if (JSON_ENV_KEYS[key] && typeof value === 'string') {
+              try {
+                value = JSON.parse(value);
+              } catch (e) {
+                console.error('[RUN_WEB_VERSION] invalid env json', key, e);
+              }
+            }
+            window[key] = value;
+          });
+          if (!window.AJAX_URL_PREFIX) window.AJAX_URL_PREFIX = '/api/v1/';
+        }
+
+        function loadVersionAssets() {
+          resolveRunWebVersion();
+          var raw = String(window.RUN_WEB_VERSION || 'V3').toUpperCase();
+          var ver = raw === 'V2' ? 'v2' : 'v3';
+          window.RUN_WEB_VERSION = ver.toUpperCase();
+          var distRoot = String(window.BK_STATIC_URL || '/static/dist')
+            .replace(/\/+$/, '')
+            .replace(/\/v[23]$/i, '');
+          window.BK_STATIC_URL = distRoot + '/' + ver;
+          var assets = catalog[ver] || catalog.v3;
+          if (!assets) throw new Error('Missing web build catalog for ' + ver);
+          function abs(path) {
+            return window.BK_STATIC_URL + '/' + String(path).replace(/^\/+/, '');
+          }
+          (assets.links || []).forEach(function (item) {
+            var link = document.createElement('link');
+            if (item.rel) link.rel = item.rel;
+            if (item.as) link.as = item.as;
+            if (item.type) link.type = item.type;
+            if (item.crossorigin) link.crossOrigin = '';
+            link.href = abs(item.href);
+            document.head.appendChild(link);
+          });
+          (assets.css || []).forEach(function (item) {
+            var link = document.createElement('link');
+            link.rel = 'stylesheet';
+            if (item.crossorigin) link.crossOrigin = '';
+            link.href = abs(item.href);
+            document.head.appendChild(link);
+          });
+          (assets.js || []).forEach(function (item) {
+            var script = document.createElement('script');
+            if (item.module) script.type = 'module';
+            if (item.crossorigin) script.crossOrigin = '';
+            script.src = abs(item.src);
+            script.async = false;
+            document.body.appendChild(script);
+          });
+        }
+
+        function ensureRuntimeThenLoad() {
+          // Django/Mako already injected full runtime → load assets directly.
+          if (hasServerRuntime()) {
+            loadVersionAssets();
+            return;
+          }
+          // Local static / missing injection → same API as V2/V3 development bootstrap.
+          fetch('/api/v1/meta/index_html_environment/', { credentials: 'include' })
+            .then(function (response) {
+              if (response.status === 401) throw new Error('登录已过期，请更新 bklog/web/.cookie 后重试');
+              if (!response.ok) throw new Error('无法读取运行配置 index_html_environment (' + response.status + ')');
+              return response.json();
+            })
+            .then(function (body) {
+              if (body && body.result === false) throw new Error(body.message || '运行配置读取失败');
+              applyEnvConstant((body && body.data) || body || {});
+              loadVersionAssets();
+            })
+            .catch(function (error) {
+              console.error(error);
+              var el = document.getElementById('app') || document.body;
+              el.textContent = '运行配置加载失败：' + (error && error.message ? error.message : String(error));
+            });
+        }
+
+        ensureRuntimeThenLoad();
+      })();
+    </script>
+  </body>
+</html>

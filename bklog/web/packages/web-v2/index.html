@@ -16,6 +16,27 @@
       href="./src/images/new-logo.svg"
     />
     <title>日志平台 | 蓝鲸智云</title>
+    <script>
+      (function () {
+        try {
+          var params = new URLSearchParams(location.search || '');
+          var fromQuery = params.get('RUN_WEB_VERSION') || params.get('run_web_version');
+          if (fromQuery) {
+            window.RUN_WEB_VERSION = fromQuery;
+            try { localStorage.setItem('RUN_WEB_VERSION', fromQuery); } catch (e) {}
+          } else if (!window.RUN_WEB_VERSION) {
+            try {
+              var stored = localStorage.getItem('RUN_WEB_VERSION');
+              if (stored) window.RUN_WEB_VERSION = stored;
+            } catch (e) {}
+          }
+          var raw = String(window.RUN_WEB_VERSION || 'V3').toUpperCase();
+          window.RUN_WEB_VERSION = raw === 'V2' ? 'V2' : 'V3';
+        } catch (e) {
+          window.RUN_WEB_VERSION = window.RUN_WEB_VERSION || 'V3';
+        }
+      })();
+    </script>
     <!--
       静态壳层：仅负责文档元信息、#app 挂载点与 JS 就绪前的 bootstrap-loading。
       退出由 src/main.js 的 fadeOutBootstrapLoading（App.mounted）触发。

@@ -1228,6 +1228,11 @@ MAKO_TEMPLATE_DIR = [os.path.join(PROJECT_ROOT, directory) for directory in ["st
 
 VUE_INDEX = "index.html"
 
+# 前端运行版本：V2 / V3（忽略大小写，非法值回落 V3）
+# 可通过环境变量 BKAPP_RUN_WEB_VERSION 或 RUN_WEB_VERSION 覆盖
+_RUN_WEB_VERSION_RAW = (os.getenv("BKAPP_RUN_WEB_VERSION") or os.getenv("RUN_WEB_VERSION") or "V3").strip().upper()
+RUN_WEB_VERSION = "V2" if _RUN_WEB_VERSION_RAW == "V2" else "V3"
+
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
