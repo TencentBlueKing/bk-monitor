@@ -52,12 +52,15 @@ export async function loadMockConfig(configPath = DEFAULT_CONFIG) {
   const file = path.isAbsolute(configPath) ? configPath : path.resolve(MOCK_ROOT, configPath);
   const launch = launchFile().config || {};
   const raw = existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) : {};
+  const reservedMock = Boolean(process.env.AAFE_E2E_MOCK_DIR);
   return {
     baseUrl: normalizeBaseUrl(raw.baseUrl),
     baseUrlEnv: raw.baseUrlEnv || 'BKLOG_MOCK_BASE_URL',
-    defaultScene: launch.defaultScene || raw.defaultScene || 'retrieve-16176',
-    task: launch.task || raw.task || null,
-    scenes: { ...(raw.scenes || {}), ...(launch.scenes || {}) },
+    defaultScene: (reservedMock && raw.defaultScene) || launch.defaultScene || raw.defaultScene || 'retrieve-16176',
+    task: (reservedMock && raw.task) || launch.task || raw.task || null,
+    scenes: reservedMock
+      ? { ...(launch.scenes || {}), ...(raw.scenes || {}) }
+      : { ...(raw.scenes || {}), ...(launch.scenes || {}) },
     casesDir: casesDir(),
     caseDocsDir: caseDocsDir(),
     mockSource: MOCK_ROOT,

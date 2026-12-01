@@ -53,7 +53,7 @@ function usage() {
 function parseArgs(argv) {
   const filters = parseCaseFilters(argv);
   const out = {
-    scene: 'retrieve-16176',
+    scene: '',
     baseUrl: '',
     headed: false,
     webpack: true,
@@ -107,6 +107,7 @@ async function ensureWebpack(baseUrl) {
     cwd: WEB,
     env: {
       ...process.env,
+      TZ: process.env.TZ && process.env.TZ !== 'Etc/Unknown' ? process.env.TZ : 'Asia/Shanghai',
       BKLOG_E2E_DEV: '1',
       AAFE_E2E_PORT: process.env.AAFE_E2E_PORT || '',
       AAFE_E2E_PROXY_TARGET: process.env.AAFE_E2E_PROXY_TARGET || 'https://bklog.bkop.woa.com',
@@ -173,11 +174,12 @@ function withMockFixture(spec, fixtureImport) {
 }
 
 function renderPlaywrightConfig({ specsDir, reportDir, baseUrl, headed }) {
+  const slow = Boolean(process.env.AAFE_E2E_MOCK_DIR);
   const config = {
     testDir: specsDir,
     testMatch: '*.spec.mjs',
     outputDir: path.join(reportDir, 'artifacts'),
-    timeout: 60000,
+    timeout: slow ? 180000 : 60000,
     workers: 1,
     reporter: [
       ['list'],
@@ -186,8 +188,8 @@ function renderPlaywrightConfig({ specsDir, reportDir, baseUrl, headed }) {
     use: {
       baseURL: baseUrl,
       headless: !headed,
-      navigationTimeout: 30000,
-      actionTimeout: 20000,
+      navigationTimeout: slow ? 180000 : 30000,
+      actionTimeout: slow ? 45000 : 20000,
       screenshot: 'only-on-failure',
       trace: 'retain-on-failure',
       video: 'retain-on-failure',
@@ -323,6 +325,7 @@ async function main() {
       maxBuffer: 20 * 1024 * 1024,
       env: {
         ...process.env,
+        TZ: process.env.TZ && process.env.TZ !== 'Etc/Unknown' ? process.env.TZ : 'Asia/Shanghai',
         BKLOG_MOCK_SCENE: scene.scene,
         BKLOG_MOCK_BASE_URL: origin,
         AAFE_E2E_BASE_URL: pageBaseUrl,
