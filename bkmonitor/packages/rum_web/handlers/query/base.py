@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+import re
 from copy import deepcopy
 from functools import cached_property
 from typing import Any
@@ -70,6 +71,38 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
     }
 
     VIRTUAL_OPERATORS = {FilterOperator.EQUAL, FilterOperator.NOT_EQUAL}
+
+    #: 精确查询时忽略页面时间范围的 ID 字段
+    ID_FIELDS: tuple[str, ...] = ("span_id", "attributes.view.id", "attributes.session.id")
+    ID_VALUE_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+    @classmethod
+    def is_id_query(cls, filters: list[types.Filter] | None = None, query_string: str | None = "") -> bool:
+        """判断是否按保留期查询 SpanId、ViewId 或 SessionId。"""
+        for filter_item in filters or []:
+            values = filter_item["value"]
+            if (
+                filter_item["key"] in cls.ID_FIELDS
+                and filter_item.get("operator") == FilterOperator.EQUAL
+                and values
+                and all(cls.ID_VALUE_PATTERN.fullmatch(str(value)) for value in values)
+            ):
+                return True
+
+        if not query_string:
+            return False
+
+        # 参考 APM，在查询字符串中匹配带引号的 ID 条件。
+        fields = "|".join(map(re.escape, cls.ID_FIELDS))
+        if re.search(rf'(?<![\w.-])(?:{fields})\s*:\s*"{cls.ID_VALUE_PATTERN.pattern}"', query_string):
+            return True
+
+        # 兼容单条无引号的 ID 条件。
+        clause = query_string.strip()
+        if clause.startswith("(") and clause.endswith(")"):
+            clause = clause[1:-1]
+        field, _, value = clause.partition(":")
+        return field.strip() in cls.ID_FIELDS and cls.ID_VALUE_PATTERN.fullmatch(value.strip()) is not None
 
     @cached_property
     def virtual_fields(self) -> dict[str, VirtualField]:
@@ -169,6 +202,10 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         query_string: str = "",
         sort: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        if self.is_id_query(filters, query_string):
+            # 如果是 ID 精确查询，重置查询范围，默认使用应用数据过期时间。
+            start_time, end_time = None, None
+
         order_by = self.process_sort_fields(self.expand_sort_fields(sort or self.DEFAULT_SORT))
         queries = [q.order_by(*order_by) for q in self.get_queries(filters, query_string)]
         records = self._query_list(queries, start_time, end_time, offset, limit)
@@ -176,11 +213,15 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     def query_total(
         self,
-        start_time: int,
-        end_time: int,
+        start_time: int | None,
+        end_time: int | None,
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> int:
+        if self.is_id_query(filters, query_string):
+            # 与列表保持一致，避免分页总数与列表结果不符。
+            start_time, end_time = None, None
+
         queries: list[QueryConfigBuilder] = self.get_queries(filters, query_string, for_analysis=False)
         if self.MODE == RumQueryMode.SPAN.value:
             return self._query_total(queries, start_time, end_time)
@@ -188,13 +229,17 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     def query_time_series_config(
         self,
-        start_time: int,
-        end_time: int,
+        start_time: int | None,
+        end_time: int | None,
         interval: int,
         group_by: list[str],
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, Any]:
+        if self.is_id_query(filters, query_string):
+            # 与列表一致，使用应用数据保留期。
+            start_time, end_time = None, None
+
         field, method = (
             ("_index", "count") if self.MODE == RumQueryMode.SPAN.value else (self.RECORD_ID_FIELD, "distinct")
         )
@@ -216,6 +261,10 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         sort: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """按字段折叠后分页，每组返回排序后的第一条完整记录。"""
+        if self.is_id_query(filters, query_string):
+            # 如果是 ID 精确查询，重置查询范围，默认使用应用数据过期时间。
+            start_time, end_time = None, None
+
         order_by = self.process_sort_fields(self.expand_sort_fields(sort or self.DEFAULT_SORT))
         queries = [q.order_by(*order_by) for q in self.get_queries(filters, query_string)]
         return self._query_group_list(queries, start_time, end_time, group_field, offset, limit)
