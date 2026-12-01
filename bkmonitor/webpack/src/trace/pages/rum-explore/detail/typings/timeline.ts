@@ -71,12 +71,12 @@ export interface IRumTimelineRecord {
 
 /** timeline 接口返回结构 */
 export interface IRumTimelineResponse {
-  /** 耗时（微秒） */
+  /** 耗时（毫秒） */
   duration: number;
-  /** 结束时间（微秒），未结束时为 null */
+  /** 结束时间（毫秒），未结束时为 null */
   end_time: null | number;
   records: IRumTimelineRecord[];
-  /** 开始时间（微秒），缺失时为 null */
+  /** 开始时间（毫秒），缺失时为 null */
   start_time: null | number;
   tree: IRumTimelineNode[];
 }
