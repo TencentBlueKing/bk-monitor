@@ -353,6 +353,10 @@ export default defineComponent({
       >
         <span
           class={['left-btn', { disable: this.residentSettingTransferDisable }]}
+          v-bk-tooltips={{
+            content: this.residentSettingTransferDisabledReason,
+            disabled: !this.residentSettingTransferDisable || !this.residentSettingTransferDisabledReason,
+          }}
           onClick={this.handleShowSettingTransfer}
         >
           <span class='icon-monitor icon-shezhi1' />

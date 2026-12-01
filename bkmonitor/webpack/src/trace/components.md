@@ -365,6 +365,8 @@ export default defineComponent({
 | `isShowSearchBtn` | `boolean` | `true` | 是否显示最右侧搜索按钮 |
 | `defaultShowResidentBtn` | `boolean` | `false` | 进入时是否默认展开常驻设置 |
 | `defaultResidentSetting` | `string[]` | `[]` | 默认常驻设置显示字段集合 |
+| `residentSettingTransferDisable` | `boolean` | `false` | 是否禁用常驻筛选区的「设置筛选」入口 |
+| `residentSettingTransferDisabledReason` | `string` | `''` | 当 `residentSettingTransferDisable` 为 `true` 且文案非空时显示的悬停提示 |
 | `placeholder` | `string` | `快捷键 / ，可直接输入` | 输入占位文案 |
 | `isSingleMode` | `boolean` | `false` | 是否单模式（隐藏模式切换） |
 | `whereFormatter` | `(where: any[]) => INormalWhere[]` | 原样返回 | 外部 → 内部 格式化 |

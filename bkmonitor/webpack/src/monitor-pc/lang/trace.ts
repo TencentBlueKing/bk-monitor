@@ -154,7 +154,6 @@ export default {
   /** RUM 检索表格 */
   '页面 URL': 'Page URL',
   字段分析: 'Field analysis',
-  排序: 'Sort',
   省略方式: 'Ellipsis mode',
   /** RUM 检索详情 */
   '无匹配的 Span': 'No matching spans',
@@ -495,5 +494,5 @@ export default {
   'pprof 文件已生成，请查看浏览器下载列表': 'pprof file generated. Check your browser downloads.',
   '查看 Session': 'View Session',
   '查看 Trace': 'View Trace',
-  打开模拟页面: 'Open simulated page',
+  前往: 'Go to',
 };
