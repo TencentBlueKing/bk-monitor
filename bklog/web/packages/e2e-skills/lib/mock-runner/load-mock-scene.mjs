@@ -19,7 +19,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -142,10 +142,23 @@ export async function loadMockScene({ scene = 'retrieve-16176', baseUrl = '' } =
   }
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   const records = [];
-  for (const item of manifest.records || []) {
-    const file = path.join(sceneDir, item.file);
-    if (!existsSync(file)) continue;
-    records.push(JSON.parse(await readFile(file, 'utf8')));
+  const listed = Array.isArray(manifest.records) ? manifest.records : [];
+  if (listed.length) {
+    for (const item of listed) {
+      const file = path.join(sceneDir, item.file);
+      if (!existsSync(file)) continue;
+      records.push(JSON.parse(await readFile(file, 'utf8')));
+    }
+  } else {
+    // Older captures only drop JSON under responses/ without listing them in
+    // manifest.records. Scan that directory so scenes stay loadable.
+    const responsesDir = path.join(sceneDir, 'responses');
+    if (existsSync(responsesDir)) {
+      const files = (await readdir(responsesDir)).filter((name) => name.endsWith('.json')).sort();
+      for (const name of files) {
+        records.push(JSON.parse(await readFile(path.join(responsesDir, name), 'utf8')));
+      }
+    }
   }
   const entryUrl = toAbsoluteUrl(buildEntryUrl(manifest.entry, resolvedBaseUrl, 'relative'), resolvedBaseUrl);
   return {

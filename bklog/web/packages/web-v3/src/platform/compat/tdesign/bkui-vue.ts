@@ -315,7 +315,8 @@ function notify(theme: FeedbackTheme, options: FeedbackOptions = {}) {
     });
   }
   const zIndex = (window as unknown as { __bk_zIndex_manager?: { nextMessageZIndex?: () => number } }).__bk_zIndex_manager?.nextMessageZIndex?.();
-  return MessagePlugin[theme]({ content: contentOf(options), duration, zIndex });
+  const closeBtn = typeof options === 'object' ? options.dismissable !== false : true;
+  return MessagePlugin[theme]({ content: contentOf(options), closeBtn, duration, zIndex });
 }
 
 export const Message = Object.assign(
