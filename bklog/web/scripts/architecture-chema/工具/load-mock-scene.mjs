@@ -113,13 +113,33 @@ export function serializeMockBody(body) {
   return JSON.stringify(body);
 }
 
+export function resolveSceneDir(root, scene) {
+  if (path.isAbsolute(scene)) return scene;
+  const direct = path.join(root, scene);
+  const nested = path.join(root, 'scenes', scene);
+  if (existsSync(path.join(direct, 'manifest.json'))) return direct;
+  if (existsSync(path.join(nested, 'manifest.json'))) return nested;
+  return direct;
+}
+
+export function mockSceneMissingMessage(scene, sceneDir, root = MOCK_ROOT) {
+  const name = path.basename(String(scene || sceneDir));
+  return [
+    `mock scene missing: ${sceneDir}`,
+    'Write a desensitized scene outside Git, then rerun.',
+    `Expected manifest: ${path.join(root, name, 'manifest.json')}`,
+    `or ${path.join(root, 'scenes', name, 'manifest.json')}`,
+    `Hint: npm run e2e:capture:manage -- --scene=${name}`,
+  ].join('\n');
+}
+
 export async function loadMockScene({ scene = 'retrieve-16176', baseUrl = '' } = {}) {
   const config = await loadMockConfig();
   const resolvedBaseUrl = normalizeBaseUrl(baseUrl) || resolveE2eMockBaseUrl({ config });
-  const sceneDir = path.isAbsolute(scene) ? scene : path.join(MOCK_ROOT, scene);
+  const sceneDir = resolveSceneDir(MOCK_ROOT, scene);
   const manifestPath = path.join(sceneDir, 'manifest.json');
   if (!existsSync(manifestPath)) {
-    throw new Error(`mock scene missing: ${sceneDir}`);
+    throw new Error(mockSceneMissingMessage(scene, sceneDir));
   }
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   const records = [];
