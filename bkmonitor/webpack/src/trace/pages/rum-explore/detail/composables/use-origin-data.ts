@@ -30,7 +30,6 @@ import dayjs from 'dayjs';
 
 import { formatUnitValue } from '../../utils';
 import { ORIGIN_NESTED_KEYS, VITAL_METRIC_META } from '../constants';
-import { formatDuration } from '@/components/trace-view/utils/date';
 
 import type { IRumField } from '../../typings';
 import type { IRumOriginBlockVM, IRumOriginRowVM } from '../typings';
@@ -82,7 +81,7 @@ export function useOriginData(
       const unit = VITAL_METRIC_META[vitalMetric]?.unit ?? 'ms';
       /** cls 等无量纲指标不拼单位；其余指标原始值以毫秒存储 */
       if (!unit || valueType !== 'number' || !Number.isFinite(Number(value))) return value;
-      return formatDuration(Number(value), '', 2, 'ms');
+      return formatUnitValue(value, 'ms');
     };
 
     /** Span 块：顶层标量字段，嵌套字段各自有独立块 */

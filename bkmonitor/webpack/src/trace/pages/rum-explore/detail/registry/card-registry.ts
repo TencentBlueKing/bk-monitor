@@ -258,7 +258,7 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
     {
       label: t('交互类型'),
       value: capitalize(String(data['attributes.action.type'] ?? '')) || EMPTY_TEXT,
-      footer: [{ text: 'event.type' }],
+      footer: [{ text: 'action.type' }],
     },
   ],
 

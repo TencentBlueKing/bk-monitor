@@ -1256,7 +1256,6 @@ export default {
   搜索函数: 'Search function',
   结果预览: 'Result Preview',
   全部选项: 'All options',
-  事件数量: 'Events',
   方案描述: 'Solution Description',
   日期范围: 'Date Range',
   当前成员: 'Current Members',
@@ -2073,4 +2072,5 @@ export default {
   'Session 详情': 'Session Details',
   请求: 'Request',
   停留时长: 'duration',
+  省略方式: 'Omission method',
 };

@@ -158,11 +158,13 @@ export default defineComponent({
       series.map(item => ({
         ...item,
         name: item.alias || item.name,
+        areaStyle: {
+          opacity: 0.3,
+        },
         ...(item.color
           ? {
               color: item.color,
               itemStyle: { color: item.color },
-              areaStyle: {},
               lineStyle: { ...(item.lineStyle || {}), color: item.color },
             }
           : {}),
