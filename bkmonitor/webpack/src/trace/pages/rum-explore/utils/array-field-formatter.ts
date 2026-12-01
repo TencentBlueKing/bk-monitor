@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { formatDuration, formatTraceTableDate } from '../../../components/trace-view/utils/date';
+import { formatTraceTableDate } from '../../../components/trace-view/utils/date';
 import { TABLE_DEFAULT_CONFIG } from '../../trace-explore/components/trace-explore-table/constants';
 import { RumFieldDisplayEnum } from '../constants';
 import { formatUnitValue } from './unit-formatter';
@@ -70,7 +70,7 @@ export const formatFieldValue = (
     const number = Number(value);
     return String(vitalMetric).toLowerCase() === 'cls' || !Number.isFinite(number)
       ? String(value)
-      : formatDuration(number, '', 2, 'ms');
+      : formatUnitValue(number, 'ms');
   }
   switch (field?.field_display_type) {
     case RumFieldDisplayEnum.DATETIME:
@@ -78,7 +78,7 @@ export const formatFieldValue = (
     case RumFieldDisplayEnum.DURATION: {
       const number = Number(value);
       if (!Number.isFinite(number)) return String(value);
-      if (!unit || unit === 'ms' || unit === 'us') return formatDuration(number, '', 2, unit || 'us');
+      if (!unit || unit === 'ms' || unit === 'us') return formatUnitValue(number, unit || 'us');
       return formatUnitValue(number, unit);
     }
     default:

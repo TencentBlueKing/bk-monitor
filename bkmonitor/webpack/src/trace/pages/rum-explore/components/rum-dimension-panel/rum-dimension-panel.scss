@@ -40,13 +40,20 @@
     padding: 0 12px;
 
     .bk-input {
+      overflow: hidden;
       cursor: pointer;
       border-color: transparent;
+      border-radius: 2px;
 
       input,
       /* stylelint-disable-next-line selector-class-pattern */
       .bk-input--suffix-icon {
         background-color: #f0f1f5;
+      }
+
+      /* stylelint-disable-next-line selector-class-pattern */
+      .bk-input--text {
+        border-radius: 0;
       }
 
       &:hover {
