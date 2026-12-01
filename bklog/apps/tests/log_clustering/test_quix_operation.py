@@ -16,6 +16,7 @@ from apps.log_clustering.handlers.quix.operation import (
     POLL_INTERVAL_SECONDS,
     WAIT_TIMEOUT_SECONDS,
     QuixClusteringOperationRunner,
+    build_source_option,
 )
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
 from apps.log_search.models import LogIndexSet
@@ -42,6 +43,48 @@ ADOPTED_STATUS = {
     "errors": [],
 }
 STORAGE_CLUSTER_ID = 3
+
+
+class TestTransferAdaptorCleanMapping(TestCase):
+    def setUp(self):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+        self.time_field = builtin["time_field"]
+        self.fields = [*builtin["fields"], self.time_field]
+        self.source = {
+            "result_table": {"field_list": self.fields, "option": builtin["option"]},
+            "es_version": "7.10",
+            "es_storage_config": {"unique_field_list": ["serverIp"], "timezone": 0, "json_field_list": []},
+        }
+        self.collector = Mock(collector_scenario_id="row", etl_config="bk_log_text")
+        self.collector.get_bk_biz_id.return_value = 2
+
+    def test_clean_reads_historical_source_keys(self):
+        ip = next(field for field in self.fields if field["field_name"] == "serverIp")
+        ip["alias_name"] = "legacy_ip"
+        next(field for field in self.fields if field["field_name"] == "iterationIndex")["alias_name"] = ""
+        self.time_field["alias_name"] = "legacy_time"
+        self.fields.append(dict(ip, field_name="log", alias_name="legacy_text"))
+        option = build_source_option(self.collector, self.source)
+        assignments = {
+            (rule["input_id"], rule["output_id"]): rule["operator"]["key_index"]
+            for rule in option["clean_rules"]
+            if rule["operator"]["type"] == "assign"
+        }
+        self.assertEqual(assignments["json_data", "serverIp"], "legacy_ip")
+        self.assertEqual(assignments["iter_item", "iterationIndex"], "iterationIndex")
+        self.assertEqual(assignments["json_data", "dtEventTimeStamp"], "legacy_time")
+        self.assertEqual(assignments["iter_item", "log"], "legacy_text")
+        self.assertEqual(option["es_storage_config"]["unique_field_list"], ["serverIp"])
+
+    def test_default_time_unit_matches_metadata(self):
+        baseline = build_source_option(self.collector, self.source)
+        self.time_field["option"]["timestamp_unit"] = "s"
+        self.assertEqual(build_source_option(self.collector, self.source), baseline)
+        self.time_field["option"]["timestamp_unit"] = "ms"
+        with self.assertRaises(QuixClusteringConfigInvalidException):
+            build_source_option(self.collector, self.source)
 
 
 def create_enable_operation():

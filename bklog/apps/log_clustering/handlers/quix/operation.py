@@ -83,6 +83,11 @@ def build_source_option(collector: CollectorConfig, source: dict) -> dict:
     builtin = CollectorScenario.get_instance(collector.collector_scenario_id).get_built_in_config(
         source["es_version"], etl_config, storage_cluster_type=STORAGE_CLUSTER_TYPE
     )
+    # RT 字段名为 ES 输出，alias_name 为源键；flat_field 等位置标记仍由采集场景提供。
+    source_keys = {f["field_name"]: f.get("alias_name") or f["field_name"] for f in table["field_list"]}
+    for field in [*builtin["fields"], builtin["time_field"]]:
+        if field["field_name"] in source_keys:
+            field["alias_name"] = source_keys[field["field_name"]]
     builtin["option"]["es_unique_field_list"] = source["es_storage_config"]["unique_field_list"]
     generated = etl.get_result_table_config(
         fields,
@@ -94,15 +99,36 @@ def build_source_option(collector: CollectorConfig, source: dict) -> dict:
 
     def extraction(fields):
         keys = ("real_path", "time_zone", "time_format", "time_layout", "timestamp_unit", "default_function")
-        return {
-            field["field_name"]: tuple((field.get("option") or {}).get(key) for key in keys)
-            for field in fields
-            if any((field.get("option") or {}).get(key) is not None for key in keys)
-        }
+        result = {}
+        for field in fields:
+            option = dict(field.get("option") or {})
+            # metadata 比较 Consul 方向字段，此处比较 RT 方向的输出名。
+            if (
+                field["field_name"] == "dtEventTimeStamp"
+                and not option.get("real_path")
+                and not option.get("default_function")
+                and option.get("es_type") == "date"
+                and option.get("time_format") == "yyyy-MM-dd HH:mm:ss"
+                and option.get("time_zone") == 0
+                and option.get("timestamp_unit") is None
+            ):
+                option["timestamp_unit"] = "s"
+            if any(option.get(key) is not None for key in keys):
+                result[field["field_name"]] = tuple(option.get(key) for key in keys)
+        return result
 
     if extraction(generated["field_list"]) != extraction(table["field_list"]):
         raise QuixClusteringConfigInvalidException("Clean field extraction or timestamp configuration changed")
     option = generated["option"]["log_v4_data_link"]
+    # ETL 单独生成原文列的赋值；分隔、正则和 JSON 解析的输入仍取原清洗配置。
+    if source_keys.get("log", "data") != "data":
+        for rule in option["clean_rules"]:
+            if (
+                rule.get("input_id") == "iter_item"
+                and rule.get("output_id") == "log"
+                and rule["operator"]["type"] == "assign"
+            ):
+                rule["operator"]["key_index"] = source_keys["log"]
     option["es_storage_config"] = source["es_storage_config"]
     return option
 
