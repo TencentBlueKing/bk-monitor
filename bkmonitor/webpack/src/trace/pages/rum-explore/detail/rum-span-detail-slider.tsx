@@ -188,7 +188,9 @@ export default defineComponent({
 
     /** 标题栏的 ID 标签：按实际渲染视角（嵌套抽屉固定 Span）展示对应的字段名，会话沿用简短的 session_id */
     const recordIdLabel = computed(() => {
-      return getField(RUM_RECORD_ID_FIELD_MAP[detailMode.value])?.alias || '';
+      const fieldName = RUM_RECORD_ID_FIELD_MAP[detailMode.value];
+      const fallback = detailMode.value === RumModeEnum.SESSION ? 'session_id' : fieldName || 'span_id';
+      return getField(fieldName)?.alias || fallback;
     });
 
     /** 当前 Span 所属的 View，链路上下文按它查询 */

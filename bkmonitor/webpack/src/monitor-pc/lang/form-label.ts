@@ -2072,5 +2072,4 @@ export default {
   'Session 详情': 'Session Details',
   请求: 'Request',
   停留时长: 'duration',
-  省略方式: 'Omission method',
 };

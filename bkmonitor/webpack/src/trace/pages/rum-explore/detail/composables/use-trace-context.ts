@@ -262,7 +262,7 @@ export function useTraceContext({
     return t('{0}月{1}日 {2}', [startDate.month() + 1, startDate.date(), t(WEEKDAY_LABELS[startDate.day()])]);
   });
 
-  /** 时间轴总耗时（微秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
+  /** 时间轴总耗时（毫秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
   const duration = computed(() => {
     const rawDuration = timeline.value?.duration;
     if (rawDuration !== null && rawDuration !== undefined) {
@@ -276,7 +276,7 @@ export function useTraceContext({
     return Number.isFinite(diff) && diff > 0 ? diff : 0;
   });
 
-  const durationText = computed(() => (duration.value ? formatUnitValue(duration.value, 'us') : ''));
+  const durationText = computed(() => (duration.value ? formatUnitValue(duration.value, 'ms') : ''));
 
   /** 时间轴总时长：仅已结束（有 end_time）时展示结束横幅 */
   const endDurationText = computed(() => {
