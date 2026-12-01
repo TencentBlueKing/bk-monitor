@@ -1,5 +1,5 @@
 .retrieve-v2-index {
-  background-color: #f0f1f5;
+  background-color: var(--bklog-surface-component);
 
   &.scroll-y {
     height: calc(100vh - 52px);
@@ -11,7 +11,7 @@
     .sub-head {
       .box-favorites {
         width: 100%;
-        background-color: #fafbfd;
+        background-color: var(--bklog-surface-disabled);
 
         .collet-label {
           display: flex;
@@ -22,7 +22,7 @@
           .left-info {
             .collect-title {
               font-size: 14px;
-              color: #313238;
+              color: var(--bk-text-strong);
             }
 
             .collect-count {
@@ -34,10 +34,10 @@
 
               font-size: 12px;
               line-height: 16px;
-              color: #979ba5;
+              color: var(--bk-text-caption);
               text-align: center;
               letter-spacing: 0;
-              background: #f0f1f5;
+              background: var(--bklog-surface-component);
               border-radius: 8px;
             }
 
@@ -82,17 +82,17 @@
       height: 100%;
       padding-left: 8px;
       font-size: 14px;
-      color: #63656e;
+      color: var(--bk-text-body);
       cursor: pointer;
 
-      background: #ffffff;
+      background: var(--bklog-surface);
       box-shadow: 0 3px 4px 0 #4070cb0f;
     }
   }
 
   .retrieve-v2-body {
     display: flex;
-    background-color: #f0f1f5;
+    background-color: var(--bklog-surface-component);
 
     .retrieve-collect-index {
       position: relative;
@@ -109,7 +109,7 @@
     position: relative;
     width: calc(100% - var(--left-width));
     // padding-left: 8px;
-    background-color: #f4f7fa;
+    background-color: var(--bk-bg-page);
 
     &::after {
       position: absolute;
@@ -119,7 +119,7 @@
       z-index: var(--bklog-z-base);
       width: 8px;
       content: '';
-      background-color: #f4f7fa;
+      background-color: var(--bk-bg-page);
     }
 
     .retrieve-tab,

@@ -2,7 +2,7 @@
 .cluster-rule-dialog {
   .sample-box {
     margin-top: 8px;
-    color: #63656E;
+    color: var(--bk-text-body);
 
     .title {
       margin-bottom: 8px;
@@ -10,7 +10,7 @@
     }
 
     .wrapper {
-      background: #E1ECFF;
+      background: var(--bk-color-brand-06);
     }
 
     .hit {
@@ -19,7 +19,7 @@
     }
 
     .conflict {
-      border-bottom: 2px solid #EA3636;
+      border-bottom: 2px solid var(--bk-color-danger-02);
     }
 
     .sample-content {
@@ -29,15 +29,15 @@
       overflow-y: auto;
       word-break: break-all;
       white-space: pre-line;
-      background: #FFFFFF;
-      border: 1px solid #C4C6CC;
-      border-radius: 2px;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-form);
+      border-radius: var(--bklog-standard-control-radius);
     }
 
     .tips {
       margin-top: 4px;
       font-size: 12px;
-      color: #FF9C01;
+      color: var(--bk-color-warning-02);
 
       .icon-info-fill {
         margin-right: 5px;
@@ -107,7 +107,7 @@
             cursor: pointer;
 
             &:hover {
-              color: #3A84FF;
+              color: var(--bklog-brand-primary);
             }
           }
         }
@@ -121,7 +121,7 @@
         .icon {
           margin-left: 16px;
           font-size: 18px;
-          color: #C4C6CC;
+          color: var(--bk-text-disabled);
           cursor: pointer;
         }
       }

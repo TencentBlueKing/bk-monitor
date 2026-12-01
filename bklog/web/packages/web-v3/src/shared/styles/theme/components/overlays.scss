@@ -22,10 +22,39 @@
   --td-radius-large: var(--bklog-panel-radius);
 }
 
+:root :where(.t-dialog--default):not(.t-dialog__fullscreen, .bklog-info-box) {
+  box-sizing: border-box;
+  padding: var(--bklog-space-16) var(--bklog-space-24) 0;
+
+  > .t-dialog__header:not(.t-dialog__header--fullscreen) {
+    padding: 0;
+  }
+
+  > .t-dialog__body {
+    padding: var(--bklog-space-24) 0;
+  }
+
+  .t-form:not(.t-form-inline) {
+    .t-form__item {
+      margin-bottom: var(--bklog-space-24);
+
+      &:last-of-type {
+        margin-bottom: 0;
+      }
+    }
+
+    .t-form__label--top {
+      min-height: 0;
+      margin-bottom: calc(var(--bklog-space-4) + var(--bklog-space-2));
+    }
+  }
+}
+
 :root .t-dialog__header:not(.t-dialog__header--fullscreen) {
   font-size: var(--bklog-space-20);
   font-weight: 400;
   line-height: calc(var(--bklog-space-24) + var(--bklog-space-4));
+  color: var(--bk-text-strong);
 }
 
 :root .t-drawer__header {
@@ -182,14 +211,22 @@
 
 :root :where(.t-dialog--default) .t-dialog__header > .t-dialog__close {
   position: absolute;
-  inset-block-start: var(--bklog-space-8);
-  inset-inline-end: var(--bklog-space-8);
+  inset-block-start: var(--bklog-space-16);
+  inset-inline-end: var(--bklog-space-16);
   box-sizing: border-box;
-  width: var(--bklog-space-24);
-  height: var(--bklog-space-24);
+  width: var(--bklog-control-size-medium);
+  height: var(--bklog-control-size-medium);
   padding: 0;
   justify-content: center;
-  font-size: var(--bklog-space-16);
+  font-size: var(--bklog-space-24);
+  color: var(--bk-text-disabled);
+
+  .t-icon,
+  svg {
+    width: var(--bklog-space-24);
+    height: var(--bklog-space-24);
+    color: inherit;
+  }
 }
 
 :root .bklog-dialog-preview:not(.t-dialog__fullscreen) {
@@ -217,7 +254,7 @@
     box-sizing: border-box;
     width: auto;
     min-height: calc(2 * var(--bklog-space-24));
-    margin: 0 -32px -32px;
+    margin: 0 calc(-1 * var(--bklog-space-24)) 0;
     padding: 7px var(--bklog-space-24);
     text-align: right;
     background: var(--bklog-surface-disabled);

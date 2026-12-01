@@ -1,7 +1,7 @@
 .regex-preview-main {
   width: 952px;
   padding: 10px 24px 19px 15px;
-  background-color: #fff;
+  background-color: var(--bklog-surface);
 
   .header-main {
     width: 100%;
@@ -16,7 +16,7 @@
       right: -9px;
       top: 0;
       font-size: 20px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       cursor: pointer;
     }
   }
@@ -26,8 +26,8 @@
     min-height: 96px;
     max-height: 200px;
     overflow-y: auto;
-    background: #f5f7fa;
-    border-radius: 2px;
+    background: var(--bklog-surface-hover);
+    border-radius: var(--bklog-standard-control-radius);
     padding: 8px;
   }
 }

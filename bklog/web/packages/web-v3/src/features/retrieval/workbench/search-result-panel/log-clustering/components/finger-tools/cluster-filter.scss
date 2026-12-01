@@ -2,32 +2,32 @@
 .cluster-select-filter,
 .cluster-select-filter-trigger {
   border: none;
-  color: #313238;
+  color: var(--bk-text-strong);
   font-size: 12px;
   line-height: 16px;
 
   .filter-box {
     font-size: 12px;
     line-height: 16px;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .icon-funnel {
     font-size: 14px;
-    color: #c4c6cc;
+    color: var(--bk-text-disabled);
     cursor: pointer;
   }
 
   .is-active {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 }
 
 .cluster-select-filter-popover {
-  border: 1px solid #dcdee5;
-  border-radius: 2px;
+  border: 1px solid var(--bk-border-strong);
+  border-radius: var(--bklog-standard-control-radius);
   box-shadow: 0 2px 6px rgba(51, 60, 72, 0.1);
-  color: #63656e;
+  color: var(--bk-text-body);
   font-size: 12px;
 
   .cluster-filter-search {
@@ -38,14 +38,14 @@
       height: 33px;
       padding: 0 10px 0 7px;
       border: 0;
-      border-bottom: 1px solid var(--bklog-border-muted, #dcdee5);
+      border-bottom: 1px solid var(--bklog-border-muted, var(--bk-border-strong));
       border-radius: 0;
       box-shadow: none;
     }
 
     .t-input__prefix {
       margin-right: 8px;
-      color: var(--bklog-text-placeholder, #979ba5);
+      color: var(--bklog-text-placeholder, var(--bk-text-caption));
       font-size: var(--bklog-font-action, 14px);
     }
 
@@ -69,7 +69,7 @@
     cursor: pointer;
 
     &:hover {
-      background: #f4f6fa;
+      background: var(--bk-bg-page);
     }
   }
 
@@ -79,7 +79,7 @@
   }
 
   .bk-option:hover {
-    background: #f4f6fa;
+    background: var(--bk-bg-page);
   }
 
   .bk-select-extension {
@@ -100,7 +100,7 @@
   }
 
   .t-checkbox__label {
-    color: var(--bklog-text-secondary, #63656e);
+    color: var(--bklog-text-secondary, var(--bk-text-body));
     width: calc(100% - 20px);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -116,7 +116,7 @@
 
   .extension-box {
     padding: 12px 16px;
-    border-top: 1px solid #dcdee5;
+    border-top: 1px solid var(--bk-border-strong);
 
     .t-button {
       min-width: 64px;

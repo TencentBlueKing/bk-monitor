@@ -28,7 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
-import { computed, defineComponent, ref, nextTick, watch, onBeforeUnmount } from 'vue';
+import { computed, defineComponent, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue';
 
 import useElementEvent from '@/shared/composables/use-element-event';
 import useLocale from '@/shared/composables/use-locale';
@@ -79,7 +79,7 @@ export default defineComponent({
       width: '20px',
       height: '20px',
       borderRadius: '10px',
-      color: '#ffffff',
+      color: 'var(--bk-text-reverse)',
       fontSize: '14px',
       textAlign: 'center' as const,
       display: 'inline-flex' as const,
@@ -146,6 +146,18 @@ export default defineComponent({
         updateAiAssitantPosition();
       }
     };
+
+    const syncSearchBarHeight = () => {
+      const el = (searchBarRef.value as { $el?: HTMLElement } | HTMLElement | undefined)?.$el
+        ?? (searchBarRef.value as HTMLElement | undefined);
+      if (el instanceof HTMLElement) {
+        handleHeightChange(el.offsetHeight);
+      }
+    };
+
+    onMounted(() => {
+      nextTick(syncSearchBarHeight);
+    });
 
     /**
      * 处理 Tab 键切换模式

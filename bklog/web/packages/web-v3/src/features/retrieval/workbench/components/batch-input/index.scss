@@ -1,14 +1,14 @@
 .batch-input-dialog.t-dialog {
   padding: 0;
   border: 0;
-  color: var(--bklog-text-secondary, #63656e);
+  color: var(--bklog-text-secondary, var(--bk-text-body));
 
   .t-dialog__header {
     padding: var(--bklog-space-16) var(--bklog-space-24) var(--bklog-space-8);
   }
 
   .t-dialog__close {
-    color: var(--bklog-text-placeholder, #979ba5);
+    color: var(--bk-text-disabled);
   }
 
   .t-dialog__body {
@@ -43,7 +43,7 @@
 
   .batch-input-required {
     padding-left: 2px;
-    color: var(--bklog-status-error, #ea3636);
+    color: var(--bklog-status-error, var(--bk-color-danger-02));
   }
 
   .batch-input-textarea .t-textarea__inner {
@@ -52,7 +52,7 @@
     resize: none;
 
     &::placeholder {
-      color: var(--bklog-text-disabled, #c4c6cc);
+      color: var(--bklog-text-disabled, var(--bk-text-disabled));
     }
   }
 
@@ -76,15 +76,15 @@
 
   .batch-input-table {
     overflow: hidden;
-    border: 1px solid var(--bklog-border-muted, #dcdee5);
+    border: 1px solid var(--bklog-border-muted, var(--bk-border-strong));
     border-radius: var(--bklog-radius-control, 2px);
 
     th {
       height: 42px;
       padding: 0 16px;
       font-weight: 400;
-      color: var(--bklog-text-primary, #313238);
-      background: var(--bklog-surface-disabled, #fafbfd);
+      color: var(--bklog-text-primary, var(--bk-text-strong));
+      background: var(--bklog-surface-disabled);
     }
 
     td {

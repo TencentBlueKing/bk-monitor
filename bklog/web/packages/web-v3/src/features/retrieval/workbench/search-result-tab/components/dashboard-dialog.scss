@@ -18,8 +18,8 @@ q
     display: flex;
     flex-direction: column;
     min-height: 42px;
-    color: #313238;
-    border-bottom: 1px solid #f0f1f5;
+    color: var(--bk-text-strong);
+    border-bottom: 1px solid var(--bklog-surface-component);
 
     &-title {
       display: flex;
@@ -30,7 +30,7 @@ q
       .file-icon {
         margin: 0 12px 0 2px;
         font-size: 18px;
-        color: #a3c5fd;
+        color: var(--bk-color-brand-04);
       }
     }
 
@@ -40,9 +40,9 @@ q
       height: 32px;
       padding: 0 10px;
       margin: 0 0 2px 32px;
-      color: #63656e;
-      background: #f5f6fa;
-      border-radius: 2px;
+      color: var(--bk-text-body);
+      background: var(--bk-bg-page);
+      border-radius: var(--bklog-standard-control-radius);
 
       .group-child-name {
         flex: 1;
@@ -50,7 +50,7 @@ q
 
       .icon-check-1 {
         font-size: 24px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       &:nth-last-child(1) {
@@ -59,12 +59,12 @@ q
 
       &:hover {
         cursor: pointer;
-        background: #e1ecff;
+        background: var(--bk-color-brand-06);
       }
     }
 
     .dashboard-active {
-      background: #e1ecff;
+      background: var(--bk-color-brand-06);
     }
   }
 
@@ -72,8 +72,8 @@ q
     display: flex;
     align-items: center;
     padding-left: 4px;
-    color: #3a84ff;
-    border-bottom: 1px solid #f0f1f5;
+    color: var(--bklog-brand-primary);
+    border-bottom: 1px solid var(--bklog-surface-component);
 
     .icon-mc-add {
       font-size: 24px;
@@ -92,32 +92,32 @@ q
       height: 32px;
       margin-left: 2px;
       font-size: 24px;
-      background: #fff;
-      border: 1px solid #c4c6cc;
-      border-radius: 2px;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-form);
+      border-radius: var(--bklog-standard-control-radius);
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
         background: rgba(58, 132, 255, 0.06);
-        border-color: #3a84ff;
+        border-color: var(--bklog-brand-primary);
       }
     }
   }
 
   .group-input {
     height: 42px;
-    border-bottom: 1px solid #f0f1f5;
+    border-bottom: 1px solid var(--bklog-surface-component);
 
     :deep(.t-input__wrap) .control-icon {
-      color: var(--bklog-text-placeholder, #979ba5);
+      color: var(--bklog-text-placeholder, var(--bk-text-caption));
     }
   }
 
   .dashboard-input {
     margin-bottom: 2px;
     margin-left: 32px;
-    background: #f5f6fa;
+    background: var(--bk-bg-page);
   }
 }
 .dashboard-button-green{

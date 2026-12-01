@@ -10,12 +10,16 @@
     align-items: center;
     justify-content: space-between;
     height: 32px;
-    padding: 12px;
+    padding: var(--bklog-space-12) var(--bklog-space-16);
 
     .king-input {
       --td-bg-color-component: var(--bk-bg-strong);
       --td-bg-color-component-hover: var(--bk-bg-strong);
       width: 100%;
+
+      .t-input:not(.t-input--borderless) {
+        padding-inline: calc(var(--bklog-space-12) - var(--bklog-border-width));
+      }
 
       .t-input__inner {
         background-color: var(--bk-bg-strong);
@@ -102,7 +106,7 @@
     .t-tree__item {
       height: auto;
       min-height: 0;
-      padding-left: calc(var(--level) * 16px + 2px);
+      padding-left: calc(var(--level) * var(--bklog-space-16));
       line-height: normal;
 
       &:hover {
@@ -155,7 +159,7 @@
 
     .is-leaf {
       height: auto;
-      padding-left: calc(var(--level) * var(--padding) + 2px);
+      padding-left: calc(var(--level) * var(--padding, var(--bklog-space-16)));
       line-height: normal;
     }
 
@@ -244,7 +248,7 @@
       }
 
       .title {
-        padding: 0 12px;
+        padding: 0 var(--bklog-space-16);
         margin-bottom: 8px;
         font-size: 12px;
         font-weight: 500;

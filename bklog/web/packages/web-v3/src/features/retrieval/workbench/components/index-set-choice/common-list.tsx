@@ -27,8 +27,6 @@
 import { renderDropdownListSkeleton } from '@/shared/ui/loading/list-skeleton';
 
 import { computed, defineComponent, ref, type PropType } from 'vue';
-import { Empty as TEmpty } from 'tdesign-vue-next';
-
 import useLocale from '@/shared/composables/use-locale';
 
 import EllipsisTagList from '../../../../../shared/ui/ellipsis-tag-list/index';
@@ -179,7 +177,7 @@ export default defineComponent({
     const getBodyRender = () => {
       if (props.isLoading) return renderDropdownListSkeleton();
       if (props.list.length === 0) {
-        return <TEmpty type='empty' title={$t('暂无数据')} />;
+        return <bk-exception type='empty' scene='part' />;
       }
 
       return props.list.map((item) => listItemRender(item));

@@ -12,7 +12,7 @@
   // margin-bottom: 8px;
   min-height: 40px;
   background: var(--td-bg-color-container);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   box-shadow: var(--td-shadow-1);
 }
 
@@ -25,7 +25,7 @@
   height: 100%;
   min-height: 40px;
   background-color: var(--td-warning-color-light);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 
   &::after {
     position: absolute;
@@ -77,7 +77,7 @@
   height: 100%;
   padding: 4px 8px;
   margin-left: 4px;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 }
 
 .grep-cli-select {
@@ -106,7 +106,7 @@
   width: 100%;
   height: 28px;
   background: var(--td-bg-color-component);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 
   .grep-cli-search-input {
     flex: 1;
@@ -118,7 +118,7 @@
         line-height: 26px;
         background-color: transparent;
         border-color: var(--td-bg-color-component);
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
       }
     }
   }
@@ -167,7 +167,7 @@
     user-select: none;
     background: var(--td-bg-color-container);
     border: 1px solid var(--td-component-stroke);
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
     transition: all 0.2s ease;
 
     &:hover:not(.disabled) {
@@ -199,7 +199,7 @@
   align-items: center;
   padding: 6px;
   background: var(--td-bg-color-container-hover);
-  border-radius: 4px;
+  border-radius: var(--bklog-standard-control-radius);
 
   .grep-cli-search-input {
     flex: 1;
@@ -260,7 +260,7 @@
     cursor: pointer;
     background: var(--td-bg-color-component-hover);
     border: none;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
   }
 }
 
@@ -275,7 +275,7 @@
   gap: 4px;
   width: 100%;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   box-shadow: var(--td-shadow-1);
 }
 
@@ -313,7 +313,7 @@
   word-break: break-word;
   white-space: pre-wrap;
   background: var(--td-bg-color-container-hover);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   scroll-behavior: smooth;
 }
 
@@ -332,7 +332,7 @@
   font-size: 12px;
   color: var(--td-text-color-placeholder);
   background: var(--td-bg-color-component);
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 }
 
 .loading-spinner {
@@ -340,7 +340,7 @@
   height: 12px;
 
 
-  border-radius: 4px;
+  border-radius: var(--bklog-standard-control-radius);
   @include loading-shimmer;
 }
 

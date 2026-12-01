@@ -21,13 +21,13 @@
     top: 6px;
     font-size: 16px;
     .submit-icon {
-      color: #299e56;
+      color: var(--bk-color-success-01);
       font-weight: 500;
       margin-right: 10px;
       cursor: pointer;
     }
     .close-icon {
-      color: #e71818;
+      color: var(--bk-color-danger-01);
       font-weight: 500;
       cursor: pointer;
     }

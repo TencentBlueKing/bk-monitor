@@ -160,7 +160,7 @@
       @include flex-center();
 
       &:hover {
-        background: #eaf3ff;
+        background: var(--bk-color-brand-06);
       }
     }
 
@@ -171,7 +171,7 @@
       @include flex-center();
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
@@ -182,7 +182,7 @@
       @include flex-justify(left);
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
@@ -215,13 +215,13 @@
       cursor: pointer;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
     mark {
-      color: #313238;
-      background: #f0f1f5;
+      color: var(--bk-text-strong);
+      background: var(--bklog-surface-component);
     }
 
     &.is-inline {

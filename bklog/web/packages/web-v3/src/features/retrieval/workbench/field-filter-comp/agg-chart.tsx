@@ -185,7 +185,7 @@ export default class AggChart extends tsc<AggChartProps> {
   getCssVar(index: number) {
     return {
       '--bar-bg-color': this.colorList?.[index % this.colorList.length] || '#5AB8A8',
-      '--percent-text-color': this.colorList?.length ? '#979ba5' : '#5AB8A8',
+      '--percent-text-color': this.colorList?.length ? 'var(--bk-text-caption)' : '#5AB8A8',
     };
   }
 

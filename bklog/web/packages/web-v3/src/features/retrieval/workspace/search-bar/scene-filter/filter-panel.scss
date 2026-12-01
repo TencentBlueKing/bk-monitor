@@ -1,7 +1,7 @@
 @use '@/shared/ui/loading/shimmer' as *;
 
 .scene-filter-panel {
-  background: var(--td-bg-color-container);
+  background: transparent;
 
   .scene-filter-top {
     display: flex;
@@ -30,11 +30,11 @@
       padding: 0 2px;
       height: 40px;
       font-size: 11px;
-      color: var(--td-text-color-secondary);
+      color: var(--bk-text-body);
       cursor: pointer;
       border: none;
-      border-radius: 4px;
-      background: var(--td-bg-color-component);
+      border-radius: var(--bklog-standard-control-radius);
+      background: var(--bk-bg-strong);
       white-space: nowrap;
 
       .tab-icon {
@@ -58,7 +58,7 @@
       }
 
       &:hover:not(.is-active):not(.is-disabled) {
-        background: var(--td-bg-color-component-hover);
+        background: var(--bk-border-weak);
       }
     }
   }
@@ -110,7 +110,7 @@
     font-size: 16px;
     color: var(--td-text-color-secondary);
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     &:hover {
       color: var(--td-text-color-link);
@@ -177,7 +177,7 @@
         font-size: 12px;
         color: var(--td-text-color-link);
         cursor: pointer;
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
         line-height: 20px;
 
         &:hover {
@@ -261,7 +261,7 @@
             max-height: 300px;
             background: var(--td-bg-color-container);
             border: 1px solid var(--td-component-stroke);
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
             box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.1);
             list-style: none;
             margin: 0;
@@ -362,7 +362,7 @@
       display: flex;
       gap: 0;
       border: 1px solid var(--td-component-stroke);
-      border-radius: 2px;
+      border-radius: var(--bklog-standard-control-radius);
       min-height: 300px;
       max-height: 360px;
     }
@@ -498,7 +498,7 @@
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
 
         .operator-label {
           color: var(--td-text-color-secondary);

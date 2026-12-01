@@ -292,7 +292,7 @@
     &.is-custom-picker {
       height: 52px;
       padding-left: 17px;
-      border-left: 1px solid #f0f1f5;
+      border-left: 1px solid var(--bklog-surface-component);
     }
 
     .king-date-picker {
@@ -301,11 +301,11 @@
 
         :deep(.bk-date-picker-editor) {
           line-height: 30px;
-          background: #fff;
-          border-color: #fff;
+          background: var(--bklog-surface);
+          border-color: var(--bklog-surface);
 
           &.is-focus {
-            border-color: #3a84ff;
+            border-color: var(--bklog-brand-primary);
           }
         }
 
@@ -331,13 +331,13 @@
           .icon-clock {
             padding: 0 5px 0 17px;
             font-size: 14px;
-            color: #63656e;
+            color: var(--bk-text-body);
           }
 
           .icon-angle-down {
             margin: 0 10px;
             font-size: 22px;
-            color: #63656e;
+            color: var(--bk-text-body);
             transition: transform 0.3s;
 
             &.active {
@@ -353,15 +353,15 @@
             width: 1px;
             height: 14px;
             content: '';
-            background-color: #dcdee5;
+            background-color: var(--bk-border-strong);
           }
 
           &:hover {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
 
             .icon-clock,
             .icon-angle-down {
-              color: #3a84ff;
+              color: var(--bklog-brand-primary);
             }
           }
         }
@@ -384,13 +384,13 @@
 
     .custom-clock {
       font-size: 14px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .icon-angle-down {
       margin: 0 10px 0 0;
       font-size: 22px;
-      color: #63656e;
+      color: var(--bk-text-body);
       transition: transform 0.3s;
 
       &.active {
@@ -403,7 +403,7 @@
       .custom-clock,
       .icon-angle-down,
       :deep(.bk-date-picker-rel .bk-date-picker-editor) {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
   }

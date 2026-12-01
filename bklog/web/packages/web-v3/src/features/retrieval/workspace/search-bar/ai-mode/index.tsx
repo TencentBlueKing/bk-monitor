@@ -137,7 +137,7 @@ export default defineComponent({
       height: '20px',
       background: '#898EFF',
       borderRadius: '10px',
-      color: '#ffffff',
+      color: 'var(--bk-text-reverse)',
       fontSize: '14px',
       textAlign: 'center' as const,
       display: 'inline-flex' as const,

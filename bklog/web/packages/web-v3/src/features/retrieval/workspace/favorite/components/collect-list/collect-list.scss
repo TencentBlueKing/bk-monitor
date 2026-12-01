@@ -3,7 +3,7 @@
   height: calc(100% - 170px);
   padding: 12px 0 0 12px;
   overflow: auto;
-  background: #ebeef5;
+  background: var(--bk-border-weak);
 
   .collect-list-item {
     width: calc(100% - 5px);
@@ -22,7 +22,7 @@
 
       &:hover {
         color: var(--bklog-brand-primary);
-        background: #fff;
+        background: var(--bklog-surface);
         border-radius: 50%;
       }
     }
@@ -84,8 +84,8 @@
         &.is-active,
         &.is-menu-open {
           cursor: pointer;
-          background: #ffffff;
-          border-radius: 4px;
+          background: var(--bklog-surface);
+          border-radius: var(--bklog-standard-control-radius);
           box-shadow: 0 1px 2px 0 #00000014;
         }
 
@@ -164,7 +164,7 @@
 
     &.delete {
       color: var(--bk-color-danger-02);
-      border-top: 1px solid #eaebf0;
+      border-top: 1px solid var(--bklog-surface-component-hover);
     }
 
     &.no-border {
@@ -172,7 +172,7 @@
     }
 
     &:hover {
-      background: #f5f7fa;
+      background: var(--bklog-surface-hover);
     }
 
     .move-icon {
@@ -221,7 +221,7 @@
 .menu-move-group-popover {
   width: 280px;
   font-size: 12px;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
 
   .move-group-list {
     width: 100%;
@@ -235,7 +235,7 @@
       cursor: pointer;
 
       &:hover {
-        background: #f5f7fa;
+        background: var(--bklog-surface-hover);
       }
     }
   }
@@ -247,8 +247,8 @@
     line-height: 40px;
     text-align: center;
     cursor: pointer;
-    background: #fafbfd;
-    border-top: 1px solid #dcdee5;
+    background: var(--bklog-surface-disabled);
+    border-top: 1px solid var(--bk-border-strong);
     border-radius: 0 0 2px 2px;
 
     .add-new-group-item {

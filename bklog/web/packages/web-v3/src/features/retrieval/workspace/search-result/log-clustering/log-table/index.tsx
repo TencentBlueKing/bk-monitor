@@ -28,7 +28,7 @@ import { Loading as TLoading } from '@/shared/ui/loading/native';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { RadioGroup as TRadioGroup, Radio as TRadio } from 'tdesign-vue-next';
+import { Tabs as TTabs, TabPanel as TTabPanel } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { computed, defineComponent, inject, ref, watch, onMounted, onBeforeUnmount, shallowRef, markRaw } from 'vue';
 
@@ -733,14 +733,23 @@ export default defineComponent({
         ref={rootElement}
       >
         {props.requestData?.group_by.length > 0 && (
-          <TRadioGroup
+          <TTabs
             class='display-type-main'
+            data-bklog-tab-variant='page'
             value={displayType.value}
-            onChange={(value) => { if (typeof value === 'string') (handleDisplayTypeChange)(value); }}
+            onChange={(value) => {
+              if (typeof value === 'string') handleDisplayTypeChange(value);
+            }}
           >
-            <TRadio value='flatten'>{t('平铺模式')}</TRadio>
-            <TRadio value='group'>{t('分组模式')}</TRadio>
-          </TRadioGroup>
+            <TTabPanel
+              value='flatten'
+              label={t('平铺模式')}
+            />
+            <TTabPanel
+              value='group'
+              label={t('分组模式')}
+            />
+          </TTabs>
         )}
         <main-header
           class='bklog-fill-offset-x'
@@ -776,7 +785,6 @@ export default defineComponent({
               [
                 <ContentTable
                   ref={tablesRef}
-                  class='bklog-fill-offset-x'
                   tableList={tableList.value}
                   widthList={widthList.value}
                   displayMode={displayType.value}

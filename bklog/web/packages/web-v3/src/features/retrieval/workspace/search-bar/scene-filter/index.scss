@@ -1,30 +1,32 @@
 .scene-filter-root {
+  // Keep this wrapper out of the box tree so `.scene-search-sticky`
+  // can stick against `.v3-bklog-content`, not the short filter card.
   display: contents;
 }
 
 .scene-filter-panel-section {
-  margin: 0 8px;
-  padding: 12px;
-  background: #fff;
-  border-radius: 4px;
+  margin: 0 var(--bklog-space-8);
+  padding: var(--bklog-space-12);
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0 0;
 }
 
 // 搜索框吸顶区块
 .scene-search-sticky {
   position: sticky;
-  top: 52px;
+  top: 0;
   z-index: var(--bklog-z-page-top);
-  background: #fff;
+  background: var(--bklog-surface);
   display: flex;
   flex-direction: column;
   margin: 0 var(--bklog-space-8);
-  padding: 0 12px;
-  border-radius: 4px;
+  padding: 0 var(--bklog-space-12) var(--bklog-space-8);
+  border-radius: 0 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius);
 
   .is-sticky-top & {
     margin: 0;
-    border-start-start-radius: 0;
-    border-start-end-radius: 0;
+    border-radius: 0;
+    box-shadow: var(--bklog-notification-shadow);
 
     .fix-search-bar {
       width: 100%;
@@ -36,11 +38,13 @@
   }
 
   .v3-search-bar-root {
+    position: relative;
     margin: 0;
   }
 
   .fix-search-bar {
-    width: calc(100vw - var(--left-collection-width) - 44px);
+    width: 100%;
+    max-width: 100%;
   }
 
   // ---- 条件变更提示条 ----
@@ -63,7 +67,7 @@
 
     .query-hint-icon {
       font-size: 14px;
-      color: #ff9c01;
+      color: var(--bk-color-warning-02);
       flex-shrink: 0;
     }
 
@@ -100,12 +104,7 @@
 }
 
 .scene-search-sticky-spacer {
-  margin: 0 8px;
-  height: 12px;
-  background-color: #fff;
-  opacity: 1;
-}
-
-.is-sticky-top .scene-search-sticky-spacer {
-  opacity: 0;
+  height: 0;
+  margin: 0;
+  overflow: hidden;
 }

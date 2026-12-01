@@ -2,7 +2,7 @@
 @use '@/shared/styles/mixins/flex.scss' as *;
 
 .filed-item {
-  padding: 0px 12px 0px 0px;
+  padding: 0 var(--bklog-space-16) 0 0;
 
   .hidden-icon {
     &.bklog-drag-dots {
@@ -13,8 +13,9 @@
   .bklog-drag-dots-box {
     display: flex;
     align-items: center;
-    width: 12px;
-    min-width: 12px;
+    justify-content: center;
+    width: var(--bklog-space-16);
+    min-width: var(--bklog-space-16);
     height: 16px;
 
     .bklog-drag-dots {
@@ -49,7 +50,7 @@
     padding: 6px 0;
     line-height: 16px;
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: var(--bklog-standard-control-radius);
 
     > div {
       > span {
@@ -107,7 +108,7 @@
       margin: 0 4px 0 0;
       font-size: 14px;
       background: var(--td-component-stroke);
-      border-radius: 2px;
+      border-radius: var(--bklog-standard-control-radius);
     }
 
     .bklog-field-icon {
@@ -191,7 +192,7 @@
         width: 20px;
         height: 20px;
 
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
 
         @include flex-center();
 

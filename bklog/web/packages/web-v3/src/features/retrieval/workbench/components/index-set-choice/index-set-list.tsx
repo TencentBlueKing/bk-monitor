@@ -28,7 +28,6 @@ import { renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import {
   Checkbox as TCheckbox,
   Input as TInput,
-  Empty as TEmpty,
   Form as TForm,
   FormItem as TFormItem,
 } from 'tdesign-vue-next';
@@ -532,10 +531,10 @@ export default defineComponent({
         const type = props.list.length ? 'search-empty' : 'empty';
         return (
           <div class='bklog-v3-index-set-list'>
-            <TEmpty
+            <bk-exception
               style='margin-top: 50px'
-              type='empty'
-              title={type === 'search-empty' ? $t('bk.exception.searchEmpty') : $t('暂无数据')}
+              scene='part'
+              type={type}
             />
           </div>
         );

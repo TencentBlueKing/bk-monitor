@@ -237,7 +237,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
   };
 
   const getFieldIconColor = type => {
-    return fieldTypeMap.value?.[type] ? fieldTypeMap.value?.[type]?.color : '#EAEBF0';
+    return fieldTypeMap.value?.[type] ? fieldTypeMap.value?.[type]?.color : 'var(--bklog-surface-component-hover)';
   };
 
   const getFieldIconTextColor = type => {

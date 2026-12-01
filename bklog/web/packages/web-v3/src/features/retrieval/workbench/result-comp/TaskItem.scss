@@ -3,8 +3,8 @@
 .task-item-wrapper {
   width: 240px;
   padding: 0 16px;
-  background-color: #fff;
-  border-radius: 2px;
+  background-color: var(--bklog-surface);
+  border-radius: var(--bklog-standard-control-radius);
 
   .task-header {
     display: flex;
@@ -15,7 +15,7 @@
     .task-id {
       font-size: 12px;
       font-weight: 500;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .task-status-area {

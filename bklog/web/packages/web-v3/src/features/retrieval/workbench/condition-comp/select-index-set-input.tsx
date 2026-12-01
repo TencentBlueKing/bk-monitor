@@ -153,7 +153,7 @@ export default class SelectIndexSetInput extends tsc<{ selectedItemList: IndexSe
               class='bk-select-name'
               v-log-overflow-tips={{ placement: 'right' }}
             >
-              <span style={{ color: '#313238', fontSize: '14px' }}>{(this.selectedItem as any).indexName}</span>
+              <span style={{ color: 'var(--bk-text-strong)', fontSize: '14px' }}>{(this.selectedItem as any).indexName}</span>
               <span style='color: #757880;'>{(this.selectedItem as any).lightenName}</span>
               <span
                 style={{

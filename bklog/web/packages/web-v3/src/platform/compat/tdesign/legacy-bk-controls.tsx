@@ -44,7 +44,6 @@ import {
   type DatePickerProps,
   type PopupProps,
 } from 'tdesign-vue-next';
-import forbiddenIllustration from '@/shared/assets/exception/403.svg';
 import BkSearchSelect from '@/shared/ui/bk-search-select';
 import BkTagInput from '@/shared/ui/bk-tag-input';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
@@ -410,7 +409,7 @@ const BkSelect = defineComponent({
       clearable: props.clearable,
       disabled: props.disabled,
       loading: props.loading,
-      placeholder: props.placeholder,
+      placeholder: props.placeholder || undefined,
       options: optionNodes(flattenNodes(slots.default?.())),
       popupProps: {
         ...((attrs.popupProps ?? attrs['popup-props']) as Record<string, unknown> | undefined),
@@ -498,6 +497,7 @@ const BkForm = defineComponent({
       labelAlign: props.formType === 'vertical' ? 'top' : (attrs.labelAlign ?? attrs['label-align'] ?? 'right'),
       labelWidth: props.formType === 'vertical' ? undefined : props.labelWidth,
       layout: props.formType === 'inline' ? 'inline' : (attrs.layout ?? 'vertical'),
+      requiredMarkPosition: (attrs.requiredMarkPosition ?? attrs['required-mark-position'] ?? 'right') as 'left' | 'right',
     }, slots);
   },
 });
@@ -1000,6 +1000,7 @@ const BkException = defineComponent({
       const title = hasContent
         ? h('div', { class: ['bk-exception-text', `${scene}-text`] }, content)
         : translate(BK_EXCEPTION_TEXT[props.type] || BK_EXCEPTION_TEXT.empty);
+      const imageSrc = BK_EXCEPTION_IMAGE[props.type] || empty;
       return h(
         Empty,
         {
@@ -1011,25 +1012,12 @@ const BkException = defineComponent({
         },
         {
           title: () => title,
-          ...(props.type === '403'
-            ? {
-                image: () => h('img', {
-                  src: forbiddenIllustration,
-                  alt: '',
-                  style: {
-                    display: 'block',
-                    maxWidth: '100%',
-                    width: scene === 'page'
-                      ? 'var(--bklog-exception-image-width, 440px)'
-                      : 'var(--bklog-exception-image-part-width, 220px)',
-                    height: scene === 'page'
-                      ? 'var(--bklog-exception-image-height, 200px)'
-                      : 'var(--bklog-exception-image-part-height, 100px)',
-                    objectFit: 'contain',
-                  },
-                }),
-              }
-            : {}),
+          image: () =>
+            h('img', {
+              src: imageSrc,
+              class: 'exception-image',
+              alt: '',
+            }),
         },
       );
     };

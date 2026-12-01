@@ -72,6 +72,8 @@
 
 // TagInput and multi-select TagInput share the outlined input padding and compact chip styling.
 :root .t-tag-input.t-is-empty:not(:has(> .t-input > .t-input__prefix:not(:empty))) > .t-input > .t-input__inner {
+  width: 100%;
+  min-width: 0;
   margin-inline-start: 0;
 }
 

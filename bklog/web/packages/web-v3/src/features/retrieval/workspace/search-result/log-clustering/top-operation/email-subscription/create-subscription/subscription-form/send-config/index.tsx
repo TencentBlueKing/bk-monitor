@@ -525,10 +525,10 @@ export default defineComponent({
                 {formData.value.subscriber_type === 'others' && (
                   <span style='margin-left: 10px;'>
                     <i
-                      style='margin-right: 10px; color: #EA3636; font-size: 14px;'
+                      style='margin-right: 10px; color: var(--bk-color-danger-02); font-size: 14px;'
                       class='bklog-icon bklog-info-fill'
                     ></i>
-                    <span style='color: #63656E; font-size: 12px;'>{t('给他人订阅需要经过管理员审批')}</span>
+                    <span style='color: var(--bk-text-body); font-size: 12px;'>{t('给他人订阅需要经过管理员审批')}</span>
                   </span>
                 )}
               </div>
@@ -823,7 +823,7 @@ export default defineComponent({
                   handleTimeRangeChange([timerange.value.start, timerange.value.end]);
                 }}
               ></bk-date-picker>
-              <span style='padding:0 6px;color:#4D4F56;font-size:12px'>~</span>
+              <span style='padding:0 6px;color:var(--bk-text-body);font-size:12px'>~</span>
               <bk-date-picker
                 ref={effectiveEndRef}
                 style='width: 227px;'
