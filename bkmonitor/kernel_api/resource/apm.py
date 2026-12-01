@@ -10,7 +10,6 @@ specific language governing permissions and limitations under the License.
 
 import logging
 import time
-from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -33,7 +32,13 @@ from apm_web.profile.active_collection.constants import (
     PROCESS_SELECTOR_TYPE_CHOICES,
     SCHEDULE_TYPE_CHOICES,
 )
-from apm_web.profile.active_collection.serializers import EventListRequestSerializer
+from apm_web.profile.active_collection.serializers import (
+    EventListRequestSerializer,
+    PlannedTaskSubmitRequestSerializer,
+    ProcessPreviewRequestSerializer,
+    TaskEditRequestSerializer,
+    TaskSubmitRequestSerializer,
+)
 from apm_web.profile.constants import DEFAULT_EXPORT_FORMAT, EBPF_PROFILING_APP_PREFIX, PROFILE_MCP_EXPORT_PATH
 from apm_web.profile.file_handler import ProfilingFileHandler
 from apm_web.profile.resources import (
@@ -44,9 +49,12 @@ from apm_web.profile.resources import (
 )
 from apm_web.profile.serializers import ProfileQueryExportSerializer
 from apm_web.trace.resources import ListTraceViewConfigResource, ListFlattenSpanResource
+from bkmonitor.iam import ActionEnum, Permission
+from bkmonitor.utils.request import get_request
 from core.drf_resource import api
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.serializers.mixins import TimeSpanValidationPassThroughSerializer
+from kernel_api.unified_mcp.permissions import _principal
 
 logger = logging.getLogger(__name__)
 
@@ -424,13 +432,12 @@ def resolve_target_nodes(bk_biz_id, ips=None, bk_host_ids=None):
                 nodes[bk_host_id] = (_host_ips(hosts[bk_host_id]) or [""])[0]
 
     if ips:
-        candidates = defaultdict(dict)
-        for host in api.cmdb.get_host_by_ip(bk_biz_id=bk_biz_id, ips=[{"ip": ip} for ip in ips]):
-            for ip in _host_ips(host):
-                candidates[ip][host.bk_host_id] = host
+        # CMDB 返回主机前只保留第一个内网 IPv4 / IPv6，多 IP 主机按其他地址查到后看不出命中的是哪个；
+        # 按 IP 逐个查询，每次返回的主机都命中该 IP，多台即为不同云区域的同 IP 主机
+        results = api.cmdb.get_host_by_ip.bulk_request([{"bk_biz_id": bk_biz_id, "ips": [{"ip": ip}]} for ip in ips])
         missing, ambiguous = [], []
-        for ip in ips:
-            hosts = candidates.get(ip, {})
+        for ip, matched in zip(ips, results):
+            hosts = {host.bk_host_id: host for host in matched or []}
             if not hosts:
                 missing.append(ip)
             elif len(hosts) > 1:
@@ -623,6 +630,12 @@ class ExecutionKeySerializer(serializers.Serializer):
     scheduled_at = serializers.IntegerField(label="执行计划时间")
     task_id = serializers.IntegerField(label="任务 ID", required=False)
 
+    def validate_scheduled_at(self, value):
+        # 执行定位键必须原样使用毫秒值，秒级值换算后也可能对不上同一毫秒内的执行
+        if value < MILLISECOND_TIMESTAMP_THRESHOLD:
+            raise serializers.ValidationError(_("scheduled_at 是毫秒执行定位键，请原样传前序工具返回的值"))
+        return value
+
 
 class TaskKeySerializer(serializers.Serializer):
     bk_biz_id = serializers.IntegerField(label="业务 ID")
@@ -638,11 +651,62 @@ class EventListSerializer(EventListRequestSerializer):
         label="每页数量", min_value=1, max_value=LIST_MAX_LIMIT, default=LIST_DEFAULT_LIMIT
     )
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # limit 只限制返回行数，底层仍按整个时间窗查询和计数，与其他 MCP 查询共用跨度上限
+        max_span_seconds = settings.MCP_MAX_TIME_SPAN_SECONDS
+        if attrs["end_time"] - attrs["start_time"] > max_span_seconds * 1000:
+            raise serializers.ValidationError(
+                {
+                    "time_span": _("查询时间跨度不能超过 {} 秒（{} 小时），请缩短时间范围").format(
+                        max_span_seconds, max_span_seconds // 3600
+                    )
+                }
+            )
+        return attrs
+
+
+# -------------------- 鉴权 -------------------- #
+
+
+class ActiveProfilingMCPMixin:
+    """与拨测、指标采集 MCP 一致：Resource 自身校验网关用户、租户与业务，
+    未经 MCP 权限链放行（legacy / native）时按业务检查本工具的 MCP 动作；写操作要求用户确认"""
+
+    mcp_action_id = ActionEnum.USING_APM_MCP.id
+    requires_confirmation = False
+
+    def validate_request_data(self, request_data):
+        bk_biz_id = serializers.IntegerField().run_validation(request_data.get("bk_biz_id"))
+        if not bk_biz_id:
+            raise ValidationError({"bk_biz_id": "A concrete business is required."})
+        request = get_request(peaceful=True)
+        user = _principal(request, bk_biz_id)
+        if getattr(request, "mcp_permission_source", "none") not in {"legacy", "native"}:
+            permission = Permission(user.username, bk_tenant_id=user.tenant_id)
+            permission.skip_check = False
+            permission.is_allowed_by_biz(bk_biz_id, self.mcp_action_id, raise_exception=True)
+        if self.requires_confirmation and request_data.get("confirm") is not True:
+            raise ValidationError({"confirm": _("用户确认后必须传 true")})
+        return super().validate_request_data(request_data)
+
+
+class ActiveProfilingCollectMCPMixin(ActiveProfilingMCPMixin):
+    """会在主机上执行作业或下发计划的写操作，使用独立的管理权限"""
+
+    mcp_action_id = ActionEnum.USING_PROFILING_COLLECT_MCP.id
+    requires_confirmation = True
+
+
+def validate_page_request(serializer_class, payload):
+    """在 MCP 边界先用页面序列化器校验：页面 Resource 校验失败会被包装成 500，这里按 400 返回字段原因"""
+    serializer_class(data=payload).is_valid(raise_exception=True)
+
 
 # -------------------- 查询 -------------------- #
 
 
-class GetActiveProfilingConfigResource(Resource):
+class GetActiveProfilingConfigResource(ActiveProfilingMCPMixin, Resource):
     """业务是否已开通主动采集，以及表单默认参数与枚举"""
 
     class RequestSerializer(serializers.Serializer):
@@ -652,7 +716,7 @@ class GetActiveProfilingConfigResource(Resource):
         return active_collection.ActiveProfilingMetaConfigResource().request(**validated_request_data)
 
 
-class ListActiveProfilingPlansResource(Resource):
+class ListActiveProfilingPlansResource(ActiveProfilingMCPMixin, Resource):
     """指定时间 / 周期计划列表，含完整采集配置"""
 
     class RequestSerializer(serializers.Serializer):
@@ -666,18 +730,21 @@ class ListActiveProfilingPlansResource(Resource):
         return strip_display_columns(active_collection.ListTasksResource().request(**validated_request_data))
 
 
-class _EventListResource(Resource):
+class _EventListResource(ActiveProfilingMCPMixin, Resource):
     RequestSerializer = EventListSerializer
     web_resource_class = None
 
     def perform_request(self, validated_request_data):
-        data = self.web_resource_class().request(**validated_request_data)["data"]
+        result = self.web_resource_class().request(**validated_request_data)
+        data, total = result["data"], result.get("total")
+        offset, limit = validated_request_data["offset"], validated_request_data["limit"]
         return {
             "items": data,
-            "offset": validated_request_data["offset"],
-            "limit": validated_request_data["limit"],
-            # 页面按滚动加载，没有总数；取满一页说明可能还有下一页
-            "has_more": len(data) >= validated_request_data["limit"],
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            # 有总数时按总数判断；总数未知时取满一页说明可能还有下一页
+            "has_more": offset + len(data) < total if total is not None else len(data) >= limit,
         }
 
 
@@ -693,7 +760,7 @@ class SearchActiveProfilingHostExecutionsResource(_EventListResource):
     web_resource_class = active_collection.QueryHostsResource
 
 
-class GetActiveProfilingExecutionResource(Resource):
+class GetActiveProfilingExecutionResource(ActiveProfilingMCPMixin, Resource):
     """单次执行详情及全部主机的状态、失败原因"""
 
     RequestSerializer = ExecutionKeySerializer
@@ -770,7 +837,7 @@ def select_data_type(data_types, requested):
     return data_type
 
 
-class QueryActiveProfilingResultResource(Resource):
+class QueryActiveProfilingResultResource(ActiveProfilingMCPMixin, Resource):
     """单台主机一次采集的函数 TopN：取数复用页面结果接口的表格视图，按 self 或 total 排序截断"""
 
     class RequestSerializer(ResultLocatorSerializer):
@@ -834,7 +901,7 @@ class QueryActiveProfilingResultResource(Resource):
         }
 
 
-class ExportActiveProfilingResultResource(Resource):
+class ExportActiveProfilingResultResource(ActiveProfilingMCPMixin, Resource):
     """导出单台主机一次采集的 pprof：样本定位与打包复用页面的结果导出，
     上传私有制品库与签发限时下载链接复用持续 Profiling 的 pprof 导出"""
 
@@ -875,7 +942,7 @@ class ExportActiveProfilingResultResource(Resource):
 # -------------------- 采集 -------------------- #
 
 
-class PreviewActiveProfilingProcessesResource(Resource):
+class PreviewActiveProfilingProcessesResource(ActiveProfilingCollectMCPMixin, Resource):
     """通过作业平台在目标主机上执行匹配脚本，预览进程选择器命中的进程"""
 
     class RequestSerializer(TargetHostsSerializerMixin):
@@ -889,16 +956,18 @@ class PreviewActiveProfilingProcessesResource(Resource):
         )
         if len(nodes) > PROCESS_PREVIEW_MAX_HOSTS:
             raise ValidationError({"ips": _("预览主机数不能超过 {} 台").format(PROCESS_PREVIEW_MAX_HOSTS)})
+        payload = {
+            "bk_biz_id": bk_biz_id,
+            "target_config": build_target_config(nodes),
+            "process_selector": validated_request_data["process_selector"],
+        }
+        validate_page_request(ProcessPreviewRequestSerializer, payload)
         with user_facing_errors():
-            result = active_collection.PreviewProcessesResource().request(
-                bk_biz_id=bk_biz_id,
-                target_config=build_target_config(nodes),
-                process_selector=validated_request_data["process_selector"],
-            )
+            result = active_collection.PreviewProcessesResource().request(**payload)
         return {"processes": result["data"]}
 
 
-class _TaskSubmitResource(Resource):
+class _TaskSubmitResource(ActiveProfilingCollectMCPMixin, Resource):
     @staticmethod
     def build_payload(validated_request_data, nodes, schedule, name):
         collection_type = validated_request_data["collection_type"]
@@ -944,7 +1013,9 @@ class StartActiveProfilingResource(_TaskSubmitResource):
         )
         schedule = {"type": "immediate", "timezone": timezone.get_current_timezone_name(), "execute_at": scheduled_at}
         payload = self.build_payload(validated_request_data, nodes, schedule, name)
-        active_collection.SubmitTaskResource().request(**payload)
+        validate_page_request(TaskSubmitRequestSerializer, payload)
+        with user_facing_errors():
+            active_collection.SubmitTaskResource().request(**payload)
         return {
             "schedule_type": "immediate",
             "scheduled_at": scheduled_at,
@@ -972,18 +1043,23 @@ class CreateActiveProfilingPlanResource(_TaskSubmitResource):
             build_planned_schedule(validated_request_data["schedule"]),
             validated_request_data["name"],
         )
-        active_collection.SubmitTaskResource().request(**payload)
+        validate_page_request(PlannedTaskSubmitRequestSerializer, payload)
+        with user_facing_errors():
+            active_collection.SubmitTaskResource().request(**payload)
         # 提交接口不返回计划 ID，任务名在业务内唯一，按名称回查
         task = find_task(payload["bk_biz_id"], name=payload["name"])
-        return {
+        result = {
             "task_id": task["task_id"] if task else None,
             "deployment_status": task["deployment_status"] if task else None,
             **{key: value for key, value in payload.items() if key != "bk_biz_id"},
             "hosts": nodes,
         }
+        if task is None:
+            result["message"] = _("计划已提交，但未能回查到计划 ID，请用 list_active_profiling_plans 按名称查询")
+        return result
 
 
-class UpdateActiveProfilingPlanResource(Resource):
+class UpdateActiveProfilingPlanResource(ActiveProfilingCollectMCPMixin, Resource):
     """修改计划：未传的字段沿用原计划，采集参数与资源保护参数按字段覆盖"""
 
     class RequestSerializer(CollectionConfigSerializerMixin, TaskKeySerializer):
@@ -1033,11 +1109,13 @@ class UpdateActiveProfilingPlanResource(Resource):
             elif task["process_selector"]:
                 payload["process_selector"] = task["process_selector"]
 
-        active_collection.EditTaskResource().request(**payload)
+        validate_page_request(TaskEditRequestSerializer, payload)
+        with user_facing_errors():
+            active_collection.EditTaskResource().request(**payload)
         return {key: value for key, value in payload.items() if key != "bk_biz_id"}
 
 
-class SwitchActiveProfilingPlanResource(Resource):
+class SwitchActiveProfilingPlanResource(ActiveProfilingCollectMCPMixin, Resource):
     """启用或停用计划"""
 
     class RequestSerializer(TaskKeySerializer):
@@ -1051,7 +1129,7 @@ class SwitchActiveProfilingPlanResource(Resource):
         return {"task_id": validated_request_data["task_id"], "enabled": validated_request_data["enabled"]}
 
 
-class DeleteActiveProfilingPlanResource(Resource):
+class DeleteActiveProfilingPlanResource(ActiveProfilingCollectMCPMixin, Resource):
     """删除计划，删除前必须先停用"""
 
     RequestSerializer = TaskKeySerializer
@@ -1064,7 +1142,7 @@ class DeleteActiveProfilingPlanResource(Resource):
         return {"task_id": validated_request_data["task_id"], "deleted": True}
 
 
-class CancelActiveProfilingResource(Resource):
+class CancelActiveProfilingResource(ActiveProfilingCollectMCPMixin, Resource):
     """取消执行：未指定主机时取消全部运行中的主机，已结束的主机跳过"""
 
     class RequestSerializer(TargetHostsSerializerMixin, ExecutionKeySerializer):
@@ -1074,15 +1152,12 @@ class CancelActiveProfilingResource(Resource):
         execution_key = ensure_active_profiling_execution_belongs_to_biz(validated_request_data)
         hosts = active_collection.ExecutionDetailResource().request(**execution_key)["hosts"]
 
-        ips = set(validated_request_data.get("ips") or [])
-        bk_host_ids = set(validated_request_data.get("bk_host_ids") or [])
-        if ips or bk_host_ids:
-            requested = [host for host in hosts if host["ip"] in ips or host["bk_host_id"] in bk_host_ids]
-            found = {host["ip"] for host in requested} | {host["bk_host_id"] for host in requested}
-            outside = [str(value) for value in [*ips, *bk_host_ids] if value not in found]
-            if outside:
-                raise ValidationError({"detail": _("以下主机不属于该次执行：{}").format("、".join(outside))})
+        if "ips" in validated_request_data or "bk_host_ids" in validated_request_data:
+            requested = self._select_hosts(
+                hosts, validated_request_data.get("ips") or [], validated_request_data.get("bk_host_ids") or []
+            )
         else:
+            # 两个筛选都不传才取消全部主机
             requested = hosts
 
         running = [
@@ -1097,8 +1172,42 @@ class CancelActiveProfilingResource(Resource):
             active_collection.CancelExecutionResource().request(**execution_key, hosts=running)
         return {"cancelled_hosts": running, "skipped_hosts": skipped}
 
+    @staticmethod
+    def _select_hosts(hosts, ips, bk_host_ids):
+        """按 IP 与主机 ID 选出该次执行中的主机：显式空筛选与有歧义的 IP 都报错，避免扩大取消范围"""
+        ips, bk_host_ids = list(dict.fromkeys(ips)), list(dict.fromkeys(bk_host_ids))
+        if not ips and not bk_host_ids:
+            raise ValidationError({"ips": _("ips 与 bk_host_ids 不能都为空；取消全部运行中的主机时两者都不传")})
+        selected, outside, ambiguous = {}, [], []
+        for ip in ips:
+            matched = [host for host in hosts if host["ip"] == ip]
+            if not matched:
+                outside.append(ip)
+            elif len(matched) > 1:
+                ambiguous.append(
+                    "{}（{}）".format(ip, "、".join(f"bk_host_id={host['bk_host_id']}" for host in matched))
+                )
+            else:
+                selected[matched[0]["bk_host_id"]] = matched[0]
+        hosts_by_id = {host["bk_host_id"]: host for host in hosts}
+        for bk_host_id in bk_host_ids:
+            if bk_host_id in hosts_by_id:
+                selected[bk_host_id] = hosts_by_id[bk_host_id]
+            else:
+                outside.append(str(bk_host_id))
+        errors = {}
+        if outside:
+            errors["detail"] = _("以下主机不属于该次执行：{}").format("、".join(outside))
+        if ambiguous:
+            errors["ips"] = _("以下 IP 在该次执行中对应多台主机，请改用 bk_host_ids 指定：{}").format(
+                "；".join(ambiguous)
+            )
+        if errors:
+            raise ValidationError(errors)
+        return list(selected.values())
 
-class UpdateActiveProfilingExecutionNameResource(Resource):
+
+class UpdateActiveProfilingExecutionNameResource(ActiveProfilingCollectMCPMixin, Resource):
     """修改单次执行的任务名：只改执行行上的任务名快照，计划本身的名字不变，允许重复"""
 
     class RequestSerializer(ExecutionKeySerializer):

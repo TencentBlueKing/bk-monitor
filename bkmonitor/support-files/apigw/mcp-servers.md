@@ -23,7 +23,8 @@ Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled
 Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_mcp.yaml`：6 个查询工具和结果导出
 `export_active_profiling_result` 并入 `profiling-query`（导出与 `export_profile_pprof` 一样需要 `confirm`，资源级不开启个人令牌）；
 预览进程、立即采集、取消执行、执行改名和计划增删改启停共 8 个写操作工具单独放在 `profiling-collect`（前三个会在主机上执行作业，计划类会下发配置），
-资源级不开启个人令牌。`operation_mcp.yaml` 不纳入 Server 注册，
+使用独立的管理权限 `using_profiling_collect_mcp`（IAM 迁移 `0020_profiling_collect_mcp`），请求 Schema 必填 `confirm=true`，
+资源级不开启个人令牌；查询与导出仍使用 `using_apm_mcp`，SaaS 权限回退均为 `view_business_v2`。`operation_mcp.yaml` 不纳入 Server 注册，
 `ops_mcp.yaml` 和 `openclaw_recovering_mcp.yaml` 属于专用入口，本次不注册成通用业务 Server。
 
 ## Server 清单

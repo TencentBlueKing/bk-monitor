@@ -4467,14 +4467,22 @@ def active_profiling_scope(monkeypatch):
         lookups.plans.append(bk_biz_id)
         return {"data": [{"task_id": 7}] if bk_biz_id == 2 else [], "total": 1}
 
-    def hosts_by_ip(bk_biz_id, ips):
-        lookups.hosts.append(bk_biz_id)
-        owned = bk_biz_id == 2 and "127.0.0.1" in {item["ip"] for item in ips}
-        return [NS(bk_host_id=1, bk_host_innerip="127.0.0.1", bk_host_innerip_v6="", bk_cloud_id=0)] if owned else []
+    def hosts_by_ip(params_list):
+        # 与门面一致按 IP 逐个查询
+        results = []
+        for params in params_list:
+            lookups.hosts.append(params["bk_biz_id"])
+            owned = params["bk_biz_id"] == 2 and params["ips"] == [{"ip": "127.0.0.1"}]
+            results.append(
+                [NS(bk_host_id=1, bk_host_innerip="127.0.0.1", bk_host_innerip_v6="", bk_cloud_id=0)] if owned else []
+            )
+        return results
 
     monkeypatch.setattr(facade.active_collection.ListExecutionsResource, "request", list_executions)
     monkeypatch.setattr(facade.active_collection.ListTasksResource, "request", list_tasks)
-    monkeypatch.setattr(facade, "api", NS(cmdb=NS(get_host_by_ip=hosts_by_ip, get_host_by_id=Mock(return_value=[]))))
+    monkeypatch.setattr(
+        facade, "api", NS(cmdb=NS(get_host_by_ip=NS(bulk_request=hosts_by_ip), get_host_by_id=Mock(return_value=[])))
+    )
     return lookups
 
 
@@ -4483,17 +4491,21 @@ def active_profiling_scope(monkeypatch):
 def test_active_profiling_owned_resources_are_authorized_mcp_first(
     active_profiling_scope, request_factory, io, tool_name, legacy_allowed
 ):
-    """有权限时能操作本业务资源：先查 using_apm_mcp，只有明确拒绝才查原 SaaS 动作 view_business_v2"""
-    io.monitor.iam_client.is_allowed.side_effect = lambda query: (
-        legacy_allowed if query.action.id == "using_apm_mcp" else True
-    )
+    """有权限时能操作本业务资源：先查工具的 MCP 动作（查询为 using_apm_mcp，采集为 using_profiling_collect_mcp），
+    只有明确拒绝才查原 SaaS 动作 view_business_v2"""
     tool = registry.get_tool_registry().get(tool_name)
+    assert tool.iam_action == (
+        "using_profiling_collect_mcp" if tool.requires_confirmation and tool.risk == "mutation" else "using_apm_mcp"
+    )
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: (
+        legacy_allowed if query.action.id == tool.iam_action else True
+    )
     args = ACTIVE_PROFILING_ARGS[tool_name]
 
     assert auth.execute_native_tool(tool, args, request_factory()) == {"ok": True}
 
     actions = [call.args[0].action.id for call in io.monitor.iam_client.is_allowed.call_args_list]
-    assert actions == (["using_apm_mcp"] if legacy_allowed else ["using_apm_mcp", "view_business_v2"])
+    assert actions == ([tool.iam_action] if legacy_allowed else [tool.iam_action, "view_business_v2"])
     assert {call.args[0].resources[0].id for call in io.monitor.iam_client.is_allowed.call_args_list} == {"2"}
     expected = dict(args)
     if tool.requires_confirmation and not tool.forwards_confirmation:

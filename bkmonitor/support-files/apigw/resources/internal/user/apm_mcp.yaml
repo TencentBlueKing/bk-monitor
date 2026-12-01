@@ -1589,8 +1589,13 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - process_selector
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -1662,8 +1667,13 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - collection_type
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -1799,10 +1809,15 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - name
               - collection_type
               - schedule
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -1962,8 +1977,13 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - task_id
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -2126,9 +2146,14 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - task_id
               - enabled
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -2169,8 +2194,13 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - task_id
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -2208,9 +2238,14 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - schedule_type
               - scheduled_at
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。
@@ -2267,10 +2302,15 @@ paths:
               type: object
               required:
               - bk_biz_id
+              - confirm
               - schedule_type
               - scheduled_at
               - task_name
               properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
                 bk_biz_id:
                   type: integer
                   description: Business ID in BlueKing Monitor. 业务ID。

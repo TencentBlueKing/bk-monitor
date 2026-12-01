@@ -58,6 +58,15 @@ TOOL_ACTIONS = {
     "retry_metric_collector": "using_metric_collection_edit_mcp",
     "clone_metric_collector": "using_metric_collection_edit_mcp",
     "delete_metric_collector": "using_metric_collection_edit_mcp",
+    # Profiling 主动采集会在主机上执行作业或下发计划，使用独立的管理权限；查询与导出仍用 using_apm_mcp
+    "preview_active_profiling_processes": "using_profiling_collect_mcp",
+    "start_active_profiling": "using_profiling_collect_mcp",
+    "create_active_profiling_plan": "using_profiling_collect_mcp",
+    "update_active_profiling_plan": "using_profiling_collect_mcp",
+    "switch_active_profiling_plan": "using_profiling_collect_mcp",
+    "delete_active_profiling_plan": "using_profiling_collect_mcp",
+    "cancel_active_profiling": "using_profiling_collect_mcp",
+    "update_active_profiling_execution_name": "using_profiling_collect_mcp",
 }
 
 # 显式维护公开 Source：新增 APIGW MCP YAML 必须经过评审，不能因文件名匹配就自动进入目录。

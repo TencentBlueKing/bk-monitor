@@ -7,7 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from api.cmdb.default import _host_from_raw
+from api.cmdb.define import Host
 
 from kernel_api.resource import apm as facade
 from kernel_api.unified_mcp.registry import ACTIVE_PROFILING_TARGETS, NATIVE_PERMISSIONS, load_tool_registry
@@ -39,8 +42,40 @@ COLLECT_TOOLS = {
 SCHEDULED_AT = 1_800_000_000_000
 
 
-def host(bk_host_id, ip, bk_cloud_id=0, ipv6=""):
-    return SimpleNamespace(bk_host_id=bk_host_id, bk_host_innerip=ip, bk_host_innerip_v6=ipv6, bk_cloud_id=bk_cloud_id)
+def raw_host(bk_host_id, innerip, bk_cloud_id=0):
+    return {"bk_host_id": bk_host_id, "bk_cloud_id": bk_cloud_id, "bk_host_innerip": innerip, "bk_host_innerip_v6": ""}
+
+
+# 主机 2 有两个内网 IP，主机 3、4 在不同云区域使用同一个 IP
+RAW_HOSTS = [
+    raw_host(1, "127.0.0.1"),
+    raw_host(2, "127.0.0.2,127.0.1.10"),
+    raw_host(3, "127.0.0.3", 0),
+    raw_host(4, "127.0.0.3", 5),
+]
+
+
+def normalized(raw):
+    """经过 CMDB 接口真实的归一化：多 IP 字段只保留第一个地址"""
+    return Host(_host_from_raw({"host": dict(raw), "topo": []}, 2))
+
+
+@pytest.fixture(autouse=True)
+def authenticated(monkeypatch):
+    """与拨测 MCP 测试一致：已验证的网关用户，尚未经过 MCP 权限链，Permission 换成桩"""
+    request = SimpleNamespace(
+        user=SimpleNamespace(username="alice", tenant_id="system", is_authenticated=True),
+        jwt=SimpleNamespace(is_valid=True, user={"username": "alice", "verified": True}),
+        META={"HTTP_X_BKAPI_MCP_SERVER_NAME": "bk-monitor-prod-profiling-collect"},
+        mcp_permission_source="none",
+        skip_check=False,
+    )
+    monkeypatch.setattr(facade, "get_request", lambda *args, **kwargs: request)
+    monkeypatch.setattr("kernel_api.resource.mcp_response.get_request", lambda *args, **kwargs: request)
+    monkeypatch.setattr("bkmonitor.utils.tenant.is_biz_in_tenant", lambda *args: True)
+    permission = Mock()
+    monkeypatch.setattr(facade, "Permission", permission)
+    return SimpleNamespace(request=request, permission=permission)
 
 
 @pytest.fixture
@@ -88,15 +123,22 @@ def web(monkeypatch):
 
 @pytest.fixture
 def cmdb(monkeypatch):
-    hosts = [host(1, "127.0.0.1"), host(2, "127.0.0.2,127.0.1.10"), host(3, "127.0.0.3", 0), host(4, "127.0.0.3", 5)]
+    """CMDB 按完整的内网 IP 字段匹配，返回归一化后的主机；按 IP 查询走 bulk_request，每个请求一个 IP"""
+    queries = []
+
+    def by_ip(params):
+        queries.append(params)
+        ips = {item["ip"] for item in params["ips"]}
+        return [normalized(raw) for raw in RAW_HOSTS if ips & set(raw["bk_host_innerip"].split(","))]
+
     fake = SimpleNamespace(
-        get_host_by_id=lambda bk_biz_id, bk_host_ids: [h for h in hosts if h.bk_host_id in bk_host_ids],
-        get_host_by_ip=lambda bk_biz_id, ips: [
-            h for h in hosts if set(facade._host_ips(h)) & {item["ip"] for item in ips}
+        get_host_by_id=lambda bk_biz_id, bk_host_ids: [
+            normalized(raw) for raw in RAW_HOSTS if raw["bk_host_id"] in bk_host_ids
         ],
+        get_host_by_ip=SimpleNamespace(bulk_request=lambda params_list: [by_ip(params) for params in params_list]),
     )
     monkeypatch.setattr(facade, "api", SimpleNamespace(cmdb=fake))
-    return hosts
+    return queries
 
 
 # -------------------- 目标主机解析与归属 -------------------- #
@@ -105,6 +147,13 @@ def cmdb(monkeypatch):
 def test_resolve_target_nodes_merges_ids_and_ips_without_duplicates(cmdb):
     nodes = facade.resolve_target_nodes(2, ips=["127.0.1.10", "127.0.0.1"], bk_host_ids=[1, 1])
     assert nodes == [{"bk_host_id": 1, "ip": "127.0.0.1"}, {"bk_host_id": 2, "ip": "127.0.1.10"}]
+
+
+def test_secondary_inner_ip_resolves_after_cmdb_normalization(cmdb):
+    """CMDB 返回的主机只保留第一个内网 IP，按第二个 IP 查询仍要解析到该主机"""
+    assert normalized(RAW_HOSTS[1]).bk_host_innerip == "127.0.0.2"
+    assert facade.resolve_target_nodes(2, ips=["127.0.1.10"]) == [{"bk_host_id": 2, "ip": "127.0.1.10"}]
+    assert cmdb == [{"bk_biz_id": 2, "ips": [{"ip": "127.0.1.10"}]}]
 
 
 def test_resolve_target_nodes_rejects_ambiguous_and_unknown_ips(cmdb):
@@ -128,11 +177,15 @@ def test_resolve_target_nodes_requires_a_target(cmdb):
 
 
 def test_cmdb_errors_are_not_treated_as_owned(monkeypatch):
-    def unavailable(**_kwargs):
+    def unavailable(*_args, **_kwargs):
         raise RuntimeError("cmdb unavailable")
 
     monkeypatch.setattr(
-        facade, "api", SimpleNamespace(cmdb=SimpleNamespace(get_host_by_id=unavailable, get_host_by_ip=unavailable))
+        facade,
+        "api",
+        SimpleNamespace(
+            cmdb=SimpleNamespace(get_host_by_id=unavailable, get_host_by_ip=SimpleNamespace(bulk_request=unavailable))
+        ),
     )
     with pytest.raises(RuntimeError):
         facade.resolve_target_nodes(2, ips=["127.0.0.1"])
@@ -216,7 +269,7 @@ def test_event_list_converts_seconds_and_strips_columns(web):
     )
     assert web.calls["ListExecutionsResource"][0]["start_time"] == 1_800_000_000_000
     assert web.calls["ListExecutionsResource"][0]["end_time"] == 1_800_003_600_000
-    assert result == {"items": [{"scheduled_at": 1}], "offset": 0, "limit": 1, "has_more": True}
+    assert result == {"items": [{"scheduled_at": 1}], "offset": 0, "limit": 1, "total": None, "has_more": True}
 
 
 def test_event_list_reuses_page_validation_and_caps_limit():
@@ -391,6 +444,7 @@ def test_result_turns_local_value_errors_into_validation_errors(web):
 def test_start_fills_defaults_and_returns_execution_key(web, cmdb):
     before = int(time.time() * 1000)
     result = facade.StartActiveProfilingResource().request(
+        confirm=True,
         bk_biz_id=2,
         collection_type="native_cpu",
         ips=["127.0.0.1"],
@@ -416,12 +470,15 @@ def test_start_fills_defaults_and_returns_execution_key(web, cmdb):
 
 def test_start_rejects_foreign_hosts_before_submit(web, cmdb):
     with pytest.raises(ValidationError):
-        facade.StartActiveProfilingResource().request(bk_biz_id=2, collection_type="go_cpu", bk_host_ids=[99])
+        facade.StartActiveProfilingResource().request(
+            confirm=True, bk_biz_id=2, collection_type="go_cpu", bk_host_ids=[99]
+        )
     assert "SubmitTaskResource" not in web.calls
 
 
 def test_start_golang_drops_process_selector_and_selected_pids_disable_dynamic(web, cmdb):
     facade.StartActiveProfilingResource().request(
+        confirm=True,
         bk_biz_id=2,
         collection_type="go_heap",
         bk_host_ids=[1],
@@ -447,6 +504,7 @@ def test_create_plan_converts_schedule_and_looks_up_task_id(web, cmdb):
     web.returns["ListTasksResource"] = lambda page, **_kwargs: pages[page]
 
     result = facade.CreateActiveProfilingPlanResource().request(
+        confirm=True,
         bk_biz_id=2,
         name="nightly",
         collection_type="go_cpu",
@@ -494,6 +552,7 @@ CURRENT_PLAN = {
 def test_update_plan_merges_partial_fields(web, cmdb):
     web.returns["ListTasksResource"] = {"data": [CURRENT_PLAN], "total": 1}
     facade.UpdateActiveProfilingPlanResource().request(
+        confirm=True,
         bk_biz_id=2,
         task_id=7,
         collector_config={"duration_sec": 60},
@@ -517,7 +576,7 @@ def test_update_plan_merges_partial_fields(web, cmdb):
 def test_update_plan_changing_type_resets_collector_and_selector(web, cmdb):
     web.returns["ListTasksResource"] = {"data": [CURRENT_PLAN], "total": 1}
     facade.UpdateActiveProfilingPlanResource().request(
-        bk_biz_id=2, task_id=7, collection_type="go_cpu", ips=["127.0.0.2"]
+        confirm=True, bk_biz_id=2, task_id=7, collection_type="go_cpu", ips=["127.0.0.2"]
     )
     payload = web.calls["EditTaskResource"][0]
     assert payload["collection_method"] == "golang"
@@ -536,7 +595,7 @@ def test_update_plan_changing_type_resets_collector_and_selector(web, cmdb):
 )
 def test_foreign_plan_is_rejected_before_write(web, resource_class, extra):
     with pytest.raises(ValidationError):
-        resource_class().request(bk_biz_id=2, task_id=8, **extra)
+        resource_class().request(confirm=True, bk_biz_id=2, task_id=8, **extra)
     assert not {"EditTaskResource", "SwitchTaskResource", "DeleteTaskResource"} & set(web.calls)
 
 
@@ -545,7 +604,7 @@ def test_preview_limits_hosts_before_running_job(web, monkeypatch):
     monkeypatch.setattr(facade, "resolve_target_nodes", lambda *_args: nodes)
     with pytest.raises(ValidationError):
         facade.PreviewActiveProfilingProcessesResource().request(
-            bk_biz_id=2, bk_host_ids=[1], process_selector={"type": "pid", "config": {"pids": "1"}}
+            confirm=True, bk_biz_id=2, bk_host_ids=[1], process_selector={"type": "pid", "config": {"pids": "1"}}
         )
     assert "PreviewProcessesResource" not in web.calls
 
@@ -558,7 +617,7 @@ def test_cancel_defaults_to_running_hosts(web):
         ]
     }
     result = facade.CancelActiveProfilingResource().request(
-        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT
+        confirm=True, bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT
     )
     assert web.calls["CancelExecutionResource"][0]["hosts"] == [{"bk_host_id": 1, "ip": "127.0.0.1"}]
     assert result["skipped_hosts"] == [{"bk_host_id": 2, "ip": "127.0.0.2", "status": "succeed"}]
@@ -567,25 +626,25 @@ def test_cancel_defaults_to_running_hosts(web):
 def test_cancel_skips_call_without_running_hosts_and_rejects_outside_hosts(web):
     web.returns["ExecutionDetailResource"] = {"hosts": [{"bk_host_id": 2, "ip": "127.0.0.2", "status": "failed"}]}
     base = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
-    result = facade.CancelActiveProfilingResource().request(**base, ips=["127.0.0.2"])
+    result = facade.CancelActiveProfilingResource().request(confirm=True, **base, ips=["127.0.0.2"])
     assert result["cancelled_hosts"] == []
     assert "CancelExecutionResource" not in web.calls
 
     with pytest.raises(ValidationError) as error:
-        facade.CancelActiveProfilingResource().request(**base, bk_host_ids=[9])
+        facade.CancelActiveProfilingResource().request(confirm=True, **base, bk_host_ids=[9])
     assert "9" in str(error.value.detail["detail"])
 
     with pytest.raises(ValidationError):
-        facade.CancelActiveProfilingResource().request(**{**base, "bk_biz_id": 9})
+        facade.CancelActiveProfilingResource().request(confirm=True, **{**base, "bk_biz_id": 9})
     assert "CancelExecutionResource" not in web.calls
 
 
 def test_switch_and_delete_pass_through(web):
-    assert facade.SwitchActiveProfilingPlanResource().request(bk_biz_id=2, task_id=7, enabled=False) == {
+    assert facade.SwitchActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7, enabled=False) == {
         "task_id": 7,
         "enabled": False,
     }
-    assert facade.DeleteActiveProfilingPlanResource().request(bk_biz_id=2, task_id=7) == {
+    assert facade.DeleteActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7) == {
         "task_id": 7,
         "deleted": True,
     }
@@ -603,7 +662,7 @@ def test_registry_separates_query_and_collection_tools():
     assert set(tools) == set(ACTIVE_PROFILING_TARGETS) == QUERY_TOOLS | EXPORT_TOOLS | COLLECT_TOOLS
     for name, tool in tools.items():
         # MCP 层是业务级的 using_apm_mcp，SaaS 兜底是业务查看，均不涉及 APM 应用实例
-        assert tool.iam_action == "using_apm_mcp"
+        assert tool.iam_action == ("using_profiling_collect_mcp" if name in COLLECT_TOOLS else "using_apm_mcp")
         assert (NATIVE_PERMISSIONS[name]["action_id"], NATIVE_PERMISSIONS[name]["resource_type"]) == (
             "view_business_v2",
             "space",
@@ -613,7 +672,7 @@ def test_registry_separates_query_and_collection_tools():
         assert tool.requires_confirmation is confirmed, name
         assert ("confirm" in tool.input_schema.get("required", [])) is confirmed, name
     assert tools["export_active_profiling_result"].risk == "data_export"
-    assert tools["export_active_profiling_result"].forwards_confirmation is True
+    assert all(tools[name].forwards_confirmation for name in COLLECT_TOOLS | EXPORT_TOOLS)
 
 
 def test_executors_call_the_routed_resources():
@@ -733,7 +792,7 @@ def test_export_requires_confirmation_and_owned_execution(web, storage):
 
 def test_rename_execution_checks_ownership_and_passes_key(web):
     result = facade.UpdateActiveProfilingExecutionNameResource().request(
-        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_id=7, task_name="线上排查"
+        confirm=True, bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_id=7, task_name="线上排查"
     )
     assert web.calls["RenameExecutionResource"] == [
         {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_name": "线上排查"}
@@ -742,6 +801,168 @@ def test_rename_execution_checks_ownership_and_passes_key(web):
 
     with pytest.raises(ValidationError):
         facade.UpdateActiveProfilingExecutionNameResource().request(
-            bk_biz_id=9, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_name="x"
+            confirm=True, bk_biz_id=9, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_name="x"
         )
     assert len(web.calls["RenameExecutionResource"]) == 1
+
+
+# -------------------- 评审意见回归 -------------------- #
+
+COLLECT_RESOURCES = [
+    facade.PreviewActiveProfilingProcessesResource,
+    facade.StartActiveProfilingResource,
+    facade.CreateActiveProfilingPlanResource,
+    facade.UpdateActiveProfilingPlanResource,
+    facade.SwitchActiveProfilingPlanResource,
+    facade.DeleteActiveProfilingPlanResource,
+    facade.CancelActiveProfilingResource,
+    facade.UpdateActiveProfilingExecutionNameResource,
+]
+
+
+def test_direct_call_checks_mcp_action_unless_permission_chain_ran(web, authenticated):
+    """未经 MCP 权限链时，查询按 using_apm_mcp、采集按独立的管理权限检查；已放行时不重复检查"""
+    web.returns["ActiveProfilingMetaConfigResource"] = {"enabled": True}
+    check = authenticated.permission.return_value.is_allowed_by_biz
+
+    facade.GetActiveProfilingConfigResource().request(bk_biz_id=2)
+    authenticated.permission.assert_called_once_with("alice", bk_tenant_id="system")
+    check.assert_called_once_with(2, "using_apm_mcp", raise_exception=True)
+
+    check.reset_mock()
+    facade.SwitchActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7, enabled=False)
+    check.assert_called_once_with(2, "using_profiling_collect_mcp", raise_exception=True)
+
+    authenticated.permission.reset_mock()
+    authenticated.request.mcp_permission_source = "native"
+    facade.GetActiveProfilingConfigResource().request(bk_biz_id=2)
+    authenticated.permission.assert_not_called()
+
+
+def test_denied_or_unverified_direct_calls_never_reach_export_or_jobs(web, authenticated, cmdb):
+    check = authenticated.permission.return_value.is_allowed_by_biz
+    check.side_effect = PermissionDenied("no permission")
+    with pytest.raises(PermissionDenied):
+        facade.StartActiveProfilingResource().request(
+            confirm=True, bk_biz_id=2, collection_type="go_cpu", bk_host_ids=[1]
+        )
+    with pytest.raises(PermissionDenied):
+        facade.ExportActiveProfilingResultResource().request(**EXPORT_ARGS)
+
+    check.side_effect = None
+    authenticated.request.jwt.user["verified"] = False
+    with pytest.raises(PermissionDenied):
+        facade.PreviewActiveProfilingProcessesResource().request(
+            confirm=True, bk_biz_id=2, bk_host_ids=[1], process_selector={"type": "pid", "config": {"pids": "1"}}
+        )
+    assert not {"SubmitTaskResource", "ExportResultsResource", "PreviewProcessesResource"} & set(web.calls)
+
+
+@pytest.mark.parametrize("resource_class", COLLECT_RESOURCES)
+@pytest.mark.parametrize("confirm", [None, False])
+def test_collect_tools_require_confirmation(web, resource_class, confirm):
+    kwargs = {"bk_biz_id": 2} if confirm is None else {"bk_biz_id": 2, "confirm": confirm}
+    with pytest.raises(ValidationError) as error:
+        resource_class().request(**kwargs)
+    assert "confirm" in error.value.detail
+    assert web.calls == {}
+
+
+def test_cancel_rejects_explicit_empty_filters_and_ambiguous_ips(web):
+    web.returns["ExecutionDetailResource"] = {
+        "hosts": [
+            {"bk_host_id": 3, "ip": "127.0.0.3", "status": "running"},
+            {"bk_host_id": 4, "ip": "127.0.0.3", "status": "running"},
+        ]
+    }
+    base = {"confirm": True, "bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    for empty in ({"ips": []}, {"bk_host_ids": []}, {"ips": [], "bk_host_ids": []}):
+        with pytest.raises(ValidationError) as error:
+            facade.CancelActiveProfilingResource().request(**base, **empty)
+        assert "ips" in error.value.detail
+    with pytest.raises(ValidationError) as error:
+        facade.CancelActiveProfilingResource().request(**base, ips=["127.0.0.3"])
+    assert "bk_host_ids" in str(error.value.detail["ips"])
+    assert "CancelExecutionResource" not in web.calls
+
+    result = facade.CancelActiveProfilingResource().request(**base, bk_host_ids=[4])
+    assert web.calls["CancelExecutionResource"][0]["hosts"] == [{"bk_host_id": 4, "ip": "127.0.0.3"}]
+    assert result["cancelled_hosts"] == [{"bk_host_id": 4, "ip": "127.0.0.3"}]
+
+
+def test_event_list_enforces_mcp_time_span(settings):
+    settings.MCP_MAX_TIME_SPAN_SECONDS = 86400
+    within = facade.EventListSerializer(data={"bk_biz_id": 2, "start_time": 1_800_000_000, "end_time": 1_800_086_400})
+    assert within.is_valid(), within.errors
+    for start_time, end_time in ((1_800_000_000, 1_800_086_401), (1_800_000_000_000, 1_800_086_401_000)):
+        serializer = facade.EventListSerializer(data={"bk_biz_id": 2, "start_time": start_time, "end_time": end_time})
+        assert not serializer.is_valid()
+        assert "time_span" in serializer.errors
+
+
+def test_event_list_uses_total_when_available(web):
+    args = {"bk_biz_id": 2, "start_time": 1_800_000_000, "end_time": 1_800_003_600, "limit": 1}
+    web.returns["ListExecutionsResource"] = {"data": [{"scheduled_at": 1}], "total": 1}
+    result = facade.SearchActiveProfilingExecutionsResource().request(**args)
+    assert (result["total"], result["has_more"]) == (1, False)
+
+    web.returns["ListExecutionsResource"] = {"data": [{"scheduled_at": 1}], "total": 3}
+    result = facade.SearchActiveProfilingExecutionsResource().request(**args)
+    assert (result["total"], result["has_more"]) == (3, True)
+
+
+def test_page_serializer_errors_return_400_before_submit(web, cmdb):
+    with pytest.raises(ValidationError) as error:
+        facade.StartActiveProfilingResource().request(
+            confirm=True,
+            bk_biz_id=2,
+            collection_type="native_cpu",
+            bk_host_ids=[1],
+            process_selector={"type": "pid", "config": {"pids": "abc"}},
+        )
+    assert "process_selector" in error.value.detail
+    assert "SubmitTaskResource" not in web.calls
+
+
+def test_scheduled_at_in_seconds_is_rejected_with_hint(web):
+    with pytest.raises(ValidationError) as error:
+        facade.GetActiveProfilingExecutionResource().request(
+            bk_biz_id=2, schedule_type="immediate", scheduled_at=1_800_000_000
+        )
+    assert "毫秒" in str(error.value.detail["scheduled_at"])
+    assert web.calls == {}
+
+
+def test_create_plan_hints_when_task_id_lookup_fails(web, cmdb):
+    web.returns["ListTasksResource"] = {"data": [], "total": 0}
+    result = facade.CreateActiveProfilingPlanResource().request(
+        confirm=True,
+        bk_biz_id=2,
+        name="nightly",
+        collection_type="go_cpu",
+        bk_host_ids=[1],
+        schedule={"type": "cron", "cron_expression": "0 * * * *"},
+    )
+    assert result["task_id"] is None
+    assert "list_active_profiling_plans" in result["message"]
+
+
+def test_collect_permission_is_registered_in_iam():
+    import json
+
+    from bkmonitor.iam import ActionEnum
+    from bkmonitor.iam.definitions import Roles
+    from constants.mcp import get_mcp_permission_action_by_server_name
+
+    action = ActionEnum.USING_PROFILING_COLLECT_MCP
+    assert (action.id, action.type) == ("using_profiling_collect_mcp", "manage")
+    assert list(action.related_actions) == [ActionEnum.USING_APM_MCP.id]
+
+    iam_json = json.loads((BASE / "support-files/iam/0020_profiling_collect_mcp.json").read_text())
+    upserted = {op["data"]["id"] for op in iam_json["operations"] if op["operation"] == "upsert_action"}
+    assert upserted == {action.id}
+    groups = next(op["data"] for op in iam_json["operations"] if op["operation"] == "upsert_action_groups")
+    mcp_actions = [item["id"] for group in groups if group["name"] == "监控平台MCP" for item in group["actions"]]
+    assert action.id in mcp_actions
+    assert action.id in {binding.action_id for binding in Roles.SPACE_OPERATOR.actions}
+    assert get_mcp_permission_action_by_server_name("bk-monitor-prod-profiling-collect") == action.id
