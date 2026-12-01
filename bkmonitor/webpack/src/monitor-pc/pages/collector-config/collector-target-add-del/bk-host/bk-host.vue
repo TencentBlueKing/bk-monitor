@@ -455,7 +455,7 @@ export default {
                 },
                 attrs: {
                   target: '_blank',
-                  href: `${this.$store.getters.bkNodeManHost}#/plugin-manager/list`,
+                  href: window.bk_nodeman_plugin_url || undefined,
                 },
                 directives: [
                   {
