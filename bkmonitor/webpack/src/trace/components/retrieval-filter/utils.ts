@@ -67,6 +67,12 @@ export const fieldTypeMap = {
     color: '#6498B3',
     bgColor: '#D9E5EB',
   },
+  keyword_input: {
+    name: window.i18n.t('字符串'),
+    icon: 'icon-monitor icon-Str',
+    color: '#6498B3',
+    bgColor: '#D9E5EB',
+  },
   text: {
     name: window.i18n.t('文本'),
     icon: 'icon-monitor icon-text1',

@@ -26,7 +26,7 @@
  */
 
 import './public-path';
-import { initOpenTelemetry } from './open-telemetry';
+import { initRumWeb } from './rum-web';
 import 'monitor-common/polyfill';
 
 import i18n from './i18n/i18n';
@@ -59,7 +59,7 @@ import 'monitor-static/icons/monitor-icons.css';
 // todo: 子应用externals
 // import './common/externals';
 // 复用已创建的 Router，在首个上下文请求与 Vue 挂载前启动 RUM。
-const bkOTInstance = initOpenTelemetry(router, store, Axios.defaults.baseURL);
+const rumWeb = initRumWeb(router, store, Axios.defaults.baseURL);
 
 // app 标识
 window.source_app = 'monitor';
@@ -112,7 +112,7 @@ if (hasRouteHash) {
         window.user_name = window.uin;
         window.cc_biz_id = parseBizId(window.bk_biz_id);
         // username 异步就绪后补充到 RUM 上报的 user.id
-        bkOTInstance?.setUser({ id: window.username });
+        rumWeb?.setUser({ id: window.username });
 
         updateTimezone(data.USER_TIME_ZONE);
         window.bk_log_search_url = data.BKLOGSEARCH_HOST;
@@ -145,7 +145,7 @@ if (hasRouteHash) {
           i18n,
           render: h => h(App),
           beforeDestroy() {
-            void bkOTInstance?.shutdown();
+            void rumWeb?.shutdown();
           },
         });
         Vue.prototype.$bus = new Vue();

@@ -548,18 +548,7 @@ class ResourceType(CachedEnum):
 
     @cached_property
     def label(self) -> str:
-        return {
-            self.FETCH: _("Fetch 请求"),
-            self.XHR: _("XHR 请求"),
-            self.BEACON: _("Beacon 请求"),
-            self.DOCUMENT: _("文档"),
-            self.CSS: _("样式表"),
-            self.JS: _("脚本"),
-            self.IMAGE: _("图片"),
-            self.FONT: _("字体"),
-            self.MEDIA: _("音视频"),
-            self.OTHER: _("其他"),
-        }.get(self, self.value)
+        return self.value
 
     @classmethod
     def choices(cls) -> list[tuple[str, str]]:

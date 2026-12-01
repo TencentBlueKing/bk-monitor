@@ -45,6 +45,8 @@ export enum EFieldType {
   integer = 'integer',
   // 字符串类型tag输入框
   keyword = 'keyword',
+  // 字符串类型tag输入框（与 keyword 一致，但不展开候选值下拉）
+  keywordInput = 'keyword_input',
   // 数字类型tag输入框
   long = 'long',
   // 数字类型输入框
