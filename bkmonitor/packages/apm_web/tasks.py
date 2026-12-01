@@ -144,9 +144,10 @@ def update_application_config(bk_biz_id, app_name, config):
 
 
 @shared_task(ignore_result=True)
-def check_active_profiling_lag(bk_biz_id):
-    """打开主动 Profiling 页面时异步判定预计算是否落后，后台把结论写入缓存，列表查询直接读取，不再同步查 ES"""
-    api.apm_api.check_active_profiling_lag(bk_biz_id=bk_biz_id)
+def check_active_profiling_lag(bk_biz_id, bk_tenant_id):
+    """打开主动 Profiling 页面时异步判定预计算是否落后，后台把结论写入缓存，列表查询直接读取，不再同步查 ES。
+    租户由页面请求带过来，worker 里没有请求上下文，显式传上也省去按业务反查租户"""
+    api.apm_api.check_active_profiling_lag(bk_biz_id=bk_biz_id, bk_tenant_id=bk_tenant_id)
 
 
 @shared_task(ignore_result=True)

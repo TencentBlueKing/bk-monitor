@@ -228,12 +228,13 @@ def lag_check(mocker):
 def test_meta_config_enabled_when_profile_data_id_exists(mocker, lag_check):
     _patch_profile(mocker, mocker.Mock(bk_data_id=1001))
     event_group = mocker.patch("core.drf_resource.api.metadata.single_query_event_group")
+    mocker.patch("apm_web.profile.active_collection.resources.get_request_tenant_id", return_value="tenant-a")
 
     result = ActiveProfilingMetaConfigResource().request({"bk_biz_id": 2})
 
     assert result == {**META_CONFIG, "enabled": True}
-    # 页面打开时异步判定预计算是否落后，后续列表查询直接读结论
-    lag_check.assert_called_once_with(2)
+    # 页面打开时异步判定预计算是否落后，后续列表查询直接读结论；worker 里没有请求上下文，租户随任务传
+    lag_check.assert_called_once_with(2, "tenant-a")
     # 事件分组与 Profiling 数据源由 enable 一起创建，开通状态只看 Profiling 数据源
     event_group.assert_not_called()
     # parsing 只用于展示主机行，不提供筛选；后台 MySQL 能按 unknown 筛选
@@ -264,12 +265,18 @@ def test_meta_config_returns_when_lag_check_dispatch_fails(mocker, lag_check):
     assert ActiveProfilingMetaConfigResource().request({"bk_biz_id": 2})["enabled"] is True
 
 
-def test_check_lag_task_delegates_to_backend_apm(mocker):
-    check = mocker.patch("core.drf_resource.api.apm_api.check_active_profiling_lag")
+def test_check_lag_task_sends_each_tenant_in_consecutive_calls(mocker):
+    # worker 连续处理不同租户的业务，每次都按任务带的租户请求后台，不沿用上一次的租户；在 HTTP 层拦截，不出网
+    mocker.patch("core.drf_resource.contrib.api.make_userinfo", return_value={"bk_username": "admin"})
+    send = mocker.patch("requests.sessions.Session.request")
+    send.return_value.json.return_value = {"result": True, "code": 0, "data": {"lagging": False}}
 
-    check_active_profiling_lag(2)
+    check_active_profiling_lag(2, "tenant-a")
+    check_active_profiling_lag(3, "tenant-b")
 
-    check.assert_called_once_with(bk_biz_id=2)
+    assert [
+        (call.kwargs["json"]["bk_biz_id"], call.kwargs["headers"]["X-Bk-Tenant-Id"]) for call in send.call_args_list
+    ] == [(2, "tenant-a"), (3, "tenant-b")]
 
 
 def test_enable_delegates_to_backend_apm(mocker):

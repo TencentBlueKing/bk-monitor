@@ -59,6 +59,7 @@ from apm_web.profile.doris.converter import DorisProfileConverter
 from apm_web.profile.resources import QueryServicesDetailResource
 from apm_web.tasks import check_active_profiling_lag
 from bkmonitor.utils.nodeman import host_queries
+from bkmonitor.utils.request import get_request_tenant_id
 from bkmonitor.utils.version import compare_versions
 from constants.apm import BUILTIN_PROFILING_APP_NAME
 from core.drf_resource import Resource, api, resource
@@ -80,9 +81,10 @@ class ActiveProfilingMetaConfigResource(Resource):
 
     @staticmethod
     def _check_lag_async(bk_biz_id):
-        """页面打开时异步判定预计算是否落后，列表查询直接读结论；页面依赖本接口打开，不等判定结果，投递失败也不影响"""
+        """页面打开时异步判定预计算是否落后，列表查询直接读结论；页面依赖本接口打开，不等判定结果，投递失败也不影响。
+        租户随任务一起传，worker 里没有请求上下文"""
         try:
-            check_active_profiling_lag.delay(bk_biz_id)
+            check_active_profiling_lag.delay(bk_biz_id, get_request_tenant_id())
         except Exception:  # pylint: disable=broad-except
             logger.exception("[ActiveProfiling] trigger precalculate lag check failed, bk_biz_id->[%s]", bk_biz_id)
 
