@@ -78,6 +78,52 @@ class TestTransferAdaptorCleanMapping(TestCase):
         self.assertEqual(assignments["iter_item", "log"], "legacy_text")
         self.assertEqual(option["es_storage_config"]["unique_field_list"], ["serverIp"])
 
+    def test_clean_restores_path_capture_rules_from_active_table(self):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        regex = r"/srv/(?P<service_name>[^/]+)/(?P<instance>[^/]+)\.log$"
+        for config, params in (
+            ("bk_log_text", {}),
+            ("bk_log_json", {}),
+            ("bk_log_regexp", {"separator_regexp": "(?P<level>.+)"}),
+            ("bk_log_delimiter", {"separator": "|"}),
+        ):
+            with self.subTest(config=config):
+                etl = EtlStorage.get_instance(config)
+                builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", config)
+                table = etl.get_result_table_config([], params, builtin, es_version="7.10")
+                etl.add_metadata_path_configs(regex, table)
+                self.collector.etl_config = config
+                rules = build_source_option(self.collector, dict(self.source, result_table=table))["clean_rules"]
+                path_rules = [rule for rule in rules if rule["output_id"] == etl.path_separator_node_name]
+                self.assertEqual(len(path_rules), 1)
+                self.assertEqual(path_rules[0]["operator"], {"type": "regex", "regex": regex})
+                self.assertTrue(
+                    any(
+                        rule["input_id"] == "json_data"
+                        and rule["output_id"] == path_rules[0]["input_id"]
+                        and rule["operator"].get("key_index") == [{"type": "key", "value": "filename"}]
+                        for rule in rules
+                    )
+                )
+                for name in ("service_name", "instance"):
+                    outputs = [rule for rule in rules if rule["output_id"] == name]
+                    self.assertEqual(len(outputs), 1)
+                    self.assertEqual(outputs[0]["input_id"], etl.path_separator_node_name)
+                    self.assertEqual(outputs[0]["operator"]["type"], "assign")
+                    self.assertEqual(outputs[0]["operator"]["key_index"], name)
+
+    def test_conversion_rejects_unrepresented_path_separator(self):
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        table = self.source["result_table"]
+        EtlStorage.get_instance("bk_log_text").add_metadata_path_configs(r"/(?P<service_name>[^/]+)/", table)
+        separators = table["option"]["separator_configs"]
+        separators.append(dict(separators[0], separator_node_source="another_path"))
+        with self.assertRaises(QuixClusteringConfigInvalidException):
+            build_source_option(self.collector, self.source)
+
     def test_default_time_unit_matches_metadata(self):
         baseline = build_source_option(self.collector, self.source)
         self.time_field["option"]["timestamp_unit"] = "s"

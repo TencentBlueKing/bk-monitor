@@ -43,7 +43,7 @@ from apps.log_clustering.handlers.quix.adapter import build_binding, build_store
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
-from apps.log_databus.constants import STORAGE_CLUSTER_TYPE
+from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
@@ -79,7 +79,16 @@ def build_source_option(collector: CollectorConfig, source: dict) -> dict:
     etl = EtlStorage.get_instance(etl_config)
 
     form = etl.parse_result_table_config(deepcopy(table))
-    fields = [field for field in form["fields"] if not field["is_built_in"]]
+    # 路径捕获字段由 filename 的独立正则生成，不能当作日志正文列再次解析。
+    fields = [
+        field
+        for field in form["fields"]
+        if not field["is_built_in"] and field.get("option", {}).get("metadata_type") != MetadataTypeEnum.PATH.value
+    ]
+    etl_params = dict(form["etl_params"], bk_biz_id=collector.get_bk_biz_id())
+    separators = table["option"].get("separator_configs") or []
+    if separators:
+        etl_params["path_regexp"] = separators[0].get("separator_regexp", "")
     builtin = CollectorScenario.get_instance(collector.collector_scenario_id).get_built_in_config(
         source["es_version"], etl_config, storage_cluster_type=STORAGE_CLUSTER_TYPE
     )
@@ -91,11 +100,18 @@ def build_source_option(collector: CollectorConfig, source: dict) -> dict:
     builtin["option"]["es_unique_field_list"] = source["es_storage_config"]["unique_field_list"]
     generated = etl.get_result_table_config(
         fields,
-        dict(form["etl_params"], bk_biz_id=collector.get_bk_biz_id()),
+        etl_params,
         builtin,
         es_version=source["es_version"],
         enable_v4=True,
     )
+
+    if separators:
+        etl.add_metadata_path_configs(etl_params["path_regexp"], generated)
+        if generated["option"].get("separator_configs") != separators:
+            raise QuixClusteringConfigInvalidException(
+                "Clean cannot reproduce the active path extraction configuration"
+            )
 
     def extraction(fields):
         keys = ("real_path", "time_zone", "time_format", "time_layout", "timestamp_unit", "default_function")
