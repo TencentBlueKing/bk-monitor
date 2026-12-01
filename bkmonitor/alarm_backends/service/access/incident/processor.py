@@ -564,6 +564,12 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
                     updates["assignees"] = {"from": previous_owners, "to": list(incident_document.assignees)}
                 else:
                     updates.pop("assignees", None)
+            elif (
+                self.is_bkfara_notice(sync_info)
+                and (incident_info.get("extra_info") or {}).get(ASSIGNEE_SOURCE_KEY, CMDB_HOST_ASSIGNEE_SOURCE) is None
+            ):
+                # Revocation restores alert-derived owners; the raw projection must not overwrite them later.
+                updates.pop("assignees", None)
             status_update = sync_info.get("update_attributes", {}).get("status", {})
             if status_update.get("to") == IncidentStatus.MERGED.value:
                 self.set_incident_merge_info(incident_document, merge_info)

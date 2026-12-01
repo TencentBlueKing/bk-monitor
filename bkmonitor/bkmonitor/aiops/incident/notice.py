@@ -10,7 +10,6 @@ specific language governing permissions and limitations under the License.
 
 import logging
 import re
-from html import escape
 import time
 from datetime import datetime
 from urllib.parse import quote, urlencode
@@ -617,7 +616,8 @@ class IncidentNoticeHelper:
         if isinstance(value, Markup):
             return value
         # The renderer recognizes Markup, so escaped text is not escaped a second time.
-        value = escape(str(value or ""))
+        # Markdown channels do not decode HTML entities; mail templates escape HTML separately.
+        value = str(value or "")
         return Markup(re.sub(r"([\\`*_{}\[\]()#+|>~])", r"\\\1", value))
 
     @classmethod

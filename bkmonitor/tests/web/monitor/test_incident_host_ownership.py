@@ -233,7 +233,7 @@ class TestHostOwnershipNotice(SimpleTestCase):
 
 
 class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
-    def _run_update(self, sync, incident, record=None):
+    def _run_update(self, sync, incident, record=None, alert_owners=None):
         from unittest.mock import Mock
 
         record = record or Mock()
@@ -241,7 +241,11 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
             patch("alarm_backends.service.access.incident.processor.api") as api,
             patch(
                 "alarm_backends.service.access.incident.processor.IncidentSnapshot",
-                side_effect=lambda payload: SimpleNamespace(alert_entity_mapping={}),
+                side_effect=lambda payload: SimpleNamespace(
+                    alert_entity_mapping={"alert": SimpleNamespace(id="alert", entity=SimpleNamespace(is_root=True))}
+                    if alert_owners
+                    else {}
+                ),
             ),
             patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument),
             patch("alarm_backends.service.access.incident.processor.IncidentDocument.get", return_value=incident),
@@ -251,6 +255,12 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
                 record,
             ),
             patch.object(_FakeIncidentDocument, "generate_assignees", IncidentDocument.generate_assignees),
+            patch.object(
+                _FakeIncidentDocument,
+                "get_alert_document",
+                return_value=SimpleNamespace(assignee=alert_owners),
+                create=True,
+            ),
         ):
             self.processor.update_incident(sync)
         return record, api
@@ -294,6 +304,51 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
         self.assertIsNone(incident.extra_info[ASSIGNEE_SOURCE_KEY])
         IncidentDocument.generate_assignees(incident, SimpleNamespace(alert_entity_mapping={}))
         self.assertEqual(incident.assignees, [])
+
+    def test_revocation_discards_raw_assignees_before_status_notification_and_writeback(self):
+        from copy import deepcopy
+        from unittest.mock import Mock
+
+        for raw_owners in ("alice,bob", ["alice,bob"], ["untrusted-owner"], None):
+            for status_first in (False, True):
+                with self.subTest(raw_owners=raw_owners, status_first=status_first):
+                    incident = self._existing()
+                    sync = self._host_sync_info()
+                    sync.update(event_id="revoke-owner", aggregate_revision=2)
+                    sync["incident_info"]["extra_info"][ASSIGNEE_SOURCE_KEY] = None
+                    updates = [
+                        ("assignees", {"from": ["saved-owner"], "to": raw_owners}),
+                        ("status", {"from": "abnormal", "to": "recovering"}),
+                    ]
+                    sync["update_attributes"] = dict(reversed(updates) if status_first else updates)
+                    noticed_owners = []
+                    record = Mock(
+                        side_effect=lambda **kwargs: noticed_owners.append(
+                            deepcopy(kwargs["incident_document"].assignees)
+                        )
+                    )
+                    _, api = self._run_update(sync, incident, record)
+                    self.assertEqual(incident.assignees, [])
+                    self.assertIsNone(incident.extra_info[ASSIGNEE_SOURCE_KEY])
+                    self.assertEqual(incident.extra_info[HOST_OWNERSHIP_EVENT_ID_KEY], "revoke-owner")
+                    self.assertEqual(incident.extra_info[HOST_OWNERSHIP_REVISION_KEY], 2)
+                    self.assertEqual(incident.status, "recovering")
+                    self.assertEqual(noticed_owners, [[]])
+                    self.assertNotIn("assignees", sync["update_attributes"])
+                    self.assertTrue(api.bk_incident.update_incident_detail.called)
+                    for call in api.bk_incident.update_incident_detail.call_args_list:
+                        self.assertEqual(call.kwargs["assignees"], [])
+
+    def test_revocation_preserves_nonempty_alert_owners(self):
+        incident = self._existing()
+        sync = self._host_sync_info()
+        sync["incident_info"]["extra_info"][ASSIGNEE_SOURCE_KEY] = None
+        sync["update_attributes"] = {"assignees": {"from": ["saved-owner"], "to": ["untrusted-owner"]}}
+        record, api = self._run_update(sync, incident, alert_owners=["alert-owner"])
+        self.assertEqual(incident.assignees, ["alert-owner"])
+        self.assertIsNone(incident.extra_info[ASSIGNEE_SOURCE_KEY])
+        record.assert_not_called()
+        self.assertEqual(api.bk_incident.update_incident_detail.call_args.kwargs["assignees"], ["alert-owner"])
 
     def test_update_projection_cannot_overwrite_normalized_owners(self):
         incident = self._existing()
@@ -397,7 +452,7 @@ class TestNoticeContentSafety(SimpleTestCase):
             IncidentNoticeHelper._send_personal_notice(SimpleNamespace(incident_id=1), ["alice"], NoticeWay.QY_WEIXIN)
         sent_context = sender.call_args.kwargs["context"]
         self.assertIn(r"\[click\]\(", sent_context["incident_reason"])
-        self.assertNotIn("<b>", sent_context["incident_reason"])
+        self.assertIn(r"<b\>bad</b\>", sent_context["incident_reason"])
         self.assertEqual(sent_context["url"], "https://example.invalid/incident/1")
 
     def test_plain_text_keeps_punctuation_and_addresses(self):
@@ -447,18 +502,20 @@ class TestNoticeContentSafety(SimpleTestCase):
 
         context = {
             "incident_reason": "10.0.0.1 [click](https://example.invalid)",
-            "incident_name": "MySQL-主从延迟",
+            "incident_name": "MySQL-主从延迟 disk > 90% & inode's",
             "assignees": "alice",
         }
         IncidentNoticeHelper.prepare_notice_context(context, NoticeWay.WX_BOT)
         rendered = Jinja2Renderer.render("{{ incident_name }}: {{ incident_reason }}", context)
-        self.assertEqual(rendered, r"MySQL-主从延迟: 10.0.0.1 \[click\]\(https://example.invalid\)")
+        self.assertEqual(
+            rendered, r"MySQL-主从延迟 disk \> 90% & inode's: 10.0.0.1 \[click\]\(https://example.invalid\)"
+        )
 
     def test_subtitle_escapes_name_and_update_values_without_breaking_merge_links(self):
         from constants.action import NoticeWay
         from bkmonitor.utils.template import Jinja2Renderer
 
-        name = "[click](https://example.invalid/injected)"
+        name = "disk > 90% & inode's [click](https://example.invalid/injected)"
         incident = SimpleNamespace(
             incident_name=name,
             incident_reason=name,
@@ -507,6 +564,9 @@ class TestNoticeContentSafety(SimpleTestCase):
                     IncidentNoticeHelper.prepare_notice_context(context, NoticeWay.WX_BOT)
                     rendered = Jinja2Renderer.render("{{ subtitle }}", context)
                     self.assertNotIn(name, rendered)
+                    self.assertIn(r"disk \> 90% & inode's", rendered)
+                    self.assertNotIn("&gt;", rendered)
+                    self.assertNotIn("&amp;", rendered)
                     self.assertIn(r"\[click\]\(https://example.invalid/injected\)", rendered)
                     if operation == IncidentOperationType.MERGE:
                         self.assertIn("](" + context["url"] + ")", rendered)
