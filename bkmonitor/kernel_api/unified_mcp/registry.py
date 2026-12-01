@@ -138,8 +138,8 @@ for _name in (
     "find_relations_range",
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission("explore_metric_v2")
-for _name in ("list_time_series_metrics", "execute_sql_query"):
-    NATIVE_PERMISSIONS[_name].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["list_time_series_metrics"].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["execute_sql_query"].update(target_kind="bkbase_result_table", target_arg="table_id")
 
 # 固定索引集使用日志检索实例权限；场景模式先检查日志业务访问，日志平台再按
 # 动态命中的索引集执行原 search_log_v2 校验。
@@ -726,7 +726,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "apply_recording_rule": ("list_recording_rules",),
     "list_time_series_metrics": ("list_time_series_groups",),
     "execute_range_query": ("list_time_series_groups", "list_time_series_metrics"),
-    "execute_sql_query": ("list_time_series_groups",),
+    "execute_sql_query": ("list_result_tables",),
     "get_index_set_fields": ("list_index_sets",),
     "search_logs": ("list_index_sets", "get_index_set_fields"),
     "search_index_set_context": ("search_logs",),
@@ -857,6 +857,16 @@ class ToolDefinition:
     backend_derived_fields: tuple[str, ...] = ()  # 由服务端派生、模型无需传入的字段。
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
     output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
+
+    def standalone_query_args(self, query):
+        """按 Schema 保留 query 数组，标量继续使用 QueryDict 的单值语义。"""
+        args = query.dict()
+        for name, schema in self.input_schema.get("properties", {}).items():
+            field_type = schema.get("type")
+            is_array = field_type == "array" or isinstance(field_type, list) and "array" in field_type
+            if is_array and name in args:
+                args[name] = query.getlist(name)
+        return args
 
     def normalize_standalone_args(self, tool_args):
         """适配 standalone 历史标量字符串，Schema 和资源校验仍由执行器负责。
@@ -1195,6 +1205,14 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
             for target_type, tool_names in ANALYZE_FIELD_PREREQUISITES.items()
             for tool_name in tool_names
         ]
+    if tool.name == "execute_sql_query":
+        return [
+            {
+                "tool": "list_result_tables",
+                "kind": "conditional",
+                "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
+            }
+        ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}
         for tool_name in tool.prerequisites
@@ -1227,7 +1245,12 @@ def _build_guidelines(tool: ToolDefinition) -> list[str]:
             "target_type=index_set 时前置工具为 list_index_sets、get_index_set_fields；"
             "target_type=scene 时前置工具为 list_log_scenes、list_scene_dimension_values、get_scene_log_fields。"
         )
-    if tool.prerequisites:
+    if tool.name == "execute_sql_query":
+        guidelines.append(
+            "使用已确认的本业务 BkBase 结果表 ID。list_result_tables(scenario_id=bkdata) "
+            "仅列出带 ES 存储的表，可能包含关联空间的表；执行 SQL 时会重新检查表归属。"
+        )
+    elif tool.prerequisites:
         guidelines.append("标识和字段必须来自前置工具返回，不能自行猜测。")
     if tool.backend_derived_fields:
         guidelines.append("后台兼容字段由统一 MCP Server 派生，Agent 不需要填写。")
