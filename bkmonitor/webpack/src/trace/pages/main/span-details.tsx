@@ -1014,10 +1014,16 @@ const SpanDetails = defineComponent({
           break;
         }
         default: {
-          const hash = `#/trace/home/?app_name=${
-            appName.value
-          }&search_type=accurate&search_id=spanID&trace_id=${spanID}`;
-          text = getAppLink(hash, { withTimeRange: false });
+          // 检索页按 span_id 条件定位；它默认只查近 1 小时，链接需带上覆盖该 Span 的时间范围
+          const query = new URLSearchParams({
+            app_name: appName.value,
+            sceneMode: 'span',
+            filterMode: 'ui',
+            where: JSON.stringify([{ key: 'span_id', operator: 'equal', value: [spanID] }]),
+            start_time: dayjs(spanStartTime.value).subtract(1, 'hour').format('YYYY-MM-DD HH:mm:ssZZ'),
+            end_time: dayjs(spanEndTime.value).add(1, 'hour').format('YYYY-MM-DD HH:mm:ssZZ'),
+          });
+          text = getAppLink(`#/trace/home?${query}`, { withTimeRange: false });
           break;
         }
       }

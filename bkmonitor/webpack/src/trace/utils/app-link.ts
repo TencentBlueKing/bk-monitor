@@ -73,8 +73,9 @@ export function getAppLink(hash: string, { withTimeRange = true } = {}): string 
       url.searchParams.set('bizId', String(window.cc_biz_id));
     }
     const timeRangeKeys = TIME_RANGE_KEYS[path];
-    const from = getUrlHashValue('from');
-    const to = getUrlHashValue('to');
+    // APM 页面的时间参数是 from/to，Trace 检索页是 start_time/end_time
+    const from = getUrlHashValue('from') || getUrlHashValue('start_time');
+    const to = getUrlHashValue('to') || getUrlHashValue('end_time');
     if (withTimeRange && timeRangeKeys && from && to) {
       const params = new URLSearchParams(query);
       params.set(timeRangeKeys[0], from);
