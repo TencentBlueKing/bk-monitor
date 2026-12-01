@@ -23,6 +23,16 @@
         "excludeIds": ["APP-002"]
       }
     },
+    "collect-bkdata-select-dialog": {
+      "task": {
+        "id": "collect-bkdata-select-dialog",
+        "modules": ["BKDATA"],
+        "priority": [],
+        "includeDetail": true,
+        "entryIncludes": ["/manage/log-collection"],
+        "scene": "collect-bkdata-select-dialog"
+      }
+    },
     "manage-log-collection": {
       "task": {
         "id": "manage-log-collection-e2e",
