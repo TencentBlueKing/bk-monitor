@@ -309,6 +309,8 @@ export default {
     'Enable profiling and report data to analyze service performance hotspots',
   '也可以上传本地文件，无需接入应用即可开始分析':
     'You can also upload a local file and start analysis without integrating an application',
+  '也可以上传本地文件，或主动采集主机进程的性能数据':
+    'You can also upload a local file, or actively collect performance data from host processes',
   选择应用服务: 'Select Application Service',
   分析本地文件: 'Analyze Local Files',
   '已上报数据？刷新列表': 'Already reporting data? Refresh the list',
