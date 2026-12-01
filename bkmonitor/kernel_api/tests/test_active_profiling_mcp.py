@@ -1,0 +1,747 @@
+"""Profiling 主动采集 MCP 门面测试：验证参数补全、资源归属与返回裁剪，页面接口与 CMDB 全部替换为桩。"""
+
+import ast
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from rest_framework.exceptions import ValidationError
+
+from kernel_api.resource import apm as facade
+from kernel_api.unified_mcp.registry import ACTIVE_PROFILING_TARGETS, NATIVE_PERMISSIONS, load_tool_registry
+
+BASE = Path(__file__).resolve().parents[2]
+SOURCE_ROOT = BASE / "support-files" / "apigw" / "resources" / "internal" / "user"
+WEB = facade.active_collection
+
+QUERY_TOOLS = {
+    "get_active_profiling_config",
+    "list_active_profiling_plans",
+    "search_active_profiling_executions",
+    "search_active_profiling_host_executions",
+    "get_active_profiling_execution",
+    "query_active_profiling_result",
+}
+# 导出与持续 Profiling 的 export_profile_pprof 一样放在 profiling-query，但需要用户确认
+EXPORT_TOOLS = {"export_active_profiling_result"}
+COLLECT_TOOLS = {
+    "preview_active_profiling_processes",
+    "start_active_profiling",
+    "create_active_profiling_plan",
+    "update_active_profiling_plan",
+    "switch_active_profiling_plan",
+    "delete_active_profiling_plan",
+    "cancel_active_profiling",
+    "update_active_profiling_execution_name",
+}
+SCHEDULED_AT = 1_800_000_000_000
+
+
+def host(bk_host_id, ip, bk_cloud_id=0, ipv6=""):
+    return SimpleNamespace(bk_host_id=bk_host_id, bk_host_innerip=ip, bk_host_innerip_v6=ipv6, bk_cloud_id=bk_cloud_id)
+
+
+@pytest.fixture
+def web(monkeypatch):
+    """把页面主动采集 Resource 的 request 替换为记录调用的桩，返回值按 Resource 名称配置；
+    默认业务 2 下只有一次立即执行 SCHEDULED_AT 与计划 7"""
+    calls = {}
+    returns = {
+        "ListExecutionsResource": lambda bk_biz_id, start_time, end_time, filters=None, **_kwargs: {
+            "data": [{"scheduled_at": SCHEDULED_AT}]
+            if bk_biz_id == 2 and start_time <= SCHEDULED_AT <= end_time and "task_id" not in (filters or {})
+            else []
+        },
+        "ListTasksResource": {"data": [{"task_id": 7, "name": "nightly"}], "total": 1},
+    }
+
+    def stub(name):
+        def request(_self, **kwargs):
+            calls.setdefault(name, []).append(kwargs)
+            value = returns.get(name)
+            return value(**kwargs) if callable(value) else value
+
+        return request
+
+    for name in (
+        "ActiveProfilingMetaConfigResource",
+        "ListTasksResource",
+        "SubmitTaskResource",
+        "EditTaskResource",
+        "DeleteTaskResource",
+        "SwitchTaskResource",
+        "QueryHostsResource",
+        "ListExecutionsResource",
+        "ExecutionDetailResource",
+        "CancelExecutionResource",
+        "PreviewProcessesResource",
+        "QueryResultsResource",
+        "QueryResultDataTypesResource",
+        "ExportResultsResource",
+        "RenameExecutionResource",
+    ):
+        monkeypatch.setattr(getattr(WEB, name), "request", stub(name))
+    return SimpleNamespace(calls=calls, returns=returns)
+
+
+@pytest.fixture
+def cmdb(monkeypatch):
+    hosts = [host(1, "127.0.0.1"), host(2, "127.0.0.2,127.0.1.10"), host(3, "127.0.0.3", 0), host(4, "127.0.0.3", 5)]
+    fake = SimpleNamespace(
+        get_host_by_id=lambda bk_biz_id, bk_host_ids: [h for h in hosts if h.bk_host_id in bk_host_ids],
+        get_host_by_ip=lambda bk_biz_id, ips: [
+            h for h in hosts if set(facade._host_ips(h)) & {item["ip"] for item in ips}
+        ],
+    )
+    monkeypatch.setattr(facade, "api", SimpleNamespace(cmdb=fake))
+    return hosts
+
+
+# -------------------- 目标主机解析与归属 -------------------- #
+
+
+def test_resolve_target_nodes_merges_ids_and_ips_without_duplicates(cmdb):
+    nodes = facade.resolve_target_nodes(2, ips=["127.0.1.10", "127.0.0.1"], bk_host_ids=[1, 1])
+    assert nodes == [{"bk_host_id": 1, "ip": "127.0.0.1"}, {"bk_host_id": 2, "ip": "127.0.1.10"}]
+
+
+def test_resolve_target_nodes_rejects_ambiguous_and_unknown_ips(cmdb):
+    with pytest.raises(ValidationError) as error:
+        facade.resolve_target_nodes(2, ips=["127.0.0.3", "127.0.1.11"])
+    message = str(error.value.detail["ips"])
+    assert "127.0.1.11" in message
+    assert "bk_host_id=3, bk_cloud_id=0" in message and "bk_host_id=4, bk_cloud_id=5" in message
+    assert "bk_host_ids" in message
+
+
+def test_resolve_target_nodes_rejects_hosts_outside_business(cmdb):
+    with pytest.raises(ValidationError) as error:
+        facade.resolve_target_nodes(2, bk_host_ids=[1, 99])
+    assert "99" in str(error.value.detail["bk_host_ids"])
+
+
+def test_resolve_target_nodes_requires_a_target(cmdb):
+    with pytest.raises(ValidationError):
+        facade.resolve_target_nodes(2)
+
+
+def test_cmdb_errors_are_not_treated_as_owned(monkeypatch):
+    def unavailable(**_kwargs):
+        raise RuntimeError("cmdb unavailable")
+
+    monkeypatch.setattr(
+        facade, "api", SimpleNamespace(cmdb=SimpleNamespace(get_host_by_id=unavailable, get_host_by_ip=unavailable))
+    )
+    with pytest.raises(RuntimeError):
+        facade.resolve_target_nodes(2, ips=["127.0.0.1"])
+
+
+# -------------------- 计划与执行的归属 -------------------- #
+
+
+def test_execution_must_belong_to_business(web):
+    key = facade.ensure_active_profiling_execution_belongs_to_biz(
+        {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    )
+    assert key == {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    assert web.calls["ListExecutionsResource"][0] == {
+        "bk_biz_id": 2,
+        "start_time": SCHEDULED_AT,
+        "end_time": SCHEDULED_AT,
+        "filters": {"schedule_types": ["immediate"]},
+        "limit": 1,
+    }
+    for other in (
+        {"bk_biz_id": 9, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT},
+        {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT + 1},
+        {"bk_biz_id": 2, "schedule_type": "cron", "scheduled_at": SCHEDULED_AT, "task_id": 8},
+    ):
+        with pytest.raises(ValidationError):
+            facade.ensure_active_profiling_execution_belongs_to_biz(other)
+
+
+def test_plan_must_belong_to_business(web):
+    assert facade.ensure_active_profiling_plan_belongs_to_biz(2, 7)["task_id"] == 7
+    with pytest.raises(ValidationError):
+        facade.ensure_active_profiling_plan_belongs_to_biz(2, 8)
+
+
+def test_ownership_lookup_errors_are_raised(web):
+    def unavailable(**_kwargs):
+        raise RuntimeError("backend unavailable")
+
+    web.returns["ListExecutionsResource"] = unavailable
+    with pytest.raises(RuntimeError):
+        facade.ensure_active_profiling_execution_belongs_to_biz(
+            {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+        )
+
+
+@pytest.mark.parametrize(
+    "target_kind,context,ok",
+    [
+        ("active_profiling_execution", {"schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}, True),
+        ("active_profiling_execution", {"schedule_type": "immediate", "scheduled_at": SCHEDULED_AT + 1}, False),
+        ("active_profiling_execution", {"schedule_type": "cron", "scheduled_at": SCHEDULED_AT}, False),
+        ("active_profiling_plan", {"task_id": 7}, True),
+        ("active_profiling_plan", {"task_id": 8}, False),
+        ("active_profiling_plan", {"task_id": 7, "ips": ["127.0.1.11"]}, False),
+        ("active_profiling_hosts", {"ips": ["127.0.0.1"]}, True),
+        ("active_profiling_hosts", {"bk_host_ids": [99]}, False),
+    ],
+)
+def test_native_target_validation_uses_same_checks(web, cmdb, target_kind, context, ok):
+    if ok:
+        facade.ensure_active_profiling_target_belongs_to_biz(target_kind, 2, context)
+    else:
+        with pytest.raises(ValidationError):
+            facade.ensure_active_profiling_target_belongs_to_biz(target_kind, 2, context)
+
+
+def test_native_target_validation_skips_business_level_probe(web):
+    for target_kind in facade.ACTIVE_PROFILING_TARGET_KINDS:
+        facade.ensure_active_profiling_target_belongs_to_biz(target_kind, 2, {})
+    assert web.calls == {}
+
+
+# -------------------- 查询 -------------------- #
+
+
+def test_event_list_converts_seconds_and_strips_columns(web):
+    web.returns["ListExecutionsResource"] = {"task_columns": [{"field": "x"}], "data": [{"scheduled_at": 1}]}
+    result = facade.SearchActiveProfilingExecutionsResource().request(
+        bk_biz_id=2, start_time=1_800_000_000, end_time=1_800_003_600_000, limit=1
+    )
+    assert web.calls["ListExecutionsResource"][0]["start_time"] == 1_800_000_000_000
+    assert web.calls["ListExecutionsResource"][0]["end_time"] == 1_800_003_600_000
+    assert result == {"items": [{"scheduled_at": 1}], "offset": 0, "limit": 1, "has_more": True}
+
+
+def test_event_list_reuses_page_validation_and_caps_limit():
+    assert issubclass(facade.EventListSerializer, facade.EventListRequestSerializer)
+    serializer = facade.EventListSerializer(
+        data={"bk_biz_id": 2, "start_time": 1, "end_time": 2, "limit": facade.LIST_MAX_LIMIT + 1}
+    )
+    assert not serializer.is_valid()
+    assert "limit" in serializer.errors
+    assert not facade.EventListSerializer(data={"bk_biz_id": 2, "start_time": 3, "end_time": 2}).is_valid()
+    assert not facade.EventListSerializer(
+        data={"bk_biz_id": 2, "start_time": 1, "end_time": 2, "filters": {"status": "bogus"}}
+    ).is_valid()
+
+
+def test_execution_detail_checks_ownership_and_drops_task_id_for_immediate(web):
+    web.returns["ExecutionDetailResource"] = {"host_columns": [], "hosts": [], "task_name": "demo"}
+    result = facade.GetActiveProfilingExecutionResource().request(
+        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_id=7
+    )
+    assert web.calls["ExecutionDetailResource"][0] == {
+        "bk_biz_id": 2,
+        "schedule_type": "immediate",
+        "scheduled_at": SCHEDULED_AT,
+    }
+    assert result == {"hosts": [], "task_name": "demo"}
+
+
+def test_foreign_execution_is_rejected_before_detail(web):
+    with pytest.raises(ValidationError):
+        facade.GetActiveProfilingExecutionResource().request(
+            bk_biz_id=9, schedule_type="immediate", scheduled_at=SCHEDULED_AT
+        )
+    with pytest.raises(ValidationError):
+        facade.GetActiveProfilingExecutionResource().request(
+            bk_biz_id=2, schedule_type="cron", scheduled_at=SCHEDULED_AT
+        )
+    assert "ExecutionDetailResource" not in web.calls
+
+
+# -------------------- 结果 TopN -------------------- #
+
+
+def _detail(status="succeed", finished_at=1_800_000_031_000):
+    return {
+        "hosts": [
+            {
+                "bk_host_id": 1,
+                "ip": "127.0.0.1",
+                "status": status,
+                "started_at": 1_800_000_001_000,
+                "finished_at": finished_at,
+            }
+        ]
+    }
+
+
+def _table():
+    return {
+        "table_data": {
+            "total": 200,
+            "items": [
+                {"id": "main", "name": "main", "self": 10, "total": 200},
+                {"id": "pkg/a.go:hot", "name": "hot", "self": 120, "total": 150},
+                {"id": "warm", "name": "warm", "self": 50, "total": 60},
+                {"id": "total", "name": "total", "self": 0, "total": 200},
+            ],
+        },
+        "type": "cpu",
+        "unit": "nanoseconds",
+    }
+
+
+def _owned_cron_execution(**_kwargs):
+    return {"data": [{"scheduled_at": SCHEDULED_AT, "task_id": 7}]}
+
+
+def test_result_returns_top_functions_by_self(web):
+    web.returns.update(
+        ListExecutionsResource=_owned_cron_execution,
+        ExecutionDetailResource=_detail(),
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds", "name": "CPU"}]},
+        QueryResultsResource=_table(),
+    )
+    result = facade.QueryActiveProfilingResultResource().request(
+        bk_biz_id=2, schedule_type="cron", scheduled_at=SCHEDULED_AT, task_id=7, ip="127.0.0.1", limit=2
+    )
+
+    assert web.calls["ListExecutionsResource"][0]["filters"] == {"schedule_types": ["cron"], "task_id": 7}
+    assert web.calls["QueryResultsResource"][0] == {
+        "bk_biz_id": 2,
+        "scheduled_at": SCHEDULED_AT,
+        "bk_host_id": 1,
+        "started_at": 1_800_000_001_000,
+        "finished_at": 1_800_000_031_000,
+        "task_id": 7,
+        "data_type": "cpu/nanoseconds",
+        "diagram_types": ["table"],
+    }
+    assert result["data_type"] == "cpu/nanoseconds"
+    assert result["unit"] == "nanoseconds"
+    assert (result["total"], result["function_count"], result["truncated"]) == (200, 3, True)
+    assert result["items"] == [
+        {"name": "hot", "id": "pkg/a.go:hot", "self": 120, "self_percent": 60.0, "total": 150, "total_percent": 75.0},
+        {"name": "warm", "self": 50, "self_percent": 25.0, "total": 60, "total_percent": 30.0},
+    ]
+
+
+def test_result_sorts_by_total_and_omits_task_id_for_immediate(web):
+    web.returns.update(
+        ExecutionDetailResource=_detail(),
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds", "name": "CPU"}]},
+        QueryResultsResource=_table(),
+    )
+    result = facade.QueryActiveProfilingResultResource().request(
+        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, bk_host_id=1, sort_by="total"
+    )
+    assert "task_id" not in web.calls["QueryResultsResource"][0]
+    assert [item["name"] for item in result["items"]] == ["main", "hot", "warm"]
+    assert result["truncated"] is False
+
+
+def test_result_rejects_foreign_host_unknown_data_type_and_unfinished_host(web):
+    web.returns.update(
+        ExecutionDetailResource=_detail(),
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds", "name": "CPU"}]},
+    )
+    base = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    with pytest.raises(ValidationError):
+        facade.QueryActiveProfilingResultResource().request(**base, bk_host_id=99)
+    with pytest.raises(ValidationError) as error:
+        facade.QueryActiveProfilingResultResource().request(**base, bk_host_id=1, data_type="alloc_space/bytes")
+    assert "cpu/nanoseconds" in str(error.value.detail["data_type"])
+
+    web.returns["ExecutionDetailResource"] = _detail(status="running", finished_at=None)
+    with pytest.raises(ValidationError) as error:
+        facade.QueryActiveProfilingResultResource().request(**base, bk_host_id=1)
+    assert "running" in str(error.value.detail["detail"])
+    assert "QueryResultsResource" not in web.calls
+
+
+def test_result_without_samples_returns_empty_items(web):
+    web.returns.update(
+        ExecutionDetailResource=_detail(status="parsing"), QueryResultDataTypesResource={"data_types": []}
+    )
+    result = facade.QueryActiveProfilingResultResource().request(
+        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, bk_host_id=1
+    )
+    assert result["items"] == [] and result["host"]["status"] == "parsing"
+    assert "QueryResultsResource" not in web.calls
+
+
+def test_result_turns_local_value_errors_into_validation_errors(web):
+    def too_many_stacks(**_kwargs):
+        raise ValueError("该次采集的调用栈超过 100 条")
+
+    web.returns.update(
+        ExecutionDetailResource=_detail(),
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds", "name": "CPU"}]},
+        QueryResultsResource=too_many_stacks,
+    )
+    with pytest.raises(ValidationError) as error:
+        facade.QueryActiveProfilingResultResource().request(
+            bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, bk_host_id=1
+        )
+    assert "调用栈" in str(error.value.detail["detail"])
+
+
+# -------------------- 采集 -------------------- #
+
+
+def test_start_fills_defaults_and_returns_execution_key(web, cmdb):
+    before = int(time.time() * 1000)
+    result = facade.StartActiveProfilingResource().request(
+        bk_biz_id=2,
+        collection_type="native_cpu",
+        ips=["127.0.0.1"],
+        process_selector={"type": "command", "config": {"match_pattern": "nginx"}},
+        collector_config={"duration_sec": 10},
+    )
+
+    payload = web.calls["SubmitTaskResource"][0]
+    assert payload["collection_method"] == "perf"
+    assert payload["target_config"] == {"node_type": "INSTANCE", "nodes": [{"bk_host_id": 1}]}
+    assert payload["schedule"]["type"] == "immediate"
+    assert payload["schedule"]["execute_at"] == result["scheduled_at"] >= before
+    assert payload["collector_config"] == {"duration_sec": 10, "frequency_hz": 99, "stack_unwind": "fp"}
+    assert payload["resource_guard_config"] == facade.META_CONFIG["resource_guard_config"]
+    assert payload["process_selector"] == {
+        "type": "command",
+        "config": {"match_pattern": "nginx", "enable_dynamic_collection": True},
+    }
+    assert payload["name"].startswith("native_cpu_")
+    assert result["schedule_type"] == "immediate"
+    assert result["hosts"] == [{"bk_host_id": 1, "ip": "127.0.0.1"}]
+
+
+def test_start_rejects_foreign_hosts_before_submit(web, cmdb):
+    with pytest.raises(ValidationError):
+        facade.StartActiveProfilingResource().request(bk_biz_id=2, collection_type="go_cpu", bk_host_ids=[99])
+    assert "SubmitTaskResource" not in web.calls
+
+
+def test_start_golang_drops_process_selector_and_selected_pids_disable_dynamic(web, cmdb):
+    facade.StartActiveProfilingResource().request(
+        bk_biz_id=2,
+        collection_type="go_heap",
+        bk_host_ids=[1],
+        process_selector={"type": "pid", "config": {"pids": "1"}},
+    )
+    payload = web.calls["SubmitTaskResource"][0]
+    assert payload["collection_method"] == "golang"
+    assert "process_selector" not in payload
+    assert payload["collector_config"] == {"ip_address": "127.0.0.1", "port": 6060}
+
+    selector = facade.build_process_selector(
+        {"type": "command", "config": {"match_pattern": "x", "host_pids": [{"bk_host_id": 1, "pid": 9}]}}
+    )
+    assert selector["config"]["enable_dynamic_collection"] is False
+
+
+def test_create_plan_converts_schedule_and_looks_up_task_id(web, cmdb):
+    execute_at = int(time.time()) + 3600
+    pages = {
+        1: {"data": [{"task_id": n, "name": f"other-{n}"} for n in range(100)], "total": 101},
+        2: {"data": [{"task_id": 501, "name": "nightly", "deployment_status": "deploying"}], "total": 101},
+    }
+    web.returns["ListTasksResource"] = lambda page, **_kwargs: pages[page]
+
+    result = facade.CreateActiveProfilingPlanResource().request(
+        bk_biz_id=2,
+        name="nightly",
+        collection_type="go_cpu",
+        bk_host_ids=[2],
+        schedule={"type": "once_at", "execute_at": execute_at, "timezone": "Asia/Shanghai"},
+    )
+
+    payload = web.calls["SubmitTaskResource"][0]
+    assert payload["schedule"] == {"type": "once_at", "timezone": "Asia/Shanghai", "execute_at": execute_at * 1000}
+    assert (result["task_id"], result["deployment_status"]) == (501, "deploying")
+    assert [call["page"] for call in web.calls["ListTasksResource"]] == [1, 2]
+
+
+def test_planned_schedule_validation():
+    past = facade.PlannedScheduleSerializer(data={"type": "once_at", "execute_at": int(time.time()) - 60})
+    assert not past.is_valid()
+    assert not facade.PlannedScheduleSerializer(data={"type": "cron"}).is_valid()
+
+    cron = facade.PlannedScheduleSerializer(
+        data={"type": "cron", "cron_expression": "0 * * * *", "effective_end_at": 1_900_000_000}
+    )
+    assert cron.is_valid(), cron.errors
+    schedule = facade.build_planned_schedule(cron.validated_data, default_timezone="UTC")
+    assert schedule == {
+        "type": "cron",
+        "timezone": "UTC",
+        "cron_expression": "0 * * * *",
+        "effective_end_at": 1_900_000_000_000,
+    }
+
+
+CURRENT_PLAN = {
+    "task_id": 7,
+    "name": "nightly",
+    "collection_method": "perf",
+    "collection_type": "native_cpu",
+    "target_config": {"node_type": "INSTANCE", "nodes": [{"bk_host_id": 1}]},
+    "process_selector": {"type": "pid", "config": {"pids": "1;2"}},
+    "schedule": {"type": "cron", "timezone": "Asia/Tokyo", "cron_expression": "0 * * * *"},
+    "collector_config": {"duration_sec": 30, "frequency_hz": 49, "stack_unwind": "dwarf"},
+    "resource_guard_config": {"auto_stop_on_resource_pressure": False, "max_disk_usage": 10, "min_mem_level": 1},
+}
+
+
+def test_update_plan_merges_partial_fields(web, cmdb):
+    web.returns["ListTasksResource"] = {"data": [CURRENT_PLAN], "total": 1}
+    facade.UpdateActiveProfilingPlanResource().request(
+        bk_biz_id=2,
+        task_id=7,
+        collector_config={"duration_sec": 60},
+        resource_guard_config={"max_disk_usage": 20},
+        schedule={"type": "cron", "cron_expression": "0 3 * * *"},
+    )
+    payload = web.calls["EditTaskResource"][0]
+    assert payload["name"] == "nightly"
+    assert payload["target_config"] == CURRENT_PLAN["target_config"]
+    assert payload["process_selector"] == CURRENT_PLAN["process_selector"]
+    assert payload["collector_config"] == {"duration_sec": 60, "frequency_hz": 49, "stack_unwind": "dwarf"}
+    assert payload["resource_guard_config"] == {
+        "auto_stop_on_resource_pressure": False,
+        "max_disk_usage": 20,
+        "min_mem_level": 1,
+    }
+    # 未传时区时沿用原计划的时区
+    assert payload["schedule"] == {"type": "cron", "timezone": "Asia/Tokyo", "cron_expression": "0 3 * * *"}
+
+
+def test_update_plan_changing_type_resets_collector_and_selector(web, cmdb):
+    web.returns["ListTasksResource"] = {"data": [CURRENT_PLAN], "total": 1}
+    facade.UpdateActiveProfilingPlanResource().request(
+        bk_biz_id=2, task_id=7, collection_type="go_cpu", ips=["127.0.0.2"]
+    )
+    payload = web.calls["EditTaskResource"][0]
+    assert payload["collection_method"] == "golang"
+    assert "process_selector" not in payload
+    assert payload["collector_config"] == {"ip_address": "127.0.0.1", "port": 6060, "duration_sec": 30}
+    assert payload["target_config"]["nodes"] == [{"bk_host_id": 2}]
+
+
+@pytest.mark.parametrize(
+    "resource_class,extra",
+    [
+        (facade.UpdateActiveProfilingPlanResource, {"name": "x"}),
+        (facade.SwitchActiveProfilingPlanResource, {"enabled": False}),
+        (facade.DeleteActiveProfilingPlanResource, {}),
+    ],
+)
+def test_foreign_plan_is_rejected_before_write(web, resource_class, extra):
+    with pytest.raises(ValidationError):
+        resource_class().request(bk_biz_id=2, task_id=8, **extra)
+    assert not {"EditTaskResource", "SwitchTaskResource", "DeleteTaskResource"} & set(web.calls)
+
+
+def test_preview_limits_hosts_before_running_job(web, monkeypatch):
+    nodes = [{"bk_host_id": n, "ip": f"host-{n}"} for n in range(facade.PROCESS_PREVIEW_MAX_HOSTS + 1)]
+    monkeypatch.setattr(facade, "resolve_target_nodes", lambda *_args: nodes)
+    with pytest.raises(ValidationError):
+        facade.PreviewActiveProfilingProcessesResource().request(
+            bk_biz_id=2, bk_host_ids=[1], process_selector={"type": "pid", "config": {"pids": "1"}}
+        )
+    assert "PreviewProcessesResource" not in web.calls
+
+
+def test_cancel_defaults_to_running_hosts(web):
+    web.returns["ExecutionDetailResource"] = {
+        "hosts": [
+            {"bk_host_id": 1, "ip": "127.0.0.1", "status": "running"},
+            {"bk_host_id": 2, "ip": "127.0.0.2", "status": "succeed"},
+        ]
+    }
+    result = facade.CancelActiveProfilingResource().request(
+        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT
+    )
+    assert web.calls["CancelExecutionResource"][0]["hosts"] == [{"bk_host_id": 1, "ip": "127.0.0.1"}]
+    assert result["skipped_hosts"] == [{"bk_host_id": 2, "ip": "127.0.0.2", "status": "succeed"}]
+
+
+def test_cancel_skips_call_without_running_hosts_and_rejects_outside_hosts(web):
+    web.returns["ExecutionDetailResource"] = {"hosts": [{"bk_host_id": 2, "ip": "127.0.0.2", "status": "failed"}]}
+    base = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    result = facade.CancelActiveProfilingResource().request(**base, ips=["127.0.0.2"])
+    assert result["cancelled_hosts"] == []
+    assert "CancelExecutionResource" not in web.calls
+
+    with pytest.raises(ValidationError) as error:
+        facade.CancelActiveProfilingResource().request(**base, bk_host_ids=[9])
+    assert "9" in str(error.value.detail["detail"])
+
+    with pytest.raises(ValidationError):
+        facade.CancelActiveProfilingResource().request(**{**base, "bk_biz_id": 9})
+    assert "CancelExecutionResource" not in web.calls
+
+
+def test_switch_and_delete_pass_through(web):
+    assert facade.SwitchActiveProfilingPlanResource().request(bk_biz_id=2, task_id=7, enabled=False) == {
+        "task_id": 7,
+        "enabled": False,
+    }
+    assert facade.DeleteActiveProfilingPlanResource().request(bk_biz_id=2, task_id=7) == {
+        "task_id": 7,
+        "deleted": True,
+    }
+    assert web.calls["SwitchTaskResource"] == [{"bk_biz_id": 2, "task_id": 7, "enabled": False}]
+    assert web.calls["DeleteTaskResource"] == [{"bk_biz_id": 2, "task_id": 7}]
+
+
+# -------------------- 工具目录、执行器与路由 -------------------- #
+
+
+def test_registry_separates_query_and_collection_tools():
+    registry = load_tool_registry(SOURCE_ROOT)
+    tools = {tool.name: tool for tool in registry.list(category="apm") if tool.name in ACTIVE_PROFILING_TARGETS}
+
+    assert set(tools) == set(ACTIVE_PROFILING_TARGETS) == QUERY_TOOLS | EXPORT_TOOLS | COLLECT_TOOLS
+    for name, tool in tools.items():
+        # MCP 层是业务级的 using_apm_mcp，SaaS 兜底是业务查看，均不涉及 APM 应用实例
+        assert tool.iam_action == "using_apm_mcp"
+        assert (NATIVE_PERMISSIONS[name]["action_id"], NATIVE_PERMISSIONS[name]["resource_type"]) == (
+            "view_business_v2",
+            "space",
+        )
+        assert (tool.backend_method, tool.backend_path) == ("POST", f"/api/v4/apm_mcp/{name}/")
+        confirmed = name in COLLECT_TOOLS | EXPORT_TOOLS
+        assert tool.requires_confirmation is confirmed, name
+        assert ("confirm" in tool.input_schema.get("required", [])) is confirmed, name
+    assert tools["export_active_profiling_result"].risk == "data_export"
+    assert tools["export_active_profiling_result"].forwards_confirmation is True
+
+
+def test_executors_call_the_routed_resources():
+    """注册表、执行器与网关的工具名一致，执行器调用的就是后端路由上的同一个 Resource"""
+    source = ast.parse((BASE / "kernel_api" / "views" / "v4" / "apm.py").read_text())
+    viewset = next(node for node in source.body if getattr(node, "name", None) == "ApmMcpViewSet")
+    routes = next(node.value for node in viewset.body if isinstance(node, ast.Assign)).elts
+    routed = {
+        keyword.value.value: (route.args[0].value, route.args[1].id)
+        for route in routes
+        for keyword in route.keywords
+        if keyword.arg == "endpoint"
+    }
+
+    dispatcher = ast.parse((BASE / "kernel_api" / "unified_mcp" / "dispatcher.py").read_text())
+    executors = next(
+        node.value for node in dispatcher.body if isinstance(node, ast.AnnAssign) and node.target.id == "TOOL_EXECUTORS"
+    )
+    executed = {
+        key.value: value.args[0].id
+        for key, value in zip(executors.keys, executors.values)
+        if key.value in ACTIVE_PROFILING_TARGETS
+    }
+    # 主动采集只要求业务权限，执行器不能套用 APM 应用实例的归属与权限校验
+    wrappers = {value.func.id for key, value in zip(executors.keys, executors.values) if key.value in executed}
+    assert wrappers == {"_resource_executor"}
+
+    assert set(executed) == set(ACTIVE_PROFILING_TARGETS)
+    assert {name: routed[name] for name in executed} == {name: ("POST", executed[name]) for name in executed}
+
+
+# -------------------- 结果导出 pprof -------------------- #
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    """与持续 Profiling 导出测试相同的制品库桩：私有仓库、签名链接"""
+    client = Mock(endpoint_url="https://artifacts.example.com", project="demo", bucket="private")
+    client.get_client.return_value.hooks = {"response": []}
+    client.get_bucket_metadata.return_value = {"public": False}
+    client.generate_presigned_url.return_value = "https://artifacts.example.com/download?token=synthetic"
+    monkeypatch.setattr(
+        facade,
+        "ProfilingFileHandler",
+        Mock(return_value=SimpleNamespace(bk_repo_storage=SimpleNamespace(client=client))),
+    )
+    return client
+
+
+EXPORT_ARGS = {
+    "bk_biz_id": 2,
+    "schedule_type": "immediate",
+    "scheduled_at": SCHEDULED_AT,
+    "bk_host_id": 1,
+    "confirm": True,
+}
+
+
+def test_export_reuses_page_export_and_pprof_download(web, storage):
+    web.returns.update(
+        ExecutionDetailResource=_detail(),
+        QueryResultDataTypesResource={"data_types": [{"key": "inuse_space/bytes"}, {"key": "alloc_space/bytes"}]},
+        ExportResultsResource=SimpleNamespace(content=b"gzip-pprof"),
+    )
+    result = facade.ExportActiveProfilingResultResource().request(**EXPORT_ARGS, data_type="alloc_space/bytes")
+
+    assert web.calls["ExportResultsResource"][0] == {
+        "bk_biz_id": 2,
+        "scheduled_at": SCHEDULED_AT,
+        "bk_host_id": 1,
+        "started_at": 1_800_000_001_000,
+        "finished_at": 1_800_000_031_000,
+        "data_type": "alloc_space/bytes",
+    }
+    key = storage.upload_fileobj.call_args.kwargs["key"]
+    assert key.startswith(facade.PROFILE_MCP_EXPORT_PATH) and key.endswith(result["filename"])
+    assert storage.upload_fileobj.call_args.args[0] == b"gzip-pprof"
+    assert storage.get_client.return_value.hooks["response"] == [
+        facade.ExportProfilePprofResource._redact_storage_request
+    ]
+    assert result["download_url"] == "https://artifacts.example.com/download?token=synthetic"
+    assert (result["size_bytes"], result["expires_in_seconds"]) == (len(b"gzip-pprof"), 15 * 60)
+    assert result["data_type"] == "alloc_space/bytes"
+    assert result["data_types"] == ["inuse_space/bytes", "alloc_space/bytes"]
+    assert result["host"]["ip"] == "127.0.0.1"
+
+
+def test_export_without_samples_never_uploads(web, storage):
+    from apm_web.profile.views import EmptyProfileExport
+
+    def empty(**_kwargs):
+        raise EmptyProfileExport("当前查询条件未查询到有效 Profiling 数据，无法导出")
+
+    web.returns.update(ExecutionDetailResource=_detail(), QueryResultDataTypesResource={"data_types": []})
+    with pytest.raises(ValidationError) as error:
+        facade.ExportActiveProfilingResultResource().request(**EXPORT_ARGS)
+    assert error.value.get_codes() == {"profile": "empty_profile"}
+
+    web.returns.update(
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds"}]}, ExportResultsResource=empty
+    )
+    with pytest.raises(ValidationError) as error:
+        facade.ExportActiveProfilingResultResource().request(**EXPORT_ARGS)
+    assert error.value.get_codes() == {"profile": "empty_profile"}
+    storage.upload_fileobj.assert_not_called()
+
+
+def test_export_requires_confirmation_and_owned_execution(web, storage):
+    assert not facade.ExportActiveProfilingResultResource.RequestSerializer(
+        data={**EXPORT_ARGS, "confirm": False}
+    ).is_valid()
+    with pytest.raises(ValidationError):
+        facade.ExportActiveProfilingResultResource().request(**{**EXPORT_ARGS, "bk_biz_id": 9})
+    assert "ExportResultsResource" not in web.calls
+    storage.upload_fileobj.assert_not_called()
+
+
+def test_rename_execution_checks_ownership_and_passes_key(web):
+    result = facade.UpdateActiveProfilingExecutionNameResource().request(
+        bk_biz_id=2, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_id=7, task_name="线上排查"
+    )
+    assert web.calls["RenameExecutionResource"] == [
+        {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_name": "线上排查"}
+    ]
+    assert result == {"schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_name": "线上排查"}
+
+    with pytest.raises(ValidationError):
+        facade.UpdateActiveProfilingExecutionNameResource().request(
+            bk_biz_id=9, schedule_type="immediate", scheduled_at=SCHEDULED_AT, task_name="x"
+        )
+    assert len(web.calls["RenameExecutionResource"]) == 1

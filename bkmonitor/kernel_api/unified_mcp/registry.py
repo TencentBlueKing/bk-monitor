@@ -225,6 +225,31 @@ NATIVE_PERMISSIONS["export_profile_pprof"] = _native_permission(
     conditional={"arg": "global_query", "equals": True, "permission": _native_permission("view_business_v2")},
 )
 
+# Profiling 主动采集与检索页面一致，查询与采集都只要求业务访问；
+# 指向计划、执行或目标主机的工具在 IAM 判定前校验这些资源属于请求的业务。
+ACTIVE_PROFILING_TARGETS = {
+    "get_active_profiling_config": None,
+    "list_active_profiling_plans": None,
+    "search_active_profiling_executions": None,
+    "search_active_profiling_host_executions": None,
+    "get_active_profiling_execution": ("active_profiling_execution", "scheduled_at"),
+    "query_active_profiling_result": ("active_profiling_execution", "scheduled_at"),
+    "export_active_profiling_result": ("active_profiling_execution", "scheduled_at"),
+    "cancel_active_profiling": ("active_profiling_execution", "scheduled_at"),
+    "update_active_profiling_execution_name": ("active_profiling_execution", "scheduled_at"),
+    "preview_active_profiling_processes": ("active_profiling_hosts", "bk_host_ids"),
+    "start_active_profiling": ("active_profiling_hosts", "bk_host_ids"),
+    "create_active_profiling_plan": ("active_profiling_hosts", "bk_host_ids"),
+    "update_active_profiling_plan": ("active_profiling_plan", "task_id"),
+    "switch_active_profiling_plan": ("active_profiling_plan", "task_id"),
+    "delete_active_profiling_plan": ("active_profiling_plan", "task_id"),
+}
+ACTIVE_PROFILING_TOOL_NAMES = tuple(ACTIVE_PROFILING_TARGETS)
+for _name, _target in ACTIVE_PROFILING_TARGETS.items():
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_business_v2")
+    if _target:
+        NATIVE_PERMISSIONS[_name].update(target_kind=_target[0], target_arg=_target[1])
+
 # 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
 NATIVE_PERMISSIONS["get_dashboard_detail_by_uid"] = _native_permission(
@@ -379,6 +404,22 @@ CAPABILITIES = {
     "get_profile_label": ("discovery",),
     "query_graph_profile": ("query", "analysis"),
     "export_profile_pprof": ("export",),
+    # Profiling 主动采集：预览通过作业平台在主机上执行脚本，与日志文件发现一样按任务确认
+    "get_active_profiling_config": ("discovery",),
+    "list_active_profiling_plans": ("discovery",),
+    "search_active_profiling_executions": ("query",),
+    "search_active_profiling_host_executions": ("query",),
+    "get_active_profiling_execution": ("detail",),
+    "query_active_profiling_result": ("query", "analysis"),
+    "export_active_profiling_result": ("export",),
+    "preview_active_profiling_processes": ("discovery", "mutation"),
+    "start_active_profiling": ("mutation",),
+    "create_active_profiling_plan": ("mutation",),
+    "update_active_profiling_plan": ("mutation",),
+    "switch_active_profiling_plan": ("mutation",),
+    "delete_active_profiling_plan": ("mutation",),
+    "cancel_active_profiling": ("mutation",),
+    "update_active_profiling_execution_name": ("mutation",),
     "calculate_by_range": ("analysis",),
     "list_apm_services": ("discovery",),
     # LLM 观测
@@ -538,6 +579,21 @@ TITLES = {
     "get_profile_label": "获取 Profile 标签",
     "query_graph_profile": "查询 Profile 火焰图",
     "export_profile_pprof": "导出 Profile pprof 文件",
+    "get_active_profiling_config": "获取主动采集配置",
+    "list_active_profiling_plans": "列出主动采集计划",
+    "search_active_profiling_executions": "查询主动采集任务历史",
+    "search_active_profiling_host_executions": "查询主动采集已采数据",
+    "get_active_profiling_execution": "获取主动采集执行详情",
+    "query_active_profiling_result": "查询主动采集结果 TopN",
+    "export_active_profiling_result": "导出主动采集结果 pprof 文件",
+    "preview_active_profiling_processes": "预览主动采集目标进程",
+    "start_active_profiling": "立即执行主动采集",
+    "create_active_profiling_plan": "创建主动采集计划",
+    "update_active_profiling_plan": "修改主动采集计划",
+    "switch_active_profiling_plan": "启停主动采集计划",
+    "delete_active_profiling_plan": "删除主动采集计划",
+    "cancel_active_profiling": "取消主动采集执行",
+    "update_active_profiling_execution_name": "修改主动采集执行的任务名",
     "calculate_by_range": "分析 APM 指标",
     "list_apm_services": "列出 APM 服务",
     "llm_mcp_search_traces": "查询 LLM 会话",
@@ -642,6 +698,17 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_profile_type": ("get_profile_application_service",),
     "get_profile_label": ("get_profile_application_service",),
     "query_graph_profile": ("get_profile_application_service", "get_profile_type"),
+    "get_active_profiling_execution": ("search_active_profiling_executions",),
+    "query_active_profiling_result": ("search_active_profiling_host_executions", "get_active_profiling_execution"),
+    "export_active_profiling_result": ("search_active_profiling_host_executions", "get_active_profiling_execution"),
+    "preview_active_profiling_processes": ("get_active_profiling_config",),
+    "start_active_profiling": ("get_active_profiling_config", "preview_active_profiling_processes"),
+    "create_active_profiling_plan": ("get_active_profiling_config", "preview_active_profiling_processes"),
+    "update_active_profiling_plan": ("list_active_profiling_plans",),
+    "switch_active_profiling_plan": ("list_active_profiling_plans",),
+    "delete_active_profiling_plan": ("list_active_profiling_plans",),
+    "cancel_active_profiling": ("get_active_profiling_execution",),
+    "update_active_profiling_execution_name": ("search_active_profiling_executions",),
     "calculate_by_range": ("list_apm_applications",),
     "list_apm_services": ("list_apm_applications",),
     "llm_mcp_search_traces": ("list_apm_services",),

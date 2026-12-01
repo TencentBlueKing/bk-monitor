@@ -322,8 +322,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 101
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 93
+    assert len(native) == 116
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 108
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -394,11 +394,14 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(("list_apm_applications", "get_profile_application_service"), "view_business_v2")
     add(
         {tool.name for tool in catalog.list(category="apm")}
-        - {"list_apm_applications", "get_profile_application_service"},
+        - {"list_apm_applications", "get_profile_application_service"}
+        - set(registry.ACTIVE_PROFILING_TOOL_NAMES),
         "view_apm_application_v2",
         resource_type="apm_application",
         resource_arg="app_name",
     )
+    # Active profiling follows the Profiling page: business access for both queries and collection.
+    add(registry.ACTIVE_PROFILING_TOOL_NAMES, "view_business_v2")
     add(("get_dashboard_tree_list",), "view_dashboard_v2")
     add(
         ("get_dashboard_detail_by_uid",),
@@ -4366,3 +4369,164 @@ def test_other_mcp_formats_cannot_select_application_authorization(direct_gatewa
     )
     assert response.status_code == 403
     ordinary.assert_not_called()
+
+
+# ---- Profiling 主动采集：按 MCP 工具开发流程验收权限与资源归属 ----
+
+ACTIVE_PROFILING_SCHEDULED_AT = 1800000000000
+ACTIVE_PROFILING_ARGS = {
+    "get_active_profiling_execution": {
+        "bk_biz_id": "2",
+        "schedule_type": "immediate",
+        "scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT,
+    },
+    "switch_active_profiling_plan": {"bk_biz_id": "2", "task_id": 7, "enabled": False, "confirm": True},
+    "start_active_profiling": {"bk_biz_id": "2", "collection_type": "go_cpu", "ips": ["127.0.0.1"], "confirm": True},
+    "update_active_profiling_execution_name": {
+        "bk_biz_id": "2",
+        "schedule_type": "immediate",
+        "scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT,
+        "task_name": "renamed",
+        "confirm": True,
+    },
+    "export_active_profiling_result": {
+        "bk_biz_id": "2",
+        "schedule_type": "immediate",
+        "scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT,
+        "bk_host_id": 1,
+        "confirm": True,
+    },
+}
+# 换成其他业务的执行、计划和主机
+ACTIVE_PROFILING_FOREIGN_ARGS = {
+    "get_active_profiling_execution": {"scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT + 1},
+    "switch_active_profiling_plan": {"task_id": 8},
+    "start_active_profiling": {"ips": ["127.0.1.11"]},
+    "export_active_profiling_result": {"scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT + 1},
+    "update_active_profiling_execution_name": {"scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT + 1},
+}
+
+
+@pytest.fixture
+def active_profiling_scope(monkeypatch):
+    """业务 2 只有一次立即执行、计划 7 与主机 127.0.0.1；归属校验走真实代码，页面接口与 CMDB 换成桩"""
+    from kernel_api.resource import apm as facade
+
+    lookups = NS(executions=[], plans=[], hosts=[])
+
+    def list_executions(_self, bk_biz_id, start_time, end_time, filters=None, **_kwargs):
+        lookups.executions.append(bk_biz_id)
+        owned = bk_biz_id == 2 and start_time <= ACTIVE_PROFILING_SCHEDULED_AT <= end_time
+        return {"data": [{"scheduled_at": ACTIVE_PROFILING_SCHEDULED_AT}] if owned else []}
+
+    def list_tasks(_self, bk_biz_id, **_kwargs):
+        lookups.plans.append(bk_biz_id)
+        return {"data": [{"task_id": 7}] if bk_biz_id == 2 else [], "total": 1}
+
+    def hosts_by_ip(bk_biz_id, ips):
+        lookups.hosts.append(bk_biz_id)
+        owned = bk_biz_id == 2 and "127.0.0.1" in {item["ip"] for item in ips}
+        return [NS(bk_host_id=1, bk_host_innerip="127.0.0.1", bk_host_innerip_v6="", bk_cloud_id=0)] if owned else []
+
+    monkeypatch.setattr(facade.active_collection.ListExecutionsResource, "request", list_executions)
+    monkeypatch.setattr(facade.active_collection.ListTasksResource, "request", list_tasks)
+    monkeypatch.setattr(facade, "api", NS(cmdb=NS(get_host_by_ip=hosts_by_ip, get_host_by_id=Mock(return_value=[]))))
+    return lookups
+
+
+@pytest.mark.parametrize("tool_name", sorted(ACTIVE_PROFILING_ARGS))
+@pytest.mark.parametrize("legacy_allowed", [True, False])
+def test_active_profiling_owned_resources_are_authorized_mcp_first(
+    active_profiling_scope, request_factory, io, tool_name, legacy_allowed
+):
+    """有权限时能操作本业务资源：先查 using_apm_mcp，只有明确拒绝才查原 SaaS 动作 view_business_v2"""
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: (
+        legacy_allowed if query.action.id == "using_apm_mcp" else True
+    )
+    tool = registry.get_tool_registry().get(tool_name)
+    args = ACTIVE_PROFILING_ARGS[tool_name]
+
+    assert auth.execute_native_tool(tool, args, request_factory()) == {"ok": True}
+
+    actions = [call.args[0].action.id for call in io.monitor.iam_client.is_allowed.call_args_list]
+    assert actions == (["using_apm_mcp"] if legacy_allowed else ["using_apm_mcp", "view_business_v2"])
+    assert {call.args[0].resources[0].id for call in io.monitor.iam_client.is_allowed.call_args_list} == {"2"}
+    expected = dict(args)
+    if tool.requires_confirmation and not tool.forwards_confirmation:
+        expected.pop("confirm")
+    io.dispatch.assert_called_once_with(tool_name, expected)
+
+
+@pytest.mark.parametrize("tool_name", sorted(ACTIVE_PROFILING_ARGS))
+def test_active_profiling_foreign_resources_are_rejected_before_iam(
+    active_profiling_scope, request_factory, io, tool_name
+):
+    """换成其他业务的执行、计划或主机：即使 IAM 全部放行，也在查 IAM 前拒绝"""
+    io.monitor.iam_client.is_allowed.side_effect = lambda query: True
+    tool = registry.get_tool_registry().get(tool_name)
+    args = {**ACTIVE_PROFILING_ARGS[tool_name], **ACTIVE_PROFILING_FOREIGN_ARGS[tool_name]}
+
+    with pytest.raises(ValidationError):
+        auth.execute_native_tool(tool, args, request_factory())
+    io.monitor.iam_client.is_allowed.assert_not_called()
+    io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_active_profiling_http_status_for_owned_and_foreign_execution(active_profiling_scope, native_http, io, unified):
+    tool = registry.get_tool_registry().get("get_active_profiling_execution")
+    args = ACTIVE_PROFILING_ARGS["get_active_profiling_execution"]
+
+    response, _request = native_http(tool, args, unified)
+    assert response.status_code == 200
+
+    response, _request = native_http(tool, {**args, **ACTIVE_PROFILING_FOREIGN_ARGS[tool.name]}, unified)
+    assert response.status_code == 400
+    io.dispatch.assert_called_once()
+
+
+@pytest.mark.parametrize("tool_name", sorted(ACTIVE_PROFILING_ARGS))
+@pytest.mark.parametrize(
+    "case", ["unverified_identity", "missing_tenant", "iam_error", "ownership_lookup_error", "denied"]
+)
+def test_active_profiling_identity_and_permission_errors_return_no_data(
+    monkeypatch, active_profiling_scope, request_factory, io, tool_name, case
+):
+    """身份缺失、IAM 查询异常或资源归属查询异常都不能当作授权成功；两种权限都被拒绝时同样不执行"""
+    from kernel_api.resource import apm as facade
+
+    request = request_factory()
+    expected = {
+        "unverified_identity": PermissionDenied,
+        "missing_tenant": PermissionDenied,
+        "iam_error": auth.AuthorizationUnavailable,
+        "ownership_lookup_error": RuntimeError,
+        "denied": auth.MCPPermissionDenied,
+    }[case]
+    if case == "unverified_identity":
+        request.jwt.user["verified"] = False
+    if case == "missing_tenant":
+        request.user.tenant_id = ""
+    if case == "iam_error":
+        io.monitor.iam_client.is_allowed.side_effect = RuntimeError("private upstream details")
+    if case == "ownership_lookup_error":
+        unavailable = Mock(side_effect=RuntimeError("backend unavailable"))
+        monkeypatch.setattr(facade, "ensure_active_profiling_target_belongs_to_biz", unavailable)
+    if case == "denied":
+        io.monitor.iam_client.is_allowed.side_effect = lambda query: False
+
+    with pytest.raises(expected):
+        auth.execute_native_tool(registry.get_tool_registry().get(tool_name), ACTIVE_PROFILING_ARGS[tool_name], request)
+    io.dispatch.assert_not_called()
+    if case in {"unverified_identity", "missing_tenant", "ownership_lookup_error"}:
+        io.monitor.iam_client.is_allowed.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "tool_name", ["switch_active_profiling_plan", "start_active_profiling", "export_active_profiling_result"]
+)
+def test_active_profiling_writes_require_confirmation(active_profiling_scope, request_factory, io, tool_name):
+    args = {key: value for key, value in ACTIVE_PROFILING_ARGS[tool_name].items() if key != "confirm"}
+    with pytest.raises(ValidationError):
+        auth.execute_native_tool(registry.get_tool_registry().get(tool_name), args, request_factory())
+    io.dispatch.assert_not_called()

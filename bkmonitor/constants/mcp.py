@@ -48,6 +48,7 @@ MCP_SERVER_SUFFIX_TO_PERMISSION_ACTION = {
     "tracing": "using_apm_mcp",
     "profiling": "using_apm_mcp",
     "profiling-query": "using_apm_mcp",
+    "profiling-collect": "using_apm_mcp",
     "metadata-query": "using_metadata_mcp",
     "metrics-query": "using_metrics_mcp",
     "event-query": "using_log_mcp",
