@@ -45,6 +45,7 @@ class DataLinkMetadataTarget:
     bk_tenant_id: str
     bk_data_id: int
     table_id: str
+    data_link_name: str | None = None
 
 
 class AddBkDataTableIdsResource(Resource):
@@ -694,7 +695,7 @@ class QueryDataLinkMetadataResource(Resource):
             tenant_rows: list[dict[str, Any]] = []
             for target in tenant_targets:
                 try:
-                    tenant_rows.append(self._build_row(real_tenant_id, target.bk_data_id, target.table_id, ctx))
+                    tenant_rows.append(self._build_row(target, ctx))
                 except Exception as e:  # pylint: disable=broad-except
                     logger.warning(
                         "QueryDataLinkMetadataResource: failed to build row "
@@ -830,8 +831,8 @@ class QueryDataLinkMetadataResource(Resource):
 
         流程:
             Step 1: ``DataLink.objects.filter(namespace=ns, data_link_name=name)`` 直查命中
-            Step 2: fallback 扫 7 个 ``*Config`` (按 ``name=name``), 命中拿 ``data_link_name`` 回 Step 1
-            Step 3: 展开 ``link.table_ids[]`` 为 ``(bk_data_id, table_id)`` 列表
+            Step 2: 按组件的实际 namespace/name 查找所属 DataLink
+            Step 3: 展开 link.table_ids，保留每个目标的 data_link_name
         """
         if "/" in component_name:
             namespace, name = component_name.split("/", 1)
@@ -856,7 +857,8 @@ class QueryDataLinkMetadataResource(Resource):
                 except (TypeError, ValueError):
                     data_id = link.bk_data_id
                 targets.extend(
-                    DataLinkMetadataTarget(link.bk_tenant_id, data_id, tid) for tid in (link.table_ids or [])
+                    DataLinkMetadataTarget(link.bk_tenant_id, data_id, tid, link.data_link_name)
+                    for tid in (link.table_ids or [])
                 )
             return targets
 
@@ -959,6 +961,7 @@ class QueryDataLinkMetadataResource(Resource):
             models.BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id__in=table_ids)
         )
         data_link_names = {br.data_link_name for br in bkbase_records if br.data_link_name}
+        data_link_names.update(target.data_link_name for target in targets if target.data_link_name)
         data_links = (
             {
                 dl.data_link_name: dl
@@ -1100,6 +1103,7 @@ class QueryDataLinkMetadataResource(Resource):
             "kafka_storages": kafka_storages,
             "vm_records": vm_records,
             "bkbase_rts": bkbase_rts,
+            "bkbase_rts_by_link_table": {(br.data_link_name, br.monitor_table_id): br for br in bkbase_records},
             "tail_sampling_rts": tail_sampling_rts,
             "data_links": data_links,
             "databus_configs": databus_configs,
@@ -1114,13 +1118,8 @@ class QueryDataLinkMetadataResource(Resource):
     # Step 3: 组装单行
     # ============================================================
 
-    def _build_row(
-        self,
-        bk_tenant_id: str,
-        data_id: int,
-        table_id: str,
-        ctx: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _build_row(self, target: DataLinkMetadataTarget, ctx: dict[str, Any]) -> dict[str, Any]:
+        data_id, table_id = target.bk_data_id, target.table_id
         ds = ctx["data_sources"].get(data_id)
         rt = ctx["result_tables"].get(table_id)
         if not ds or not rt:
@@ -1130,22 +1129,28 @@ class QueryDataLinkMetadataResource(Resource):
                 "error": "DataSource or ResultTable missing",
             }
 
-        row: dict[str, Any] = {}
-        row.update(self._build_identity_block(ds, rt, ctx))
-        row.update(self._build_biz_space_block(bk_tenant_id, data_id, rt, ctx))
+        if target.data_link_name:
+            link_name = target.data_link_name
+            br = ctx["bkbase_rts_by_link_table"].get((link_name, table_id))
+        else:
+            br = self._get_v4_record(ds, table_id, ctx)
+            link_name = br.data_link_name if br else None
+        is_v4 = ds.created_from == DataIdCreatedFromSystem.BKDATA.value or bool(link_name)
+        row = self._build_identity_block(ds, rt, link_name, is_v4, ctx)
+        row.update(self._build_biz_space_block(target.bk_tenant_id, data_id, rt, ctx))
         row.update(self._build_kafka_frontend_block(ds, ctx))
         row.update(self._build_transfer_block(ds))
         row.update(self._build_kafka_backend_block(table_id, ctx))
-        row.update(self._build_v4_databus_block(table_id, ds, ctx))
+        row.update(self._build_v4_databus_block(link_name, br, ctx))
         row.update(self._build_vm_block(table_id, ctx))
         row.update(self._build_es_block(table_id, ctx))
         row.update(self._build_doris_block(table_id, ctx))
-        row.update(self._build_bcs_block(data_id, ds, rt, ctx))
+        row.update(self._build_bcs_block(data_id, ds, rt, row["data_link_strategy"], ctx))
         row.update(self._build_placeholder_block())  # collect_config_id / 拓扑字段
         row.update(self._build_runtime_error_fields())  # bkbase_remote_error / es_runtime_error
 
         # 派生字段: bk_base_data_id + effective_storage
-        row["bk_base_data_id"] = self._resolve_bk_base_data_id(table_id, data_id, ds, ctx)
+        row["bk_base_data_id"] = self._resolve_bk_base_data_id(table_id, data_id, is_v4, ctx)
         row["effective_storage"] = self._derive_effective_storage(row["default_storage"], table_id, ctx)
         return row
 
@@ -1162,19 +1167,11 @@ class QueryDataLinkMetadataResource(Resource):
             return ctx["bkbase_rts"].get(table_id)
         return None
 
-    def _build_identity_block(self, ds: Any, rt: Any, ctx: dict[str, Any]) -> dict[str, Any]:
-        br = self._get_v4_record(ds, rt.table_id, ctx)
-        is_v4 = ds.created_from == DataIdCreatedFromSystem.BKDATA.value or br is not None
-        data_link_strategy = None
-        bkbase_namespace = None
-        has_conditional_sink = False
-        if br and br.data_link_name:
-            dl = ctx["data_links"].get(br.data_link_name)
-            if dl:
-                data_link_strategy = getattr(dl, "data_link_strategy", None) or None
-                bkbase_namespace = getattr(dl, "namespace", None) or None
-            comps = ctx["components_by_link"].get(br.data_link_name, [])
-            has_conditional_sink = any(c.get("kind") == "ConditionalSink" for c in comps)
+    def _build_identity_block(
+        self, ds: Any, rt: Any, link_name: str | None, is_v4: bool, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        link = ctx["data_links"].get(link_name)
+        comps = ctx["components_by_link"].get(link_name, [])
 
         return {
             "id": rt.id,
@@ -1187,9 +1184,9 @@ class QueryDataLinkMetadataResource(Resource):
             "datalink_version": "v4" if is_v4 else "v3",
             "etl_config": ds.etl_config,
             "source_system": ds.source_system,
-            "data_link_strategy": data_link_strategy,
-            "bkbase_namespace": bkbase_namespace,
-            "has_conditional_sink": has_conditional_sink,
+            "data_link_strategy": getattr(link, "data_link_strategy", None) or None,
+            "bkbase_namespace": getattr(link, "namespace", None) or None,
+            "has_conditional_sink": any(c["kind"] == "ConditionalSink" for c in comps),
             "default_storage": rt.default_storage,
             "is_data_id_enabled": ds.is_enable,
             "is_result_table_enabled": rt.is_enable,
@@ -1287,35 +1284,23 @@ class QueryDataLinkMetadataResource(Resource):
         )
         return out
 
-    def _build_v4_databus_block(self, table_id: str, ds: Any, ctx: dict[str, Any]) -> dict[str, Any]:
+    def _build_v4_databus_block(
+        self, link_name: str | None, br: models.BkBaseResultTable | None, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
         """V4 Databus 本地块.
 
         BKBase runtime 字段在 ``_apply_bkbase_metadata`` 中写入:
         V4 branch 加 ``v4_*`` 前缀; V3 独有 ``kafka_shipper_*`` 保持原名.
         含义见 ``_BKBASE_BRANCH_FIELD_LABELS``.
         """
-        out = {
-            "databus_name": None,
-            "bkbase_status": None,
-            "bkbase_table_id": None,
-            "bkbase_rt_name": None,
-            "bkbase_components": None,
+        dc = ctx["databus_configs"].get(link_name)
+        return {
+            "databus_name": getattr(dc, "name", None) or None,
+            "bkbase_status": getattr(br, "status", None) or None,
+            "bkbase_table_id": getattr(br, "bkbase_table_id", None) or None,
+            "bkbase_rt_name": getattr(br, "bkbase_rt_name", None) or None,
+            "bkbase_components": ctx["components_by_link"].get(link_name) or None,
         }
-        br = self._get_v4_record(ds, table_id, ctx)
-        if not br:
-            return out
-
-        out["bkbase_status"] = br.status or None
-        out["bkbase_table_id"] = br.bkbase_table_id or None
-        out["bkbase_rt_name"] = br.bkbase_rt_name or None
-
-        dc = ctx["databus_configs"].get(br.data_link_name) if br.data_link_name else None
-        if dc:
-            out["databus_name"] = dc.name or None
-
-        comps = ctx["components_by_link"].get(br.data_link_name, [])
-        out["bkbase_components"] = comps or None
-        return out
 
     def _build_vm_block(self, table_id: str, ctx: dict[str, Any]) -> dict[str, Any]:
         out = {
@@ -1412,16 +1397,10 @@ class QueryDataLinkMetadataResource(Resource):
         )
         return out
 
-    def _build_bcs_block(self, data_id: int, ds: Any, rt: Any, ctx: dict[str, Any]) -> dict[str, Any]:
+    def _build_bcs_block(
+        self, data_id: int, ds: Any, rt: Any, data_link_strategy: str | None, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
         cluster_id, source = self._resolve_bcs_cluster_id(data_id, ds, rt, ctx)
-
-        # 拿当前行的 data_link_strategy (仅 V4 链路才有), 用于联邦判定
-        data_link_strategy = None
-        br = ctx["bkbase_rts"].get(rt.table_id) if ds.created_from == DataIdCreatedFromSystem.BKDATA.value else None
-        if br and br.data_link_name:
-            dl = ctx["data_links"].get(br.data_link_name)
-            if dl:
-                data_link_strategy = getattr(dl, "data_link_strategy", None) or None
 
         federal_info = self._build_bcs_federal_info(rt, data_link_strategy, cluster_id, ctx)
         return {
@@ -1502,15 +1481,13 @@ class QueryDataLinkMetadataResource(Resource):
     # 派生字段
     # ============================================================
 
-    def _resolve_bk_base_data_id(self, table_id: str, data_id: int, ds: Any, ctx: dict[str, Any]) -> int | None:
+    def _resolve_bk_base_data_id(self, table_id: str, data_id: int, is_v4: bool, ctx: dict[str, Any]) -> int | None:
         """AccessVMRecord.bk_base_data_id 优先; V4 原生 fallback bk_data_id."""
         vms = ctx["vm_records"].get(table_id, [])
         for vm in vms:
             if vm.bk_base_data_id:
                 return vm.bk_base_data_id
-        if ds.created_from == DataIdCreatedFromSystem.BKDATA.value or self._get_v4_record(ds, table_id, ctx):
-            return data_id
-        return None
+        return data_id if is_v4 else None
 
     def _derive_effective_storage(self, default_storage: str | None, table_id: str, ctx: dict[str, Any]) -> str | None:
         """``InfluxDB`` 历史遗留: 如有 ``AccessVMRecord``, 视为 VM."""

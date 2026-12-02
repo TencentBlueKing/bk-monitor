@@ -74,17 +74,12 @@ def test_registered_tail_flow_uses_its_own_namespace(mocker):
     assert [(row.bk_data_id, row.table_id) for row in targets] == [(600001, table_id)]
     ctx = query._prefetch_context("system", targets)
     source = ctx["data_sources"][600001]
-    block = query._build_v4_databus_block(table_id, source, ctx)
+    block = query._build_v4_databus_block(tail.pk, query._get_v4_record(source, table_id, ctx), ctx)
     assert block["databus_name"] == "clean"
     assert [(c["name"], c["namespace"]) for c in block["bkbase_components"] if c["kind"] == "Flow"] == [
         ("sample", "project_a")
     ]
-    assert (
-        query._build_v4_databus_block(table_id, SimpleNamespace(created_from="bkgse", bk_data_id=600002), ctx)[
-            "bkbase_components"
-        ]
-        is None
-    )
+    assert query._get_v4_record(SimpleNamespace(created_from="bkgse", bk_data_id=600002), table_id, ctx) is None
 
     mocker.patch("metadata.task.bkbase.api.bk_login.list_tenant", return_value=[])
 
