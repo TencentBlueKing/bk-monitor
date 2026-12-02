@@ -60,7 +60,7 @@ SPAN_NAME: CompositeFieldConfig = {
                 {"field_name": "virtual.viewport", "show_if": _VIEW},
                 {"field_name": "attributes.resource.type", "show_if": _RESOURCE},
                 {"field_name": "attributes.http.request.method", "show_if": _HTTP_REQUEST},
-                {"field_name": "attributes.http.response.status_code", "show_if": _HTTP_REQUEST},
+                {"field_name": "attributes.http.response.status_code", "show_if": _RESOURCE},
                 {
                     "field_name": "attributes.long_task.entry_type",
                     "show_if": {"attributes.span_type": ["long_task"]},
