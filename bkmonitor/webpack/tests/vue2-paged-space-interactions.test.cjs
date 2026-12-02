@@ -15,7 +15,7 @@ const space = (id, name = String(id)) => ({
 });
 const page = (items = [], partial = false, next_cursor = null) => ({ items, partial, next_cursor });
 const code = new Map();
-function load(file, modules, win) {
+function load(file, modules, win, schedule) {
   if (!code.has(file)) {
     const src = readFileSync(path.join(__dirname, '../src', file), 'utf8');
     const { outputText } = ts.transpileModule(src, {
@@ -32,13 +32,7 @@ function load(file, modules, win) {
   }
   const exports = {};
   const h = (type, props, ...children) => ({ type, props, children: children.flat(Infinity) });
-  code.get(file)(
-    id => modules[id] || {},
-    exports,
-    win,
-    h,
-    () => {}
-  );
+  code.get(file)(id => modules[id] || {}, exports, win, h, schedule);
   return exports;
 }
 function find(node, match) {
@@ -57,6 +51,7 @@ function fixture(api, isSuperUser = false) {
     };
   };
   const calls = [];
+  const timers = [];
   const query = kind => async params => {
     assert.equal(params.mode, 'page');
     calls.push({ kind, ...params });
@@ -66,6 +61,7 @@ function fixture(api, isSuperUser = false) {
     'vue-property-decorator': {
       Component: c => c,
       Emit: emit,
+      Inject: decorator,
       Mixins: () => class {},
       Prop: decorator,
       Ref: decorator,
@@ -76,10 +72,11 @@ function fixture(api, isSuperUser = false) {
     'monitor-common/utils/utils': { Debounce: decorator },
     'monitor-api/modules/commons': { listSpaces: query('allowed') },
     'monitor-api/modules/home': { bizWithAlertStatistics: query('alert') },
+    'bk-magic-vue/lib/utils/pinyin': { default: { isSupported: () => false } },
     '../../common/constant': { SPACE_FIRST_CODE_COLOR_MAP: { default: {} }, SPACE_TYPE_MAP: { default: {} } },
     './utils': { SPACE_TYPE_MAP: { default: {} } },
   };
-  const get = file => load(file, deps, win);
+  const get = file => load(file, deps, win, (callback, delay) => timers.push({ callback, delay }));
   deps['monitor-common/utils/space-directory'] = get('monitor-common/utils/space-directory.ts');
   const List = get('monitor-pc/components/biz-select/list.tsx');
   deps['../biz-select/list'] = deps['./list'] = List;
@@ -109,6 +106,54 @@ function fixture(api, isSuperUser = false) {
     c,
     calls,
     warning,
+    dashboard() {
+      deps['../../../components/biz-select/biz-select'] = BizSelect;
+      const $route = { path: '/grafana', meta: {} };
+      const aside = create(get('monitor-pc/pages/grafana/dashboard-container/dashboard-aside.tsx').default, {
+        $route,
+        authority: {},
+        authorityMap: {},
+        bizIdList: [],
+        spaceStickyList: ['bkcc__7'],
+      });
+      store.getters.bizId = 3;
+      const props = find(aside.render(), node => node.type === BizSelect.default).props;
+      const selected = [];
+      const select = create(BizSelect.default, {
+        ...props,
+        isShowCommon: true,
+        commonListIds: [101],
+        $route,
+        $el: { getBoundingClientRect: () => ({ width: 380 }) },
+        popoverRef: { instance: { hide() {}, popper: { querySelector: () => ({ style: {} }) } } },
+        typeListRef: {},
+        $emit: (_event, id) => selected.push(id),
+      });
+      const popup = () => find(select.render(), node => node.type === 'bk-popover').props['tippy-options'];
+      const input = () => find(select.render(), node => node.type === 'bk-input').props;
+      const apply = select.applyBizSearch;
+      let flush = () => {};
+      select.applyBizSearch = version => {
+        flush = () => apply(version);
+      };
+      return {
+        select,
+        selected,
+        open: () => popup().onShow(),
+        close: () => popup().onHide(),
+        type: key => input()['on-change'](key),
+        flush: () => flush(),
+        enter: () => input()['on-enter'](select.keyword),
+        groups: () => select.bizListFilter.map(g => [g.name, g.children.map(row => row.id)]),
+        button: label => find(select.render(), node => node.type === 'button' && node.children.includes(label)),
+        loading: () => {
+          const list = find(select.render(), node => node.type === List.default);
+          return !!find(create(List.default, list.props).render(), node => node.props?.role === 'status');
+        },
+        blur: () => input()['on-blur'](),
+        flushBlur: () => timers.filter(timer => timer.delay === 200).forEach(timer => timer.callback()),
+      };
+    },
     authorization(iam = {}) {
       const selections = [];
       deps['monitor-api/modules/iam'] = {
@@ -419,6 +464,154 @@ test('late external authorization responses cannot overwrite a newer visit to th
   assert.deepEqual(parent.bizCMDBRoleList, ['new-role']);
   assert.equal(parent.memberSelect, 'new-member');
   assert.deepEqual(parent.resourceList, [{ uid: 'new' }]);
+});
+
+test('dashboard reopens the same grouped menu and cursor without requesting its saved rows again', async () => {
+  let resolvePage;
+  const first = new Promise(resolve => {
+    resolvePage = resolve;
+  });
+  const f = fixture(p => {
+    if (p.space_uids) return page([space(7)]);
+    if (p.include_demo) return page([space(101), { ...space(8), is_demo: true }]);
+    if (p.cursor) return page([space(4)]);
+    return first;
+  });
+  const d = f.dashboard();
+  assert.equal(f.calls.length, 0);
+  d.open();
+  d.close();
+  d.open();
+  assert.equal(d.loading(), true);
+  resolvePage(page([space(3)], false, 'more'));
+  await tick();
+  const groups = [
+    ['置顶', [7]],
+    ['常用的', [101]],
+    ['', [8, 3]],
+  ];
+  assert.deepEqual(d.groups(), groups);
+  assert.equal(d.loading(), false);
+  d.close();
+  d.open();
+  assert.deepEqual(d.groups(), groups);
+  assert.equal(d.select.demo.id, 8);
+  assert.equal(d.select.highlightId, 3);
+  await d.button('加载更多').props.onClick();
+  d.close();
+  d.open();
+  assert.deepEqual(d.groups().at(-1)[1], [8, 3, 4]);
+  assert.deepEqual(
+    f.calls.map(p => p.cursor || p.space_uids || p.bk_biz_ids || 'first'),
+    ['first', '101', 'bkcc__7', 'more']
+  );
+});
+
+test('dashboard input, type and late results cannot replace the current keyboard selection', async () => {
+  let oldResult;
+  const f = fixture(p => {
+    if (p.query === 'old')
+      return new Promise(resolve => {
+        oldResult = resolve;
+      });
+    if (p.query) return page([space(10), space(101)]);
+    return page(p.include_demo || p.space_uids ? [] : [space(3)]);
+  });
+  const d = f.dashboard();
+  d.open();
+  await tick();
+  d.type('old');
+  d.flush();
+  d.type('10');
+  assert.equal(d.loading(), true);
+  d.enter();
+  assert.deepEqual(d.selected, []);
+  d.select.handleSearchType('bkcc');
+  await tick();
+  d.flush();
+  await tick();
+  oldResult(page([space(44)]));
+  await tick();
+  assert.deepEqual(
+    f.calls.filter(p => p.query === '10').map(p => p.type),
+    ['bkcc']
+  );
+  assert.deepEqual(d.groups(), [['', [10, 101]]]);
+  d.enter();
+  assert.deepEqual(d.selected, [10]);
+  d.select.handleSearchType('bkcc');
+  d.close();
+  d.open();
+  assert.deepEqual(d.groups(), [['', [3]]]);
+});
+
+test('a delayed blur from the previous popup cannot hide a newly opened dashboard menu', async () => {
+  const d = fixture(() => page()).dashboard();
+  let hides = 0;
+  d.select.popoverRef.hideHandler = () => hides++;
+  d.select.popoverRef.instance.state = { isVisible: true };
+  d.open();
+  d.blur();
+  d.close();
+  d.open();
+  d.flushBlur();
+  await tick();
+  assert.equal(hides, 0);
+});
+
+test('a local dashboard menu ranks visible labels and clears the old keyboard target during debounce', () => {
+  const d = fixture(() => page()).dashboard();
+  d.select.remote = false;
+  d.select.bizList = [
+    space(101),
+    space(7, '工单 #100'),
+    space(10),
+    { ...space(-10, 'other'), space_type_id: 'bkci', space_id: 'project', space_uid: 'bkci__project' },
+  ].map(row => ({ ...row, id: row.bk_biz_id }));
+  d.open();
+  d.type('10');
+  d.enter();
+  assert.deepEqual(d.selected, []);
+  d.flush();
+  assert.deepEqual(d.groups(), [['', [10, 101, 7]]]);
+  d.type('#10');
+  d.flush();
+  assert.deepEqual(d.groups(), [['', [10, 7]]]);
+});
+
+test('a failed dashboard menu retries and route, business and pin changes invalidate completed rows', async () => {
+  let rows = [space(21)],
+    fail = true;
+  const f = fixture(p => {
+    if (p.include_demo || p.space_uids) return page();
+    if (fail) throw Error('unavailable');
+    return page(rows);
+  });
+  const d = f.dashboard();
+  d.open();
+  await tick();
+  fail = false;
+  await d.button('部分空间未能确认，请重试').props.onClick();
+  assert.deepEqual(d.groups(), [['', [21]]]);
+  for (const change of [
+    () => {
+      d.select.value = 4;
+    },
+    () => {
+      d.select.stickyList = [];
+    },
+    () => {
+      d.select.$route.path = '/next';
+    },
+  ]) {
+    d.close();
+    change();
+    rows = [space(rows[0].bk_biz_id + 1)];
+    d.open();
+    assert.deepEqual(d.groups(), []);
+    await tick();
+    assert.deepEqual(d.groups(), [['', [rows[0].bk_biz_id]]]);
+  }
 });
 
 for (const admin of [true, false]) {

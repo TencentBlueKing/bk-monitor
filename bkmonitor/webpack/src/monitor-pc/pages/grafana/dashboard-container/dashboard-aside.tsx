@@ -777,6 +777,7 @@ export default class DashboardAside extends tsc<IProps, IEvents> {
               stickyList={this.spaceStickyList}
               theme={'dark'}
               value={+this.bizId}
+              rememberDirectory
               remote
               onChange={this.handleBizChange}
               onOpenSpaceManager={this.handleOpenSpace}
