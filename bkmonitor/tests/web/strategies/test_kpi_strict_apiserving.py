@@ -16,33 +16,22 @@ from constants.data_source import DataSourceLabel, DataTypeLabel
 
 @pytest.mark.parametrize("source", [DataSourceLabel.BK_DATA, DataSourceLabel.BK_MONITOR_COLLECTOR])
 @pytest.mark.parametrize(
-    ("strategy_id", "use_sdk", "grey_to_bkfara", "service_name", "bkfara_model", "expected_service", "expected_sdk"),
+    ("strategy_id", "use_sdk", "grey_to_bkfara", "service_name", "expected_sdk"),
     [
-        (1001, None, False, "default", "strict", "strict_mode", True),
-        (1001, None, True, "", "strict", "strict", True),
-        (1001, None, True, "custom-strict", "strict", "custom-strict", True),
-        (1001, None, True, "default", "", "default", False),
-        (1001, False, False, "default", "strict", "strict_mode", True),
-        (1001, True, False, "default", "strict", "strict_mode", True),
-        (1002, None, False, "default", "strict", "default", False),
-        (0, None, False, "default", "strict", "default", False),
+        (1001, None, False, "default", True),
+        (1001, None, True, "", True),
+        (1001, None, True, "custom", True),
+        (1001, False, False, "default", True),
+        (1001, True, False, "default", True),
+        (1002, None, False, "default", False),
+        (0, None, False, "default", False),
     ],
 )
-def test_strict_kpi_save_routes_to_matching_serving_model(
-    monkeypatch,
-    source,
-    strategy_id,
-    use_sdk,
-    grey_to_bkfara,
-    service_name,
-    bkfara_model,
-    expected_service,
-    expected_sdk,
+def test_strict_kpi_save_preserves_service(
+    monkeypatch, source, strategy_id, use_sdk, grey_to_bkfara, service_name, expected_sdk
 ):
     monkeypatch.setattr(settings, "IS_ACCESS_BK_DATA", True)
     monkeypatch.setattr(settings, "BK_DATA_PLAN_ID_INTELLIGENT_DETECTION", 87)
-    monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SERVING_NAME", "strict_mode")
-    monkeypatch.setattr(settings, "AIOPS_BKFARA_KPI_STRICT_SERVING_NAME", bkfara_model)
     monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", {"1001"})
     saved_route = {} if use_sdk is True else {"data_flow_id": 123}
     if use_sdk is not None:
@@ -68,12 +57,12 @@ def test_strict_kpi_save_routes_to_matching_serving_model(
     assert algorithm.config == {
         "plan_id": 5,
         "args": args,
-        "service_name": expected_service,
+        "service_name": service_name,
         "grey_to_bkfara": grey_to_bkfara,
     }
     if expected_sdk:
         assert need_access is False
-        expected_route = {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+        expected_route = {"use_sdk": True, "status": SDKDetectStatus.PREPARING, "strict_mode": True}
         if "data_flow_id" in saved_route:
             expected_route[KPI_STRICT_LEGACY_ROUTE_KEY] = {
                 "intelligent_detect": saved_route,
@@ -90,7 +79,6 @@ def test_strict_kpi_save_routes_to_matching_serving_model(
 
 def test_strict_kpi_canary_restore_reuses_original_flow(monkeypatch):
     monkeypatch.setattr(settings, "IS_ACCESS_BK_DATA", True)
-    monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SERVING_NAME", "strict_mode")
     monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", {"1001"})
     old_route = {"data_flow_id": 123, "result_table_id": "synthetic_legacy_output", "status": "running"}
     algorithm = SimpleNamespace(
@@ -125,7 +113,6 @@ def test_strict_kpi_canary_restore_reuses_original_flow(monkeypatch):
 @pytest.fixture
 def strict_strategy(monkeypatch):
     monkeypatch.setattr(settings, "IS_ACCESS_BK_DATA", True)
-    monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SERVING_NAME", "strict_mode")
     monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", {"101"})
     monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS", set())
     strategy = Strategy(bk_biz_id=1, name="synthetic", scenario="os", id=101)
@@ -332,12 +319,66 @@ def test_strict_kpi_persisted_route_and_zero_delay_after_rollback(strict_strateg
             assert route["use_sdk"]
             assert route[KPI_STRICT_LEGACY_ROUTE_KEY]["intelligent_detect"] == old_route
             assert actual.time_delay == 60
-            assert actual.algorithms[0].config["service_name"] == "strict_mode"
+            assert actual.algorithms[0].config["service_name"] == "default"
+            assert route["strict_mode"] is True
 
 
-def test_prefilled_sdk_route_requires_configured_strict_model(strict_strategy, monkeypatch):
+def test_prefilled_sdk_route_requires_matching_previous_metric(strict_strategy):
     previous = deepcopy(strict_strategy)
-    monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SERVING_NAME", "")
+    previous.items[0].query_configs[0].metric_field = "other"
     strict_strategy.items[0].query_configs[0].intelligent_detect = {"use_sdk": True}
     with pytest.raises(ValidationError):
         strict_strategy.check_aiops_access(previous)
+
+
+@pytest.mark.parametrize(
+    "plan,route,grey,expected",
+    [
+        (5, {"use_sdk": True, "strict_mode": True}, False, "strict_mode"),
+        (5, {"use_sdk": True, "strict_mode": True}, True, "strict"),
+        (5, {"use_sdk": True, KPI_STRICT_LEGACY_ROUTE_KEY: {"time_delay": 0}}, False, "strict_mode"),
+        (5, {"use_sdk": True}, False, "custom"),
+        (5, {"use_sdk": False, "strict_mode": True}, True, "custom"),
+        (1, {"use_sdk": True, "strict_mode": True}, False, "custom"),
+    ],
+)
+def test_init_and_predict_use_existing_kpi_endpoints(plan, route, grey, expected, monkeypatch):
+    import time
+
+    from alarm_backends.core.control.mixins.detect import algorithm_extra_config
+    from alarm_backends.service.detect.strategy.intelligent_detect import IntelligentDetect
+    from alarm_backends.service.preparation.aiops import processor
+    from api.aiops_sdk.default import KpiInitDependResource, KpiPredictResource
+
+    config = {
+        "args": {},
+        "plan_id": plan,
+        "service_name": "custom",
+        "grey_to_bkfara": grey,
+        "enable_week_compare": True,
+    }
+    algo = {"type": "IntelligentDetect", "config": config}
+    item = SimpleNamespace(
+        query_configs=[{"intelligent_detect": route, "agg_dimension": []}],
+        algorithms=[algo],
+        query_record=lambda *args: [{"_time_": 60, "_result_": 1}],
+    )
+    strategy = SimpleNamespace(items=[item], id=1001, bk_tenant_id="tenant")
+    init_api = Mock()
+    proc = processor.TsDependPreparationProcess()
+    now = int(time.time())
+    monkeypatch.setitem(processor.INIT_DEPEND_MAPPINGS, "IntelligentDetect", init_api)
+    monkeypatch.setattr(proc, "generate_depend_time_range", lambda *args: (now - 60, now))
+    monkeypatch.setattr(processor, "check_lock_updated", lambda *args, **kwargs: False)
+    proc.refresh_strategy_depend_data(strategy, set())
+    init_args = init_api.call_args.kwargs
+    detector = IntelligentDetect(config=config, extra_config=algorithm_extra_config(algo, item))
+    predict_args = detector.generate_sdk_predict_params()
+    assert (
+        init_args["serving_config"]
+        == predict_args["serving_config"]
+        == {"service_name": expected, "grey_to_bkfara": grey, "enable_week_compare": True}
+    )
+    for resource, args in [(KpiInitDependResource(), init_args), (KpiPredictResource(), predict_args)]:
+        assert resource.get_request_url(args) == resource.get_request_url({"serving_config": {"grey_to_bkfara": grey}})
+    assert config["service_name"] == "custom"

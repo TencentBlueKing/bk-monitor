@@ -3314,13 +3314,13 @@ class Strategy(AbstractConfig):
             if self._configure_strict_kpi_route(previous_strategy):
                 return False, intelligent_algorithm
             # A pre-edited API payload must not fall through to generic SDK routing
-            # when this canary has no matching model or no isolated query.
+            # when this canary has no isolated query or valid previous route.
             if str(self.id) in settings.AIOPS_KPI_STRICT_SDK_STRATEGY_IDS and any(
                 (getattr(q, "intelligent_detect", {}) or {}).get("use_sdk")
                 for item in self.items
                 for q in item.query_configs
             ):
-                raise ValidationError(_("严格模式切换缺少可独立切换的查询或目标模型"))
+                raise ValidationError(_("严格模式切换缺少可独立切换的查询或有效原路由"))
 
         # 4. 遍历每个监控项的查询配置，以判断数据来源并执行相应处理逻辑
         need_access = False
@@ -3400,14 +3400,12 @@ class Strategy(AbstractConfig):
             item.persist_route_time_delay = True
             return True
 
-        model = (
-            settings.AIOPS_BKFARA_KPI_STRICT_SERVING_NAME
-            if algorithm.config.get("grey_to_bkfara")
-            else settings.AIOPS_KPI_STRICT_SERVING_NAME
+        migrated = (
+            previous_strategy
+            and previous_route.get("use_sdk")
+            and (snapshot or previous_route.get("strict_mode") is True)
         )
-        if not (snapshot and previous_strategy) and (
-            strategy_id not in settings.AIOPS_KPI_STRICT_SDK_STRATEGY_IDS or not model
-        ):
+        if not migrated and strategy_id not in settings.AIOPS_KPI_STRICT_SDK_STRATEGY_IDS:
             return False
         if not previous_route.get("use_sdk") and previous_route.get("data_flow_id"):
             snapshot = {
@@ -3418,7 +3416,7 @@ class Strategy(AbstractConfig):
         if not snapshot and not previous_route.get("use_sdk"):
             return False
 
-        query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+        query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING, "strict_mode": True}
         if snapshot:
             query.intelligent_detect[KPI_STRICT_LEGACY_ROUTE_KEY] = snapshot
         if len(item.algorithms) > 1:
@@ -3426,8 +3424,11 @@ class Strategy(AbstractConfig):
         else:
             item.time_delay = 60
         item.persist_route_time_delay = True
-        if algorithm.config.get("service_name") in (None, "", "default"):
-            algorithm.config["service_name"] = model or previous_algorithm.config.get("service_name", "default")
+        # The strict model is selected per call. Keep the stored service even for pre-edited requests.
+        if "service_name" in previous_algorithm.config:
+            algorithm.config["service_name"] = previous_algorithm.config["service_name"]
+        else:
+            algorithm.config.pop("service_name", None)
         return True
 
     def check_aiops_query_config(
