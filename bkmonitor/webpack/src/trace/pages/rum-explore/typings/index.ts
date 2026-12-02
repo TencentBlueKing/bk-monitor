@@ -24,9 +24,12 @@
  * IN THE SOFTWARE.
  */
 export * from './common';
+export * from './composite-column';
 export * from './enum';
 export * from './events-list';
 export * from './favorite';
+export * from './field-value';
 export * from './record';
 export * from './statistics';
+export * from './trace-link';
 export * from './view-config';

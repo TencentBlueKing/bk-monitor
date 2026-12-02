@@ -147,3 +147,13 @@ def test_get_core_context_exposes_iam_my_perm_url_by_mode():
         context = get_core_context(make_request(bk_token=""))
 
     assert context["BK_IAM_MY_PERM_URL"] == "https://iamv4.example.com/permission/my-own/overview"
+
+
+@override_settings(ENABLE_NODEMAN_V3=True, BK_NODEMAN_HOST="https://nodemgr.example.com")
+def test_get_core_context_exposes_nodeman_v3_urls():
+    """开启 V3 后处理页地址使用 V3 路由，前端直接打开，不再自行拼接 V2 路由。"""
+    context = get_core_context(make_request(bk_token=""))
+
+    assert context["BK_NODEMAN_HOST"] == "https://nodemgr.example.com"
+    assert context["BK_NODEMAN_AGENT_URL"] == "https://nodemgr.example.com/#/node-manager/agent"
+    assert context["BK_NODEMAN_PLUGIN_URL"] == "https://nodemgr.example.com/#/node-manager/plugin"

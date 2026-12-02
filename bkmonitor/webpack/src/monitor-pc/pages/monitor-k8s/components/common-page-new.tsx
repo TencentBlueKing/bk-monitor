@@ -644,9 +644,12 @@ export default class CommonPageNew extends tsc<ICommonPageProps, ICommonPageEven
   }
   @Provide('handleTimeRangeChange')
   handleTimeRangeChange(v: TimeRangeType) {
-    this.timeRange = v;
-    this.handleResetRouteQuery();
+    this.setTimeRange(v);
     this.$emit('timeRangeChange', v);
+  }
+  setTimeRange(value: TimeRangeType) {
+    this.timeRange = value;
+    this.handleResetRouteQuery();
   }
   mounted() {
     this.timezone = getDefaultTimezone();

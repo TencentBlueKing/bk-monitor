@@ -1,7 +1,6 @@
 # 监控 API 网关与 MCP Server 同步
 
 `definition.yaml` 维护 `bk-monitor` 网关、发布环境和 MCP Server；`resources/` 维护工具对应的 OpenAPI 资源。
-纯用户态 API 的范围、个人令牌配置和全量清单见 [纯用户态 API](user-apis.md)。
 部署使用现有的 `python manage.py sync_apigw`：合并资源、同步网关与环境、同步资源与文档、发布资源版本，随后执行
 `sync_apigw_stage_mcp_servers`，最后同步应用授权与网关公钥。发布或 MCP 同步失败会使命令失败。
 
@@ -10,7 +9,8 @@
 
 ## Server 与权限
 
-声明包含 16 个公开业务 Server。`name` 使用现有名称的后缀，例如 `alarm`，网关生成
+声明包含 20 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+`name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
 全部声明的 Server 使用 Streamable HTTP，开启 OAuth2 公开客户端模式和个人令牌，关闭原始响应。
@@ -22,39 +22,32 @@ Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled
 新增工具时应同时更新资源声明、对应 Server 清单及 `release.version`。`operation_mcp.yaml` 不纳入 Server 注册，
 `ops_mcp.yaml` 和 `openclaw_recovering_mcp.yaml` 属于专用入口，本次不注册成通用业务 Server。
 
-## 三环境核对记录
+## Server 清单
 
-2026-11-09 通过各环境 `bk-monitor` 网关的 MCP Server 列表和编辑表单只读核对，均为 `prod`。
-下表数字为表单中的已选工具数，`—` 表示该网关没有注册此 Server。核对时未保存任何网关配置。
+下表的工具数来自 `definition.yaml` 中各 Server 的 `resource_names`。
 
-| Server 后缀 | BKOP | BKTE | BK2GAME | 声明工具数 |
-| --- | ---: | ---: | ---: | ---: |
-| metadata-query | — | — | 2 | 2 |
-| metrics-query | — | 4 | 4 | 4 |
-| log-query | — | 5 | 6 | 6 |
-| log-scene-search | 4 | — | — | 4 |
-| event-query | — | — | 3 | 3 |
-| alarm | — | 10 | 11 | 12 |
-| alarm-handling | 18 | 17 | — | 18 |
-| dashboard-query | — | — | 2 | 2 |
-| dashboard-edit | — | — | 2 | 2 |
-| tracing | — | — | 7 | 11 |
-| profiling-query | 4 | 4 | 4 | 4 |
-| relation-query | — | — | 2 | 2 |
-| log-collector | 17 | 17 | — | 17 |
-| log-extract | 7 | — | — | 7 |
-| recording-rule | 7 | 7 | — | 7 |
-| unified | 5 | 5 | — | 5 |
-| operation-data-query（不公开，已排除） | 3 | — | — | — |
-| Server 总数 | 8 | 8 | 10 | 16 |
-
-本次只管理表中 16 个公开 Server。BKOP 已有的内部运营 Server 不由本次同步删除，若没有其他变更，
-其网关列表发布后预计共 17 个；BKTE、BK2GAME 预计各 16 个。
-
-已有同名 Server 的工具均被保留。BKTE 的 `log-query` 补充 `search_index_set_context`，`alarm` 补充
-`get_strategy_snapshot` 与 `get_strategy_detail`，`alarm-handling` 补充 `create_alarm_notice_group`；
-BK2GAME 的 `alarm` 补充 `get_strategy_detail`。其他缺失 Server 在对应环境发布此代码时创建。
-核对范围为上述三个环境的 `bk-monitor` 网关；旧网关及其他环境尚未核对。
+| Server 后缀 | 声明工具数 |
+| --- | ---: |
+| metadata-query | 2 |
+| metrics-query | 4 |
+| log-query | 6 |
+| log-scene-search | 4 |
+| event-query | 3 |
+| alarm | 12 |
+| alarm-handling | 18 |
+| dashboard-query | 2 |
+| dashboard-edit | 2 |
+| tracing | 11 |
+| profiling-query | 5 |
+| relation-query | 2 |
+| log-collector | 17 |
+| log-extract | 7 |
+| recording-rule | 7 |
+| uptime-check-query | 6 |
+| uptime-check-edit | 7 |
+| metric-collector-query | 6 |
+| metric-collector-edit | 6 |
+| unified | 5 |
 
 ## 验证与发布验收
 
