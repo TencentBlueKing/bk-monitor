@@ -339,17 +339,9 @@ export default class SpaceSelect extends tsc<
         ...nullItem,
         bk_biz_id: hasDataBizId,
         id: hasDataBizId,
-        name: this.$t('-我有告警的空间-'),
+        name: this.alertOrIncidentOptionName,
       } as any);
     }
-    // if (this.needIncidentOption) {
-    //   this.localSpaceList.unshift({
-    //     ...nullItem,
-    //     bk_biz_id: hasDataBizId,
-    //     id: hasDataBizId,
-    //     name: this.$t('-我有故障的空间-'),
-    //   } as any);
-    // }
     if (this.needAuthorityOption) {
       this.localSpaceList.unshift({
         ...nullItem,
@@ -376,10 +368,15 @@ export default class SpaceSelect extends tsc<
   handleWatchNeedAlarmOption() {
     this.initLocalSpaceList();
   }
+  get alertOrIncidentOptionName() {
+    return (this.needIncidentOption ? this.$t('-我有故障的空间-') : this.$t('-我有告警的空间-')) as string;
+  }
   @Watch('needIncidentOption')
-  handleWatchNeedIncidentOption(v: boolean) {
-    const hasSpace: ILocalSpaceList = this.localSpaceList.find(space => space.id === hasDataBizId) as ILocalSpaceList;
-    hasSpace.name = (v ? this.$t('-我有故障的空间-') : this.$t('-我有告警的空间-')) as string;
+  handleWatchNeedIncidentOption() {
+    const option = this.localSpaceList.find(space => space.id === hasDataBizId);
+    if (!option) return;
+    option.name = this.alertOrIncidentOptionName;
+    if (option.isCheck) this.handleWatchValue(this.localValue);
   }
   created() {
     this.initLocalSpaceList();
@@ -628,7 +625,7 @@ export default class SpaceSelect extends tsc<
       this.selectedRequest++;
       this.pages.close();
       this.alertPages.close();
-      this.localSpaceList = this.localSpaceList.filter(row => row.isCheck);
+      this.localSpaceList = this.localSpaceList.filter(row => row.isCheck || row.id === hasDataBizId);
       this.selectedRows = this.localSpaceList.filter(row => !row.isSpecial);
       this.setPaginationData(true);
     }

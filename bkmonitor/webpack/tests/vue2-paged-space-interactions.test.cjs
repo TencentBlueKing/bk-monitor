@@ -301,6 +301,28 @@ test('closing drops page rows and rendered options; reopening after a failed req
   assert.deepEqual(c.localValue, [8]);
 });
 
+test('the alarm or incident option follows the active tab after closing and reopening the menu', async () => {
+  const { c } = fixture(() => page());
+  c.value = [-1];
+  c.needAuthorityOption = true;
+  c.needAlarmOption = true;
+  c.created();
+  c.handleMousedown();
+  await tick();
+  await c.handlePopoverHidden();
+  c.needIncidentOption = true;
+  c.handleWatchNeedIncidentOption();
+  c.handleMousedown();
+  await tick();
+  assert.equal(c.pagination.data.find(row => row.id === -2).name, '-我有故障的空间-');
+  c.value = [-2];
+  c.valueChanged(c.value);
+  await c.handlePopoverHidden();
+  c.needIncidentOption = false;
+  c.handleWatchNeedIncidentOption();
+  assert.equal(c.valueStr, '-我有告警的空间-');
+});
+
 test('a remote search highlights its first match, accepts Enter, and retains the highlight on continuation', async () => {
   const { c } = fixture(params =>
     params.query ? (params.cursor ? page([space(13)]) : page([space(11), space(12)], false, 'tail')) : page([space(7)])

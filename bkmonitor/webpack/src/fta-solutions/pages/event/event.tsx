@@ -398,6 +398,7 @@ class Event extends Mixins(authorityMixinCreate(eventAuth)) {
   activePanel: eventPanelType = 'list';
   tableData: IEventItem[] = [];
   tableLoading = false;
+  private tableRequestId = 0;
   isPartial = false;
   partialReasons: Array<{ code: string; scopes: string[] }> = [];
   totalRelation: 'eq' | 'gte' = 'eq';
@@ -1481,6 +1482,7 @@ class Event extends Mixins(authorityMixinCreate(eventAuth)) {
    * @param {*} isPageChange 是否切换分页
    */
   async handleGetTableData(searchTypeChange = false, refleshAgg = true, needTopN = true) {
+    const request = ++this.tableRequestId;
     this.listOpenId =
       Object.keys(this.commonFilterDataIdMap).find(key =>
         this.commonFilterDataIdMap[key].includes(this.activeFilterId)
@@ -1507,7 +1509,7 @@ class Event extends Mixins(authorityMixinCreate(eventAuth)) {
     const [{ aggs, list, total, code, greyed_spaces, apiType, isPartial, partialReasons, totalRelation }] =
       await Promise.all(promiseList);
     /** 如果数据接口类型与当前搜索类型不一致，则不进行数据展示, 大数据场景下，切换搜索类型，会导致多个tab数据错乱 */
-    if (apiType && apiType !== this.searchType) {
+    if (request !== this.tableRequestId || (apiType && apiType !== this.searchType)) {
       return;
     }
     // 语法错误
@@ -1580,6 +1582,7 @@ class Event extends Mixins(authorityMixinCreate(eventAuth)) {
             if (diffBizIds?.length) {
               const intersectionBizIds = intersection(this.bizIds, greyed_spaces);
               const selected = await resolveSelectedSpaces(diffBizIds, this.$store.getters.bizList).catch(() => []);
+              if (request !== this.tableRequestId) return;
               const byId = new Map(selected.map(space => [Number(space.bk_biz_id), space]));
               const spaces = diffBizIds.map(id => {
                 const row = byId.get(+id);
