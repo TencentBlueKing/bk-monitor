@@ -110,6 +110,7 @@ from kernel_api.resource.metrics import (
     ExecuteRangeQueryResource,
     ExecuteSQLQueryResource,
     TimeSeriesGroupListResource,
+    ensure_bkbase_result_table_belongs_to_biz,
     ensure_sql_reads_declared_table,
     ensure_time_series_table_belongs_to_biz,
 )
@@ -139,9 +140,9 @@ def _time_series_metrics(tool_args: dict[str, Any]):
     )
 
 
-def _time_series_sql(tool_args: dict[str, Any]):
-    ensure_time_series_table_belongs_to_biz(tool_args["bk_biz_id"], tool_args["table_id"], allow_platform=False)
+def _bkbase_sql(tool_args: dict[str, Any]):
     ensure_sql_reads_declared_table(tool_args["sql"], tool_args["table_id"])
+    ensure_bkbase_result_table_belongs_to_biz(tool_args["bk_biz_id"], tool_args["table_id"])
     return ExecuteSQLQueryResource().request(**tool_args)
 
 
@@ -282,7 +283,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "list_time_series_groups": _resource_executor(TimeSeriesGroupListResource),
     "list_time_series_metrics": _time_series_metrics,
     "execute_range_query": _resource_executor(ExecuteRangeQueryResource),
-    "execute_sql_query": _time_series_sql,
+    "execute_sql_query": _bkbase_sql,
     # 日志查询
     "list_index_sets": _resource_executor(GetIndexSetListResource),
     "get_index_set_fields": _log_resource_executor(GetIndexSetFieldListResource),
