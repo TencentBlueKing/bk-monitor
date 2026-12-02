@@ -945,6 +945,9 @@ export default defineComponent({
             ) : (
               <RetrievalFilter
                 key={`__${this.store.timezone}__`}
+                residentSettingTransferDisabledReason={this.t(
+                  '当前类型使用预设筛选字段，切换到「全部」后可自定义筛选字段'
+                )}
                 changeWhereFormatter={traceWhereChangeFormatter}
                 commonWhere={queryCtx.commonWhere.value}
                 copyLoading={queryCtx.generateQueryStringLoading.value}

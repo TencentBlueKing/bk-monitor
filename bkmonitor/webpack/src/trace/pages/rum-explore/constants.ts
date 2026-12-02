@@ -323,11 +323,11 @@ export const VIEW_COLUMN_WIDTH_MAP: Record<string, number> = {
   duration: 78,
   'attributes.view.url_template': 434,
   'attributes.view.loading_type': 140,
-  'web_vitals.fcp': 90,
-  'web_vitals.lcp': 90,
-  'web_vitals.cls': 90,
-  'web_vitals.inp': 90,
-  'web_vitals.ttfb': 90,
+  'web_vitals.fcp': 110,
+  'web_vitals.lcp': 110,
+  'web_vitals.cls': 110,
+  'web_vitals.inp': 110,
+  'web_vitals.ttfb': 110,
   'virtual.browser': 160,
   'attributes.user.id': 90,
   error_count: 88,
@@ -402,6 +402,7 @@ export const RUM_COLUMN_LAYOUT_PRESET: Partial<Record<RumModeType, IRumColumnLay
   [RumModeEnum.SESSION]: {
     widthMap: SESSION_COLUMN_WIDTH_MAP,
     minWidth: DEFAULT_MIN_COLUMN_WIDTH,
+    leftFixedColumns: new Set([SESSION_ID_FIELD]),
   },
   [RumModeEnum.SPAN]: {
     widthMap: SPAN_COLUMN_WIDTH_MAP,
@@ -410,6 +411,7 @@ export const RUM_COLUMN_LAYOUT_PRESET: Partial<Record<RumModeType, IRumColumnLay
   [RumModeEnum.VIEW]: {
     widthMap: VIEW_COLUMN_WIDTH_MAP,
     minWidth: 78,
+    leftFixedColumns: new Set([VIEW_URL_FIELD]),
   },
 };
 

@@ -182,20 +182,25 @@ export default defineComponent({
       }
       return (fieldList.value as any[])
         .filter(item => item?.is_searched)
-        .map(item => ({
-          ...item,
-          isEnableOptions: notSupportEnumKeys.value.includes(item.name)
+        .map(item => {
+          const type = getType(item);
+          const isEnableOptions = notSupportEnumKeys.value.includes(item.name)
             ? false
-            : !!item?.is_dimensions || item?.type === EFieldType.boolean,
-          type: getType(item),
-          methods:
-            item?.supported_operations?.map(s => ({
-              ...s,
-              alias: s.label,
-              value: s.operator,
-              wildcardValue: s?.wildcard_operator || '',
-            })) || [],
-        }));
+            : !!item?.is_dimensions || item?.type === EFieldType.boolean;
+          return {
+            ...item,
+            isEnableOptions,
+            /** 不支持聚合或无需拉取枚举值的 keyword 字段没有候选值，改用无需下拉的 tag 输入框；input 保留单值输入 */
+            type: !isEnableOptions && type === EFieldType.keyword ? EFieldType.keywordInput : type,
+            methods:
+              item?.supported_operations?.map(s => ({
+                ...s,
+                alias: s.label,
+                value: s.operator,
+                wildcardValue: s?.wildcard_operator || '',
+              })) || [],
+          };
+        });
     });
 
     /** 展示侧栏详情 */

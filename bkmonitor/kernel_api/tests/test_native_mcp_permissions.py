@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import re
 import secrets
 import socket
 import sys
@@ -174,7 +175,7 @@ def native_http(monkeypatch, request_factory):
             else request_factory(tool.backend_path, args, tool.backend_method)
         )
         if not unified and request.method == "GET":
-            args = request.GET.dict()
+            args = tool.standalone_query_args(request.GET)
         return handle(NS(_report_mcp_metric=Mock()), request, tool, args, unified=unified), request
 
     return call
@@ -322,8 +323,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 101
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 93
+    assert len(native) == 126
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 118
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -471,6 +472,50 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(("search_log_extract_files",), "view_business_v2", "bk_log_search")
     add(("create_log_extract_task",), "create_client_log_task", "bk_log_search")
     add(("get_log_extract_download_url",), "download_client_log", "bk_log_search")
+    add(
+        (
+            "list_uptime_check_nodes",
+            "list_uptime_check_tasks",
+            "get_uptime_check_task",
+            "get_uptime_check_task_metrics",
+            "get_uptime_check_task_status",
+            "list_uptime_check_groups",
+        ),
+        "view_synthetic_v2",
+    )
+    add(
+        (
+            "run_uptime_check_test",
+            "add_uptime_check_task",
+            "update_uptime_check_task",
+            "apply_uptime_check_task",
+            "toggle_uptime_check_task",
+            "clone_uptime_check_task",
+            "remove_uptime_check_task",
+        ),
+        "manage_synthetic_v2",
+    )
+    add(("list_metric_collector_plugins", "get_metric_collector_plugin"), "view_plugin_v2")
+    add(
+        (
+            "list_metric_collectors",
+            "get_metric_collector",
+            "get_metric_collector_status",
+            "get_metric_collector_log",
+        ),
+        "view_collection_v2",
+    )
+    add(
+        (
+            "create_metric_collector",
+            "update_metric_collector",
+            "toggle_metric_collector",
+            "retry_metric_collector",
+            "clone_metric_collector",
+            "delete_metric_collector",
+        ),
+        "manage_collection_v2",
+    )
 
     # RecordingRule directly uses its business view/manage actions and has no second permission fallback.
     protected_tools = {
@@ -925,7 +970,7 @@ def test_instance_native_permissions_remain_unresolved_without_the_instance(requ
 def test_sql_scope_is_validated_before_iam(monkeypatch, request_factory, io):
     scope = Mock(side_effect=ValidationError({"table_id": "foreign table"}))
     metrics_module = ModuleType("kernel_api.resource.metrics")
-    metrics_module.ensure_time_series_table_belongs_to_biz = scope
+    metrics_module.ensure_bkbase_result_table_belongs_to_biz = scope
     metrics_module.ensure_sql_reads_declared_table = Mock()
     monkeypatch.setitem(sys.modules, metrics_module.__name__, metrics_module)
     args = {
@@ -939,7 +984,7 @@ def test_sql_scope_is_validated_before_iam(monkeypatch, request_factory, io):
     with pytest.raises(ValidationError, match="foreign table"):
         auth.execute_native_tool(registry.get_tool_registry().get("execute_sql_query"), args, request_factory())
 
-    scope.assert_called_once_with(2, "other.table", allow_platform=False)
+    scope.assert_called_once_with(2, "other.table")
     io.monitor.iam_client.is_allowed.assert_not_called()
     io.dispatch.assert_not_called()
 
@@ -976,6 +1021,75 @@ def test_sql_query_only_reads_the_declared_single_table():
     ):
         with pytest.raises(ValidationError):
             validate(statement, "db.table")
+
+
+@pytest.fixture
+def bkbase_table_lookup(monkeypatch):
+    from requests.exceptions import RequestException
+
+    from core.errors.api import BKAPIError
+
+    get_table = Mock()
+    new_client = Mock(side_effect=lambda: NS(request=get_table))
+    api_module = ModuleType("api.bkdata.default")
+    api_module.GetResultTableResource = new_client
+    monkeypatch.setitem(sys.modules, api_module.__name__, api_module)
+    tenant = Mock(return_value="synthetic-tenant")
+    validate = source_method(
+        "kernel_api/resource/metrics.py",
+        "ensure_bkbase_result_table_belongs_to_biz",
+        re=re,
+        serializers=serializers,
+        get_request_tenant_id=tenant,
+        BKAPIError=BKAPIError,
+        RequestException=RequestException,
+    )
+    return NS(validate=validate, new_client=new_client, get_table=get_table, tenant=tenant)
+
+
+def test_bkbase_result_table_lookup_uses_request_local_client_for_each_tenant(bkbase_table_lookup):
+    scope = bkbase_table_lookup
+    scope.get_table.return_value = {"result_table_id": "2_synthetic", "bk_biz_id": "2"}
+    scope.tenant.side_effect = ["tenant-a", "tenant-b"]
+
+    scope.validate(2, "2_synthetic")
+    scope.validate(2, "2_synthetic")
+
+    assert scope.new_client.call_count == 2
+    assert [call.kwargs["bk_tenant_id"] for call in scope.get_table.call_args_list] == ["tenant-a", "tenant-b"]
+
+
+@pytest.mark.parametrize(
+    "info,error,message",
+    [
+        ({}, ValidationError, "does not exist"),
+        ({"result_table_id": "2_synthetic", "bk_biz_id": 3}, ValidationError, "does not belong"),
+        ({"result_table_id": "other", "bk_biz_id": 2}, ValidationError, "does not belong"),
+        ({"result_table_id": "2_synthetic"}, ValidationError, "does not belong"),
+        ({"result_table_id": "2_synthetic", "bk_biz_id": True}, ValidationError, "does not belong"),
+        (None, auth.AuthorizationUnavailable, "metadata is unavailable"),
+    ],
+)
+def test_bkbase_result_table_rejects_missing_or_inconsistent_metadata(bkbase_table_lookup, info, error, message):
+    bkbase_table_lookup.get_table.return_value = info
+    with pytest.raises(error, match=message):
+        bkbase_table_lookup.validate(2, "2_synthetic")
+
+
+def test_bkbase_result_table_rejects_invalid_params_before_lookup(bkbase_table_lookup):
+    with pytest.raises(ValidationError, match="Invalid BkBase result table ID"):
+        bkbase_table_lookup.validate(2, "invalid table")
+    with pytest.raises(ValidationError, match="positive BkBase business ID"):
+        bkbase_table_lookup.validate(-1, "2_synthetic")
+    bkbase_table_lookup.get_table.assert_not_called()
+
+
+def test_bkbase_result_table_fails_closed_when_metadata_is_unavailable(bkbase_table_lookup):
+    from requests.exceptions import Timeout
+
+    bkbase_table_lookup.get_table.side_effect = Timeout
+    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable"):
+        bkbase_table_lookup.validate(2, "2_synthetic")
 
 
 def test_apm_and_dashboard_resources_are_resolved_inside_the_requested_business(monkeypatch):
@@ -1026,7 +1140,7 @@ def test_apm_and_dashboard_resources_are_resolved_inside_the_requested_business(
     dashboard_filter.assert_called_once_with(org_id=7, uid="dash-1", is_folder=0)
 
 
-def test_sql_native_scope_rejects_platform_tables(monkeypatch):
+def test_time_series_scope_checks_platform_fallback(monkeypatch):
     group = NS(bk_biz_id=9, bk_data_id=1001)
     groups = NS(objects=NS(filter=lambda **_kwargs: NS(first=lambda: group)))
     platform = Mock(return_value=True)
@@ -3459,6 +3573,95 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
         return response, request, permission, ordinary
 
     return run
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    "filters,status",
+    [
+        ({}, 200),
+        ({"log_access_type": ["linux"]}, 200),
+        ({"log_access_type": ["linux", "bkdata"]}, 200),
+        ({"log_access_type": ["unknown"]}, 400),
+        ({"unknown_parameter": "value"}, 400),
+    ],
+)
+def test_direct_collector_query_retains_declared_array_values(monkeypatch, direct_gateway, io, native, filters, status):
+    name = "list_log_collectors"
+    monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [name] if native else [])
+    io.monitor.iam_client.is_allowed.side_effect = None
+    io.monitor.iam_client.is_allowed.return_value = True
+
+    response, _, _, ordinary = direct_gateway(name, {"bk_biz_id": "2", **filters})
+
+    assert response.status_code == status
+    ordinary.assert_not_called()
+    if status == 200:
+        io.dispatch.assert_called_once_with(name, {"bk_biz_id": "2", **filters})
+    else:
+        io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("owner,status", [(2, 200), (3, 400)])
+def test_direct_sql_checks_bkbase_ownership(
+    monkeypatch, direct_gateway, io, bkbase_table_lookup, native, owner, status
+):
+    import sqlparse
+    from sqlparse import sql as sql_nodes
+    from sqlparse import tokens as sql_tokens
+
+    name = "execute_sql_query"
+    table_id = "synthetic.result_table"
+    monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [name] if native else [])
+    io.monitor.iam_client.is_allowed.side_effect = None
+    io.monitor.iam_client.is_allowed.return_value = True
+    bkbase_table_lookup.get_table.return_value = {"result_table_id": table_id, "bk_biz_id": owner}
+    guard = source_method(
+        "kernel_api/resource/metrics.py",
+        "ensure_sql_reads_declared_table",
+        sqlparse=sqlparse,
+        sql_nodes=sql_nodes,
+        sql_tokens=sql_tokens,
+        serializers=serializers,
+    )
+    metrics_module = ModuleType("kernel_api.resource.metrics")
+    metrics_module.ensure_bkbase_result_table_belongs_to_biz = bkbase_table_lookup.validate
+    metrics_module.ensure_sql_reads_declared_table = guard
+    monkeypatch.setitem(sys.modules, metrics_module.__name__, metrics_module)
+    sql_resource = Mock(return_value=NS(request=Mock(return_value={"list": []})))
+    execute = source_method(
+        "kernel_api/unified_mcp/dispatcher.py",
+        "_bkbase_sql",
+        ensure_bkbase_result_table_belongs_to_biz=bkbase_table_lookup.validate,
+        ensure_sql_reads_declared_table=guard,
+        ExecuteSQLQueryResource=sql_resource,
+    )
+    io.dispatch.side_effect = lambda _, args: execute(args)
+    args = {
+        "bk_biz_id": "2",
+        "table_id": table_id,
+        "sql": "SELECT * FROM synthetic.result_table",
+        "start_time": "1710000000000",
+        "end_time": "1710000060000",
+    }
+    response, _, _, ordinary = direct_gateway(name, args, bearer=True)
+    assert response.status_code == status, response.content
+    ordinary.assert_not_called()
+    if status == 200:
+        sql_resource.assert_called_once_with()
+    else:
+        sql_resource.assert_not_called()
+
+
+def test_sql_catalog_describes_bkbase_discovery_limit():
+    catalog = registry.get_tool_registry()
+    schema = catalog.get("execute_sql_query").schema_payload(catalog.catalog_version)
+
+    assert schema["permission"]["fallback_permission"]["target_kind"] == "bkbase_result_table"
+    assert schema["prerequisites"][0]["tool"] == "list_result_tables"
+    assert "scenario_id=bkdata" in schema["prerequisites"][0]["condition"]
+    assert any("ES" in guideline and "关联空间" in guideline for guideline in schema["guidelines"])
 
 
 @pytest.mark.parametrize("marker", [False, True])

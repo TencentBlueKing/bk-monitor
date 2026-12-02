@@ -85,7 +85,7 @@ export default defineComponent({
       type: Array as PropType<IRumField[]>,
       default: () => [],
     },
-    /** 主表当前显示的字段（顺序即列顺序），默认态只展示其中的 events.* 字段 */
+    /** 关闭「查看全部字段」时，按主表顺序展示其中的 events.* 字段 */
     displayFieldKeys: {
       type: Array as PropType<string[]>,
       default: () => [],
@@ -124,8 +124,8 @@ export default defineComponent({
     });
     /** 过渡序号，用于丢弃被新过渡覆盖的收尾 */
     let transitionSeq = 0;
-    /** 是否展示全部字段（含主表隐藏的 events.* 字段） */
-    const showAllFields = shallowRef(false);
+    /** 是否展示当前记录上报的全部 events.* 字段 */
+    const showAllFields = shallowRef(true);
     /** 骨架类型：table=整体骨架（含表头，列集合变化）；cell=仅单元格骨架（列集合不变，只换行数据）；none=无 */
     const skeletonType = shallowRef<'cell' | 'none' | 'table'>('table');
 
@@ -137,9 +137,24 @@ export default defineComponent({
       /** 按主表列顺序取字段，天然保持顺序，主表未显示或非 events.* 的键被过滤 */
       return props.displayFieldKeys.map(key => fieldMap.get(key)).filter(Boolean);
     });
-    /** 抽屉列：默认态用主表已显示的 events.* 字段，开「查看全部字段」后用全集，逐列推导格式化方法 */
+    const visibleEventFields = computed<IRumField[]>(previousFields => {
+      if (!showAllFields.value) return displayedEventFields.value;
+
+      const { colKey, row } = props;
+      const fields = eventFields.value.filter(({ name }) => {
+        if (name === colKey) return true;
+        const value = row?.[name];
+        // 空字符串是已上报的值，仍按空占位符渲染。
+        return Array.isArray(value) ? value.some(item => item != null) : value != null;
+      });
+      if (previousFields?.length === fields.length && fields.every((field, index) => field === previousFields[index])) {
+        return previousFields;
+      }
+      return fields;
+    });
+
     const eventColumns = computed<IEventsListColumn[]>(() =>
-      (showAllFields.value ? eventFields.value : displayedEventFields.value).map(field => ({
+      visibleEventFields.value.map(field => ({
         alias: field.alias,
         formatter: resolveArrayItemFormatter(field),
         name: field.name,
@@ -193,32 +208,25 @@ export default defineComponent({
       if (seq === transitionSeq) skeletonType.value = 'none';
     }
 
-    /**
-     * 切换「查看全部字段」：先同步切换列集合，使骨架屏按目标列数渲染（骨架与真实表格同态），
-     * 再走整体骨架过渡；与骨架类型同一 tick 赋值，本次 flush 仍只渲染骨架，不会闪现真实表格
-     */
     function handleShowAllChange(value: boolean) {
       showAllFields.value = value;
-      transitionWithSkeleton('table');
     }
 
-    /**
-     * 骨架触发：打开抽屉（含 immediate 首帧）列集合可能变化，走整体骨架；
-     * 抽屉已打开时切换目标行（点击其他行的 events 单元格）列集合不变，只走单元格骨架。
-     */
+    /** 打开抽屉或展示列变化时使用整体骨架，只有记录变化时使用单元格骨架。 */
     watch(
-      [() => props.isShow, () => props.row],
-      ([isShow, row], [prevShow, prevRow]) => {
+      [() => props.isShow, () => props.row, visibleEventFields],
+      ([isShow, row, fields], [prevShow, prevRow, prevFields]) => {
         /** 抽屉关闭 / 切换目标行会重建单元格，触发元素消失后菜单需同步收起 */
         hideMenu();
         if (!isShow) {
           /** 关闭时复位为下次打开做准备，并作废进行中的过渡，否则它会在超时后把骨架收成 none */
+          showAllFields.value = true;
           transitionSeq++;
           skeletonType.value = 'table';
           return;
         }
-        if (!prevShow) transitionWithSkeleton('table');
-        else if (row?.span_id !== prevRow?.span_id) transitionWithSkeleton('cell');
+        if (!prevShow || fields !== prevFields) transitionWithSkeleton('table');
+        else if (row !== prevRow && skeletonType.value !== 'table') transitionWithSkeleton('cell');
       },
       { immediate: true }
     );

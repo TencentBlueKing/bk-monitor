@@ -40,7 +40,7 @@ import {
   SETTING_KV_SELECTOR_EMITS,
   SETTING_KV_SELECTOR_PROPS,
 } from './typing';
-import { isNumeric, NOT_VALUE_METHODS, onClickOutside, triggerShallowRef } from './utils';
+import { isNumeric, NOT_VALUE_METHODS, onClickOutside, shouldHideValueDropdown, triggerShallowRef } from './utils';
 import ValueOptions from './value-options';
 import ValueTagInput from './value-tag-input';
 
@@ -76,8 +76,8 @@ export default defineComponent({
     const isHighLight = computed(() => !!inputValue.value || showSelector.value || expand.value);
     const notNeedValueWrap = computed(() => NOT_VALUE_METHODS.includes(localMethod.value));
     const isTypeInteger = computed(() => [EFieldType.integer, EFieldType.long].includes(props.fieldInfo?.type));
-    /** keywordInput 与 keyword 输入交互一致，但不展示候选值下拉与展开图标 */
-    const noDropdown = computed(() => props.fieldInfo?.type === EFieldType.keywordInput);
+    /** 无候选值的字段不展示候选值下拉与展开图标 */
+    const noDropdown = computed(() => shouldHideValueDropdown(props.fieldInfo));
 
     init();
     onMounted(async () => {

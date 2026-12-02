@@ -28,7 +28,7 @@ import type { ShallowRef } from 'vue';
 
 import { type TBytesBaseUnit, formatBytes } from './bytes-scope-input-utils';
 import { type TDurationBaseUnit, formatDuration } from './duration-input-utils';
-import { type IFilterItem, type INormalWhere, type IWhereItem, ECondition, EMethod } from './typing';
+import { type IFilterItem, type INormalWhere, type IWhereItem, ECondition, EFieldType, EMethod } from './typing';
 
 export const fieldTypeMap = {
   all: {
@@ -265,6 +265,16 @@ export function onClickOutside(element, callback, { once = false } = {}) {
  */
 export function setCacheUIData(v: IFilterItem[]) {
   localStorage.setItem(RETRIEVAL_FILTER_UI_DATA_CACHE_KEY, JSON.stringify(v));
+}
+
+/**
+ * 候选值下拉是否应隐藏：keywordInput 天然无候选；input 字段在 isEnableOptions=false 时也拉不到候选。
+ * 只影响下拉显隐与占位文案，不改变 type 语义及常驻筛选的提交行为。
+ */
+export function shouldHideValueDropdown(fieldInfo?: { isEnableOptions?: boolean; type?: EFieldType }): boolean {
+  if (!fieldInfo) return false;
+  if (fieldInfo.type === EFieldType.keywordInput) return true;
+  return fieldInfo.type === EFieldType.input && !fieldInfo.isEnableOptions;
 }
 /**
  * 将值追加到已有 where 项（多选 OR）
