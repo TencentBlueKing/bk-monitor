@@ -56,21 +56,48 @@ export interface SpaceDirectoryQuery {
   type?: string;
 }
 
+type SpaceDirectoryReferences = { bkBizIds?: number[]; includeDemo?: boolean; spaceUids?: string[] };
+
 export const DIRECTORY_SPACE_TYPES = ['bkcc', 'default', 'bkci', 'bcs', 'bksaas'];
 
 const owner = () => window.rawWindow || window;
 const directoryScope = () => JSON.stringify([owner().uin, owner().bk_tenant_id]);
 
+/** Match the name and ID shown by the selector. Internal IDs and UIDs require an exact query. */
+export function getSpaceSearchRank(row: ISpaceItem, query: string, pinyin?: typeof Pinyin): 0 | 1 | null {
+  const bizId = row.id_str ?? String(row.bk_biz_id ?? row.id);
+  const cmdb = row.space_type_id === 'bkcc';
+  const visibleId = cmdb ? bizId : row.space_id_lc || String(row.space_id || row.space_code || '').toLowerCase();
+  const name = row.space_name_lc ?? row.space_name.toLowerCase();
+  if (
+    query === name ||
+    query === visibleId ||
+    query === row.space_uid?.toLowerCase() ||
+    (cmdb ? query === '#' + bizId : query.startsWith('-') && query === bizId)
+  )
+    return 0;
+  let full = row.py_text,
+    initials = row.pyf_text;
+  if (!full && !initials && pinyin?.isSupported() && /[\u0080-\uFFFF]/.test(name)) {
+    const syllables = pinyin.convertToPinyin(row.space_name, true, ',').toLowerCase().split(',');
+    full = syllables.join('');
+    initials = syllables.map(part => part[0]).join('');
+  }
+  if (query === full || query === initials) return 0;
+  return name.includes(query) ||
+    visibleId.includes(query) ||
+    full?.includes(query) ||
+    initials?.includes(query) ||
+    row.type_name?.toLowerCase().includes(query)
+    ? 1
+    : null;
+}
+
 export function supportsSpaceDirectoryPages() {
   return owner().space_list_page_supported === true;
 }
 
-async function legacyPage<T extends ISpaceItem>(
-  list: T[],
-  options: SpaceDirectoryQuery
-): Promise<SpaceDirectoryPage<T>> {
-  const key = options.query?.trim().toLowerCase() || '';
-  const pinyin = key ? (await import('bk-magic-vue/lib/utils/pinyin')).default : undefined;
+function legacyPage<T extends ISpaceItem>(list: T[], options: SpaceDirectoryQuery): SpaceDirectoryPage<T> {
   const ids = options.bkBizIds && new Set(options.bkBizIds);
   const uids = options.spaceUids && new Set(options.spaceUids);
   const size = options.pageSize ?? 20;
@@ -86,47 +113,37 @@ async function legacyPage<T extends ISpaceItem>(
         : options.type && row.space_type_id !== options.type
     )
       continue;
-    if (!matchesLegacyQuery(row, key, pinyin)) continue;
     if (items.length === size) break;
     items.push(normalizeRow(row));
   }
   return { items, nextCursor: i < list.length ? `local:${i}` : null };
 }
 
-function matchesLegacyQuery(row: ISpaceItem, query: string, pinyin?: typeof Pinyin) {
-  if (!query) return true;
-  const fields = [row.space_name, row.space_id, row.space_uid, row.bk_biz_id, row.type_name];
-  if (
-    fields.some(field =>
-      String(field ?? '')
-        .toLowerCase()
-        .includes(query)
-    )
-  )
-    return true;
-  if (row.py_text || row.pyf_text) return row.py_text?.includes(query) || row.pyf_text?.includes(query);
-  if (!pinyin?.isSupported()) return false;
-  const syllables = pinyin.convertToPinyin(row.space_name, true, ',').toLowerCase().split(',');
-  return (
-    syllables.join('').includes(query) ||
-    syllables
-      .map(part => part[0])
-      .join('')
-      .includes(query)
-  );
-}
-
 function normalizeRow<T extends ISpaceItem>(row: T): T {
   return { ...row, id: row.bk_biz_id, name: row.space_name, text: row.space_name };
 }
 
-function queryLegacyDirectory<T extends ISpaceItem>(
+async function queryLegacyDirectory<T extends ISpaceItem>(
   options: SpaceDirectoryQuery,
   scope: string,
   rowsFor: (query: SpaceDirectoryQuery) => T[]
 ) {
+  // One legacy response owns its ranked search. Continuations slice the same rows.
+  const key = options.query?.trim().toLowerCase();
+  let matches: T[];
+  if (key) {
+    const pinyin = /[a-z]/.test(key) ? (await import('bk-magic-vue/lib/utils/pinyin')).default : undefined;
+    const exact: T[] = [],
+      partial: T[] = [];
+    for (const row of rowsFor(options)) {
+      const rank = getSpaceSearchRank(row, key, pinyin);
+      if (rank === 0) exact.push(row);
+      if (rank === 1) partial.push(row);
+    }
+    matches = exact.concat(partial);
+  }
   const readLocalPage = async (query: SpaceDirectoryQuery): Promise<SpaceDirectoryPage<T>> => {
-    const page = await legacyPage(rowsFor(query), query);
+    const page = legacyPage(matches ?? rowsFor(query), query);
     if (scope !== directoryScope()) throw new Error('Space directory identity changed');
     return { ...page, readLocalPage };
   };
@@ -253,10 +270,7 @@ export class SpaceDirectoryPager {
     return this.fetch();
   }
 
-  reset(
-    options: SpaceDirectoryQuery = {},
-    saved?: { bkBizIds?: number[]; includeDemo?: boolean; spaceUids?: string[] }
-  ) {
+  reset(options: SpaceDirectoryQuery = {}, saved?: SpaceDirectoryReferences) {
     const scope = directoryScope();
     const previous = this.scope === scope && JSON.stringify(this.options) === JSON.stringify(options) ? this.items : [];
     this.close();
@@ -271,6 +285,66 @@ export class SpaceDirectoryPager {
       if (saved?.spaceUids?.length) references.push({ spaceUids: saved.spaceUids });
     }
     return this.fetch(references, true);
+  }
+}
+
+/** A page's navigation menu can reuse its last unfiltered directory, including its cursor and pending read. */
+export class SpaceDirectoryMenu {
+  private active = { key: '', pages: new SpaceDirectoryPager(), ready: false };
+  private cached: typeof this.active = null;
+  context = '';
+
+  get pages() {
+    return this.active.pages;
+  }
+
+  get ready() {
+    return this.active.ready;
+  }
+
+  activate(context: string, options: SpaceDirectoryQuery, remember: boolean) {
+    const scope = JSON.stringify([directoryScope(), context]);
+    const key = JSON.stringify([scope, options]);
+    if (this.active.key === key) return false;
+    if (this.active !== this.cached) this.pages.close();
+    if (this.cached && this.context !== scope) {
+      this.cached.pages.close();
+      this.cached = null;
+    }
+    this.context = scope;
+    if (this.cached?.key === key) {
+      this.active = this.cached;
+    } else {
+      this.active = { key, pages: new SpaceDirectoryPager(), ready: false };
+      if (remember && !options.query) {
+        this.cached?.pages.close();
+        this.cached = this.active;
+      }
+    }
+    return true;
+  }
+
+  close() {
+    if (this.active !== this.cached) {
+      this.pages.close();
+      this.active.key = '';
+      this.active.ready = false;
+    }
+  }
+
+  destroy() {
+    this.cached?.pages.close();
+    this.cached = null;
+    this.close();
+  }
+
+  async load(options: SpaceDirectoryQuery, saved?: SpaceDirectoryReferences, append = false) {
+    const current = this.active;
+    const pages = current.pages;
+    if (pages.isLoading || (append ? !pages.hasMore : current.ready && !pages.failed && !pages.partial)) return false;
+    const changed = await (append ? pages.next() : pages.reset(options, saved)).catch(() => false);
+    if (changed) current.ready = true;
+    return changed && current === this.active;
   }
 }
 

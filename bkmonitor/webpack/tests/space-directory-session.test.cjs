@@ -36,6 +36,45 @@ for (const delegated of [false, true]) {
   });
 }
 
+test('a navigation menu retries partial and failed pages and expires them on identity change', async () => {
+  const h = setup(), menu = new h.directory.SpaceDirectoryMenu();
+  menu.activate('page', {}, true);
+  const partial = menu.load({});
+  h.normal[0].resolve({ items: [space(7)], next_cursor: null, partial: true });
+  await partial;
+  menu.close();
+  menu.activate('page', {}, true);
+  const retry = menu.load({});
+  h.normal[1].resolve({ items: [space(8)], next_cursor: 'tail' });
+  await retry;
+  const failed = menu.load({}, undefined, true);
+  h.normal[2].reject(Error('unavailable'));
+  await failed;
+  const next = menu.load({}, undefined, true);
+  assert.equal(h.normal[3].params.cursor, 'tail');
+  h.normal[3].resolve({ items: [space(9)], next_cursor: null });
+  await next;
+  assert.deepEqual(ids(menu.pages), [8, 9]);
+  h.window.bk_tenant_id = 'other';
+  menu.activate('page', {}, true);
+  assert.deepEqual(ids(menu.pages), []);
+  assert.equal(menu.ready, false);
+});
+
+test('legacy directory pages rank the visible business ID before prefixes and match literal hash names', async () => {
+  const h = setup(), pager = new h.directory.SpaceDirectoryPager();
+  const rows = [space(101), space(-10, 'unrelated'), space(7, '工单 #100'), space(10), space(110)];
+  Object.assign(rows[1], { space_id: 'project', space_type_id: 'bkci', space_uid: 'bkci__project' });
+  for (const [key, expected] of [['10', [10, 101, 7, 110]], ['#10', [10, 7]], ['-10', [-10]], ['bkci__project', [-10]]]) {
+    const first = pager.reset({ query: key, pageSize: 1 });
+    h.normal.at(-1).resolve(rows);
+    await first;
+    while (pager.hasMore) await pager.next();
+    assert.deepEqual(ids(pager), expected, key);
+  }
+  assert.equal(h.normal.length, 4);
+});
+
 test('a child rechecks permissions with its own API when the host can return a completed legacy reply', async () => {
   let hostReads = 0;
   const host = {
