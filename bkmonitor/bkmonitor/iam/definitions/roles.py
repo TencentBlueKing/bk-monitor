@@ -82,6 +82,7 @@ _manage_space = [
     Actions.USING_LOG_EXTRACT_MCP,
     Actions.USING_UPTIME_CHECK_EDIT_MCP,
     Actions.USING_METRIC_COLLECTION_EDIT_MCP,
+    Actions.USING_PROFILING_COLLECT_MCP,
 ]
 
 # ---- Sub-resource actions (by resource type) ----

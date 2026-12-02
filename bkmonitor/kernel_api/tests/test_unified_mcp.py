@@ -60,13 +60,13 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 126
+    assert len(registry) == 141
     expected_category_counts = {
         "metrics": 4,
         "log": 9,
         "alert": 12,
         "event": 3,
-        "apm": 16,
+        "apm": 31,
         "dashboard": 4,
         "relation": 2,
         "alert_handling": 18,

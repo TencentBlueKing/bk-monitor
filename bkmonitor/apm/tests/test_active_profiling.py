@@ -1297,6 +1297,24 @@ def test_cancel_rejects_host_outside_execution(deploy_apis):
 
 
 @pytest.mark.django_db(databases="__all__")
+def test_cancel_accepts_hosts_without_ip(deploy_apis):
+    """执行时 CMDB 取不到 IP 的主机执行记录里 IP 为空，取消按主机 ID 下发；报错文案用主机 ID 代替 IP"""
+    execution = create_running_execution(CANCEL_HOSTS)
+    request = cancel_request(execution, 456, 457)
+    for host in request["hosts"]:
+        host["ip"] = ""
+    deploy_apis["job"].side_effect = BKAPIError(system_name="bk-job", url="", result={})
+
+    with pytest.raises(ValueError, match="456"):
+        CancelActiveProfilingExecutionResource().request(request)
+    assert host_states(execution, "status") == [(456, "running"), (457, "cancelled"), (458, "succeed")]
+
+    request["hosts"] = [{"bk_host_id": 999}]
+    with pytest.raises(ValueError, match="999"):
+        CancelActiveProfilingExecutionResource().request(request)
+
+
+@pytest.mark.django_db(databases="__all__")
 def test_cancel_locates_immediate_without_task_id(deploy_apis):
     execution = create_running_execution(CANCEL_HOSTS[:1], schedule_type="immediate", task_id=30521)
     request = cancel_request(execution, 456)

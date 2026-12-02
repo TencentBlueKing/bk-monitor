@@ -266,6 +266,10 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
                 if table in {str(item.get("id")) for item in events if isinstance(item, dict)}:
                     return
             raise PermissionDenied("The event table does not belong to the requested business.")
+    elif target_kind in {"active_profiling_plan", "active_profiling_execution", "active_profiling_hosts"}:
+        from kernel_api.resource.apm import ensure_active_profiling_target_belongs_to_biz
+
+        ensure_active_profiling_target_belongs_to_biz(target_kind, bk_biz_id, context)
 
 
 def _principal(request, bk_biz_id=None):
