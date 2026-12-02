@@ -242,7 +242,7 @@ export default class SpaceSelect extends tsc<
     }
     this.localValue = [];
     this.handleWatchValue(selected);
-    this.setPaginationData(true);
+    this.refreshLocalPage();
     if (this.hasAuthApply && window.space_list_state !== 'deferred') {
       this.setAllowed();
     }
@@ -329,7 +329,14 @@ export default class SpaceSelect extends tsc<
     const selected = this.isOpen ? this.localValue : this.value;
     this.localValue = [];
     this.handleWatchValue(selected);
-    this.setPaginationData(true);
+    this.refreshLocalPage();
+  }
+  refreshLocalPage() {
+    if (this.isOpen && (this.searchValue || this.searchTypeId)) {
+      this.applyLocalSearch(this.searchValue);
+    } else {
+      this.setPaginationData(true);
+    }
   }
   setPaginationData(isInit = false) {
     const showData = [];
@@ -497,9 +504,12 @@ export default class SpaceSelect extends tsc<
   /* 搜索 */
   @Debounce(300)
   handleSearchChange(value: string) {
+    this.applyLocalSearch(value);
+  }
+  applyLocalSearch(value: string) {
+    const keyword = value.trim().toLocaleLowerCase();
     // biome-ignore lint/complexity/noForEach: <explanation>
     this.localSpaceList.forEach(item => {
-      const keyword = value.trim().toLocaleLowerCase();
       const typeShow = (() => {
         if (this.searchTypeId) {
           return this.searchTypeId === 'bcs'
@@ -607,6 +617,12 @@ export default class SpaceSelect extends tsc<
     }
     this.valueStr = valueList.join(',');
     this.valueStrList = strList;
+    if (this.multiple && window.space_list_state === 'deferred' && !value.some(id => specialIds.includes(id))) {
+      const loaded = new Set(this.localSpaceList.map(row => row.id));
+      for (const id of this.localValue) {
+        if (!loaded.has(id) && !specialIds.includes(id)) value.push(id);
+      }
+    }
     this.localValue = value;
     this.isErr = !this.localValue.length;
     this.sortSpaceList();

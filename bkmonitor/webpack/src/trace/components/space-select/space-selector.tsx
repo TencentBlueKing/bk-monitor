@@ -242,7 +242,7 @@ export default defineComponent({
       if (!missing.length) return;
       localSpaceList.value = [...localSpaceList.value, ...missing];
       syncNoAuthBizIds();
-      setPaginationData(true);
+      refreshLocalPage();
     }
 
     function handleWatchValue(val) {
@@ -307,7 +307,7 @@ export default defineComponent({
       }
       localValue.value = [];
       handleWatchValue(selected);
-      setPaginationData(true);
+      refreshLocalPage();
       if (props.hasAuthApply && window.space_list_state !== 'deferred') {
         setAllowed();
       }
@@ -437,6 +437,12 @@ export default defineComponent({
       }
       valueStr.value = valueList.join(',');
       valueStrList.value = strList;
+      if (props.multiple && window.space_list_state === 'deferred' && !value.some(id => specialIds.includes(id))) {
+        const loaded = new Set(localSpaceList.value.map(row => row.id));
+        for (const id of localValue.value) {
+          if (!loaded.has(id) && !specialIds.includes(id)) value.push(id);
+        }
+      }
       localValue.value = value;
       isErr.value = !localValue.value.length;
       sortSpaceList();
@@ -586,7 +592,15 @@ export default defineComponent({
       ensureSelectedNoAuthSpaces(selected);
       localValue.value = [];
       handleWatchValue(selected);
-      setPaginationData(true);
+      refreshLocalPage();
+    }
+
+    function refreshLocalPage() {
+      if (isOpen.value && (searchValue.value || searchTypeId.value)) {
+        handleSearchChange(searchValue.value);
+      } else {
+        setPaginationData(true);
+      }
     }
 
     function setPaginationData(isInit = false) {

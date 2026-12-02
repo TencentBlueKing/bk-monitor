@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
+const vue = require(require.resolve('vue', { paths: [path.resolve(__dirname, '../src/trace')] }));
 
 const scopes = { allSpace: 'all-space', currentSpace: 'current-space', multiSpace: 'multi-space', spaceType: 'space-type' };
 const t = value => value;
@@ -32,7 +33,8 @@ function fixture() {
     './type': { EScopes: scopes, EClusterType: {} },
     'monitor-api/modules/commons': { registerCluster: async data => { submitted.push(data); return true; } },
     'monitor-api/modules/model': { shareFavorite: async data => submitted.push(data) },
-    vue: { defineComponent: x => x, shallowRef: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), watch() {} },
+    vue: { defineComponent: x => x, shallowRef: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), watch() {}, onScopeDispose() {} },
+    lodash: require('lodash'),
     'vue-i18n': { useI18n: () => ({ t }) },
     '@store/modules/app': { useAppStore: () => store },
     '../../../../../hooks/use-favorite-type': { default: () => ({ value: 'trace' }) },
@@ -45,10 +47,10 @@ const clusterPath = 'monitor-pc/pages/resource-register/cluster-config.tsx';
 const sharePath = 'trace/pages/trace-explore/components/favorite-box/components/group-tree/components/render-favorite/components/share-favorite.tsx';
 
 test('resource submit resolves every selected space and never posts a partial scope', async () => {
-  const { window, store, submitted, deps } = fixture();
+  const { window, store, submitted, messages, deps } = fixture();
   const component = load(clusterPath, deps, window).prototype;
   const ctx = Object.assign(Object.create(component), {
-    $store: { getters: store }, $t: t, $bkMessage() {}, validate: () => true, emitShowChange() {}, getInfoParams: () => ({}),
+    $store: { getters: store }, $t: t, $bkMessage: m => messages.push(m.message), validate: () => true, emitShowChange() {}, getInfoParams: () => ({}),
     formData: { label: [], moreConfig: { elasticsearch: { scope: scopes.multiSpace, space: [2, -4] } } },
   });
   for (const getSpaces of [async () => { throw new Error(); }, async () => [row(2)]]) {
@@ -57,6 +59,7 @@ test('resource submit resolves every selected space and never posts a partial sc
     assert.equal(submitted.length, 0);
     assert.equal(ctx.submitButtonLoading, false);
   }
+  assert.deepEqual(messages, ['空间目录加载失败，请刷新页面重试', '所选空间已不可用，请重新选择']);
   window.loadSpaceDirectory = async () => [row(-4), row(2)];
   await ctx.handleSubmit();
   assert.deepEqual(submitted[0].default_settings.elasticsearch.spaces, [
@@ -89,4 +92,37 @@ test('Trace favorite all waits for the authorized directory, handles failure and
   await find(old(), deps['bkui-vue'].Checkbox).props.onChange(true);
   await find(old().props['v-slots'].footer(), 'button').props.onClick();
   assert.deepEqual(submitted.at(-1).share_bk_biz_ids, [2, -4]);
+});
+
+test('Trace favorite tracks hydrated selections and applies the latest search before selecting all', async () => {
+  const { window, store, submitted, deps } = fixture();
+  const reactiveStore = vue.reactive(store);
+  deps.vue = vue;
+  deps['@store/modules/app'] = { useAppStore: () => reactiveStore };
+  deps['bkui-vue'].Input = 'input';
+  const scope = vue.effectScope();
+  try {
+    const render = scope.run(() => load(sharePath, deps, window).setup({ isShow: true, data: {} }, { emit() {} }));
+    const all = () => find(render(), deps['bkui-vue'].Checkbox).props;
+    const submit = () => find(render().props['v-slots'].footer(), 'button').props.onClick();
+    assert.equal(all().modelValue, false);
+    window.space_list_state = 'full';
+    reactiveStore.bizList = [row(2), row(9), row(99)];
+    await all().onChange(true);
+    assert.equal(all().modelValue, true);
+    await submit();
+    assert.deepEqual(submitted.at(-1).share_bk_biz_ids, [2, 9, 99]);
+
+    const input = find(render(), 'input').props['onUpdate:modelValue'];
+    input('9');
+    input('99');
+    const group = () => find(render(), 'group');
+    assert.equal(group().children.length, 2);
+    await all().onChange(true);
+    assert.equal(group().children.length, 1);
+    await submit();
+    assert.deepEqual(submitted.at(-1).share_bk_biz_ids, [99]);
+  } finally {
+    scope.stop();
+  }
 });
