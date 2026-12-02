@@ -3,17 +3,21 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
-const { setup, space } = require('./helpers/space-directory-harness.cjs');
+const { setup, space, transpile } = require('./helpers/space-directory-harness.cjs');
 
-const filename = 'src/monitor-pc/pages/home/new-home/components/home-biz-list.tsx';
-const { outputText } = ts.transpileModule(readFileSync(path.join(__dirname, '..', filename), 'utf8'), {
-  fileName: filename,
-  compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true,
-    jsx: ts.JsxEmit.React, jsxFactory: 'h',
-  },
-});
-const evaluate = new Function('require', 'exports', 'window', 'h', 'setTimeout', outputText);
+function compile(filename) {
+  const { outputText } = ts.transpileModule(readFileSync(path.join(__dirname, '..', filename), 'utf8'), {
+    fileName: filename,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true,
+      jsx: ts.JsxEmit.React, jsxFactory: 'h',
+    },
+  });
+  return new Function('require', 'exports', 'window', 'h', 'setTimeout', outputText);
+}
+const evaluate = compile('src/monitor-pc/pages/home/new-home/components/home-biz-list.tsx');
+const evaluateList = compile('src/monitor-pc/components/biz-select/list.tsx');
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const page = (items, next_cursor = null) => ({ items, next_cursor });
 const makeRow = (id, name) => ({ ...space(id, name), id });
@@ -24,19 +28,24 @@ function findNode(node, match) {
   return node.children?.flat(Infinity).map(child => findNode(child, match)).find(Boolean);
 }
 
-function fixture(props = {}) {
+function fixture(props = {}, realTimers = false) {
   const context = setup();
   const modules = {
     'vue-property-decorator': require('vue-property-decorator'),
     'vue-tsx-support': require('vue-tsx-support'),
     'monitor-common/utils/space-directory': context.directory,
-    'monitor-common/utils/utils': { Debounce: () => () => {} },
+    'monitor-common/utils/utils': realTimers ? transpile('monitor-common/utils/utils.js', {}, context.window) : { Debounce: () => () => {} },
     '../../../../common/constant': { SPACE_TYPE_MAP: {} },
-    '../../../../components/biz-select/list': { default: 'space-rows', ETagsType: { BCS: 'bcs' } },
+    '../../mixins/userStoreConfig': { default: require('vue') },
+    '../../common/constant': { SPACE_TYPE_MAP: {} },
   };
   const result = {};
   const h = (type, props, ...children) => ({ type, props, children });
-  evaluate(key => modules[key] || {}, result, context.window, h, () => {});
+  const resolve = key => modules[key] || {};
+  const list = {};
+  evaluateList(resolve, list, context.window, h, setTimeout);
+  modules['../../../../components/biz-select/list'] = list;
+  evaluate(resolve, result, context.window, h, realTimers ? setTimeout : () => {});
   const vm = new result.default({ propsData: { remote: true, ...props } });
   vm.$t = vm.$tc = value => value;
   vm.$store = { getters: { bizId: 2 } };
@@ -44,12 +53,16 @@ function fixture(props = {}) {
   vm.$el = { getBoundingClientRect: () => ({ width: 380 }) };
   vm.$refs.homePopoverRef = { instance: { state: { isVisible: true }, popper: { querySelector: () => ({ style: {} }) } } };
   const menu = () => vm.$options.render.call(vm).children[0].props['tippy-options'];
-  const groups = () => {
-    const rows = findNode(vm.$options.render.call(vm), node => node.type === 'space-rows');
-    return rows.props.list.map(group => [group.name, group.children.map(row => row.id)]);
+  const listProps = () => findNode(vm.$options.render.call(vm), node => node.type === list.default).props;
+  const groups = () => listProps().list.map(group => [group.name, group.children.map(row => row.id)]);
+  const content = () => list.default.options.render.call({ ...listProps(), $t: vm.$t, $tc: vm.$tc });
+  const status = () => {
+    if (findNode(content(), node => node.props?.role === 'status')) return 'loading';
+    if (findNode(content(), node => node.props?.type === 'search-empty')) return 'empty';
+    return 'rows';
   };
   const ids = () => groups().flatMap(([, values]) => values);
-  return { vm, ...context, groups, ids, open: () => menu().onShow(), close: () => menu().onHide() };
+  return { vm, ...context, groups, ids, status, open: () => menu().onShow(), close: () => menu().onHide() };
 }
 
 test('recent alarms retains visible rows, outstanding work and cursor when Add business is reopened', async () => {
@@ -132,4 +145,48 @@ test('a complete local menu ranks the displayed business ID and pinyin across de
     assert.deepEqual(f.ids(), expected, query);
   }
   assert.equal(f.normal.length, 0);
+});
+
+
+test('Add business shows loading until the first response and throughout the real search debounce and request', async () => {
+  const f = fixture({}, true);
+  f.open();
+  assert.equal(f.status(), 'loading');
+  f.normal[0].resolve(page([makeRow(17, '北京')]));
+  await tick();
+  assert.equal(f.status(), 'rows');
+  f.vm.handleBizSearch('none');
+  assert.equal(f.status(), 'loading');
+  assert.equal(f.normal.length, 1);
+  await wait(320);
+  assert.equal(f.normal.length, 2);
+  assert.equal(f.status(), 'loading');
+  f.normal[1].resolve(page([]));
+  await tick();
+  assert.equal(f.status(), 'empty');
+  f.vm.handleBizSearch('stale');
+  f.vm.handleBizSearch('');
+  assert.equal(f.status(), 'rows');
+  await wait(320);
+  assert.equal(f.normal.length, 2);
+});
+
+test('a delayed blur and focus apply only to the opening that scheduled them', async () => {
+  const f = fixture({}, true);
+  let hides = 0, focuses = 0;
+  f.vm.$refs.homePopoverRef.hideHandler = () => { hides++; f.close(); };
+  f.vm.$refs.menuSearchInput = { focus: () => focuses++ };
+  f.open();
+  f.vm.handleSearchBlur();
+  f.close();
+  f.open();
+  f.normal[0].resolve(page([makeRow(17)]));
+  await wait(225);
+  assert.equal(hides, 0);
+  assert.equal(focuses, 1);
+  assert.equal(f.vm.showBizList, true);
+  f.vm.handleSearchBlur();
+  await wait(225);
+  assert.equal(hides, 1);
+  assert.equal(f.vm.showBizList, false);
 });

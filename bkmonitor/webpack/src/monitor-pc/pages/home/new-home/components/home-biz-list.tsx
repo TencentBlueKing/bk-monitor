@@ -89,6 +89,8 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
     return this.menu.pages;
   }
   searchVersion = 0;
+  popoverVersion = 0;
+  waitingForSearch = false;
   get paged() {
     return this.remote && supportsSpaceDirectoryPages();
   }
@@ -102,11 +104,14 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
   async loadDirectory(append = false) {
     if (!this.showBizList || !this.paged) return false;
     const { options, saved } = this.activateDirectory();
+    if (!append) this.waitingForSearch = false;
     const changed = await this.menu.load(options, saved, append);
     if (changed && this.showBizList) this.bizListFilter = this.getBizListFilter();
     return changed;
   }
   beforeDestroy() {
+    this.showBizList = false;
+    this.searchVersion++;
     this.menu.destroy();
   }
   showBizList = false;
@@ -169,18 +174,26 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
   }
 
   handleBizSearch(keyword = '') {
+    if (!this.showBizList || this.keyword === keyword) return;
     this.keyword = keyword;
     const version = ++this.searchVersion;
     if (this.paged) {
-      if (!this.showBizList) return;
       this.activateDirectory();
+      if (!keyword.trim()) {
+        void this.loadDirectory();
+        return;
+      }
+    } else {
+      this.bizListFilter = [];
     }
+    this.waitingForSearch = true;
     this.applyBizSearch(version);
   }
 
   @Debounce(300)
   applyBizSearch(version: number) {
     if (version !== this.searchVersion) return;
+    this.waitingForSearch = false;
     if (this.paged) {
       if (this.showBizList) void this.loadDirectory();
       return;
@@ -258,13 +271,14 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
   }
 
   handleSetListWidth() {
+    const version = ++this.popoverVersion;
     const react = this.$el.getBoundingClientRect();
     this.listWidth = react.width <= this.minWidth ? this.minWidth : react.width;
     this.showBizList = true;
     if (this.paged) void this.loadDirectory();
     this.bizListFilter = this.getBizListFilter();
     setTimeout(() => {
-      if (this.showBizList) this.menuSearchInput?.focus();
+      if (this.showBizList && version === this.popoverVersion) this.menuSearchInput?.focus();
     }, 100);
     this.homePopoverRef.instance.popper.querySelector('.tippy-tooltip').style.width = `${this.listWidth}px`;
     this.zIndex &&
@@ -275,10 +289,11 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
   }
 
   handleSearchBlur() {
+    const version = this.popoverVersion;
     setTimeout(() => {
       const popover = this.homePopoverRef;
       const isVisible = popover?.instance?.state?.isVisible;
-      if (isVisible) popover?.hideHandler();
+      if (this.showBizList && version === this.popoverVersion && isVisible) popover.hideHandler();
     }, 200);
   }
 
@@ -292,6 +307,8 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
 
   handleSearchType(typeId: string) {
     this.searchTypeId = typeId === this.searchTypeId ? '' : typeId;
+    this.searchVersion++;
+    this.waitingForSearch = false;
     if (this.paged) {
       void this.loadDirectory();
       return;
@@ -368,6 +385,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
             onShow: this.handleSetListWidth,
             onHide: () => {
               this.showBizList = false;
+              this.waitingForSearch = false;
               this.menu.close();
               this.keyword = '';
               this.searchVersion++;
@@ -448,6 +466,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
                 <List
                   canSetDefaultSpace={false}
                   list={this.bizListFilter}
+                  loading={this.waitingForSearch || (this.paged && this.pages.isLoading)}
                   theme={this.theme}
                   onSelected={this.handleBizChange}
                 />
