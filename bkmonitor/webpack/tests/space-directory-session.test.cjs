@@ -101,6 +101,28 @@ test('legacy directory pages rank the visible business ID before prefixes and ma
   assert.equal(h.normal.length, 4);
 });
 
+test('legacy and precomputed pinyin rank comma-separated names without changing their displayed punctuation', async () => {
+  const { directory } = setup();
+  const pinyin = require('bk-magic-vue/lib/utils/pinyin').default;
+  const spaces = [space(1, '蓝,鲸专区'), space(2, '蓝,鲸'), space(3, '蓝，鲸')];
+  const precomputed = spaces.map(row => {
+    const syllables = pinyin.convertToPinyin(row.space_name, true, ',').split(',');
+    return { ...row, py_text: syllables.join(''), pyf_text: syllables.map(part => part.charAt(0)).join('') };
+  });
+  for (const rows of [spaces, precomputed]) {
+    for (const [query, names] of [
+      ['lanjing', ['蓝,鲸', '蓝,鲸专区']],
+      ['lj', ['蓝,鲸', '蓝,鲸专区']],
+      ['蓝,鲸', ['蓝,鲸', '蓝,鲸专区']],
+      ['蓝，鲸', ['蓝，鲸']],
+      ['lan，jing', ['蓝，鲸']],
+    ]) {
+      const result = await directory.searchLocalSpaceRows(rows, { query }, { pinyin });
+      assert.deepEqual(result.map(row => row.space_name), names, query);
+    }
+  }
+});
+
 test('a new child searches with its own reader when a scoped host only supports the older ranking', async () => {
   const calls = [];
   const hostQuery = Object.assign(async options => {

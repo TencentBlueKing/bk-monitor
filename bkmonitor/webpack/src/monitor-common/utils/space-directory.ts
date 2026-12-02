@@ -135,6 +135,8 @@ function buildReadings(pinyin: typeof Pinyin) {
       initials = '';
     for (let i = 0; i < name.length; i++) {
       const char = name[i];
+      // The legacy comma-delimited reading drops literal ASCII commas when split into syllables.
+      if (char === ',') continue;
       let reading = char;
       if (char.charCodeAt(0) > 127) {
         reading = cache.get(char);
