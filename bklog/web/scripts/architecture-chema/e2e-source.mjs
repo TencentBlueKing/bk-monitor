@@ -42,7 +42,21 @@ export function globalSmokeRoot() {
   return path.resolve(process.env.BKLOG_GLOBAL_SMOKE_DIR || config.globalSmokeDir || DEFAULT_GLOBAL_SMOKE_DIR);
 }
 
+function reservedCasesDir() {
+  if (!process.env.AAFE_E2E_MOCK_DIR) return '';
+  const localCases = path.resolve(HERE, '../../tests/ui-ai/cases');
+  if (!existsSync(localCases)) return '';
+  try {
+    const hasYaml = readdirSync(localCases).some((name) => name.endsWith('.yaml') || name.endsWith('.yml'));
+    return hasYaml ? localCases : '';
+  } catch {
+    return '';
+  }
+}
+
 export function casesDir() {
+  const reserved = reservedCasesDir();
+  if (reserved) return reserved;
   const { config } = readLaunchFile();
   return path.resolve(
     process.env.BKLOG_E2E_CASES_DIR || config.casesDir || path.join(globalSmokeRoot(), 'cases'),

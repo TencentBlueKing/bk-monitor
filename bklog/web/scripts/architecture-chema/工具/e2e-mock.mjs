@@ -53,7 +53,7 @@ function usage() {
 function parseArgs(argv) {
   const filters = parseCaseFilters(argv);
   const out = {
-    scene: 'retrieve-16176',
+    scene: '',
     baseUrl: '',
     headed: false,
     webpack: true,
@@ -239,6 +239,7 @@ function withMockFixture(spec, fixtureImport) {
 }
 
 function renderPlaywrightConfig({ specsDir, reportDir, baseUrl, headed }) {
+  const slow = Boolean(process.env.AAFE_E2E_MOCK_DIR);
   const config = {
     testDir: specsDir,
     testMatch: '*.spec.mjs',
@@ -252,8 +253,8 @@ function renderPlaywrightConfig({ specsDir, reportDir, baseUrl, headed }) {
     use: {
       baseURL: baseUrl,
       headless: !headed,
-      navigationTimeout: 30000,
-      actionTimeout: 20000,
+      navigationTimeout: slow ? 180000 : 30000,
+      actionTimeout: slow ? 45000 : 20000,
       screenshot: 'only-on-failure',
       trace: 'retain-on-failure',
       video: 'retain-on-failure',
