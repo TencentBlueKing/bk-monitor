@@ -196,6 +196,18 @@ for (const [url, token] of [['?bizId=-12#/share/example'], ['?bizId=-12#/trace/a
   });
 }
 
+test('standalone FTA keeps a denied explicit target on the entry error screen', async () => {
+  for (const url of ['?space_uid=space__18#/set-meal', '?bizId=18#/set-meal']) {
+    const h = setup({ url, response: basic(18, 'denied') });
+    h.mount('fta-solutions');
+    await flush();
+    assert.deepEqual(h.messages, ['无业务或没有权限']);
+    assert.deepEqual(h.mounts, []);
+    assert.deepEqual(h.requests.map(request => request.name), ['basic']);
+    assert.equal(h.location.search + h.location.hash, url);
+  }
+});
+
 test('AIDev mounts the waiting page only for a pending admission', async () => {
   for (const [access, pending] of [['allowed', false], ['denied', true], ['not_found', false], ['error', false]]) {
     const h = setup({ response: basic(17, access) });
