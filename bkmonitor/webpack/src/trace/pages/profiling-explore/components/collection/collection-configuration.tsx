@@ -33,10 +33,11 @@ import {
   collectionMethodLabels,
   collectionTypeLabels,
   formatCollectionTime,
-  processSelectorText,
   scheduleLabels,
 } from '../../utils/collection';
 import CollectionCrontab from './collection-crontab';
+import CollectionInlineLoading from './collection-inline-loading';
+import CollectionTargetProcess from './collection-target-process';
 
 import type { CollectionHost, CollectionPayload } from '../../types/collection';
 
@@ -72,14 +73,13 @@ export default defineComponent({
     const task = this.task;
     const schedule = task.schedule;
     const selector = task.process_selector;
-    const row = (label: string, value) => (
+    const row = (label: string, value, valueClass?: string) => (
       <div class='collection-config-row'>
         <dt>{this.t(label)}：</dt>
-        <dd>{value ?? '--'}</dd>
+        <dd class={valueClass}>{value ?? '--'}</dd>
       </div>
     );
     const time = (value: number) => formatCollectionTime(value, schedule.timezone);
-    const processTag = selector ? processSelectorText(selector, this.t) : '';
     return (
       <div class='collection-config-body'>
         <section>
@@ -94,9 +94,11 @@ export default defineComponent({
                   task.target_config.nodes.length
                 )}
                 ：
-                {this.hostLoading
-                  ? this.t('加载中...')
-                  : this.hosts.map(host => host.ip || host.ipv6 || `#${host.host_id}`).join('、')}
+                {this.hostLoading ? (
+                  <CollectionInlineLoading />
+                ) : (
+                  this.hosts.map(host => host.ip || host.ipv6 || `#${host.host_id}`).join('、')
+                )}
               </>
             )}
             {this.hostError && (
@@ -141,12 +143,13 @@ export default defineComponent({
               selector &&
               row(
                 '目标进程',
-                <span
-                  class='collection-config-tag'
-                  title={processTag}
-                >
-                  {processTag}
-                </span>
+                <CollectionTargetProcess
+                  hostLoading={this.hostLoading}
+                  hosts={this.hosts}
+                  selector={selector}
+                  tag
+                />,
+                'collection-config-process-value'
               )}
             {task.resource_guard_config.auto_stop_on_resource_pressure &&
               row(
