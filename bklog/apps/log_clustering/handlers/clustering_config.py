@@ -25,7 +25,6 @@ import arrow
 from django.core.cache import cache
 from django.utils.translation import gettext_lazy as _
 
-from apps.api import TransferApi
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import MINI_CLUSTERING_CONFIG
 from apps.log_clustering.constants import (
@@ -57,7 +56,7 @@ from apps.log_clustering.tasks.msg import access_clustering
 from apps.log_clustering.utils import pattern
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import TimeEnum
-from apps.log_search.models import LogIndexSet, Scenario, Space
+from apps.log_search.models import LogIndexSet, Scenario
 from apps.log_unifyquery.handler.field import UnifyQueryFieldHandler
 from apps.models import model_to_dict
 from apps.utils.log import logger
@@ -113,20 +112,11 @@ class ClusteringConfigHandler:
             MINI_CLUSTERING_CONFIG, biz_id=space_uid_to_bk_biz_id(log_index_set.space_uid)
         ):
             return False
-        collector = CollectorConfig.objects.filter(pk=log_index_set.collector_config_id).first()
-        if not collector:
+        if not CollectorConfig.objects.filter(pk=log_index_set.collector_config_id).exists():
             return False
         if LogClusteringRuntime.objects.filter(index_set_id=log_index_set.index_set_id).exists():
             return True
-        if ClusteringConfig.objects.filter(index_set_id=log_index_set.index_set_id).exists():
-            return False
-        tenant = Space.get_tenant_id(space_uid=log_index_set.space_uid)
-        source = TransferApi.get_log_clustering_status(
-            {"table_id": collector.table_id, "source_data_id": collector.bk_data_id}, bk_tenant_id=tenant
-        )
-        if source.get("consumer") not in {"v4", "transfer"}:
-            raise ClusteringAccessNotSupportedException()
-        return source["consumer"] == "v4"
+        return not ClusteringConfig.objects.filter(index_set_id=log_index_set.index_set_id).exists()
 
     def create(self, index_set_id, params):
         log_index_set = LogIndexSet.objects.get(index_set_id=index_set_id)

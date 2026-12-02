@@ -1236,7 +1236,11 @@ class EtlStorage:
                 if field["field_name"] in source_keys:
                     field["alias_name"] = source_keys[field["field_name"]]
         if source is not None:
-            builtin["option"]["es_unique_field_list"] = source["es_storage_config"]["unique_field_list"]
+            keys = source["result_table"]["option"].get("es_unique_field_list")
+            if "es_storage_config" in source:
+                keys = source["es_storage_config"]["unique_field_list"]
+            if keys is not None:
+                builtin["option"]["es_unique_field_list"] = keys
         generated = self.get_result_table_config(
             fields,
             etl_params,
@@ -1254,7 +1258,9 @@ class EtlStorage:
                 raise ValidationError(_("清洗路径提取配置已变化"))
             if self._time_extraction(generated["field_list"]) != self._time_extraction(original["field_list"]):
                 raise ValidationError(_("清洗字段取值或时间配置已变化"))
-            generated["option"]["log_v4_data_link"]["es_storage_config"] = source["es_storage_config"]
+            # Transfer 首次切换时还没有 V4 ES Binding，沿用正常保存生成的存储配置。
+            if "es_storage_config" in source:
+                generated["option"]["log_v4_data_link"]["es_storage_config"] = source["es_storage_config"]
 
         if not inherit or not generated["option"].get("log_v4_data_link"):
             return generated

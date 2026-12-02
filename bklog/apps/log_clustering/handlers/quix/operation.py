@@ -248,14 +248,14 @@ class QuixClusteringOperationRunner:
     def _step_prepare_source(self) -> bool:
         params = self._metadata_params(source_data_id=self.runtime.bk_data_id)
         source = TransferApi.get_log_clustering_status({**params, "inspect_rules": True})
-        if source.get("consumer") != "v4":
-            raise QuixClusteringConfigInvalidException("Source is no longer a V4 Databus")
+        if source.get("consumer") not in {"transfer", "v4"}:
+            raise QuixClusteringConfigInvalidException("Unknown source consumer")
         if not source["ready"]:
             return False
         collector = CollectorConfig.objects.get(
             pk=self.runtime.collector_config_id, table_id=self.runtime.table_id, bk_data_id=self.runtime.bk_data_id
         )
-        if source["prepared"]:
+        if source["consumer"] == "v4" and source["prepared"]:
             CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
             return True
 

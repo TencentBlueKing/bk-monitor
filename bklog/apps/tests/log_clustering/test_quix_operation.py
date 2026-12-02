@@ -299,6 +299,40 @@ class TestQuixEnableRunner(TestCase):
         self.assertTrue(runner._step_prepare_source())
         save.assert_called_once()
 
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    def test_transfer_switch_precedes_task_creation(self, handler_get, collector_get):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+
+        collector_get.return_value.pk = 10
+        collector_get.return_value.etl_config = "bk_log_text"
+        handler_get.return_value.get_fields_dict.return_value = {}
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+        transfer = {
+            "consumer": "transfer",
+            "ready": True,
+            "prepared": False,
+            "source_revision": "transfer-snapshot",
+            "result_table": {"field_list": [*builtin["fields"], builtin["time_field"]], "option": builtin["option"]},
+        }
+        self.transfer.get_log_clustering_status.return_value = transfer
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        save = handler_get.return_value.create_or_update_clean_config
+        self.assertEqual(save.call_args.kwargs["params"]["resave_v4_source"], transfer)
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "ready": False}
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.bkfara.create_task.assert_not_called()
+        self.transfer.get_log_clustering_status.side_effect = [
+            {"consumer": "v4", "ready": True, "prepared": True},
+            ADOPTED_STATUS,
+        ]
+        self.run_operation()
+        self.bkfara.create_task.assert_called_once()
+        save.assert_called_once()
+
     def test_append_mode_is_forwarded_from_saved_config_on_retry(self):
         runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
         runtime.pending_config["result_mode"] = "append"

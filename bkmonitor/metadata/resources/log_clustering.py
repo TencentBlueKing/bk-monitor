@@ -262,6 +262,15 @@ def _clean_options(options):
     }
 
 
+def _source_table(tenant, table_id, options):
+    fields = models.ResultTableField.batch_get_fields([table_id], False, tenant).get(table_id, [])
+    return {"table_id": table_id, "field_list": fields, "option": _clean_options(options)}
+
+
+def _source_revision(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
 def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     """确认当前源消费者，并返回构造 Clean 所需的清洗字段；不返回 shipper 或连接配置。"""
     scope = {"bk_tenant_id": tenant, "table_id": table_id}
@@ -283,7 +292,24 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
                 # 手迁任务使用 l_<DataID>，本地镜像未同步时也不能把它当 Transfer。
                 probe = models.DataLink(bk_tenant_id=tenant, namespace="bklog")
                 if not probe.get_existing_component_config(DataLinkKind.DATABUS.value, f"l_{data_id}", "bklog"):
-                    return {"consumer": "transfer"}
+                    if not inspect_rules:
+                        return {"consumer": "transfer"}
+                    # 切换消费权作用于整个 DataID，只能对独占的源表执行。
+                    related = models.DataSourceResultTable.objects.filter(bk_tenant_id=tenant)
+                    if (
+                        related.filter(bk_data_id=data_id).exclude(table_id=table_id).exists()
+                        or related.filter(table_id=table_id).exclude(bk_data_id=data_id).exists()
+                    ):
+                        raise ValidationError("Transfer source is not dedicated to this table and DataID")
+                    options = models.ResultTableOption.batch_result_table_option([table_id], tenant).get(table_id, {})
+                    table = _source_table(tenant, table_id, options)
+                    return {
+                        "consumer": "transfer",
+                        "ready": True,
+                        "prepared": False,
+                        "result_table": table,
+                        "source_revision": _source_revision("transfer", tenant, data_id, table, options),
+                    }
         raise ValidationError("V4 source relation is incomplete")
     link = get_log_clustering_datalink(tenant, table_id, check_storage=False)
     if link.namespace != "bklog" or link.bk_data_id != data_id or link.table_ids != [table_id]:
@@ -298,7 +324,7 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
         raise ValidationError("source databus consumes a different DataID")
     if not inspect_rules:
         return {"consumer": "v4"}
-    # apply_log_datalink 会给 GSE 来源重新注册 DataID；首次聚类不负责转移 Transfer 消费权。
+    # 已有 Databus 时，确认当前消费权已完成切换。
     if not models.DataSource.objects.filter(
         bk_tenant_id=tenant, bk_data_id=data_id, created_from=DataIdCreatedFromSystem.BKDATA.value
     ).exists():
@@ -375,18 +401,15 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
             or store["unique_field_list"] != options.get("es_unique_field_list")
         ):
             raise ValidationError("active TransferAdaptor fields, cleaning options or ES keys differ from metadata")
-        fields = models.ResultTableField.batch_get_fields([table_id], False, tenant)[table_id]
         result = {
             "consumer": "v4",
             "ready": True,
             "prepared": False,
             "es_storage_config": store,
-            "result_table": {"table_id": table_id, "field_list": fields, "option": _clean_options(options)},
+            "result_table": _source_table(tenant, table_id, options),
             "es_version": es.storage_cluster.version,
         }
-    result["source_revision"] = hashlib.sha256(
-        json.dumps([bus.name, spec, storage, saved, result], sort_keys=True, ensure_ascii=False, default=str).encode()
-    ).hexdigest()
+    result["source_revision"] = _source_revision(bus.name, spec, storage, saved, result)
     return result
 
 

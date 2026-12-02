@@ -685,12 +685,27 @@ def test_source_preparation_preserves_unrelated_result_table_options(clustering_
     apply.assert_not_called()
 
 
-def test_real_transfer_is_not_prepared(clustering_datalink, bkbase):
+def test_real_transfer_returns_current_table_for_resave(clustering_datalink, bkbase):
     models.BkBaseResultTable.objects.filter(monitor_table_id=LOG_TABLE_ID).delete()
     models.DataBusConfig.objects.filter(data_link_name=LOG_DATA_LINK_NAME).delete()
     source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
     params = {"bk_tenant_id": "system", "table_id": LOG_TABLE_ID, "source_data_id": source.bk_data_id}
     assert GetLogClusteringStatusResource().request(params) == {"consumer": "transfer"}
+    get = GetLogClusteringStatusResource()
+    inspect = {**params, "inspect_rules": True}
+    first = get.request(inspect)
+    assert first["consumer"] == "transfer" and first["ready"] and not first["prepared"]
+    assert first["result_table"]["table_id"] == LOG_TABLE_ID
+    models.ResultTableOption.create_option(LOG_TABLE_ID, "separator_regexp", "updated", "test", "system")
+    updated = get.request(inspect)
+    assert updated["result_table"]["option"]["separator_regexp"] == "updated"
+    assert updated["source_revision"] != first["source_revision"]
+    other = models.DataSourceResultTable.objects.create(
+        bk_data_id=source.bk_data_id, table_id="other.table", bk_tenant_id="system"
+    )
+    with pytest.raises(ValidationError, match="not dedicated"):
+        get.request(inspect)
+    other.delete()
     bkbase["remote_databus"] = {"kind": "Databus"}
     with pytest.raises(ValidationError, match="incomplete"):
         GetLogClusteringStatusResource().request(params)

@@ -15,7 +15,7 @@ metadata 按 BKBase 回读的聚类 Sink 与 Databus 汇总链路状态：`ready
 | source_data_id | int | 否 | 首次接入时，核对这个 DataID 和源表的实际消费者 |
 | inspect_rules | bool | 否 | 同时读取活动清洗及 ES 配置，默认 false |
 
-传入 `source_data_id` 时，返回 `consumer`（`transfer` 或 `v4`）。启用 `inspect_rules` 后，V4 响应还包括资源就绪状态；就绪时返回 `prepared`。需要准备清洗时，使用同次回读的 `source_revision` 提交 `prepare_source`。
+传入 `source_data_id` 返回当前消费者 `transfer` 或 `v4`。启用 `inspect_rules` 后，独占源表的 Transfer 返回当前清洗配置及 `source_revision`，供 BKLog 同步重存后切换到 V4。V4 返回链路就绪状态；`prepared=true` 表示 Clean 已生效且源 Databus、原文 ES Binding 均已就绪。
 
 ### 请求参数示例
 

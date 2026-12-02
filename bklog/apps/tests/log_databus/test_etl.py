@@ -779,6 +779,12 @@ class TestEtl(TestCase):
         storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
         modify.assert_called_once_with(page_payload)
         enqueue.assert_called_once()
+        # 真 Transfer 没有 V4 Binding，以现有表单和字段配置生成同一份 ES 写入参数。
+        del source["es_storage_config"]
+        modify.reset_mock()
+        collector.enable_v4 = False
+        storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
+        modify.assert_called_once_with(page_payload)
         modify.side_effect = RuntimeError("metadata unavailable")
         with self.assertRaisesRegex(RuntimeError, "metadata unavailable"):
             storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
