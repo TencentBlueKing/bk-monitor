@@ -216,8 +216,6 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
                 "resource.user_agent.os.name",
                 "virtual.browser",
                 "virtual.viewport",
-                "attributes.browser.viewport.width",
-                "attributes.browser.viewport.height",
             ],
         },
         {

@@ -4,9 +4,8 @@ from rest_framework import serializers
 
 from api.unify_query.default import GetPromqlLabelValuesResource
 from bkmonitor.models.metric_list_cache import MetricListCache
-from core.drf_resource.exceptions import CustomException
 from kernel_api.rpc import KernelRPCRegistry
-from kernel_api.rpc.functions.admin.common import build_response
+from kernel_api.rpc.functions.admin.common import ResourceNotFound, build_response
 from monitor_web.strategies.resources.v2 import GetMetricListV2Resource
 
 
@@ -150,7 +149,7 @@ def detail(params):
     params = _validated(DetailSerializer, params)
     items, _ = _metrics(params, [{"key": "metric_id", "value": [params["metric_id"]]}], 1, 1)
     if not items:
-        raise CustomException(message="当前租户和业务下未找到指标", data={"code": "METRIC_NOT_FOUND"})
+        raise ResourceNotFound(message="当前租户和业务下未找到指标", data={"code": "METRIC_NOT_FOUND"})
     metric = items[0]
     promql = metric.get("promql_metric")
     return _response(

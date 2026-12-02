@@ -27,6 +27,7 @@
 import { join } from '@/global/utils/path';
 import { requestJson } from '@/request';
 import { EventEmitter } from './event';
+import { resolveUserWebApiRoot } from './user-api-root';
 
 // 用户信息接口定义
 interface UserDisplayInfo {
@@ -69,7 +70,12 @@ export class TenantManager extends EventEmitter<TenantManagerEvent> {
   private processQueuePromise: Promise<void> | null = null;
   // API基础路径
   private readonly API_BASE_URL = join(
-    process.env.NODE_ENV === 'development' ? '/api/bk-user-web/prod' : window.BK_LOGIN_URL,
+    resolveUserWebApiRoot({
+      nodeEnv: process.env.NODE_ENV,
+      bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
+      bkPaasApiHost: window.BK_PAAS_API_HOST,
+      pageProtocol: window.location.protocol,
+    }),
     '/api/v3/open-web/tenant/users',
   );
   // URL最大长度限制（保守估计，大多数浏览器和服务器支持至少2048字符）

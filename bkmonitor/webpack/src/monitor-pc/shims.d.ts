@@ -107,7 +107,10 @@ declare global {
     bk_iam_url?: string;
     bk_job_url: string;
     bk_log_search_url: string;
+    // 节点管理处理页完整地址：V2/V3 路由不同，由后端按版本拼好下发
+    bk_nodeman_agent_url?: string;
     bk_nodeman_host: string;
+    bk_nodeman_plugin_url?: string;
     bk_paas_host: string;
     bk_shared_res_url: string;
     // 多租户租户id

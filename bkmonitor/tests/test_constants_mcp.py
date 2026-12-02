@@ -96,6 +96,10 @@ class TestGetMcpPermissionActionByServerName:
             ("bk-monitor-prod-alarm-handling", "using_alarm_handling_mcp"),
             ("bkmonitorv3-prod-alarm", "using_alarm_mcp"),
             ("bkmonitorv3-prod-alerts", "using_alarm_mcp"),
+            ("bk-monitor-prod-uptime-check-query", "using_uptime_check_mcp"),
+            ("bk-monitor-prod-uptime-check-edit", "using_uptime_check_edit_mcp"),
+            ("bk-monitor-prod-metric-collector-query", "using_metric_collection_mcp"),
+            ("bk-monitor-prod-metric-collector-edit", "using_metric_collection_edit_mcp"),
         ],
     )
     def test_known_actions(self, server_name, expected_action):

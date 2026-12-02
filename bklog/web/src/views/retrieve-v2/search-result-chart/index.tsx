@@ -104,6 +104,7 @@ export default defineComponent({
     const {
       initChartData,
       setChartData,
+      setWorkerChartData,
       backToPreChart,
       canGoBack,
       cacheChartOptions,
@@ -272,11 +273,12 @@ export default defineComponent({
             const bucketCount = res?.data?.aggs?.group_by_histogram?.buckets?.length ?? 0;
             if (bucketCount > 100 && processChartDataWithWorker) {
               try {
-                await processChartDataWithWorker(
+                const workerResult = await processChartDataWithWorker(
                   res?.data?.aggs,
                   queryData.group_field,
                   gradeOptions.value?.settings ?? [],
-                  queryData,
+                  // 横轴格式按本轮完整查询范围计算，避免分段后丢失日期。
+                  { start_time: startTimeStamp, end_time: endTimeStamp },
                   runningInterval,
                   store.state.indexItem.timezone,
                   currentIsInit,
@@ -284,6 +286,7 @@ export default defineComponent({
                 if (!isCurrentTrendLoad(seq)) {
                   break;
                 }
+                setWorkerChartData(workerResult, queryData.group_field, currentIsInit);
               } catch {
                 // Worker 处理失败，降级到主线程处理
                 if (isCurrentTrendLoad(seq)) {
