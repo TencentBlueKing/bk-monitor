@@ -204,7 +204,7 @@ class DataLinkComponentStatus(BaseModel):
     namespace: str = Field(description="组件命名空间", default="")
     name: str = Field(description="组件名称")
     exists: bool = Field(description="组件是否存在", default=False)
-    config: dict[str, Any] = Field(description="组件配置", default={})
+    config: dict[str, Any] = Field(description="组件配置", default_factory=dict)
     status: str = Field(description="组件状态", default="Unknown")
 
 
