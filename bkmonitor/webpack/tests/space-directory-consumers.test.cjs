@@ -95,6 +95,36 @@ test('full-screen report content resolves space names from the current directory
   assert.equal(vm.getBizName('7'), '7');
 });
 
+test('the business selector displays and remembers only the choice accepted by its parent', async () => {
+  const Vue = require('vue');
+  const { window, getters, full } = setup();
+  full(2, 7, -9);
+  const Select = load('components/biz-select/biz-select.tsx', window, {
+    'vue-property-decorator': require('vue-property-decorator'),
+    'vue-tsx-support': { Component: Vue },
+    '../../common/constant': { SPACE_FIRST_CODE_COLOR_MAP: { default: {} } },
+  }).default;
+  const selections = [], writes = [];
+  const picker = new Select({
+    propsData: { value: 2, bizList: getters.bizList },
+    beforeCreate() { this.$store = { getters, commit() {} }; },
+  });
+  picker.$refs.popoverRef = { instance: { hide() {} } };
+  picker.storage = { set: (_key, ids) => writes.push([...ids]) };
+  picker.$on('change', id => selections.push(id));
+  picker.handleBizChange(7);
+  await Vue.nextTick();
+  assert.equal(picker.bizName, '2');
+  assert.deepEqual(writes, []);
+  picker.handleBizChange(-9);
+  picker.value = -9;
+  await Vue.nextTick();
+  assert.equal(picker.bizName, '-9');
+  assert.deepEqual(selections, [7, -9]);
+  assert.deepEqual(writes, [[-9]]);
+  picker.$destroy();
+});
+
 test('an uptime node in another space gains its ownership label when the directory arrives', () => {
   const { window, getters, full } = setup();
   const editor = load('pages/uptime-check/uptime-check-nodes/uptime-check-node-edit.vue', window, {
