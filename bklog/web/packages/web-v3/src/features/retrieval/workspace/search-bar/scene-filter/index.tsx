@@ -161,7 +161,7 @@ export default defineComponent({
     const updateQueryHint = () => {
       if (lastQueriedFilterValues.value === null) {
         const hasValues = Object.keys(normalizeFilterValues(filterValues.value)).length > 0;
-        showQueryHint.value = hasValues;
+        showQueryHint.value = false;
         store.updateIndexItem({ isSceneFilterChanged: hasValues });
         return;
       }
@@ -230,10 +230,14 @@ export default defineComponent({
     };
 
     const handleClear = () => {
+      cancelPendingRetrieveRequests(store);
       filterValues.value = {};
       filterLabels.value = {};
+      lastQueriedFilterValues.value = null;
+      lastQueriedScene.value = null;
       showQueryHint.value = false;
       store.updateIndexItem({ isSceneFilterChanged: false });
+      resetRetrieveData(store);
     };
 
     // 每场景独立的显示字段配置

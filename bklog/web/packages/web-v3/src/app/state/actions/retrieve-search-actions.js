@@ -206,12 +206,13 @@ function requestIndexSetFieldInfoActionImpl(application, isCurrent) {
   application.requestPool.execCanceToken(cancelTokenKey);
   const requestCancelToken = application.requestPool.getCancelToken(cancelTokenKey);
 
-  if (!ids.length) {
+  const isScene = isSceneRetrieve(state);
+
+  if (!isScene && !ids.length) {
     return;
   }
 
   application.resetIndexFieldInfo({ is_loading: true });
-  const isScene = isSceneRetrieve(state);
   const urlStr = isScene
     ? ServicesInstance.retrieve.getSceneFields
     : isUnionIndex
@@ -288,6 +289,7 @@ function requestIndexSetFieldInfoActionImpl(application, isCurrent) {
 
       const fieldInfo = {
         ...(res.data ?? {}),
+        fields: normalizedFields,
         field_scope: fieldScope,
         default_sort_list: defaultSortList,
       };
@@ -311,7 +313,7 @@ function requestIndexSetFieldInfoActionImpl(application, isCurrent) {
       application.updateNotTextTypeFields(res.data ?? {});
       application.updateIndexSetFieldConfig(res.data ?? {});
       application.retrieve.updateFiledSettingConfigID(res.data?.config_id ?? -1);
-      application.retrieve.updateCatchFieldCustomConfig(res.data.user_custom_config);
+      application.retrieve.updateCatchFieldCustomConfig(res.data?.user_custom_config);
       application.resetVisibleFields();
       application.resetIndexSetOperatorConfig();
       application.updateIsSetDefaultTableColumn();

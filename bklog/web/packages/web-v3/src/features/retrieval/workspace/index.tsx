@@ -106,11 +106,17 @@ export default defineComponent({
     watch(
       () => store.indexFieldInfo.is_loading,
       (loading, prevLoading) => {
-        if (prevLoading && !loading) {
+        if (prevLoading && !loading && (!isSceneMode.value || !isSceneFilterEmpty.value)) {
           isFieldListFetched.value = true;
         }
       },
     );
+    // 场景过滤条件清空回到「当前日志未过滤」后，复位已拉取状态，避免再次添加条件未查询前闪回旧空态/结果
+    watch(isSceneFilterEmpty, empty => {
+      if (empty) {
+        isFieldListFetched.value = false;
+      }
+    });
     // 切换检索模式或场景时，重置字段列表获取状态
     watch(
       () => store.indexItem.retrieve_type,
