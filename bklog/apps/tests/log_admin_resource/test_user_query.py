@@ -167,3 +167,23 @@ class TestUserQuery(TestCase):
                     {**params, "query": {**query, "source": {"type": "clustering", "index_set_id": 2}}}
                 )
             handlers[name].assert_not_called()
+
+    def test_dataid_related_applies_space_instance_iam_and_exact_table_filters(self):
+        from apps.log_admin_resource.registry import AdminResourceRegistry
+
+        user_query.CollectorConfig.objects.filter(collector_config_id__in=[1, 2, 3]).update(bk_data_id=123)
+        for index_id, table in [(1, "a"), (2, "a"), (3, "a")]:
+            user_query.LogIndexSetData.objects.create(
+                index_set_id=index_id,
+                result_table_id=table,
+                type=user_query.IndexSetDataType.RESULT_TABLE.value,
+                apply_status=user_query.LogIndexSetData.Status.NORMAL,
+            )
+        query = {"bk_data_id": 123, "table_ids": ["a"], "page": 1, "page_size": 20}
+        request = {"operation": user_query.DATAID_RELATED, "username": "alice", "bk_biz_id": -12, "query": query}
+        result = AdminResourceRegistry.call(user_query.NAME, request, app_code="reader")["result"]
+        assert [r["collector_config_id"] for r in result["collectors"]["items"]] == [2]
+        assert [r["index_set_id"] for r in result["index_sets"]["items"]] == [2]
+        result = user_query.read_user_query({**request, "query": {**query, "table_ids": ["aa"]}})["result"]
+        assert not result["index_sets"]["items"]
+        assert not user_query.read_user_query({**request, "bk_biz_id": 3})["allowed"]

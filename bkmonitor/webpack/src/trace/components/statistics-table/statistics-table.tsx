@@ -42,6 +42,7 @@ import { useI18n } from 'vue-i18n';
 
 import { statisticDiffTableSetting, statisticTableSetting } from '../../pages/main/inquire-content/table-settings';
 import { useTraceStore } from '../../store/modules/trace';
+import { getAppLink } from '../../utils/app-link';
 import { updateTemporaryCompareTrace } from '../../utils/compare';
 import EmptyStatus from '../empty-status/empty-status';
 
@@ -138,6 +139,12 @@ const createCommonTableColumnFilter = (list: ITableFilter[]) => {
     },
   };
 };
+
+function openStatisticsPage(page: 'application' | 'home' | 'service', query: Record<string, string>) {
+  const app = page === 'home' ? 'trace' : 'apm';
+  window.open(getAppLink(`#/${app}/${page}?${new URLSearchParams(query)}`), '_blank', 'noopener');
+}
+
 export default defineComponent({
   name: 'StatisticsTable',
   props: IProps,
@@ -1008,7 +1015,7 @@ export default defineComponent({
       sortType?: SortType
     ) => {
       if (sortField === selectedField.value && sortChildField === selectedChildField.value) {
-        const currentIndex = mapOfSortType.findIndex(type => type === selectedSortType.value);
+        const currentIndex = mapOfSortType.indexOf(selectedSortType.value);
         // 如果有 sortType 说明是通过按 上下 箭头，没有则为按 标签 进行排序。
         if (sortType) {
           // 这里需要判断重复点击同一个排序按钮的情况。
@@ -1183,27 +1190,33 @@ export default defineComponent({
     };
     /** 跳转服务 */
     const handleToService = (serviceName: string) => {
-      const hash = `#/apm/service?filter-service_name=${serviceName}&filter-app_name=${props.appName}`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      openStatisticsPage('service', { 'filter-service_name': serviceName, 'filter-app_name': props.appName });
     };
     /** 跳转接口 */
     const handleToEndpoint = (serviceName: string, endpointName: string) => {
       const filters = store.traceViewFilters;
       // 单独点击 接口 链接也要考虑是否选择 服务 分组。
-      if (filters.includes('service')) {
-        const hash = `#/apm/service?filter-app_name=${props.appName}&filter-service_name=${serviceName}&sceneType=detail&sceneId=apm_service&dashboardId=service-default-endpoint&filter-endpoint_name=${endpointName}`;
-        const url = location.href.replace(location.hash, hash);
-        window.open(url, '_blank');
+      if (filters.includes('service') && serviceName) {
+        openStatisticsPage('service', {
+          'filter-app_name': props.appName,
+          'filter-service_name': serviceName,
+          'filter-endpoint_name': endpointName,
+          sceneType: 'detail',
+          sceneId: 'apm_service',
+          dashboardId: 'service-default-endpoint',
+        });
       } else {
         handleToEndpointPreview();
       }
     };
     /** 跳转接口概览页面，是因为某些数据不带有 服务 名称 */
     const handleToEndpointPreview = () => {
-      const hash = `#/apm/application?filter-app_name=${props.appName}&sceneType=overview&sceneId=apm_application&dashboardId=endpoint`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      openStatisticsPage('application', {
+        'filter-app_name': props.appName,
+        sceneType: 'overview',
+        sceneId: 'apm_application',
+        dashboardId: 'endpoint',
+      });
     };
     /** 对比 */
     const viewCompare = debounce(300, async (traceID: string) => {
@@ -1290,9 +1303,9 @@ export default defineComponent({
           value: row?.['resource.service.name']?.value,
         });
       }
-      if (store.traceViewFilters.includes('source')) {
+      if (store.traceViewFilters.includes('source') && row['resource.sdk.name']) {
         // 查询值为 opentelemetry 就不参与该查询项
-        if ((row?.['resource.sdk.name'] as string).toLowerCase() !== 'opentelemetry') {
+        if (row['resource.sdk.name'].toLowerCase() !== 'opentelemetry') {
           query.push({
             key: 'resource.sdk.name',
             value: row?.['resource.sdk.name'],
@@ -1314,9 +1327,12 @@ export default defineComponent({
           value: [item.value],
         });
       });
-      const hash = `#/trace/home?app_name=${props.appName}&sceneMode=span&where=${encodeURIComponent(JSON.stringify(where))}&filterMode=ui`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      openStatisticsPage('home', {
+        app_name: props.appName,
+        sceneMode: 'span',
+        where: JSON.stringify(where),
+        filterMode: 'ui',
+      });
     }
 
     /**

@@ -208,7 +208,7 @@ async function main() {
   const config = await loadMockConfig();
   const sceneName = args.scene || config.defaultScene || 'retrieve-16176';
   const sceneTask = config.scenes?.[sceneName]?.task || {};
-  const task = { ...DEFAULT_TASK, ...(config.task || {}), ...sceneTask };
+  const task = { ...DEFAULT_TASK, ...(config.task || {}), ...sceneTask, scene: sceneTask.scene || sceneName };
   const origin = args.dryRun
     ? String(args.baseUrl || process.env.AAFE_E2E_DEV_URL || `http://127.0.0.1:${process.env.AAFE_E2E_PORT || '41001'}`).replace(/\/+$/, '')
     : resolveE2eMockBaseUrl({ cliBaseUrl: args.baseUrl, config });
