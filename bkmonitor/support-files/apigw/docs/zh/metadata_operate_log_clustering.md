@@ -23,6 +23,8 @@ BKBase 成功受理 disable（enabled=false）即为产品停用。后台在取�
 | table_id | string | 是 | 日志采集项对应的监控结果表 ID |
 | action | string | 是 | `disable`、`enable`、`detach`、`attach` 之一 |
 
+首次接入可使用 `prepare_source` 准备已有 V4 Databus 的清洗配置。请求携带 `source_data_id`、查询源链路返回的 `source_revision` 及 `source_option`。源链路变化后需重新读取；下发后通过 `get_log_clustering_status` 核实 Clean 生效。
+
 ### 请求参数示例
 
 ```json
