@@ -795,6 +795,49 @@ class TestEtl(TestCase):
             storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
         enqueue.assert_called_once()
 
+    @patch("apps.log_databus.tasks.collector.modify_result_table.delay")
+    @patch("apps.api.TransferApi.get_result_table")
+    def test_v4_save_restores_collection_time_after_clearing_custom_time(self, read, enqueue):
+        collector = CollectorConfig.objects.create(**COLLECTOR_CONFIG, enable_v4=True)
+        table_name = "test_table"
+        collector.table_id = CollectorHandler.build_result_table_id(collector.get_bk_biz_id(), table_name)
+        storage = EtlStorage.get_instance(ETL_CONFIG_JSON)
+        read.return_value = {"table_id": collector.table_id}
+        time_field = {
+            "field_name": "event_time",
+            "field_type": "string",
+            "is_delete": False,
+            "is_analyzed": False,
+            "is_dimension": True,
+            "is_time": True,
+            "option": {"time_zone": 0, "time_format": "yyyy-MM-dd HH:mm:ss"},
+        }
+        save_params = {
+            "table_id": table_name,
+            "storage_cluster_id": STORAGE_CLUSTER_ID,
+            "retention": 1,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+            "es_version": "7.10",
+        }
+        storage.update_or_create_result_table(collector, fields=[time_field], etl_params={}, **save_params)
+        read.return_value = copy.deepcopy(enqueue.call_args.args[0])
+        self.assertEqual(read.return_value["time_alias_name"], "event_time")
+
+        storage.update_or_create_result_table(
+            collector, fields=[{**time_field, "is_time": False}], etl_params={}, **save_params
+        )
+
+        saved = enqueue.call_args.args[0]
+        self.assertEqual(saved["time_alias_name"], "utctime")
+        rules = saved["option"]["log_v4_data_link"]["clean_rules"]
+        time_inputs = {
+            rule["output_id"]: (rule["input_id"], rule["operator"]["key_index"])
+            for rule in rules
+            if rule["output_id"] in {"dtEventTimeStamp", "time"}
+        }
+        self.assertEqual(time_inputs, {"dtEventTimeStamp": ("json_data", "utctime"), "time": ("json_data", "utctime")})
+
     def test_etl_time(self):
         formsts = FieldDateFormatEnum.get_choices_list_dict()
         for format in formsts:

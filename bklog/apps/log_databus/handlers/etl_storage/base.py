@@ -1222,9 +1222,10 @@ class EtlStorage:
     def _build_save_config(
         self, fields, etl_params, builtin, es_version, enable_v4, storage_cluster_type, table, source=None
     ):
-        # 内置字段取值及解析输入不在表单中，编辑现有清洗时沿用同类型结果表现有映射。
+        # 聚类重存复用已生效的字段映射。普通保存按表单选择重新生成取值规则。
         inherit = (
-            enable_v4
+            source is not None
+            and enable_v4
             and storage_cluster_type == STORAGE_CLUSTER_TYPE
             and table.get("field_list")
             and self.get_etl_config(table, default=EtlConfig.BK_LOG_TEXT) == self.etl_config
