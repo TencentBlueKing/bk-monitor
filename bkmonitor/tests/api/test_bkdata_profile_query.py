@@ -1,19 +1,15 @@
-from django.conf import settings
-
-from api.bkdata.default import QueryProfileDataResource
+from api.bkdata.default import QueryDataResource, QueryProfileDataResource
 
 
-def test_profile_query_uses_configured_full_url(monkeypatch):
-    profile_query_url = "https://bkapi.example.com/api/bkbase-query/prod/v3/queryengine/profiling/query_sync/"
-    monkeypatch.setattr(settings, "BKDATA_PROFILE_QUERY_API_URL", profile_query_url)
-
-    assert QueryProfileDataResource().get_request_url({}) == profile_query_url
+def test_profile_query_uses_dedicated_action():
+    assert QueryDataResource.action == "/v3/queryengine/query_sync/"
+    assert QueryProfileDataResource.action == "/v3/queryengine/profiling/query_sync/"
 
 
-def test_profile_query_falls_back_to_legacy_base_url(monkeypatch):
-    monkeypatch.setattr(settings, "BKDATA_PROFILE_QUERY_API_URL", "")
+def test_profile_query_appends_action_to_base_url(monkeypatch):
     monkeypatch.setattr(QueryProfileDataResource, "base_url", "https://bkdata.example.com/prod/")
 
     assert (
-        QueryProfileDataResource().get_request_url({}) == "https://bkdata.example.com/prod/v3/queryengine/query_sync/"
+        QueryProfileDataResource().get_request_url({})
+        == "https://bkdata.example.com/prod/v3/queryengine/profiling/query_sync/"
     )
