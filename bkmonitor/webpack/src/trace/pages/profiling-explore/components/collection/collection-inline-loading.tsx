@@ -45,7 +45,6 @@ export default defineComponent({
           theme='primary'
           loading
         />
-        <span>{this.t('加载中...')}</span>
       </div>
     );
   },
