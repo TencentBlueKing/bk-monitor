@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import heapq
 import json
 import logging
+import re
 import traceback
 from itertools import chain, islice
 from operator import itemgetter
@@ -399,7 +400,8 @@ class InjectSpaceApi(space_api.AbstractSpaceApi):
             if not bounded and not getattr(connection, "mysql_is_mariadb", False):
                 if getattr(connection, "mysql_version", (8, 0)) >= (8, 0):
                     patterns = pinyin_search_patterns
-                    predicate = "{} REGEXP %s"
+                    # ICU patterns include supplementary characters even when the name is stored in utf8mb3.
+                    predicate = "CONVERT({} USING utf8mb4) COLLATE utf8mb4_bin REGEXP %s"
                 else:
                     from bkmonitor.space.pinyin_mysql5 import pinyin_hex_search_patterns
 
@@ -420,17 +422,20 @@ class InjectSpaceApi(space_api.AbstractSpaceApi):
         if exact:
             text = "LOWER(s.space_name) = %s OR LOWER(s.space_id) = %s"
             params.extend([text_filter, text_filter])
-            magnitude = text_filter.removeprefix("-")
-            if magnitude.isascii() and magnitude.isdigit() and len(magnitude) <= 20:
-                text += " OR s.id = %s"
-                params.append(int(magnitude))
+            text += " OR (s.space_type_id <> 'bkcc' AND s.space_id = '' AND LOWER(s.space_code) = %s)"
+            params.append(text_filter)
+            if text_filter.startswith("#"):
+                text += " OR (s.space_type_id = 'bkcc' AND s.space_id = %s)"
+                params.append(text_filter[1:])
+            elif re.fullmatch(r"-[0-9]{1,20}", text_filter):
+                text += " OR (s.space_type_id <> 'bkcc' AND s.id = %s)"
+                params.append(int(text_filter[1:]))
             if "__" in text_filter:
                 text += " OR (LOWER(s.space_type_id) = %s AND LOWER(s.space_id) = %s)"
                 params.extend(text_filter.split("__", 1))
         elif text_filter and (not search_pinyin or phonetic):
-            text = """LOCATE(%s, LOWER(CONCAT_WS(CHAR(0), s.space_name, s.space_id, s.id,
-                IF(s.space_type_id = 'bkcc', s.space_id, CONCAT('-', s.id)), s.space_code,
-                CONCAT(s.space_type_id, '__', s.space_id),
+            text = """LOCATE(%s, LOWER(CONCAT_WS(CHAR(0), s.space_name, s.space_id,
+                IF(s.space_type_id <> 'bkcc' AND s.space_id = '', s.space_code, ''),
                 IF(s.space_type_id = 'bkci' AND s.space_code <> '', '容器项目', '')))) > 0"""
             params.append(text_filter)
             matching_types = [kind for kind, label in type_names.items() if text_filter in label.lower()]

@@ -65,8 +65,11 @@ def _pinyin_part(part):
 
 
 def _match_rank(pk, kind, sid, name, code, type_name, query, search_pinyin):
-    biz_id = sid if kind == "bkcc" else str(-pk)
-    keys = [name.lower(), sid.lower(), str(pk), biz_id, f"{kind}__{sid}".lower()]
+    identifier = sid or (code if kind != "bkcc" else "") or ""
+    keys = [name.lower(), identifier.lower()]
+    business_id = f"#{sid}" if kind == "bkcc" else str(-pk)
+    if query == business_id or ("__" in query and query == f"{kind}__{sid}".lower()):
+        return 0
     if search_pinyin and not name.isascii():
         # Cache Chinese text runs, so numbered or suffixed names share the same conversion.
         pieces = [
@@ -76,7 +79,7 @@ def _match_rank(pk, kind, sid, name, code, type_name, query, search_pinyin):
         keys.extend("".join(reading) for reading in zip(*pieces))
     if query in keys:
         return 0
-    keys.extend((type_name.lower(), (code or "").lower()))
+    keys.append(type_name.lower())
     if kind == "bkci" and code:
         keys.append("容器项目")
     return 1 if any(query in value for value in keys) else None

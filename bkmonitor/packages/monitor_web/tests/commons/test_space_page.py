@@ -76,6 +76,36 @@ def test_exact_then_partial_order_cursor_and_search_projections(directory, term)
     assert all(c.kwargs["row_ids"] for c in hydrate.call_args_list)
 
 
+@pytest.mark.parametrize(
+    "term,expected",
+    [
+        ("100", [100, 1001, -5, -9]),
+        ("#100", [100, -5, -9]),
+        ("10", [10, 1001, 100, -5, -9]),
+        ("#10", [10, -5, -9]),
+        ("-71", []),
+        ("-7100", [-7100]),
+        ("bkci__identifier", [-7]),
+        ("bkci__ident", []),
+        ("public-fallback", [-8]),
+        ("hidden-code", []),
+    ],
+)
+def test_search_only_matches_visible_identifiers_or_explicit_directory_ids(directory, term, expected):
+    rows, _, _ = directory
+    # The directory primary key and the number shown in a business selector are independent.
+    for pk, biz_id in ((1, 1001), (2, 100), (3, 10), (100, 61)):
+        rows[pk] = dict(space(pk, "业务"), space_type_id="bkcc", space_id=str(biz_id), bk_biz_id=biz_id)
+    rows[5] = space(5, "工单 #100")
+    rows[7] = dict(space(7, "研发"), space_id="identifier", space_code="hidden-code")
+    rows[8] = dict(space(8, "研发"), space_id="", space_code="public-fallback")
+    rows[9] = dict(space(9, "集成"), space_id="release-#100")
+    rows[7100] = dict(space(7100, "构建"), space_id="build")
+    result = query(query=term, page_size=20)
+    assert [row["bk_biz_id"] for row in result["items"]] == expected
+    assert result["next_cursor"] is None
+
+
 def test_cursor_rechecks_current_access_and_names_and_is_query_bound(directory):
     rows, _, _ = directory
     rows.update({i: space(i, "目标") for i in range(1, 5)})
@@ -295,6 +325,7 @@ def test_legacy_mysql_keeps_complete_phonetic_candidates(mocker, version, exact)
     sql, _ = cursor.execute.call_args.args
     assert "REGEXP" in sql
     assert ("REGEXP UNHEX(%s)" in sql) == (version < (8, 0))
+    assert ("USING utf8mb4) COLLATE utf8mb4_bin REGEXP %s" in sql) == (version >= (8, 0))
     assert ("LOCATE" in sql) != exact
     assert ("LOWER(s.space_name) = %s" in sql) == exact
     assert ("LEFT(s.space_name, 1)" in sql and "RIGHT(s.space_name, 1)" in sql) == exact
