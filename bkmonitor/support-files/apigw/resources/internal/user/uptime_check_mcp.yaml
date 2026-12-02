@@ -269,7 +269,7 @@ paths:
   /mcp/get_uptime_check_task_status/:
     get:
       operationId: get_uptime_check_task_status
-      description: 'Refresh and query deployment/running status of an uptime check task; returns collector error logs when status is start_failed. 刷新并查询拨测任务运行/下发状态，若启动失败则返回节点管理错误日志。'
+      description: 'Refresh and query deployment/running status of an uptime check task; returns redacted collector errors when status is start_failed. 刷新并查询拨测任务运行/下发状态，若启动失败则返回脱敏后的节点管理错误日志。'
       tags:
       - uptime_check_mcp
       parameters:

@@ -21,6 +21,7 @@ from rest_framework.test import APIRequestFactory
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.definitions import Roles
 from constants.mcp import get_mcp_permission_action_by_server_name
+from core.drf_resource.exceptions import CustomException
 from core.drf_resource.routers import ResourceRouter
 from kernel_api.resource import unified_mcp, uptime_check_mcp
 from kernel_api.unified_mcp import dispatcher
@@ -173,6 +174,50 @@ def test_task_tools_keep_credentials_out_of_responses(authenticated, mocker, htt
     if tool != "get_uptime_check_task":
         assert save.call_args.kwargs["task"].config["authorize"]["auth_config"]["token"] == "mock-auth-value"
     assert task.config["headers"][0]["value"] == "mock-header-value"
+
+
+def test_task_status_sanitizes_collector_diagnostics(authenticated, mocker, http_task_with_credentials):
+    task = http_task_with_credentials
+    task.status = UptimeCheckTaskStatus.START_FAILED
+    mocker.patch.object(uptime_check_mcp, "get_task", return_value=task)
+    mocker.patch.object(uptime_check_mcp, "refresh_task_status", return_value={})
+    raw_logs = [
+        {
+            "message": f"Connection timeout: {task.config['urls']}",
+            "config": task.config,
+            "headers": task.config["headers"],
+            "code": "TIMEOUT",
+        },
+        "Authorization: Bearer mock-log-value",
+        '{"headers":{"X-Custom-Header":"mock-embedded-value"}}',
+    ]
+    mocker.patch.object(uptime_check_mcp, "list_collector_logs", return_value=raw_logs)
+
+    result = uptime_check_mcp.GetUptimeCheckTaskStatusResource().request(bk_biz_id=task.bk_biz_id, task_id=task.id)
+
+    assert result["error_log"][0] == {"message": "Connection timeout: https://example.test/health", "code": "TIMEOUT"}
+    assert "mock-" not in json.dumps(result)
+    assert raw_logs[0]["config"]["headers"][0]["value"] == "mock-header-value"
+
+
+def test_run_test_keeps_credentials_out_of_error_response(authenticated, mocker, http_task_with_credentials):
+    task = http_task_with_credentials
+    node = _sample_node(bk_biz_id=task.bk_biz_id)
+    mocker.patch.object(uptime_check_mcp, "list_nodes", return_value=[node])
+    probe = mocker.patch.object(
+        uptime_check_mcp.TestTaskResource,
+        "request",
+        side_effect=CustomException(f"Connection timeout: {task.config['urls']}"),
+    )
+
+    with pytest.raises(CustomException) as raised:
+        uptime_check_mcp.RunUptimeCheckTestResource().request(
+            bk_biz_id=task.bk_biz_id, protocol=task.protocol.value, config=task.config, node_id_list=[node.id]
+        )
+
+    assert "Connection timeout: https://example.test/health" in str(raised.value)
+    assert "mock-" not in str(raised.value)
+    assert probe.call_args.kwargs["config"] == task.config
 
 
 def test_uptime_check_mcp_contracts_routes_and_dual_permissions():

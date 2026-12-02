@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
@@ -49,7 +50,11 @@ logger = logging.getLogger(__name__)
 MAX_PAGE_SIZE = 100
 TASK_PROTOCOLS = tuple(protocol.value for protocol in UptimeCheckTaskProtocol)
 TASK_STATUSES = tuple(status.value for status in UptimeCheckTaskStatus)
-REQUEST_CONTENT_FIELDS = {"authorize", "headers", "query_params", "body"}
+REQUEST_CONTENT_FIELDS = {"auth_config", "authorize", "headers", "query_params", "body"}
+DIAGNOSTIC_URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+DIAGNOSTIC_REQUEST_PATTERN = re.compile(
+    r"\b(?:config|auth_config|authorize|headers|query_params|body)[\"']?\s*[:=]", re.IGNORECASE
+)
 
 
 def _is_node_visible(node: UptimeCheckNode, bk_biz_id: int) -> bool:
@@ -134,6 +139,23 @@ def _redact_probe_url(value: str) -> str:
     if parts.scheme not in {"http", "https"} or not parts.netloc:
         return REDACTED_VALUE
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+def _strip_diagnostic_request_content(value: Any) -> Any:
+    """移除日志中整块附带的请求配置，并清理文本中的拨测 URL。"""
+    if isinstance(value, dict):
+        return {
+            key: _strip_diagnostic_request_content(item)
+            for key, item in value.items()
+            if key.lower() not in REQUEST_CONTENT_FIELDS and key.lower() != "config"
+        }
+    if isinstance(value, list):
+        return [_strip_diagnostic_request_content(item) for item in value]
+    if isinstance(value, str):
+        if DIAGNOSTIC_REQUEST_PATTERN.search(value):
+            return REDACTED_VALUE
+        return DIAGNOSTIC_URL_PATTERN.sub(lambda match: _redact_probe_url(match.group(0)), value)
+    return value
 
 
 def _redact_task_response(data: dict[str, Any]) -> dict[str, Any]:
@@ -459,7 +481,8 @@ class GetUptimeCheckTaskStatusResource(UptimeCheckMCPMixin, MCPResource):
         refreshed = refresh_task_status(bk_tenant_id=user.tenant_id, bk_biz_id=bk_biz_id, task_ids=[task_id])
         status = refreshed.get(task_id, task_status)
         if status == UptimeCheckTaskStatus.START_FAILED.value:
-            return {"task_id": task_id, "status": status, "error_log": list_collector_logs(task_id)}
+            error_log = _strip_diagnostic_request_content(list_collector_logs(task_id))
+            return {"task_id": task_id, "status": status, "error_log": redact_config(error_log, "", [])}
         return {"task_id": task_id, "status": status}
 
 
@@ -523,12 +546,18 @@ class RunUptimeCheckTestResource(UptimeCheckMCPMixin, MCPResource):
         )
         if not settings.ENABLE_UPTIMECHECK_TEST:
             return {"enabled": False, "message": _("未开启拨测联通性测试")}
-        return TestTaskResource().request(
-            bk_biz_id=bk_biz_id,
-            protocol=validated_request_data["protocol"],
-            config=validated_request_data["config"],
-            node_id_list=validated_request_data["node_id_list"],
-        )
+        try:
+            return TestTaskResource().request(
+                bk_biz_id=bk_biz_id,
+                protocol=validated_request_data["protocol"],
+                config=validated_request_data["config"],
+                node_id_list=validated_request_data["node_id_list"],
+            )
+        except CustomException as exc:
+            message = redact_config(_strip_diagnostic_request_content(str(exc)), "", [])
+            if message == str(exc):
+                raise
+            raise CustomException(message, code=exc.code) from None
 
 
 class AddUptimeCheckTaskResource(UptimeCheckEditMCPMixin, MCPResource):

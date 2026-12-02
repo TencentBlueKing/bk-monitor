@@ -406,14 +406,15 @@ def delete_task(
     TaskManager(task=uptime_check_task).delete(operator)
 
     # 分组关联和软删除必须在模型的写入连接上一起提交。
-    with transaction.atomic(using=router.db_for_write(UptimeCheckTaskModel, instance=uptime_check_task)):
-        group_list = list(uptime_check_task.groups.all())
+    db_alias = router.db_for_write(UptimeCheckTaskModel, instance=uptime_check_task)
+    with transaction.atomic(using=db_alias):
+        group_list = list(uptime_check_task.groups.using(db_alias))
         for group in group_list:
             group.tasks.remove(uptime_check_task)
         uptime_check_task.is_deleted = True
         uptime_check_task.update_time = datetime.now()
         uptime_check_task.update_user = operator
-        uptime_check_task.save()
+        uptime_check_task.save(using=db_alias)
 
     logger.info(f"拨测任务已删除: task_id={uptime_check_task.pk}, name={uptime_check_task.name}")
 
@@ -1125,12 +1126,13 @@ def delete_group(
 
     group_model = UptimeCheckGroupModel.objects.get(bk_biz_id=bk_biz_id, pk=group_id, is_deleted=False)
 
-    with transaction.atomic(using=router.db_for_write(UptimeCheckGroupModel, instance=group_model)):
+    db_alias = router.db_for_write(UptimeCheckGroupModel, instance=group_model)
+    with transaction.atomic(using=db_alias):
         group_model.tasks.clear()
         group_model.is_deleted = True
         group_model.update_time = datetime.now()
         group_model.update_user = operator
-        group_model.save()
+        group_model.save(using=db_alias)
 
     logger.info(f"拨测分组已删除: group_id={group_model.pk}, name={group_model.name}")
 
@@ -1160,7 +1162,8 @@ def manage_group_tasks(
     group_model = UptimeCheckGroupModel.objects.get(bk_biz_id=bk_biz_id, pk=group_id, is_deleted=False)
     task_model = UptimeCheckTaskModel.objects.get(bk_biz_id=bk_biz_id, pk=task_id, is_deleted=False)
 
-    with transaction.atomic(using=router.db_for_write(UptimeCheckGroupModel, instance=group_model)):
+    db_alias = router.db_for_write(UptimeCheckGroupModel, instance=group_model)
+    with transaction.atomic(using=db_alias):
         if action == "add":
             group_model.tasks.add(task_model)
             logger.info(f"拨测任务已加入分组: group_id={group_model.pk}, task_id={task_model.pk}")
@@ -1170,7 +1173,7 @@ def manage_group_tasks(
         else:
             raise ValueError(f"未知的动作类型: {action}")
         group_model.update_user = operator
-        group_model.save()
+        group_model.save(using=db_alias)
 
 
 def list_collector_logs(task_id: int) -> list[str]:

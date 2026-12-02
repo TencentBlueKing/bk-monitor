@@ -12,7 +12,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.db import connections
+from django.db import connections, models
 
 from bk_monitor_base.domains.uptime_check.constants import CollectStatus
 from bk_monitor_base.domains.uptime_check.define import (
@@ -131,6 +131,36 @@ def test_legacy_group_relation_rolls_back_when_save_fails(
                     manage_group_tasks("default", biz_id, group.pk, task.pk, action, "tester")
 
     assert group.tasks.filter(pk=task.pk).exists() is originally_linked
+
+
+@pytest.mark.django_db(databases=["default", OLD_MONITOR_SAAS_DB_NAME], transaction=True)
+def test_delete_task_reads_group_relations_from_write_database(settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """读库还没有分组关联时，删除任务仍会清理写库中的关联。"""
+
+    class UptimeCheckRouter:
+        def db_for_read(self, model: type[models.Model], **hints: object) -> str | None:
+            return "default" if model._meta.app_label == "uptime_check" else None
+
+        def db_for_write(self, model: type[models.Model], **hints: object) -> str | None:
+            return OLD_MONITOR_SAAS_DB_NAME if model._meta.app_label == "uptime_check" else None
+
+    settings.DATABASE_ROUTERS = [UptimeCheckRouter()]
+    monkeypatch.setattr("bk_monitor_base.domains.uptime_check.operation.bk_biz_id_to_bk_tenant_id", lambda _: "default")
+    reader_task = UptimeCheckTaskModel.objects.using("default").create(bk_biz_id=4321, name="测试读库任务")
+    writer_task = UptimeCheckTaskModel.objects.using(OLD_MONITOR_SAAS_DB_NAME).create(
+        pk=reader_task.pk, bk_biz_id=reader_task.bk_biz_id, name=reader_task.name
+    )
+    group = UptimeCheckGroupModel.objects.using(OLD_MONITOR_SAAS_DB_NAME).create(
+        bk_biz_id=reader_task.bk_biz_id, name="测试写库分组"
+    )
+    group.tasks.add(writer_task)
+
+    with patch("bk_monitor_base.domains.uptime_check.operation.TaskManager.delete"):
+        delete_task("default", reader_task.bk_biz_id, reader_task.pk, "tester")
+
+    writer_task.refresh_from_db(using=OLD_MONITOR_SAAS_DB_NAME)
+    assert writer_task.is_deleted
+    assert not group.tasks.using(OLD_MONITOR_SAAS_DB_NAME).filter(pk=writer_task.pk).exists()
 
 
 # =============================================================================
