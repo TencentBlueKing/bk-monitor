@@ -47,6 +47,7 @@ SESSION: CompositeFieldConfig = {
 _VIEW = {"attributes.span_type": ["view"]}
 _RESOURCE = {"attributes.span_type": ["resource"]}
 _HTTP_REQUEST = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch"]}
+_HTTP_RESPONSE = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch", "iframe"]}
 _ACTION = {"attributes.span_type": ["action"]}
 _ERROR = {"attributes.span_type": ["error"]}
 
@@ -60,7 +61,7 @@ SPAN_NAME: CompositeFieldConfig = {
                 {"field_name": "virtual.viewport", "show_if": _VIEW},
                 {"field_name": "attributes.resource.type", "show_if": _RESOURCE},
                 {"field_name": "attributes.http.request.method", "show_if": _HTTP_REQUEST},
-                {"field_name": "attributes.http.response.status_code", "show_if": _HTTP_REQUEST},
+                {"field_name": "attributes.http.response.status_code", "show_if": _HTTP_RESPONSE},
                 {
                     "field_name": "attributes.long_task.entry_type",
                     "show_if": {"attributes.span_type": ["long_task"]},

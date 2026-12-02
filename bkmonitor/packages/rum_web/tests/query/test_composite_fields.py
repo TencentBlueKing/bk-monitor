@@ -249,6 +249,10 @@ def test_view_config_includes_frontend_selection_rules():
     fields = {field["field_name"]: field for field in view_config("span")["fields"]}
     layout = fields["span_name"]["extra_config"]["composite"]
     badges = {item["field_name"]: item for item in layout["sections"][0]["badges"]}
+    assert badges["attributes.http.response.status_code"]["show_if"] == {
+        "attributes.span_type": ["resource"],
+        "attributes.resource.type": ["xhr", "fetch", "iframe"],
+    }
     assert badges["attributes.http.request.method"]["show_if"] == {
         "attributes.span_type": ["resource"],
         "attributes.resource.type": ["xhr", "fetch"],
