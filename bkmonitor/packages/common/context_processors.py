@@ -249,8 +249,6 @@ def get_basic_context(
             ),
             # RUM 是否开启
             "RUM_BIZ_LIST": settings.RUM_BIZ_LIST,
-            # Profiling 主动采集是否开启
-            "ACTIVE_PROFILING_BIZ_LIST": settings.ACTIVE_PROFILING_BIZ_LIST,
         }
     )
 
