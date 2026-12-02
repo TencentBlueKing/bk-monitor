@@ -1200,9 +1200,12 @@ paths:
                         description: Collection type. 采集类型。
                       description: Collection types. 采集类型。
                     status:
-                      type: string
-                      enum: [running, succeed, partial_succeed, failed, timeout, cancelled, unknown, outdate]
-                      description: Execution status. 执行状态。
+                      type: array
+                      items:
+                        type: string
+                        enum: [running, succeed, partial_succeed, failed, timeout, cancelled, unknown, outdate]
+                        description: Execution status. 执行状态。
+                      description: Execution statuses, matching any of them, e.g. ["succeed"]. 执行状态，可多选，命中其一即可，如 ["succeed"]。
                 offset:
                   type: integer
                   minimum: 0
@@ -1308,9 +1311,12 @@ paths:
                         description: Collection type. 采集类型。
                       description: Collection types. 采集类型。
                     status:
-                      type: string
-                      enum: [running, succeed, partial_succeed, failed, timeout, cancelled, unknown, outdate]
-                      description: Host execution status. 主机执行状态。
+                      type: array
+                      items:
+                        type: string
+                        enum: [running, succeed, partial_succeed, failed, timeout, cancelled, unknown, outdate]
+                        description: Host execution status. 主机执行状态。
+                      description: Host execution statuses, matching any of them, e.g. ["succeed"]. 主机执行状态，可多选，命中其一即可，如 ["succeed"]。
                 offset:
                   type: integer
                   minimum: 0
