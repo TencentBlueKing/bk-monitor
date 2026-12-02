@@ -712,6 +712,52 @@ def test_real_transfer_returns_current_table_for_resave(clustering_datalink, bkb
     bkbase["apply_log_datalink"].assert_not_called()
 
 
+def test_resave_rejects_a_concurrent_es_storage_change(clustering_datalink, bkbase, mocker):
+    from metadata.resources.resources import ModifyResultTableResource
+
+    models.BkBaseResultTable.objects.filter(monitor_table_id=LOG_TABLE_ID).delete()
+    models.DataBusConfig.objects.filter(data_link_name=LOG_DATA_LINK_NAME).delete()
+    source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
+    params = {
+        "bk_tenant_id": "system",
+        "table_id": LOG_TABLE_ID,
+        "source_data_id": source.bk_data_id,
+        "inspect_rules": True,
+    }
+    get = GetLogClusteringStatusResource()
+    before = get.request(params)
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(storage_cluster_id=PATTERN_CLUSTER_ID)
+    after = get.request(params)
+    assert before["source_revision"] != after["source_revision"]
+
+    save = ModifyResultTableResource()
+    request = {
+        "bk_tenant_id": "system",
+        "table_id": LOG_TABLE_ID,
+        "operator": "test",
+        "clustering_source": {"data_id": source.bk_data_id, "revision": before["source_revision"]},
+    }
+    modify = mocker.patch.object(models.ResultTable, "modify")
+    with pytest.raises(ValidationError, match="storage changed"):
+        save.request(request)
+    modify.assert_not_called()
+
+    mocker.patch(
+        "metadata.resources.log_clustering.data_link_utils.compose_transfer_consumer_group", return_value="legacy-group"
+    )
+    mocker.patch.object(save, "_notify_bkdata_if_needed")
+    mocker.patch.object(save, "_push_result_table_routes")
+    request["clustering_source"]["revision"] = after["source_revision"]
+    save.request(request)
+    modify.assert_called_once()
+    assert (
+        models.ResultTableOption.objects.get(
+            table_id=LOG_TABLE_ID, name=models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+        ).get_value()
+        == "legacy-group"
+    )
+
+
 def test_probe_resolves_databus_source_before_worker(clustering_datalink, bkbase):
     source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
     clustering_datalink.bk_data_id = source.bk_data_id
@@ -727,7 +773,7 @@ def test_probe_resolves_databus_source_before_worker(clustering_datalink, bkbase
         GetLogClusteringStatusResource().request(params)
 
 
-def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase):
+def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase, mocker):
     ds = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
     models.DataSource.objects.filter(bk_data_id=ds.bk_data_id).update(created_from="bkdata")
     clustering_datalink.bk_data_id = ds.bk_data_id
@@ -798,3 +844,33 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     assert get.request({**params, "inspect_rules": True})["prepared"]
     OperateLogClusteringResource().request(request)
     bkbase["apply_log_datalink"].assert_not_called()
+
+    # Transfer 接管必须在 Databus、原文 Binding 和旧消费组都确认后才清理。
+    marker = models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+    models.ResultTableOption.create_option(LOG_TABLE_ID, marker, "raw_consumer_group", "test", "system")
+    delete = mocker.patch.object(models.DataSource, "delete_consul_config")
+    remote = bkbase["remote_databus"]
+    remote["status"]["phase"] = "Pending"
+    assert get.request({**params, "inspect_rules": True}) == {"consumer": "v4", "ready": False}
+    with pytest.raises(ValidationError, match="changed"):
+        OperateLogClusteringResource().request(request)
+    delete.assert_not_called()
+    remote["status"]["phase"] = "Ok"
+    remote["spec"]["consumerGroup"] = "other_group"
+    with pytest.raises(ValidationError, match="consumer group differs"):
+        OperateLogClusteringResource().request(request)
+    delete.assert_not_called()
+    remote["spec"]["consumerGroup"] = "raw_consumer_group"
+    current = get.request({**params, "inspect_rules": True})
+    assert current["prepared"] and current["transfer_cleanup_pending"]
+    request.update(source_revision=current["source_revision"], source_option=current["option"])
+    delete.side_effect = RuntimeError("Consul unavailable")
+    with pytest.raises(RuntimeError, match="Consul unavailable"):
+        OperateLogClusteringResource().request(request)
+    assert get.request({**params, "inspect_rules": True})["transfer_cleanup_pending"]
+    delete.side_effect = None
+    delete.reset_mock()
+    assert OperateLogClusteringResource().request(request) == {"prepared": True}
+    assert OperateLogClusteringResource().request(request) == {"prepared": True}
+    delete.assert_called_once()
+    assert not models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID, name=marker).exists()

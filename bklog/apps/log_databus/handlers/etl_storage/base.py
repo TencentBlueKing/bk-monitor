@@ -1441,18 +1441,20 @@ class EtlStorage:
         # 增加冷热集群配置参数
         params = self._deal_hot_warm_config(allocation_min_days, hot_warm_config, params)
 
-        # 获取结果表是否已经创建，如果创建则选择更新
-        table_id = ""
-        current_result_table_config = {}
-        try:
-            current_result_table_config = TransferApi.get_result_table({"table_id": params["table_id"]})
-            table_id = current_result_table_config.get("table_id")
-        except ApiResultError:
-            if resave_v4_source is not None:
-                raise
-
-        if resave_v4_source is not None and table_id != instance.table_id:
-            raise ValidationError(_("原结果表不存在或已变更"))
+        # 聚类重存使用本次回读的字段与清洗配置，metadata 持锁校验同一版本。
+        if resave_v4_source is not None:
+            current_result_table_config = resave_v4_source["result_table"]
+            table_id = current_result_table_config["table_id"]
+            if not table_id or table_id != instance.table_id or table_id != params["table_id"]:
+                raise ValidationError(_("原结果表不存在或已变更"))
+        else:
+            table_id = ""
+            current_result_table_config = {}
+            try:
+                current_result_table_config = TransferApi.get_result_table({"table_id": params["table_id"]})
+                table_id = current_result_table_config.get("table_id")
+            except ApiResultError:
+                pass
 
         if not table_id and (
             storage_cluster_type == DORIS_CLUSTER_TYPE
@@ -1573,15 +1575,10 @@ class EtlStorage:
             if resave_v4_source is None:
                 modify_result_table.delay(params)
             else:
-                current = TransferApi.get_log_clustering_status(
-                    {
-                        "table_id": table_id,
-                        "source_data_id": instance.bk_data_id,
-                        "inspect_rules": True,
-                    }
-                )
-                if current.get("source_revision") != resave_v4_source["source_revision"]:
-                    raise ValidationError(_("源 Databus 配置已变化，请重新读取"))
+                params["clustering_source"] = {
+                    "data_id": instance.bk_data_id,
+                    "revision": resave_v4_source["source_revision"],
+                }
                 modify_result_table_sync(params)
                 if not instance.enable_v4:
                     instance.enable_v4 = True

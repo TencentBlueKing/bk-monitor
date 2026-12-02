@@ -325,10 +325,20 @@ class TestQuixEnableRunner(TestCase):
         self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "ready": False}
         self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
         self.bkfara.create_task.assert_not_called()
-        self.transfer.get_log_clustering_status.side_effect = [
-            {"consumer": "v4", "ready": True, "prepared": True},
-            ADOPTED_STATUS,
-        ]
+        pending_cleanup = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": True,
+            "transfer_cleanup_pending": True,
+            "source_revision": "ready-snapshot",
+            "option": {},
+        }
+        self.transfer.get_log_clustering_status.return_value = pending_cleanup
+        self.transfer.operate_log_clustering.return_value = {"prepared": False}
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.bkfara.create_task.assert_not_called()
+        self.transfer.get_log_clustering_status.side_effect = [pending_cleanup, ADOPTED_STATUS]
+        self.transfer.operate_log_clustering.return_value = {"prepared": True}
         self.run_operation()
         self.bkfara.create_task.assert_called_once()
         save.assert_called_once()

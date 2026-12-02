@@ -255,13 +255,13 @@ class QuixClusteringOperationRunner:
         collector = CollectorConfig.objects.get(
             pk=self.runtime.collector_config_id, table_id=self.runtime.table_id, bk_data_id=self.runtime.bk_data_id
         )
-        if source["consumer"] == "v4" and source["prepared"]:
+        if source["consumer"] == "v4" and source["prepared"] and not source.get("transfer_cleanup_pending"):
             CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
             return True
 
         if source.get("option") is not None:
-            # 已经使用 Clean，只补登记正在运行的规则。
-            TransferApi.operate_log_clustering(
+            # 已经使用 Clean 时，补登记规则或确认后清理旧 Transfer 配置。
+            result = TransferApi.operate_log_clustering(
                 {
                     **params,
                     "action": "prepare_source",
@@ -269,6 +269,9 @@ class QuixClusteringOperationRunner:
                     "source_option": source["option"],
                 }
             )
+            if result.get("prepared"):
+                CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
+                return True
         elif self.operation.request_snapshot.get("source_clean_saved"):
             return False
         else:
@@ -304,7 +307,12 @@ class QuixClusteringOperationRunner:
             self.operation.request_snapshot["source_clean_saved"] = True
             self.operation.save(update_fields=["request_snapshot", "updated_at", "updated_by"])
         current = TransferApi.get_log_clustering_status({**params, "inspect_rules": True})
-        if current.get("consumer") == "v4" and current.get("ready") and current.get("prepared"):
+        if (
+            current.get("consumer") == "v4"
+            and current.get("ready")
+            and current.get("prepared")
+            and not current.get("transfer_cleanup_pending")
+        ):
             CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
             return True
         return False

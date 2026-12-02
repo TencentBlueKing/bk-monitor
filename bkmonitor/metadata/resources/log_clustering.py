@@ -258,6 +258,7 @@ def _clean_options(options):
         k: v
         for k, v in options.items()
         if k not in {"log_v4_data_link", "enable_log_v4_data_link", "time_field"}
+        and k != models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
         and not (k in {"separator_configs", "separator_fields_remove", "etl_flat"} and not v)
     }
 
@@ -269,6 +270,55 @@ def _source_table(tenant, table_id, options):
 
 def _source_revision(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def _source_storage_revision(tenant, table_id):
+    scope = {"bk_tenant_id": tenant, "table_id": table_id}
+    # 包含正常保存会重写的物理 ES 配置，以及决定参数生成的集群配置。
+    storage = models.ESStorage.objects.filter(**scope).values().get()
+    cluster = (
+        models.ClusterInfo.objects.filter(bk_tenant_id=tenant, cluster_id=storage["storage_cluster_id"])
+        .values("cluster_name", "cluster_type", "version", "custom_option")
+        .get()
+    )
+    table = models.ResultTable.objects.filter(**scope).values("is_enable", "default_storage").get()
+    return storage, cluster, table
+
+
+def _check_dedicated_source(tenant, table_id, data_id):
+    related = models.DataSourceResultTable.objects.filter(bk_tenant_id=tenant)
+    if (
+        related.filter(bk_data_id=data_id).exclude(table_id=table_id).exists()
+        or related.filter(table_id=table_id).exclude(bk_data_id=data_id).exists()
+    ):
+        raise ValidationError("source is not dedicated to this table and DataID")
+
+
+def resave_clustering_source(result_table, request, changes):
+    """在普通保存的结果表写锁内校验聚类读取的源版本。"""
+    tenant, table_id = result_table.bk_tenant_id, result_table.table_id
+    data_id = request["data_id"]
+    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        model = models.ResultTable.objects.select_for_update().get(pk=result_table.pk)
+        source = clustering_source(tenant, table_id, data_id)
+        if source.get("source_revision") != request["revision"] or not source.get("ready"):
+            raise ValidationError("source cleaning or storage changed before save")
+        if source["consumer"] == "transfer":
+            ds = models.DataSource.objects.get(bk_tenant_id=tenant, bk_data_id=data_id)
+            consumer_group = data_link_utils.compose_transfer_consumer_group(ds)
+            if not consumer_group:
+                raise ValidationError("Transfer consumer group is missing")
+            models.ResultTableOption.objects.update_or_create(
+                bk_tenant_id=tenant,
+                table_id=table_id,
+                name=models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP,
+                defaults={
+                    "value": consumer_group,
+                    "value_type": models.ResultTableOption.TYPE_STRING,
+                    "creator": "system",
+                },
+            )
+        model.modify(**changes)
 
 
 def clustering_source(tenant, table_id, data_id, inspect_rules=True):
@@ -295,12 +345,7 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
                     if not inspect_rules:
                         return {"consumer": "transfer"}
                     # 切换消费权作用于整个 DataID，只能对独占的源表执行。
-                    related = models.DataSourceResultTable.objects.filter(bk_tenant_id=tenant)
-                    if (
-                        related.filter(bk_data_id=data_id).exclude(table_id=table_id).exists()
-                        or related.filter(table_id=table_id).exclude(bk_data_id=data_id).exists()
-                    ):
-                        raise ValidationError("Transfer source is not dedicated to this table and DataID")
+                    _check_dedicated_source(tenant, table_id, data_id)
                     options = models.ResultTableOption.batch_result_table_option([table_id], tenant).get(table_id, {})
                     table = _source_table(tenant, table_id, options)
                     return {
@@ -308,7 +353,9 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
                         "ready": True,
                         "prepared": False,
                         "result_table": table,
-                        "source_revision": _source_revision("transfer", tenant, data_id, table, options),
+                        "source_revision": _source_revision(
+                            "transfer", tenant, data_id, table, options, _source_storage_revision(tenant, table_id)
+                        ),
                     }
         raise ValidationError("V4 source relation is incomplete")
     link = get_log_clustering_datalink(tenant, table_id, check_storage=False)
@@ -359,6 +406,9 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
         "json_field_list": storage.get("json_field_list", []),
     }
     options = models.ResultTableOption.batch_result_table_option([table_id], bk_tenant_id=tenant)[table_id]
+    takeover_group = options.get(models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP)
+    if takeover_group and spec.get("consumerGroup") != takeover_group:
+        raise ValidationError("Databus has not joined the Transfer consumer group")
     saved = options.get("log_v4_data_link") or {}
     if isinstance(saved, str):
         saved = json.loads(saved)
@@ -409,19 +459,33 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
             "result_table": _source_table(tenant, table_id, options),
             "es_version": es.storage_cluster.version,
         }
-    result["source_revision"] = _source_revision(bus.name, spec, storage, saved, result)
+    if takeover_group:
+        result["transfer_cleanup_pending"] = True
+    result["source_revision"] = _source_revision(
+        bus.name, spec, storage, options, result, _source_storage_revision(tenant, table_id)
+    )
     return result
 
 
 def prepare_clustering_source(tenant, table_id, data_id, revision, option):
     link = get_log_clustering_datalink(tenant, table_id, check_storage=False)
     with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        models.ResultTable.objects.select_for_update().get(bk_tenant_id=tenant, table_id=table_id)
         lock_log_clustering_datalink(link)
         source = clustering_source(tenant, table_id, data_id)
-        if source.get("prepared"):
+        if source.get("prepared") and not source.get("transfer_cleanup_pending"):
             return {"prepared": True}
         if not source.get("ready") or source["source_revision"] != revision:
             raise ValidationError("source databus changed during preparation")
+        if source.get("prepared"):
+            _check_dedicated_source(tenant, table_id, data_id)
+            models.DataSource.objects.get(bk_tenant_id=tenant, bk_data_id=data_id).delete_consul_config()
+            models.ResultTableOption.objects.filter(
+                bk_tenant_id=tenant,
+                table_id=table_id,
+                name=models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP,
+            ).delete()
+            return {"prepared": True}
         validated = LogV4DataLinkOption(**option)
         expected = source.get("option")
         if validated.doris_storage_config or not validated.es_storage_config or expected != option:

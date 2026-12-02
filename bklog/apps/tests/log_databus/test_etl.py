@@ -31,6 +31,7 @@ from apps.log_databus.constants import (
     ETL_DELIMITER_END,
     ETL_DELIMITER_IGNORE,
 )
+from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.etl import EtlHandler
 from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_databus.models import CollectorConfig
@@ -748,14 +749,14 @@ class TestEtl(TestCase):
     @patch("apps.api.TransferApi.modify_result_table")
     @patch("apps.api.TransferApi.get_result_table")
     @FakeRedis("apps.utils.cache.cache")
-    @patch("apps.api.TransferApi.get_log_clustering_status", return_value={"source_revision": "snapshot"})
-    def test_worker_saves_page_payload_synchronously_and_propagates_errors(self, status, read, modify, enqueue):
+    def test_worker_saves_page_payload_synchronously_and_propagates_errors(self, read, modify, enqueue):
         collector = CollectorConfig.objects.create(**COLLECTOR_CONFIG)
-        collector.table_id = TABLE_ID
+        table_name = "test_table"
+        collector.table_id = CollectorHandler.build_result_table_id(collector.get_bk_biz_id(), table_name)
         collector.enable_v4 = True
         storage = EtlStorage.get_instance("bk_log_text")
         kwargs = dict(
-            table_id=TABLE_ID,
+            table_id=table_name,
             storage_cluster_id=STORAGE_CLUSTER_ID,
             retention=1,
             allocation_min_days=0,
@@ -763,13 +764,17 @@ class TestEtl(TestCase):
             fields=[],
             etl_params={},
         )
-        read.return_value = {"table_id": TABLE_ID}
+        read.return_value = {"table_id": collector.table_id}
         storage.update_or_create_result_table(collector, **kwargs)
         table = copy.deepcopy(enqueue.call_args.args[0])
         read.return_value = table
         enqueue.reset_mock()
         storage.update_or_create_result_table(collector, **kwargs)
         page_payload = copy.deepcopy(enqueue.call_args.args[0])
+        synchronous_payload = {
+            **page_payload,
+            "clustering_source": {"data_id": collector.bk_data_id, "revision": "snapshot"},
+        }
         source = {
             "source_revision": "snapshot",
             "result_table": table,
@@ -777,14 +782,14 @@ class TestEtl(TestCase):
         }
         collector.enable_v4 = False
         storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
-        modify.assert_called_once_with(page_payload)
+        modify.assert_called_once_with(synchronous_payload)
         enqueue.assert_called_once()
         # 真 Transfer 没有 V4 Binding，以现有表单和字段配置生成同一份 ES 写入参数。
         del source["es_storage_config"]
         modify.reset_mock()
         collector.enable_v4 = False
         storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
-        modify.assert_called_once_with(page_payload)
+        modify.assert_called_once_with(synchronous_payload)
         modify.side_effect = RuntimeError("metadata unavailable")
         with self.assertRaisesRegex(RuntimeError, "metadata unavailable"):
             storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
