@@ -28,6 +28,7 @@ import type { Ref } from 'vue';
 
 import { useRumExploreStore } from '../../../store/modules/rum-explore';
 import { ALL_SPAN_TYPE, RumModeEnum, SPAN_TYPE_FIELD, SPAN_TYPE_META } from '../constants';
+import { getRumSpanTypeLabel } from '../utils/span-type-formatter';
 
 import type { IRumFieldGroup, IRumFilter, IRumViewConfig } from '../typings';
 
@@ -42,17 +43,10 @@ export interface IRumSpanTypeChip {
 /**
  * span 类型快捷筛选。
  *
- * 类型列表由接口的 span_type_display_fields 决定，前端只补图标与英文文案；
- * 接口新增类型时会自动出现在 chips 里，图标走兜底、文案取 attributes.span_type 的枚举别名。
+ * 类型列表由接口的 span_type_display_fields 决定，前端提供图标与英文文案。
  */
 export function useRumSpanType(viewConfig: Ref<IRumViewConfig>) {
   const store = useRumExploreStore();
-
-  /** attributes.span_type 字段自带的枚举别名，用作未知类型的文案兜底 */
-  const optionAliasMap = computed(() => {
-    const field = viewConfig.value.fields.find(item => item.name === SPAN_TYPE_FIELD);
-    return new Map((field?.option_values || []).map(option => [option.value, option.alias || option.value]));
-  });
 
   const spanTypeList = computed<string[]>(() => Object.keys(viewConfig.value.span_type_display_fields || {}));
 
@@ -61,7 +55,7 @@ export function useRumSpanType(viewConfig: Ref<IRumViewConfig>) {
       value: type,
       icon: SPAN_TYPE_META[type]?.icon || '',
       fontIcon: SPAN_TYPE_META[type]?.fontIcon || '',
-      label: SPAN_TYPE_META[type]?.label || optionAliasMap.value.get(type) || type,
+      label: getRumSpanTypeLabel(type),
     }))
   );
 

@@ -1305,7 +1305,7 @@ if not BK_DOCS_SITE_URL.endswith("/"):
 DOC_HOST = "https://bk.tencent.com/docs/"
 
 # 版本差异变量
-if PLATFORM == "community" and not os.getenv("BK_DOCS_URL_PREFIX"):
+if PLATFORM == "community" and not os.getenv("BK_DOCS_SITE_URL"):
     BK_DOCS_SITE_URL = DOC_HOST
 
 ESB_DISABLED = os.getenv("BKPAAS_ESB_ENABLED", "").strip().lower() == "false"
@@ -1415,6 +1415,8 @@ MAIL_REPORT_URL = urljoin(BK_MONITOR_HOST, "#/email-subscriptions")
 BK_INCIDENT_APIGW_URL = os.getenv("BKAPP_INCIDENT_APIGW_URL", "")
 # BKFara 源码分析使用独立 APIGW；联调环境由 BKFara 提供具体地址。
 BKFARA_APIGW_BASE_URL = os.getenv("BKAPP_BKFARA_APIGW_BASE_URL") or os.getenv("BKFARA_APIGW_BASE_URL", "")
+# 降噪查询保持 TLS 校验；内部 CA 可通过部署环境传入受信任的证书文件。
+BKFARA_CA_BUNDLE = os.getenv("BKAPP_BKFARA_CA_BUNDLE") or os.getenv("BKFARA_CA_BUNDLE", "")
 # 源码分析流水线访问监控的环境；部署阶段（prod/stag）不能区分目标集群。
 # 默认沿用模板的 bkte，BKOP 部署需显式配置为 bkop。
 BKAI_MCP_ENV = os.getenv("BKAPP_BKAI_MCP_ENV") or os.getenv("BKAI_MCP_ENV") or "bkte"
@@ -1810,6 +1812,21 @@ BK_MONITOR_API_HOST = os.getenv("BKAPP_BK_MONITOR_API_HOST", "http://monitor.bkm
 
 # 网关管理员
 APIGW_MANAGERS = f"[{','.join(os.getenv('BKAPP_APIGW_MANAGERS', 'admin').split(','))}]"
+
+
+def _fta_clean_data_ids(enabled, all_sources):
+    if not enabled or all_sources:
+        return set()
+    try:
+        return {int(value) for value in os.getenv("FTA_CLEAN_DATA_IDS", "").split(",") if value.strip()}
+    except ValueError as exc:
+        raise ImproperlyConfigured("FTA_CLEAN_DATA_IDS must be a comma-separated list of integer DataIDs") from exc
+
+
+# 由 bk-monitor-worker 接管的标准告警源停止发布 Transfer 配置
+FTA_CLEAN_ENABLED = os.getenv("FTA_CLEAN_ENABLED", "false").lower() == "true"
+FTA_CLEAN_ALL = os.getenv("FTA_CLEAN_ALL", "false").lower() == "true"
+FTA_CLEAN_DATA_IDS = _fta_clean_data_ids(FTA_CLEAN_ENABLED, FTA_CLEAN_ALL)
 
 # 是否启用新版的数据链路，默认开启
 ENABLE_V2_VM_DATA_LINK = os.getenv("ENABLE_V2_VM_DATA_LINK", "true").lower() == "true"

@@ -280,6 +280,8 @@ export default defineComponent({
         name,
         id: `line-${name}`,
         data: getSeriesData(dataSource),
+        // 单个数据点时展示 symbol，避免折线图为空无法感知数据存在
+        showSymbol: dataSource.length === 1 || baseLineSeriesConfig.showSymbol,
         markPoint: {
           ...baseLineSeriesConfig.markPoint,
           data: createMarkPoints(dataSource),

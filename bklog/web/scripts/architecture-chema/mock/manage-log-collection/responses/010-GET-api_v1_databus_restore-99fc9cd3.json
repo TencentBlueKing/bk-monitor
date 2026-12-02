@@ -1,0 +1,49 @@
+{
+  "method": "GET",
+  "url": "/api/v1/databus/restore/?keyword=&bk_biz_id=5000140&page=1&pagesize=10",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/databus/restore/",
+  "search": "?keyword=&bk_biz_id=5000140&page=1&pagesize=10",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "cross-origin-opener-policy": "same-origin",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "connection": "close",
+    "x-content-type-options": "nosniff",
+    "allow": "GET, POST, HEAD, OPTIONS",
+    "referrer-policy": "same-origin",
+    "access-control-allow-origin": "*",
+    "x-rio-seq": "mu9jhrzh-120281748",
+    "x-proxy-by": "AIO-Forward",
+    "content-length": "66",
+    "date": "Sun, 20 Sep 2026 08:13:37 GMT",
+    "content-type": "application/json",
+    "x-powered-by": "Express",
+    "vary": "Origin, Accept-Language, Cookie, Accept-Encoding",
+    "content-language": "zh-cn"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-345ac0fe272d6d451c1c9b90a6655819-9b8189b840aa1361-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "total": 0,
+      "list": []
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:13:37.904Z"
+}

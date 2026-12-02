@@ -234,15 +234,18 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
     if target_kind in {"alert", "strategy"}:
         _validate_alert_target(spec, bk_biz_id, context)
     elif target_kind == "time_series_table" and spec.get("target_arg") in context:
-        from kernel_api.resource.metrics import ensure_sql_reads_declared_table, ensure_time_series_table_belongs_to_biz
+        from kernel_api.resource.metrics import ensure_time_series_table_belongs_to_biz
 
-        ensure_time_series_table_belongs_to_biz(
-            bk_biz_id,
-            context[spec["target_arg"]],
-            allow_platform=tool.name != "execute_sql_query",
+        ensure_time_series_table_belongs_to_biz(bk_biz_id, context[spec["target_arg"]])
+    elif target_kind == "bkbase_result_table" and spec.get("target_arg") in context:
+        from kernel_api.resource.metrics import (
+            ensure_bkbase_result_table_belongs_to_biz,
+            ensure_sql_reads_declared_table,
         )
-        if tool.name == "execute_sql_query" and "sql" in context:
+
+        if "sql" in context:
             ensure_sql_reads_declared_table(context["sql"], context[spec["target_arg"]])
+        ensure_bkbase_result_table_belongs_to_biz(bk_biz_id, context[spec["target_arg"]])
     elif target_kind == "event_table" and spec.get("target_arg") in context:
         if "data_source_label" in context and "data_type_label" in context:
             from kernel_api.unified_mcp.dispatcher import _ensure_event_table_belongs_to_biz
@@ -263,6 +266,10 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
                 if table in {str(item.get("id")) for item in events if isinstance(item, dict)}:
                     return
             raise PermissionDenied("The event table does not belong to the requested business.")
+    elif target_kind in {"active_profiling_plan", "active_profiling_execution", "active_profiling_hosts"}:
+        from kernel_api.resource.apm import ensure_active_profiling_target_belongs_to_biz
+
+        ensure_active_profiling_target_belongs_to_biz(target_kind, bk_biz_id, context)
 
 
 def _principal(request, bk_biz_id=None):

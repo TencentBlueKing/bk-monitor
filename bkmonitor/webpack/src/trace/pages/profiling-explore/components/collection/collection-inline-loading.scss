@@ -1,0 +1,12 @@
+.collection-inline-loading {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  font-size: 12px;
+  vertical-align: top;
+  color: #3a84ff;
+
+  .bk-loading-wrapper {
+    transform: scale(0.75);
+  }
+}

@@ -218,6 +218,7 @@ export default {
     'Enter 1-50 characters, and only support any one of lowercase letters, numbers, and _-',
   '1-50字符': '1-50 characters',
   '输入自定义的天数，按Enter确认': 'Enter a custom number of days and press Enter to confirm',
+  '请输入，Enter分隔': 'Enter values, press Enter to separate',
   '输入中文、英文、数字、下划线类型的字符': 'Enter characters of Chinese, English, numbers, and underscores',
   '输入指标名,以字母开头,允许包含下划线和数字':
     'Enter the metric name, which starts with a letter and can include underscores and numbers.',

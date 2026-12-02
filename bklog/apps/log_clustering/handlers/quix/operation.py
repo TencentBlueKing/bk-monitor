@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 import datetime
+from copy import deepcopy
 
 from django.db import transaction
 from django.utils import timezone
@@ -42,7 +43,8 @@ from apps.log_clustering.handlers.quix.adapter import build_binding, build_store
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
-from apps.log_databus.constants import STORAGE_CLUSTER_TYPE
+from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
+from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet, Scenario
@@ -176,7 +178,13 @@ class QuixClusteringOperationRunner:
             for item in self.operation.steps
             if item["status"] == ClusteringOperationStatusEnum.SUCCESS.value
         }
-        return [step for step in self.STEPS[self.operation.operation_type] if step not in finished]
+        steps = self.STEPS[self.operation.operation_type]
+        if (
+            self.operation.operation_type == ClusteringOperationTypeEnum.ENABLE.value
+            and self.operation.request_snapshot.get("prepare_source")
+        ):
+            steps = ["prepare_source", *steps]
+        return [step for step in steps if step not in finished]
 
     def _wait(self, step: str) -> int | None:
         started = self._wait_started_at(step)
@@ -236,6 +244,78 @@ class QuixClusteringOperationRunner:
 
     def _metadata_params(self, **params) -> dict:
         return {"bk_tenant_id": self.runtime.bk_tenant_id, "table_id": self.runtime.table_id, **params}
+
+    def _step_prepare_source(self) -> bool:
+        params = self._metadata_params(source_data_id=self.runtime.bk_data_id)
+        source = TransferApi.get_log_clustering_status({**params, "inspect_rules": True})
+        if source.get("consumer") not in {"transfer", "v4"}:
+            raise QuixClusteringConfigInvalidException("Unknown source consumer")
+        if not source["ready"]:
+            return False
+        collector = CollectorConfig.objects.get(
+            pk=self.runtime.collector_config_id, table_id=self.runtime.table_id, bk_data_id=self.runtime.bk_data_id
+        )
+        if source["consumer"] == "v4" and source["prepared"] and not source.get("transfer_cleanup_pending"):
+            CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
+            return True
+
+        if source.get("option") is not None:
+            # 已经使用 Clean 时，补登记规则或确认后清理旧 Transfer 配置。
+            result = TransferApi.operate_log_clustering(
+                {
+                    **params,
+                    "action": "prepare_source",
+                    "source_revision": source["source_revision"],
+                    "source_option": source["option"],
+                }
+            )
+            if result.get("prepared"):
+                CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
+                return True
+        elif self.operation.request_snapshot.get("source_clean_saved"):
+            return False
+        else:
+            from apps.log_databus.handlers.collector import CollectorHandler
+            from apps.log_databus.handlers.etl_storage import EtlStorage
+
+            handler = CollectorHandler.get_instance(collector_config_id=collector.pk)
+            table = source["result_table"]
+            etl_config = EtlStorage.get_etl_config(table, default=collector.etl_config)
+            etl = EtlStorage.get_instance(etl_config)
+            field_settings = handler.get_fields_dict(collector.pk)
+            form = etl.parse_result_table_config(deepcopy(table), fields_dict=field_settings)
+            for key, value in field_settings.get("log", {}).items():
+                form["etl_params"][f"original_text_{key}"] = value
+            fields = [
+                field
+                for field in form["fields"]
+                if not field.get("is_built_in")
+                and field.get("option", {}).get("metadata_type") != MetadataTypeEnum.PATH.value
+            ]
+            separators = table["option"].get("separator_configs") or []
+            if separators:
+                form["etl_params"]["path_regexp"] = separators[0]["separator_regexp"]
+            handler.create_or_update_clean_config(
+                is_update=True,
+                params={
+                    "etl_config": etl_config,
+                    "etl_params": form["etl_params"],
+                    "fields": fields,
+                    "resave_v4_source": source,
+                },
+            )
+            self.operation.request_snapshot["source_clean_saved"] = True
+            self.operation.save(update_fields=["request_snapshot", "updated_at", "updated_by"])
+        current = TransferApi.get_log_clustering_status({**params, "inspect_rules": True})
+        if (
+            current.get("consumer") == "v4"
+            and current.get("ready")
+            and current.get("prepared")
+            and not current.get("transfer_cleanup_pending")
+        ):
+            CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
+            return True
+        return False
 
     def _step_create_task(self) -> bool:
         if self.runtime.bkfara_task_id:

@@ -295,7 +295,8 @@ class EventListFiltersSerializer(serializers.Serializer):
 
 class CancelHostSerializer(serializers.Serializer):
     bk_host_id = serializers.IntegerField(label="主机 ID")
-    ip = serializers.CharField(label="主机 IP")
+    # 取消按主机 ID 下发，IP 只用于报错文案；执行时 CMDB 取不到 IP 的主机，执行记录里 IP 为空
+    ip = serializers.CharField(label="主机 IP", allow_blank=True, default="")
 
 
 class EnableRequestSerializer(serializers.Serializer):

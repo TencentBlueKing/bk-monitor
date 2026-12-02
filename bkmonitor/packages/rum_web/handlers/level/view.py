@@ -31,9 +31,11 @@ class ViewLevelHandler(BaseRumLevelHandler):
         "start_time",
     ]
     RESIDENT_FIELDS = [
-        "attributes.view.id",
+        "attributes.session.id",
         "attributes.view.url_template",
         "attributes.view.loading_type",
+        "resource.deployment.environment.name",
+        "resource.user_agent.name",
         "attributes.user.id",
     ]
 

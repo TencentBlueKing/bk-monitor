@@ -32,6 +32,7 @@ import useStore from '@/hooks/use-store';
 import { useOperation } from '../../../../hook/useOperation';
 import $http from '@/api';
 import TableComponent from '../../../common-comp/table-component';
+import bkdataIndexOptionName from './bkdata-index-option-name';
 import './bkdata-select-dialog.scss';
 
 export default defineComponent({
@@ -104,6 +105,7 @@ export default defineComponent({
      * 索引是否可选
      */
     const isSetDisabled = id => props.configData.indexes.some(item => item.result_table_id === id);
+    const { getBkdataIndexOptionName } = bkdataIndexOptionName;
 
     // 选择采集项获取字段列表
     const handleSelected = async (id: number) => {
@@ -187,8 +189,10 @@ export default defineComponent({
                   id={item.result_table_id}
                   key={item.result_table_id}
                   disabled={isSetDisabled(item.result_table_id)}
-                  name={item.result_table_name_alias}
-                />
+                  name={getBkdataIndexOptionName(item)}
+                >
+                  {item.result_table_name_alias}
+                </bk-option>
               ))}
             </bk-select>
           </bk-form-item>

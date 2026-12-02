@@ -532,32 +532,6 @@ class VitalMetric(CachedEnum):
         return [(member.value, member.label) for member in cls]
 
 
-class OutcomeType(CachedEnum):
-    """执行结果"""
-
-    SUCCESS = "success"
-    WARNING = "warning"
-    ERROR = "error"
-    TIMEOUT = "timeout"
-    ABORT = "abort"
-    UNKNOWN = "unknown"
-
-    @cached_property
-    def label(self) -> str:
-        return {
-            self.SUCCESS: _("成功"),
-            self.WARNING: _("警告"),
-            self.ERROR: _("失败"),
-            self.TIMEOUT: _("超时"),
-            self.ABORT: _("中止"),
-            self.UNKNOWN: _("未知"),
-        }.get(self, self.value)
-
-    @classmethod
-    def choices(cls) -> list[tuple[str, str]]:
-        return [(member.value, member.label) for member in cls]
-
-
 class ResourceType(CachedEnum):
     """资源类型"""
 
@@ -574,18 +548,7 @@ class ResourceType(CachedEnum):
 
     @cached_property
     def label(self) -> str:
-        return {
-            self.FETCH: _("Fetch 请求"),
-            self.XHR: _("XHR 请求"),
-            self.BEACON: _("Beacon 请求"),
-            self.DOCUMENT: _("文档"),
-            self.CSS: _("样式表"),
-            self.JS: _("脚本"),
-            self.IMAGE: _("图片"),
-            self.FONT: _("字体"),
-            self.MEDIA: _("音视频"),
-            self.OTHER: _("其他"),
-        }.get(self, self.value)
+        return self.value
 
     @classmethod
     def choices(cls) -> list[tuple[str, str]]:

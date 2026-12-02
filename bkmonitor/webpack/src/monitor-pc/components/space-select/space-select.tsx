@@ -28,6 +28,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { bizWithAlertStatistics } from 'monitor-api/modules/home';
 import { Debounce } from 'monitor-common/utils';
+import { canSwitchSpace } from 'monitor-common/utils/space-entry';
 
 import { getEventPaths } from '../../utils';
 import { ETagsType } from '../biz-select/list';
@@ -139,6 +140,7 @@ export default class SpaceSelect extends tsc<
   isErr = false;
   /* 是否弹出弹窗 */
   isOpen = false;
+  private selectionSession = 0;
   /* 当前分页数据 */
   pagination: {
     count: number;
@@ -195,12 +197,10 @@ export default class SpaceSelect extends tsc<
       this.localCurrentSpace = v;
     }
   }
-  @Emit('change')
-  handleChange() {
-    return this.localValue;
-  }
   /** 初始化空间列表 */
+  @Watch('spaceList')
   initLocalSpaceList() {
+    const selected = this.isOpen ? this.localValue : this.value;
     this.localSpaceList = this.getSpaceList(this.spaceList);
     const nullItem = {
       space_name: '',
@@ -240,13 +240,11 @@ export default class SpaceSelect extends tsc<
     if (this.needDefaultOptions) {
       this.localSpaceList = [...defaultRadioList.map(d => ({ ...nullItem, ...d })), ...this.localSpaceList] as any;
     }
-    if (this.hasAuthApply) {
+    this.localValue = [];
+    this.handleWatchValue(selected);
+    this.refreshLocalPage();
+    if (this.hasAuthApply && window.space_list_state !== 'deferred') {
       this.setAllowed();
-    } else {
-      if (this.value.length && !this.localValue.length) {
-        this.handleWatchValue(this.value);
-      }
-      this.setPaginationData(true);
     }
   }
   @Watch('needAlarmOption')
@@ -328,9 +326,17 @@ export default class SpaceSelect extends tsc<
       }
     }
     this.localSpaceList.push(...otherSpaces);
+    const selected = this.isOpen ? this.localValue : this.value;
     this.localValue = [];
-    this.handleWatchValue(this.value);
-    this.setPaginationData(true);
+    this.handleWatchValue(selected);
+    this.refreshLocalPage();
+  }
+  refreshLocalPage() {
+    if (this.isOpen && (this.searchValue || this.searchTypeId)) {
+      this.applyLocalSearch(this.searchValue);
+    } else {
+      this.setPaginationData(true);
+    }
   }
   setPaginationData(isInit = false) {
     const showData = [];
@@ -363,7 +369,9 @@ export default class SpaceSelect extends tsc<
     }
   }
   destroyed() {
-    this.handlePopoverHidden();
+    this.selectionSession++;
+    this.popInstance?.destroy?.();
+    this.controller?.abort?.();
   }
   /* 整理space_list */
   getSpaceList(spaceList: ISpaceItem[]) {
@@ -402,6 +410,7 @@ export default class SpaceSelect extends tsc<
     if (this.popInstance || this.disabled) {
       return;
     }
+    const session = ++this.selectionSession;
     const target = this.selectRef;
     this.popInstance = this.$bkPopover(target, {
       content: this.wrapRef,
@@ -420,6 +429,7 @@ export default class SpaceSelect extends tsc<
     this.setPaginationData(true);
     this.resetHighlight(true);
     setTimeout(() => {
+      if (session !== this.selectionSession || !this.isOpen) return;
       this.addMousedownEvent();
       this.searchInputRef?.focus?.();
     }, 50);
@@ -461,7 +471,10 @@ export default class SpaceSelect extends tsc<
     this.handlePopoverHidden();
   }
   /* 清楚弹出层 */
-  handlePopoverHidden() {
+  async handlePopoverHidden() {
+    if (!this.isOpen) return;
+    const session = this.selectionSession;
+    const isCurrent = () => session === this.selectionSession;
     this.popInstance?.hide?.(0);
     this.popInstance?.destroy?.();
     this.searchValue = '';
@@ -474,24 +487,29 @@ export default class SpaceSelect extends tsc<
       item.show = true;
       item.preciseMatch = false;
     }
-    if (this.needCurSpace) {
-      if (+this.localCurrentSpace !== +this.currentSpace) {
-        this.resetCurBiz(+this.localCurrentSpace);
-      }
+    const value = [...this.localValue];
+    const changed = value.length && JSON.stringify(this.value) !== JSON.stringify(value);
+    const selected = value.filter(v => !specialIds.includes(v));
+    const autoSelect = changed && this.isAutoSelectCurrentSpace && selected.length === 1;
+    const nextSpace = autoSelect ? +selected[0] : +this.localCurrentSpace;
+    if ((this.needCurSpace || autoSelect) && nextSpace !== +this.currentSpace) {
+      if (!(await canSwitchSpace(nextSpace, isCurrent)) || !isCurrent()) return;
+      this.resetCurBiz(nextSpace);
+      this.localCurrentSpace = nextSpace;
     }
-    if (!!this.localValue.length && JSON.stringify(this.value) !== JSON.stringify(this.localValue)) {
-      this.handleAutoSetCurBiz();
-      setTimeout(() => {
-        this.handleChange();
-      }, 50);
+    if (changed) {
+      this.$emit('change', value);
     }
   }
   /* 搜索 */
   @Debounce(300)
   handleSearchChange(value: string) {
+    this.applyLocalSearch(value);
+  }
+  applyLocalSearch(value: string) {
+    const keyword = value.trim().toLocaleLowerCase();
     // biome-ignore lint/complexity/noForEach: <explanation>
     this.localSpaceList.forEach(item => {
-      const keyword = value.trim().toLocaleLowerCase();
       const typeShow = (() => {
         if (this.searchTypeId) {
           return this.searchTypeId === 'bcs'
@@ -548,7 +566,7 @@ export default class SpaceSelect extends tsc<
   }
   /* check */
   handleSelectOption(item: ILocalSpaceList) {
-    if (!!item.noAuth && !item.hasData) {
+    if (item.noAuth && !item.hasData) {
       return;
     }
     this.selectOption(item, !item.isCheck);
@@ -582,18 +600,6 @@ export default class SpaceSelect extends tsc<
     const newUrl = `${window.location.pathname}?${searchParams.toString()}#${this.$route.fullPath}`;
     history.replaceState({}, '', newUrl);
   }
-  /* 自动选择当前空间 */
-  handleAutoSetCurBiz() {
-    if (this.isAutoSelectCurrentSpace) {
-      const selected = this.localValue.filter(v => !specialIds.includes(v));
-      if (selected.length === 1) {
-        if (+selected[0] !== this.localCurrentSpace) {
-          this.resetCurBiz(+selected[0]);
-        }
-        this.localCurrentSpace = +selected[0];
-      }
-    }
-  }
   /* 获取当前选中的值 */
   getLocalValue() {
     const value = [];
@@ -611,11 +617,14 @@ export default class SpaceSelect extends tsc<
     }
     this.valueStr = valueList.join(',');
     this.valueStrList = strList;
+    if (this.multiple && window.space_list_state === 'deferred' && !value.some(id => specialIds.includes(id))) {
+      const loaded = new Set(this.localSpaceList.map(row => row.id));
+      for (const id of this.localValue) {
+        if (!loaded.has(id) && !specialIds.includes(id)) value.push(id);
+      }
+    }
     this.localValue = value;
     this.isErr = !this.localValue.length;
-    // if (!!this.localValue.length) {
-    //   this.handleChange();
-    // }
     this.sortSpaceList();
   }
   /* 清空 */
@@ -952,7 +961,7 @@ export default class SpaceSelect extends tsc<
                     )} */}
                   </span>
                   <span class='space-tags'>
-                    {!!item.noAuth && !item.hasData ? (
+                    {item.noAuth && !item.hasData ? (
                       <bk-button
                         class='auth-button'
                         size='small'

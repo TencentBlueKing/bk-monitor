@@ -395,6 +395,11 @@ class ListResultTableResource(Resource):
         return result_list
 
 
+class ClusteringSourceRevisionSerializer(serializers.Serializer):
+    data_id = serializers.IntegerField(min_value=1)
+    revision = serializers.CharField()
+
+
 class ModifyResultTableResource(Resource):
     """修改结果表"""
 
@@ -402,6 +407,7 @@ class ModifyResultTableResource(Resource):
         bk_tenant_id = TenantIdField(label="租户ID")
         table_id = serializers.CharField(required=True, label="结果表ID")
         operator = serializers.CharField(required=True, label="操作者")
+        clustering_source = ClusteringSourceRevisionSerializer(required=False)
         bk_biz_id_alias = serializers.CharField(required=False, label="过滤条件业务ID别名")
         field_list = FieldSerializer(many=True, required=False, label="字段列表", default=None)
         query_alias_settings = QueryAliasSettingSerializer(
@@ -477,7 +483,13 @@ class ModifyResultTableResource(Resource):
         """修改结果表信息"""
         try:
             result_table = models.ResultTable.objects.get(table_id=table_id, bk_tenant_id=bk_tenant_id)
-            result_table.modify(**validated_request_data)
+            clustering_source = validated_request_data.pop("clustering_source", None)
+            if clustering_source is None:
+                result_table.modify(**validated_request_data)
+            else:
+                from metadata.resources.log_clustering import resave_clustering_source
+
+                resave_clustering_source(result_table, clustering_source, validated_request_data)
         except RetryError as e:
             logger.error(
                 "ModifyResultTableResource: modify table failed,table_id->[%s],error->[%s]", table_id, e.__cause__

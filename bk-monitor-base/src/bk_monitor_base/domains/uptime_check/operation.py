@@ -60,6 +60,12 @@ from .define import (
 
 logger = logging.getLogger(__name__)
 
+_REFRESHABLE_TASK_STATUSES = (
+    UptimeCheckTaskStatus.STARTING.value,
+    UptimeCheckTaskStatus.RUNNING.value,
+    UptimeCheckTaskStatus.START_FAILED.value,
+)
+
 
 def _check_bk_biz_id_tenant_id(bk_biz_id: int | None, bk_tenant_id: str | None) -> None:
     """检查业务ID和租户ID是否匹配
@@ -462,8 +468,8 @@ def refresh_task_status(
 ) -> dict[int, str]:
     """刷新任务状态
 
-    从节点管理获取订阅的最新状态，并更新任务状态。
-    如果任务失败，会记录详细的错误日志。
+    从节点管理获取启动相关的订阅状态，并更新任务状态。
+    草稿和停止相关状态由任务操作维护。启动失败时记录详细的错误日志。
 
     Args:
         bk_tenant_id: 租户ID
@@ -529,12 +535,13 @@ def _query_task_subscriptions(task_ids: list[int], bk_biz_id: int) -> dict[int, 
     if not task_ids:
         return {}
 
-    # 通过任务模型做业务隔离，避免跨业务读取
+    # 订阅执行结果只用于刷新启动相关状态，STOP 成功也会返回 SUCCESS。
     valid_task_ids = list(
         UptimeCheckTaskModel.objects.filter(
             pk__in=task_ids,
             bk_biz_id=bk_biz_id,
             is_deleted=False,
+            status__in=_REFRESHABLE_TASK_STATUSES,
         ).values_list("pk", flat=True)
     )
     if not valid_task_ids:
@@ -729,6 +736,7 @@ def _extract_error_logs_from_detail(detail: Any) -> list[dict[str, Any]]:
     return error_logs
 
 
+@transaction.atomic
 def _batch_update_task_status(task_status_updates: dict[int, str]) -> dict[int, str]:
     """批量更新任务状态到数据库
 
@@ -736,13 +744,18 @@ def _batch_update_task_status(task_status_updates: dict[int, str]) -> dict[int, 
         task_status_updates: 任务状态更新映射 {task_id: new_status}
 
     Returns:
-        dict: 实际更新的任务状态映射（过滤掉已删除的任务）
+        dict: 实际更新的任务状态映射（过滤掉已删除或退出启动相关状态的任务）
     """
     if not task_status_updates:
         return {}
 
-    # 查询需要更新的任务
-    tasks = list(UptimeCheckTaskModel.objects.filter(pk__in=task_status_updates.keys(), is_deleted=False))
+    # 查询节点管理期间可能有停用操作，在写入前加锁重新检查状态。
+    tasks = list(
+        UptimeCheckTaskModel.objects.select_for_update()
+        .filter(pk__in=task_status_updates, is_deleted=False, status__in=_REFRESHABLE_TASK_STATUSES)
+        .only("status")
+        .order_by("pk")
+    )
 
     # 批量更新状态
     for task in tasks:
