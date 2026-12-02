@@ -48,6 +48,9 @@ class DenoiseQuerySerializer(DenoiseScopeSerializer):
     )
     reason_code = serializers.CharField(max_length=64, required=False)
     rule_id = serializers.CharField(max_length=128, required=False)
+    rule_name = serializers.CharField(max_length=1024, required=False)
+    alert_start_time = serializers.DateTimeField(required=False)
+    alert_end_time = serializers.DateTimeField(required=False)
     cluster_id = serializers.CharField(required=False)
     run_id = serializers.UUIDField(required=False)
     view_mode = serializers.ChoiceField(choices=["history"], default="history")
@@ -61,6 +64,11 @@ class DenoiseQuerySerializer(DenoiseScopeSerializer):
         duration = attrs["end_time"] - attrs["start_time"]
         if not timedelta(0) < duration <= timedelta(days=31):
             raise serializers.ValidationError("查询时间范围必须大于 0 且不超过 31 天")
+        alert_start, alert_end = attrs.get("alert_start_time"), attrs.get("alert_end_time")
+        if bool(alert_start) != bool(alert_end):
+            raise serializers.ValidationError("告警发生时间范围必须同时提供起止时间")
+        if alert_start and alert_start >= alert_end:
+            raise serializers.ValidationError("告警发生时间结束值必须晚于开始值")
         return attrs
 
 
@@ -76,6 +84,9 @@ class AlertDenoiseQuerySerializer(DenoiseQuerySerializer):
             "stage",
             "reason_code",
             "rule_id",
+            "rule_name",
+            "alert_start_time",
+            "alert_end_time",
             "alert_id",
             "alert_name",
             "strategy_id",
