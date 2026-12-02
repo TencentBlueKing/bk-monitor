@@ -39,10 +39,6 @@ declare global {
   interface Window {
     __BK_WEWEB_DATA__?: Vue3WewebData;
     __POWERED_BY_BK_WEWEB__?: boolean;
-    /*
-     * 灰度开启 Profiling 检索主动采集Tab
-     */
-    active_profiling_biz_list?: number[];
     AJAX_URL_PREFIX: string;
     apm_ebpf_enabled: boolean;
     // APM 监控相关
