@@ -266,7 +266,7 @@ class QueryProfileDataResource(QueryDataResource):
     Profile专用查询入口，可以独立切换查询地址
     """
 
-    base_url = settings.BKDATA_PROFILE_QUERY_API_BASE_URL or QueryDataResource.base_url
+    action = "/v3/queryengine/profiling/query_sync/"
 
 
 class CommonRequestSerializer(serializers.Serializer):
