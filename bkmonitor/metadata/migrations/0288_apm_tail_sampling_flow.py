@@ -19,6 +19,15 @@ class Migration(migrations.Migration):
                 ("data_link_name", models.CharField(blank=True, max_length=64, verbose_name="数据链路名称")),
                 ("bk_biz_id", models.BigIntegerField(verbose_name="业务ID")),
                 ("bk_tenant_id", models.CharField(default="system", max_length=256, null=True, verbose_name="租户ID")),
+                ("alias", models.CharField(blank=True, default="", max_length=100, verbose_name="Flow 别名")),
+                (
+                    "input_result_tables",
+                    models.JSONField(blank=True, default=list, verbose_name="输入 BKBase 结果表引用"),
+                ),
+                (
+                    "output_table_ids",
+                    models.JSONField(blank=True, default=list, verbose_name="计算节点输出的 BKBase 结果表 ID"),
+                ),
             ],
             options={
                 "verbose_name": "Flow配置",
