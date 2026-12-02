@@ -736,7 +736,6 @@ def _extract_error_logs_from_detail(detail: Any) -> list[dict[str, Any]]:
     return error_logs
 
 
-@transaction.atomic
 def _batch_update_task_status(task_status_updates: dict[int, str]) -> dict[int, str]:
     """批量更新任务状态到数据库
 
@@ -749,19 +748,20 @@ def _batch_update_task_status(task_status_updates: dict[int, str]) -> dict[int, 
     if not task_status_updates:
         return {}
 
-    # 查询节点管理期间可能有停用操作，在写入前加锁重新检查状态。
-    tasks = list(
+    tasks_to_refresh = (
         UptimeCheckTaskModel.objects.select_for_update()
         .filter(pk__in=task_status_updates, is_deleted=False, status__in=_REFRESHABLE_TASK_STATUSES)
         .only("status")
         .order_by("pk")
     )
-
-    # 批量更新状态
-    for task in tasks:
-        task.status = task_status_updates[task.pk]
-
-    UptimeCheckTaskModel.objects.bulk_update(tasks, ["status"], batch_size=500)
+    # 旧模型可使用非默认连接，事务、加锁重查和写入必须使用同一个连接。
+    db_alias = tasks_to_refresh.db
+    with transaction.atomic(using=db_alias):
+        # 查询节点管理期间可能有停用操作，在写入前加锁重新检查状态。
+        tasks = list(tasks_to_refresh.using(db_alias))
+        for task in tasks:
+            task.status = task_status_updates[task.pk]
+        UptimeCheckTaskModel.objects.using(db_alias).bulk_update(tasks, ["status"], batch_size=500)
 
     # 返回实际更新的任务状态
     updated_task_ids = {task.pk for task in tasks}

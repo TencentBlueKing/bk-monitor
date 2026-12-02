@@ -12,6 +12,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connections
 
 from bk_monitor_base.domains.uptime_check.constants import CollectStatus
 from bk_monitor_base.domains.uptime_check.define import (
@@ -27,6 +28,8 @@ from bk_monitor_base.domains.uptime_check.models import (
     UptimeCheckTaskSubscription,
 )
 from bk_monitor_base.domains.uptime_check.operation import count_tasks, list_nodes, list_tasks, refresh_task_status
+from bk_monitor_base.infras.constant import OLD_MONITOR_SAAS_DB_NAME
+from bk_monitor_base.infras.db_models.manger import OldModelManager
 
 pytestmark = pytest.mark.django_db(databases=["default"])
 
@@ -839,6 +842,38 @@ class TestRefreshTaskStatusMultiSubscription:
         assert task_with_subs.status == UptimeCheckTaskStatus.STOPED.value
 
     # --- 业务隔离与订阅查询 -------------------------------------------------
+
+    @pytest.mark.django_db(databases=["default", OLD_MONITOR_SAAS_DB_NAME], transaction=True)
+    @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+    def test_refresh_uses_transaction_on_legacy_database(
+        self, mock_batch_result: MagicMock, monkeypatch: pytest.MonkeyPatch, biz_id: int
+    ) -> None:
+        """旧模型通过 SaaS 连接读写，状态刷新必须在该连接的事务中加锁。"""
+        for model in (UptimeCheckTaskModel, UptimeCheckTaskSubscription):
+            manager = OldModelManager(default_db_name=OLD_MONITOR_SAAS_DB_NAME)
+            manager.model = model
+            monkeypatch.setattr(model, "objects", manager)
+        task = UptimeCheckTaskModel.objects.create(
+            bk_biz_id=biz_id,
+            name="测试旧模型状态刷新",
+            protocol=UptimeCheckTaskProtocol.HTTP.value,
+            status=UptimeCheckTaskStatus.STARTING.value,
+        )
+        UptimeCheckTaskSubscription.objects.create(uptimecheck_id=task.pk, subscription_id=1001, bk_biz_id=biz_id)
+        mock_batch_result.return_value = self._mock_status(CollectStatus.SUCCESS)
+
+        connection = connections[OLD_MONITOR_SAAS_DB_NAME]
+        assert not connection.in_atomic_block
+        if connection.vendor == "sqlite":
+            # 让 Django 执行与 MySQL 相同的事务检查，SQLite 不支持 FOR UPDATE 语法。
+            monkeypatch.setattr(connection.features, "has_select_for_update", True)
+            monkeypatch.setattr(connection.ops, "for_update_sql", lambda **kwargs: "")
+
+        result = refresh_task_status(bk_tenant_id="default", bk_biz_id=biz_id, task_ids=[task.pk])
+
+        assert result == {task.pk: UptimeCheckTaskStatus.RUNNING.value}
+        task.refresh_from_db(using=OLD_MONITOR_SAAS_DB_NAME)
+        assert task.status == UptimeCheckTaskStatus.RUNNING.value
 
     @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
     def test_fetch_includes_public_node_subscription(
