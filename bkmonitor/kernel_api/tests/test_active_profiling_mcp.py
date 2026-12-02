@@ -219,6 +219,25 @@ def test_resolve_target_nodes_requires_a_target(cmdb):
         facade.resolve_target_nodes(2)
 
 
+def test_target_hosts_resolved_once_per_request(web, cmdb):
+    """统一 MCP 入口在查 IAM 前与 Resource 内各校验一次主机归属，同一请求里参数相同时只查一次 CMDB"""
+    context = {"ips": ["127.0.1.10"], "bk_host_ids": [1]}
+    facade.ensure_active_profiling_target_belongs_to_biz("active_profiling_hosts", 2, context)
+    result = facade.StartActiveProfilingResource().request(
+        confirm=True, bk_biz_id=2, collection_type="go_cpu", **context
+    )
+    assert len(cmdb) == 1
+    assert result["hosts"] == [{"bk_host_id": 1, "ip": "127.0.0.1"}, {"bk_host_id": 2, "ip": "127.0.0.2"}]
+
+    # 参数不同或业务不同时重新查询；解析失败不记录
+    facade.resolve_target_nodes(2, ips=["127.0.0.1"])
+    assert len(cmdb) == 2
+    for _ in range(2):
+        with pytest.raises(ValidationError):
+            facade.resolve_target_nodes(2, ips=["127.0.1.11"])
+    assert len(cmdb) == 4
+
+
 def test_cmdb_errors_are_not_treated_as_owned(monkeypatch):
     def unavailable(*_args, **_kwargs):
         raise RuntimeError("cmdb unavailable")
@@ -418,6 +437,41 @@ def test_result_returns_top_functions_by_self(web):
     ]
 
 
+PROCESSES = [{"process_name": "nginx", "pid": 101}, {"process_name": "nginx", "pid": 102}]
+
+
+def test_result_filters_one_process_by_pid(web):
+    """多进程 perf 合并采集时样本带 pid 标签：pid 透传给页面的采样类型与结果接口，返回主机本次采集到的进程"""
+    detail = _detail()
+    detail["hosts"][0]["processes"] = PROCESSES
+    web.returns.update(
+        ExecutionDetailResource=detail,
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds", "name": "CPU"}]},
+        QueryResultsResource=_table(),
+    )
+    base = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "bk_host_id": 1}
+
+    merged = facade.QueryActiveProfilingResultResource().request(**base)
+    assert "pid" not in web.calls["QueryResultsResource"][0] and "pid" not in merged
+    assert merged["host"]["processes"] == PROCESSES
+
+    result = facade.QueryActiveProfilingResultResource().request(**base, pid=102)
+    assert web.calls["QueryResultDataTypesResource"][-1]["pid"] == 102
+    assert web.calls["QueryResultsResource"][-1]["pid"] == 102
+    assert result["pid"] == 102
+
+    # 采集端上报了进程列表时，PID 不在其中直接报错并列出可选进程
+    with pytest.raises(ValidationError) as error:
+        facade.QueryActiveProfilingResultResource().request(**base, pid=999)
+    assert "nginx:101" in str(error.value.detail["pid"])
+    assert len(web.calls["QueryResultsResource"]) == 2
+
+    # 没有进程列表（如 Golang 采集）时不校验，交给样本查询
+    web.returns["ExecutionDetailResource"] = _detail()
+    facade.QueryActiveProfilingResultResource().request(**base, pid=999)
+    assert web.calls["QueryResultsResource"][-1]["pid"] == 999
+
+
 def test_result_sorts_by_total_and_omits_task_id_for_immediate(web):
     web.returns.update(
         ExecutionDetailResource=_detail(),
@@ -537,11 +591,15 @@ def test_start_golang_drops_process_selector_and_selected_pids_disable_dynamic(w
 
 def test_create_plan_converts_schedule_and_looks_up_task_id(web, cmdb):
     execute_at = int(time.time()) + 3600
-    pages = {
-        1: {"data": [{"task_id": n, "name": f"other-{n}"} for n in range(100)], "total": 101},
-        2: {"data": [{"task_id": 501, "name": "nightly", "deployment_status": "deploying"}], "total": 101},
-    }
-    web.returns["ListTasksResource"] = lambda page, **_kwargs: pages[page]
+    created = {"task_id": 501, "name": "nightly", "deployment_status": "deploying"}
+    others = [{"task_id": n, "name": f"other-{n}"} for n in range(100)]
+
+    def list_tasks(page, **_kwargs):
+        # 提交前用于查重名，提交后才能按名称查到新计划
+        rows = others + ([created] if "SubmitTaskResource" in web.calls else [{"task_id": 502, "name": "other"}])
+        return {"data": rows[(page - 1) * 100 : page * 100], "total": len(rows)}
+
+    web.returns["ListTasksResource"] = list_tasks
 
     result = facade.CreateActiveProfilingPlanResource().request(
         confirm=True,
@@ -555,7 +613,49 @@ def test_create_plan_converts_schedule_and_looks_up_task_id(web, cmdb):
     payload = web.calls["SubmitTaskResource"][0]
     assert payload["schedule"] == {"type": "once_at", "timezone": "Asia/Shanghai", "execute_at": execute_at * 1000}
     assert (result["task_id"], result["deployment_status"]) == (501, "deploying")
-    assert [call["page"] for call in web.calls["ListTasksResource"]] == [1, 2]
+    # 提交前查重名、提交后回查计划 ID，各翻两页
+    assert [call["page"] for call in web.calls["ListTasksResource"]] == [1, 2, 1, 2]
+
+
+def test_plan_name_must_be_unique_before_submit(web, cmdb):
+    """任务名重复时后台会抛 ValueError 并被包装成 500，提交前先按名称查重，返回 400"""
+    web.returns["ListTasksResource"] = {
+        "data": [CURRENT_PLAN, {**CURRENT_PLAN, "task_id": 8, "name": "weekly"}],
+        "total": 2,
+    }
+    with pytest.raises(ValidationError) as error:
+        facade.CreateActiveProfilingPlanResource().request(
+            confirm=True,
+            bk_biz_id=2,
+            name="weekly",
+            collection_type="go_cpu",
+            bk_host_ids=[1],
+            schedule={"type": "cron", "cron_expression": "0 * * * *"},
+        )
+    assert "8" in str(error.value.detail["name"])
+
+    # 修改时改成其他计划的名字报错；名字不变或改成新名字都放行
+    with pytest.raises(ValidationError) as error:
+        facade.UpdateActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7, name="weekly")
+    assert "weekly" in str(error.value.detail["name"])
+    assert "SubmitTaskResource" not in web.calls and "EditTaskResource" not in web.calls
+
+    facade.UpdateActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7, name="nightly")
+    facade.UpdateActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7, name="hourly")
+    assert [call["name"] for call in web.calls["EditTaskResource"]] == ["nightly", "hourly"]
+
+
+def test_delete_enabled_plan_asks_to_disable_first(web):
+    """后台对启用中的计划抛 ValueError 并被包装成 500，删除前先按计划状态提示停用"""
+    web.returns["ListTasksResource"] = {"data": [{**CURRENT_PLAN, "task_status": "enabled"}], "total": 1}
+    with pytest.raises(ValidationError) as error:
+        facade.DeleteActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7)
+    assert "switch_active_profiling_plan" in str(error.value.detail["task_id"])
+    assert "DeleteTaskResource" not in web.calls
+
+    web.returns["ListTasksResource"] = {"data": [{**CURRENT_PLAN, "task_status": "disabled"}], "total": 1}
+    facade.DeleteActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7)
+    assert web.calls["DeleteTaskResource"] == [{"bk_biz_id": 2, "task_id": 7}]
 
 
 def test_planned_schedule_validation():
@@ -800,6 +900,20 @@ def test_export_reuses_page_export_and_pprof_download(web, storage):
     assert result["host"]["ip"] == "127.0.0.1"
 
 
+def test_export_one_process_by_pid(web, storage):
+    detail = _detail()
+    detail["hosts"][0]["processes"] = PROCESSES
+    web.returns.update(
+        ExecutionDetailResource=detail,
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds"}]},
+        ExportResultsResource=SimpleNamespace(content=b"gzip-pprof"),
+    )
+    result = facade.ExportActiveProfilingResultResource().request(**EXPORT_ARGS, pid=101)
+    assert web.calls["ExportResultsResource"][0]["pid"] == 101
+    assert result["pid"] == 101
+    assert result["host"]["processes"] == PROCESSES
+
+
 def test_export_without_samples_never_uploads(web, storage):
     from apm_web.profile.views import EmptyProfileExport
 
@@ -906,6 +1020,22 @@ def test_collect_tools_require_confirmation(web, resource_class, confirm):
         resource_class().request(**kwargs)
     assert "confirm" in error.value.detail
     assert web.calls == {}
+
+
+def test_page_cancel_accepts_hosts_without_ip():
+    """执行时 CMDB 取不到 IP 的主机执行记录里 IP 为空，取消按主机 ID 下发，页面取消接口要能接受空 IP"""
+    from apm_web.profile.active_collection.serializers import ExecutionCancelRequestSerializer
+
+    serializer = ExecutionCancelRequestSerializer(
+        data={
+            "bk_biz_id": 2,
+            "schedule_type": "immediate",
+            "scheduled_at": SCHEDULED_AT,
+            "hosts": [{"bk_host_id": 1, "ip": ""}, {"bk_host_id": 2}],
+        }
+    )
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["hosts"] == [{"bk_host_id": 1, "ip": ""}, {"bk_host_id": 2, "ip": ""}]
 
 
 def test_cancel_rejects_explicit_empty_filters_and_ambiguous_ips(web):
@@ -1021,7 +1151,10 @@ def test_create_plan_succeeds_when_task_id_lookup_raises(web, cmdb):
     """计划已提交后回查报错，仍按提交成功返回并提示按名称查询，避免调用方重试撞上重名"""
 
     def timeout(**_kwargs):
-        raise RuntimeError("upstream timeout")
+        # 提交前的查重名正常，提交后回查超时
+        if "SubmitTaskResource" in web.calls:
+            raise RuntimeError("upstream timeout")
+        return {"data": [], "total": 0}
 
     web.returns["ListTasksResource"] = timeout
     result = facade.CreateActiveProfilingPlanResource().request(

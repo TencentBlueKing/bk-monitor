@@ -23,6 +23,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import APIException, ValidationError
 
 from api.cmdb import client as cmdb_client
+from apm.constants import ACTIVE_PROFILING_TASK_STATUS_BY_ENABLED
 from apm.resources import ListApplicationResources, QueryTraceDetailResource, QuerySpanDetailResource
 from apm_web.profile.active_collection import resources as active_collection
 from apm_web.profile.active_collection.constants import (
@@ -452,12 +453,31 @@ def _hosts_by_inner_ips(bk_biz_id, ips):
 
 def resolve_target_nodes(bk_biz_id, ips=None, bk_host_ids=None):
     """把 IP 与主机 ID 解析为业务内的目标主机，返回 [{bk_host_id, ip}]，ip 为执行快照使用的主内网 IP；
-    查不到或 IP 对应多台主机时报错"""
+    查不到或 IP 对应多台主机时报错。
+
+    统一 MCP 入口在查 IAM 前与 Resource 内各校验一次主机归属，两次都在同一个请求里、参数相同；
+    解析成功的结果按业务与参数记在本次请求上复用，只查一次 CMDB。失败直接抛出，不记录"""
     ips = list(dict.fromkeys(ips or []))
     bk_host_ids = list(dict.fromkeys(bk_host_ids or []))
     if not ips and not bk_host_ids:
         raise ValidationError({"ips": _("ips 与 bk_host_ids 至少传一个")})
 
+    request = get_request(peaceful=True)
+    resolved = getattr(request, "active_profiling_target_nodes", None)
+    if request is not None and resolved is None:
+        resolved = {}
+        request.active_profiling_target_nodes = resolved
+    key = (bk_biz_id, tuple(ips), tuple(bk_host_ids))
+    if resolved is not None and key in resolved:
+        return [dict(node) for node in resolved[key]]
+
+    nodes = _resolve_target_nodes(bk_biz_id, ips, bk_host_ids)
+    if resolved is not None:
+        resolved[key] = [dict(node) for node in nodes]
+    return nodes
+
+
+def _resolve_target_nodes(bk_biz_id, ips, bk_host_ids):
     nodes = {}
     errors = {}
     if bk_host_ids:
@@ -586,6 +606,13 @@ def ensure_active_profiling_plan_belongs_to_biz(bk_biz_id, task_id):
     if task is None:
         raise ValidationError({"task_id": _("计划 {} 不属于业务 {}").format(task_id, bk_biz_id)})
     return task
+
+
+def ensure_active_profiling_plan_name_available(bk_biz_id, name, task_id=None):
+    """任务名在业务内唯一：重名时后台抛 ValueError，经内层 API 包装后会变成 500，这里先按名称查一次"""
+    task = find_task(bk_biz_id, name=name)
+    if task is not None and task["task_id"] != task_id:
+        raise ValidationError({"name": _("任务名称 {} 已被计划 {} 使用，请换一个名称").format(name, task["task_id"])})
 
 
 def ensure_active_profiling_enabled(bk_biz_id):
@@ -834,6 +861,8 @@ class ResultLocatorSerializer(ExecutionKeySerializer):
     bk_host_id = serializers.IntegerField(label="主机 ID", required=False)
     ip = serializers.CharField(label="主机 IP", required=False)
     data_type = serializers.CharField(label="采样类型", required=False)
+    # 多进程用一次 perf 合并采集，样本带 pid 标签；不传时合并全部进程
+    pid = serializers.IntegerField(label="进程 PID", min_value=1, required=False)
 
     def validate(self, attrs):
         if "bk_host_id" not in attrs and not attrs.get("ip"):
@@ -883,12 +912,29 @@ def locate_active_profiling_result(validated_request_data):
     if "task_id" in execution_key:
         result_key["task_id"] = execution_key["task_id"]
 
+    processes = host.get("processes") or []
+    if "pid" in validated_request_data:
+        pid = validated_request_data["pid"]
+        # 采集端上报了进程列表时校验 PID，列表为空（如 Golang 采集）时交给样本查询，查不到即没有数据
+        pids = {str(process.get("pid")) for process in processes if isinstance(process, dict)}
+        if pids and str(pid) not in pids:
+            raise ValidationError(
+                {
+                    "pid": _("该主机本次采集的进程中没有 PID {}，可选：{}").format(
+                        pid, "、".join(f"{process.get('process_name')}:{process.get('pid')}" for process in processes)
+                    )
+                }
+            )
+        result_key["pid"] = pid
+
     summary = {
         "bk_host_id": host["bk_host_id"],
         "ip": host["ip"],
         "status": host["status"],
         "started_at": host["started_at"],
         "finished_at": host["finished_at"],
+        # 本次采集到的进程，传 pid 可只看其中一个进程
+        "processes": processes,
     }
     with user_facing_errors():
         data_types = [
@@ -924,13 +970,16 @@ class QueryActiveProfilingResultResource(ActiveProfilingMCPMixin, Resource):
             result = active_collection.QueryResultsResource().request(
                 **result_key, data_type=data_type, diagram_types=["table"]
             )
-        return {
+        response = {
             "host": summary,
             "data_types": data_types,
             "data_type": data_type,
             "unit": result.get("unit", ""),
             **self._top_n(result.get("table_data"), validated_request_data["sort_by"], validated_request_data["limit"]),
         }
+        if "pid" in result_key:
+            response["pid"] = result_key["pid"]
+        return response
 
     @staticmethod
     def _top_n(table_data, sort_by, limit):
@@ -998,12 +1047,15 @@ class ExportActiveProfilingResultResource(ActiveProfilingMCPMixin, Resource):
         except ValueError as exc:
             # 页面导出在 SaaS 本地用 ValueError 报业务错误，如调用栈超过上限
             raise ValidationError({"detail": str(exc)}) from exc
-        return {
+        response = {
             **ExportProfilePprofResource.publish_download(profile),
             "data_type": data_type,
             "data_types": data_types,
             "host": summary,
         }
+        if "pid" in result_key:
+            response["pid"] = result_key["pid"]
+        return response
 
 
 # -------------------- 采集 -------------------- #
@@ -1104,6 +1156,7 @@ class CreateActiveProfilingPlanResource(_TaskSubmitResource):
 
     def perform_request(self, validated_request_data):
         nodes = self.resolve_nodes(validated_request_data)
+        ensure_active_profiling_plan_name_available(validated_request_data["bk_biz_id"], validated_request_data["name"])
         payload = self.build_payload(
             validated_request_data,
             nodes,
@@ -1148,6 +1201,8 @@ class UpdateActiveProfilingPlanResource(ActiveProfilingCollectMCPMixin, Resource
     def perform_request(self, validated_request_data):
         bk_biz_id = validated_request_data["bk_biz_id"]
         task = ensure_active_profiling_plan_belongs_to_biz(bk_biz_id, validated_request_data["task_id"])
+        if validated_request_data.get("name", task["name"]) != task["name"]:
+            ensure_active_profiling_plan_name_available(bk_biz_id, validated_request_data["name"], task["task_id"])
 
         collection_type = validated_request_data.get("collection_type", task["collection_type"])
         collection_method = COLLECTION_METHOD_BY_TYPE[collection_type]
@@ -1213,9 +1268,18 @@ class DeleteActiveProfilingPlanResource(ActiveProfilingCollectMCPMixin, Resource
     RequestSerializer = TaskKeySerializer
 
     def perform_request(self, validated_request_data):
-        ensure_active_profiling_plan_belongs_to_biz(
+        task = ensure_active_profiling_plan_belongs_to_biz(
             validated_request_data["bk_biz_id"], validated_request_data["task_id"]
         )
+        # 后台对启用中的计划抛 ValueError，经内层 API 包装后会变成 500，这里先按计划状态提示
+        if task.get("task_status") == ACTIVE_PROFILING_TASK_STATUS_BY_ENABLED[True]:
+            raise ValidationError(
+                {
+                    "task_id": _(
+                        "计划 {} 仍在启用，删除前请先用 switch_active_profiling_plan(enabled=false) 停用"
+                    ).format(task["task_id"])
+                }
+            )
         active_collection.DeleteTaskResource().request(**validated_request_data)
         return {"task_id": validated_request_data["task_id"], "deleted": True}
 

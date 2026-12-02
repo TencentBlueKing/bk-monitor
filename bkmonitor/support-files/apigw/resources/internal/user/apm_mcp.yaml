@@ -1128,7 +1128,7 @@ paths:
   /mcp/search_active_profiling_executions/:
     post:
       operationId: search_active_profiling_executions
-      description: 'Task history: one row per execution (one immediate run or one trigger of a plan) with execution_status, status_summary and the host list, newest first. Host and process filters only select executions; the summary still covers every host of the execution. Returns {items, offset, limit, has_more}; page with offset. 任务历史：一次执行一行（一次立即执行或计划的一次触发），含执行状态、主机状态计数与主机列表，按计划时间倒序。主机与进程筛选只决定选中哪些执行，汇总仍覆盖该执行的全部主机。返回 {items, offset, limit, has_more}，用 offset 翻页。'
+      description: 'Task history: one row per execution (one immediate run or one trigger of a plan) with execution_status, status_summary and the host list, newest first. Host and process filters only select executions; the summary still covers every host of the execution. Returns {items, offset, limit, total, has_more} (total is null when unknown); page with offset. 任务历史：一次执行一行（一次立即执行或计划的一次触发），含执行状态、主机状态计数与主机列表，按计划时间倒序。主机与进程筛选只决定选中哪些执行，汇总仍覆盖该执行的全部主机。返回 {items, offset, limit, total, has_more}（总数未知时 total 为 null），用 offset 翻页。'
       tags:
       - apm_mcp
       requestBody:
@@ -1159,7 +1159,7 @@ paths:
                       items:
                         type: string
                         description: Host IP. 主机 IP。
-                      description: Target host IPs. 目标主机 IP。
+                      description: Host IPs as recorded at execution time (the primary inner IP of each host). 执行时记录的主机 IP（每台主机的主内网 IP）。
                     task_id:
                       type: integer
                       description: Plan ID. 计划 ID。
@@ -1236,7 +1236,7 @@ paths:
   /mcp/search_active_profiling_host_executions/:
     post:
       operationId: search_active_profiling_host_executions
-      description: 'Collected data: one row per host per execution with status, started_at/finished_at and the execution key (scheduled_at, task.schedule_type, task.task_id), newest first. This is the shortest path to the latest collection of a given IP before query_active_profiling_result. Returns {items, offset, limit, has_more}. 已采数据：一台主机的一次执行一行，含主机状态、起止时间与执行定位键（scheduled_at、task.schedule_type、task.task_id），按计划时间倒序；查某台主机最近一次采集的结果时优先用它定位。返回 {items, offset, limit, has_more}。'
+      description: 'Collected data: one row per host per execution with status, started_at/finished_at and the execution key (scheduled_at, task.schedule_type, task.task_id), newest first. This is the shortest path to the latest collection of a given IP before query_active_profiling_result. Returns {items, offset, limit, total, has_more} (total is null when unknown). 已采数据：一台主机的一次执行一行，含主机状态、起止时间与执行定位键（scheduled_at、task.schedule_type、task.task_id），按计划时间倒序；查某台主机最近一次采集的结果时优先用它定位。返回 {items, offset, limit, total, has_more}（总数未知时 total 为 null）。'
       tags:
       - apm_mcp
       requestBody:
@@ -1267,7 +1267,7 @@ paths:
                       items:
                         type: string
                         description: Host IP. 主机 IP。
-                      description: Target host IPs. 目标主机 IP。
+                      description: Host IPs as recorded at execution time (the primary inner IP of each host). 执行时记录的主机 IP（每台主机的主内网 IP）。
                     task_id:
                       type: integer
                       description: Plan ID. 计划 ID。
@@ -1392,7 +1392,7 @@ paths:
   /mcp/query_active_profiling_result/:
     post:
       operationId: query_active_profiling_result
-      description: 'FINAL step: return the profiling result of one host in one execution as a function TopN table (name, self, total and their percentages of the overall total), sorted by self (hot functions) or total (hot call paths). Locate it with the execution key plus bk_host_id or ip. When data_type is omitted the first available type is used; data_types lists every type in this collection (e.g. cpu/nanoseconds, inuse_space/bytes). Empty items while the host status is parsing means the data is still being ingested; retry later. 终结步骤：以函数 TopN 表（函数名、self、total 及其占总量的百分比）返回单台主机一次采集的 Profiling 结果，按 self（热点函数）或 total（热点调用路径）倒序。用执行定位键加 bk_host_id 或 ip 定位；data_type 不传时取第一个可用类型，data_types 返回本次采集包含的全部类型（如 cpu/nanoseconds、inuse_space/bytes）。主机状态为 parsing 且 items 为空表示数据仍在入库，请稍后重试。'
+      description: 'FINAL step: return the profiling result of one host in one execution as a function TopN table (name, self, total and their percentages of the overall total), sorted by self (hot functions) or total (hot call paths). Locate it with the execution key plus bk_host_id or ip; host.processes lists the collected processes, pass pid to view one of them. When data_type is omitted the first available type is used; data_types lists every type in this collection (e.g. cpu/nanoseconds, inuse_space/bytes). Empty items while the host status is parsing means the data is still being ingested; retry later. 终结步骤：以函数 TopN 表（函数名、self、total 及其占总量的百分比）返回单台主机一次采集的 Profiling 结果，按 self（热点函数）或 total（热点调用路径）倒序。用执行定位键加 bk_host_id 或 ip 定位，host.processes 为本次采集到的进程，传 pid 可只看其中一个进程；data_type 不传时取第一个可用类型，data_types 返回本次采集包含的全部类型（如 cpu/nanoseconds、inuse_space/bytes）。主机状态为 parsing 且 items 为空表示数据仍在入库，请稍后重试。'
       tags:
       - apm_mcp
       requestBody:
@@ -1427,6 +1427,10 @@ paths:
                 data_type:
                   type: string
                   description: Sample type such as cpu/nanoseconds or inuse_space/bytes; defaults to the first available type. 采样类型，如 cpu/nanoseconds、inuse_space/bytes，默认取第一个可用类型。
+                pid:
+                  type: integer
+                  minimum: 1
+                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a perf collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的 perf 采集默认合并全部进程。
                 sort_by:
                   type: string
                   enum: [self, total]
@@ -1463,13 +1467,14 @@ paths:
       description: >-
         Export the active-profiling result of one host in one execution as a gzip-compressed pprof file, for a pipeline
         or offline analysis such as go tool pprof. Locate it with the execution key plus bk_host_id or ip, the same way
-        as query_active_profiling_result; the host must have finished collecting. When data_type is omitted the first
+        as query_active_profiling_result; the host must have finished collecting. Pass pid to export one process only.
+        When data_type is omitted the first
         available type is exported, and data_types lists every type in this collection.
         Returns download_url, filename, size_bytes and expires_in_seconds. Fetch the file within 15 minutes and save it
         as filename. The link grants temporary access to the file. Pass confirm=true only when the user requests the
         export.
         将单台主机一次主动采集的结果导出为 gzip 压缩的 pprof 文件，用于流水线或 go tool pprof 等离线分析。
-        定位方式与 query_active_profiling_result 相同：执行定位键加 bk_host_id 或 ip，主机须已结束采集；
+        定位方式与 query_active_profiling_result 相同：执行定位键加 bk_host_id 或 ip，主机须已结束采集，传 pid 只导出该进程；
         data_type 不传时导出第一个可用类型，data_types 返回本次采集包含的全部类型。
         返回限时下载链接、文件名、文件大小与有效秒数。请在 15 分钟内下载并按 filename 保存，妥善保管链接。
         仅在用户明确要求导出时传 confirm=true。
@@ -1505,6 +1510,10 @@ paths:
                 data_type:
                   type: string
                   description: Sample type such as cpu/nanoseconds or inuse_space/bytes; defaults to the first available type. 采样类型，如 cpu/nanoseconds、inuse_space/bytes，默认取第一个可用类型。
+                pid:
+                  type: integer
+                  minimum: 1
+                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a perf collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的 perf 采集默认合并全部进程。
                 confirm:
                   type: boolean
                   enum: [true]
@@ -1559,7 +1568,10 @@ paths:
                         description: All sample types in this collection. 本次采集包含的全部采样类型。
                       host:
                         type: object
-                        description: The exported host with its status and start/end time in milliseconds. 导出的主机及其状态与起止时间(毫秒)。
+                        description: The exported host with its status, start/end time in milliseconds and collected processes. 导出的主机及其状态、起止时间(毫秒)与本次采集到的进程。
+                      pid:
+                        type: integer
+                        description: The exported process PID, present only when pid was passed. 导出的进程 PID，仅在传了 pid 时返回。
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false
