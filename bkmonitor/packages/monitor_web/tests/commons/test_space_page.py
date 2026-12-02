@@ -351,6 +351,33 @@ def test_search_accepts_original_selector_and_contextual_readings(directory, nam
         assert query(query=term)["items"] == [rows[1]]
 
 
+@pytest.mark.parametrize(
+    "query_text,ordered",
+    [
+        ("lanjing", [2, 3, 1]),
+        ("lj", [2, 3, 1]),
+        ("蓝,鲸", [2, 1, 3]),
+        ("蓝，鲸", [4]),
+        ("lan，jing", [4]),
+        ("l，j", [4]),
+        ("蓝鲸", []),
+    ],
+)
+def test_phonetic_search_ignores_ascii_commas_only_in_the_reading(directory, query_text, ordered):
+    rows, _, _ = directory
+    for pk, name in enumerate(("蓝,鲸服务", "蓝,鲸", ",,蓝,鲸,", "蓝，鲸"), 1):
+        rows[pk] = space(pk, name)
+    result = query(query=query_text, page_size=10)
+    assert [r["id"] for r in result["items"]] == ordered
+
+
+def test_latin_text_with_other_unicode_punctuation_keeps_literal_search(directory):
+    rows, search, _ = directory
+    rows[1] = space(1, "build v1。2")
+    assert query(query="v1。2")["items"] == [rows[1]]
+    assert all(not call.kwargs["search_pinyin"] for call in search.call_args_list)
+
+
 @pytest.mark.parametrize("version", [(5, 7), (8, 0)])
 @pytest.mark.parametrize("exact", [False, True])
 def test_legacy_mysql_keeps_complete_phonetic_candidates(mocker, version, exact):
@@ -376,7 +403,8 @@ def test_legacy_mysql_keeps_complete_phonetic_candidates(mocker, version, exact)
     assert ("USING utf8mb4) COLLATE utf8mb4_bin REGEXP %s" in sql) == (version >= (8, 0))
     assert ("LOCATE" in sql) != exact
     assert ("LOWER(s.space_name) = %s" in sql) == exact
-    assert ("LEFT(s.space_name, 1)" in sql and "RIGHT(s.space_name, 1)" in sql) == exact
+    assert ("CHAR_LENGTH(REPLACE(s.space_name, ',', ''))" in sql) == exact
+    assert ("TRIM(LEADING ',' FROM s.space_name)" in sql and "TRIM(TRAILING ',' FROM s.space_name)" in sql) == exact
     assert result == [(4, "bkci", "project", "蓝鲸", "", "研发项目")]
 
 

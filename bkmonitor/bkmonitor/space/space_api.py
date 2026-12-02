@@ -391,9 +391,15 @@ class InjectSpaceApi(space_api.AbstractSpaceApi):
         phonetic_params = []
         if search_pinyin:
             if exact:
-                # Every ASCII-only exact reading has at least one character per source character.
-                # The phonetic keys are only produced for non-ASCII names.
-                phonetic.extend(["CHAR_LENGTH(s.space_name) <= %s", "LENGTH(s.space_name) > CHAR_LENGTH(s.space_name)"])
+                # The selector's syllable separator discards literal ASCII commas in phonetic keys.
+                # Check the byte first so the length filter only rebuilds names that contain it.
+                phonetic.extend(
+                    [
+                        "IF(INSTR(BINARY s.space_name, ','), CHAR_LENGTH(REPLACE(s.space_name, ',', '')), "
+                        "CHAR_LENGTH(s.space_name)) <= %s",
+                        "LENGTH(s.space_name) > CHAR_LENGTH(s.space_name)",
+                    ]
+                )
                 phonetic_params.append(len(text_filter))
             connection = connections["monitor_api"]
             bounded = space_uids or (biz_ids is not None and len(biz_ids) <= 500)
@@ -411,7 +417,10 @@ class InjectSpaceApi(space_api.AbstractSpaceApi):
                 # Exact readings must start and end in the corresponding source characters.
                 # For substrings the two rarest letters may occur anywhere in the name.
                 anchors = (
-                    [("LEFT(s.space_name, 1)", text_filter[:1]), ("RIGHT(s.space_name, 1)", text_filter[-1:])]
+                    [
+                        ("LEFT(TRIM(LEADING ',' FROM s.space_name), 1)", text_filter[:1]),
+                        ("RIGHT(TRIM(TRAILING ',' FROM s.space_name), 1)", text_filter[-1:]),
+                    ]
                     if exact
                     else [("s.space_name", text_filter)]
                 )

@@ -75,7 +75,7 @@ def _match_rank(pk, kind, sid, name, code, type_name, query, search_pinyin):
     if search_pinyin and not name.isascii():
         # Cache Chinese text runs, so numbered or suffixed names share the same conversion.
         pieces = [
-            _pinyin_part(part) if not part.isascii() else (part.lower(),) * 4
+            _pinyin_part(part) if not part.isascii() else (part.lower().replace(",", ""),) * 4
             for part in re.findall(r"[^\x00-\x7f]+|[\x00-\x7f]+", name)
         ]
         keys.extend("".join(reading) for reading in zip(*pieces))
@@ -117,7 +117,7 @@ def search_space_page(tenant, username, params, access, *, external=False, names
     type_names = SpaceApi.read_space_page_types()
     scanned = 0
     items = []
-    search_pinyin = query.isascii() and any("a" <= character <= "z" for character in query)
+    search_pinyin = query.replace("，", "").isascii() and any("a" <= char <= "z" for char in query)
     requested_id = query[1:] if not cursor and re.fullmatch(r"#[1-9][0-9]{0,18}", query) else None
     promoted_id = None
     if pending and pending[-1] == PROMOTED_ID_MARKER:
