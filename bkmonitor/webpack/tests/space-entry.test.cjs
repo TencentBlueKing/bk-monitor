@@ -74,7 +74,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     'monitor-common/utils/global-feature-map': { isAidevEmbed: () => true },
     './store/store': { default: store }, './store/modules/app': { useAppStore: () => pinia },
     './store/modules/authority': { useAuthorityStore: () => ({}) }, './router/router': { default: {} },
-    './open-telemetry': { initOpenTelemetry() {} }, 'monitor-common/utils/iframe-bridge': { initIframeBroadcast() {} },
+    './rum-web': { initRumWeb() {} }, 'monitor-common/utils/iframe-bridge': { initIframeBroadcast() {} },
     './i18n/dayjs': { updateTimezone() {} },
     './common/user-display-name': { userDisplayNameConfigure() {} },
     'monitor-pc/common/user-display-name': { userDisplayNameConfigure() {} },
