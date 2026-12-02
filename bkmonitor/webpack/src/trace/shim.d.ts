@@ -35,8 +35,14 @@ import type { querySpaceDirectory } from 'monitor-common/utils/space-directory';
 import type { Vue3WewebData } from 'monitor-pc/types/weweb/weweb';
 import type { HTMLAttributes, ReservedProps } from 'vue/dist/vue.d.ts';
 
+interface TenantContext {
+  bk_tenant_id?: string;
+  // 多租户用户中心是否开启
+  enable_multi_tenant_mode?: boolean;
+}
+
 declare global {
-  interface Window {
+  interface Window extends TenantContext {
     __BK_WEWEB_DATA__?: Vue3WewebData;
     __POWERED_BY_BK_WEWEB__?: boolean;
     /*
@@ -55,7 +61,6 @@ declare global {
     bk_incident_saas_host: string;
     bk_log_search_url: string;
     bk_nodeman_host: string;
-    bk_tenant_id?: string;
     bk_url: string;
     bkchat_manage_url: string;
     bklogsearch_host: string;
@@ -65,8 +70,6 @@ declare global {
     enable_apm_profiling: boolean;
     enable_cmdb_level?: boolean;
     enable_create_chat_group?: boolean;
-    // 多租户用户中心是否开启
-    enable_multi_tenant_mode?: boolean;
     FEATURE_TOGGLE?: Record<string, 'off' | 'on'>;
     graph_watermark: boolean;
     i18n: typeof i18n.global;
