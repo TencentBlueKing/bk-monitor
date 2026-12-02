@@ -29,6 +29,7 @@ import { Select, Tag } from 'bkui-vue';
 import { incidentValidateQueryString } from 'monitor-api/modules/incident';
 import { type TranslateResult, useI18n } from 'vue-i18n';
 
+import { useAppStore } from '../../../store/modules/app';
 import { SPACE_TYPE_MAP } from '../../common/constant';
 import FilterSearchInput from './filter-search-input';
 
@@ -73,6 +74,7 @@ export default defineComponent({
   },
   emits: ['search', 'changeSpace'],
   setup(props, { emit }) {
+    const store = useAppStore();
     const incidentDetail = inject<Ref<IIncident>>('incidentDetail');
     const { t } = useI18n();
     const spaceFilter = ref<number[]>([]);
@@ -123,8 +125,8 @@ export default defineComponent({
       return (current_snapshot?.bk_biz_ids || []).map(item => item.bk_biz_id);
     });
     const spaceDataList = computed(() => {
-      const list = (window.space_list || []).filter(item => currentBizList.value.includes(item.bk_biz_id));
-      return getSpaceList(list || []);
+      const ids = new Set(currentBizList.value);
+      return getSpaceList(store.bizList.filter(item => ids.has(item.bk_biz_id)));
     });
     const changeSpace = (space: string) => {
       isErr.value = !space.length;
