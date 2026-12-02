@@ -29,7 +29,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import {
   DIRECTORY_SPACE_TYPES,
-  getSpaceSearchRank,
+  searchLocalSpaceRows,
   SpaceDirectoryMenu,
   supportsSpaceDirectoryPages,
 } from 'monitor-common/utils/space-directory';
@@ -125,7 +125,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
 
   bizListFilter = [];
 
-  generalList: IListItem[] = [];
+  generalList: readonly ISpaceItem[] = [];
   pagination: {
     count: number;
     current: number;
@@ -149,7 +149,9 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
   @Watch('excludeIds')
   @Watch('bizList')
   refreshOpenList() {
-    if (this.showBizList) this.bizListFilter = this.getBizListFilter();
+    if (!this.showBizList) return;
+    if (!this.paged && this.keyword.trim()) void this.refreshLocalSearch(++this.searchVersion);
+    else this.bizListFilter = this.getBizListFilter();
   }
   get spaceTypeIdList() {
     const spaceTypeMap: Record<string, any> = {};
@@ -198,7 +200,30 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
       if (this.showBizList) void this.loadDirectory();
       return;
     }
-    this.bizListFilter = this.getBizListFilter();
+    void this.refreshLocalSearch(version);
+  }
+
+  async refreshLocalSearch(version: number) {
+    if (this.keyword.trim()) {
+      this.waitingForSearch = true;
+      this.bizListFilter = [];
+      const current = () => this.showBizList && version === this.searchVersion;
+      const rows = await searchLocalSpaceRows(
+        this.bizList,
+        { query: this.keyword, type: this.searchTypeId },
+        {
+          current,
+          excludeIds: this.excludeIds,
+        }
+      );
+      if (!current()) return;
+      this.generalList = Object.freeze(rows);
+      this.setPaginationData(true);
+      this.bizListFilter = rows.length ? [{ id: 'general', name: '', children: this.pagination.data }] : [];
+    } else {
+      this.bizListFilter = this.getBizListFilter();
+    }
+    this.waitingForSearch = false;
   }
 
   @Emit('change')
@@ -207,35 +232,34 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
     return id;
   }
 
+  toListItem(item: ISpaceItem): IListItem {
+    const tags = [{ id: item.space_type_id, name: item.type_name, type: item.space_type_id as ETagsType }];
+    if (item.space_type_id === 'bkci' && item.space_code) {
+      tags.push({ id: 'bcs', name: this.$tc('容器项目'), type: ETagsType.BCS });
+    }
+    return { ...item, name: item.space_name.replace(/\[.*?\]/, ''), tags };
+  }
+
   getBizListFilter() {
     const keyword = this.keyword.trim().toLowerCase();
-    const exact: IListItem[] = [];
-    const general: IListItem[] = [];
+    const general: ISpaceItem[] = [];
     const sticky: IListItem[] = [];
     const common = new Map<number, IListItem>();
     for (const item of this.paged ? this.pages.items : this.bizList) {
       if (this.excludeIds.includes(item.bk_biz_id)) continue;
       if (this.searchTypeId === 'bcs' && !(item.space_type_id === 'bkci' && item.space_code)) continue;
       if (this.searchTypeId && this.searchTypeId !== 'bcs' && this.searchTypeId !== item.space_type_id) continue;
-      // 分页响应已按相关度排序，也支持与本地词库不同的读音。
-      const rank = keyword && !this.paged ? getSpaceSearchRank(item, keyword) : 1;
-      if (rank === null) continue;
-      const tags = [{ id: item.space_type_id, name: item.type_name, type: item.space_type_id as ETagsType }];
-      if (item.space_type_id === 'bkci' && item.space_code) {
-        tags.push({ id: 'bcs', name: this.$tc('容器项目'), type: ETagsType.BCS });
-      }
-      const row: IListItem = { ...item, name: item.space_name.replace(/\[.*?\]/, ''), tags };
       if (keyword) {
-        (rank === 0 ? exact : general).push(row);
+        general.push(item);
       } else if (this.stickyList.includes(item.space_uid)) {
-        sticky.push(row);
+        sticky.push(this.toListItem(item));
       } else if (this.isShowCommon && this.commonListIds.includes(item.id)) {
-        common.set(item.id, row);
+        common.set(item.id, this.toListItem(item));
       } else {
-        general.push(row);
+        general.push(item);
       }
     }
-    this.generalList = exact.length ? exact.concat(general) : general;
+    this.generalList = general;
     this.setPaginationData(true);
     const groups: IListItem[] = [];
     if (sticky.length) groups.push({ id: null, name: this.$tc('置顶'), children: sticky });
@@ -249,7 +273,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
 
   setPaginationData(isInit = false) {
     if (this.paged) {
-      this.pagination.data = this.generalList;
+      this.pagination.data = this.generalList.map(item => this.toListItem(item));
       this.pagination.count = this.pagination.data.length;
       return;
     }
@@ -257,7 +281,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
     this.pagination.count = showData.length;
     if (isInit) {
       this.pagination.current = 1;
-      this.pagination.data = showData.slice(0, this.pagination.limit);
+      this.pagination.data = showData.slice(0, this.pagination.limit).map(item => this.toListItem(item));
     } else {
       if (this.pagination.current * this.pagination.limit < this.pagination.count) {
         this.pagination.current += 1;
@@ -265,7 +289,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
           (this.pagination.current - 1) * this.pagination.limit,
           this.pagination.current * this.pagination.limit
         );
-        this.pagination.data.push(...temp);
+        this.pagination.data.push(...temp.map(item => this.toListItem(item)));
       }
     }
   }
@@ -313,7 +337,7 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
       void this.loadDirectory();
       return;
     }
-    this.bizListFilter = this.getBizListFilter();
+    void this.refreshLocalSearch(this.searchVersion);
   }
 
   handleScroll(event) {

@@ -76,7 +76,15 @@ function fixture(api, isSuperUser = false) {
     '../../common/constant': { SPACE_FIRST_CODE_COLOR_MAP: { default: {} }, SPACE_TYPE_MAP: { default: {} } },
     './utils': { SPACE_TYPE_MAP: { default: {} } },
   };
-  const get = file => load(file, deps, win, (callback, delay) => timers.push({ callback, delay }));
+  const get = file =>
+    load(
+      file,
+      deps,
+      win,
+      file === 'monitor-common/utils/space-directory.ts'
+        ? setTimeout
+        : (callback, delay) => timers.push({ callback, delay })
+    );
   deps['monitor-common/utils/space-directory'] = get('monitor-common/utils/space-directory.ts');
   const List = get('monitor-pc/components/biz-select/list.tsx');
   deps['../biz-select/list'] = deps['./list'] = List;
@@ -559,12 +567,13 @@ test('a delayed blur from the previous popup cannot hide a newly opened dashboar
   assert.equal(hides, 0);
 });
 
-test('a local dashboard menu ranks visible labels and clears the old keyboard target during debounce', () => {
+test('a local dashboard menu ranks visible labels and clears the old keyboard target during debounce', async () => {
   const d = fixture(() => page()).dashboard();
   d.select.remote = false;
   d.select.bizList = [
     space(101),
     space(7, '工单 #100'),
+    space(8, '#10'),
     space(10),
     { ...space(-10, 'other'), space_type_id: 'bkci', space_id: 'project', space_uid: 'bkci__project' },
   ].map(row => ({ ...row, id: row.bk_biz_id }));
@@ -573,10 +582,33 @@ test('a local dashboard menu ranks visible labels and clears the old keyboard ta
   d.enter();
   assert.deepEqual(d.selected, []);
   d.flush();
-  assert.deepEqual(d.groups(), [['', [10, 101, 7]]]);
+  await tick();
+  assert.deepEqual(d.groups(), [['', [10, 101, 7, 8]]]);
   d.type('#10');
   d.flush();
-  assert.deepEqual(d.groups(), [['', [10, 7]]]);
+  await tick();
+  assert.deepEqual(d.groups(), [['', [10, 8, 7]]]);
+});
+
+test('a local dashboard drops the pending ranking when its next input has a different exact business', async t => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => (clock += 8));
+  const d = fixture(() => page()).dashboard();
+  d.select.remote = false;
+  d.select.bizList = [
+    ...Array.from({ length: 512 }, (_, n) => space(1000 + n, '#10 example')),
+    space(10),
+    space(20),
+  ].map(row => ({ ...row, id: row.bk_biz_id }));
+  d.open();
+  d.type('#10');
+  const old = d.select.refreshLocalSearch(d.select.searchVersion);
+  d.type('#20');
+  await d.select.refreshLocalSearch(d.select.searchVersion);
+  await old;
+  assert.deepEqual(d.groups(), [['', [20]]]);
+  d.enter();
+  assert.deepEqual(d.selected, [20]);
 });
 
 test('a failed dashboard menu retries and route, business and pin changes invalidate completed rows', async () => {

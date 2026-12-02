@@ -63,9 +63,9 @@ test('a navigation menu retries partial and failed pages and expires them on ide
 
 test('legacy directory pages rank the visible business ID before prefixes and match literal hash names', async () => {
   const h = setup(), pager = new h.directory.SpaceDirectoryPager();
-  const rows = [space(101), space(-10, 'unrelated'), space(7, '工单 #100'), space(10), space(110)];
+  const rows = [space(101), space(-10, 'unrelated'), space(7, '工单 #100'), space(6, '#10'), space(10), space(110)];
   Object.assign(rows[1], { space_id: 'project', space_type_id: 'bkci', space_uid: 'bkci__project' });
-  for (const [key, expected] of [['10', [10, 101, 7, 110]], ['#10', [10, 7]], ['-10', [-10]], ['bkci__project', [-10]]]) {
+  for (const [key, expected] of [['10', [10, 101, 7, 6, 110]], ['#10', [10, 6, 7]], ['-10', [-10]], ['bkci__project', [-10]]]) {
     const first = pager.reset({ query: key, pageSize: 1 });
     h.normal.at(-1).resolve(rows);
     await first;
@@ -73,6 +73,38 @@ test('legacy directory pages rank the visible business ID before prefixes and ma
     assert.deepEqual(ids(pager), expected, key);
   }
   assert.equal(h.normal.length, 4);
+});
+
+test('a new child searches with its own reader when a scoped host only supports the older ranking', async () => {
+  const calls = [];
+  const hostQuery = Object.assign(async options => {
+    calls.push(options);
+    return { items: [space(101)], nextCursor: null };
+  }, { supportsScopedLegacyPages: true });
+  const app = setup({ rawWindow: { querySpaceDirectory: hostQuery, space_list_page_supported: true } });
+  const pager = new app.directory.SpaceDirectoryPager();
+  await pager.reset();
+  const first = pager.reset({ query: '#10' });
+  assert.equal(calls.length, 1);
+  assert.equal(app.normal.length, 1);
+  app.normal[0].resolve([space(101, '#10'), space(10)]);
+  await first;
+  assert.deepEqual(ids(pager), [10, 101]);
+});
+
+test('a large legacy search lets pending input run before reporting a late exact result', async t => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock += 8);
+  const h = setup(), pager = new h.directory.SpaceDirectoryPager();
+  const rows = Array.from({ length: 10000 }, (_, n) => space(100000 + n, '#10 slow'));
+  rows.push(space(10));
+  const search = pager.reset({ query: '#10', pageSize: 1 });
+  let inputHandled = false;
+  setTimeout(() => { inputHandled = true; }, 0);
+  h.normal[0].resolve(rows);
+  await search;
+  assert.equal(inputHandled, true);
+  assert.deepEqual(ids(pager), [10]);
 });
 
 test('a child rechecks permissions with its own API when the host can return a completed legacy reply', async () => {

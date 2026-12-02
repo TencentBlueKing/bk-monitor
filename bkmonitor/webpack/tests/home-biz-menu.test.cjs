@@ -131,17 +131,19 @@ test('a new business context does not reuse the previous Add business directory'
   assert.deepEqual(f.ids(), [81]);
 });
 
-test('a complete local menu ranks the displayed business ID and pinyin across default groups', () => {
+test('a complete local menu ranks the displayed business ID and pinyin across default groups', async () => {
   const data = [
     makeRow(27, '北京项目'), makeRow(7, '北京'), makeRow(77, '备用'),
+    makeRow(8, '#7'),
     { ...makeRow(-7, '外部'), space_type_id: 'bkci', space_id: 'project-x', space_uid: 'bkci__project-x' },
   ];
   Object.assign(data[0], { py_text: 'beijingxiangmu', pyf_text: 'bjxm' });
   Object.assign(data[1], { py_text: 'beijing', pyf_text: 'bj' });
   const f = fixture({ remote: false, bizList: data, stickyList: [data[0].space_uid] });
   f.open();
-  for (const [query, expected] of [['bj', [7, 27]], ['BEIJING', [7, 27]], ['7', [7, 27, 77]], ['#7', [7]], ['-7', [-7]], ['project-x', [-7]]]) {
+  for (const [query, expected] of [['bj', [7, 27]], ['BEIJING', [7, 27]], ['7', [7, 27, 77, 8]], ['#7', [7, 8]], ['-7', [-7]], ['project-x', [-7]]]) {
     f.vm.handleBizSearch(query);
+    await tick();
     assert.deepEqual(f.ids(), expected, query);
   }
   assert.equal(f.normal.length, 0);

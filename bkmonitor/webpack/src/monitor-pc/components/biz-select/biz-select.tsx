@@ -29,6 +29,7 @@ import { Component as tsc } from 'vue-tsx-support';
 import {
   DIRECTORY_SPACE_TYPES,
   getSpaceSearchRank,
+  searchLocalSpaceRows,
   SpaceDirectoryMenu,
   supportsSpaceDirectoryPages,
 } from 'monitor-common/utils/space-directory';
@@ -187,7 +188,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   bizListFilter: IListItem[] = [];
 
   /* 当前过滤后的普通列表（存原始引用，分页时再物化） */
-  generalList: ISpaceItem[] = [];
+  generalList: readonly ISpaceItem[] = [];
   pagination: {
     count: number;
     current: number;
@@ -218,7 +219,9 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
   @Watch('bizList')
   refreshOpenList() {
-    if (this.popoverRef?.instance?.state?.isVisible) this.bizListFilter = this.getBizListFilter();
+    if (!this.popoverRef?.instance?.state?.isVisible) return;
+    if (!this.paged && this.keyword.trim()) void this.refreshLocalSearch(++this.searchVersion);
+    else this.bizListFilter = this.getBizListFilter();
   }
   get spaceTypeIdList() {
     const spaceTypeMap: Record<string, any> = {};
@@ -326,11 +329,25 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       if (this.showBizList) void this.loadDirectory();
       return;
     }
-    this.waitingForSearch = false;
-    this.bizListFilter = this.getBizListFilter();
-    if (this.showBizList) {
-      this.resetHighlight(false);
+    void this.refreshLocalSearch(version);
+  }
+
+  async refreshLocalSearch(version: number) {
+    if (this.keyword.trim()) {
+      this.bizListFilter = [];
+      this.highlightId = null;
+      this.waitingForSearch = true;
+      const current = () => this.showBizList && version === this.searchVersion;
+      const rows = await searchLocalSpaceRows(this.bizList, this.directoryOptions, { current });
+      if (!current()) return;
+      this.generalList = Object.freeze(rows);
+      this.setPaginationData(true);
+      this.bizListFilter = rows.length ? [{ id: 'general', name: '', children: this.pagination.data }] : [];
+    } else {
+      this.bizListFilter = this.getBizListFilter();
     }
+    this.waitingForSearch = false;
+    this.resetHighlight(false);
   }
 
   @Emit('change')
@@ -377,7 +394,6 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     const stickySet = new Set(this.stickyList);
     const commonSet = this.isShowCommon ? new Set(this.commonListIds) : null;
     const commonRows = new Map<number, ISpaceItem>();
-    const exactRows: ISpaceItem[] = [];
     const generalRows: ISpaceItem[] = [];
 
     // 外部授权页只为管理员在列表首位提供“全部”；该选项由页面定义，不在空间目录内。
@@ -395,9 +411,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       // 无关键字时跳过字符串匹配（空串 indexOf 恒真，会误触发全量 toLocaleLowerCase）
       if (keyword) {
         // 远端已经按匹配度排序；置顶、常用仅在浏览目录时分组。
-        const rank = this.paged && item !== allOption ? 1 : getSpaceSearchRank(item, keyword);
-        if (rank === 0) exactRows.push(item);
-        if (rank === 1) generalRows.push(item);
+        if (item !== allOption || getSpaceSearchRank(item, keyword) !== null) generalRows.push(item);
       } else if (stickySet.has(item.space_uid)) {
         stickyList.children.push(this.toListItem(item));
       } else if (commonSet?.has(item.id)) {
@@ -407,7 +421,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       }
     }
     // general 仅存原始引用，分页时再物化
-    this.generalList = exactRows.length ? exactRows.concat(generalRows) : generalRows;
+    this.generalList = generalRows;
     for (const id of this.commonListIds) {
       const item = commonRows.get(id);
       if (item) commonList.children.push(this.toListItem(item));
@@ -541,8 +555,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       void this.loadDirectory();
       return;
     }
-    this.bizListFilter = this.getBizListFilter();
-    this.resetHighlight(false);
+    void this.refreshLocalSearch(this.searchVersion);
   }
 
   isSameBizId(a: null | number | string, b: null | number | string) {
