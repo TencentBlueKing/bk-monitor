@@ -29,3 +29,6 @@ django:
         NAME: test_bk-monitor-base
         CHARSET: utf8
         COLLATION: utf8_general_ci
+    old_monitor_saas:
+      engine: django.db.backends.sqlite3
+      name: ":memory:"
