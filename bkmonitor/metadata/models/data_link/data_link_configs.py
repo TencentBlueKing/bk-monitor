@@ -44,6 +44,7 @@ class DataLinkResourceConfigBase(models.Model):
         (DataLinkKind.VMSTORAGEBINDING.value, "存储配置"),
         (DataLinkKind.SURREALDBBINDING.value, "SurrealDB绑定"),
         (DataLinkKind.DATABUS.value, "清洗任务"),
+        (DataLinkKind.FLOW.value, "计算流程"),
         (DataLinkKind.SINK.value, "清洗配置"),
         (DataLinkKind.CONDITIONALSINK.value, "过滤条件"),
         (DataLinkKind.BASEREPORTSINK.value, "基础采集清洗配置"),
@@ -237,6 +238,17 @@ class ResultTableConfig(DataLinkResourceConfigBase):
             render_params=render_params,
             err_msg_prefix="compose bkdata es table_id config",
         )
+
+
+class FlowConfig(DataLinkResourceConfigBase):
+    """BKBase Flow 的本地归属；完整配置通过 component_config 实时读取。"""
+
+    kind = DataLinkKind.FLOW.value
+
+    class Meta:
+        verbose_name = "Flow配置"
+        verbose_name_plural = verbose_name
+        unique_together = (("bk_tenant_id", "namespace", "name"),)
 
 
 class ChannelBindingConfig(DataLinkResourceConfigBase):
@@ -1874,6 +1886,7 @@ COMPONENT_CLASS_MAP: dict[str, type[DataLinkResourceConfigBase]] = {
     DataLinkKind.DORISBINDING.value: DorisStorageBindingConfig,
     DataLinkKind.SURREALDBBINDING.value: SurrealDBBindingConfig,
     DataLinkKind.DATABUS.value: DataBusConfig,
+    DataLinkKind.FLOW.value: FlowConfig,
     DataLinkKind.CONDITIONALSINK.value: ConditionalSinkConfig,
     DataLinkKind.BASEREPORTSINK.value: BasereportSinkConfig,
     DataLinkKind.LOGCLUSTERINGSINK.value: LogClusteringSinkConfig,

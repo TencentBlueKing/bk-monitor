@@ -119,6 +119,7 @@ DATALINK_DETAIL_KIND_ORDER = [
     "DataId",
     "ResultTable",
     "ChannelBinding",
+    "Flow",
     "VmStorageBinding",
     "ElasticSearchBinding",
     "DorisBinding",

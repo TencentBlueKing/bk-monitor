@@ -654,7 +654,7 @@ class QueryDataLinkMetadataResource(Resource):
             label="VM结果表ID", required=False, allow_null=True, allow_blank=True
         )
         component_name = serializers.CharField(
-            label="V4 BKBase 资源名 {namespace}-{name}", required=False, allow_null=True, allow_blank=True
+            label="V4 BKBase 资源名 namespace/name 或 namespace-name", required=False, allow_null=True, allow_blank=True
         )
 
         def validate(self, attrs):
@@ -806,10 +806,24 @@ class QueryDataLinkMetadataResource(Resource):
             targets.append(DataLinkMetadataTarget(vm_rec.bk_tenant_id, int(dsrt.bk_data_id), vm_rec.result_table_id))
         return targets
 
+    @staticmethod
+    def _bkbase_component_models():
+        return (
+            models.DataIdConfig,
+            models.ResultTableConfig,
+            models.ChannelBindingConfig,
+            models.FlowConfig,
+            models.VMStorageBindingConfig,
+            models.ESStorageBindingConfig,
+            models.DorisStorageBindingConfig,
+            models.DataBusConfig,
+            models.ConditionalSinkConfig,
+        )
+
     def _resolve_by_component_name(self, bk_tenant_id: str, component_name: str) -> list[DataLinkMetadataTarget]:
         """V4 BKBase 资源名反查 (DataLink-first + ``*Config`` fallback).
 
-        格式 ``{namespace}-{name}``:
+        支持完整资源名 ``namespace/name`` 及原有的 ``{namespace}-{name}`` 格式:
             - ``bklog-bklog_301_xxx``   → ns=bklog, name=bklog_301_xxx
             - ``bkmonitor-bkm_xxx``     → ns=bkmonitor, name=bkm_xxx
             - 无 ns 前缀                  → 跨 {bkmonitor, bklog} 都试
@@ -819,7 +833,10 @@ class QueryDataLinkMetadataResource(Resource):
             Step 2: fallback 扫 7 个 ``*Config`` (按 ``name=name``), 命中拿 ``data_link_name`` 回 Step 1
             Step 3: 展开 ``link.table_ids[]`` 为 ``(bk_data_id, table_id)`` 列表
         """
-        if "-" in component_name:
+        if "/" in component_name:
+            namespace, name = component_name.split("/", 1)
+            namespaces = [namespace]
+        elif "-" in component_name:
             prefix, _, suffix = component_name.partition("-")
             if prefix in ("bkmonitor", "bklog"):
                 namespaces, name = [prefix], suffix
@@ -830,17 +847,6 @@ class QueryDataLinkMetadataResource(Resource):
 
         if not name:
             return []
-
-        config_models = (
-            models.DataIdConfig,
-            models.ResultTableConfig,
-            models.ChannelBindingConfig,
-            models.VMStorageBindingConfig,
-            models.ESStorageBindingConfig,
-            models.DorisStorageBindingConfig,
-            models.DataBusConfig,
-            models.ConditionalSinkConfig,
-        )
 
         def _targets_from_links(links: list[Any]) -> list[DataLinkMetadataTarget]:
             targets: list[DataLinkMetadataTarget] = []
@@ -854,8 +860,15 @@ class QueryDataLinkMetadataResource(Resource):
                 )
             return targets
 
-        for ns in namespaces:
-            links = list(models.DataLink.objects.filter(namespace=ns, data_link_name=name))
+        candidates = [(ns, name) for ns in namespaces]
+        if name == component_name and "-" in name:
+            namespace, short_name = name.split("-", 1)
+            candidates.append((namespace, short_name))
+        for ns, name in candidates:
+            scope = {"namespace": ns}
+            if "/" in component_name or ns not in ("bkmonitor", "bklog"):
+                scope["bk_tenant_id"] = bk_tenant_id
+            links = list(models.DataLink.objects.filter(**scope, data_link_name=name))
             if len(links) > 1:
                 logger.warning(
                     "QueryDataLinkMetadataResource: component_name %s matched multiple DataLink tenants: %s",
@@ -867,9 +880,9 @@ class QueryDataLinkMetadataResource(Resource):
                 return direct_targets
 
             fallback_targets: list[DataLinkMetadataTarget] = []
-            for cfg_cls in config_models:
+            for cfg_cls in self._bkbase_component_models():
                 try:
-                    configs = list(cfg_cls.objects.filter(namespace=ns, name=name))
+                    configs = list(cfg_cls.objects.filter(**scope, name=name))
                 except Exception as e:  # pylint: disable=broad-except
                     logger.warning("scan %s for component_name failed: %s", cfg_cls.__name__, e)
                     continue
@@ -884,9 +897,7 @@ class QueryDataLinkMetadataResource(Resource):
                     if not getattr(cfg, "data_link_name", None):
                         continue
                     links = list(
-                        models.DataLink.objects.filter(
-                            bk_tenant_id=cfg.bk_tenant_id, namespace=ns, data_link_name=cfg.data_link_name
-                        )
+                        models.DataLink.objects.filter(bk_tenant_id=cfg.bk_tenant_id, data_link_name=cfg.data_link_name)
                     )
                     if len(links) > 1:
                         logger.warning(
@@ -944,11 +955,10 @@ class QueryDataLinkMetadataResource(Resource):
             vm_records.setdefault(vm.result_table_id, []).append(vm)
 
         # ---- V4 链路 ----
-        bkbase_rts = {
-            br.monitor_table_id: br
-            for br in models.BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id__in=table_ids)
-        }
-        data_link_names = list({br.data_link_name for br in bkbase_rts.values() if br.data_link_name})
+        bkbase_records = list(
+            models.BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id__in=table_ids)
+        )
+        data_link_names = {br.data_link_name for br in bkbase_records if br.data_link_name}
         data_links = (
             {
                 dl.data_link_name: dl
@@ -957,6 +967,15 @@ class QueryDataLinkMetadataResource(Resource):
             if data_link_names
             else {}
         )
+        # 尾采与普通直写可能关联同一张 RT，按 DataID 区分已回填的尾采。
+        tail_sampling_rts = {}
+        bkbase_rts = {}
+        for br in bkbase_records:
+            link = data_links.get(br.data_link_name)
+            if link and link.data_link_strategy == models.DataLink.BK_APM_TAIL_SAMPLING:
+                tail_sampling_rts[(link.bk_data_id, br.monitor_table_id)] = br
+            else:
+                bkbase_rts[br.monitor_table_id] = br
         databus_configs = {}
         if data_link_names:
             for dc in models.DataBusConfig.objects.filter(
@@ -969,23 +988,13 @@ class QueryDataLinkMetadataResource(Resource):
         # 组件清单: 扫全部受管 *Config, 按 data_link_name group
         components_by_link: dict[str, list[dict[str, Any]]] = {}
         if data_link_names:
-            v4_config_models = (
-                (models.DataIdConfig, "DataId"),
-                (models.ResultTableConfig, "ResultTable"),
-                (models.ChannelBindingConfig, "ChannelBinding"),
-                (models.VMStorageBindingConfig, "VmStorageBinding"),
-                (models.ESStorageBindingConfig, "ElasticSearchBinding"),
-                (models.DorisStorageBindingConfig, "DorisBinding"),
-                (models.DataBusConfig, "Databus"),
-                (models.ConditionalSinkConfig, "ConditionalSink"),
-            )
-            for cfg_cls, kind in v4_config_models:
+            for cfg_cls in self._bkbase_component_models():
                 try:
                     qs = cfg_cls.objects.filter(bk_tenant_id=bk_tenant_id, data_link_name__in=data_link_names)
                     for cfg in qs:
                         components_by_link.setdefault(cfg.data_link_name, []).append(
                             {
-                                "kind": kind,
+                                "kind": cfg.kind,
                                 "name": getattr(cfg, "name", None),
                                 "namespace": getattr(cfg, "namespace", None),
                                 "data_link_name": cfg.data_link_name,
@@ -1091,6 +1100,7 @@ class QueryDataLinkMetadataResource(Resource):
             "kafka_storages": kafka_storages,
             "vm_records": vm_records,
             "bkbase_rts": bkbase_rts,
+            "tail_sampling_rts": tail_sampling_rts,
             "data_links": data_links,
             "databus_configs": databus_configs,
             "components_by_link": components_by_link,
@@ -1143,20 +1153,28 @@ class QueryDataLinkMetadataResource(Resource):
     # Block builders
     # ============================================================
 
+    @staticmethod
+    def _get_v4_record(ds: Any, table_id: str, ctx: dict[str, Any]):
+        tail_record = ctx.get("tail_sampling_rts", {}).get((ds.bk_data_id, table_id))
+        if tail_record:
+            return tail_record
+        if ds.created_from == DataIdCreatedFromSystem.BKDATA.value:
+            return ctx["bkbase_rts"].get(table_id)
+        return None
+
     def _build_identity_block(self, ds: Any, rt: Any, ctx: dict[str, Any]) -> dict[str, Any]:
-        is_v4 = ds.created_from == DataIdCreatedFromSystem.BKDATA.value
+        br = self._get_v4_record(ds, rt.table_id, ctx)
+        is_v4 = ds.created_from == DataIdCreatedFromSystem.BKDATA.value or br is not None
         data_link_strategy = None
         bkbase_namespace = None
         has_conditional_sink = False
-        if is_v4:
-            br = ctx["bkbase_rts"].get(rt.table_id)
-            if br and br.data_link_name:
-                dl = ctx["data_links"].get(br.data_link_name)
-                if dl:
-                    data_link_strategy = getattr(dl, "data_link_strategy", None) or None
-                    bkbase_namespace = getattr(dl, "namespace", None) or None
-                comps = ctx["components_by_link"].get(br.data_link_name, [])
-                has_conditional_sink = any(c.get("kind") == "ConditionalSink" for c in comps)
+        if br and br.data_link_name:
+            dl = ctx["data_links"].get(br.data_link_name)
+            if dl:
+                data_link_strategy = getattr(dl, "data_link_strategy", None) or None
+                bkbase_namespace = getattr(dl, "namespace", None) or None
+            comps = ctx["components_by_link"].get(br.data_link_name, [])
+            has_conditional_sink = any(c.get("kind") == "ConditionalSink" for c in comps)
 
         return {
             "id": rt.id,
@@ -1283,9 +1301,7 @@ class QueryDataLinkMetadataResource(Resource):
             "bkbase_rt_name": None,
             "bkbase_components": None,
         }
-        if ds.created_from != DataIdCreatedFromSystem.BKDATA.value:
-            return out
-        br = ctx["bkbase_rts"].get(table_id)
+        br = self._get_v4_record(ds, table_id, ctx)
         if not br:
             return out
 
@@ -1492,7 +1508,7 @@ class QueryDataLinkMetadataResource(Resource):
         for vm in vms:
             if vm.bk_base_data_id:
                 return vm.bk_base_data_id
-        if ds.created_from == DataIdCreatedFromSystem.BKDATA.value:
+        if ds.created_from == DataIdCreatedFromSystem.BKDATA.value or self._get_v4_record(ds, table_id, ctx):
             return data_id
         return None
 
