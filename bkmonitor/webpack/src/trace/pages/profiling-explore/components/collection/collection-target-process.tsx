@@ -94,9 +94,7 @@ export default defineComponent({
           </span>
           <div class='collection-target-process-actions'>
             {this.hostLoading ? (
-              <div role='status'>
-                <CollectionInlineLoading />
-              </div>
+              <CollectionInlineLoading />
             ) : (
               <Button
                 class='collection-target-process-toggle'

@@ -37,7 +37,11 @@ export default defineComponent({
   },
   render() {
     return (
-      <div class='collection-inline-loading'>
+      <div
+        class='collection-inline-loading'
+        aria-live='polite'
+        role='status'
+      >
         <Loading
           aria-hidden='true'
           mode='spin'
@@ -45,6 +49,7 @@ export default defineComponent({
           theme='primary'
           loading
         />
+        <span class='collection-inline-loading-label'>{this.t('加载中...')}</span>
       </div>
     );
   },
