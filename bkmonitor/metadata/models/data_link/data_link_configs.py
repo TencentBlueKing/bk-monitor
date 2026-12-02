@@ -241,9 +241,12 @@ class ResultTableConfig(DataLinkResourceConfigBase):
 
 
 class FlowConfig(DataLinkResourceConfigBase):
-    """BKBase Flow 的本地归属；完整配置通过 component_config 实时读取。"""
+    """BKBase Flow 的归属和可检索的输入输出，完整声明通过 component_config 读取。"""
 
     kind = DataLinkKind.FLOW.value
+    alias = models.CharField("Flow 别名", max_length=100, blank=True, default="")
+    input_result_tables = models.JSONField("输入 BKBase 结果表引用", default=list, blank=True)
+    output_table_ids = models.JSONField("计算节点输出的 BKBase 结果表 ID", default=list, blank=True)
 
     class Meta:
         verbose_name = "Flow配置"

@@ -114,3 +114,54 @@ def test_registered_tail_flow_uses_its_own_namespace(mocker):
     flow.refresh_from_db()
     assert (record.status, flow.status, other.status) == ("Ok", "Ok", "Failed")
     assert DataLinkKind.get_choice_value(flow.kind) == "flows"
+
+
+def test_flow_search_fields_follow_bkbase_declaration(mocker):
+    component = {"name": "flow_v3_1", "namespace": "project", "bk_biz_id": 2, "status": "Ok"}
+    flow = models.FlowConfig.objects.create(**component, bk_tenant_id="system")
+    models.FlowConfig.objects.create(**component, bk_tenant_id="other_tenant")
+    models.FlowConfig.objects.create(**{**component, "namespace": "other_project"}, bk_tenant_id="system")
+    source = {"kind": "ResultTable", "tenant": "default", "namespace": "biz", "name": "input"}
+    static_source = {**source, "namespace": "other_biz", "name": "lookup"}
+    spec = {
+        "alias": "application_sampling",
+        "nodes": [
+            {"kind": "StreamSourceNode", "data": source},
+            {"kind": "StreamStaticSource", "data": static_source},
+            {"kind": "FlinkCodeNode", "data": None, "output": "2_sampled"},
+            {"kind": "SplitNode", "output": ["2_first", "2_second"]},
+            {"kind": "EsStorageNode", "data": {**source, "name": "materialized_output"}},
+        ],
+    }
+
+    def listed(bk_tenant_id, namespace, kind):
+        declaration = (
+            spec
+            if namespace == "project"
+            else {"nodes": [{"kind": "StreamSourceNode", "data": {**source, "namespace": "other_biz"}}]}
+        )
+        return [{"metadata": {"name": flow.name}, "spec": declaration, "status": {"phase": "Ok"}}]
+
+    mocker.patch("metadata.task.bkbase.api.bk_login.list_tenant", return_value=[])
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=listed)
+    _reconcile_data_link_components()
+
+    def search(keyword):
+        return datalink.list_components({"bk_tenant_id": "system", "kind": "Flow", "search": keyword})["data"]["items"]
+
+    for keyword in ("cation_samp", "biz/input", "lookup", "2_sampled", "2_second"):
+        items = search(keyword)
+        assert [(item["bk_tenant_id"], item["namespace"]) for item in items] == [("system", "project")]
+        assert items[0]["alias"] == "application_sampling"
+        assert items[0]["input_result_tables"] == [source, static_source]
+        assert items[0]["output_table_ids"] == ["2_sampled", "2_first", "2_second"]
+    assert {item["namespace"] for item in search("input")} == {"project", "other_project"}
+    for keyword in ("biz/lookup", "materialized_output", "2_sampl"):
+        assert search(keyword) == []
+
+    spec.clear()
+    spec["nodes"] = []
+    _reconcile_data_link_components()
+    flow.refresh_from_db()
+    assert (flow.alias, flow.input_result_tables, flow.output_table_ids) == ("", [], [])
+    assert search("2_sampled") == []
