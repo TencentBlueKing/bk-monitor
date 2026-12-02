@@ -36,7 +36,6 @@ import {
   rewriteOriginText,
   toAbsoluteUrl,
 } from './mock-base-url.mjs';
-import { mockSource } from '../e2e-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCH = path.resolve(HERE, '..');
@@ -134,7 +133,7 @@ function sceneId(entry) {
 
 function resolveOutDir(cliOut, entry) {
   if (cliOut) return path.isAbsolute(cliOut) ? cliOut : path.resolve(WEB, cliOut);
-  return path.join(mockSource(), sceneId(entry));
+  return path.join(ARCH, 'mock', sceneId(entry));
 }
 
 function isApiRequest(url, resourceType) {

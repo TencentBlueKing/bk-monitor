@@ -24,10 +24,8 @@ import { fileURLToPath } from 'node:url';
 
 import { parseCaseYaml } from '../../../node_modules/@aafe/agent-runtime/src/testing/e2e/yaml.js';
 
-import { casesDir } from '../e2e-source.mjs';
-
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CASES_DIR = casesDir();
+const CASES_DIR = path.resolve(HERE, '../cases');
 
 export const DEFAULT_TASK = {
   id: 'retrieve-16176-e2e',
@@ -57,35 +55,18 @@ export function isDetailCase(id) {
   return /D$/.test(caseModule(id));
 }
 
-async function readYamlCases(casesDir) {
+export async function listYamlCases(casesDir = CASES_DIR) {
   const names = (await readdir(casesDir)).filter((name) => name.endsWith('.yaml') || name.endsWith('.yml'));
   const cases = [];
   for (const name of names) {
     const file = path.join(casesDir, name);
-    const text = await readFile(file, 'utf8');
-    const parsed = parseCaseYaml(text);
+    const parsed = parseCaseYaml(await readFile(file, 'utf8'));
     if (!parsed.id) continue;
-    const scene = text.match(/^scene:\s*['"]?([^'"\n#]+)['"]?\s*$/m);
-    if (scene && !parsed.scene) parsed.scene = scene[1].trim();
     parsed.file = file;
     parsed.module = caseModule(parsed.id);
     cases.push(parsed);
   }
-  return cases;
-}
-
-export async function listYamlCases(casesDir = CASES_DIR) {
-  const byId = new Map();
-  for (const item of await readYamlCases(casesDir)) byId.set(item.id, item);
-  const localDir = path.resolve(HERE, '../cases');
-  if (localDir !== path.resolve(casesDir)) {
-    try {
-      for (const item of await readYamlCases(localDir)) byId.set(item.id, item);
-    } catch {
-      // 仓库内 cases 目录不存在时只使用 GLOBAL_SMOKE。
-    }
-  }
-  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return cases.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export function applySceneEntry(entryPath, scene) {
@@ -95,11 +76,7 @@ export function applySceneEntry(entryPath, scene) {
   const sceneQuery = new URLSearchParams(entry.query || {});
   if (raw.includes('/retrieve')) {
     const pathName = entry.path || '/retrieve/16176';
-    const merged = new URLSearchParams(rawQuery);
-    for (const [key, value] of sceneQuery.entries()) {
-      if (!merged.has(key)) merged.set(key, value);
-    }
-    const search = merged.toString();
+    const search = sceneQuery.toString();
     return search ? `${pathName}?${search}` : pathName;
   }
   if (raw.includes('/manage') || raw === '/template-manage' || raw.startsWith('/template-manage')) {
@@ -128,7 +105,6 @@ export function selectMockCases(allCases, options = {}) {
     const id = String(item.id || '').toUpperCase();
     if (ids.size) return ids.has(id);
     if (excludeIds.has(id)) return false;
-    if (item.scene && task.scene && item.scene !== task.scene) return false;
     const entry = String(item.entry?.path || item.entry || '');
     if (entryIncludes.length && !entryIncludes.some((item) => entry.includes(item))) return false;
     if (modules.size && !modules.has(caseBaseModule(item.id))) return false;

@@ -1,0 +1,68 @@
+{
+  "method": "POST",
+  "url": "/api/v1/frontend_event/report/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/frontend_event/report/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 06:17:14 GMT",
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Language, Cookie, Accept-Encoding",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9fc3hb-166179168",
+    "connection": "close",
+    "access-control-allow-credentials": "true",
+    "referrer-policy": "same-origin",
+    "allow": "POST, OPTIONS",
+    "access-control-allow-origin": "{{baseUrl}}",
+    "content-length": "88",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "referer": "{{baseUrl}}",
+      "traceparent": "00-5ca6a0378bfa10a6ed97ef0e217df57d-10ae998598729a02-01",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "content-type": "application/json",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": {
+      "event_name": "用户运营数据",
+      "event_content": "基于前端路由的运营数据上报",
+      "target": "bk_log",
+      "timestamp": 1789885034079,
+      "dimensions": {
+        "space_id": "bkcc__5000140",
+        "space_name": "demo",
+        "user_name": "israelli",
+        "version": "v3",
+        "is_error": false,
+        "exception_msg": "",
+        "first_page": 1,
+        "action": "request",
+        "trigger_source": "retrieve_query"
+      }
+    }
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "code": "200",
+      "result": "true",
+      "message": ""
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T06:17:14.376Z"
+}

@@ -1,0 +1,1706 @@
+{
+  "method": "GET",
+  "url": "/api/v1/meta/globals/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/meta/globals/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 06:17:09 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9fc00d-157522894",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-49e1a1c8b67dc8c54fe27c19aa680b7d-ee411625dd8e615f-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "BACKEND_VERSION": "",
+      "category": [
+        {
+          "id": "hosts",
+          "name": "主机&云平台",
+          "children": [
+            {
+              "id": "host_process",
+              "name": "进程",
+              "children": []
+            },
+            {
+              "id": "os",
+              "name": "操作系统",
+              "children": []
+            },
+            {
+              "id": "host_device",
+              "name": "主机设备",
+              "children": []
+            },
+            {
+              "id": "kubernetes",
+              "name": "Kubernetes",
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "services",
+          "name": "服务",
+          "children": [
+            {
+              "id": "service_module",
+              "name": "服务模块",
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "applications",
+          "name": "应用",
+          "children": [
+            {
+              "id": "application_check",
+              "name": "业务应用",
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "others",
+          "name": "其他",
+          "children": [
+            {
+              "id": "other_rt",
+              "name": "其他",
+              "children": []
+            }
+          ]
+        }
+      ],
+      "collector_scenario": [
+        {
+          "id": "row",
+          "name": "行日志文件",
+          "is_active": true
+        },
+        {
+          "id": "section",
+          "name": "段日志文件",
+          "is_active": true
+        },
+        {
+          "id": "wineventlog",
+          "name": "win event日志",
+          "is_active": true
+        },
+        {
+          "id": "redis_slowlog",
+          "name": "Redis慢日志",
+          "is_active": false
+        },
+        {
+          "id": "syslog",
+          "name": "Syslog Server",
+          "is_active": false
+        },
+        {
+          "id": "kafka",
+          "name": "KAFKA",
+          "is_active": false
+        },
+        {
+          "id": "client",
+          "name": "客户端日志",
+          "is_active": false
+        }
+      ],
+      "data_delimiter": [
+        {
+          "id": "|",
+          "name": "竖线(|)"
+        },
+        {
+          "id": ",",
+          "name": "逗号(,)"
+        },
+        {
+          "id": "`",
+          "name": "反引号(`)"
+        },
+        {
+          "id": " ",
+          "name": "空格"
+        },
+        {
+          "id": ";",
+          "name": "分号(;)"
+        },
+        {
+          "id": "\t",
+          "name": "制表符(\\t)"
+        }
+      ],
+      "data_encoding": [
+        {
+          "id": "UTF-8",
+          "name": "UTF-8"
+        },
+        {
+          "id": "GBK",
+          "name": "GBK"
+        },
+        {
+          "id": "GB18030",
+          "name": "GB18030"
+        },
+        {
+          "id": "BIG5",
+          "name": "BIG5"
+        },
+        {
+          "id": "ISO8859-6E",
+          "name": "ISO8859-6E"
+        },
+        {
+          "id": "ISO8859-6I",
+          "name": "ISO8859-6I"
+        },
+        {
+          "id": "ISO8859-8E",
+          "name": "ISO8859-8E"
+        },
+        {
+          "id": "ISO8859-8I",
+          "name": "ISO8859-8I"
+        },
+        {
+          "id": "ISO8859-1",
+          "name": "ISO8859-1"
+        },
+        {
+          "id": "ISO8859-2",
+          "name": "ISO8859-2"
+        },
+        {
+          "id": "ISO8859-3",
+          "name": "ISO8859-3"
+        },
+        {
+          "id": "ISO8859-4",
+          "name": "ISO8859-4"
+        },
+        {
+          "id": "ISO8859-5",
+          "name": "ISO8859-5"
+        },
+        {
+          "id": "ISO8859-6",
+          "name": "ISO8859-6"
+        },
+        {
+          "id": "ISO8859-7",
+          "name": "ISO8859-7"
+        },
+        {
+          "id": "ISO8859-8",
+          "name": "ISO8859-8"
+        },
+        {
+          "id": "ISO8859-9",
+          "name": "ISO8859-9"
+        },
+        {
+          "id": "ISO8859-10",
+          "name": "ISO8859-10"
+        },
+        {
+          "id": "ISO8859-13",
+          "name": "ISO8859-13"
+        },
+        {
+          "id": "ISO8859-14",
+          "name": "ISO8859-14"
+        },
+        {
+          "id": "ISO8859-15",
+          "name": "ISO8859-15"
+        },
+        {
+          "id": "ISO8859-16",
+          "name": "ISO8859-16"
+        },
+        {
+          "id": "CP437",
+          "name": "CP437"
+        },
+        {
+          "id": "CP850",
+          "name": "CP850"
+        },
+        {
+          "id": "CP852",
+          "name": "CP852"
+        },
+        {
+          "id": "CP855",
+          "name": "CP855"
+        },
+        {
+          "id": "CP858",
+          "name": "CP858"
+        },
+        {
+          "id": "CP860",
+          "name": "CP860"
+        },
+        {
+          "id": "CP862",
+          "name": "CP862"
+        },
+        {
+          "id": "CP863",
+          "name": "CP863"
+        },
+        {
+          "id": "CP865",
+          "name": "CP865"
+        },
+        {
+          "id": "CP866",
+          "name": "CP866"
+        },
+        {
+          "id": "EBCDIC-037",
+          "name": "EBCDIC-037"
+        },
+        {
+          "id": "EBCDIC-1040",
+          "name": "EBCDIC-1040"
+        },
+        {
+          "id": "EBCDIC-1047",
+          "name": "EBCDIC-1047"
+        },
+        {
+          "id": "KOI8R",
+          "name": "KOI8R"
+        },
+        {
+          "id": "KOI8U",
+          "name": "KOI8U"
+        },
+        {
+          "id": "MACINTOSH",
+          "name": "MACINTOSH"
+        },
+        {
+          "id": "MACINTOSH-CYRILLIC",
+          "name": "MACINTOSH-CYRILLIC"
+        },
+        {
+          "id": "WINDOWS1250",
+          "name": "WINDOWS1250"
+        },
+        {
+          "id": "WINDOWS1251",
+          "name": "WINDOWS1251"
+        },
+        {
+          "id": "WINDOWS1252",
+          "name": "WINDOWS1252"
+        },
+        {
+          "id": "WINDOWS1253",
+          "name": "WINDOWS1253"
+        },
+        {
+          "id": "WINDOWS1254",
+          "name": "WINDOWS1254"
+        },
+        {
+          "id": "WINDOWS1255",
+          "name": "WINDOWS1255"
+        },
+        {
+          "id": "WINDOWS1256",
+          "name": "WINDOWS1256"
+        },
+        {
+          "id": "WINDOWS1257",
+          "name": "WINDOWS1257"
+        },
+        {
+          "id": "WINDOWS1258",
+          "name": "WINDOWS1258"
+        },
+        {
+          "id": "WINDOWS874",
+          "name": "WINDOWS874"
+        },
+        {
+          "id": "UTF-16-BOM",
+          "name": "UTF-16-BOM"
+        },
+        {
+          "id": "UTF-16BE-BOM",
+          "name": "UTF-16BE-BOM"
+        },
+        {
+          "id": "UTF-16LE-BOM",
+          "name": "UTF-16LE-BOM"
+        }
+      ],
+      "IAM_V1_COMPATIBLE": false,
+      "SAAS_VERSION": "",
+      "storage_duration_time": [
+        {
+          "id": "1",
+          "name": "1天",
+          "default": false
+        },
+        {
+          "id": "3",
+          "name": "3天",
+          "default": false
+        },
+        {
+          "id": "7",
+          "name": "7天",
+          "default": true
+        },
+        {
+          "id": "14",
+          "name": "14天",
+          "default": false
+        },
+        {
+          "id": "30",
+          "name": "30天",
+          "default": false
+        }
+      ],
+      "etl_config": [
+        {
+          "id": "bk_log_json",
+          "name": "JSON"
+        },
+        {
+          "id": "bk_log_delimiter",
+          "name": "分隔符"
+        },
+        {
+          "id": "bk_log_regexp",
+          "name": "正则表达式"
+        }
+      ],
+      "field_data_type": [
+        {
+          "id": "string",
+          "name": "string"
+        },
+        {
+          "id": "int",
+          "name": "int"
+        },
+        {
+          "id": "long",
+          "name": "long"
+        },
+        {
+          "id": "double",
+          "name": "double"
+        },
+        {
+          "id": "object",
+          "name": "object"
+        },
+        {
+          "id": "nested",
+          "name": "nested"
+        },
+        {
+          "id": "flattened",
+          "name": "flattened"
+        }
+      ],
+      "field_date_format": [
+        {
+          "id": "yyyy-MM-dd HH:mm:ss",
+          "name": "YYYY-MM-DD HH:mm:ss",
+          "description": "2006-01-02 15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyy-MM-dd HH:mm:ss,SSS",
+          "name": "YYYY-MM-DD HH:mm:ss,SSS",
+          "description": "2006-01-02 15:04:05,000",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyy-MM-dd HH:mm:ss.SSS",
+          "name": "YYYY-MM-DD HH:mm:ss.SSS",
+          "description": "2006-01-02 15:04:05.000",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyy-MM-dd HH:mm:ss.SSSSSS",
+          "name": "YYYY-MM-DD HH:mm:ss.SSSSSS",
+          "description": "2006-01-02 15:04:05.000000",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs"
+        },
+        {
+          "id": "yyyy-MM-dd+HH:mm:ss",
+          "name": "YYYY-MM-DD+HH:mm:ss",
+          "description": "2006-01-02+15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "MM/dd/yyyy HH:mm:ss",
+          "name": "MM/DD/YYYY HH:mm:ss",
+          "description": "01/02/2006 15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyyMMddHHmmss",
+          "name": "YYYYMMDDHHmmss",
+          "description": "20060102150405",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyyMMdd HHmmss",
+          "name": "YYYYMMDD HHmmss",
+          "description": "20060102 150405",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyyMMdd HHmmss.SSS",
+          "name": "YYYYMMDD HHmmss.SSS",
+          "description": "20060102 150405.000",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "dd/MMM/yyyy:HH:mm:ss",
+          "name": "DD/MMM/YYYY:HH:mm:ss",
+          "description": "02/Jan/2006:15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "dd/MMM/yyyy:HH:mm:ssZ",
+          "name": "DD/MMM/YYYY:HH:mm:ssZ",
+          "description": "02/Jan/2006:15:04:05-0700",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "dd/MMM/yyyy:HH:mm:ss Z",
+          "name": "DD/MMM/YYYY:HH:mm:ss Z",
+          "description": "02/Jan/2006:15:04:05 -0700",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "dd/MMM/yyyy:HH:mm:ssZZ",
+          "name": "DD/MMM/YYYY:HH:mm:ssZZ",
+          "description": "02/Jan/2006:15:04:05-07:00",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "dd/MMM/yyyy:HH:mm:ss ZZ",
+          "name": "DD/MMM/YYYY:HH:mm:ss ZZ",
+          "description": "02/Jan/2006:15:04:05 -07:00",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "rfc3339",
+          "name": "rfc3339",
+          "description": "2006-01-02T15:04:05Z07:00",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "date_hour_minute_second",
+          "name": "YYYY-MM-DDTHH:mm:ss",
+          "description": "2006-01-02T15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "date_hour_minute_second_millis",
+          "name": "YYYY-MM-DDTHH:mm:ss.SSS",
+          "description": "2006-01-02T15:04:05.000",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "basic_date_time_no_millis",
+          "name": "YYYYMMDDTHHmmssZ",
+          "description": "20060102T150405-0700",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "basic_date_time_micros",
+          "name": "YYYYMMDDTHHmmss.SSSSSSZ",
+          "description": "20060102T150405.000000-0700",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs"
+        },
+        {
+          "id": "strict_date_time",
+          "name": "YYYY-MM-DDTHH:mm:ss.SSSZ",
+          "description": "2006-01-02T15:04:05.000-07:00",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "YYYY-MM-DDTHH:mm:ss.SSSSSSZ",
+          "name": "YYYY-MM-DDTHH:mm:ss.SSSSSSZ",
+          "description": "2006-01-02T15:04:05.000000Z",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs"
+        },
+        {
+          "id": "ISO8601",
+          "name": "ISO8601",
+          "description": "2006-01-02T15:04:05.000-0700",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "strict_date_time_no_millis",
+          "name": "YYYY-MM-DDTHH:mm:ssZ",
+          "description": "2006-01-02T15:04:05-0700",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "strict_date_time_micros",
+          "name": "YYYY-MM-DDTHH:mm:ss.SSSSSSZZ",
+          "description": "2006-01-02T15:04:05.000000-07:00",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs"
+        },
+        {
+          "id": "epoch_micros",
+          "name": "epoch_micros",
+          "description": "1136185445000000",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs"
+        },
+        {
+          "id": "epoch_millis",
+          "name": "epoch_millis",
+          "description": "1136185445000",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "epoch_second",
+          "name": "epoch_second",
+          "description": "1136185445",
+          "es_format": "epoch_millis",
+          "es_type": "date"
+        },
+        {
+          "id": "yyyy-MM-ddTHH:mm:ss.SSSZ",
+          "name": "YYYY-MM-DDTHH:mm:ss.SSSz",
+          "description": "2006-01-02T15:04:05.000-0700",
+          "es_format": "epoch_millis",
+          "es_type": "date",
+          "timestamp_unit": "ms",
+          "is_custom": true
+        },
+        {
+          "id": "YYYY.MM.dd-HH:mm:ss.SSSSSS",
+          "name": "YYYY.MM.dd-HH:mm:ss.SSSSSS",
+          "description": "2006.01.02-15:04:05.000000",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs",
+          "is_custom": true
+        },
+        {
+          "id": "YYYY.MM.dd-HH.mm.ss:SSSSSS",
+          "name": "YYYY.MM.dd-HH.mm.ss:SSSSSS",
+          "description": "2006.01.02-15.04.05:000000",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs",
+          "is_custom": true
+        },
+        {
+          "id": "YYYYMMdd HH:mm:ss.SSSSSS",
+          "name": "YYYYMMdd HH:mm:ss.SSSSSS",
+          "description": "20060102 15:04:05.000000",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs",
+          "is_custom": true
+        },
+        {
+          "id": "YYYY/MM/DD HH:mm:ss",
+          "name": "YYYY/MM/DD HH:mm:ss",
+          "description": "2006/01/02 15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date",
+          "timestamp_unit": "s",
+          "is_custom": true
+        },
+        {
+          "id": "YYYY-MM-DDTHH:mm:ss.SSSSSSSSSZZ",
+          "name": "YYYY-MM-DDTHH:mm:ss.SSSSSSSSSZZ",
+          "description": "2006-01-02T15:04:05.999999999Z07:00",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "ns",
+          "is_custom": true
+        },
+        {
+          "id": "YYYYMMdd HH:mm:ss",
+          "name": "YYYYMMdd HH:mm:ss",
+          "description": "20060102 15:04:05",
+          "es_format": "epoch_millis",
+          "es_type": "date",
+          "timestamp_unit": "s",
+          "is_custom": true
+        },
+        {
+          "id": "yy-MM-dd HH:mm:ss.SSSSSS",
+          "name": "YY-MM-DD HH:mm:ss.SSSSSS",
+          "description": "06-01-02 15:04:05.000000",
+          "es_format": "strict_date_optional_time_nanos",
+          "es_type": "date_nanos",
+          "timestamp_unit": "µs",
+          "is_custom": true
+        },
+        {
+          "id": "YYYY.MM.dd-HH.mm.ss:SSS",
+          "name": "YYYY.MM.dd-HH.mm.ss:SSS",
+          "description": "2006.01.02-15.04.05:000",
+          "es_format": "epoch_millis",
+          "es_type": "date",
+          "timestamp_unit": "ms",
+          "is_custom": true
+        }
+      ],
+      "field_built_in": [
+        {
+          "id": "server",
+          "name": "server"
+        },
+        {
+          "id": "repo",
+          "name": "repo"
+        },
+        {
+          "id": "view",
+          "name": "view"
+        },
+        {
+          "id": "tagkey",
+          "name": "tagkey"
+        },
+        {
+          "id": "illegal",
+          "name": "illegal"
+        },
+        {
+          "id": "eof",
+          "name": "eof"
+        },
+        {
+          "id": "ws",
+          "name": "ws"
+        },
+        {
+          "id": "ident",
+          "name": "ident"
+        },
+        {
+          "id": "boundparam",
+          "name": "boundparam"
+        },
+        {
+          "id": "number",
+          "name": "number"
+        },
+        {
+          "id": "integer",
+          "name": "integer"
+        },
+        {
+          "id": "durationval",
+          "name": "durationval"
+        },
+        {
+          "id": "string",
+          "name": "string"
+        },
+        {
+          "id": "badstring",
+          "name": "badstring"
+        },
+        {
+          "id": "badescape",
+          "name": "badescape"
+        },
+        {
+          "id": "true",
+          "name": "true"
+        },
+        {
+          "id": "false",
+          "name": "false"
+        },
+        {
+          "id": "regex",
+          "name": "regex"
+        },
+        {
+          "id": "badregex",
+          "name": "badregex"
+        },
+        {
+          "id": "add",
+          "name": "add"
+        },
+        {
+          "id": "sub",
+          "name": "sub"
+        },
+        {
+          "id": "mul",
+          "name": "mul"
+        },
+        {
+          "id": "div",
+          "name": "div"
+        },
+        {
+          "id": "and",
+          "name": "and"
+        },
+        {
+          "id": "or",
+          "name": "or"
+        },
+        {
+          "id": "eq",
+          "name": "eq"
+        },
+        {
+          "id": "neq",
+          "name": "neq"
+        },
+        {
+          "id": "eqregex",
+          "name": "eqregex"
+        },
+        {
+          "id": "neqregex",
+          "name": "neqregex"
+        },
+        {
+          "id": "lt",
+          "name": "lt"
+        },
+        {
+          "id": "lte",
+          "name": "lte"
+        },
+        {
+          "id": "gt",
+          "name": "gt"
+        },
+        {
+          "id": "gte",
+          "name": "gte"
+        },
+        {
+          "id": "lparen",
+          "name": "lparen"
+        },
+        {
+          "id": "rparen",
+          "name": "rparen"
+        },
+        {
+          "id": "comma",
+          "name": "comma"
+        },
+        {
+          "id": "colon",
+          "name": "colon"
+        },
+        {
+          "id": "doublecolon",
+          "name": "doublecolon"
+        },
+        {
+          "id": "semicolon",
+          "name": "semicolon"
+        },
+        {
+          "id": "dot",
+          "name": "dot"
+        },
+        {
+          "id": "all",
+          "name": "all"
+        },
+        {
+          "id": "alter",
+          "name": "alter"
+        },
+        {
+          "id": "any",
+          "name": "any"
+        },
+        {
+          "id": "as",
+          "name": "as"
+        },
+        {
+          "id": "asc",
+          "name": "asc"
+        },
+        {
+          "id": "begin",
+          "name": "begin"
+        },
+        {
+          "id": "by",
+          "name": "by"
+        },
+        {
+          "id": "create",
+          "name": "create"
+        },
+        {
+          "id": "continuous",
+          "name": "continuous"
+        },
+        {
+          "id": "database",
+          "name": "database"
+        },
+        {
+          "id": "databases",
+          "name": "databases"
+        },
+        {
+          "id": "default",
+          "name": "default"
+        },
+        {
+          "id": "delete",
+          "name": "delete"
+        },
+        {
+          "id": "desc",
+          "name": "desc"
+        },
+        {
+          "id": "destinations",
+          "name": "destinations"
+        },
+        {
+          "id": "diagnostics",
+          "name": "diagnostics"
+        },
+        {
+          "id": "distinct",
+          "name": "distinct"
+        },
+        {
+          "id": "drop",
+          "name": "drop"
+        },
+        {
+          "id": "duration",
+          "name": "duration"
+        },
+        {
+          "id": "end",
+          "name": "end"
+        },
+        {
+          "id": "every",
+          "name": "every"
+        },
+        {
+          "id": "exists",
+          "name": "exists"
+        },
+        {
+          "id": "explain",
+          "name": "explain"
+        },
+        {
+          "id": "field",
+          "name": "field"
+        },
+        {
+          "id": "for",
+          "name": "for"
+        },
+        {
+          "id": "from",
+          "name": "from"
+        },
+        {
+          "id": "group",
+          "name": "group"
+        },
+        {
+          "id": "groups",
+          "name": "groups"
+        },
+        {
+          "id": "if",
+          "name": "if"
+        },
+        {
+          "id": "in",
+          "name": "in"
+        },
+        {
+          "id": "inf",
+          "name": "inf"
+        },
+        {
+          "id": "insert",
+          "name": "insert"
+        },
+        {
+          "id": "into",
+          "name": "into"
+        },
+        {
+          "id": "key",
+          "name": "key"
+        },
+        {
+          "id": "keys",
+          "name": "keys"
+        },
+        {
+          "id": "kill",
+          "name": "kill"
+        },
+        {
+          "id": "limit",
+          "name": "limit"
+        },
+        {
+          "id": "measurement",
+          "name": "measurement"
+        },
+        {
+          "id": "measurements",
+          "name": "measurements"
+        },
+        {
+          "id": "name",
+          "name": "name"
+        },
+        {
+          "id": "not",
+          "name": "not"
+        },
+        {
+          "id": "offset",
+          "name": "offset"
+        },
+        {
+          "id": "on",
+          "name": "on"
+        },
+        {
+          "id": "order",
+          "name": "order"
+        },
+        {
+          "id": "password",
+          "name": "password"
+        },
+        {
+          "id": "policy",
+          "name": "policy"
+        },
+        {
+          "id": "policies",
+          "name": "policies"
+        },
+        {
+          "id": "privileges",
+          "name": "privileges"
+        },
+        {
+          "id": "queries",
+          "name": "queries"
+        },
+        {
+          "id": "query",
+          "name": "query"
+        },
+        {
+          "id": "read",
+          "name": "read"
+        },
+        {
+          "id": "replication",
+          "name": "replication"
+        },
+        {
+          "id": "resample",
+          "name": "resample"
+        },
+        {
+          "id": "retention",
+          "name": "retention"
+        },
+        {
+          "id": "revoke",
+          "name": "revoke"
+        },
+        {
+          "id": "select",
+          "name": "select"
+        },
+        {
+          "id": "series",
+          "name": "series"
+        },
+        {
+          "id": "set",
+          "name": "set"
+        },
+        {
+          "id": "show",
+          "name": "show"
+        },
+        {
+          "id": "shard",
+          "name": "shard"
+        },
+        {
+          "id": "shards",
+          "name": "shards"
+        },
+        {
+          "id": "slimit",
+          "name": "slimit"
+        },
+        {
+          "id": "soffset",
+          "name": "soffset"
+        },
+        {
+          "id": "stats",
+          "name": "stats"
+        },
+        {
+          "id": "subscription",
+          "name": "subscription"
+        },
+        {
+          "id": "subscriptions",
+          "name": "subscriptions"
+        },
+        {
+          "id": "tag",
+          "name": "tag"
+        },
+        {
+          "id": "to",
+          "name": "to"
+        },
+        {
+          "id": "time",
+          "name": "time"
+        },
+        {
+          "id": "values",
+          "name": "values"
+        },
+        {
+          "id": "where",
+          "name": "where"
+        },
+        {
+          "id": "with",
+          "name": "with"
+        },
+        {
+          "id": "write",
+          "name": "write"
+        },
+        {
+          "id": "timestamp",
+          "name": "timestamp"
+        },
+        {
+          "id": "time",
+          "name": "time"
+        },
+        {
+          "id": "bk_biz_id",
+          "name": "bk_biz_id"
+        },
+        {
+          "id": "bk_host_id",
+          "name": "bk_host_id"
+        },
+        {
+          "id": "ip",
+          "name": "ip"
+        },
+        {
+          "id": "plat_id",
+          "name": "plat_id"
+        },
+        {
+          "id": "bk_cloud_id",
+          "name": "bk_cloud_id"
+        },
+        {
+          "id": "cloud_id",
+          "name": "cloud_id"
+        },
+        {
+          "id": "company_id",
+          "name": "company_id"
+        },
+        {
+          "id": "bk_supplier_id",
+          "name": "bk_supplier_id"
+        },
+        {
+          "id": "bk_cmdb_level_name",
+          "name": "bk_cmdb_level_name"
+        },
+        {
+          "id": "bk_cmdb_level_id",
+          "name": "bk_cmdb_level_id"
+        },
+        {
+          "id": "cloudid",
+          "name": "cloudid"
+        },
+        {
+          "id": "serverip",
+          "name": "serverip"
+        },
+        {
+          "id": "path",
+          "name": "path"
+        },
+        {
+          "id": "gseindex",
+          "name": "gseindex"
+        },
+        {
+          "id": "iterationindex",
+          "name": "iterationindex"
+        },
+        {
+          "id": "__ext",
+          "name": "__ext"
+        },
+        {
+          "id": "__ext_json",
+          "name": "__ext_json"
+        },
+        {
+          "id": "__parse_failure",
+          "name": "__parse_failure"
+        },
+        {
+          "id": "log",
+          "name": "log"
+        },
+        {
+          "id": "dteventtimestamp",
+          "name": "dteventtimestamp"
+        },
+        {
+          "id": "dteventtimestampnanos",
+          "name": "dteventtimestampnanos"
+        },
+        {
+          "id": "datetime",
+          "name": "datetime"
+        },
+        {
+          "id": "filename",
+          "name": "filename"
+        },
+        {
+          "id": "items",
+          "name": "items"
+        },
+        {
+          "id": "utctime",
+          "name": "utctime"
+        },
+        {
+          "id": "signature",
+          "name": "signature"
+        },
+        {
+          "id": "__dist_01",
+          "name": "__dist_01"
+        },
+        {
+          "id": "__dist_03",
+          "name": "__dist_03"
+        },
+        {
+          "id": "__dist_05",
+          "name": "__dist_05"
+        },
+        {
+          "id": "__dist_07",
+          "name": "__dist_07"
+        },
+        {
+          "id": "__dist_09",
+          "name": "__dist_09"
+        },
+        {
+          "id": "__shard_key__",
+          "name": "__shard_key__"
+        },
+        {
+          "id": "__unique_key__",
+          "name": "__unique_key__"
+        },
+        {
+          "id": "wineventapi",
+          "name": "wineventapi"
+        },
+        {
+          "id": "wineventactivityid",
+          "name": "wineventactivityid"
+        },
+        {
+          "id": "wineventchannel",
+          "name": "wineventchannel"
+        },
+        {
+          "id": "wineventrecordid",
+          "name": "wineventrecordid"
+        },
+        {
+          "id": "wineventrelatedactivityid",
+          "name": "wineventrelatedactivityid"
+        },
+        {
+          "id": "wineventopcode",
+          "name": "wineventopcode"
+        },
+        {
+          "id": "wineventdata",
+          "name": "wineventdata"
+        },
+        {
+          "id": "wineventid",
+          "name": "wineventid"
+        },
+        {
+          "id": "wineventkeywords",
+          "name": "wineventkeywords"
+        },
+        {
+          "id": "wineventprocesspid",
+          "name": "wineventprocesspid"
+        },
+        {
+          "id": "wineventproviderguid",
+          "name": "wineventproviderguid"
+        },
+        {
+          "id": "wineventtask",
+          "name": "wineventtask"
+        },
+        {
+          "id": "wineventuserdata",
+          "name": "wineventuserdata"
+        },
+        {
+          "id": "wineventuserdomain",
+          "name": "wineventuserdomain"
+        },
+        {
+          "id": "wineventuseridentifier",
+          "name": "wineventuseridentifier"
+        },
+        {
+          "id": "wineventusername",
+          "name": "wineventusername"
+        },
+        {
+          "id": "wineventusertype",
+          "name": "wineventusertype"
+        },
+        {
+          "id": "wineventversion",
+          "name": "wineventversion"
+        },
+        {
+          "id": "wineventprocessthreadid",
+          "name": "wineventprocessthreadid"
+        },
+        {
+          "id": "wineventcomputername",
+          "name": "wineventcomputername"
+        },
+        {
+          "id": "wineventlevel",
+          "name": "wineventlevel"
+        },
+        {
+          "id": "wineventtimecreated",
+          "name": "wineventtimecreated"
+        },
+        {
+          "id": "i",
+          "name": "i"
+        },
+        {
+          "id": "d",
+          "name": "d"
+        },
+        {
+          "id": "e",
+          "name": "e"
+        }
+      ],
+      "time_zone": [
+        {
+          "id": -12,
+          "name": "UTC-12:00",
+          "default": false
+        },
+        {
+          "id": -11,
+          "name": "UTC-11:00",
+          "default": false
+        },
+        {
+          "id": -10,
+          "name": "UTC-10:00",
+          "default": false
+        },
+        {
+          "id": -9,
+          "name": "UTC-09:00",
+          "default": false
+        },
+        {
+          "id": -8,
+          "name": "UTC-08:00",
+          "default": false
+        },
+        {
+          "id": -7,
+          "name": "UTC-07:00",
+          "default": false
+        },
+        {
+          "id": -6,
+          "name": "UTC-06:00",
+          "default": false
+        },
+        {
+          "id": -5,
+          "name": "UTC-05:00",
+          "default": false
+        },
+        {
+          "id": -4,
+          "name": "UTC-04:00",
+          "default": false
+        },
+        {
+          "id": -3,
+          "name": "UTC-03:00",
+          "default": false
+        },
+        {
+          "id": -2,
+          "name": "UTC-02:00",
+          "default": false
+        },
+        {
+          "id": -1,
+          "name": "UTC-01:00",
+          "default": false
+        },
+        {
+          "id": 0,
+          "name": "UTC+00:00",
+          "default": false
+        },
+        {
+          "id": 1,
+          "name": "UTC+01:00",
+          "default": false
+        },
+        {
+          "id": 2,
+          "name": "UTC+02:00",
+          "default": false
+        },
+        {
+          "id": 3,
+          "name": "UTC+03:00",
+          "default": false
+        },
+        {
+          "id": 4,
+          "name": "UTC+04:00",
+          "default": false
+        },
+        {
+          "id": 5,
+          "name": "UTC+05:00",
+          "default": false
+        },
+        {
+          "id": 6,
+          "name": "UTC+06:00",
+          "default": false
+        },
+        {
+          "id": 7,
+          "name": "UTC+07:00",
+          "default": false
+        },
+        {
+          "id": 8,
+          "name": "UTC+08:00",
+          "default": true
+        },
+        {
+          "id": 9,
+          "name": "UTC+09:00",
+          "default": false
+        },
+        {
+          "id": 10,
+          "name": "UTC+10:00",
+          "default": false
+        },
+        {
+          "id": 11,
+          "name": "UTC+11:00",
+          "default": false
+        },
+        {
+          "id": 12,
+          "name": "UTC+12:00",
+          "default": false
+        }
+      ],
+      "time_field_type": [
+        {
+          "id": "date",
+          "name": "date"
+        },
+        {
+          "id": "long",
+          "name": "long"
+        }
+      ],
+      "time_field_unit": [
+        {
+          "id": "second",
+          "name": "second"
+        },
+        {
+          "id": "millisecond",
+          "name": "millisecond"
+        },
+        {
+          "id": "microsecond",
+          "name": "microsecond"
+        }
+      ],
+      "es_source_type": [
+        {
+          "id": "other",
+          "name": "其他",
+          "help_md": "",
+          "button_list": []
+        },
+        {
+          "id": "aws",
+          "name": "AWS",
+          "help_md": "<p>OpenSearch 是一种分布式开源搜索和分析套件，可用于一组广泛的使用案例，如实时应用程序监控、日志分析和网站搜索。OpenSearch 提供了一个高度可扩展的系统，通过集成的可视化工具 OpenSearch 控制面板为大量数据提供快速访问和响应，使用户可以轻松地探索他们的数据。与 Elasticsearch 和 Apache Solr 相同的是，OpenSearch 由 Apache Lucene 搜索库提供支持。</p>",
+          "button_list": [
+            {
+              "type": "blank",
+              "url": "https://aws.amazon.com/cn/opensearch-service/the-elk-stack/what-is-opensearch/"
+            }
+          ]
+        },
+        {
+          "id": "qcloud",
+          "name": "腾讯云",
+          "help_md": "<p>腾讯云 Elasticsearch Service（ES）是基于开源搜索引擎 Elasticsearch 打造的高可用、可伸缩的云端全托管的 Elasticsearch 服务，包含 Kibana 及常用插件，并集成了安全、SQL、机器学习、告警、监控等高级特性（X-Pack）。使用腾讯云 ES，您可以快速部署、轻松管理、按需扩展您的集群，简化复杂运维操作，快速构建日志分析、异常监控、网站搜索、企业搜索、BI 分析等各类业务。</p>",
+          "button_list": [
+            {
+              "type": "blank",
+              "url": "https://cloud.tencent.com/document/product/845"
+            }
+          ]
+        },
+        {
+          "id": "aliyun",
+          "name": "阿里云",
+          "help_md": "",
+          "button_list": []
+        },
+        {
+          "id": "google",
+          "name": "Google",
+          "help_md": "<p>Elastic 和 Google Cloud 已建立稳固的合作关系，可以帮助各种规模的企业在 Google Cloud 上部署 Elastic 企业搜索、可观测性和安全解决方案，让您能够在数分钟内从数据中获得强大的实时见解。</p>",
+          "button_list": [
+            {
+              "type": "blank",
+              "url": "https://www.elastic.co/cn/partners/google-cloud"
+            }
+          ]
+        },
+        {
+          "id": "private",
+          "name": "私有自建",
+          "help_md": "",
+          "button_list": []
+        }
+      ],
+      "log_clustering_level": [
+        "05"
+      ],
+      "log_clustering_level_year_on_year": [
+        {
+          "id": 0,
+          "name": "不比对"
+        },
+        {
+          "id": 1,
+          "name": "1小时前"
+        },
+        {
+          "id": 2,
+          "name": "2小时前"
+        },
+        {
+          "id": 3,
+          "name": "3小时前"
+        },
+        {
+          "id": 6,
+          "name": "6小时前"
+        },
+        {
+          "id": 12,
+          "name": "12小时前"
+        },
+        {
+          "id": 24,
+          "name": "24小时前"
+        }
+      ],
+      "databus_custom": [
+        {
+          "id": "log",
+          "name": "容器日志上报",
+          "introduction": "<h1>日志自定义上报</h1>\n<p>日志自定义上报适用于自行上报的服务或者场景，如下</p>\n<ul>\n<li>容器日志采集</li>\n<li>服务自定义上报</li>\n<li>其他</li>\n</ul>"
+        },
+        {
+          "id": "otlp_log",
+          "name": "otlp日志上报",
+          "introduction": "<h1>注意事项</h1>\n<p>API 频率限制 5w/s</p>\n<h1>上报地址</h1>\n<pre><code>云区域ID 0 grpc: http://bk-report-1.woa.com:4317\n云区域ID 0 http: http://bk-report-1.woa.com:4318/v1/logs\n</code></pre>\n<h1>使用方法</h1>\n<p>安装依赖</p>\n<pre><code>$ pip install \"opentelemetry-api&gt;=1.7.1,&lt;1.13.0\" \"opentelemetry-sdk&gt;=1.7.1,&lt;1.13.0\"\n$ pip install \"opentelemetry-exporter-otlp&gt;=1.7.1,&lt;1.13.0\"\n\n# 依赖版本\n# Package                                Version\n# -------------------------------------- ---------\n# opentelemetry-api                      1.11.1\n# opentelemetry-sdk                      1.11.1\n# opentelemetry-exporter-otlp            1.11.1\n</code></pre>\n<p>上报日志</p>\n<pre><code>import logging\nimport time\n\nfrom opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter\nfrom opentelemetry.sdk._logs import LogEmitterProvider, set_log_emitter_provider\nfrom opentelemetry.sdk._logs.export import BatchLogProcessor\nfrom opentelemetry.sdk.resources import Resource\n\ntry:\n    from opentelemetry.sdk._logs import LoggingHandler\nexcept ImportError:\n    from opentelemetry.sdk._logs import OTLPHandler as LoggingHandler\n\n# init settings\nservice_name = \"${service_name}\"\nbk_data_token = \"${bk_data_token}\"\nendpoint = \"${endpoint}\"\n\n# init log emitter\nlog_emitter_provider = LogEmitterProvider(\n    resource=Resource.create({\"service.name\": service_name, \"bk.data.token\": bk_data_token})\n)\nset_log_emitter_provider(log_emitter_provider)\n\n# init exporter\nexporter = OTLPLogExporter(endpoint=endpoint)\nlog_emitter_provider.add_log_processor(BatchLogProcessor(exporter))\n\n# init logger\nhandler = LoggingHandler(\n    level=logging.NOTSET,\n    log_emitter=log_emitter_provider.get_log_emitter(__name__),\n)\nlogging.getLogger(\"root\").addHandler(handler)\n\n# init log\nlogger = logging.getLogger(\"root\")\nlogger.setLevel(logging.INFO)\n\n# report log\nlogger.info(msg=\"msg content\", extra={\"attribute.a\": \"a\", \"attribute.b\": \"b\"})\n\n# 防止未上报进程结束\ntime.sleep(3)\n</code></pre>\n<p><a href=\"https://opentelemetry.io/\">opentelemetry官方文档</a></p>"
+        }
+      ],
+      "host_identifier_priority": [
+        "ip",
+        "host_name",
+        "ipv6"
+      ],
+      "is_k8s_deploy": false,
+      "paas_api_host": "http://open.woa.com",
+      "bk_domain": ".woa.com",
+      "retain_extra_json": true,
+      "log_built_in_field": [
+        "gseIndex",
+        "gseindex",
+        "iterationIndex",
+        "iterationindex",
+        "_iteration_idx",
+        "__dist_01",
+        "__dist_03",
+        "__dist_05",
+        "__dist_07",
+        "__dist_09",
+        "__ipv6__",
+        "__parse_failure",
+        "time",
+        "__module__",
+        "__set__",
+        "__ipv6__",
+        "__shard_key__",
+        "__unique_key__",
+        "__bcs_cluster_name__"
+      ]
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T06:17:09.879Z"
+}

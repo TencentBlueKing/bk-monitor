@@ -1,0 +1,816 @@
+{
+  "method": "GET",
+  "url": "/api/v1/databus/data_link/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/databus/data_link/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 08:14:19 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9jio46-154854888",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, POST, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-9f6917f803a3be9e71c0d9ab30f4c1be-b093933cb0858173-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": [
+      {
+        "data_link_id": 64,
+        "link_group_name": "CodeV 后台研发空间专用链路",
+        "bk_biz_id": -4220619,
+        "kafka_cluster_id": 162507,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 63,
+        "link_group_name": "Gaas国内研发空间专用链路",
+        "bk_biz_id": -4228788,
+        "kafka_cluster_id": 162979,
+        "transfer_cluster_id": "bkte-default-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 62,
+        "link_group_name": "ingame测试项目",
+        "bk_biz_id": -4219884,
+        "kafka_cluster_id": 162979,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 61,
+        "link_group_name": "GCloud游戏在线服务平台（国内）业务空间专用链路",
+        "bk_biz_id": 5016678,
+        "kafka_cluster_id": 162979,
+        "transfer_cluster_id": "bkte-default-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 60,
+        "link_group_name": "DB数据库生产环境业务空间专用链路",
+        "bk_biz_id": 5005578,
+        "kafka_cluster_id": 266,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 59,
+        "link_group_name": "rmcn研发空间专用链路",
+        "bk_biz_id": -4238074,
+        "kafka_cluster_id": 162733,
+        "transfer_cluster_id": "bkte-default-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 58,
+        "link_group_name": "代号RM_国内业务空间专用链路",
+        "bk_biz_id": 5000558,
+        "kafka_cluster_id": 162733,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 57,
+        "link_group_name": "代号LIFE手游研发空间专用链路",
+        "bk_biz_id": -4250623,
+        "kafka_cluster_id": 162732,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 56,
+        "link_group_name": "粒粒的小人国手游业务空间专用链路",
+        "bk_biz_id": 5016942,
+        "kafka_cluster_id": 162732,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 55,
+        "link_group_name": "卡厄思梦境业务空间专用链路",
+        "bk_biz_id": 5016739,
+        "kafka_cluster_id": 162902,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 54,
+        "link_group_name": "卡厄思梦境Project_CZN研发空间专用链路",
+        "bk_biz_id": -4239587,
+        "kafka_cluster_id": 162902,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 53,
+        "link_group_name": "osgame-bianque研发空间专用链路",
+        "bk_biz_id": -4255023,
+        "kafka_cluster_id": 162871,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 52,
+        "link_group_name": "osgame研发空间专用链路",
+        "bk_biz_id": -4220412,
+        "kafka_cluster_id": 162871,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 51,
+        "link_group_name": "OSGameL2业务空间专用链路",
+        "bk_biz_id": 100900,
+        "kafka_cluster_id": 162871,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 50,
+        "link_group_name": "和平精英正式服-后台研发空间专用链路",
+        "bk_biz_id": -4220326,
+        "kafka_cluster_id": 162864,
+        "transfer_cluster_id": "bkte-default-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 49,
+        "link_group_name": "和平精英周边生态研发空间专用链路",
+        "bk_biz_id": -4228598,
+        "kafka_cluster_id": 162864,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 48,
+        "link_group_name": "和平精英业务空间专用链路",
+        "bk_biz_id": 100231,
+        "kafka_cluster_id": 162864,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 47,
+        "link_group_name": "aw1-publish研发空间专用链路",
+        "bk_biz_id": -4263754,
+        "kafka_cluster_id": 162857,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 46,
+        "link_group_name": "ForgeaX业务空间专用链路",
+        "bk_biz_id": 5017112,
+        "kafka_cluster_id": 162857,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 45,
+        "link_group_name": "流放之路业务空间专用链路",
+        "bk_biz_id": 820,
+        "kafka_cluster_id": 162672,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          162660
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 2,
+        "link_group_name": "广州链路2（推荐）",
+        "bk_biz_id": 0,
+        "kafka_cluster_id": 162858,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 36,
+        "link_group_name": "GVoice游戏语音服务业务空间专用链路",
+        "bk_biz_id": 5013496,
+        "kafka_cluster_id": 308,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 37,
+        "link_group_name": "代号M1业务空间专用链路",
+        "bk_biz_id": 5011748,
+        "kafka_cluster_id": 339,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 34,
+        "link_group_name": "龙息：神寂业务空间专用链路",
+        "bk_biz_id": 5016754,
+        "kafka_cluster_id": 313,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 33,
+        "link_group_name": "NRC研发空间专用链路",
+        "bk_biz_id": -4220437,
+        "kafka_cluster_id": 316,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 10,
+        "link_group_name": "mdnf采集链路",
+        "bk_biz_id": 615,
+        "kafka_cluster_id": 233,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": "mdnf采集链路"
+      },
+      {
+        "data_link_id": 12,
+        "link_group_name": "塔瑞斯世界wjmt5采集链路",
+        "bk_biz_id": -4220525,
+        "kafka_cluster_id": 239,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 13,
+        "link_group_name": "NBN业务空间专用采集链路",
+        "bk_biz_id": 100867,
+        "kafka_cluster_id": 241,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 14,
+        "link_group_name": "NBN研发空间专用采集链路",
+        "bk_biz_id": -4219894,
+        "kafka_cluster_id": 241,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 7,
+        "link_group_name": "BCS采集专用链路",
+        "bk_biz_id": 100133,
+        "kafka_cluster_id": 96,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": "BCS日志采集专用链路"
+      },
+      {
+        "data_link_id": 17,
+        "link_group_name": "火影忍者手游业务空间专用链路",
+        "bk_biz_id": 555,
+        "kafka_cluster_id": 248,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 18,
+        "link_group_name": "火影手游tke研发空间专用链路",
+        "bk_biz_id": -4220318,
+        "kafka_cluster_id": 248,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 19,
+        "link_group_name": "英雄联盟业务空间专用链路",
+        "bk_biz_id": 132,
+        "kafka_cluster_id": 249,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 20,
+        "link_group_name": "英雄联盟-K8S研发空间专用链路",
+        "bk_biz_id": -4220416,
+        "kafka_cluster_id": 249,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 22,
+        "link_group_name": "NISHIKI专用日志链路",
+        "bk_biz_id": -4220491,
+        "kafka_cluster_id": 269,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 24,
+        "link_group_name": "QQDancer炫舞业务空间专用链路",
+        "bk_biz_id": 123,
+        "kafka_cluster_id": 277,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 23,
+        "link_group_name": "SOCH业务空间专用链路",
+        "bk_biz_id": 5016750,
+        "kafka_cluster_id": 275,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          276
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 4,
+        "link_group_name": "功夫西游",
+        "bk_biz_id": 215,
+        "kafka_cluster_id": 40,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 5,
+        "link_group_name": "乱世逐鹿-日志专用链路",
+        "bk_biz_id": 100693,
+        "kafka_cluster_id": 96,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": "日志平台-乱世逐鹿"
+      },
+      {
+        "data_link_id": 25,
+        "link_group_name": "桃源深处有人家业务空间专用链路",
+        "bk_biz_id": 100965,
+        "kafka_cluster_id": 286,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 8,
+        "link_group_name": "元梦之星-日志链路-QQ区",
+        "bk_biz_id": -4220742,
+        "kafka_cluster_id": 251,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 9,
+        "link_group_name": "元梦之星-日志链路-WX区",
+        "bk_biz_id": -4220742,
+        "kafka_cluster_id": 251,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 11,
+        "link_group_name": "航海王red采集链路",
+        "bk_biz_id": -4220588,
+        "kafka_cluster_id": 234,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": "航海王red采集链路"
+      },
+      {
+        "data_link_id": 27,
+        "link_group_name": "王者荣耀世界业务空间专用链路",
+        "bk_biz_id": 101002,
+        "kafka_cluster_id": 291,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 28,
+        "link_group_name": "王者荣耀世界研发空间专用链路",
+        "bk_biz_id": -4219964,
+        "kafka_cluster_id": 291,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 29,
+        "link_group_name": "异人之下业务空间专用链路",
+        "bk_biz_id": 100842,
+        "kafka_cluster_id": 290,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 30,
+        "link_group_name": "异人之下研发空间专用链路",
+        "bk_biz_id": -4219936,
+        "kafka_cluster_id": 290,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 26,
+        "link_group_name": "桃源深处有人家研发空间专用链路",
+        "bk_biz_id": -4220474,
+        "kafka_cluster_id": 286,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 16,
+        "link_group_name": "蓝盾云研发研发空间专用链路",
+        "bk_biz_id": -4221037,
+        "kafka_cluster_id": 244,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 15,
+        "link_group_name": "蓝盾云研发专用链路",
+        "bk_biz_id": 5006200,
+        "kafka_cluster_id": 244,
+        "transfer_cluster_id": "bkte-k8s-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 31,
+        "link_group_name": "荒野国度业务空间专用链路",
+        "bk_biz_id": 5016778,
+        "kafka_cluster_id": 303,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 32,
+        "link_group_name": "荒野国度研发空间专用链路",
+        "bk_biz_id": -4237717,
+        "kafka_cluster_id": 303,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 3,
+        "link_group_name": "DNF独立集群",
+        "bk_biz_id": 105,
+        "kafka_cluster_id": 302,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 35,
+        "link_group_name": "GVoice游戏语音服务研发空间专用链路",
+        "bk_biz_id": -4228111,
+        "kafka_cluster_id": 308,
+        "transfer_cluster_id": "bkte-k8s-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 38,
+        "link_group_name": "审计中心专用链路",
+        "bk_biz_id": 5000448,
+        "kafka_cluster_id": 162463,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 39,
+        "link_group_name": "代号RS_国内研发空间专用链路",
+        "bk_biz_id": -4228331,
+        "kafka_cluster_id": 162467,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 40,
+        "link_group_name": "TKEx-IEG审计日志专用链路",
+        "bk_biz_id": 1068,
+        "kafka_cluster_id": 162462,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 42,
+        "link_group_name": "代号ProjectZ研发空间专用链路",
+        "bk_biz_id": -4220285,
+        "kafka_cluster_id": 33434,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 43,
+        "link_group_name": "CodeV业务空间cbt专用链路",
+        "bk_biz_id": 100915,
+        "kafka_cluster_id": 162457,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 44,
+        "link_group_name": "CodeV业务空间pub专用链路",
+        "bk_biz_id": 100915,
+        "kafka_cluster_id": 162507,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 41,
+        "link_group_name": "星痕共鸣业务空间专用链路",
+        "bk_biz_id": 101067,
+        "kafka_cluster_id": 162465,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 21,
+        "link_group_name": "无畏契约业务空间专用链路",
+        "bk_biz_id": 100680,
+        "kafka_cluster_id": 250,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          166
+        ],
+        "is_active": true,
+        "description": ""
+      },
+      {
+        "data_link_id": 6,
+        "link_group_name": "Trace专用链路",
+        "bk_biz_id": 100147,
+        "kafka_cluster_id": 99,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": "Trace专用链路"
+      },
+      {
+        "data_link_id": 1,
+        "link_group_name": "已停用-广州链路",
+        "bk_biz_id": 215,
+        "kafka_cluster_id": 1,
+        "transfer_cluster_id": "bkte-bklog-gz-1",
+        "es_cluster_ids": [
+          3
+        ],
+        "is_active": true,
+        "description": ""
+      }
+    ],
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:14:19.551Z"
+}
