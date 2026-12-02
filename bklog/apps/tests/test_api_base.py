@@ -11,6 +11,7 @@ from requests.structures import CaseInsensitiveDict
 from apps.api.base import DataAPI, get_request_api_headers
 from apps.api.modules import job, utils as api_utils
 from apps.api.modules.bkdata_databus import _BkDataDatabusApi
+from apps.exceptions import BaseTenantInfoException
 from apps.log_extract.fileserver import FileServer
 from apps.utils import local as request_local
 from apps.utils.log_sanitization import REDACTED_HEADER_VALUE, sanitize_headers
@@ -98,27 +99,62 @@ class WebGatewayAuthenticationTest(SimpleTestCase):
         with patch.object(sys, "argv", ["gunicorn"]):
             self.web_hooks = runpy.run_path(api_utils.__file__)
 
-        request = RequestFactory().post("/", HTTP_COOKIE="bk_token=tenant-a-token")
-        request.user = SimpleNamespace(username="web-user", tenant_id="tenant-a")
+        self.request = RequestFactory().post("/", HTTP_COOKIE="bk_token=tenant-a-token")
+        self.request.user = SimpleNamespace(username="web-user", tenant_id="tenant-a")
         self.enterContext(patch.object(request_local, "_local", local()))
-        request_local.activate_request(request)
+        request_local.activate_request(self.request)
 
         response = Mock(status_code=200)
         response.json.return_value = {"result": True, "data": {"job_instance_id": 1}, "code": 0, "message": ""}
         self.send = self.enterContext(patch("requests.Session.send", autospec=True, return_value=response))
 
-    def test_clean_preview_sends_the_current_user_tenant_and_token(self):
+    def _call_clean_preview(self):
         api = _BkDataDatabusApi().databus_clean_debug
         with patch.object(api, "before_request", self.web_hooks["add_esb_info_before_request_for_bkdata_user"]):
-            api({"input": "sample", "rules": [], "filter_rules": []})
+            return api({"input": "sample", "rules": [], "filter_rules": []})
+
+    def test_clean_preview_sends_the_current_user_tenant_and_token(self):
+        for multi_tenant, user_tenant, request_tenant, expected_tenant in (
+            (True, "tenant-a", "", "tenant-a"),
+            (True, "tenant-a", "tenant-b", "tenant-a"),
+            (False, "default", "", "default"),
+            (False, "", "", "default"),
+        ):
+            with (
+                self.subTest(multi_tenant=multi_tenant, user_tenant=user_tenant, request_tenant=request_tenant),
+                self.settings(ENABLE_MULTI_TENANT_MODE=multi_tenant),
+            ):
+                self.send.reset_mock()
+                self.request.user.tenant_id = user_tenant
+                self.request.META["HTTP_X_BK_TENANT_ID"] = request_tenant
+                self.request.COOKIES["bk_token"] = f"{expected_tenant}-token"
+                self._call_clean_preview()
+
+                self.send.assert_called_once()
+                outgoing = self.send.call_args.args[1]
+                self.assertIn("/v4/databus/clean/debug/", outgoing.url)
+                self.assertEqual(outgoing.headers["X-Bk-Tenant-Id"], expected_tenant)
+                auth = json.loads(outgoing.headers["X-Bkapi-Authorization"])
+                self.assertEqual(auth["bk_token"], f"{expected_tenant}-token")
+                self.assertEqual(auth["bk_username"], "web-user")
+
+    def test_clean_preview_rejects_token_when_user_tenant_is_missing(self):
+        self.request.user.tenant_id = ""
+        self.request.META["HTTP_X_BK_TENANT_ID"] = "tenant-b"
+        with self.assertRaisesMessage(BaseTenantInfoException, "无法获取当前用户的租户 ID"):
+            self._call_clean_preview()
+        self.send.assert_not_called()
+
+    def test_clean_preview_without_browser_token_keeps_request_tenant(self):
+        self.request.COOKIES.clear()
+        self.request.META["HTTP_X_BK_TENANT_ID"] = "tenant-b"
+        self._call_clean_preview()
 
         self.send.assert_called_once()
         outgoing = self.send.call_args.args[1]
-        self.assertIn("/v4/databus/clean/debug/", outgoing.url)
-        self.assertEqual(outgoing.headers["X-Bk-Tenant-Id"], "tenant-a")
+        self.assertEqual(outgoing.headers["X-Bk-Tenant-Id"], "tenant-b")
         auth = json.loads(outgoing.headers["X-Bkapi-Authorization"])
-        self.assertEqual(auth["bk_token"], "tenant-a-token")
-        self.assertEqual(auth["bk_username"], "web-user")
+        self.assertNotIn("bk_token", auth)
 
     def test_platform_job_requests_send_app_credentials_without_browser_token(self):
         with (
