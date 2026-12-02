@@ -38,7 +38,7 @@ import './collection-target-process.scss';
 export default defineComponent({
   name: 'CollectionTargetProcess',
   props: {
-    /** 主机信息是否加载中，加载时目标进程区域展示占位 */
+    /** 主机信息是否加载中，加载状态显示在摘要旁 */
     hostLoading: { type: Boolean, default: false },
     /** 已选主机列表，按主机分组展示时用于匹配 IP */
     hosts: { type: Array as PropType<CollectionHost[]>, required: true },
@@ -49,7 +49,7 @@ export default defineComponent({
   },
   setup(props) {
     const { t } = useI18n();
-    /** 是否展开全部主机，折叠时只渲染第一组 */
+    /** 是否展开全部主机 */
     const expanded = shallowRef(false);
     /** 进程选择配置转换后的展示模型，只包含结构数据 */
     const display = computed(() => getProcessSelectorDisplay(props.selector, props.hosts));
@@ -82,7 +82,6 @@ export default defineComponent({
     }
 
     const groups = model.groups;
-    const visibleGroups = this.expanded ? groups : groups.slice(0, 1);
     const processCount = groups.reduce((count, group) => count + group.pids.length, 0);
     return (
       <div class='collection-target-process'>
@@ -93,38 +92,35 @@ export default defineComponent({
               hostCount: groups.length,
             })}
           </span>
-          {(groups.length > 1 || this.expanded) && (
-            <Button
-              class='collection-target-process-toggle'
-              aria-expanded={this.expanded}
-              theme='primary'
-              text
-              onClick={() => {
-                this.expanded = !this.expanded;
-              }}
-            >
-              {this.t(this.expanded ? '收起' : '展开全部')}
-            </Button>
-          )}
-        </div>
-        <ul
-          class='collection-target-process-hosts'
-          aria-busy={this.hostLoading}
-        >
-          {this.hostLoading ? (
-            <li>
+          <div class='collection-target-process-actions'>
+            {this.hostLoading ? (
               <CollectionInlineLoading />
-            </li>
-          ) : (
-            visibleGroups.map(({ hostId, ip, pids }) => {
+            ) : (
+              <Button
+                class='collection-target-process-toggle'
+                aria-expanded={this.expanded}
+                theme='primary'
+                text
+                onClick={() => {
+                  this.expanded = !this.expanded;
+                }}
+              >
+                {this.t(this.expanded ? '收起' : '展开')}
+              </Button>
+            )}
+          </div>
+        </div>
+        {this.expanded && !this.hostLoading && (
+          <ul class='collection-target-process-hosts'>
+            {groups.map(({ hostId, ip, pids }) => {
               const label = this.t('{host}（PID: {pids}）', {
                 host: ip || this.t('主机 ID：{id}（IP 暂不可用）', { id: hostId }),
                 pids: pids.join(', '),
               });
               return <li key={hostId}>{label}</li>;
-            })
-          )}
-        </ul>
+            })}
+          </ul>
+        )}
       </div>
     );
   },
