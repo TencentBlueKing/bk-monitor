@@ -136,7 +136,6 @@ export default defineComponent({
     const f = this.favorite;
     const state = q.state.value;
     const comparingTime = state.mode === 'time';
-    const collectionEnabled = q.collectionEnabled.value;
     // 筛选条只依赖服务详情是否加载成功；时间范围内无数据时仍保留筛选和常驻设置。
     const filterVisible = q.loading.value || !!q.detail.value;
     const filterLoading = q.loading.value || (q.labelsLoading.value && !q.fields.value.length);
@@ -389,17 +388,13 @@ export default defineComponent({
                   </ProfilingEmptyState>
                 ) : (
                   <ProfilingEmptyState
-                    hint={this.t(
-                      collectionEnabled
-                        ? '也可以上传本地文件，或主动采集主机进程的性能数据'
-                        : '也可以上传本地文件，无需接入应用即可开始分析'
-                    )}
                     title={this.t(
                       q.serviceOptions.value.some(item => item.services.length)
                         ? '当前服务暂无 Profiling 数据'
                         : '暂无可分析的应用服务'
                     )}
                     description={this.t('接入 Profiling 并上报数据后，即可分析服务的性能热点')}
+                    hint={this.t('也可以上传本地文件，或主动采集主机进程的性能数据')}
                     icon='mc-flame'
                   >
                     {{
@@ -418,15 +413,13 @@ export default defineComponent({
                           >
                             {this.t('分析本地文件')}
                           </Button>
-                          {collectionEnabled && (
-                            <Button
-                              onClick={() => {
-                                this.tab = 'collection';
-                              }}
-                            >
-                              {this.t('主动采集')}
-                            </Button>
-                          )}
+                          <Button
+                            onClick={() => {
+                              this.tab = 'collection';
+                            }}
+                          >
+                            {this.t('主动采集')}
+                          </Button>
                         </>
                       ),
                       footer: () => (
