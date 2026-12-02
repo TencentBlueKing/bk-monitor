@@ -54,7 +54,7 @@ export const resolveSceneEmptyView = (input: SceneEmptyViewInput): SceneEmptyVie
   const needsFields = !isFieldListFetched || isFieldListEmpty || hasFieldRequestError;
 
   return {
-    showSceneEmptyTip: isSceneMode && isSceneFilterEmpty,
+    showSceneEmptyTip: isSceneMode && (isSceneFilterEmpty || (!isFieldListFetched && !isSceneLoading)),
     showFieldEmptyTip: canShowFieldState && isFieldListEmpty && !hasFieldRequestError,
     showFieldErrorTip: canShowFieldState && hasFieldRequestError,
     hideSearchResult: isSceneMode && (isSceneFilterEmpty || needsFields),
