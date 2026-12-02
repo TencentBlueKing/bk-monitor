@@ -3416,9 +3416,13 @@ class Strategy(AbstractConfig):
         if not snapshot and not previous_route.get("use_sdk"):
             return False
 
-        query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING, "strict_mode": True}
-        if snapshot:
-            query.intelligent_detect[KPI_STRICT_LEGACY_ROUTE_KEY] = snapshot
+        if migrated:
+            # An ordinary save may omit fields written by SDK preparation.
+            query.intelligent_detect = {"status": SDKDetectStatus.PREPARING, **previous_route, "strict_mode": True}
+        else:
+            query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING, "strict_mode": True}
+            if snapshot:
+                query.intelligent_detect[KPI_STRICT_LEGACY_ROUTE_KEY] = snapshot
         if len(item.algorithms) > 1:
             item.time_delay = snapshot["time_delay"] if snapshot else previous_item.time_delay
         else:

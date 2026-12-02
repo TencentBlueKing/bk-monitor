@@ -166,6 +166,30 @@ def test_strict_kpi_explicit_false_round_trip(monkeypatch, strict_strategy, dela
     assert strategy.check_aiops_access(deepcopy(strategy)) == (False, "IntelligentDetect")
 
 
+@pytest.mark.parametrize("with_snapshot", [True, False], ids=["legacy-snapshot", "strict-mode"])
+@pytest.mark.parametrize("allowlist", [{"101"}, set()], ids=["listed", "unlisted"])
+def test_strict_kpi_resave_preserves_ready_route(strict_strategy, monkeypatch, with_snapshot, allowlist):
+    previous = deepcopy(strict_strategy)
+    previous_item = previous.items[0]
+    previous_query = previous_item.query_configs[0]
+    ready_route = {"use_sdk": True, "status": SDKDetectStatus.READY, "extend_fields": {"agg_interval": 300}}
+    if with_snapshot:
+        ready_route[KPI_STRICT_LEGACY_ROUTE_KEY] = {
+            "intelligent_detect": previous_query.intelligent_detect,
+            "time_delay": previous_item.time_delay,
+            "service_name": "default",
+        }
+    else:
+        ready_route["strict_mode"] = True
+    previous_query.intelligent_detect = ready_route
+    query = strict_strategy.items[0].query_configs[0]
+    query.intelligent_detect = {"use_sdk": True}
+    monkeypatch.setattr(settings, "AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", allowlist)
+
+    assert strict_strategy.check_aiops_access(previous) == (False, "IntelligentDetect")
+    assert query.intelligent_detect == {**ready_route, "strict_mode": True}
+
+
 def access_window(item, checkpoint):
     query = item.query_configs[0]
     config = {
