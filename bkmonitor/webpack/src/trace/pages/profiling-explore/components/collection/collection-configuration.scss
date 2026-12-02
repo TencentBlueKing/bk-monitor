@@ -55,28 +55,16 @@
     margin: 0;
     color: #313238;
     overflow-wrap: anywhere;
+
+    &.collection-config-process-value {
+      flex: 1;
+    }
   }
 }
 
 .collection-config-count {
   font-weight: 700;
   color: #3a84ff;
-}
-
-.collection-config-tag {
-  display: inline-block;
-  max-width: 100%;
-  height: 22px;
-  padding: 0 8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  line-height: 22px;
-  vertical-align: top;
-  color: #4d4f56;
-  white-space: nowrap;
-  background: #f0f1f5;
-  border-radius: 2px;
 }
 
 .collection-config-check {

@@ -1,0 +1,49 @@
+{
+  "method": "GET",
+  "url": "/api/v1/index_set/?scenario_id=log&is_trace_log=0&keyword=&show_more=true&page=1&pagesize=10&space_uid=bkcc__5000140",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/index_set/",
+  "search": "?scenario_id=log&is_trace_log=0&keyword=&show_more=true&page=1&pagesize=10&space_uid=bkcc__5000140",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "cross-origin-opener-policy": "same-origin",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "connection": "close",
+    "x-content-type-options": "nosniff",
+    "allow": "GET, POST, HEAD, OPTIONS",
+    "referrer-policy": "same-origin",
+    "access-control-allow-origin": "*",
+    "x-rio-seq": "mu9jifgh-126315200",
+    "x-proxy-by": "AIO-Forward",
+    "content-length": "66",
+    "date": "Sun, 20 Sep 2026 08:14:08 GMT",
+    "content-type": "application/json",
+    "x-powered-by": "Express",
+    "vary": "Origin, Accept-Language, Cookie, Accept-Encoding",
+    "content-language": "zh-cn"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-56c72764d25fb252652394660bac1b90-6815bd3f13d7c443-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "total": 0,
+      "list": []
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:14:08.324Z"
+}

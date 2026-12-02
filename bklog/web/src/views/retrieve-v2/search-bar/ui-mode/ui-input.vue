@@ -609,7 +609,7 @@
     <li
       v-for="(item, index) in modelValue"
       :key="`${item.field}-${index}`"
-      :class="['search-item', 'tag-item', { 'is-common-fixed': item.isCommonFixed }]"
+      :class="['search-item', 'tag-item', { 'is-common-fixed': item.isCommonFixed, disabled: item.disabled }]"
       @click.stop="e => handleTagItemClick(e, item, index)"
     >
       <div class="tag-row match-name">

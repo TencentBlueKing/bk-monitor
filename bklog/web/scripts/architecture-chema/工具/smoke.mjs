@@ -28,17 +28,14 @@ import { fileURLToPath } from 'node:url';
 import { compileCaseToSpec } from '../../../node_modules/@aafe/agent-runtime/src/testing/e2e/compile.js';
 import { parseCaseYaml } from '../../../node_modules/@aafe/agent-runtime/src/testing/e2e/yaml.js';
 
-import { casesDir, globalSmokeRoot } from '../e2e-source.mjs';
-
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCH = path.resolve(HERE, '..');
 const WEB = path.resolve(ARCH, '../..');
 const REPO = path.resolve(WEB, '../..');
-const SMOKE_ROOT = globalSmokeRoot();
-const CASES_DIR = casesDir();
-const TESTS_DIR = path.join(SMOKE_ROOT, 'tests');
-const FIXTURE = path.join(SMOKE_ROOT, 'fixtures', 'env.json');
-const FEATURES = path.join(SMOKE_ROOT, '清单', '功能清单.json');
+const CASES_DIR = path.join(ARCH, 'cases');
+const TESTS_DIR = path.join(ARCH, 'tests');
+const FIXTURE = path.join(ARCH, 'fixtures', 'env.json');
+const FEATURES = path.join(ARCH, '清单', '功能清单.json');
 const BKREPO_PROJECT = 'bk_log_web';
 const BKREPO_ROOT = 'GLOBAL_SMOKE/tests';
 
@@ -810,8 +807,8 @@ async function main() {
     mode: args.mode,
     impact,
     moduleCoverage: modules,
-    testMapping: `${args.mode} → ${selected.length} YAML from ${CASES_DIR}`,
-    envFixture: FIXTURE,
+    testMapping: `${args.mode} → ${selected.length} YAML from .docs/architecture-chema/cases`,
+    envFixture: '.docs/architecture-chema/fixtures/env.json',
     playwright: {
       config: path.join(runRel, 'playwright.config.mjs'),
       json: path.join(runRel, 'playwright.json'),
