@@ -28,8 +28,9 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { listApplicationInfo, simpleServiceList } from 'monitor-api/modules/apm_meta';
 import { globalUrlFeatureMap, isAidevEmbed } from 'monitor-common/utils/global-feature-map';
-import { onExternalParams } from 'monitor-common/utils/iframe-bridge';
+import { onExternalParams, postIframeTimeRange } from 'monitor-common/utils/iframe-bridge';
 import { random } from 'monitor-common/utils/utils';
+import { TimeRange } from 'monitor-pc/components/time-range/utils';
 import { destroyTimezone } from 'monitor-pc/i18n/dayjs';
 import CommonPage, { type SceneType } from 'monitor-pc/pages/monitor-k8s/components/common-page-new';
 import { isNavigationFailure } from 'vue-router';
@@ -44,6 +45,7 @@ import { LLM_SESSION_PANEL_TYPE } from './contents/llm_session/constants';
 import LlmSession from './contents/llm_session/llm-session';
 
 import type { IAppSelectOptItem } from '../home/app-select';
+import type { TimeRangeType } from 'monitor-pc/components/time-range/time-range';
 import type { IViewOptions } from 'monitor-ui/chart-plugins/typings';
 import type { TranslateResult } from 'vue-i18n';
 
@@ -54,6 +56,8 @@ interface IServiceParams {
   target: string; // 跳转方式
   url: string; // 跳转地址
 }
+
+const isAidevLlmTab = (id: string) => isAidevEmbed() && ['service-llm_overview', 'service-llm_session'].includes(id);
 
 Component.registerHooks(['beforeRouteEnter', 'beforeRouteLeave']);
 @Component
@@ -190,8 +194,9 @@ export default class Service extends tsc<object> {
     this.unsubscribeExternalParams?.();
   }
 
-  /** 父页面下发参数联动：应用/服务可独立变化，携带服务参数时切换当前服务，与当前一致则忽略 */
+  /** LLM 时间只更新当前面板，应用和服务仍走各自的切换流程。 */
   handleExternalParams(params: Record<string, string>) {
+    this.applyExternalTimeRange(params);
     const appName = params['filter-app_name'];
     const serviceName = params['filter-service_name'];
     if (appName && (!serviceName || serviceName === this.serviceName)) {
@@ -207,6 +212,24 @@ export default class Service extends tsc<object> {
       },
       'service'
     );
+  }
+
+  applyExternalTimeRange({ from, to }: Record<string, string>) {
+    const page = this.commonPageRef;
+    if (!page || !isAidevLlmTab(page.dashboardId) || typeof from !== 'string' || typeof to !== 'string') return;
+    if (from === String(page.timeRange[0]) && to === String(page.timeRange[1])) return;
+    const range: TimeRangeType = [from, to];
+    const [start, end] = new TimeRange(range).value;
+    if (start?.isValid() && end?.isValid() && !end.isBefore(start)) page.setTimeRange(range);
+  }
+
+  handleTabChange(id: string, name: string | TranslateResult) {
+    this.syncPageStateFromRoute(id, name);
+    if (isAidevLlmTab(id)) postIframeTimeRange('time-range-ready', this.commonPageRef.timeRange);
+  }
+
+  handleTimeRangeChange(range: TimeRangeType) {
+    if (isAidevLlmTab(this.commonPageRef?.dashboardId)) postIframeTimeRange('time-range-change', range);
   }
 
   /** 切换应用时保留同名服务、页签及查询条件，仅在服务不存在时返回应用页 */
@@ -411,7 +434,8 @@ export default class Service extends tsc<object> {
             sceneType={'overview'}
             tab2SceneType
             onSceneTypeChange={this.handleSceneTypeChange}
-            onTabChange={this.syncPageStateFromRoute}
+            onTabChange={this.handleTabChange}
+            onTimeRangeChange={this.handleTimeRangeChange}
             onTitleChange={this.handleTitleChange}
           >
             {/* CommonPage 命中 LLM 会话面板类型时才渲染该插槽，组件也只在那时挂载 */}

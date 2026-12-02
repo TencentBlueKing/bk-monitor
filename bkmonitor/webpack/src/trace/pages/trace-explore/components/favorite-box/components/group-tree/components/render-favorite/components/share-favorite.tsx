@@ -1,7 +1,8 @@
-import { type PropType, computed, defineComponent, reactive, watch } from 'vue';
+import { type PropType, computed, defineComponent, onScopeDispose, reactive, watch } from 'vue';
 import { shallowRef } from 'vue';
 
 import { Button, Checkbox, Dialog, Exception, Input, Message, Radio } from 'bkui-vue';
+import { throttle } from 'lodash';
 import { shareFavorite } from 'monitor-api/modules/model';
 import { ETagsType, SPACE_TYPE_MAP } from 'monitor-common/utils/biz';
 /*
@@ -63,20 +64,30 @@ export default defineComponent({
     const store = useAppStore();
     const { t } = useI18n();
     const favoriteType = useFavoriteType();
+    const remote = supportsSpaceDirectoryPages();
 
     const spaceSearchKey = shallowRef('');
+    const filterKeyword = shallowRef('');
+    const applyFilter = throttle((value: string) => {
+      filterKeyword.value = value.trim().toLocaleLowerCase();
+    }, 300);
+    onScopeDispose(applyFilter.cancel);
+    const updateSearch = (value: string) => {
+      spaceSearchKey.value = value;
+      if (!remote) applyFilter(value);
+    };
     const duplicateMode = shallowRef('skip');
     const shareBizIdList = shallowRef([]);
     const isSubmiting = shallowRef(false);
 
-    const remote = supportsSpaceDirectoryPages();
     const pages = reactive(new FormSpacePages());
     const loadedSpaces = shallowRef<typeof store.bizList>();
     const selectingAll = shallowRef(false);
     let lastAllIds: null | number[] = null;
     let selectionRequest = 0;
     const renderBizList = computed(() => {
-      const keyword = spaceSearchKey.value.trim().toLocaleLowerCase();
+      if (!props.isShow) return [];
+      const keyword = filterKeyword.value;
       return (remote ? pages.items : (loadedSpaces.value ?? store.bizList))
         .filter(
           bizItem =>
@@ -104,9 +115,12 @@ export default defineComponent({
     const isBizSelectAll = computed(() => {
       if (remote && pages.failed) return false;
       if (remote && pages.hasMore) return lastAllIds === shareBizIdList.value;
-      if (remote ? pages.loading : !loadedSpaces.value && window.space_list_state === 'deferred') return false;
+      const visible = renderBizList.value;
+      if (!visible.length || (remote ? pages.loading : !loadedSpaces.value && window.space_list_state === 'deferred')) {
+        return false;
+      }
       const selectIdMap = makeMap(shareBizIdList.value);
-      return renderBizList.value.length > 0 && renderBizList.value.every(item => selectIdMap[item.id]);
+      return visible.every(item => selectIdMap[item.id]);
     });
 
     watch(
@@ -116,6 +130,8 @@ export default defineComponent({
         lastAllIds = null;
         selectingAll.value = false;
         loadedSpaces.value = undefined;
+        applyFilter.cancel();
+        filterKeyword.value = '';
         spaceSearchKey.value = '';
         if (remote) {
           if (props.isShow) void pages.search();
@@ -137,6 +153,7 @@ export default defineComponent({
         return;
       }
       const keyword = spaceSearchKey.value;
+      applyFilter.flush();
       selectingAll.value = true;
       try {
         if (remote) {
@@ -216,8 +233,9 @@ export default defineComponent({
         <div class='space-wrapper'>
           <div class='space-search'>
             <Input
-              v-model={spaceSearchKey.value}
+              modelValue={spaceSearchKey.value}
               placeholder={t('搜索 空间名')}
+              onUpdate:modelValue={updateSearch}
             />
           </div>
           <div class='space-list'>

@@ -97,6 +97,44 @@ test('full-screen report content resolves space names from the current directory
   assert.equal(vm.getBizName('7'), '7');
 });
 
+test('the business selector displays and remembers only the choice accepted by its parent', async () => {
+  const Vue = require('vue');
+  const { window, getters } = setup();
+  const Select = load('components/biz-select/biz-select.tsx', window, {
+    'vue-property-decorator': require('vue-property-decorator'),
+    'vue-tsx-support': { Component: Vue },
+    '../../common/constant': { SPACE_FIRST_CODE_COLOR_MAP: { default: {} } },
+    'monitor-common/utils/space-directory': load('../monitor-common/utils/space-directory.ts', window),
+  }).default;
+  window.space_list_page_supported = true;
+  const selections = [], writes = [];
+  const picker = new Select({
+    propsData: { value: 2, bizList: getters.bizList, remote: true },
+    beforeCreate() { this.$store = { getters, commit() {} }; },
+  });
+  picker.$refs.popoverRef = { instance: { hide: () => picker.pages.close() } };
+  picker.storage = { set: (_key, ids) => writes.push([...ids]) };
+  picker.$on('change', id => selections.push(id));
+  picker.pages.items = [space(7)];
+  picker.handleBizChange(7);
+  await Vue.nextTick();
+  assert.equal(picker.bizName, '2');
+  assert.deepEqual(writes, []);
+  picker.pages.items = [space(-9)];
+  picker.handleBizChange(-9);
+  picker.value = -9;
+  await Vue.nextTick();
+  assert.equal(picker.bizName, '-9');
+  assert.deepEqual(selections, [7, -9]);
+  assert.deepEqual(writes, [[-9]]);
+  picker.pages.items = [space(7)];
+  picker.handleBizChange(7);
+  await Vue.nextTick();
+  assert.equal(picker.bizName, '-9');
+  assert.deepEqual(writes, [[-9]]);
+  picker.$destroy();
+});
+
 test('a saved uptime node in another space resolves its ownership label in the disabled field', async () => {
   const { window, getters } = setup();
   const Field = load('components/form-space-select.tsx', window, {

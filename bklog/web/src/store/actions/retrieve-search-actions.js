@@ -33,6 +33,7 @@ import {
 // import { logRetrieveSearchIngest } from '@/storage/utils/retrieve-search-ingest.logger';
 import { normalizeRetrieveFields } from '@/storage/utils/retrieve-field-meta';
 import { normalizeSearchTotal } from '@/storage/utils/normalize-search-total';
+import { getDefaultGradeOption } from '@/views/retrieve-core/grade-options';
 
 import { formatAdditionalFields, getCommonFilterAdditionWithValues, isSceneRetrieve } from '../helper.ts';
 import { reportRouteLog } from '../modules/report-helper.ts';
@@ -246,13 +247,24 @@ function requestIndexSetFieldInfoActionImpl({ commit, state, getters }) {
         });
       });
 
-      commit(
-        'updateIndexFieldInfo',
-        Object.assign({}, res.data ?? {}, {
-          field_scope: fieldScope,
-          default_sort_list: defaultSortList,
-        }),
-      );
+      const fieldInfo = {
+        ...res.data,
+        field_scope: fieldScope,
+        default_sort_list: defaultSortList,
+      };
+      const indexSet = state.retrieve.flatIndexSetList.find(item => String(item.index_set_id) === String(ids[0]));
+      if (
+        !isScene &&
+        !isUnionIndex &&
+        indexSet?.collector_scenario_id === 'custom' &&
+        !fieldInfo.custom_config?.grade_options
+      ) {
+        fieldInfo.custom_config = {
+          ...fieldInfo.custom_config,
+          grade_options: getDefaultGradeOption(normalizedFields, true),
+        };
+      }
+      commit('updateIndexFieldInfo', fieldInfo);
       // updateIndexFieldInfo 已同步写入内存 meta；IndexedDB 后台落盘，不挡住后续 search。
       commit('updataOperatorDictionary', res.data ?? {});
       commit('updateNotTextTypeFields', res.data ?? {});

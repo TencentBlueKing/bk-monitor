@@ -339,17 +339,9 @@ export default class SpaceSelect extends tsc<
         ...nullItem,
         bk_biz_id: hasDataBizId,
         id: hasDataBizId,
-        name: this.$t('-我有告警的空间-'),
+        name: this.alertOrIncidentOptionName,
       } as any);
     }
-    // if (this.needIncidentOption) {
-    //   this.localSpaceList.unshift({
-    //     ...nullItem,
-    //     bk_biz_id: hasDataBizId,
-    //     id: hasDataBizId,
-    //     name: this.$t('-我有故障的空间-'),
-    //   } as any);
-    // }
     if (this.needAuthorityOption) {
       this.localSpaceList.unshift({
         ...nullItem,
@@ -367,7 +359,7 @@ export default class SpaceSelect extends tsc<
       const visible = new Set([...this.pages.items, ...this.alertPages.items].map(row => row.id));
       for (const row of this.localSpaceList) row.show = visible.has(row.id);
     }
-    this.setPaginationData(true);
+    this.refreshLocalPage();
     if (!this.paged && this.hasAuthApply && window.space_list_state !== 'deferred') {
       this.setAllowed();
     }
@@ -376,10 +368,15 @@ export default class SpaceSelect extends tsc<
   handleWatchNeedAlarmOption() {
     this.initLocalSpaceList();
   }
+  get alertOrIncidentOptionName() {
+    return (this.needIncidentOption ? this.$t('-我有故障的空间-') : this.$t('-我有告警的空间-')) as string;
+  }
   @Watch('needIncidentOption')
-  handleWatchNeedIncidentOption(v: boolean) {
-    const hasSpace: ILocalSpaceList = this.localSpaceList.find(space => space.id === hasDataBizId) as ILocalSpaceList;
-    hasSpace.name = (v ? this.$t('-我有故障的空间-') : this.$t('-我有告警的空间-')) as string;
+  handleWatchNeedIncidentOption() {
+    const option = this.localSpaceList.find(space => space.id === hasDataBizId);
+    if (!option) return;
+    option.name = this.alertOrIncidentOptionName;
+    if (option.isCheck) this.handleWatchValue(this.localValue);
   }
   created() {
     this.initLocalSpaceList();
@@ -455,7 +452,14 @@ export default class SpaceSelect extends tsc<
     const selected = this.isOpen ? this.localValue : this.value;
     this.localValue = [];
     this.handleWatchValue(selected);
-    this.setPaginationData(true);
+    this.refreshLocalPage();
+  }
+  refreshLocalPage() {
+    if (!this.paged && this.isOpen && (this.searchValue || this.searchTypeId)) {
+      this.applyLocalSearch(this.searchValue);
+    } else {
+      this.setPaginationData(true);
+    }
   }
   setPaginationData(isInit = false) {
     if (this.paged && !this.isOpen) {
@@ -628,7 +632,7 @@ export default class SpaceSelect extends tsc<
       this.selectedRequest++;
       this.pages.close();
       this.alertPages.close();
-      this.localSpaceList = this.localSpaceList.filter(row => row.isCheck);
+      this.localSpaceList = this.localSpaceList.filter(row => row.isCheck || row.id === hasDataBizId);
       this.selectedRows = this.localSpaceList.filter(row => !row.isSpecial);
       this.setPaginationData(true);
     }
@@ -671,9 +675,12 @@ export default class SpaceSelect extends tsc<
       if (this.isOpen && session === this.selectionSession) void this.loadDirectory();
       return;
     }
+    this.applyLocalSearch(value);
+  }
+  applyLocalSearch(value: string) {
+    const keyword = value.trim().toLocaleLowerCase();
     // biome-ignore lint/complexity/noForEach: <explanation>
     this.localSpaceList.forEach(item => {
-      const keyword = value.trim().toLocaleLowerCase();
       const typeShow = (() => {
         if (this.searchTypeId) {
           return this.searchTypeId === 'bcs'
@@ -789,6 +796,11 @@ export default class SpaceSelect extends tsc<
       const selected = new Set(value);
       this.selectedRows = this.localSpaceList.filter(row => selected.has(row.id) && !row.isSpecial);
       this.unconfirmedSelectionIds = this.unconfirmedSelectionIds.filter(id => selected.has(id));
+    } else if (this.multiple && window.space_list_state === 'deferred' && !value.some(id => specialIds.includes(id))) {
+      const loaded = new Set(this.localSpaceList.map(row => row.id));
+      for (const id of this.localValue) {
+        if (!loaded.has(id) && !specialIds.includes(id)) value.push(id);
+      }
     }
     this.localValue = value;
     this.isErr = !this.localValue.length;

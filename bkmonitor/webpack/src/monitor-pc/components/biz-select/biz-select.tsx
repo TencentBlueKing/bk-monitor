@@ -98,9 +98,11 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   @Ref() popoverRef: any;
   @Ref('typeList') typeListRef: HTMLDivElement;
 
-  localValue: number = null;
+  /** 点击只发起选择，父组件更新 value 后才记入常用业务。 */
+  requestedBizId: number = null;
 
   pages = new SpaceDirectoryPager();
+  requestedPageRow: ISpaceItem = null;
   selectedPageRow: ISpaceItem = null;
   demoPageRow: ISpaceItem = null;
   searchVersion = 0;
@@ -167,7 +169,6 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   highlightId: null | number | string = null;
 
   created() {
-    this.localValue = this.value;
     this.bizBgColor = this.$store.getters.bizBgColor || this.getRandomColor();
 
     this.getFirstCodeBgColor();
@@ -201,9 +202,9 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   /** 当前选中的业务 */
   get curentBizItem() {
     return (
-      this.$store.getters.bizIdMap?.get?.(this.localValue) ||
-      this.bizList.find(item => item.id === this.localValue) ||
-      (this.selectedPageRow?.id === this.localValue ? this.selectedPageRow : undefined)
+      this.$store.getters.bizIdMap?.get?.(this.value) ||
+      this.bizList.find(item => item.id === this.value) ||
+      (this.selectedPageRow?.id === this.value ? this.selectedPageRow : undefined)
     );
   }
   /** 业务名 */
@@ -242,8 +243,8 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
 
   @Watch('value')
-  valueChange(val: number) {
-    this.localValue = val;
+  valueChange() {
+    this.cacheSelectedBiz();
     this.bizBgColor = this.getRandomColor();
     this.getFirstCodeBgColor();
   }
@@ -281,11 +282,10 @@ export default class BizSelect extends tsc<IProps, IEvents> {
 
   @Emit('change')
   handleBizChange(id: number) {
-    if (this.paged) this.selectedPageRow = this.pages.items.find(row => row.id === id) ?? this.demoPageRow;
+    if (this.paged) this.requestedPageRow = this.pages.items.find(row => row.id === id) ?? this.demoPageRow;
     this.popoverRef.instance.hide();
-    this.localValue = id;
-    this.getFirstCodeBgColor();
-    if (id !== 0) this.handleCacheBizId(id);
+    this.requestedBizId = id;
+    if (id === this.value) this.cacheSelectedBiz();
     return id;
   }
   /** 仅对需要展示的项做字段物化，避免 20 万级全量拷贝 */
@@ -453,9 +453,13 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
   /**
    * 更新常用业务id以及缓存的ids, 更新最常用的在数据前面
-   * @param id 业务id
    */
-  handleCacheBizId(id: number) {
+  cacheSelectedBiz() {
+    const id = this.value;
+    if (!id || id !== this.requestedBizId) return;
+    if (this.requestedPageRow?.id === id) this.selectedPageRow = this.requestedPageRow;
+    this.requestedPageRow = null;
+    this.requestedBizId = null;
     const leng = this.commonListIds.length;
     const isExist = this.commonListIds.includes(id);
     let newIds = [...this.commonListIds];
@@ -566,7 +570,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       return;
     }
     if (preferCurrent) {
-      const current = items.find(item => this.isSameBizId(item.id, this.localValue));
+      const current = items.find(item => this.isSameBizId(item.id, this.value));
       if (current) {
         this.highlightId = current.id;
         return;
@@ -697,8 +701,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
 
   /* 当前业务的tag颜色 多个tag取第一个 */
   getFirstCodeBgColor() {
-    const item =
-      this.$store.getters.bizIdMap?.get?.(this.localValue) || this.bizList.find(biz => biz.id === this.localValue);
+    const item = this.curentBizItem;
     const tags = item ? [item.space_type_id] : [];
     if (item?.space_type_id === 'bkci' && item.space_code) {
       tags.push('bcs');
@@ -828,7 +831,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
               >
                 <List
                   canSetDefaultSpace={this.canSetDefaultSpace}
-                  checked={this.localValue}
+                  checked={this.value}
                   highlightId={this.highlightId}
                   list={this.bizListFilter}
                   theme={this.theme}

@@ -74,7 +74,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     'monitor-common/utils/global-feature-map': { isAidevEmbed: () => true },
     './store/store': { default: store }, './store/modules/app': { useAppStore: () => pinia },
     './store/modules/authority': { useAuthorityStore: () => ({}) }, './router/router': { default: {} },
-    './open-telemetry': { initOpenTelemetry() {} }, 'monitor-common/utils/iframe-bridge': { initIframeBroadcast() {} },
+    './rum-web': { initRumWeb() {} }, 'monitor-common/utils/iframe-bridge': { initIframeBroadcast() {} },
     './i18n/dayjs': { updateTimezone() {} },
     './common/user-display-name': { userDisplayNameConfigure() {} },
     'monitor-pc/common/user-display-name': { userDisplayNameConfigure() {} },
@@ -222,6 +222,18 @@ for (const [url, token] of [['?bizId=-12#/share/example'], ['?bizId=-12#/trace/a
     assert.equal(h.entry.isAidevPermissionPending(basic(-12, 'denied')), false);
   });
 }
+
+test('standalone FTA keeps a denied explicit target on the entry error screen', async () => {
+  for (const url of ['?space_uid=space__18#/set-meal', '?bizId=18#/set-meal']) {
+    const h = setup({ url, response: basic(18, 'denied') });
+    h.mount('fta-solutions');
+    await flush();
+    assert.deepEqual(h.messages, ['无业务或没有权限']);
+    assert.deepEqual(h.mounts, []);
+    assert.deepEqual(h.requests.map(request => request.name), ['basic']);
+    assert.equal(h.location.search + h.location.hash, url);
+  }
+});
 
 test('AIDev mounts the waiting page only for a pending admission', async () => {
   for (const [access, pending] of [['allowed', false], ['denied', true], ['not_found', false], ['error', false]]) {
@@ -602,13 +614,85 @@ function selectorMethods(vue3) {
 
 for (const vue3 of [false, true]) {
   const methods = selectorMethods(vue3);
+  const variant = vue3 ? 'Vue3' : 'Vue2';
+  function legacySelector(extraProps = {}) {
+    const sample = (id, name, type = 'bkcc') => ({
+      ...space(id), id, space_name: name, space_type_id: type, type_name: type, space_id: String(id),
+    });
+    const rows = [sample(17, 'current'), sample(18, 'target one'), sample(19, 'other'), sample(20, 'target two', 'bkci')];
+    const env = {
+      window: { space_list_state: 'deferred' }, props: { spaceList: rows.slice(0, 1), value: [18, 19], multiple: true, ...extraProps },
+      defaultRadioList: [], specialIds: [-1, -2], authorityBizId: -1, ETagsType: { BKCC: 'bkcc' }, SPACE_TYPE_MAP: { default: { light: {} } },
+      t: key => key, triggerRef() {}, scrollHighlightIntoView() {}, isSameSpaceId: (a, b) => a === b,
+      remote: null, pagination: { current: 1, limit: 20, data: [] },
+    };
+    const state = { isOpen: false, localValue: [], localSpaceList: [], localCurrentSpace: 17, searchValue: '',
+      searchTypeId: '', valueStr: '', valueStrList: [], isErr: false, spaceTypeIdList: [], highlightId: null };
+    const vm = { ...env, ...env.props, ...state, $t: env.t, $tc: env.t };
+    for (const [key, value] of Object.entries(state)) env[key] = { value };
+    const names = { initLocalSpaceList: '', getSpaceList: 'spaceList', getLocalValue: '', handleWatchValue: vue3 ? 'val' : 'v',
+      selectOption: 'item, v', sortSpaceList: '', refreshLocalPage: '', applyLocalSearch: 'value',
+      handleSearchChange: 'value', setPaginationData: 'isInit = false', resetHighlight: 'preferCurrent' };
+    const functions = Object.entries(names).filter(([name]) => methods[name]).map(([name, args]) =>
+      'function ' + name + '(' + args + ') ' + methods[name]);
+    const code = ts.transpileModule(functions.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const bound = new Function(...Object.keys(env), code + '\nreturn {' +
+      Object.keys(names).filter(name => methods[name]).join(', ') + '}')(...Object.values(env));
+    Object.assign(vm, bound);
+    const set = (key, value) => { vm[key] = value; env[key].value = value; };
+    const get = key => vue3 ? env[key].value : vm[key];
+    vm.initLocalSpaceList();
+    set('isOpen', true);
+    function toggle(id, checked) {
+      const item = get('localSpaceList').find(row => row.id === id);
+      vm.selectOption(item, checked);
+      vm.getLocalValue();
+    }
+    function hydrate() {
+      env.window.space_list_state = 'full';
+      vm.spaceList = env.props.spaceList = rows;
+      vm.initLocalSpaceList();
+    }
+    return { vm, set, get, toggle, hydrate };
+  }
+
+  test(variant + ' keeps unloaded selections when toggling a visible business before hydration', () => {
+    const s = legacySelector();
+    s.toggle(17, true);
+    assert.deepEqual([...s.get('localValue')].sort(), [17, 18, 19]);
+    s.toggle(17, false);
+    s.hydrate();
+    assert.deepEqual(s.get('localValue'), [18, 19]);
+    assert.deepEqual(s.get('localSpaceList').filter(row => row.isCheck).map(row => row.id).sort(), [18, 19]);
+  });
+
+  test(variant + ' restores both search constraints and keyboard highlight when the directory arrives', () => {
+    const s = legacySelector();
+    s.set('searchValue', 'target');
+    s.set('searchTypeId', 'bkcc');
+    s.hydrate();
+    assert.deepEqual(s.vm.pagination.data.map(row => row.id), [18]);
+    assert.equal(s.get('highlightId'), 18);
+  });
+
+  test(variant + ' retains exclusive virtual options and single selection before hydration', () => {
+    const s = legacySelector({ needAuthorityOption: true });
+    s.toggle(-1, true);
+    assert.deepEqual(s.get('localValue'), [-1]);
+    s.toggle(17, true);
+    assert.deepEqual(s.get('localValue'), [17]);
+    const single = legacySelector({ multiple: false });
+    single.toggle(17, true);
+    assert.deepEqual(single.get('localValue'), [17]);
+  });
+
   test((vue3 ? 'Vue3' : 'Vue2') + ' directory hydration preserves edits in an open selector', () => {
     const spaces = [space(17), space(18)];
     const selected = [];
     const write = value => selected.push([...value]);
     const globals = {
       props: { value: [17], spaceList: spaces }, localValue: { value: [18] }, isOpen: { value: true },
-      localSpaceList: { value: [] }, getSpaceList: list => [...list], handleWatchValue: write, setPaginationData() {},
+      localSpaceList: { value: [] }, getSpaceList: list => [...list], handleWatchValue: write, refreshLocalPage() {},
       window: { space_list_state: 'full' },
     };
     const body = ts.transpileModule('function init() ' + methods.initLocalSpaceList, {

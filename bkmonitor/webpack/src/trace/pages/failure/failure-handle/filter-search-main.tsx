@@ -23,16 +23,20 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, type Ref, computed, defineComponent, inject, ref, watch } from 'vue';
+import { type PropType, type Ref, computed, defineComponent, inject, ref, shallowRef, watch } from 'vue';
 
 import { Select, Tag } from 'bkui-vue';
 import { incidentValidateQueryString } from 'monitor-api/modules/incident';
+import { supportsSpaceDirectoryPages } from 'monitor-common/utils/space-directory';
+import { resolveSelectedSpaces } from 'monitor-common/utils/space-selection';
 import { type TranslateResult, useI18n } from 'vue-i18n';
 
+import { useAppStore } from '../../../store/modules/app';
 import { SPACE_TYPE_MAP } from '../../common/constant';
 import FilterSearchInput from './filter-search-input';
 
 import type { IIncident } from '../types';
+import type { ISpaceItem } from 'monitor-common/typings';
 
 import './filter-search-main.scss';
 
@@ -73,6 +77,7 @@ export default defineComponent({
   },
   emits: ['search', 'changeSpace'],
   setup(props, { emit }) {
+    const store = useAppStore();
     const incidentDetail = inject<Ref<IIncident>>('incidentDetail');
     const { t } = useI18n();
     const spaceFilter = ref<number[]>([]);
@@ -122,9 +127,26 @@ export default defineComponent({
       const { current_snapshot } = incidentDetail.value;
       return (current_snapshot?.bk_biz_ids || []).map(item => item.bk_biz_id);
     });
+    const snapshotSpaces = shallowRef<ISpaceItem[]>();
+    if (supportsSpaceDirectoryPages()) {
+      watch(
+        currentBizList,
+        async (ids, _, onCleanup) => {
+          let active = true;
+          onCleanup(() => {
+            active = false;
+          });
+          snapshotSpaces.value = undefined;
+          const rows = await resolveSelectedSpaces(ids, store.bizList).catch(() => undefined);
+          if (active) snapshotSpaces.value = rows;
+        },
+        { immediate: true }
+      );
+    }
     const spaceDataList = computed(() => {
-      const list = (window.space_list || []).filter(item => currentBizList.value.includes(item.bk_biz_id));
-      return getSpaceList(list || []);
+      if (snapshotSpaces.value) return getSpaceList(snapshotSpaces.value);
+      const ids = new Set(currentBizList.value);
+      return getSpaceList(store.bizList.filter(item => ids.has(item.bk_biz_id)));
     });
     const changeSpace = (space: string) => {
       isErr.value = !space.length;
