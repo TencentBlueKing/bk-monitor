@@ -32,7 +32,7 @@ import logging
 from datetime import datetime
 from typing import Any, TypedDict
 
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Prefetch, Q
 
 from bk_monitor_base.config import get_config
@@ -405,8 +405,8 @@ def delete_task(
     # 检查并删除关联的订阅
     TaskManager(task=uptime_check_task).delete(operator)
 
-    # 执行删除（软删除）
-    with transaction.atomic():
+    # 分组关联和软删除必须在模型的写入连接上一起提交。
+    with transaction.atomic(using=router.db_for_write(UptimeCheckTaskModel, instance=uptime_check_task)):
         group_list = list(uptime_check_task.groups.all())
         for group in group_list:
             group.tasks.remove(uptime_check_task)
@@ -1125,7 +1125,7 @@ def delete_group(
 
     group_model = UptimeCheckGroupModel.objects.get(bk_biz_id=bk_biz_id, pk=group_id, is_deleted=False)
 
-    with transaction.atomic():
+    with transaction.atomic(using=router.db_for_write(UptimeCheckGroupModel, instance=group_model)):
         group_model.tasks.clear()
         group_model.is_deleted = True
         group_model.update_time = datetime.now()
@@ -1160,7 +1160,7 @@ def manage_group_tasks(
     group_model = UptimeCheckGroupModel.objects.get(bk_biz_id=bk_biz_id, pk=group_id, is_deleted=False)
     task_model = UptimeCheckTaskModel.objects.get(bk_biz_id=bk_biz_id, pk=task_id, is_deleted=False)
 
-    with transaction.atomic():
+    with transaction.atomic(using=router.db_for_write(UptimeCheckGroupModel, instance=group_model)):
         if action == "add":
             group_model.tasks.add(task_model)
             logger.info(f"拨测任务已加入分组: group_id={group_model.pk}, task_id={task_model.pk}")

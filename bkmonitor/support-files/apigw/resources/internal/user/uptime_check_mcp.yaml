@@ -146,7 +146,7 @@ paths:
                 with_config:
                   type: boolean
                   default: false
-                  description: Include raw task config object. 是否返回完整原始配置。
+                  description: Include redacted task configuration. 是否返回脱敏后的拨测配置。
                 page:
                   type: integer
                   default: 1
@@ -181,7 +181,7 @@ paths:
   /mcp/get_uptime_check_task/:
     get:
       operationId: get_uptime_check_task
-      description: 'Get complete configuration of one uptime check task in a business, including protocol config, bound nodes, groups, labels and status. Read this before update_uptime_check_task or clone_uptime_check_task. 获取单个拨测任务的完整配置、关联节点、分组与状态。'
+      description: 'Get redacted configuration, bound nodes, groups, labels, and status for a task. 获取单个拨测任务的脱敏配置、关联节点、分组与状态。'
       tags:
       - uptime_check_mcp
       parameters:
@@ -551,7 +551,7 @@ paths:
                 config:
                   type: object
                   additionalProperties: true
-                  description: Optional replacement protocol config object. 可选新协议配置对象。
+                  description: Optional full replacement for the protocol config. Omit to preserve stored config. 可选完整替换协议配置，不传则保留原配置，请勿用脱敏响应覆盖。
                 node_id_list:
                   type: array
                   minItems: 1

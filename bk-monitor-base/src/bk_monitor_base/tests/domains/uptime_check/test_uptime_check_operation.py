@@ -27,7 +27,15 @@ from bk_monitor_base.domains.uptime_check.models import (
     UptimeCheckTaskModel,
     UptimeCheckTaskSubscription,
 )
-from bk_monitor_base.domains.uptime_check.operation import count_tasks, list_nodes, list_tasks, refresh_task_status
+from bk_monitor_base.domains.uptime_check.operation import (
+    count_tasks,
+    delete_group,
+    delete_task,
+    list_nodes,
+    list_tasks,
+    manage_group_tasks,
+    refresh_task_status,
+)
 from bk_monitor_base.infras.constant import OLD_MONITOR_SAAS_DB_NAME
 from bk_monitor_base.infras.db_models.manger import OldModelManager
 
@@ -88,6 +96,41 @@ def task_with_relations(task_full: UptimeCheckTaskModel, node: UptimeCheckNodeMo
     task_full.nodes.add(node)
     group.tasks.add(task_full)
     return task_full
+
+
+@pytest.mark.django_db(databases=["default", OLD_MONITOR_SAAS_DB_NAME], transaction=True)
+@pytest.mark.parametrize("action", ["delete_task", "delete_group", "add", "remove"])
+def test_legacy_group_relation_rolls_back_when_save_fails(
+    monkeypatch: pytest.MonkeyPatch, biz_id: int, action: str
+) -> None:
+    """旧库更新分组关联后，保存任务或分组失败会回滚关联变更。"""
+    monkeypatch.setattr("bk_monitor_base.domains.uptime_check.operation.bk_biz_id_to_bk_tenant_id", lambda _: "default")
+    for model in (UptimeCheckTaskModel, UptimeCheckGroupModel):
+        manager = OldModelManager(default_db_name=OLD_MONITOR_SAAS_DB_NAME)
+        manager.model = model
+        monkeypatch.setattr(model, "objects", manager)
+        monkeypatch.setattr(model, "_old_db_name", OLD_MONITOR_SAAS_DB_NAME, raising=False)
+    task = UptimeCheckTaskModel.objects.create(bk_biz_id=biz_id, name="测试旧库任务")
+    group = UptimeCheckGroupModel.objects.create(bk_biz_id=biz_id, name="测试旧库分组")
+    originally_linked = action != "add"
+    if originally_linked:
+        group.tasks.add(task)
+
+    with pytest.raises(RuntimeError, match="测试保存失败"):
+        if action == "delete_task":
+            with (
+                patch("bk_monitor_base.domains.uptime_check.operation.TaskManager.delete"),
+                patch.object(UptimeCheckTaskModel, "save", side_effect=RuntimeError("测试保存失败")),
+            ):
+                delete_task("default", biz_id, task.pk, "tester")
+        else:
+            with patch.object(UptimeCheckGroupModel, "save", side_effect=RuntimeError("测试保存失败")):
+                if action == "delete_group":
+                    delete_group("default", biz_id, group.pk, "tester")
+                else:
+                    manage_group_tasks("default", biz_id, group.pk, task.pk, action, "tester")
+
+    assert group.tasks.filter(pk=task.pk).exists() is originally_linked
 
 
 # =============================================================================

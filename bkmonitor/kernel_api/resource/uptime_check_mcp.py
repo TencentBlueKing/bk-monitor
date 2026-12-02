@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 from typing import Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
+from bk_dataview.redaction import REDACTED_VALUE, redact_config
 from bk_monitor_base.uptime_check import (
     BEAT_STATUS,
     UptimeCheckNode,
@@ -47,6 +49,7 @@ logger = logging.getLogger(__name__)
 MAX_PAGE_SIZE = 100
 TASK_PROTOCOLS = tuple(protocol.value for protocol in UptimeCheckTaskProtocol)
 TASK_STATUSES = tuple(status.value for status in UptimeCheckTaskStatus)
+REQUEST_CONTENT_FIELDS = {"authorize", "headers", "query_params", "body"}
 
 
 def _is_node_visible(node: UptimeCheckNode, bk_biz_id: int) -> bool:
@@ -123,6 +126,36 @@ def _paginate(items: list[Any], *, page: int, page_size: int) -> tuple[list[Any]
     return items[offset : offset + page_size], total
 
 
+def _redact_probe_url(value: str) -> str:
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return REDACTED_VALUE
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return REDACTED_VALUE
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+def _redact_task_response(data: dict[str, Any]) -> dict[str, Any]:
+    """只清理 MCP 响应中的探测请求内容，保留存储和运行使用的配置。"""
+    result = data.copy()
+    if (config := data.get("config")) is not None:
+        # 请求头、参数和请求体允许自定义字段名，不能靠字段名判断是否携带凭据。
+        safe_config = {key: value for key, value in config.items() if key.lower() not in REQUEST_CONTENT_FIELDS}
+        if data["protocol"] == UptimeCheckTaskProtocol.HTTP.value:
+            for key in ("urls", "url_list"):
+                urls = safe_config.get(key)
+                if isinstance(urls, str):
+                    safe_config[key] = _redact_probe_url(urls)
+                elif isinstance(urls, list):
+                    safe_config[key] = [_redact_probe_url(url) for url in urls if isinstance(url, str)]
+        result["config"] = redact_config(safe_config, "", [])
+    if (target := data.get("target")) and target["type"] == "url":
+        preview = [_redact_probe_url(url) for url in target["preview"] if isinstance(url, str)]
+        result["target"] = {**target, "preview": redact_config(preview, "", [])}
+    return result
+
+
 def _serialize_task_detail(task: UptimeCheckTask, *, bk_tenant_id: str, bk_biz_id: int) -> dict[str, Any]:
     data: dict[str, Any] = task.model_dump(exclude={"bk_tenant_id"})
     data["status"] = task.status.value
@@ -160,8 +193,8 @@ def _serialize_task_detail(task: UptimeCheckTask, *, bk_tenant_id: str, bk_biz_i
 
     config = dict(data.get("config") or {})
     if config.get("urls") and data["protocol"] == UptimeCheckTaskProtocol.HTTP.value:
-        url = config.pop("urls", None)
-        config["url_list"] = [url]
+        urls = config.pop("urls")
+        config["url_list"] = [urls] if isinstance(urls, str) else urls
     if config.get("hosts"):
         config["url_list"] = []
         hosts = config.pop("hosts", [])
@@ -175,7 +208,7 @@ def _serialize_task_detail(task: UptimeCheckTask, *, bk_tenant_id: str, bk_biz_i
             host_instance_ips = {host.ip for host in host_instances}
             config["ip_list"] = [host["ip"] for host in hosts if host["ip"] not in host_instance_ips]
     data["config"] = config
-    return data
+    return _redact_task_response(data)
 
 
 class UptimeCheckMCPMixin:
@@ -378,7 +411,8 @@ class ListUptimeCheckTasksResource(UptimeCheckMCPMixin, MCPResource):
         with_config = serializers.BooleanField(required=False, default=False)
 
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
-        return UptimeCheckTaskQueryResource().request(**validated_request_data)
+        result = UptimeCheckTaskQueryResource().request(**validated_request_data)
+        return {**result, "results": [_redact_task_response(item) for item in result["results"]]}
 
 
 class GetUptimeCheckTaskResource(UptimeCheckMCPMixin, MCPResource):
@@ -568,7 +602,7 @@ class AddUptimeCheckTaskResource(UptimeCheckEditMCPMixin, MCPResource):
         )
         task_id = save_task(task=task_define, operator=user.username)
         created = get_task(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id, task_id=task_id)
-        return created.model_dump(exclude={"bk_tenant_id"})
+        return _redact_task_response(created.model_dump(exclude={"bk_tenant_id"}))
 
 
 class UpdateUptimeCheckTaskResource(UptimeCheckEditMCPMixin, MCPResource):
@@ -647,7 +681,7 @@ class UpdateUptimeCheckTaskResource(UptimeCheckEditMCPMixin, MCPResource):
         )
         updated_id = save_task(task=task_define, operator=user.username)
         updated = get_task(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id, task_id=updated_id)
-        return updated.model_dump(exclude={"bk_tenant_id"})
+        return _redact_task_response(updated.model_dump(exclude={"bk_tenant_id"}))
 
 
 class ApplyUptimeCheckTaskResource(UptimeCheckEditMCPMixin, MCPResource):
