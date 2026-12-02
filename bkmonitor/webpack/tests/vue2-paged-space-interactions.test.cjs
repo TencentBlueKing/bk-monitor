@@ -85,7 +85,7 @@ function fixture(api, isSuperUser = false) {
   deps['../biz-select/list'] = deps['./list'] = List;
   const BizSelect = get('monitor-pc/components/biz-select/biz-select.tsx');
   deps['../../components/biz-select/biz-select'] = BizSelect;
-  const store = { getters: { bizList: [{ ...space(3), id: 3 }] }, state: { app: { isSuperUser } } };
+  const store = { getters: { bizList: [{ ...space(3), id: 3 }] }, state: { app: { isSuperUser } }, commit() {} };
   function create(C, props) {
     const c = new C();
     for (const key of Object.getOwnPropertyNames(C.prototype)) {
@@ -125,12 +125,17 @@ function fixture(api, isSuperUser = false) {
       const props = find(parent.render(), node => node.type === BizSelect.default).props;
       const select = create(BizSelect.default, {
         ...props,
-        localValue: props.value,
         showBizList: true,
         stickyList: [],
         storage: { set() {} },
         popoverRef: { instance: { hide() {} } },
-        $emit: (_event, value) => props.onChange(value),
+        $emit: (_event, value) => {
+          props.onChange(value);
+          if (select.value !== parent.bizId) {
+            select.value = parent.bizId;
+            select.valueChange();
+          }
+        },
       });
       const click = id => {
         const listProps = find(select.render(), node => node.type === List.default).props;
@@ -430,6 +435,7 @@ for (const admin of [true, false]) {
       click(0);
       assert.equal(select.bizName, '全部');
       assert.deepEqual(selections, [0]);
+      assert.deepEqual(select.commonListIds, []);
     }
     for (const keyword of ['全部', 'ALL', 'qb', '0', 'other']) {
       select.handleBizSearch(keyword);
