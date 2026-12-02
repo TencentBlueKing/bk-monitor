@@ -18,6 +18,7 @@ import logging
 import math
 import time
 from collections import Counter, defaultdict
+from uuid import uuid4
 
 from django.conf import settings
 from django.utils.translation import gettext as _
@@ -80,6 +81,50 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
             },
         }
 
+    def log_prediction_cycles(self, item, data_points, failed_requests):
+        if str(item.strategy.id) not in settings.AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS:
+            return
+
+        # One batch may contain multiple input periods, including historical backfill.
+        batch_id = uuid4().hex
+        observed_at_ms = time.time_ns() // 1_000_000
+        inputs_by_timestamp = defaultdict(set)
+        for point in data_points:
+            inputs_by_timestamp[point.timestamp * 1000].add(point.record_id)
+
+        outputs = self._local_pre_detect_results
+        returned_by_timestamp = Counter(
+            result["timestamp"] for result in outputs.values() if isinstance(result.get("timestamp"), int | float)
+        )
+        for timestamp, record_ids in sorted(inputs_by_timestamp.items()):
+            matched = 0
+            for record_id in record_ids:
+                result = outputs.get(record_id)
+                if (
+                    result
+                    and result.get("timestamp") == timestamp
+                    and result.get("is_anomaly") is not None
+                    and result.get("value") is not None
+                ):
+                    matched += 1
+            logger.info(
+                "kpi_prediction_cycle strategy_id=%s item_id=%s service_name=%s grey_to_bkfara=%s "
+                "batch_id=%s observed_at_ms=%s interval_s=%s input_timestamp_ms=%s "
+                "input_points=%s returned_unique_points=%s matched_points=%s batch_failed_requests=%s",
+                item.strategy.id,
+                item.id,
+                self.extra_config.get("service_name") or "default",
+                self.extra_config.get("grey_to_bkfara", False),
+                batch_id,
+                observed_at_ms,
+                item.query_configs[0]["agg_interval"],
+                timestamp,
+                len(record_ids),
+                returned_by_timestamp[timestamp],
+                matched,
+                failed_requests,
+            )
+
     def gen_expr(self):
         expr = "is_anomaly > 0"
         yield ExprDetectAlgorithms(
@@ -140,7 +185,7 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
 
     @classmethod
     def score_to_alert_level(cls, score):
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
+        if isinstance(score, bool) or not isinstance(score, int | float):
             raise ValueError("invalid_score")
 
         score = float(score)
@@ -150,8 +195,8 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
         fatal_threshold = settings.AIOPS_SAS_FATAL_THRESHOLD
         warning_threshold = settings.AIOPS_SAS_WARNING_THRESHOLD
         if not (
-            isinstance(fatal_threshold, (int, float))
-            and isinstance(warning_threshold, (int, float))
+            isinstance(fatal_threshold, int | float)
+            and isinstance(warning_threshold, int | float)
             and not isinstance(fatal_threshold, bool)
             and not isinstance(warning_threshold, bool)
             and math.isfinite(float(fatal_threshold))
@@ -210,7 +255,7 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
 
     @staticmethod
     def _normalize_timestamp(value):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, int | float):
             return None
         if not math.isfinite(float(value)) or int(value) != value:
             return None
@@ -287,13 +332,13 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
             seen.add(id(current_error))
             current_error = current_error.__cause__ or current_error.__context__
 
-        if any(isinstance(item, (TimeoutError, RequestsTimeout)) for item in error_chain):
+        if any(isinstance(item, TimeoutError | RequestsTimeout) for item in error_chain):
             return "timeout", "request_timeout"
         if any(isinstance(item, RequestsConnectionError) for item in error_chain):
             return "connect_error", "connection_failed"
         if any(isinstance(item, HTTPError) for item in error_chain):
             return "http_error", "http_error"
-        if any(isinstance(item, (json.JSONDecodeError, RequestsJSONDecodeError)) for item in error_chain):
+        if any(isinstance(item, json.JSONDecodeError | RequestsJSONDecodeError) for item in error_chain):
             return "invalid_response", "invalid_response"
         if any(isinstance(item, BKAPIError) for item in error_chain):
             return "api_error", "api_error"

@@ -2143,6 +2143,24 @@ def _parse_aiops_sas_threshold(name, default):
 AIOPS_SAS_FATAL_THRESHOLD = _parse_aiops_sas_threshold("BKAPP_AIOPS_SAS_FATAL_THRESHOLD", 0.8)
 AIOPS_SAS_WARNING_THRESHOLD = _parse_aiops_sas_threshold("BKAPP_AIOPS_SAS_WARNING_THRESHOLD", 0.5)
 # bkfara apigew地址
+# 严格模式仅按策略灰度，复用已有 KPI 请求入口。
+AIOPS_KPI_STRICT_SDK_STRATEGY_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", "").split(",")
+    if strategy_id.strip()
+}
+AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS", "").split(",")
+    if strategy_id.strip()
+}
+
+AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS", "").split(",")
+    if strategy_id.strip()
+}
+
 BKFARA_AIOPS_SERVICE_USE_APIGW = bool(str(os.getenv("BKFARA_AIOPS_SERVICE_USE_APIGW", False)).lower() == "true")
 BKFARA_AIOPS_SERVICE_APIGW_HOST = os.getenv("BKFARA_AIOPS_SERVICE_APIGW_HOST", "")
 BKFARA_AIOPS_SERVICE_HOST_PREFIX = os.getenv("BKFARA_AIOPS_SERVICE_HOST_PREFIX", "")
