@@ -13,8 +13,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from bkmonitor.data_source.utils.apm import FilterOperator
 from bkmonitor.data_source.utils.query import BaseQuery
 from core.drf_resource import Resource
+from rum_web.handlers.query.base import BaseRumQuery
 from rum_web.query.resources import (
     RumFieldStatisticsGraphResource,
     RumFieldStatisticsInfoResource,
@@ -158,6 +160,36 @@ class TestRequestProtocolNoExtraConfig:
     def test_serializer_has_no_extra_config_field(self, serializer_cls):
         s = serializer_cls()
         assert "extra_config" not in s.fields, f"{serializer_cls.__name__} 不应暴露 extra_config 字段"
+
+
+def test_duration_statistics_graph_counts_records_at_raw_bounds(mocker):
+    durations = [10.125, 10.1269]
+    field = {"field_name": "attributes.view.loading_time", "field_type": "double"}
+    params = {"bk_biz_id": 2, "app_name": "my_app", "start_time": 1000, "end_time": 2000, "field": field}
+    mock_app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id="bk_rum.default.span", retention_days=7)
+    mocker.patch("rum_web.query.resources._get_application", return_value=mock_app)
+    topk = mocker.patch.object(BaseRumQuery, "query_field_topk")
+
+    def aggregate(start_time, end_time, field_name, method, filters, query_string):
+        if method == "count":
+            interval = filters[-1]
+            assert interval["key"] == field["field_name"]
+            assert interval["operator"] == FilterOperator.BETWEEN
+            left, right = interval["value"]
+            return sum(left <= duration < right for duration in durations)
+        return {"min": min(durations), "max": max(durations), "avg": sum(durations) / len(durations)}[method]
+
+    mocker.patch.object(BaseRumQuery, "query_field_aggregated_value", side_effect=aggregate)
+
+    info = RumFieldStatisticsInfoResource().request(params)
+    bounds = info["value_analysis"]
+    graph_field = {**field, "values": [bounds["min"], bounds["max"], info.get("distinct_count"), 15]}
+    graph = RumFieldStatisticsGraphResource().request({**params, "field": graph_field})
+
+    assert sum(count for count, _ in graph["series"][0]["datapoints"]) == len(durations)
+    assert (bounds["min"], bounds["max"]) == tuple(durations)
+    assert "distinct_count" not in info
+    topk.assert_not_called()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

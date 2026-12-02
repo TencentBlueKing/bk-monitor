@@ -311,6 +311,18 @@ class TestSpanLevelHandlerMethods:
         datapoints = result["series"][0]["datapoints"]
         assert len(datapoints) == 9, "高基数 double 应生成 9 个区间，而非单个 [0, 1) 区间"
 
+    def test_field_statistics_graph_long_without_distinct_count_uses_intervals(self, handler):
+        """耗时 / Bytes 字段不返回 distinct_count，即使 min == max 也应走区间分桶，而非 topk 枚举"""
+        field = {"field_name": "attributes.resource.size", "field_type": "long", "values": [335, 335, None, 15]}
+        with (
+            patch.object(handler.query, "query_field_topk") as mock_topk,
+            patch.object(handler.query, "query_field_aggregated_value", return_value=7),
+        ):
+            result = handler.field_statistics_graph(start_time=1000, end_time=2000, field=field)
+
+        mock_topk.assert_not_called()
+        assert result["series"][0]["datapoints"] == [[7, "335-336"]]
+
     def test_calculate_double_intervals_precision(self, handler):
         """double 区间计算应生成约 interval_num 个小数区间，精度不丢失"""
 

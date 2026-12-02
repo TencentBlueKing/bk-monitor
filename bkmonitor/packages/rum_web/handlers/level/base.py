@@ -295,9 +295,14 @@ class BaseRumLevelHandler:
     @classmethod
     def _process_statistics_info(cls, statistics_info: dict[str, Any]) -> dict[str, Any]:
         processed: dict[str, Any] = {}
-        # 分类并处理结果
+        # 缺少去重数时，图表直接用原始极值计算分桶边界。
+        preserve_bounds = statistics_info.get(StatisticsProperty.DISTINCT_COUNT.value) is None
         for statistics_property, value in statistics_info.items():
-            value = format_percent(value, 3, 3, 3)
+            if not preserve_bounds or statistics_property not in (
+                StatisticsProperty.MIN.value,
+                StatisticsProperty.MAX.value,
+            ):
+                value = format_percent(value, 3, 3, 3)
             if statistics_property in cls.NUMERIC_STATISTICS_PROPERTIES:
                 processed.setdefault("value_analysis", {})[statistics_property] = value
                 continue
@@ -374,9 +379,11 @@ class BaseRumLevelHandler:
             return self._process_graph_info([])
 
         # 字段枚举数量小于等于区间数量，或 INTEGER / LONG 类型的区间最大数量小于等于区间数，直接查询枚举值返回
-        use_discrete_values = distinct_count is not None and distinct_count <= interval_num
-        if field_type_enum.is_integer():
-            use_discrete_values |= (max_value - min_value + 1) <= interval_num
+        # 与 APM 保持一致：distinct_count 为空（耗时、Bytes 字段不统计去重数）时一律走区间分桶
+        use_discrete_values = distinct_count is not None and (
+            distinct_count <= interval_num
+            or (field_type_enum.is_integer() and (max_value - min_value + 1) <= interval_num)
+        )
 
         if use_discrete_values:
             topk_buckets = self.query.query_field_topk(

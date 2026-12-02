@@ -15,6 +15,7 @@ from rest_framework.serializers import ValidationError
 
 from bkmonitor.data_source.utils.apm import TraceDatasourceTarget
 from bkmonitor.utils.thread_backend import ThreadPool
+from constants.otel_query import EnabledStatisticsDimension, StatisticsProperty
 from core.drf_resource import Resource
 from rum_web.handlers.builder.utils import flatten_rum_data
 from rum_web.handlers.level.factory import RumLevelHandlerFactory
@@ -199,12 +200,29 @@ class RumFieldStatisticsInfoResource(Resource):
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         application = _get_application(validated_request_data["bk_biz_id"], validated_request_data["app_name"])
         handler = RumLevelHandlerFactory.create(validated_request_data["mode"], _build_data_sources([application]))
+        field = validated_request_data["field"]
+        exclude_property: list[str] = []
+        if EnabledStatisticsDimension.from_value(field["field_type"]).is_numeric() and field["field_name"] in {
+            "elapsed_time",
+            "duration",
+            "attributes.view.loading_time",
+            "attributes.resource.size",
+            "attributes.resource.transfer_size",
+            "attributes.resource.encoded_body_size",
+        }:
+            exclude_property = [
+                StatisticsProperty.MEDIAN.value,
+                StatisticsProperty.TOTAL_COUNT.value,
+                StatisticsProperty.FIELD_COUNT.value,
+                StatisticsProperty.DISTINCT_COUNT.value,
+            ]
         return handler.field_statistics_info(
             start_time=validated_request_data["start_time"],
             end_time=validated_request_data["end_time"],
-            field=validated_request_data["field"],
+            field=field,
             filters=validated_request_data["filters"],
             query_string=validated_request_data["query_string"],
+            extra_config={"exclude_property": exclude_property},
         )
 
 
