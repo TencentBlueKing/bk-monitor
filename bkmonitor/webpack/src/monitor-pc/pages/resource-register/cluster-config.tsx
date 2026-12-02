@@ -28,6 +28,8 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { checkClusterHealth, registerCluster, updateRegisteredCluster } from 'monitor-api/modules/commons';
 import { random } from 'monitor-common/utils';
+import { DIRECTORY_SPACE_TYPES, querySpaceDirectory } from 'monitor-common/utils/space-directory';
+import { resolveSelectedSpaces } from 'monitor-common/utils/space-selection';
 
 import { SPACE_TYPE_MAP } from '../../common/constant';
 import UserSelector from '../../components/user-selector/user-selector';
@@ -248,18 +250,32 @@ export default class ClusterConfig extends tsc<object> {
     this.selectedType = data?.cluster_type || EClusterType.Kafka;
   }
 
-  get spaceTypes() {
-    const spaceTypeMap: Record<string, any> = {};
-    this.$store.getters.bizList.forEach(item => {
-      spaceTypeMap[item.space_type_id] = 1;
-      if (item.space_type_id === 'bkci' && item.space_code) {
-        spaceTypeMap.bcs = 1;
-      }
+  spaceTypes: { id: string; name: string }[] = [];
+  unresolvedSpaceTypes: string[] = [];
+  private spaceTypesRequest = 0;
+
+  async loadSpaceTypes(open: boolean) {
+    const request = ++this.spaceTypesRequest;
+    if (!open) {
+      this.unresolvedSpaceTypes = [];
+      return;
+    }
+    const allTypes = [...new Set([...DIRECTORY_SPACE_TYPES, ...Object.keys(SPACE_TYPE_MAP)])];
+    const retry = this.unresolvedSpaceTypes.length > 0;
+    const types = retry ? this.unresolvedSpaceTypes : allTypes;
+    const pages = await Promise.all(types.map(type => querySpaceDirectory({ type, pageSize: 1 }).catch(() => null)));
+    if (request !== this.spaceTypesRequest) return;
+    const confirmed = new Set(retry ? this.spaceTypes.map(type => type.id) : []);
+    types.forEach((type, index) => {
+      if (pages[index]?.items.length) confirmed.add(type);
     });
-    return Object.keys(spaceTypeMap).map(key => ({
-      id: key,
-      name: SPACE_TYPE_MAP[key]?.name || this.$t('未知'),
-    }));
+    this.spaceTypes = allTypes
+      .filter(type => confirmed.has(type))
+      .map(id => ({ id, name: String(SPACE_TYPE_MAP[id]?.name || this.$t('未知')) }));
+    this.unresolvedSpaceTypes = types.filter((_, index) => {
+      const page = pages[index];
+      return !page || (page.partial && !page.items.length);
+    });
   }
 
   /* 资源类别的切换 */
@@ -294,10 +310,7 @@ export default class ClusterConfig extends tsc<object> {
     if (scope === EScopes.allSpace) return [];
     if (scope === EScopes.spaceType) return space.map(space_type => ({ space_type }));
     const ids = scope === EScopes.currentSpace ? [Number(this.$store.getters.bizId)] : space.map(Number);
-    let records = this.$store.getters.bizList;
-    if (ids.some(id => !records.some(item => item.id === id)) && window.loadSpaceDirectory) {
-      records = await window.loadSpaceDirectory();
-    }
+    const records = await resolveSelectedSpaces(ids, this.$store.getters.bizList, true);
     const byId = new Map<number, { space_id: string; space_type_id: string }>(records.map(item => [item.id, item]));
     return ids.map(id => {
       const record = byId.get(id);
@@ -614,7 +627,9 @@ export default class ClusterConfig extends tsc<object> {
                 data={this.formData.moreConfig}
                 selected-type={this.selectedType}
                 spaceTypes={this.spaceTypes}
+                spaceTypesIncomplete={this.unresolvedSpaceTypes.length > 0}
                 onChange={this.handleMoreDataChange}
+                onOpenSpaceTypes={this.loadSpaceTypes}
               />
             )}
             <FormItem
