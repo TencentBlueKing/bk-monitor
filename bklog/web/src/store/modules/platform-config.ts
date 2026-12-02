@@ -26,6 +26,7 @@
 import { getPlatformConfig, setShortcutIcon, setDocumentTitle } from '@blueking/platform-config';
 import { Action, Mutation, getModule, Module, VuexModule } from 'vuex-module-decorators';
 
+import { join } from '@/global/utils/path';
 import store from '@/store';
 
 interface II18nData {
@@ -63,8 +64,7 @@ class PlatformConfigStore extends VuexModule {
     let configPromise: any;
     const bkRepoUrl = window.BK_SHARED_RES_URL;
     if (bkRepoUrl) {
-      const repoUrl = bkRepoUrl.endsWith('/') ? bkRepoUrl : `${bkRepoUrl}/`;
-      configPromise = getPlatformConfig(`${repoUrl}/bk_log_search/base.js`, initialConfig);
+      configPromise = getPlatformConfig(join(bkRepoUrl, 'bk_log_search/base.js'), initialConfig);
     } else {
       configPromise = getPlatformConfig(initialConfig);
     }

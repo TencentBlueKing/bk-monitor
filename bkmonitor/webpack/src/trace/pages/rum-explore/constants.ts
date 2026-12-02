@@ -245,17 +245,17 @@ export const RUM_DETAIL_SPAN_TYPES = new Set([
 /** Span 视角列宽（视角私有），未列出的字段使用 DEFAULT_COLUMN_WIDTH */
 export const SPAN_COLUMN_WIDTH_MAP: Record<string, number> = {
   span_name: 435,
-  'attributes.span_type': 181,
-  elapsed_time: 185,
-  'virtual.browser': 197,
-  end_time: 206,
+  'attributes.span_type': 130,
+  elapsed_time: 126,
+  'virtual.browser': 220,
+  end_time: 220,
   'status.code': 120,
   'attributes.view.url_template': 428,
   'attributes.error.source': 200,
   'attributes.resource.size': 113,
   'events.attributes.long_task.script.source_url': 165,
   'resource.user_agent.name': 137,
-  'attributes.user.id': 197,
+  'attributes.user.id': 126,
 };
 
 /** 不同 Span 类型按真实字段键覆盖默认列宽。 */
@@ -264,63 +264,50 @@ export const SPAN_TYPE_COLUMN_WIDTH_MAP: Record<string, Record<string, number>> 
     span_name: 448,
     'attributes.view.loading_time': 246,
     'virtual.browser': 246,
-    'attributes.user.id': 246,
     end_time: 246,
   },
   resource: {
     span_name: 448,
-    elapsed_time: 113,
     'attributes.view.url_template': 429,
-    'virtual.browser': 150,
-    'attributes.user.id': 111,
-    end_time: 196,
   },
   error: {
-    span_name: 473,
+    span_name: 410,
     'attributes.view.url_template': 423,
-    'virtual.browser': 160,
-    'attributes.user.id': 102,
-    end_time: 203,
+    'attributes.code.filepath': 350,
   },
   vital: {
-    span_name: 327,
-    'attributes.vital.value': 199,
+    span_name: 180,
+    'attributes.vital.value': 140,
     'attributes.view.url_template': 435,
-    'virtual.browser': 199,
-    'attributes.user.id': 199,
-    end_time: 199,
   },
   long_task: {
-    span_name: 279,
+    span_name: 289,
     elapsed_time: 122,
-    'attributes.long_task.blocking_duration': 122,
+    'attributes.long_task.blocking_duration': 180,
     'attributes.view.url_template': 430,
-    'virtual.browser': 151,
-    'attributes.user.id': 100,
-    end_time: 192,
   },
   action: {
-    span_name: 358,
-    elapsed_time: 198,
+    span_name: 300,
     'attributes.view.url_template': 411,
-    'virtual.browser': 198,
-    'attributes.user.id': 198,
-    end_time: 197,
   },
   custom: {
-    span_name: 330,
-    elapsed_time: 202,
+    span_name: 250,
     'attributes.view.url_template': 423,
-    'virtual.browser': 202,
-    'attributes.user.id': 202,
-    end_time: 201,
+  },
+  websocket: {
+    span_name: 220,
+    'attributes.view.url_template': 411,
+  },
+  session: {
+    span_name: 206,
+    'attributes.view.url_template': 411,
   },
 };
 
 /** View 视角列宽（对齐设计稿），未列出的字段使用 DEFAULT_COLUMN_WIDTH */
 export const VIEW_COLUMN_WIDTH_MAP: Record<string, number> = {
   start_time: 220,
-  duration: 78,
+  duration: 126,
   'attributes.view.url_template': 434,
   'attributes.view.loading_type': 140,
   'web_vitals.fcp': 110,
@@ -328,8 +315,8 @@ export const VIEW_COLUMN_WIDTH_MAP: Record<string, number> = {
   'web_vitals.cls': 110,
   'web_vitals.inp': 110,
   'web_vitals.ttfb': 110,
-  'virtual.browser': 160,
-  'attributes.user.id': 90,
+  'virtual.browser': 220,
+  'attributes.user.id': 126,
   error_count: 88,
   request_count: 88,
   action_count: 88,
@@ -338,13 +325,13 @@ export const VIEW_COLUMN_WIDTH_MAP: Record<string, number> = {
 
 /** Session 视角列宽（按字段 key 对齐设计稿，不依赖后端默认列顺序） */
 export const SESSION_COLUMN_WIDTH_MAP: Record<string, number> = {
-  'attributes.session.id': 380,
+  'attributes.session.id': 320,
   'attributes.user.id': 131,
-  'virtual.browser': 150,
+  'virtual.browser': 220,
   'resource.user_agent.name': 176,
   'resource.user_agent.os.name': 124,
   enter_url_template: 156,
-  start_time: 189,
+  start_time: 220,
   duration: 129,
   view_count: 131,
   action_count: 131,
@@ -367,7 +354,7 @@ export const RUM_RECORD_ID_FIELD_MAP: Record<RumModeType, string> = {
   [RumModeEnum.SPAN]: 'span_id',
 };
 
-export const DEFAULT_COLUMN_WIDTH = 220;
+export const DEFAULT_COLUMN_WIDTH = 160;
 
 /** 表格列最小宽度 */
 export const DEFAULT_MIN_COLUMN_WIDTH = 100;
@@ -385,11 +372,11 @@ export const DEFAULT_MAX_COLUMN_WIDTH = 1880;
  */
 export const RUM_FIELD_DEFAULT_COLUMN_WIDTH = {
   /** 日期时间字段 */
-  datetime: 216,
+  datetime: 220,
   /** 耗时字段 */
-  duration: 120,
+  duration: 126,
   /** 带单位的字段 */
-  unit: 146,
+  unit: 120,
   /** 有预设枚举取值的字段 */
   option: 130,
 } as const;
@@ -502,6 +489,9 @@ export const RUM_RESIDENT_SETTING_KEY = 'RUM_EXPLORE_RESIDENT_SETTING';
 
 /** 列配置（显隐/顺序 + 列宽）在用户配置中的 key */
 export const RUM_COLUMN_CONFIG_KEY = 'RUM_EXPLORE_COLUMN_CONFIG';
+
+/** RUM 检索展示偏好在浏览器本地存储中的键 */
+export const RUM_DISPLAY_PREFERENCES_KEY = 'RUM_EXPLORE_DISPLAY_PREFERENCES';
 
 /** 收藏类型标识，需与后端 favorite type 对齐 */
 export const RUM_FAVORITE_TYPE = 'rum';

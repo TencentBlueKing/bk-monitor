@@ -36,7 +36,6 @@ import {
   toAbsoluteUrl,
 } from './mock-base-url.mjs';
 import { listYamlCases } from './select-mock-cases.mjs';
-import { casesDir, mockSource } from '../e2e-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCH = path.resolve(HERE, '..');
@@ -320,7 +319,7 @@ async function main() {
     ? path.isAbsolute(args.outDir)
       ? args.outDir
       : path.resolve(WEB, args.outDir)
-    : path.join(mockSource(), DEFAULT_SCENE);
+    : path.join(ARCH, 'mock', DEFAULT_SCENE);
   const responsesDir = path.join(outDir, 'responses');
   const harPath = path.join(outDir, 'network.har');
   const storageState = path.isAbsolute(args.storageState)
@@ -329,7 +328,7 @@ async function main() {
 
   const allCases = await listYamlCases();
   const plans = collectEntryPlans(allCases);
-  if (!plans.length) throw new Error(`no manage cases found under ${casesDir()}`);
+  if (!plans.length) throw new Error('no manage cases found under .docs/architecture-chema/cases');
 
   const token = process.env.BKLOG_CAPTURE_TOKEN || '';
   const contextOptions = {
@@ -447,7 +446,7 @@ async function main() {
         api: '/api/v1/meta/mine/',
       },
       coverage: {
-        caseDir: casesDir(),
+        caseDir: '.docs/architecture-chema/cases',
         cases: plans.reduce((sum, item) => sum + item.caseIds.length, 0),
         entries: pageVisits.length,
         pages: pageVisits,

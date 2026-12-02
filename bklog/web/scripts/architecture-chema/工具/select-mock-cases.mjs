@@ -20,12 +20,12 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { parseCaseYaml } from '../../../node_modules/@aafe/agent-runtime/src/testing/e2e/yaml.js';
 
-import { casesDir } from '../e2e-source.mjs';
-
-const CASES_DIR = casesDir();
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CASES_DIR = path.resolve(HERE, '../cases');
 
 export const DEFAULT_TASK = {
   id: 'retrieve-16176-e2e',
@@ -60,11 +60,8 @@ export async function listYamlCases(casesDir = CASES_DIR) {
   const cases = [];
   for (const name of names) {
     const file = path.join(casesDir, name);
-    const text = await readFile(file, 'utf8');
-    const parsed = parseCaseYaml(text);
+    const parsed = parseCaseYaml(await readFile(file, 'utf8'));
     if (!parsed.id) continue;
-    const scene = text.match(/^scene:\s*['"]?([^'"\n#]+)['"]?\s*$/m);
-    if (scene && !parsed.scene) parsed.scene = scene[1].trim();
     parsed.file = file;
     parsed.module = caseModule(parsed.id);
     cases.push(parsed);
@@ -108,7 +105,6 @@ export function selectMockCases(allCases, options = {}) {
     const id = String(item.id || '').toUpperCase();
     if (ids.size) return ids.has(id);
     if (excludeIds.has(id)) return false;
-    if (item.scene && task.scene && item.scene !== task.scene) return false;
     const entry = String(item.entry?.path || item.entry || '');
     if (entryIncludes.length && !entryIncludes.some((item) => entry.includes(item))) return false;
     if (modules.size && !modules.has(caseBaseModule(item.id))) return false;

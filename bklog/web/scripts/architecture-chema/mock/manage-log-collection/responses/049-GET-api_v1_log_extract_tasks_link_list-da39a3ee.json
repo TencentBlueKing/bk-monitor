@@ -1,0 +1,52 @@
+{
+  "method": "GET",
+  "url": "/api/v1/log_extract/tasks/link_list/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/log_extract/tasks/link_list/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "cross-origin-opener-policy": "same-origin",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "connection": "close",
+    "x-content-type-options": "nosniff",
+    "allow": "HEAD, GET",
+    "referrer-policy": "same-origin",
+    "access-control-allow-origin": "*",
+    "x-rio-seq": "mu9jilwt-102220225",
+    "x-proxy-by": "AIO-Forward",
+    "content-length": "90",
+    "date": "Sun, 20 Sep 2026 08:14:16 GMT",
+    "content-type": "application/json",
+    "x-powered-by": "Express",
+    "vary": "Origin, Accept-Language, Cookie, Accept-Encoding",
+    "content-language": "zh-cn"
+  },
+  "request": {
+    "headers": {
+      "referer": "{{baseUrl}}",
+      "traceparent": "00-f94050730ed673db5951c0da44dcbda1-f6898e9a830f087a-01",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "content-type": "application/json",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": [
+      {
+        "link_id": 1,
+        "show_name": "上海COS链路"
+      }
+    ],
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:14:16.691Z"
+}

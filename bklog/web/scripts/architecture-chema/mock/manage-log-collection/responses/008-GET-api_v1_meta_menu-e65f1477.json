@@ -1,0 +1,294 @@
+{
+  "method": "GET",
+  "url": "/api/v1/meta/menu/?space_uid=bkcc__5000140",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/meta/menu/",
+  "search": "?space_uid=bkcc__5000140",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 08:13:31 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9jhnb1-166725237",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-d3d6ccf6af426b9bc46a9cff364e592e-1bd00097f4a2fd34-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": [
+      {
+        "id": "retrieve",
+        "name": "检索",
+        "feature": "on",
+        "icon": "",
+        "project_manage": true
+      },
+      {
+        "id": "client_log_search",
+        "name": "客户端日志",
+        "feature": "on",
+        "icon": "",
+        "project_manage": true
+      },
+      {
+        "id": "monitor",
+        "name": "监控策略",
+        "feature": "on",
+        "icon": "",
+        "project_manage": true
+      },
+      {
+        "id": "dashboard",
+        "name": "仪表盘",
+        "feature": "on",
+        "icon": "",
+        "children": [
+          {
+            "id": "dashboard_manage",
+            "name": "仪表盘",
+            "feature": "on",
+            "icon": "",
+            "keyword": "仪表盘",
+            "children": [
+              {
+                "id": "default_dashboard",
+                "name": "默认仪表盘",
+                "feature": "on",
+                "icon": "block-shape",
+                "project_manage": true
+              },
+              {
+                "id": "create_dashboard",
+                "name": "新建仪表盘",
+                "feature": "on",
+                "icon": "log-plus-circle-shape",
+                "project_manage": true
+              },
+              {
+                "id": "create_folder",
+                "name": "新建目录",
+                "feature": "on",
+                "icon": "folder-fill",
+                "project_manage": true
+              },
+              {
+                "id": "import_dashboard",
+                "name": "导入仪表盘",
+                "feature": "on",
+                "icon": "topping-fill",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          }
+        ],
+        "project_manage": true
+      },
+      {
+        "id": "manage",
+        "name": "管理",
+        "feature": "on",
+        "icon": "",
+        "children": [
+          {
+            "id": "manage_access",
+            "name": "日志接入",
+            "feature": "on",
+            "icon": "",
+            "keyword": "接入",
+            "children": [
+              {
+                "id": "log_collection",
+                "name": "日志采集",
+                "feature": "on",
+                "scenes": "scenario_log",
+                "icon": "rizhicaiji",
+                "project_manage": true
+              },
+              {
+                "id": "tgpa_task",
+                "name": "客户端日志",
+                "feature": "on",
+                "icon": "client-log",
+                "project_manage": true
+              },
+              {
+                "id": "bk_data_collection",
+                "name": "计算平台",
+                "feature": "on",
+                "scenes": "scenario_bkdata",
+                "icon": "calculation-fill",
+                "project_manage": true
+              },
+              {
+                "id": "es_collection",
+                "name": "第三方ES",
+                "feature": "on",
+                "scenes": "scenario_es",
+                "icon": "elasticsearch",
+                "project_manage": true
+              },
+              {
+                "id": "custom_report",
+                "name": "自定义上报",
+                "feature": "on",
+                "icon": "menu-custom",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          },
+          {
+            "id": "log_clean",
+            "name": "日志清洗",
+            "feature": "on",
+            "icon": "",
+            "keyword": "清洗",
+            "children": [
+              {
+                "id": "clean_list",
+                "name": "清洗列表",
+                "feature": "on",
+                "scenes": "scenario_log",
+                "icon": "info-fill--2",
+                "project_manage": true
+              },
+              {
+                "id": "clean_templates",
+                "name": "清洗模板",
+                "feature": "on",
+                "icon": "qingximoban",
+                "project_manage": true
+              },
+              {
+                "id": "grok_manage",
+                "name": "Grok管理",
+                "feature": "on",
+                "icon": "grok",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          },
+          {
+            "id": "log_archive",
+            "name": "日志归档",
+            "feature": "on",
+            "icon": "",
+            "keyword": "归档",
+            "children": [
+              {
+                "id": "archive_repository",
+                "name": "归档仓库",
+                "feature": "on",
+                "icon": "new-_empty-fill",
+                "project_manage": true
+              },
+              {
+                "id": "archive_list",
+                "name": "归档列表",
+                "feature": "on",
+                "icon": "guidangliebiao",
+                "project_manage": true
+              },
+              {
+                "id": "archive_restore",
+                "name": "归档回溯",
+                "feature": "on",
+                "icon": "guidanghuisu",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          },
+          {
+            "id": "manage_extract_strategy",
+            "name": "日志提取",
+            "icon": "",
+            "keyword": "提取",
+            "feature": "on",
+            "children": [
+              {
+                "id": "manage_log_extract",
+                "name": "日志提取配置",
+                "feature": "on",
+                "icon": "cc-log",
+                "project_manage": true
+              },
+              {
+                "id": "log_extract_task",
+                "name": "日志提取任务",
+                "feature": "on",
+                "icon": "rizhitiqurenwu",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          },
+          {
+            "id": "es_cluster_status",
+            "name": "ES集群",
+            "feature": "on",
+            "icon": "",
+            "keyword": "集群",
+            "children": [
+              {
+                "id": "es_cluster_manage",
+                "name": "集群管理",
+                "feature": "on",
+                "icon": "cc-influxdb",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          },
+          {
+            "id": "report",
+            "name": "订阅",
+            "feature": "on",
+            "icon": "",
+            "keyword": "订阅",
+            "children": [
+              {
+                "id": "report_manage",
+                "name": "订阅管理",
+                "feature": "on",
+                "icon": "email-shape",
+                "project_manage": true
+              }
+            ],
+            "project_manage": true
+          }
+        ],
+        "project_manage": true
+      }
+    ],
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:13:31.852Z"
+}

@@ -914,6 +914,28 @@ def _get_bkbase_components_config(
             if not extra_config["bkbase_table_id"]:
                 extra_config["bkbase_table_id"] = f"{spec['bizId']}_{name}"
             extra_config["data_type"] = spec["dataType"]
+        case DataLinkKind.FLOW.value if "nodes" in spec:
+            input_result_tables = []
+            output_table_ids = []
+            for node in spec["nodes"]:
+                if node["kind"] in {
+                    "StreamSourceNode",
+                    "StreamStaticSource",
+                    "BatchSourceNode",
+                    "BatchStaticSource",
+                    "RisingWaveSourceNode",
+                    "VmSourceNode",
+                }:
+                    if node["data"] not in input_result_tables:
+                        input_result_tables.append(node["data"])
+                elif output := node.get("output"):
+                    # SplitNode 声明多个输出，其他计算节点声明一个。
+                    output_table_ids.extend(output if isinstance(output, list) else [output])
+            extra_config.update(
+                alias=spec.get("alias") or "",
+                input_result_tables=input_result_tables,
+                output_table_ids=list(dict.fromkeys(output_table_ids)),
+            )
         case DataLinkKind.CHANNELBINDING.value:
             extra_config["bkbase_result_table_name"] = spec["data"]["name"]
             extra_config["channel_name"] = spec["channel"]["name"]
@@ -964,6 +986,8 @@ def _get_bkbase_components_config(
 
 
 def _should_update_bkbase_component_field(kind: str, field: str, value: Any) -> bool:
+    if kind == DataLinkKind.FLOW.value:
+        return True
     if kind == DataLinkKind.DATABUS.value and field == "options":
         return True
     if value:

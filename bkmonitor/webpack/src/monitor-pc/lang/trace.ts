@@ -64,6 +64,10 @@ export default {
   '将使用当前配置发起一次采集，原有执行计划保持不变。':
     'Start a collection using the current configuration. The existing schedule will remain unchanged.',
   '已选择 {n} 个进程': '{n} processes selected',
+  '已选择 {processCount} 个进程，分布在 {hostCount} 台主机':
+    '{processCount} processes selected across {hostCount} hosts',
+  '主机 ID：{id}（IP 暂不可用）': 'Host ID: {id} (IP unavailable)',
+  '{host}（PID: {pids}）': '{host} (PID: {pids})',
   '已选择动态下发，无需具体选择进程': 'Dynamic matching is enabled. Selecting individual processes is not required.',
   已配置动态下发: 'Dynamic matching configured',
   '开启后保存匹配条件，在每次执行时重新匹配进程，无需选择具体进程':

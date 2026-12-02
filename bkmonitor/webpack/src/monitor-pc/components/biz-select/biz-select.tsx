@@ -26,6 +26,13 @@
 import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
+import {
+  DIRECTORY_SPACE_TYPES,
+  getSpaceSearchRank,
+  searchLocalSpaceRows,
+  SpaceDirectoryMenu,
+  supportsSpaceDirectoryPages,
+} from 'monitor-common/utils/space-directory';
 import { Debounce } from 'monitor-common/utils/utils';
 
 import { SPACE_FIRST_CODE_COLOR_MAP, SPACE_TYPE_MAP } from '../../common/constant';
@@ -62,6 +69,8 @@ interface IProps {
   isShowCommon?: boolean;
   isShrink?: boolean;
   minWidth?: number;
+  rememberDirectory?: boolean;
+  remote?: boolean;
   stickyList?: string[];
   theme?: ThemeType;
   value: number;
@@ -72,6 +81,8 @@ interface IProps {
  */
 @Component
 export default class BizSelect extends tsc<IProps, IEvents> {
+  @Prop({ default: false, type: Boolean }) remote: boolean;
+  @Prop({ default: false, type: Boolean }) rememberDirectory: boolean;
   @Prop({ default: () => [], type: Array }) bizList: ISpaceItem[];
   @Prop({ default: '', type: [Number, String] }) value: number;
   @Prop({ default: false, type: Boolean }) isShrink: boolean; // 是否收起显示首字母
@@ -91,8 +102,84 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   @Ref() popoverRef: any;
   @Ref('typeList') typeListRef: HTMLDivElement;
 
-  localValue: number = null;
+  /** 点击只发起选择，父组件更新 value 后才记入常用业务。 */
+  requestedBizId: number = null;
 
+  menu = new SpaceDirectoryMenu();
+  waitingForSearch = false;
+  requestedPageRow: ISpaceItem = null;
+  selectedPageRow: ISpaceItem = null;
+  demoPageRow: ISpaceItem = null;
+  demoPageContext = '';
+  searchVersion = 0;
+  popoverVersion = 0;
+  get paged() {
+    return this.remote && supportsSpaceDirectoryPages();
+  }
+  get pages() {
+    return this.menu.pages;
+  }
+  get directoryContext() {
+    return JSON.stringify([
+      this.$route?.path,
+      this.$store?.getters.bizId,
+      this.$store?.getters.userName,
+      this.$store?.getters.isSuperUser,
+      this.value,
+      this.stickyList,
+      this.isShowCommon && this.commonListIds,
+    ]);
+  }
+  get directoryOptions() {
+    return { query: this.keyword, type: this.searchTypeId };
+  }
+  get directoryReferences() {
+    return { bkBizIds: this.isShowCommon ? this.commonListIds : [], spaceUids: this.stickyList, includeDemo: true };
+  }
+  updateDirectoryRows(preferCurrent?: boolean) {
+    this.bizListFilter = this.getBizListFilter();
+    if (this.paged && !this.keyword && !this.searchTypeId) {
+      this.demoPageRow = this.pages.items.find(row => row.is_demo);
+      this.demoPageContext = this.menu.context;
+    }
+    if (preferCurrent !== undefined) this.resetHighlight(preferCurrent);
+  }
+  prepareDirectory(opening = false) {
+    if (this.menu.activate(this.directoryContext, this.directoryOptions, this.rememberDirectory) || opening) {
+      this.updateDirectoryRows(!this.keyword && (!this.searchTypeId || opening));
+    }
+  }
+  @Watch('directoryContext')
+  refreshDirectoryContext() {
+    if (!this.paged) return;
+    if (this.showBizList) {
+      this.searchVersion++;
+      void this.loadDirectory();
+    } else if (this.rememberDirectory && this.menu.prefetch(this.directoryContext, this.directoryReferences)) {
+      this.searchTypeId = '';
+      this.bizListFilter = [];
+      this.demoPageRow = null;
+      this.highlightId = null;
+    }
+  }
+  async loadDirectory(append = false, opening = false) {
+    if (!this.showBizList || !this.paged) return false;
+    this.prepareDirectory(opening);
+    if (!append) this.waitingForSearch = false;
+    const context = this.directoryContext;
+    const changed = await this.menu.load(this.directoryOptions, this.directoryReferences, append);
+    if (changed && this.showBizList && context === this.directoryContext) {
+      this.updateDirectoryRows(append ? undefined : !this.keyword && !this.searchTypeId);
+      return true;
+    }
+    return false;
+  }
+  beforeDestroy() {
+    this.showBizList = false;
+    this.searchVersion++;
+    this.popoverVersion++;
+    this.menu.destroy();
+  }
   showBizList = false;
   keyword = '';
 
@@ -102,14 +189,13 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   storage: Storage = null;
   /** 常用业务id */
   commonListIds: number[] = [];
-  spaceTypeIdList: { id: string; name: string; styles: any }[] = [];
   searchTypeId = '';
   bizBgColor = '';
 
   bizListFilter: IListItem[] = [];
 
   /* 当前过滤后的普通列表（存原始引用，分页时再物化） */
-  generalList: ISpaceItem[] = [];
+  generalList: readonly ISpaceItem[] = [];
   pagination: {
     count: number;
     current: number;
@@ -134,8 +220,17 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   highlightId: null | number | string = null;
 
   created() {
-    this.localValue = this.value;
     this.bizBgColor = this.$store.getters.bizBgColor || this.getRandomColor();
+
+    this.getFirstCodeBgColor();
+  }
+  @Watch('bizList')
+  refreshOpenList() {
+    if (!this.popoverRef?.instance?.state?.isVisible) return;
+    if (!this.paged && this.keyword.trim()) void this.refreshLocalSearch(++this.searchVersion);
+    else this.bizListFilter = this.getBizListFilter();
+  }
+  get spaceTypeIdList() {
     const spaceTypeMap: Record<string, any> = {};
     for (const item of this.bizList) {
       spaceTypeMap[item.space_type_id] = 1;
@@ -143,13 +238,15 @@ export default class BizSelect extends tsc<IProps, IEvents> {
         spaceTypeMap.bcs = 1;
       }
     }
-    this.spaceTypeIdList = Object.keys(spaceTypeMap).map(key => ({
+    return (
+      this.paged ? [...new Set([...DIRECTORY_SPACE_TYPES, ...Object.keys(spaceTypeMap)])] : Object.keys(spaceTypeMap)
+    ).map(key => ({
       id: key,
       name: SPACE_TYPE_MAP[key]?.name || this.$t('未知'),
       styles: (this.theme === 'dark' ? SPACE_TYPE_MAP[key]?.dark : SPACE_TYPE_MAP[key]?.light) || {},
     }));
-    this.getFirstCodeBgColor();
   }
+
   mounted() {
     this.storage = new Storage();
     this.commonListIds = this.storage.get(BIZ_SELECTOR_COMMON_IDS) || [];
@@ -158,7 +255,9 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   /** 当前选中的业务 */
   get curentBizItem() {
     return (
-      this.$store.getters.bizIdMap?.get?.(this.localValue) || this.bizList.find(item => item.id === this.localValue)
+      this.$store.getters.bizIdMap?.get?.(this.value) ||
+      this.bizList.find(item => item.id === this.value) ||
+      (this.selectedPageRow?.id === this.value ? this.selectedPageRow : undefined)
     );
   }
   /** 业务名 */
@@ -193,12 +292,15 @@ export default class BizSelect extends tsc<IProps, IEvents> {
 
   /**  */
   get demo() {
-    return this.bizList.find(item => item.is_demo);
+    return (
+      this.bizList.find(item => item.is_demo) ??
+      (this.paged && this.menu.context === this.demoPageContext ? this.demoPageRow : undefined)
+    );
   }
 
   @Watch('value')
-  valueChange(val: number) {
-    this.localValue = val;
+  valueChange() {
+    this.cacheSelectedBiz();
     this.bizBgColor = this.getRandomColor();
     this.getFirstCodeBgColor();
   }
@@ -208,21 +310,59 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   // }
 
   /** 搜索操作 */
-  @Debounce(300)
-  handleBizSearch(keyword?: string) {
+  handleBizSearch(keyword = '') {
+    if (!this.showBizList || this.keyword === keyword) return;
     this.keyword = keyword;
-    this.bizListFilter = this.getBizListFilter();
-    if (this.showBizList) {
-      this.resetHighlight(false);
+    const version = ++this.searchVersion;
+    if (this.paged) {
+      this.prepareDirectory();
+      if (!keyword) {
+        void this.loadDirectory();
+        return;
+      }
+      this.waitingForSearch = true;
+    } else {
+      this.bizListFilter = [];
+      this.highlightId = null;
+      this.waitingForSearch = true;
     }
+    this.applyBizSearch(version);
+  }
+
+  @Debounce(300)
+  applyBizSearch(version: number) {
+    if (version !== this.searchVersion) return;
+    if (this.paged) {
+      if (this.showBizList) void this.loadDirectory();
+      return;
+    }
+    void this.refreshLocalSearch(version);
+  }
+
+  async refreshLocalSearch(version: number) {
+    if (this.keyword.trim()) {
+      this.bizListFilter = [];
+      this.highlightId = null;
+      this.waitingForSearch = true;
+      const current = () => this.showBizList && version === this.searchVersion;
+      const rows = await searchLocalSpaceRows(this.bizList, this.directoryOptions, { current });
+      if (!current()) return;
+      this.generalList = Object.freeze(rows);
+      this.setPaginationData(true);
+      this.bizListFilter = rows.length ? [{ id: 'general', name: '', children: this.pagination.data }] : [];
+    } else {
+      this.bizListFilter = this.getBizListFilter();
+    }
+    this.waitingForSearch = false;
+    this.resetHighlight(false);
   }
 
   @Emit('change')
   handleBizChange(id: number) {
+    if (this.paged) this.requestedPageRow = this.pages.items.find(row => row.id === id) ?? this.demoPageRow;
     this.popoverRef.instance.hide();
-    this.localValue = id;
-    this.getFirstCodeBgColor();
-    this.handleCacheBizId(id);
+    this.requestedBizId = id;
+    if (id === this.value) this.cacheSelectedBiz();
     return id;
   }
   /** 仅对需要展示的项做字段物化，避免 20 万级全量拷贝 */
@@ -260,35 +400,13 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     const keyword = this.keyword.trim().toLocaleLowerCase();
     const stickySet = new Set(this.stickyList);
     const commonSet = this.isShowCommon ? new Set(this.commonListIds) : null;
-    const listTemp = {
-      stickyList: {
-        preArr: [] as ISpaceItem[],
-        nextArr: [] as ISpaceItem[],
-      },
-      commonList: {
-        preArr: [] as ISpaceItem[],
-        nextArr: [] as ISpaceItem[],
-      },
-      generalList: {
-        preArr: [] as ISpaceItem[],
-        nextArr: [] as ISpaceItem[],
-      },
-    };
-    const setListTemp = (key: keyof typeof listTemp, item: ISpaceItem, preciseMatch: boolean) => {
-      // 精准匹配优先：插入 preArr，否则 nextArr
-      if (preciseMatch) {
-        listTemp[key].preArr.push(item);
-      } else {
-        listTemp[key].nextArr.push(item);
-      }
-    };
-    const concatListTemp = (key: keyof typeof listTemp) => {
-      const { preArr, nextArr } = listTemp[key];
-      return preArr.length ? (nextArr.length ? preArr.concat(nextArr) : preArr) : nextArr;
-    };
+    const commonRows = new Map<number, ISpaceItem>();
+    const generalRows: ISpaceItem[] = [];
 
-    for (const item of this.bizList) {
-      let preciseMatch = false;
+    // 外部授权页只为管理员在列表首位提供“全部”；该选项由页面定义，不在空间目录内。
+    const allOption = this.paged && this.bizList[0]?.id === 0 ? this.bizList[0] : null;
+    const rows = this.paged ? this.pages.items : this.bizList;
+    for (const item of allOption ? [allOption, ...rows] : rows) {
       // 类型筛选：不命中直接跳过
       if (this.searchTypeId) {
         const typeMatched =
@@ -299,69 +417,32 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       }
       // 无关键字时跳过字符串匹配（空串 indexOf 恒真，会误触发全量 toLocaleLowerCase）
       if (keyword) {
-        const nameLc = item.space_name_lc ?? item.space_name?.toLocaleLowerCase() ?? '';
-        const spaceIdLc = item.space_id_lc ?? `${item.space_id ?? ''}`.toLocaleLowerCase();
-        const idStr = item.id_str ?? `${item.id}`;
-        preciseMatch =
-          nameLc === keyword ||
-          item.py_text === keyword ||
-          item.pyf_text === keyword ||
-          idStr === keyword ||
-          spaceIdLc === keyword;
-        if (
-          !(
-            preciseMatch ||
-            nameLc.indexOf(keyword) > -1 ||
-            item.py_text?.indexOf(keyword) > -1 ||
-            item.pyf_text?.indexOf(keyword) > -1 ||
-            idStr.includes(keyword) ||
-            spaceIdLc.includes(keyword)
-          )
-        ) {
-          continue;
-        }
-      }
-      if (stickySet.has(item.space_uid)) {
-        setListTemp('stickyList', item, preciseMatch);
+        // 远端已经按匹配度排序；置顶、常用仅在浏览目录时分组。
+        if (item !== allOption || getSpaceSearchRank(item, keyword) !== null) generalRows.push(item);
+      } else if (stickySet.has(item.space_uid)) {
+        stickyList.children.push(this.toListItem(item));
       } else if (commonSet?.has(item.id)) {
-        setListTemp('commonList', item, preciseMatch);
+        commonRows.set(item.id, item);
       } else {
-        setListTemp('generalList', item, preciseMatch);
+        generalRows.push(item);
       }
     }
     // general 仅存原始引用，分页时再物化
-    this.generalList = concatListTemp('generalList');
-    stickyList.children = concatListTemp('stickyList').map(item => this.toListItem(item));
+    this.generalList = generalRows;
+    for (const id of this.commonListIds) {
+      const item = commonRows.get(id);
+      if (item) commonList.children.push(this.toListItem(item));
+    }
     this.setPaginationData(true);
     list.children = this.pagination.data;
-    const allList: IListItem[] = [];
-    if (stickyList.children.length) {
-      allList.push(stickyList);
-    }
-    let preTemp: IListItem[] = [];
-    let nextTemp: IListItem[] = [];
-    if (listTemp.commonList.preArr.length) {
-      preTemp = this.commonListIds.reduce((total, id) => {
-        const item = listTemp.commonList.preArr.find(item => item.id === id);
-        if (item) total.push(this.toListItem(item));
-        return total;
-      }, [] as IListItem[]);
-    }
-    if (listTemp.commonList.nextArr.length) {
-      nextTemp = this.commonListIds.reduce((total, id) => {
-        const item = listTemp.commonList.nextArr.find(item => item.id === id);
-        if (item) total.push(this.toListItem(item));
-        return total;
-      }, [] as IListItem[]);
-    }
-    if (preTemp.length || nextTemp.length) {
-      commonList.children = preTemp.length ? (nextTemp.length ? preTemp.concat(nextTemp) : preTemp) : nextTemp;
-      allList.push(commonList);
-    }
-    !!list.children.length && allList.push(list);
-    return allList;
+    return [stickyList, commonList, list].filter(group => group.children.length);
   }
   setPaginationData(isInit = false) {
+    if (this.paged) {
+      this.pagination.data = this.generalList.map(item => this.toListItem(item));
+      this.pagination.count = this.pagination.data.length;
+      return;
+    }
     const showData = this.generalList;
     this.pagination.count = showData.length;
     if (isInit) {
@@ -382,9 +463,13 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
   /**
    * 更新常用业务id以及缓存的ids, 更新最常用的在数据前面
-   * @param id 业务id
    */
-  handleCacheBizId(id: number) {
+  cacheSelectedBiz() {
+    const id = this.value;
+    if (!id || id !== this.requestedBizId) return;
+    if (this.requestedPageRow?.id === id) this.selectedPageRow = this.requestedPageRow;
+    this.requestedPageRow = null;
+    this.requestedBizId = null;
     const leng = this.commonListIds.length;
     const isExist = this.commonListIds.includes(id);
     let newIds = [...this.commonListIds];
@@ -403,13 +488,14 @@ export default class BizSelect extends tsc<IProps, IEvents> {
 
   /** 设置下拉列表的宽度 */
   handleSetListWidth() {
-    this.bizListFilter = this.getBizListFilter();
-    this.resetHighlight(true);
+    const version = ++this.popoverVersion;
+    this.showBizList = true;
+    if (this.paged) void this.loadDirectory(false, true);
+    else this.updateDirectoryRows(true);
     const react = this.$el.getBoundingClientRect();
     this.listWidth = react.width <= this.minWidth ? this.minWidth : react.width;
-    this.showBizList = !this.showBizList;
     setTimeout(() => {
-      this.menuSearchInput.focus();
+      if (this.showBizList && this.popoverVersion === version) this.menuSearchInput?.focus();
     }, 100);
     /** 防止渲染在父级元素tippy宽度计算错误问题 */
     this.popoverRef.instance.popper.querySelector('.tippy-tooltip').style.width = `${this.listWidth}px`;
@@ -441,10 +527,11 @@ export default class BizSelect extends tsc<IProps, IEvents> {
 
   /** 搜索框失焦事件 */
   handleSearchBlur() {
+    const version = this.popoverVersion;
     setTimeout(() => {
       const popover = this.popoverRef;
       const isVisible = popover?.instance?.state?.isVisible;
-      if (isVisible) popover?.hideHandler();
+      if (isVisible && this.popoverVersion === version) popover?.hideHandler();
     }, 200);
   }
 
@@ -469,8 +556,13 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
   handleSearchType(typeId: string) {
     this.searchTypeId = typeId === this.searchTypeId ? '' : typeId;
-    this.bizListFilter = this.getBizListFilter();
-    this.resetHighlight(false);
+    this.searchVersion++;
+    this.waitingForSearch = false;
+    if (this.paged) {
+      void this.loadDirectory();
+      return;
+    }
+    void this.refreshLocalSearch(this.searchVersion);
   }
 
   isSameBizId(a: null | number | string, b: null | number | string) {
@@ -486,7 +578,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
       return;
     }
     if (preferCurrent) {
-      const current = items.find(item => this.isSameBizId(item.id, this.localValue));
+      const current = items.find(item => this.isSameBizId(item.id, this.value));
       if (current) {
         this.highlightId = current.id;
         return;
@@ -518,7 +610,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
 
   /** 方向键在可见项间移动；触底且还有分页时先加载再继续 */
-  moveHighlight(step: number) {
+  async moveHighlight(step: number) {
     const items = this.keyboardItems;
     if (!items.length) return;
     const index = items.findIndex(item => this.isSameBizId(item.id, this.highlightId));
@@ -532,6 +624,10 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     } else if (next >= items.length) {
       const generalData = this.bizListFilter.find(item => item.id === 'general');
       const beforeCount = items.length;
+      if (this.paged && this.pages.hasMore) {
+        if (await this.loadDirectory(true)) this.highlightId = this.keyboardItems[index + 1]?.id ?? this.highlightId;
+        return;
+      }
       if (generalData && this.pagination.current * this.pagination.limit < this.pagination.count) {
         this.setPaginationData(false);
         if (generalData.children) {
@@ -553,6 +649,10 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     const el = event.target;
     const { scrollHeight, scrollTop, clientHeight } = el;
     if (Math.ceil(scrollTop) + clientHeight >= scrollHeight) {
+      if (this.paged) {
+        void this.loadDirectory(true);
+        return;
+      }
       this.setPaginationData(false);
       const generalData = this.bizListFilter.find(item => item.id === 'general');
       if (generalData?.children) {
@@ -609,8 +709,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
 
   /* 当前业务的tag颜色 多个tag取第一个 */
   getFirstCodeBgColor() {
-    const item =
-      this.$store.getters.bizIdMap?.get?.(this.localValue) || this.bizList.find(biz => biz.id === this.localValue);
+    const item = this.curentBizItem;
     const tags = item ? [item.space_type_id] : [];
     if (item?.space_type_id === 'bkci' && item.space_code) {
       tags.push('bcs');
@@ -639,8 +738,12 @@ export default class BizSelect extends tsc<IProps, IEvents> {
             onShow: this.handleSetListWidth,
             onHide: () => {
               this.showBizList = false;
+              this.searchVersion++;
+              this.keyword = '';
+              this.waitingForSearch = false;
+              this.menu.close();
+              this.bizListFilter = [];
               this.highlightId = null;
-              this.handleBizSearch('');
               return true;
             },
           }}
@@ -739,13 +842,35 @@ export default class BizSelect extends tsc<IProps, IEvents> {
               >
                 <List
                   canSetDefaultSpace={this.canSetDefaultSpace}
-                  checked={this.localValue}
+                  checked={this.value}
                   highlightId={this.highlightId}
                   list={this.bizListFilter}
+                  loading={this.waitingForSearch || (this.paged && this.pages.isLoading)}
                   theme={this.theme}
                   onHide={() => this.popoverRef.instance.hide()}
                   onSelected={this.handleBizChange}
                 />
+                {this.paged && this.pages.hasMore && (
+                  <li>
+                    <button
+                      disabled={this.pages.isLoading}
+                      type='button'
+                      onClick={() => this.loadDirectory(true)}
+                    >
+                      {this.$t('加载更多')}
+                    </button>
+                  </li>
+                )}
+                {this.paged && (this.pages.failed || this.pages.partial) && (
+                  <li>
+                    <button
+                      type='button'
+                      onClick={() => this.loadDirectory(this.pages.failed && this.menu.ready && this.pages.hasMore)}
+                    >
+                      {this.$t('部分空间未能确认，请重试')}
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
             {(process.env.APP !== 'external' || !!this.demo) && (

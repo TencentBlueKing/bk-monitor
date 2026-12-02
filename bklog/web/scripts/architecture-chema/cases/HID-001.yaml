@@ -1,0 +1,68 @@
+# Tencent is pleased to support the open source community by making
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+# Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+# License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+# ---------------------------------------------------
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+# documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+# the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+# to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+# the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+# THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+# CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+# IN THE SOFTWARE.
+
+id: HID-001
+title: "隐藏查询条件时无值条件文案展示删除线"
+priority: P0
+engine: playwright
+sources:
+  - kind: quality-gate
+    ref: story-140458012
+    section: hidden-condition-strikethrough
+entry:
+  path: "/retrieve?search_mode=ui&addition=%5B%7B%22field%22%3A%22signature%22%2C%22operator%22%3A%22exists%22%2C%22value%22%3A%5B%5D%7D%2C%7B%22field%22%3A%22level%22%2C%22operator%22%3A%22%3D%22%2C%22value%22%3A%5B%22ERROR%22%5D%7D%5D"
+steps:
+  - action: navigate
+    target: entry
+  - action: wait
+    target: visible
+    value: ".v3-bklog-root"
+  - action: wait
+    target: visible
+    value: ".search-item.tag-item"
+  - action: hover
+    target: ".search-item.tag-item:has-text(\"signature\")"
+  - action: tap
+    target: ".search-item.tag-item:has-text(\"signature\") .bklog-eye"
+  - action: wait
+    target: visible
+    value: ".search-item.tag-item.disabled"
+  - action: assert
+    target: ".search-item.tag-item.disabled .match-name-label"
+    value: line-through
+  - action: assert
+    target: ".search-item.tag-item.disabled .symbol"
+    value: line-through
+  - action: assert
+    target: ".search-item.tag-item:not(.disabled) .match-name-label"
+    value: none
+  - action: screenshot
+    target: ".aafe/e2e/reports/hidden-condition/hidden.png"
+  - action: hover
+    target: ".search-item.tag-item.disabled:has-text(\"signature\")"
+  - action: tap
+    target: ".search-item.tag-item.disabled:has-text(\"signature\") .bklog-eye-slash"
+  - action: assert
+    target: ".search-item.tag-item:has-text(\"signature\") .match-name-label"
+    value: none
+  - action: assert
+    target: ".search-item.tag-item:has-text(\"signature\") .symbol"
+    value: none
+  - action: screenshot
+    target: ".aafe/e2e/reports/hidden-condition/restored.png"
+assertions: []

@@ -9,17 +9,18 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
-import time
 import logging
-import requests
 import os
-from aidev_agent.services.config_manager import AgentConfigManager, AgentConfig, CachedEntry
+import time
 
+import requests
 from aidev_agent.api.abstract_client import AbstractBKAidevResourceManager
+from aidev_agent.services.config_manager import AgentConfig, AgentConfigManager, CachedEntry
 from aidev_agent.services.pydantic_models import AgentOptions, IntentRecognition, KnowledgebaseSettings
 from bkoauth.django_conf import ENV_NAME
-from blueapps.utils.request_provider import get_local_request
 from bkoauth.utils import get_client_ip
+from blueapps.utils.request_provider import get_local_request
+from django.conf import settings
 from django.core.cache import cache as django_cache
 
 logger = logging.getLogger("ai_whale")
@@ -45,8 +46,16 @@ def _get_username_from_request(request):
         getattr(getattr(request, "user", None), "username", None)
         or request.COOKIES.get("bk_uid", "")
         or request.session.get("bk_uid", "")
-        or "unknown"
     )
+
+
+def _get_mcp_tenant_id(request):
+    tenant_id = getattr(getattr(request, "user", None), "tenant_id", "")
+    if tenant_id:
+        return tenant_id
+    if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+        raise ValueError("当前用户缺少租户 ID，无法调用 MCP")
+    return "default"
 
 
 # -------------------- ieod（内部上云版）BKOAUTH -------------------- #
@@ -165,10 +174,13 @@ def _get_or_refresh_mcp_token(request):
     2. 临近过期时尝试 refresh_token 续期（ieod / open 各自走对应的刷新接口）
     3. 以上均不可用则重新生成（ieod 带 need_new_token=0，open 为 create-or-update 语义）
     """
-    username = _get_username_from_request(request)
+    username = _get_username_from_request(request) if request is not None else ""
+    if not username:
+        raise ValueError("无法识别 MCP 调用用户")
+    tenant_id = _get_mcp_tenant_id(request)
     is_ieod = ENV_MODE == "ieod"
     env = "ieod" if is_ieod else "open"
-    cache_key = f"{MCP_TOKEN_CACHE_PREFIX}:{env}:{username}"
+    cache_key = f"{MCP_TOKEN_CACHE_PREFIX}:{env}:{tenant_id}:{username}"
     default_expires = MCP_TOKEN_DEFAULT_EXPIRES_IEOD if is_ieod else MCP_TOKEN_DEFAULT_EXPIRES_OPEN
     refresh_buffer = MCP_TOKEN_REFRESH_BUFFER_IEOD if is_ieod else MCP_TOKEN_REFRESH_BUFFER_OPEN
 
@@ -226,11 +238,7 @@ def _get_mcp_auth_info(request):
     """
     获取MCP认证信息（使用缓存版本）
     """
-    return {
-        "app_code": MCP_AUTHENTICATION_APP_CODE,
-        "app_secret": MCP_AUTHENTICATION_APP_SECRET,
-        "access_token": get_mcp_access_token(request),
-    }
+    return {"access_token": get_mcp_access_token(request)}
 
 
 def get_mcp_access_token(request):
@@ -242,6 +250,14 @@ def get_mcp_access_token(request):
 
 
 class CustomConfigManager(AgentConfigManager):
+    @classmethod
+    def for_request(cls):
+        class RequestConfigManager(cls):
+            # 包含用户凭据的配置只在当前会话请求内复用。
+            _config_cache = {}
+
+        return RequestConfigManager
+
     @classmethod
     def get_config(
         cls, agent_code: str, resource_manager: AbstractBKAidevResourceManager, force_refresh: bool = False, **kwargs
@@ -277,21 +293,25 @@ class CustomConfigManager(AgentConfigManager):
         )
 
         # 远端MCP Server配置
-        request = get_local_request()  # 获取当前请求
-        mcp_server_config = res.get("mcp_server_config", {}).get("mcpServers", {})
-        for mcp_server, mcp_config in mcp_server_config.items():
-            mcp_config.pop("credential_type", None)
-            # mcp_config["headers"] = json.dumps(_get_mcp_auth_info(request))
-            # 自定义请求头,鉴权+区分请求来源
-            # 从 mcp_server key 中提取权限点,例如: bkop-bcs-metadata -> using_bcs_metadata_mcp
-            permission_action = f"using_{mcp_server.split('-', 1)[1].replace('-', '_')}_mcp"
-            mcp_config["headers"] = {
-                "X-Bk-Request-Source": "bkm-mcp-client",
-                "X-Bkapi-Allowed-Headers": "X-Bk-Request-Source,X-Bkapi-Permission-Action",
-                "X-Bkapi-Authorization": json.dumps(_get_mcp_auth_info(request)),
-                "X-Bkapi-Permission-Action": permission_action,
-            }
-        # 需要自定义重写鉴权Headers和特殊标识Headers
+        mcp_server_config = {}
+        mcp_servers = res.get("mcp_server_config", {}).get("mcpServers", {})
+        if mcp_servers:
+            request = get_local_request()
+            tenant_id = _get_mcp_tenant_id(request)
+            authorization = json.dumps(_get_mcp_auth_info(request))
+            for mcp_server, server_config in mcp_servers.items():
+                mcp_config = server_config.copy()
+                mcp_config.pop("credential_type", None)
+                # 从 mcp_server key 中提取权限点，例如 bkop-bcs-metadata 对应 using_bcs_metadata_mcp。
+                permission_action = f"using_{mcp_server.split('-', 1)[1].replace('-', '_')}_mcp"
+                mcp_config["headers"] = {
+                    "X-Bk-Request-Source": "bkm-mcp-client",
+                    "X-Bkapi-Allowed-Headers": "X-Bk-Request-Source,X-Bkapi-Permission-Action",
+                    "X-Bkapi-Authorization": authorization,
+                    "X-Bk-Tenant-Id": tenant_id,
+                    "X-Bkapi-Permission-Action": permission_action,
+                }
+                mcp_server_config[mcp_server] = mcp_config
 
         # 创建配置实例
         config = AgentConfig(

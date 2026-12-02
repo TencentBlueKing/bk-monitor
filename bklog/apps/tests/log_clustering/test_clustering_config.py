@@ -187,12 +187,12 @@ class TestCreateClusteringInGrayBusiness(TestCase):
         self.assertEqual(config.es_storage, "first_es")
         start.assert_called_once_with(index_set_id=index_set.index_set_id)
 
-    def test_only_v4_collector_uses_quix(self):
+    def test_first_access_uses_quix_regardless_of_collector_v4_flag(self):
         FeatureToggle.objects.create(name=MINI_CLUSTERING_CONFIG, status="debug", biz_id_white_list=[TEST_BK_BIZ_ID])
         params = {"clustering_fields": "log", "new_cls_strategy_enable": False, "normal_strategy_enable": False}
         for enable_v4 in (False, True):
             with self.subTest(enable_v4=enable_v4):
-                name = "test_v4" if enable_v4 else "test_v3"
+                name = f"test_{enable_v4}"
                 table_id = f"{TEST_BK_BIZ_ID}_bklog.{name}"
                 collector = CollectorConfig.objects.create(
                     bk_biz_id=TEST_BK_BIZ_ID,
@@ -212,30 +212,12 @@ class TestCreateClusteringInGrayBusiness(TestCase):
                 with (
                     patch("apps.log_clustering.handlers.clustering_config.QuixClusteringHandler") as quix,
                     patch("apps.log_clustering.handlers.clustering_config.access_clustering.delay") as legacy_task,
-                    patch(
-                        "apps.log_clustering.handlers.clustering_config.get_online_clustering_config",
-                        return_value={
-                            "collector_clustering_es_storage": {"es_storage": "test_es"},
-                            "predict_es_storage": "tenant_es",
-                        },
-                    ),
-                    patch.object(CollectorConfig, "get_etl_config", return_value={"fields": [{"field_name": "log"}]}),
-                    patch(
-                        "apps.log_clustering.handlers.clustering_config.RegexTemplateHandler.list_templates",
-                        return_value=[{"id": 1, "predefined_varibles": "W10="}],
-                    ),
                 ):
                     ClusteringConfigHandler().create(index_set.index_set_id, params)
 
-                if enable_v4:
-                    quix.assert_called_once_with(index_set)
-                    quix.return_value.enable.assert_called_once_with(params)
-                    legacy_task.assert_not_called()
-                else:
-                    quix.assert_not_called()
-                    legacy_task.assert_called_once_with(index_set_id=index_set.index_set_id)
-                    config = ClusteringConfig.get_by_index_set_id(index_set.index_set_id)
-                    self.assertEqual(config.es_storage, "tenant_es")
+                quix.assert_called_once_with(index_set)
+                quix.return_value.enable.assert_called_once_with(params)
+                legacy_task.assert_not_called()
 
 
 class TestSynchronousUpdateRegexTemplateSpace(TestCase):

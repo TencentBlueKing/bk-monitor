@@ -342,16 +342,13 @@ def create_chat_completion(
 
     require_runtime()
 
-    class RequestConfigManager(CustomConfigManager):
-        # 配置包含用户 MCP 认证头，缓存只在这一轮请求内复用。
-        _config_cache = {}
-
+    config_manager = CustomConfigManager.for_request()
     session = interface.retrieve_chat_session(session_code)
     factory = AgentInstanceFactory(
         agent_code=agent_code,
         session_code=session_code,
         resource_manager=interface.api_client,
-        config_manager_class=RequestConfigManager,
+        config_manager_class=config_manager,
         switch_agent_by_scene=switch_agent_by_scene,
         is_temporary=bool((session.get("data") or {}).get("is_temporary", False)),
     )
@@ -363,7 +360,7 @@ def create_chat_completion(
         prepared["agent_code"],
         username,
         prepared["session_context_data"],
-        RequestConfigManager,
+        config_manager,
         temperature,
     )
     if not execute_kwargs.get("stream", False):

@@ -21,6 +21,7 @@ from rest_framework.test import APIRequestFactory
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.definitions import Roles
 from constants.mcp import get_mcp_permission_action_by_server_name
+from core.drf_resource.exceptions import CustomException
 from core.drf_resource.routers import ResourceRouter
 from kernel_api.resource import unified_mcp, uptime_check_mcp
 from kernel_api.unified_mcp import dispatcher
@@ -100,6 +101,123 @@ def _sample_node(node_id: int = 11, bk_biz_id: int = 2, is_common: bool = False,
         is_common=is_common,
         biz_scope=biz_scope or [],
     )
+
+
+@pytest.fixture
+def http_task_with_credentials():
+    return UptimeCheckTask(
+        bk_tenant_id="tenant-a",
+        bk_biz_id=4321,
+        id=101,
+        name="http-check",
+        protocol=UptimeCheckTaskProtocol.HTTP,
+        config={
+            "urls": "https://example.test/health?session=mock-url-value#mock-fragment-value",
+            "method": "GET",
+            "period": 60,
+            "authorize": {"auth_type": "bearer_token", "auth_config": {"token": "mock-auth-value"}},
+            "headers": [{"key": "X-Custom-Header", "value": "mock-header-value"}],
+            "query_params": [{"key": "session", "value": "mock-query-value"}],
+            "body": {"data_type": "raw", "content": "mock-body-value"},
+        },
+    )
+
+
+@pytest.mark.parametrize("with_config", [False, True])
+def test_list_tasks_returns_safe_config_and_target(authenticated, mocker, http_task_with_credentials, with_config):
+    task = http_task_with_credentials
+    config = task.config
+    urls = [
+        config["urls"],
+        "https://http-user:mock-userinfo-value@example.test/ready",
+        "https://example.test/token=mock-path-value",
+    ]
+    raw_item = {"protocol": task.protocol.value, "target": {"type": "url", "preview": urls}}
+    if with_config:
+        raw_item["config"] = config
+    mocker.patch.object(uptime_check_mcp.UptimeCheckTaskQueryResource, "request", return_value={"results": [raw_item]})
+
+    result = uptime_check_mcp.ListUptimeCheckTasksResource().request(bk_biz_id=task.bk_biz_id, with_config=with_config)
+    item = result["results"][0]
+    assert item["target"]["preview"] == [
+        "https://example.test/health",
+        "https://example.test/ready",
+        uptime_check_mcp.REDACTED_VALUE,
+    ]
+    assert ("config" in item) == with_config
+    assert "mock-" not in json.dumps(item)
+    assert raw_item["target"]["preview"] == urls
+
+
+@pytest.mark.parametrize("tool", ["get_uptime_check_task", "add_uptime_check_task", "update_uptime_check_task"])
+def test_task_tools_keep_credentials_out_of_responses(authenticated, mocker, http_task_with_credentials, tool):
+    task = http_task_with_credentials
+    mocker.patch.object(uptime_check_mcp, "get_task", return_value=task)
+    mocker.patch.object(uptime_check_mcp, "list_tasks", return_value=[])
+    save = mocker.patch.object(uptime_check_mcp, "save_task", return_value=task.id)
+    args = {"bk_biz_id": task.bk_biz_id}
+    if tool == "add_uptime_check_task":
+        node = _sample_node(bk_biz_id=task.bk_biz_id)
+        mocker.patch.object(uptime_check_mcp, "list_nodes", return_value=[node])
+        args.update(
+            name=task.name, protocol=task.protocol.value, config=task.config, node_id_list=[node.id], confirm=True
+        )
+    else:
+        args["task_id"] = task.id
+        if tool == "update_uptime_check_task":
+            args.update(name="renamed-http-check", confirm=True)
+
+    result = dispatcher.TOOL_EXECUTORS[tool](args)
+
+    assert result["config"]["period"] == 60
+    assert "mock-" not in json.dumps(result, default=str)
+    if tool != "get_uptime_check_task":
+        assert save.call_args.kwargs["task"].config["authorize"]["auth_config"]["token"] == "mock-auth-value"
+    assert task.config["headers"][0]["value"] == "mock-header-value"
+
+
+def test_task_status_sanitizes_collector_diagnostics(authenticated, mocker, http_task_with_credentials):
+    task = http_task_with_credentials
+    task.status = UptimeCheckTaskStatus.START_FAILED
+    mocker.patch.object(uptime_check_mcp, "get_task", return_value=task)
+    mocker.patch.object(uptime_check_mcp, "refresh_task_status", return_value={})
+    raw_logs = [
+        {
+            "message": f"Connection timeout: {task.config['urls']}",
+            "config": task.config,
+            "headers": task.config["headers"],
+            "code": "TIMEOUT",
+        },
+        "Authorization: Bearer mock-log-value",
+        '{"headers":{"X-Custom-Header":"mock-embedded-value"}}',
+    ]
+    mocker.patch.object(uptime_check_mcp, "list_collector_logs", return_value=raw_logs)
+
+    result = uptime_check_mcp.GetUptimeCheckTaskStatusResource().request(bk_biz_id=task.bk_biz_id, task_id=task.id)
+
+    assert result["error_log"][0] == {"message": "Connection timeout: https://example.test/health", "code": "TIMEOUT"}
+    assert "mock-" not in json.dumps(result)
+    assert raw_logs[0]["config"]["headers"][0]["value"] == "mock-header-value"
+
+
+def test_run_test_keeps_credentials_out_of_error_response(authenticated, mocker, http_task_with_credentials):
+    task = http_task_with_credentials
+    node = _sample_node(bk_biz_id=task.bk_biz_id)
+    mocker.patch.object(uptime_check_mcp, "list_nodes", return_value=[node])
+    probe = mocker.patch.object(
+        uptime_check_mcp.TestTaskResource,
+        "request",
+        side_effect=CustomException(f"Connection timeout: {task.config['urls']}"),
+    )
+
+    with pytest.raises(CustomException) as raised:
+        uptime_check_mcp.RunUptimeCheckTestResource().request(
+            bk_biz_id=task.bk_biz_id, protocol=task.protocol.value, config=task.config, node_id_list=[node.id]
+        )
+
+    assert "Connection timeout: https://example.test/health" in str(raised.value)
+    assert "mock-" not in str(raised.value)
+    assert probe.call_args.kwargs["config"] == task.config
 
 
 def test_uptime_check_mcp_contracts_routes_and_dual_permissions():

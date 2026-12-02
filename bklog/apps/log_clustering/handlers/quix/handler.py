@@ -139,7 +139,7 @@ class QuixClusteringHandler:
             _runtime, operation = LogClusteringRuntime.start_operation(
                 self.index_set_id,
                 ClusteringOperationTypeEnum.ENABLE.value,
-                {"clustering_fields": clustering_fields, "filter_rules": filter_rules},
+                {"clustering_fields": clustering_fields, "filter_rules": filter_rules, "prepare_source": True},
                 defaults={
                     "bk_biz_id": collector_config.bk_biz_id,
                     "bk_tenant_id": Space.get_tenant_id(space_uid=self.index_set.space_uid),
@@ -522,6 +522,8 @@ class QuixClusteringHandler:
         if operation is None:
             return ()
         if operation.operation_type == ClusteringOperationTypeEnum.ENABLE.value:
+            if section == "flow_create" and operation.request_snapshot.get("prepare_source"):
+                return ("prepare_source", *ACCESS_STATUS_STEPS[section])
             return ACCESS_STATUS_STEPS[section]
         # 非开启操作不涉及任务创建，整个操作的进度展示在链路运行段
         if section == "flow_create":

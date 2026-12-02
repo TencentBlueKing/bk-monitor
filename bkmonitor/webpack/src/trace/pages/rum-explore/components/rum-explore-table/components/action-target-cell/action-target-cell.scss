@@ -16,16 +16,9 @@
     cursor: pointer;
   }
 
-  // 复用 collapse-array-cell 的折叠与测量，按路径样式覆盖色板、下划线与文本颜色。
   .collapse-array-col.bk-common-tag-show {
     --collapse-array-accent-color: #7b8ba8;
-    --collapse-array-underline-color: #3a84ff;
-
-    // 常驻下划线：默认透明占位改为跟随文本色，覆盖节点、分隔符与 +N。
-    .item-tags,
-    .collapse-tag {
-      border-bottom-color: currentcolor;
-    }
+    --collapse-array-underline-color: transparent;
 
     .collapse-tag {
       font-weight: 700;

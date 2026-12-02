@@ -2002,9 +2002,6 @@ K8S_V2_BIZ_LIST = []
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []
 
-# Profiling 主动采集灰度列表，关闭灰度: [0] 或删除该配置
-ACTIVE_PROFILING_BIZ_LIST = []
-
 # Profiling 主动采集下发的 bkmonitorbeat 插件版本
 ACTIVE_PROFILING_PLUGIN_VERSION = "latest"
 

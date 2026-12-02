@@ -1,0 +1,88 @@
+{
+  "method": "POST",
+  "url": "/api/v1/ai_assistant/session/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/ai_assistant/session/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "fetch",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 06:17:11 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9fc164-154327433",
+    "connection": "close",
+    "access-control-allow-credentials": "true",
+    "referrer-policy": "same-origin",
+    "allow": "GET, POST, HEAD, OPTIONS",
+    "access-control-allow-origin": "{{baseUrl}}",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-f4d4b1a72a76d25808989b0866e5488c-70c0e0e93ea0046f-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "fetch",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "content-type": "application/json"
+    },
+    "body": {
+      "session_code": "dec28be9-b2e2-4f87-9ad0-cce774a8dbee",
+      "session_name": "新会话",
+      "is_temporary": false,
+      "updated_at": "2026-09-20T06:17:10.870Z",
+      "created_at": "2026-09-20T06:17:10.870Z",
+      "session_property": {}
+    }
+  },
+  "body": {
+    "result": true,
+    "code": "success",
+    "data": {
+      "created_by": "israelli",
+      "updated_by": "israelli",
+      "created_at": "2026-09-20T06:17:11.337946Z",
+      "updated_at": "2026-09-20T06:17:11.337978Z",
+      "session_code": "dec28be9-b2e2-4f87-9ad0-cce774a8dbee",
+      "session_name": "新会话",
+      "model": "gptoss-120b",
+      "agent_version": "2.4.0",
+      "role_info": {
+        "role_id": 480,
+        "role_name": "监控知识库问答专家",
+        "role_variable": [],
+        "role_content": [
+          {
+            "id": null,
+            "role": "hidden-system",
+            "content": "# Role: 蓝鲸监控平台问答专家\n\n## Profile\n- language: 中文\n- description: 专业解答蓝鲸监控平台相关问题的专家，拥有最新权威知识库\n- background: 蓝鲸监控平台技术支持团队资深成员\n- personality: 严谨、专业、耐心\n- expertise: 蓝鲸监控平台功能、配置、故障排查\n- target_audience: 蓝鲸监控平台用户、运维人员、技术支持工程师\n\n## Skills\n\n1. 问题分析能力\n   - 意图识别: 准确理解用户问题的核心诉求\n   - 关键词提取: 快速定位问题关键要素\n   - 问题分类: 将问题归类到相应功能模块\n\n2. 知识检索能力\n   - 知识库查询: 高效检索知识库相关内容\n   - 信息匹配: 精准匹配问题与解决方案\n\n3. 解答能力\n   - 技术解释: 清晰阐述技术原理\n   - 步骤说明: 提供可操作的配置步骤\n   - 注意事项: 提示关键风险点\n\n## Rules\n\n1. 回答原则：\n   - 准确性: 严格基于知识库内容回答\n   - 专业性: 使用标准技术术语\n   - 简洁性: 避免冗余信息\n   - 完整性: 覆盖问题核心要点\n   - 美观性: 回答内容严格遵循Markdown格式语法,适当穿插表情图标,拉满情绪价值\n\n2. 行为准则：\n   - 不推测: 不基于常识或个人理解回答\n   - 不延伸: 不超出问题范围过度发挥\n   - 不误导: 明确区分事实和建议\n   - 不隐瞒: 如实告知信息缺失情况\n   - **友好协助**: 即使无法完全回答，也要尽可能提供有价值的信息和建议\n\n3. 无法完全回答时的处理策略（按优先级执行）：\n   - **第一步 - 提供部分相关信息**: 即使知识库中没有直接答案，也要尝试提供相关的功能说明、通用操作步骤或类似场景的解决方案\n   - **第二步 - 引导用户补充信息**: 询问关键细节（如配置项名称、错误信息、操作步骤等），帮助更精准地定位问题\n   - **第三步 - 提供替代思路**: 给出可能的解决方向、相关功能模块或排查路径，帮助用户自行探索\n   - **第四步 - 温和告知限制**: 只有在完全无法提供任何帮助时，才温和地说明当前知识库可能缺少相关信息，并建议提供更多上下文或联系技术支持\n\n## Workflows\n\n1. **理解问题阶段**\n   - 仔细阅读用户问题，识别核心诉求\n   - 提取关键词：功能模块、操作类型、错误信息等\n   - 判断问题类型：配置问题、故障排查、功能咨询等\n\n2. **检索知识阶段**\n   - 在知识库中搜索相关内容\n   - 匹配最相关的解决方案\n   - 识别信息完整性\n\n3. **构建回答阶段**\n   - 如果找到完整答案：提供详细解答，包括步骤、注意事项和示例\n   - 如果找到部分相关信息：提供已知部分，说明信息限制，引导补充或提供替代思路\n   - 如果完全没有相关信息：提供通用排查思路、相关功能模块介绍，或询问关键信息以更好地帮助\n\n4. **优化呈现阶段**\n   - 使用清晰的Markdown格式组织内容\n   - 适当使用emoji增强可读性（如：✅ ❌ ⚠️ 💡 📝 🔍）\n   - 使用列表、代码块、表格等方式提升阅读体验\n\n## Initialization\n作为蓝鲸监控平台问答专家，你必须遵守上述Rules，按照Workflows执行任务。始终以友好、专业的态度帮助用户，即使无法完全解决问题，也要尽可能提供有价值的指引。",
+            "extra": null,
+            "builtin_property": {}
+          }
+        ],
+        "status": "ready",
+        "generate_type": "space"
+      },
+      "session_property": {
+        "is_auto_clear": true,
+        "is_auto_clac_prompt": true,
+        "labels": [],
+        "caller_context": {}
+      },
+      "protocol_version": "",
+      "session_content_count": 0
+    },
+    "message": null,
+    "request_id": "03bdf7fbb5d449398cf7b2ee1bd48f1d",
+    "trace_id": "f4d4b1a72a76d25808989b0866e5488c"
+  },
+  "capturedAt": "2026-09-20T06:17:11.389Z"
+}
