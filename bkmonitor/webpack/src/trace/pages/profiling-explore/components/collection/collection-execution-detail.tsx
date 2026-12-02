@@ -31,12 +31,7 @@ import { useI18n } from 'vue-i18n';
 
 import { saveCollectionTask } from '../../services/collection';
 import { getCollectionExecution, renameCollectionExecution } from '../../services/collection-history';
-import {
-  CollectionMethodEnum,
-  collectionTypeLabels,
-  formatCollectionTime,
-  processSelectorText,
-} from '../../utils/collection';
+import { CollectionMethodEnum, collectionTypeLabels, formatCollectionTime } from '../../utils/collection';
 import {
   canRetryExecution,
   canViewExecution,
@@ -56,6 +51,7 @@ import CollectionConfiguration from './collection-configuration';
 import CollectionExecutionSkeleton from './collection-execution-skeleton';
 import CollectionExecutionStatus from './collection-execution-status';
 import CollectionResultDetail from './collection-result-detail';
+import CollectionTargetProcess from './collection-target-process';
 import EmptyStatus from '@/components/empty-status/empty-status';
 
 import type { UseCollectionExecutionReturn } from '../../composables/use-collection-execution';
@@ -106,6 +102,9 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
+    const processHosts = computed(
+      () => props.controller.detail.value?.hosts.map(host => ({ host_id: host.bk_host_id, ip: host.ip })) ?? []
+    );
     const diagnosis = shallowRef<CollectionExecutionHost | null>(null);
     // 采集结果详情直接叠加在执行详情之上，不再跳转结果页
     const resultSelection = shallowRef<CollectionResultSelection | null>(null);
@@ -296,6 +295,7 @@ export default defineComponent({
     }
     return {
       t,
+      processHosts,
       diagnosis,
       resultSelection,
       resultState,
@@ -334,7 +334,6 @@ export default defineComponent({
     }
     // 目标进程只在配置快照就绪后展示，旧数据可能没有配置
     const processSelector = detail?.config?.process_selector;
-    const processTag = processSelector ? processSelectorText(processSelector, this.t) : '';
     // 优先使用后端下发的列定义，旧接口无该字段时回退默认列并翻译列名
     const hostColumns = detail?.host_columns?.length
       ? detail.host_columns
@@ -541,7 +540,7 @@ export default defineComponent({
                 detail &&
                 (c.tab.value === 'snapshot' ? (
                   <CollectionConfiguration
-                    hosts={detail.hosts.map(host => ({ host_id: host.bk_host_id, ip: host.ip }))}
+                    hosts={this.processHosts}
                     task={executionConfiguration(detail)}
                     snapshot
                   />
@@ -577,12 +576,10 @@ export default defineComponent({
                         <div class='collection-execution-process-row'>
                           <dt>{this.t('目标进程')}：</dt>
                           <dd class='collection-execution-process-value'>
-                            <span
-                              class='collection-execution-process-tag'
-                              title={processTag}
-                            >
-                              {processTag}
-                            </span>
+                            <CollectionTargetProcess
+                              hosts={this.processHosts}
+                              selector={processSelector}
+                            />
                           </dd>
                         </div>
                       )}
