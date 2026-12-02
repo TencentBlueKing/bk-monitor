@@ -50,7 +50,7 @@
 | `@blueking/date-picker`            | `blueking-date-picker`       |
 | `@blueking/search-select-v3`       | `blueking-search-select-v3`  |
 | `@blueking/bk-weweb` 微前端        | `bk-weweb`                   |
-| `@blueking/open-telemetry` RUM SDK | `bk-rum-otele`               |
+| `@blueking/rum-web` RUM SDK        | 随 npm 包发布的 `skills/bk-rum-web/SKILL.md` |
 
 组件名称或相邻用法不能单独证明 API。文档缺失或与依赖冲突时，需要核对匹配版本的类型、源码或官方资料；示例还需适配目标 package 的写法。
 

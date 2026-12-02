@@ -54,7 +54,10 @@ declare global {
     bk_docs_site_url: string;
     bk_incident_saas_host: string;
     bk_log_search_url: string;
+    // 节点管理处理页完整地址：V2/V3 路由不同，由后端按版本拼好下发
+    bk_nodeman_agent_url?: string;
     bk_nodeman_host: string;
+    bk_nodeman_plugin_url?: string;
     bk_url: string;
     bkchat_manage_url: string;
     bklogsearch_host: string;

@@ -151,6 +151,14 @@ export default {
   已读: 'Read',
   'Trace 助手': 'Trace Helper',
   请输入应用名称: 'Please enter the application name',
+  /** RUM 检索表格 */
+  '页面 URL': 'Page URL',
+  字段分析: 'Field analysis',
+  省略方式: 'Ellipsis mode',
+  /** RUM 检索详情 */
+  '无匹配的 Span': 'No matching spans',
+  '已有关联 Trace：': 'Related Trace: ',
+  '查看 Trace 详情': 'View Trace details',
   /** RUM 列表（设计稿文案） */
   '搜索 应用名称（域名）、应用别名、接入状态、应用状态、创建人、最近更新人':
     'Search application name (domain), alias, access status, application status, creator, last updater',
@@ -301,6 +309,8 @@ export default {
     'Enable profiling and report data to analyze service performance hotspots',
   '也可以上传本地文件，无需接入应用即可开始分析':
     'You can also upload a local file and start analysis without integrating an application',
+  '也可以上传本地文件，或主动采集主机进程的性能数据':
+    'You can also upload a local file, or actively collect performance data from host processes',
   选择应用服务: 'Select Application Service',
   分析本地文件: 'Analyze Local Files',
   '已上报数据？刷新列表': 'Already reporting data? Refresh the list',
@@ -484,4 +494,7 @@ export default {
   重新加载图表数据: 'Reload chart data',
   重新执行: 'Re-run',
   'pprof 文件已生成，请查看浏览器下载列表': 'pprof file generated. Check your browser downloads.',
+  '查看 Session': 'View Session',
+  '查看 Trace': 'View Trace',
+  前往: 'Go to',
 };

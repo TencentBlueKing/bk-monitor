@@ -337,12 +337,12 @@ export const HOST_STATUS_TIPS_MAP: Record<number, IStatusTipsConfig> = {
   2: {
     tipsText: window.i18n.t('原因: Agent未安装或者状态异常'),
     linkText: window.i18n.t('前往节点管理处理'),
-    linkUrl: `${window.bk_nodeman_host || ''}#/agent-manager/status`,
+    linkUrl: window.bk_nodeman_agent_url,
   },
   3: {
     tipsText: window.i18n.t('原因:bkmonitorbeat未安装或者状态异常'),
     linkText: window.i18n.t('前往节点管理处理'),
-    linkUrl: `${window.bk_nodeman_host || ''}#/plugin-manager/list`,
+    linkUrl: window.bk_nodeman_plugin_url,
   },
 };
 
@@ -355,7 +355,7 @@ export const PROCESS_STATUS_TIPS_MAP: Record<number, IStatusTipsConfig> = {
   2: {
     tipsText: window.i18n.t('原因:bkmonitorbeat进程采集器未安装或者状态异常'),
     linkText: window.i18n.t('前往节点管理处理'),
-    linkUrl: `${window.bk_nodeman_host || ''}#/plugin-manager/list`,
+    linkUrl: window.bk_nodeman_plugin_url,
   },
   3: {},
 };

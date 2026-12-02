@@ -147,7 +147,7 @@ const notifyExternalParams = (params: Record<string, string>) => {
 };
 
 const handleParentMessage = (event: MessageEvent) => {
-  if (event.origin !== parentOrigin) return;
+  if (event.source !== getHostWindow().parent || event.origin !== parentOrigin) return;
   const { payload, type } = event.data || {};
   if (type !== SET_PARAMS_TYPE || !payload || typeof payload !== 'object') return;
   notifyExternalParams(payload);
@@ -190,3 +190,13 @@ export const onExternalParams = (handler: ExternalParamsHandler): (() => void) =
     externalParamsHandlers.delete(handler);
   };
 };
+
+/** 只发送时间选择，父页据此区分初始化与用户主动修改。 */
+export function postIframeTimeRange(
+  type: 'time-range-change' | 'time-range-ready',
+  [from, to]: [number | string, number | string]
+) {
+  if (!receiverInited || SHARE_HASH_REGEX.test(location.hash)) return;
+  const payload = { from: String(from), to: String(to) };
+  getHostWindow().parent.postMessage({ source: MESSAGE_SOURCE, type, payload }, parentOrigin);
+}
