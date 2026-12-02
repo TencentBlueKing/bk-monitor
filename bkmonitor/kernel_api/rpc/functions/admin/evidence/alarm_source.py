@@ -8,6 +8,7 @@ from .common import BusinessListPage, business_scope, db_page, query
 
 
 class Plugins(BusinessListPage):
+    is_latest = serializers.BooleanField(required=False)
     plugin_id = serializers.CharField(required=False)
     version = serializers.CharField(required=False)
     keyword = serializers.CharField(required=False)
@@ -34,7 +35,7 @@ def plugins(p):
     rows = scoped_rows(EventPluginV2, p)
     if "keyword" in p:
         rows = rows.filter(Q(plugin_display_name__icontains=p["keyword"]) | Q(plugin_id__icontains=p["keyword"]))
-    rows = rows.filter(**{key: p[key] for key in ("plugin_id", "version", "status") if key in p})
+    rows = rows.filter(**{key: p[key] for key in ("plugin_id", "version", "status", "is_latest") if key in p})
     return db_page(
         rows.order_by("plugin_id", "-is_latest", "-id").values(
             "plugin_display_name",

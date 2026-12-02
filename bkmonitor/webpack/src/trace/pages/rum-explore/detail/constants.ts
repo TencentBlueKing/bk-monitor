@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { RumRatingEnum } from '../constants';
+import { RumRatingEnum, RumViewLoadingTypeEnum } from '../constants';
 
 import type { RumCardToneType } from './typings/enum';
 
@@ -88,31 +88,12 @@ export const RumTimelineSortEnum = {
   DESC: 'desc',
 } as const;
 
-/** View 的路由类型（view.loading_type）枚举，会话时间轴的类型图标按此取值 */
-export const RumViewLoadingTypeEnum = {
-  /** 初始加载 */
-  INITIAL_LOAD: 'initial_load',
-  /** 路由切换 */
-  ROUTE_CHANGE: 'route_change',
-  /** 续期重建 */
-  SESSION_RENEWAL: 'session_renewal',
-  /** 缓存恢复 */
-  BF_CACHE: 'bf_cache',
-} as const;
-
 /** 路由类型的默认别名，view_config 未配置枚举别名时兜底展示 */
 export const RUM_VIEW_LOADING_TYPE_ALIAS: Record<string, string> = {
   [RumViewLoadingTypeEnum.INITIAL_LOAD]: window.i18n.t('初始加载'),
   [RumViewLoadingTypeEnum.ROUTE_CHANGE]: window.i18n.t('路由切换'),
   [RumViewLoadingTypeEnum.SESSION_RENEWAL]: window.i18n.t('续期重建'),
   [RumViewLoadingTypeEnum.BF_CACHE]: window.i18n.t('缓存恢复'),
-};
-
-export const RUM_VIEW_LOADING_TYPE_ICONS = {
-  [RumViewLoadingTypeEnum.INITIAL_LOAD]: 'icon-a-Property1chucijiazai',
-  [RumViewLoadingTypeEnum.ROUTE_CHANGE]: 'icon-a-Property1luyouqiehuan',
-  [RumViewLoadingTypeEnum.SESSION_RENEWAL]: 'icon-shuaxin1',
-  [RumViewLoadingTypeEnum.BF_CACHE]: 'icon-a-3yuan-bohui',
 };
 
 /** 后端计算字段的前缀，此类字段的别名与格式化值由后端直接给出 */
@@ -151,13 +132,23 @@ export const BADGE_COLOR = {
   default: { bgColor: '#8F9FBD', color: '#FFFFFF' },
 } as const;
 
-/** attributes.outcome.type 徽标配色，与表格列的状态语义保持一致 */
-export const OUTCOME_BADGE_COLOR: Record<string, { bgColor: string; color: string }> = {
-  success: { bgColor: '#21A380', color: '#FFFFFF' },
-  warning: { bgColor: '#FF9C01', color: '#FFFFFF' },
-  error: { bgColor: '#EA3636', color: '#FFFFFF' },
-  timeout: { bgColor: '#FF9C01', color: '#FFFFFF' },
-  abort: { bgColor: '#8F9FBD', color: '#FFFFFF' },
+/** status.code  */
+export const STATUS_CODE_META: Record<string, { bgColor: string; color: string; text: string }> = {
+  0: {
+    text: window.i18n.t('未设置'),
+    bgColor: '#8F9FBD',
+    color: '#FFFFFF',
+  },
+  1: {
+    text: window.i18n.t('正常'),
+    bgColor: '#21A380',
+    color: '#FFFFFF',
+  },
+  2: {
+    text: window.i18n.t('异常'),
+    bgColor: '#EA3636',
+    color: '#FFFFFF',
+  },
 };
 
 /** Web Vitals 评级的展示配置 */
@@ -197,8 +188,8 @@ export const RATING_FALLBACK_META = {
 export const VITAL_METRIC_META: Record<string, { label: string; unit: string }> = {
   lcp: { label: window.i18n.t('最大内容绘制（Largest Contentful Paint，LCP）') as string, unit: 'ms' },
   fcp: { label: window.i18n.t('首次内容绘制（First Contentful Paint，FCP）') as string, unit: 'ms' },
-  inp: { label: window.i18n.t('下次绘制交互（Interaction to Next Paint，INP）') as string, unit: 'ms' },
-  ttfb: { label: window.i18n.t('首字节时间（Time to First Byte，TTFB）') as string, unit: 'ms' },
+  inp: { label: window.i18n.t('交互到下一次绘制（Interaction to Next Paint，INP）') as string, unit: 'ms' },
+  ttfb: { label: window.i18n.t('首字节响应（Time to First Byte，TTFB）') as string, unit: 'ms' },
   /** cls 为 0~1 的无量纲分数，unit 为空表示不拼时间单位 */
   cls: { label: window.i18n.t('累积布局偏移（Cumulative Layout Shift，CLS）') as string, unit: '' },
 };

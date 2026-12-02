@@ -31,6 +31,8 @@ CATEGORY_ACTIONS = {
     "log_collection": "using_log_collection_mcp",
     "log_extract": "using_log_extract_mcp",
     "recording_rule": "view_recording_rule_v2",
+    "uptime_check": "using_uptime_check_mcp",
+    "metric_collection": "using_metric_collection_mcp",
     "metadata": "using_metadata_mcp",
 }
 
@@ -43,6 +45,19 @@ TOOL_ACTIONS = {
     "update_recording_rule": "manage_recording_rule_v2",
     "delete_recording_rule": "manage_recording_rule_v2",
     "apply_recording_rule": "manage_recording_rule_v2",
+    "run_uptime_check_test": "using_uptime_check_edit_mcp",
+    "add_uptime_check_task": "using_uptime_check_edit_mcp",
+    "update_uptime_check_task": "using_uptime_check_edit_mcp",
+    "apply_uptime_check_task": "using_uptime_check_edit_mcp",
+    "toggle_uptime_check_task": "using_uptime_check_edit_mcp",
+    "clone_uptime_check_task": "using_uptime_check_edit_mcp",
+    "remove_uptime_check_task": "using_uptime_check_edit_mcp",
+    "create_metric_collector": "using_metric_collection_edit_mcp",
+    "update_metric_collector": "using_metric_collection_edit_mcp",
+    "toggle_metric_collector": "using_metric_collection_edit_mcp",
+    "retry_metric_collector": "using_metric_collection_edit_mcp",
+    "clone_metric_collector": "using_metric_collection_edit_mcp",
+    "delete_metric_collector": "using_metric_collection_edit_mcp",
 }
 
 # 显式维护公开 Source：新增 APIGW MCP YAML 必须经过评审，不能因文件名匹配就自动进入目录。
@@ -69,6 +84,8 @@ SOURCE_FILES = {
     ),
     "log_extract": ("log_extract_mcp.yaml",),
     "recording_rule": ("recording_rule_mcp.yaml",),
+    "uptime_check": ("uptime_check_mcp.yaml",),
+    "metric_collection": ("metric_collector_mcp.yaml",),
     "metadata": ("metadata_mcp.yaml",),
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
@@ -121,8 +138,8 @@ for _name in (
     "find_relations_range",
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission("explore_metric_v2")
-for _name in ("list_time_series_metrics", "execute_sql_query"):
-    NATIVE_PERMISSIONS[_name].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["list_time_series_metrics"].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["execute_sql_query"].update(target_kind="bkbase_result_table", target_arg="table_id")
 
 # 固定索引集使用日志检索实例权限；场景模式先检查日志业务访问，日志平台再按
 # 动态命中的索引集执行原 search_log_v2 校验。
@@ -309,6 +326,47 @@ NATIVE_PERMISSIONS["get_log_extract_download_url"] = _native_permission(
     "download_client_log", system_id="bk_log_search"
 )
 
+# 拨测只读与管理复用拨测页面权限；使用公共节点由后端继续执行公共节点使用权限校验。
+for _name in (
+    "list_uptime_check_nodes",
+    "list_uptime_check_tasks",
+    "get_uptime_check_task",
+    "get_uptime_check_task_metrics",
+    "get_uptime_check_task_status",
+    "list_uptime_check_groups",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_synthetic_v2")
+for _name in (
+    "run_uptime_check_test",
+    "add_uptime_check_task",
+    "update_uptime_check_task",
+    "apply_uptime_check_task",
+    "toggle_uptime_check_task",
+    "clone_uptime_check_task",
+    "remove_uptime_check_task",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("manage_synthetic_v2")
+
+# 指标采集插件与配置分别复用插件查看、采集查看和采集管理权限。
+for _name in ("list_metric_collector_plugins", "get_metric_collector_plugin"):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_plugin_v2")
+for _name in (
+    "list_metric_collectors",
+    "get_metric_collector",
+    "get_metric_collector_status",
+    "get_metric_collector_log",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_collection_v2")
+for _name in (
+    "create_metric_collector",
+    "update_metric_collector",
+    "toggle_metric_collector",
+    "retry_metric_collector",
+    "clone_metric_collector",
+    "delete_metric_collector",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("manage_collection_v2")
+
 
 def native_tool_names() -> tuple[str, ...]:
     """读取并校验动态启用的原生权限工具白名单。"""
@@ -392,6 +450,33 @@ CAPABILITIES = {
     # 资源关联
     "find_relations": ("relation",),
     "find_relations_range": ("relation",),
+    # 拨测
+    "list_uptime_check_nodes": ("discovery",),
+    "list_uptime_check_tasks": ("discovery",),
+    "get_uptime_check_task": ("detail",),
+    "get_uptime_check_task_metrics": ("query",),
+    "get_uptime_check_task_status": ("detail",),
+    "list_uptime_check_groups": ("discovery",),
+    "run_uptime_check_test": ("analysis",),
+    "add_uptime_check_task": ("mutation",),
+    "update_uptime_check_task": ("mutation",),
+    "apply_uptime_check_task": ("mutation",),
+    "toggle_uptime_check_task": ("mutation",),
+    "clone_uptime_check_task": ("mutation",),
+    "remove_uptime_check_task": ("mutation",),
+    # 指标采集
+    "list_metric_collector_plugins": ("discovery",),
+    "get_metric_collector_plugin": ("detail",),
+    "list_metric_collectors": ("discovery",),
+    "get_metric_collector": ("detail",),
+    "get_metric_collector_status": ("detail",),
+    "get_metric_collector_log": ("detail",),
+    "create_metric_collector": ("mutation",),
+    "update_metric_collector": ("mutation",),
+    "toggle_metric_collector": ("mutation",),
+    "retry_metric_collector": ("mutation",),
+    "clone_metric_collector": ("mutation",),
+    "delete_metric_collector": ("mutation",),
 }
 
 CAPABILITIES.update(
@@ -597,6 +682,33 @@ TITLES.update(
         "get_log_extract_download_url": "获取日志提取下载地址",
         "list_bcs_clusters": "列出 BCS 集群",
         "search_spaces": "查询业务空间",
+        # 拨测
+        "list_uptime_check_nodes": "列出拨测节点",
+        "list_uptime_check_tasks": "列出拨测任务",
+        "get_uptime_check_task": "获取拨测任务详情",
+        "get_uptime_check_task_metrics": "查询拨测任务指标",
+        "get_uptime_check_task_status": "查询拨测任务下发状态",
+        "list_uptime_check_groups": "列出拨测任务组",
+        "run_uptime_check_test": "试探拨测连通性",
+        "add_uptime_check_task": "新建拨测任务",
+        "update_uptime_check_task": "更新拨测任务",
+        "apply_uptime_check_task": "下发拨测任务",
+        "toggle_uptime_check_task": "启停拨测任务",
+        "clone_uptime_check_task": "克隆拨测任务",
+        "remove_uptime_check_task": "删除拨测任务",
+        # 指标采集
+        "list_metric_collector_plugins": "列出指标采集插件",
+        "get_metric_collector_plugin": "获取指标采集插件详情",
+        "list_metric_collectors": "列出指标采集配置",
+        "get_metric_collector": "获取指标采集配置详情",
+        "get_metric_collector_status": "查询指标采集下发状态",
+        "get_metric_collector_log": "查询指标采集下发日志",
+        "create_metric_collector": "新建指标采集配置",
+        "update_metric_collector": "更新指标采集配置",
+        "toggle_metric_collector": "启停指标采集配置",
+        "retry_metric_collector": "重试指标采集失败实例",
+        "clone_metric_collector": "克隆指标采集配置",
+        "delete_metric_collector": "删除指标采集配置",
     }
 )
 
@@ -614,7 +726,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "apply_recording_rule": ("list_recording_rules",),
     "list_time_series_metrics": ("list_time_series_groups",),
     "execute_range_query": ("list_time_series_groups", "list_time_series_metrics"),
-    "execute_sql_query": ("list_time_series_groups",),
+    "execute_sql_query": ("list_result_tables",),
     "get_index_set_fields": ("list_index_sets",),
     "search_logs": ("list_index_sets", "get_index_set_fields"),
     "search_index_set_context": ("search_logs",),
@@ -686,6 +798,28 @@ PREREQUISITES.update(
         "get_log_extract_task": ("create_log_extract_task",),
         "get_log_extract_download_url": ("get_log_extract_task",),
         "list_bcs_clusters": ("search_spaces",),
+        # 拨测
+        "get_uptime_check_task": ("list_uptime_check_tasks",),
+        "get_uptime_check_task_metrics": ("list_uptime_check_tasks",),
+        "get_uptime_check_task_status": ("list_uptime_check_tasks",),
+        "run_uptime_check_test": ("list_uptime_check_nodes",),
+        "add_uptime_check_task": ("list_uptime_check_nodes", "run_uptime_check_test"),
+        "update_uptime_check_task": ("get_uptime_check_task", "list_uptime_check_nodes"),
+        "apply_uptime_check_task": ("list_uptime_check_tasks",),
+        "toggle_uptime_check_task": ("list_uptime_check_tasks",),
+        "clone_uptime_check_task": ("get_uptime_check_task",),
+        "remove_uptime_check_task": ("get_uptime_check_task",),
+        # 指标采集
+        "get_metric_collector_plugin": ("list_metric_collector_plugins",),
+        "get_metric_collector": ("list_metric_collectors",),
+        "get_metric_collector_status": ("list_metric_collectors",),
+        "get_metric_collector_log": ("get_metric_collector_status",),
+        "create_metric_collector": ("list_metric_collector_plugins", "get_metric_collector_plugin"),
+        "update_metric_collector": ("get_metric_collector",),
+        "toggle_metric_collector": ("list_metric_collectors",),
+        "retry_metric_collector": ("get_metric_collector_status",),
+        "clone_metric_collector": ("get_metric_collector",),
+        "delete_metric_collector": ("get_metric_collector",),
     }
 )
 
@@ -723,6 +857,16 @@ class ToolDefinition:
     backend_derived_fields: tuple[str, ...] = ()  # 由服务端派生、模型无需传入的字段。
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
     output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
+
+    def standalone_query_args(self, query):
+        """按 Schema 保留 query 数组，标量继续使用 QueryDict 的单值语义。"""
+        args = query.dict()
+        for name, schema in self.input_schema.get("properties", {}).items():
+            field_type = schema.get("type")
+            is_array = field_type == "array" or isinstance(field_type, list) and "array" in field_type
+            if is_array and name in args:
+                args[name] = query.getlist(name)
+        return args
 
     def normalize_standalone_args(self, tool_args):
         """适配 standalone 历史标量字符串，Schema 和资源校验仍由执行器负责。
@@ -1061,6 +1205,14 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
             for target_type, tool_names in ANALYZE_FIELD_PREREQUISITES.items()
             for tool_name in tool_names
         ]
+    if tool.name == "execute_sql_query":
+        return [
+            {
+                "tool": "list_result_tables",
+                "kind": "conditional",
+                "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
+            }
+        ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}
         for tool_name in tool.prerequisites
@@ -1093,7 +1245,12 @@ def _build_guidelines(tool: ToolDefinition) -> list[str]:
             "target_type=index_set 时前置工具为 list_index_sets、get_index_set_fields；"
             "target_type=scene 时前置工具为 list_log_scenes、list_scene_dimension_values、get_scene_log_fields。"
         )
-    if tool.prerequisites:
+    if tool.name == "execute_sql_query":
+        guidelines.append(
+            "使用已确认的本业务 BkBase 结果表 ID。list_result_tables(scenario_id=bkdata) "
+            "仅列出带 ES 存储的表，可能包含关联空间的表；执行 SQL 时会重新检查表归属。"
+        )
+    elif tool.prerequisites:
         guidelines.append("标识和字段必须来自前置工具返回，不能自行猜测。")
     if tool.backend_derived_fields:
         guidelines.append("后台兼容字段由统一 MCP Server 派生，Agent 不需要填写。")
