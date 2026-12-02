@@ -17,9 +17,36 @@ RUM 预计算表（session / view）的 schema 与配置常量。
 - bkmonitor/constants/apm.py                            PrecalculateStorageConfig / ApmGlobalTablePrefix
 """
 
+import copy
+
 from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.utils.common_utils import count_md5
+
+_NESTED_OBJECT_FIELD_META: dict[str, tuple[str, str]] = {
+    "attributes": ("dimension", "OTel 嵌套属性字段"),
+    "resource": ("dimension", "OTel 嵌套资源字段"),
+    "web_vitals": ("metric", "Web Vitals 性能指标嵌套字段"),
+}
+
+
+def _option_to_es_mapping(option: dict) -> dict:
+    """将 ResultTableField option（es_* 前缀）转换为 ES mapping 叶子字段配置。"""
+    return {k[3:]: v for k, v in option.items() if k.startswith("es_")}
+
+
+def _insert_nested_es_property(properties: dict, path_parts: list[str], leaf_mapping: dict, full_name: str) -> None:
+    """按路径将叶子字段写入 ES properties 嵌套树，并防止前缀/叶子冲突。"""
+    current = properties
+    for part in path_parts[:-1]:
+        node = current.setdefault(part, {"properties": {}})
+        if "properties" not in node:
+            raise ValueError(f"RUM precalculate schema conflict at '{part}' while adding '{full_name}'")
+        current = node["properties"]
+    leaf_key = path_parts[-1]
+    if leaf_key in current and "properties" in current[leaf_key]:
+        raise ValueError(f"RUM precalculate schema conflict at '{leaf_key}' while adding '{full_name}'")
+    current[leaf_key] = leaf_mapping
 
 
 def _flatten_field_groups(*groups):
@@ -27,20 +54,52 @@ def _flatten_field_groups(*groups):
 
     RumPrecalculateStorageConfig 内的 _COMMON_*_FIELDS / _VIEW_SPECIFIC_FIELDS /
     _SESSION_SPECIFIC_FIELDS 都是这类 5 元组的元组，本函数负责拼接为 ResultTable 接受的
-    字典列表。
+    字典列表：
+    - 顶层无点号字段直接输出；
+    - 带点号的 OTel/Web Vitals 嵌套字段（如 attributes.session.id、web_vitals.lcp）按顶层前缀
+      聚合为 metadata 原生支持的 object 字段（es_type="object" + es_properties），避免在
+      ResultTableField 中注册带点号字段导致 ESStorage.is_mapping_same() 误判不一致。
     """
     schema: list[dict] = []
+    nested_objects: dict[str, dict] = {}
     for group in groups:
         for field_name, field_type, tag, option, description in group:
-            schema.append(
-                {
-                    "field_name": field_name,
-                    "field_type": field_type,
-                    "tag": tag,
-                    "option": option,
+            if "." not in field_name:
+                schema.append(
+                    {
+                        "field_name": field_name,
+                        "field_type": field_type,
+                        "tag": tag,
+                        "option": dict(option),
+                        "is_config_by_user": True,
+                        "description": description,
+                    }
+                )
+                continue
+
+            root, *sub_path = field_name.split(".")
+            obj_field = nested_objects.get(root)
+            if obj_field is None:
+                obj_tag, obj_desc = _NESTED_OBJECT_FIELD_META.get(root, (tag, f"{root} 嵌套字段"))
+                obj_field = {
+                    "field_name": root,
+                    "field_type": "object",
+                    "tag": obj_tag,
+                    "option": {
+                        "es_type": "object",
+                        "es_properties": {},
+                    },
                     "is_config_by_user": True,
-                    "description": description,
+                    "description": obj_desc,
                 }
+                nested_objects[root] = obj_field
+                schema.append(obj_field)
+
+            _insert_nested_es_property(
+                obj_field["option"]["es_properties"],
+                sub_path,
+                _option_to_es_mapping(option),
+                field_name,
             )
     return schema
 
@@ -360,10 +419,10 @@ class RumPrecalculateStorageConfig:
     @classmethod
     def get_table_schema(cls, table_kind: str) -> list[dict]:
         if table_kind == "session":
-            # 返回拷贝，避免调用方就地修改污染类属性上的 schema
-            return list(cls.SESSION_TABLE_SCHEMA)
+            # 返回深拷贝，避免调用方就地修改嵌套 es_properties 污染类属性上的 schema
+            return copy.deepcopy(cls.SESSION_TABLE_SCHEMA)
         if table_kind == "view":
-            return list(cls.VIEW_TABLE_SCHEMA)
+            return copy.deepcopy(cls.VIEW_TABLE_SCHEMA)
         raise ValueError(_("未知的 RUM 预计算 table_kind: {}").format(table_kind))
 
     @classmethod
