@@ -91,8 +91,6 @@ export function useProfilingQuery() {
   );
   const bounds = computed(() => state.value.resolvedTimeRange);
   const active = computed(() => state.value.view.tab === 'application');
-  // 只有灰度开启主动采集的业务才提供采集入口
-  const collectionEnabled = computed(() => (window.active_profiling_biz_list ?? []).includes(Number(app.bizId)));
   let controller: AbortController;
   let labelController: AbortController;
   let valueController = new AbortController();
@@ -315,7 +313,7 @@ export function useProfilingQuery() {
 
   // 未灰度主动采集的业务忽略链接/收藏中的采集视图，避免挂载采集页并触发其请求。
   function guardCollectionTab(next: QueryState): QueryState {
-    if (next.view.tab !== 'collection' || collectionEnabled.value) {
+    if (next.view.tab !== 'collection') {
       return next;
     }
     return { ...next, view: { ...next.view, tab: 'application' } };
@@ -647,7 +645,6 @@ export function useProfilingQuery() {
     files,
     changeTab,
     active,
-    collectionEnabled,
     submitted,
     applications,
     serviceOptions,
