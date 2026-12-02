@@ -102,7 +102,9 @@ export default class DashboardAside extends tsc<IProps, IEvents> {
   @Inject('authority') authority;
   @Inject('handleShowAuthorityDetail') handleShowAuthorityDetail;
   @Inject('authorityMap') authorityMap;
-  bizId = window.cc_biz_id;
+  get bizId() {
+    return this.$store.getters.bizId;
+  }
   /** 搜索框激活状态 */
   searchActive = false;
   keywork = '';

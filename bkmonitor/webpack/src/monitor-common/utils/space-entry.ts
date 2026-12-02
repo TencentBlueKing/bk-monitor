@@ -120,7 +120,7 @@ export function initializeSpaceEntry(data: Record<string, any>) {
       showEntryProblem(access === 'error' ? '空间权限检查失败，请重试' : '空间不存在');
       return false;
     }
-    if (['trace', 'apm'].includes(window.source_app)) {
+    if (['trace', 'apm', 'fta'].includes(window.source_app)) {
       showEntryProblem('无业务或没有权限');
       return false;
     }

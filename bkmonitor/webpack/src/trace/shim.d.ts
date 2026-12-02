@@ -58,6 +58,7 @@ declare global {
     bk_nodeman_agent_url?: string;
     bk_nodeman_host: string;
     bk_nodeman_plugin_url?: string;
+    bk_tenant_id?: string;
     bk_url: string;
     bkchat_manage_url: string;
     bklogsearch_host: string;
@@ -95,10 +96,6 @@ declare global {
 }
 
 declare global {
-  interface Window {
-    bk_tenant_id?: string;
-  }
-
   namespace JSX {
     interface IntrinsicElements {
       'bk-user-display-name': HTMLAttributes &

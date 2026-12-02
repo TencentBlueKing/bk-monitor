@@ -85,7 +85,7 @@ function fixture(api, isSuperUser = false) {
   deps['../biz-select/list'] = deps['./list'] = List;
   const BizSelect = get('monitor-pc/components/biz-select/biz-select.tsx');
   deps['../../components/biz-select/biz-select'] = BizSelect;
-  const store = { getters: { bizList: [{ ...space(3), id: 3 }] }, state: { app: { isSuperUser } } };
+  const store = { getters: { bizList: [{ ...space(3), id: 3 }] }, state: { app: { isSuperUser } }, commit() {} };
   function create(C, props) {
     const c = new C();
     for (const key of Object.getOwnPropertyNames(C.prototype)) {
@@ -125,12 +125,17 @@ function fixture(api, isSuperUser = false) {
       const props = find(parent.render(), node => node.type === BizSelect.default).props;
       const select = create(BizSelect.default, {
         ...props,
-        localValue: props.value,
         showBizList: true,
         stickyList: [],
         storage: { set() {} },
         popoverRef: { instance: { hide() {} } },
-        $emit: (_event, value) => props.onChange(value),
+        $emit: (_event, value) => {
+          props.onChange(value);
+          if (select.value !== parent.bizId) {
+            select.value = parent.bizId;
+            select.valueChange();
+          }
+        },
       });
       const click = id => {
         const listProps = find(select.render(), node => node.type === List.default).props;
@@ -301,6 +306,28 @@ test('closing drops page rows and rendered options; reopening after a failed req
   assert.deepEqual(c.localValue, [8]);
 });
 
+test('the alarm or incident option follows the active tab after closing and reopening the menu', async () => {
+  const { c } = fixture(() => page());
+  c.value = [-1];
+  c.needAuthorityOption = true;
+  c.needAlarmOption = true;
+  c.created();
+  c.handleMousedown();
+  await tick();
+  await c.handlePopoverHidden();
+  c.needIncidentOption = true;
+  c.handleWatchNeedIncidentOption();
+  c.handleMousedown();
+  await tick();
+  assert.equal(c.pagination.data.find(row => row.id === -2).name, '-我有故障的空间-');
+  c.value = [-2];
+  c.valueChanged(c.value);
+  await c.handlePopoverHidden();
+  c.needIncidentOption = false;
+  c.handleWatchNeedIncidentOption();
+  assert.equal(c.valueStr, '-我有告警的空间-');
+});
+
 test('a remote search highlights its first match, accepts Enter, and retains the highlight on continuation', async () => {
   const { c } = fixture(params =>
     params.query ? (params.cursor ? page([space(13)]) : page([space(11), space(12)], false, 'tail')) : page([space(7)])
@@ -408,6 +435,7 @@ for (const admin of [true, false]) {
       click(0);
       assert.equal(select.bizName, '全部');
       assert.deepEqual(selections, [0]);
+      assert.deepEqual(select.commonListIds, []);
     }
     for (const keyword of ['全部', 'ALL', 'qb', '0', 'other']) {
       select.handleBizSearch(keyword);

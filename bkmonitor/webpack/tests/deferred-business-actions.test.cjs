@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
+const vue = require(require.resolve('vue', { paths: [path.resolve(__dirname, '../src/trace')] }));
 
 const scopes = { allSpace: 'all-space', currentSpace: 'current-space', multiSpace: 'multi-space', spaceType: 'space-type' };
 const t = value => value;
@@ -36,11 +37,9 @@ function fixture() {
     'monitor-api/modules/commons': { registerCluster: async data => { submitted.push(data); return true; } },
     'monitor-api/modules/model': { shareFavorite: async data => submitted.push(data) },
     'monitor-common/utils/space-directory': { supportsSpaceDirectoryPages: () => false },
-    'monitor-common/utils/space-selection': { FormSpacePages: class {}, resolveSelectedSpaces: async (ids, rows) => {
-      const records = ids.every(id => rows.some(row => row.id === id)) ? rows : await window.loadSpaceDirectory();
-      return records.filter(row => ids.includes(row.id));
-    } },
-    vue: { reactive: x => x, defineComponent: x => x, shallowRef: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), watch() {} },
+    'monitor-common/utils/space-selection': { FormSpacePages: class {} },
+    vue: { reactive: x => x, defineComponent: x => x, shallowRef: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), watch() {}, onScopeDispose() {} },
+    lodash: require('lodash'),
     'vue-i18n': { useI18n: () => ({ t }) },
     '@store/modules/app': { useAppStore: () => store },
     '../../../../../hooks/use-favorite-type': { default: () => ({ value: 'trace' }) },
@@ -107,24 +106,33 @@ test('resource registration keeps confirmed space types and retries unavailable 
 });
 
 test('resource submit resolves every selected space and never posts a partial scope', async () => {
-  const { window, store, submitted, deps } = fixture();
+  const { window, store, submitted, messages, deps } = fixture();
+  const directory = {};
+  deps['monitor-common/utils/space-selection'] = loadModule('monitor-common/utils/space-selection.ts', { './space-directory': directory }, window);
   const component = load(clusterPath, deps, window).prototype;
   const ctx = Object.assign(Object.create(component), {
-    $store: { getters: store }, $t: t, $bkMessage() {}, validate: () => true, emitShowChange() {}, getInfoParams: () => ({}),
-    formData: { label: [], moreConfig: { elasticsearch: { scope: scopes.multiSpace, space: [2, -4] } } },
+    $store: { getters: store }, $t: t, $bkMessage: m => messages.push(m.message), validate: () => true, emitShowChange() {}, getInfoParams: () => ({}),
+    formData: { label: [], moreConfig: { elasticsearch: { scope: scopes.multiSpace, space: [2, -4, 5] } } },
   });
-  for (const getSpaces of [async () => { throw new Error(); }, async () => [row(2)]]) {
-    window.loadSpaceDirectory = getSpaces;
+  for (const [query, message] of [
+    [async () => ({ items: [row(-4)], partial: true }), '空间目录加载失败，请刷新页面重试'],
+    [async () => ({ items: [row(-4)] }), '所选空间已不可用，请重新选择'],
+    [async () => { throw new Error('unavailable'); }, '空间目录加载失败，请刷新页面重试'],
+  ]) {
+    directory.querySpaceDirectory = query;
     await ctx.handleSubmit();
     assert.equal(submitted.length, 0);
     assert.equal(ctx.submitButtonLoading, false);
+    assert.equal(messages.at(-1), message);
   }
-  window.loadSpaceDirectory = async () => [row(-4), row(2)];
+  directory.querySpaceDirectory = async ({ bkBizIds }) => {
+    assert.deepEqual(bkBizIds, [-4, 5]);
+    return { items: [row(5), row(-4)] };
+  };
   await ctx.handleSubmit();
   assert.deepEqual(submitted[0].default_settings.elasticsearch.spaces, [
-    { space_id: '2', space_type: 'bkcc' }, { space_id: '-4', space_type: 'bkcc' },
+    { space_id: '2', space_type: 'bkcc' }, { space_id: '-4', space_type: 'bkcc' }, { space_id: '5', space_type: 'bkcc' },
   ]);
-  delete window.loadSpaceDirectory;
   assert.deepEqual(await ctx.getSpaceParams([], scopes.currentSpace), [{ space_id: '2', space_type: 'bkcc' }]);
   assert.deepEqual(await ctx.getSpaceParams(['bkci'], scopes.spaceType), [{ space_type: 'bkci' }]);
   assert.deepEqual(await ctx.getSpaceParams([], scopes.allSpace), []);
@@ -167,4 +175,37 @@ test('manually checking all confirmed rows of a partial Trace result leaves the 
   assert.equal(all(), false);
   pages.failed = false;
   assert.equal(all(), true);
+});
+
+test('Trace favorite tracks hydrated selections and applies the latest search before selecting all', async () => {
+  const { window, store, submitted, deps } = fixture();
+  const reactiveStore = vue.reactive(store);
+  deps.vue = vue;
+  deps['@store/modules/app'] = { useAppStore: () => reactiveStore };
+  deps['bkui-vue'].Input = 'input';
+  const scope = vue.effectScope();
+  try {
+    const render = scope.run(() => load(sharePath, deps, window).setup({ isShow: true, data: {} }, { emit() {} }));
+    const all = () => find(render(), deps['bkui-vue'].Checkbox).props;
+    const submit = () => find(render().props['v-slots'].footer(), 'button').props.onClick();
+    assert.equal(all().modelValue, false);
+    window.space_list_state = 'full';
+    reactiveStore.bizList = [row(2), row(9), row(99)];
+    await all().onChange(true);
+    assert.equal(all().modelValue, true);
+    await submit();
+    assert.deepEqual(submitted.at(-1).share_bk_biz_ids, [2, 9, 99]);
+
+    const input = find(render(), 'input').props['onUpdate:modelValue'];
+    input('9');
+    input('99');
+    const group = () => find(render(), 'group');
+    assert.equal(group().children.length, 2);
+    await all().onChange(true);
+    assert.equal(group().children.length, 1);
+    await submit();
+    assert.deepEqual(submitted.at(-1).share_bk_biz_ids, [99]);
+  } finally {
+    scope.stop();
+  }
 });
