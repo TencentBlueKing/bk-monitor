@@ -24,22 +24,7 @@ from django.utils.translation import gettext_lazy as _
 
 from apps.api.base import DataAPI
 from apps.api.modules.utils import add_esb_info_before_request_for_bkdata_user, biz_to_tenant_getter
-from apps.exceptions import BaseTenantInfoException
-from apps.utils import build_auth_args
-from apps.utils.local import get_request, get_request_tenant_id
 from config.domains import DATABUS_APIGATEWAY_ROOT, DATABUS_APIGATEWAY_ROOT_V4
-
-
-def _get_clean_debug_tenant_id(params):
-    request = get_request(peaceful=True)
-    if params.get("no_request") or not build_auth_args(request).get("bk_token"):
-        return get_request_tenant_id()
-    if not settings.ENABLE_MULTI_TENANT_MODE:
-        return "default"
-    tenant_id = getattr(getattr(request, "user", None), "tenant_id", "")
-    if not tenant_id:
-        raise BaseTenantInfoException(_("清洗预览无法获取当前用户的租户 ID"))
-    return tenant_id
 
 
 class _BkDataDatabusApi:
@@ -141,7 +126,6 @@ class _BkDataDatabusApi:
             description="清洗配置调试",
             default_return_value=None,
             before_request=add_esb_info_before_request_for_bkdata_user,
-            bk_tenant_id=_get_clean_debug_tenant_id,
         )
         self.post_tasks = DataAPI(
             method="POST",
