@@ -76,6 +76,84 @@ def test_exact_then_partial_order_cursor_and_search_projections(directory, term)
     assert all(c.kwargs["row_ids"] for c in hydrate.call_args_list)
 
 
+@pytest.mark.parametrize(
+    "term,expected",
+    [
+        ("100", [100, 1001, -5, -9]),
+        ("#100", [100, -5, -9]),
+        ("10", [10, 1001, 100, -5, -9]),
+        ("#10", [10, -5, -9]),
+        ("-71", []),
+        ("-7100", [-7100]),
+        ("bkci__identifier", [-7]),
+        ("bkci__ident", []),
+        ("public-fallback", [-8]),
+        ("hidden-code", []),
+    ],
+)
+def test_search_only_matches_visible_identifiers_or_explicit_directory_ids(directory, term, expected):
+    rows, _, _ = directory
+    # The directory primary key and the number shown in a business selector are independent.
+    for pk, biz_id in ((1, 1001), (2, 100), (3, 10), (100, 61)):
+        rows[pk] = dict(space(pk, "业务"), space_type_id="bkcc", space_id=str(biz_id), bk_biz_id=biz_id)
+    rows[5] = space(5, "工单 #100")
+    rows[7] = dict(space(7, "研发"), space_id="identifier", space_code="hidden-code")
+    rows[8] = dict(space(8, "研发"), space_id="", space_code="public-fallback")
+    rows[9] = dict(space(9, "集成"), space_id="release-#100")
+    rows[7100] = dict(space(7100, "构建"), space_id="build")
+    result = query(query=term, page_size=20)
+    assert [row["bk_biz_id"] for row in result["items"]] == expected
+    assert result["next_cursor"] is None
+
+
+@pytest.mark.parametrize(
+    "term,scope,expected",
+    [
+        ("#100", SpacePageAccess(None), [100, 61, -2, -3]),
+        ("#100", SpacePageAccess(frozenset({"61", "-2", "-3"})), [61, -2, -3]),
+        ("#100", SpacePageAccess(matches_policy=lambda key: key in {"100", "-3"}), [100, -3]),
+        ("100", SpacePageAccess(None), [100, 61, -2, -3]),
+        ("单号", SpacePageAccess(None), [-3]),
+    ],
+)
+def test_formatted_id_precedes_literal_matches_across_pages(directory, term, scope, expected):
+    rows, _, hydrate = directory
+    rows[1] = dict(space(1, "#100"), space_type_id="bkcc", space_id="61", bk_biz_id=61)
+    rows[2] = dict(space(2, "研发"), space_id="#100")
+    rows[3] = space(3, "单号 #100")
+    rows[200] = dict(space(200, "业务"), space_type_id="bkcc", space_id="100", bk_biz_id=100)
+    result = query(scope, query=term, page_size=1)
+    for i, biz_id in enumerate(expected):
+        assert [row["bk_biz_id"] for row in result["items"]] == [biz_id]
+        if i + 1 < len(expected):
+            assert result["next_cursor"]
+            result = query(scope, query=term, page_size=1, cursor=result["next_cursor"])
+    assert result["next_cursor"] is None
+    point_reads = [call.args[1] for call in hydrate.call_args_list if "row_ids" not in call.kwargs]
+    assert point_reads == ([{"100"}] if term == "#100" and scope.allows("100") else [])
+
+
+def test_resume_exact_homonyms_from_before_and_after_formatted_id_promotion(directory):
+    rows, _, _ = directory
+    rows.update({i: space(i, "#100") for i in range(1, 13)})
+    rows[200] = dict(space(200, "业务"), space_type_id="bkcc", space_id="100", bk_biz_id=100)
+    first = query(query="#100", page_size=1)
+    assert [row["bk_biz_id"] for row in first["items"]] == [100]
+    owner, _, _ = space_page.signing.loads(first["next_cursor"], salt=space_page.CURSOR_SALT)
+    # The previous reader emitted pk=1, buffered the other three exact matches and stopped before pk=5.
+    previous_cursor = space_page.signing.dumps([owner, [(0, 2), (0, 3), (0, 4)], (0, 4)], salt=space_page.CURSOR_SALT)
+    for cursor, expected in (
+        (first["next_cursor"], list(range(-1, -13, -1))),
+        (previous_cursor, [*range(-2, -13, -1), 100]),
+    ):
+        returned = []
+        while cursor:
+            page = query(query="#100", page_size=1, cursor=cursor)
+            returned.extend(row["bk_biz_id"] for row in page["items"])
+            cursor = page["next_cursor"]
+        assert returned == expected
+
+
 def test_cursor_rechecks_current_access_and_names_and_is_query_bound(directory):
     rows, _, _ = directory
     rows.update({i: space(i, "目标") for i in range(1, 5)})
@@ -273,6 +351,33 @@ def test_search_accepts_original_selector_and_contextual_readings(directory, nam
         assert query(query=term)["items"] == [rows[1]]
 
 
+@pytest.mark.parametrize(
+    "query_text,ordered",
+    [
+        ("lanjing", [2, 3, 1]),
+        ("lj", [2, 3, 1]),
+        ("蓝,鲸", [2, 1, 3]),
+        ("蓝，鲸", [4]),
+        ("lan，jing", [4]),
+        ("l，j", [4]),
+        ("蓝鲸", []),
+    ],
+)
+def test_phonetic_search_ignores_ascii_commas_only_in_the_reading(directory, query_text, ordered):
+    rows, _, _ = directory
+    for pk, name in enumerate(("蓝,鲸服务", "蓝,鲸", ",,蓝,鲸,", "蓝，鲸"), 1):
+        rows[pk] = space(pk, name)
+    result = query(query=query_text, page_size=10)
+    assert [r["id"] for r in result["items"]] == ordered
+
+
+def test_latin_text_with_other_unicode_punctuation_keeps_literal_search(directory):
+    rows, search, _ = directory
+    rows[1] = space(1, "build v1。2")
+    assert query(query="v1。2")["items"] == [rows[1]]
+    assert all(not call.kwargs["search_pinyin"] for call in search.call_args_list)
+
+
 @pytest.mark.parametrize("version", [(5, 7), (8, 0)])
 @pytest.mark.parametrize("exact", [False, True])
 def test_legacy_mysql_keeps_complete_phonetic_candidates(mocker, version, exact):
@@ -295,9 +400,11 @@ def test_legacy_mysql_keeps_complete_phonetic_candidates(mocker, version, exact)
     sql, _ = cursor.execute.call_args.args
     assert "REGEXP" in sql
     assert ("REGEXP UNHEX(%s)" in sql) == (version < (8, 0))
+    assert ("USING utf8mb4) COLLATE utf8mb4_bin REGEXP %s" in sql) == (version >= (8, 0))
     assert ("LOCATE" in sql) != exact
     assert ("LOWER(s.space_name) = %s" in sql) == exact
-    assert ("LEFT(s.space_name, 1)" in sql and "RIGHT(s.space_name, 1)" in sql) == exact
+    assert ("CHAR_LENGTH(REPLACE(s.space_name, ',', ''))" in sql) == exact
+    assert ("TRIM(LEADING ',' FROM s.space_name)" in sql and "TRIM(TRAILING ',' FROM s.space_name)" in sql) == exact
     assert result == [(4, "bkci", "project", "蓝鲸", "", "研发项目")]
 
 

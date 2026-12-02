@@ -36,6 +36,125 @@ for (const delegated of [false, true]) {
   });
 }
 
+test('a navigation menu retries partial and failed pages and expires them on identity change', async () => {
+  const h = setup(), menu = new h.directory.SpaceDirectoryMenu();
+  menu.activate('page', {}, true);
+  const partial = menu.load({});
+  h.normal[0].resolve({ items: [space(7)], next_cursor: null, partial: true });
+  await partial;
+  menu.close();
+  menu.activate('page', {}, true);
+  const retry = menu.load({});
+  h.normal[1].resolve({ items: [space(8)], next_cursor: 'tail' });
+  await retry;
+  const failed = menu.load({}, undefined, true);
+  h.normal[2].reject(Error('unavailable'));
+  await failed;
+  const next = menu.load({}, undefined, true);
+  assert.equal(h.normal[3].params.cursor, 'tail');
+  h.normal[3].resolve({ items: [space(9)], next_cursor: null });
+  await next;
+  assert.deepEqual(ids(menu.pages), [8, 9]);
+  h.window.bk_tenant_id = 'other';
+  menu.activate('page', {}, true);
+  assert.deepEqual(ids(menu.pages), []);
+  assert.equal(menu.ready, false);
+});
+
+test('hosted and standalone menus share current reads but a return visit starts after its old read', async () => {
+  const host = setup();
+  host.window.querySpaceDirectory = host.directory.querySpaceDirectory;
+  const child = setup({ rawWindow: host.window });
+  const menu = new child.directory.SpaceDirectoryMenu();
+  const sidebar = new host.directory.SpaceDirectoryMenu();
+  const select = (picker, context) => {
+    picker.activate(context, {}, true);
+    return picker.load({});
+  };
+  const old = select(menu, 'A');
+  const shared = select(sidebar, 'A');
+  assert.equal(host.normal.length, 1);
+  const other = select(menu, 'B');
+  const current = select(menu, 'A');
+  assert.equal(host.normal.length, 3);
+  assert.equal(child.normal.length, 0);
+  host.normal[2].resolve({ items: [space(81)], next_cursor: null });
+  assert.equal(await current, true);
+  host.normal[1].resolve({ items: [space(41)], next_cursor: null });
+  host.normal[0].resolve({ items: [space(17)], next_cursor: null });
+  assert.deepEqual(await Promise.all([old, other, shared]), [false, false, true]);
+  assert.deepEqual(ids(menu.pages), [81]);
+  assert.deepEqual(ids(sidebar.pages), [17]);
+});
+
+test('legacy directory pages rank the visible business ID before prefixes and match literal hash names', async () => {
+  const h = setup(), pager = new h.directory.SpaceDirectoryPager();
+  const rows = [space(101), space(-10, 'unrelated'), space(7, '工单 #100'), space(6, '#10'), space(10), space(110)];
+  Object.assign(rows[1], { space_id: 'project', space_type_id: 'bkci', space_uid: 'bkci__project' });
+  for (const [key, expected] of [['10', [10, 101, 7, 6, 110]], ['#10', [10, 6, 7]], ['-10', [-10]], ['bkci__project', [-10]]]) {
+    const first = pager.reset({ query: key, pageSize: 1 });
+    h.normal.at(-1).resolve(rows);
+    await first;
+    while (pager.hasMore) await pager.next();
+    assert.deepEqual(ids(pager), expected, key);
+  }
+  assert.equal(h.normal.length, 4);
+});
+
+test('legacy and precomputed pinyin rank comma-separated names without changing their displayed punctuation', async () => {
+  const { directory } = setup();
+  const pinyin = require('bk-magic-vue/lib/utils/pinyin').default;
+  const spaces = [space(1, '蓝,鲸专区'), space(2, '蓝,鲸'), space(3, '蓝，鲸')];
+  const precomputed = spaces.map(row => {
+    const syllables = pinyin.convertToPinyin(row.space_name, true, ',').split(',');
+    return { ...row, py_text: syllables.join(''), pyf_text: syllables.map(part => part.charAt(0)).join('') };
+  });
+  for (const rows of [spaces, precomputed]) {
+    for (const [query, names] of [
+      ['lanjing', ['蓝,鲸', '蓝,鲸专区']],
+      ['lj', ['蓝,鲸', '蓝,鲸专区']],
+      ['蓝,鲸', ['蓝,鲸', '蓝,鲸专区']],
+      ['蓝，鲸', ['蓝，鲸']],
+      ['lan，jing', ['蓝，鲸']],
+    ]) {
+      const result = await directory.searchLocalSpaceRows(rows, { query }, { pinyin });
+      assert.deepEqual(result.map(row => row.space_name), names, query);
+    }
+  }
+});
+
+test('a new child searches with its own reader when a scoped host only supports the older ranking', async () => {
+  const calls = [];
+  const hostQuery = Object.assign(async options => {
+    calls.push(options);
+    return { items: [space(101)], nextCursor: null };
+  }, { supportsScopedLegacyPages: true });
+  const app = setup({ rawWindow: { querySpaceDirectory: hostQuery, space_list_page_supported: true } });
+  const pager = new app.directory.SpaceDirectoryPager();
+  await pager.reset();
+  const first = pager.reset({ query: '#10' });
+  assert.equal(calls.length, 1);
+  assert.equal(app.normal.length, 1);
+  app.normal[0].resolve([space(101, '#10'), space(10)]);
+  await first;
+  assert.deepEqual(ids(pager), [10, 101]);
+});
+
+test('a large legacy search lets pending input run before reporting a late exact result', async t => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock += 8);
+  const h = setup(), pager = new h.directory.SpaceDirectoryPager();
+  const rows = Array.from({ length: 10000 }, (_, n) => space(100000 + n, '#10 slow'));
+  rows.push(space(10));
+  const search = pager.reset({ query: '#10', pageSize: 1 });
+  let inputHandled = false;
+  setTimeout(() => { inputHandled = true; }, 0);
+  h.normal[0].resolve(rows);
+  await search;
+  assert.equal(inputHandled, true);
+  assert.deepEqual(ids(pager), [10]);
+});
+
 test('a child rechecks permissions with its own API when the host can return a completed legacy reply', async () => {
   let hostReads = 0;
   const host = {
