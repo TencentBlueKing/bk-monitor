@@ -45,6 +45,8 @@ export enum EFieldType {
   integer = 'integer',
   // 字符串类型tag输入框
   keyword = 'keyword',
+  // 字符串类型tag输入框（与 keyword 一致，但不展开候选值下拉）
+  keywordInput = 'keyword_input',
   // 数字类型tag输入框
   long = 'long',
   // 数字类型输入框
@@ -506,6 +508,11 @@ export const RETRIEVAL_FILTER_PROPS = {
   residentSettingTransferDisable: {
     type: Boolean,
     default: false,
+  },
+  // 「设置筛选」禁用时的悬停提示文案，空字符串时隐藏提示
+  residentSettingTransferDisabledReason: {
+    type: String,
+    default: '',
   },
   // ui模式在添加条件的时候聚焦在搜索key值的搜索框上而非默认选中第一个key值
   fieldSearchAutoFocus: {
@@ -1046,6 +1053,11 @@ export const RESIDENT_SETTING_PROPS = {
   residentSettingTransferDisable: {
     type: Boolean,
     default: false,
+  },
+  // 「设置筛选」禁用时的悬停提示文案，空字符串时隐藏提示
+  residentSettingTransferDisabledReason: {
+    type: String,
+    default: '',
   },
 };
 export const RESIDENT_SETTING_EMITS = {

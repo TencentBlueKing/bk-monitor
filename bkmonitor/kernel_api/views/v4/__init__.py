@@ -26,6 +26,7 @@ from .grafana import *  # noqa
 from .import_export import *  # noqa
 from .kernel_rpc import *  # noqa
 from .mail_report import *  # noqa
+from .metric_collector_mcp import *  # noqa
 from .metrics import *  # noqa
 from .mcp import *  # noqa
 from .new_report import *  # noqa
@@ -50,7 +51,7 @@ from .subscribe import *  # noqa
 from .log_collection_create import *  # noqa
 from .utils import *  # noqa
 from .unified_mcp import *  # noqa
-from .user import *  # noqa
+from .uptime_check_mcp import *  # noqa
 from .log_collection_update import *  # noqa
 from .ai_repo import *  # noqa
 from .log_collection_etl_preview import *  # noqa

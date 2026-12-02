@@ -44,7 +44,7 @@
             )
           "
           :link-text="$t('采集器安装前往节点管理')"
-          :link-url="`${$store.getters.bkNodeManHost}#/plugin-manager/list`"
+          :link-url="nodemanPluginUrl"
           doc-link="quickStartDial"
         />
         <keep-alive v-if="active">
@@ -96,6 +96,9 @@ export default class UptimeCheck extends Mixins(authorityMixinCreate(uptimeAuth)
   private tabList: ITabItem[] = [];
   private fromRoueName = '';
   private nodeName = '';
+  get nodemanPluginUrl() {
+    return window.bk_nodeman_plugin_url;
+  }
   beforeRouteEnter(to, from, next) {
     next(vm => {
       vm.active = vm.id && UptimeCheckType.node === vm.id ? UptimeCheckType.node : UptimeCheckType.task;
