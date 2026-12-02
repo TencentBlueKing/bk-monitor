@@ -61,6 +61,32 @@ test('a navigation menu retries partial and failed pages and expires them on ide
   assert.equal(menu.ready, false);
 });
 
+test('hosted and standalone menus share current reads but a return visit starts after its old read', async () => {
+  const host = setup();
+  host.window.querySpaceDirectory = host.directory.querySpaceDirectory;
+  const child = setup({ rawWindow: host.window });
+  const menu = new child.directory.SpaceDirectoryMenu();
+  const sidebar = new host.directory.SpaceDirectoryMenu();
+  const select = (picker, context) => {
+    picker.activate(context, {}, true);
+    return picker.load({});
+  };
+  const old = select(menu, 'A');
+  const shared = select(sidebar, 'A');
+  assert.equal(host.normal.length, 1);
+  const other = select(menu, 'B');
+  const current = select(menu, 'A');
+  assert.equal(host.normal.length, 3);
+  assert.equal(child.normal.length, 0);
+  host.normal[2].resolve({ items: [space(81)], next_cursor: null });
+  assert.equal(await current, true);
+  host.normal[1].resolve({ items: [space(41)], next_cursor: null });
+  host.normal[0].resolve({ items: [space(17)], next_cursor: null });
+  assert.deepEqual(await Promise.all([old, other, shared]), [false, false, true]);
+  assert.deepEqual(ids(menu.pages), [81]);
+  assert.deepEqual(ids(sidebar.pages), [17]);
+});
+
 test('legacy directory pages rank the visible business ID before prefixes and match literal hash names', async () => {
   const h = setup(), pager = new h.directory.SpaceDirectoryPager();
   const rows = [space(101), space(-10, 'unrelated'), space(7, '工单 #100'), space(6, '#10'), space(10), space(110)];

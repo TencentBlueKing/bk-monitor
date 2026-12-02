@@ -123,6 +123,8 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     return JSON.stringify([
       this.$route?.path,
       this.$store?.getters.bizId,
+      this.$store?.getters.userName,
+      this.$store?.getters.isSuperUser,
       this.value,
       this.stickyList,
       this.isShowCommon && this.commonListIds,
@@ -130,6 +132,9 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
   get directoryOptions() {
     return { query: this.keyword, type: this.searchTypeId };
+  }
+  get directoryReferences() {
+    return { bkBizIds: this.isShowCommon ? this.commonListIds : [], spaceUids: this.stickyList, includeDemo: true };
   }
   updateDirectoryRows(preferCurrent?: boolean) {
     this.bizListFilter = this.getBizListFilter();
@@ -146,9 +151,15 @@ export default class BizSelect extends tsc<IProps, IEvents> {
   }
   @Watch('directoryContext')
   refreshDirectoryContext() {
-    if (this.paged && this.showBizList) {
+    if (!this.paged) return;
+    if (this.showBizList) {
       this.searchVersion++;
       void this.loadDirectory();
+    } else if (this.rememberDirectory && this.menu.prefetch(this.directoryContext, this.directoryReferences)) {
+      this.searchTypeId = '';
+      this.bizListFilter = [];
+      this.demoPageRow = null;
+      this.highlightId = null;
     }
   }
   async loadDirectory(append = false, opening = false) {
@@ -156,11 +167,7 @@ export default class BizSelect extends tsc<IProps, IEvents> {
     this.prepareDirectory(opening);
     if (!append) this.waitingForSearch = false;
     const context = this.directoryContext;
-    const changed = await this.menu.load(
-      this.directoryOptions,
-      { bkBizIds: this.isShowCommon ? this.commonListIds : [], spaceUids: this.stickyList, includeDemo: true },
-      append
-    );
+    const changed = await this.menu.load(this.directoryOptions, this.directoryReferences, append);
     if (changed && this.showBizList && context === this.directoryContext) {
       this.updateDirectoryRows(append ? undefined : !this.keyword && !this.searchTypeId);
       return true;

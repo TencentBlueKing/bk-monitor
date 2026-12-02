@@ -40,7 +40,20 @@ function find(node, match) {
   return node?.children?.map(child => find(child, match)).find(Boolean);
 }
 function fixture(api, isSuperUser = false) {
-  const win = { i18n: { tc: text }, cc_biz_id: 3, space_list_page_supported: true };
+  let idleId = 0;
+  const idle = new Map();
+  const win = {
+    i18n: { tc: text },
+    cc_biz_id: 3,
+    space_list_page_supported: true,
+    requestIdleCallback(callback) {
+      idle.set(++idleId, callback);
+      return idleId;
+    },
+    cancelIdleCallback(id) {
+      idle.delete(id);
+    },
+  };
   const decorator = () => () => {};
   const emit = event => (_target, _key, descriptor) => {
     const method = descriptor.value;
@@ -113,6 +126,7 @@ function fixture(api, isSuperUser = false) {
   return {
     c,
     calls,
+    idle,
     warning,
     dashboard() {
       deps['../../../components/biz-select/biz-select'] = BizSelect;
@@ -513,6 +527,56 @@ test('dashboard reopens the same grouped menu and cursor without requesting its 
     f.calls.map(p => p.cursor || p.space_uids || p.bk_biz_ids || 'first'),
     ['first', '101', 'bkcc__7', 'more']
   );
+});
+
+test('used dashboard selectors prefetch the default directory together on a new route', async () => {
+  const requests = [];
+  const f = fixture(params => {
+    if (params.space_uids || params.include_demo) return page();
+    return new Promise(resolve => requests.push(resolve));
+  });
+  const first = f.dashboard();
+  const second = f.dashboard();
+  first.open();
+  second.open();
+  assert.equal(requests.length, 1);
+  requests[0](page([space(7)]));
+  await tick();
+  first.select.handleSearchType('bkci');
+  first.close();
+  second.close();
+  for (const d of [first, second]) {
+    d.select.$route.path = '/next';
+    d.select.refreshDirectoryContext();
+    assert.deepEqual(d.select.pages.items, []);
+    assert.equal(d.select.searchTypeId, '');
+  }
+  assert.equal(f.idle.size, 2);
+  assert.equal(requests.length, 2);
+  for (const callback of f.idle.values()) callback();
+  f.idle.clear();
+  assert.equal(requests.length, 3);
+  assert.equal(f.calls.at(-1).type, undefined);
+  first.open();
+  second.open();
+  assert.equal(requests.length, 3);
+  assert.ok(first.loading() && second.loading());
+  requests[2](page([space(81)]));
+  requests[1](page([space(41)]));
+  await tick();
+  assert.deepEqual(first.groups(), [['', [81]]]);
+  assert.deepEqual(second.groups(), first.groups());
+});
+
+test('external authorization continues to read on open after a closed context change', async () => {
+  const f = fixture(() => page());
+  const { select } = f.authorization();
+  await select.loadDirectory();
+  select.showBizList = false;
+  select.menu.close();
+  select.$store.getters.bizId = 8;
+  select.refreshDirectoryContext();
+  assert.equal(f.idle.size, 0);
 });
 
 test('dashboard input, type and late results cannot replace the current keyboard selection', async () => {

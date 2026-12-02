@@ -94,19 +94,45 @@ export default class HomeBizSelect extends tsc<IProps, IEvents> {
   get paged() {
     return this.remote && supportsSpaceDirectoryPages();
   }
+  get directoryContext() {
+    const getters = this.$store?.getters;
+    return JSON.stringify([
+      this.$route?.path,
+      getters?.bizId,
+      getters?.userName,
+      getters?.isSuperUser,
+      this.directoryReferences,
+    ]);
+  }
+  get directoryOptions() {
+    return { query: this.keyword.trim().toLowerCase(), type: this.searchTypeId };
+  }
+  get directoryReferences() {
+    return { bkBizIds: this.isShowCommon ? this.commonListIds : [], spaceUids: this.stickyList };
+  }
   activateDirectory() {
-    const options = { query: this.keyword.trim().toLowerCase(), type: this.searchTypeId };
-    const saved = { bkBizIds: this.isShowCommon ? this.commonListIds : [], spaceUids: this.stickyList };
-    const context = JSON.stringify([window.cc_biz_id, saved]);
-    if (this.menu.activate(context, options, !options.query)) this.bizListFilter = this.getBizListFilter();
-    return { options, saved };
+    if (this.menu.activate(this.directoryContext, this.directoryOptions, !this.directoryOptions.query)) {
+      this.bizListFilter = this.getBizListFilter();
+    }
+  }
+  @Watch('directoryContext')
+  refreshDirectoryContext() {
+    if (!this.paged) return;
+    if (this.showBizList) {
+      this.searchVersion++;
+      void this.loadDirectory();
+    } else if (this.menu.prefetch(this.directoryContext, this.directoryReferences)) {
+      this.searchTypeId = '';
+      this.bizListFilter = [];
+    }
   }
   async loadDirectory(append = false) {
     if (!this.showBizList || !this.paged) return false;
-    const { options, saved } = this.activateDirectory();
+    this.activateDirectory();
     if (!append) this.waitingForSearch = false;
-    const changed = await this.menu.load(options, saved, append);
-    if (changed && this.showBizList) this.bizListFilter = this.getBizListFilter();
+    const context = this.directoryContext;
+    const changed = await this.menu.load(this.directoryOptions, this.directoryReferences, append);
+    if (changed && this.showBizList && context === this.directoryContext) this.bizListFilter = this.getBizListFilter();
     return changed;
   }
   beforeDestroy() {

@@ -198,7 +198,8 @@ async function queryLegacyDirectory<T extends ISpaceItem>(
   return readLocalPage(options);
 }
 
-const pending = new Map<string, Promise<SpaceDirectoryPage>>();
+const pending = new Map<string, { id: number; job: Promise<SpaceDirectoryPage> }>();
+let lastRequestId = 0;
 interface LegacyAlertRow {
   bk_biz_id: number;
   bk_biz_name: string;
@@ -338,8 +339,20 @@ export class SpaceDirectoryPager {
 
 /** A page's navigation menu can reuse its last unfiltered directory, including its cursor and pending read. */
 export class SpaceDirectoryMenu {
-  private active = { key: '', pages: new SpaceDirectoryPager(), ready: false };
+  private active: { key: string; pages: SpaceDirectoryPager; ready: boolean; request?: Promise<boolean> } = {
+    key: '',
+    pages: new SpaceDirectoryPager(),
+    ready: false,
+  };
   private cached: typeof this.active = null;
+  private createReader?: ReturnType<typeof createMenuReader>;
+  private idleRequest: number = null;
+  private readPage?: ReadSpaceDirectoryPage;
+  private cancelPrefetch() {
+    if (this.idleRequest !== null) window.cancelIdleCallback(this.idleRequest);
+    this.idleRequest = null;
+  }
+
   context = '';
 
   get pages() {
@@ -354,6 +367,11 @@ export class SpaceDirectoryMenu {
     const scope = JSON.stringify([directoryScope(), context]);
     const key = JSON.stringify([scope, options]);
     if (this.active.key === key) return false;
+    this.cancelPrefetch();
+    if (this.context !== scope && (remember || this.createReader)) {
+      this.createReader ??= createMenuReader();
+      this.readPage = this.createReader(scope);
+    }
     if (this.active !== this.cached) this.pages.close();
     if (this.cached && this.context !== scope) {
       this.cached.pages.close();
@@ -363,7 +381,7 @@ export class SpaceDirectoryMenu {
     if (this.cached?.key === key) {
       this.active = this.cached;
     } else {
-      this.active = { key, pages: new SpaceDirectoryPager(), ready: false };
+      this.active = { key, pages: new SpaceDirectoryPager(this.readPage), ready: false };
       if (remember && !options.query) {
         this.cached?.pages.close();
         this.cached = this.active;
@@ -381,18 +399,37 @@ export class SpaceDirectoryMenu {
   }
 
   destroy() {
+    this.cancelPrefetch();
     this.cached?.pages.close();
     this.cached = null;
+    this.createReader = undefined;
     this.close();
   }
 
   async load(options: SpaceDirectoryQuery, saved?: SpaceDirectoryReferences, append = false) {
+    this.cancelPrefetch();
     const current = this.active;
     const pages = current.pages;
-    if (pages.isLoading || (append ? !pages.hasMore : current.ready && !pages.failed && !pages.partial)) return false;
-    const changed = await (append ? pages.next() : pages.reset(options, saved)).catch(() => false);
+    if (current.request) return !append && (await current.request) && current === this.active;
+    if (append ? !pages.hasMore : current.ready && !pages.failed && !pages.partial) return false;
+    current.request = (append ? pages.next() : pages.reset(options, saved)).catch(() => false);
+    const changed = await current.request;
+    current.request = undefined;
     if (changed) current.ready = true;
     return changed && current === this.active;
+  }
+
+  /** 仅为已使用的目录预取新上下文；用户提前展开会立即接手这次加载。 */
+  prefetch(context: string, saved?: SpaceDirectoryReferences) {
+    const options = { query: '', type: '' };
+    if (!this.createReader || !this.activate(context, options, true)) return false;
+    const id = window.requestIdleCallback(() => {
+      if (this.idleRequest !== id) return;
+      this.idleRequest = null;
+      void this.load(options, saved);
+    });
+    this.idleRequest = id;
+    return true;
   }
 }
 
@@ -459,6 +496,26 @@ export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<
   ) {
     return host.querySpaceDirectory(options);
   }
+  return readSpaceDirectory(options);
+}
+
+/** Co-mounted menus share a read in the same context. A menu returning to an earlier context must read past its old request. */
+function createMenuReader(): (context: string) => ReadSpaceDirectoryPage {
+  const host = owner();
+  if (host !== window && host.querySpaceDirectory?.createMenuReader) return host.querySpaceDirectory.createMenuReader();
+  let lastSeen = 0;
+  return context => {
+    const after = lastSeen;
+    return options => {
+      const job = readSpaceDirectory(options, context, after);
+      lastSeen = lastRequestId;
+      return job;
+    };
+  };
+}
+
+function readSpaceDirectory(options: SpaceDirectoryQuery, context = '', after = 0): Promise<SpaceDirectoryPage> {
+  const host = owner();
   if ((options.bkBizIds?.length === 0 && !options.includeDemo) || options.spaceUids?.length === 0)
     return Promise.resolve({ items: [], nextCursor: null });
   const scope = directoryScope();
@@ -476,8 +533,10 @@ export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<
     space_uids: options.spaceUids?.length ? options.spaceUids.join(',') : undefined,
     include_demo: options.includeDemo ? 1 : undefined,
   };
-  const key = JSON.stringify([scope, params]);
-  if (pending.has(key)) return pending.get(key);
+  const key = JSON.stringify([scope, context, params]);
+  const existing = pending.get(key);
+  if (existing && existing.id > after) return existing.job;
+  const id = ++lastRequestId;
   const request = options.cursor?.startsWith('local:') ? { show_all: false, show_detail: false } : params;
   const job = listSpaces(request, { needBiz: false })
     .then(data => {
@@ -489,14 +548,17 @@ export function querySpaceDirectory(options: SpaceDirectoryQuery = {}): Promise<
       }
       return { items: data.items.map(normalizeRow), nextCursor: data.next_cursor, partial: data.partial === true };
     })
-    .finally(() => pending.delete(key));
-  pending.set(key, job);
+    .finally(() => {
+      if (pending.get(key)?.id === id) pending.delete(key);
+    });
+  pending.set(key, { id, job });
   return job;
 }
 
 // 旧宿主可能一直复用首个全量响应，子应用只委托明确按查询管理旧数据的实现。
 querySpaceDirectory.supportsScopedLegacyPages = true;
 querySpaceDirectory.supportsRankedLegacySearch = true;
+querySpaceDirectory.createMenuReader = createMenuReader;
 
 function alertRow(row: LegacyAlertRow, hasData: boolean): AlertSpaceDirectoryRecord {
   return {

@@ -30,6 +30,16 @@ function findNode(node, match) {
 
 function fixture(props = {}, realTimers = false) {
   const context = setup();
+  const idle = new Map();
+  let nextIdle = 0;
+  context.window.requestIdleCallback = callback => {
+    idle.set(++nextIdle, callback);
+    return nextIdle;
+  };
+  context.window.cancelIdleCallback = key => idle.delete(key);
+  const Vue = require('vue');
+  const store = Vue.observable({ getters: { bizId: 2, userName: 'fixture', isSuperUser: false } });
+  const route = Vue.observable({ path: '/home' });
   const modules = {
     'vue-property-decorator': require('vue-property-decorator'),
     'vue-tsx-support': require('vue-tsx-support'),
@@ -46,9 +56,14 @@ function fixture(props = {}, realTimers = false) {
   evaluateList(resolve, list, context.window, h, setTimeout);
   modules['../../../../components/biz-select/list'] = list;
   evaluate(resolve, result, context.window, h, realTimers ? setTimeout : () => {});
-  const vm = new result.default({ propsData: { remote: true, ...props } });
+  const vm = new result.default({
+    propsData: { remote: true, ...props },
+    beforeCreate() {
+      this.$store = store;
+      this.$route = route;
+    },
+  });
   vm.$t = vm.$tc = value => value;
-  vm.$store = { getters: { bizId: 2 } };
   context.window.cc_biz_id = 2;
   vm.$el = { getBoundingClientRect: () => ({ width: 380 }) };
   vm.$refs.homePopoverRef = { instance: { state: { isVisible: true }, popper: { querySelector: () => ({ style: {} }) } } };
@@ -62,7 +77,7 @@ function fixture(props = {}, realTimers = false) {
     return 'rows';
   };
   const ids = () => groups().flatMap(([, values]) => values);
-  return { vm, ...context, groups, ids, status, open: () => menu().onShow(), close: () => menu().onHide() };
+  return { vm, ...context, idle, groups, ids, status, open: () => menu().onShow(), close: () => menu().onHide() };
 }
 
 test('recent alarms retains visible rows, outstanding work and cursor when Add business is reopened', async () => {
@@ -191,4 +206,63 @@ test('a delayed blur and focus apply only to the opening that scheduled them', a
   await wait(225);
   assert.equal(hides, 1);
   assert.equal(f.vm.showBizList, false);
+});
+
+test('recent alarms invalidates only used directories and joins idle reads after a scope change', async () => {
+  const f = fixture();
+  f.vm.$store.getters.bizId = 7;
+  await tick();
+  assert.equal(f.idle.size, 0);
+  assert.equal(f.normal.length, 0);
+  f.open();
+  f.normal[0].resolve(page([makeRow(17)]));
+  await tick();
+  f.close();
+  f.vm.$store.getters.bizId = 8;
+  await tick();
+  assert.deepEqual(f.vm.pages.items.map(row => row.id), []);
+  assert.deepEqual(f.ids(), []);
+  assert.equal(f.normal.length, 1);
+  assert.equal(f.idle.size, 1);
+  const runIdle = () => {
+    const [callback] = f.idle.values();
+    f.idle.clear();
+    callback();
+  };
+  runIdle();
+  assert.equal(f.normal.length, 2);
+  f.open();
+  assert.equal(f.normal.length, 2);
+  f.normal[1].resolve(page([makeRow(81)]));
+  await tick();
+  assert.deepEqual(f.ids(), [81]);
+  f.close();
+  f.vm.$store.getters.isSuperUser = true;
+  await tick();
+  assert.equal(f.idle.size, 1);
+  const obsoleteIdle = [...f.idle.values()][0];
+  f.open();
+  assert.equal(f.normal.length, 3);
+  assert.equal(f.idle.size, 0);
+  obsoleteIdle();
+  assert.equal(f.normal.length, 3);
+  f.close();
+  f.vm.$route.path = '/other';
+  await tick();
+  runIdle();
+  f.open();
+  assert.equal(f.normal.length, 4);
+  f.normal[3].resolve(page([makeRow(91)]));
+  await tick();
+  f.normal[2].resolve(page([makeRow(41)]));
+  await tick();
+  assert.deepEqual(f.ids(), [91]);
+  f.close();
+  f.vm.$store.getters.bizId = 10;
+  await tick();
+  assert.equal(f.idle.size, 1);
+  const onIdle = [...f.idle.values()][0];
+  f.vm.$destroy();
+  onIdle();
+  assert.equal(f.normal.length, 4);
 });
