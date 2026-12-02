@@ -310,7 +310,7 @@ export default class ClusterConfig extends tsc<object> {
     if (scope === EScopes.allSpace) return [];
     if (scope === EScopes.spaceType) return space.map(space_type => ({ space_type }));
     const ids = scope === EScopes.currentSpace ? [Number(this.$store.getters.bizId)] : space.map(Number);
-    const records = await resolveSelectedSpaces(ids, this.$store.getters.bizList);
+    const records = await resolveSelectedSpaces(ids, this.$store.getters.bizList, true);
     const byId = new Map<number, { space_id: string; space_type_id: string }>(records.map(item => [item.id, item]));
     return ids.map(id => {
       const record = byId.get(id);
