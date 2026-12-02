@@ -97,7 +97,7 @@ class BaseRumLevelHandler:
         self,
         start_time: int,
         end_time: int,
-        interval: int,
+        interval: int | str,
         group_by: list[str],
         filters: list[types.Filter] | None = None,
         query_string: str = "",
@@ -105,7 +105,8 @@ class BaseRumLevelHandler:
         config: dict[str, Any] = self.query.query_time_series_config(
             start_time, end_time, interval, group_by, filters, query_string
         )
-        return {**self._query_graph(config), "query_config": {"interval": interval}}
+        # 返回实际生效的间隔（auto 已按有效窗口换算）。
+        return {**self._query_graph(config), "query_config": {"interval": config["query_configs"][0]["interval"]}}
 
     @staticmethod
     def _query_graph(config: dict[str, Any]) -> dict[str, Any]:

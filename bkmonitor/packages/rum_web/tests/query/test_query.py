@@ -131,11 +131,37 @@ class TestIsIdQuery:
             ('(span_id: "abc")', True),
             ('attributes.session.id: "s1"', True),
             ("attributes.view.id:v1", True),
-            # 组合查询按带引号的 ID 条件匹配。
+            # 引号内的运算符、字段名和连字符不是语法。
             ('status.code: 2 AND attributes.session.id: "s1"', True),
-            ('attributes.view.id: "v1" OR name: x', True),
+            ('span_id: "a-1" AND resource.url: "/foo-bar"', True),
+            (r'message: "NOT FOUND OR \"bad\"" AND span_id: "a"', True),
+            (r'message: "span_id: \"a\" AND name: x"', False),
+            # OR 的每个分支都必须受约束，AND 只需一个必选条件锁定 ID。
+            ('attributes.view.id: "v1" OR name: x', False),
             ("attributes.view.id:v1 OR name: x", False),
+            ('span_id: "a" OR attributes.view.id: "v1"', True),
+            ('span_id: "a" AND (name: x OR status.code: 2)', True),
+            ('(span_id: "a" AND name: x) OR (span_id: "b" AND name: y)', True),
+            ('(span_id: "a" AND name: x) OR (name: y AND status.code: 2)', False),
             ('NOT span_id: "a" AND span_id: "b"', True),
+            ('span_id: "a" AND name: [a TO b]', True),
+            ('span_id: "a" AND duration: >=10', True),
+            # 不推测隐式连接、符号写法或未分组的混合运算符。
+            ('span_id: "a" name: x', False),
+            ('span_id: "a" AND name: x status.code: 2', False),
+            ('span_id: "a" || name: x', False),
+            ('span_id: "a" AND name:x||y', False),
+            ('span_id: "a" AND NOT name:x||y', False),
+            ('span_id: "a" AND name: x OR span_id: "b"', False),
+            ('span_id: "a" AND', False),
+            # 同一 ID 字段下的精确值组
+            ('span_id: ("a" OR "b")', True),
+            ('span_id: ("a" AND "b")', True),
+            ('span_id: ("a" OR "AND") AND name: "x"', True),
+            ('span_id: ("a" OR "b*")', False),
+            ('span_id: ("a" "b") AND attributes.view.id: "v1"', False),
+            ('span_id: ("a" OR)', False),
+            ('span_id: ("a" OR "b") OR name: "x"', False),
             ('message: "mentions span_id: abc"', False),
             # 字段名前缀不同：不能被当成 span_id
             ('parent_span_id: "abc"', False),
@@ -143,8 +169,9 @@ class TestIsIdQuery:
             ('x.span_id: "abc"', False),
             ('span_id_x: "abc"', False),
             # 取反
-            ('NOT span_id: "abc"', True),
-            ('NOT (span_id: "abc")', True),
+            ('NOT span_id: "abc"', False),
+            ('NOT (span_id: "abc")', False),
+            ('NOT span_id: ("a" OR "b")', False),
             ('-span_id: "abc"', False),
             ("!span_id: abc", False),
             # 通配、空值、范围
@@ -175,6 +202,24 @@ class TestIsIdQuery:
     def test_filters(self, filters, expected):
         assert SpanQuery.is_id_query(filters, "") is expected
 
+    @pytest.mark.parametrize(
+        "filters,expected",
+        [
+            ([{"key": "span_id", "operator": "equal", "value": ["a"]}], True),
+            ([{"key": "span_id", "operator": "equal", "value": ["a", "b"]}], True),
+            ([{"key": "span_id", "operator": "not_equal", "value": ["a"]}], False),
+            ([{"key": "span_id", "operator": "not_equal", "value": ["a", "b"]}], False),
+            ([ID_FILTER, ERROR_FILTER], True),
+            ([ID_FILTER, {**ERROR_FILTER, "operator": "not_equal"}], True),
+            ([ID_FILTER, {"key": "duration", "operator": "between", "value": [1, 10]}], True),
+            ([ID_FILTER, {"key": "virtual.browser", "operator": "not_equal", "value": ["Chrome --"]}], True),
+        ],
+    )
+    def test_structured_and_query_string_round_trip(self, filters, expected):
+        """结构化筛选与切换语句模式后生成的查询字符串，判定结果需一致。"""
+        query_string = SpanLevelHandler([_make_target()]).generate_query_string(filters)
+        assert SpanQuery.is_id_query(filters) is SpanQuery.is_id_query([], query_string) is expected
+
 
 class TestIdQueryTimeRange:
     @pytest.fixture
@@ -190,6 +235,11 @@ class TestIdQueryTimeRange:
         [
             ({"filters": [ID_FILTER, ERROR_FILTER]}, (None, None)),
             ({"query_string": 'attributes.session.id: "s1" AND attributes.span_type: "error"'}, (None, None)),
+            ({"query_string": 'span_id: ("a" OR "b")'}, (None, None)),
+            ({"query_string": 'span_id: "a" AND NOT name: x'}, (None, None)),
+            ({"query_string": 'span_id: "a" OR span_id: "b"'}, (None, None)),
+            ({"query_string": 'NOT span_id: "a"'}, (START, END)),
+            ({"query_string": 'span_id: "a" OR name: x'}, (START, END)),
             ({"filters": [{**ID_FILTER, "value": []}, ERROR_FILTER]}, (START, END)),
         ],
     )
@@ -212,11 +262,23 @@ class TestIdQueryTimeRange:
         getattr(query, method)(START, END, *args, filters=[ID_FILTER], query_string="")
         assert mocked.call_args.args[1:3] == (START, END)
 
-    @pytest.mark.parametrize("interval,expected_interval", [("auto", 60), (30, 30)])
-    def test_time_series_preserves_interval_when_expanding_range(self, mocker, interval, expected_interval):
+    @pytest.mark.parametrize(
+        "conditions,interval,expected_interval,uses_retention",
+        [
+            ({"filters": [ID_FILTER]}, "auto", 7200, True),
+            ({"filters": [ID_FILTER]}, 30, 30, True),
+            ({"query_string": 'span_id: ("a" OR "b")'}, "auto", 7200, True),
+            ({"query_string": 'span_id: "a" OR name: x'}, "auto", 60, False),
+            ({}, "auto", 60, False),
+        ],
+    )
+    def test_time_series_interval_matches_effective_window(
+        self, mocker, conditions, interval, expected_interval, uses_retention
+    ):
         handler = SpanLevelHandler([_make_target()])
-        effective_start = END - 7 * 86400
-        effective_end = END + handler.query.TIME_PADDING
+        effective_start, effective_end = (
+            (END - 7 * 86400, END + handler.query.TIME_PADDING) if uses_retention else (START, END)
+        )
         window = mocker.patch.object(
             handler.query, "_get_time_range", return_value=(effective_start * 1000, effective_end * 1000)
         )
@@ -226,9 +288,10 @@ class TestIdQueryTimeRange:
             data={"bk_biz_id": 2, "app_name": "my_app", "start_time": START, "end_time": END, "interval": interval}
         )
         serializer.is_valid(raise_exception=True)
-        result = handler.time_series(START, END, serializer.validated_data["interval"], [], [ID_FILTER])
+        result = handler.time_series(START, END, serializer.validated_data["interval"], [], **conditions)
 
-        window.assert_called_once_with(None, None)
+        requested_window = (None, None) if uses_retention else (START, END)
+        window.assert_called_once_with(*requested_window)
         config = graph.call_args.args[0]
         assert (config["start_time"], config["end_time"]) == (effective_start * 1000, effective_end * 1000)
         actual_interval = config["query_configs"][0]["interval"]
