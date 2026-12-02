@@ -45,6 +45,8 @@ CALENDAR_INTERVALS = frozenset(
     {"1s", "1m", "1h", "1d", "1w", "1M", "1q", "1y"}
     | {"second", "minute", "hour", "day", "week", "month", "quarter", "year"}
 )
+# fixed_interval 不支持周/月/季/年及英文单数日历词
+CALENDAR_ONLY_INTERVALS = CALENDAR_INTERVALS - frozenset({"1s", "1m", "1h", "1d"})
 
 
 def parse_es_version(version: str | None) -> tuple[int, ...] | None:
@@ -121,6 +123,30 @@ def needs_es_query_body_adaptation(body: dict) -> bool:
             if any(isinstance(item, dict) and ("_term" in item or "_key" in item) for item in orders):
                 return True
     return False
+
+
+def _is_calendar_only_fixed_interval(histogram: dict) -> bool:
+    fixed_interval = histogram.get("fixed_interval")
+    return (
+        isinstance(fixed_interval, str)
+        and fixed_interval in CALENDAR_ONLY_INTERVALS
+        and "calendar_interval" not in histogram
+    )
+
+
+def normalize_calendar_only_fixed_intervals(body: dict) -> dict:
+    """将仅支持日历语义的 fixed_interval 映射为 calendar_interval，兼容 Grafana 旧输入。"""
+    if not any(
+        isinstance(agg.get("date_histogram"), dict) and _is_calendar_only_fixed_interval(agg["date_histogram"])
+        for agg in _iter_es_aggregations(body)
+    ):
+        return body
+    body = deepcopy(body)
+    for agg in _iter_es_aggregations(body):
+        histogram = agg.get("date_histogram")
+        if isinstance(histogram, dict) and _is_calendar_only_fixed_interval(histogram):
+            histogram["calendar_interval"] = histogram.pop("fixed_interval")
+    return body
 
 
 def adapt_es_query_body(body: dict, es_version: str | None) -> dict:

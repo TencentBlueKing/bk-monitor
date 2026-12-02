@@ -36,7 +36,12 @@ from apps.log_esquery.esquery.client.QueryClient import QueryClient
 from apps.log_esquery.esquery.client.QueryClientBkData import QueryClientBkData
 from apps.log_esquery.esquery.client.QueryClientEs import QueryClientEs
 from apps.log_esquery.esquery.client.QueryClientLog import QueryClientLog
-from apps.log_esquery.utils.es_client import adapt_es_query_body, needs_es_query_body_adaptation, parse_es_version
+from apps.log_esquery.utils.es_client import (
+    adapt_es_query_body,
+    needs_es_query_body_adaptation,
+    normalize_calendar_only_fixed_intervals,
+    parse_es_version,
+)
 from apps.log_search.constants import DEFAULT_TIME_FIELD
 from apps.log_search.models import LogIndexSet, Scenario, Space
 from apps.utils.cache import cache_five_minute
@@ -221,6 +226,7 @@ class CustomESDataSourceTemplate:
         return self.get_client().mapping(index=self.index)
 
     def query(self, body: dict[str, Any]):
+        body = normalize_calendar_only_fixed_intervals(body)
         return self._query(body=body)
 
     def _query(self, body: dict[str, Any]):

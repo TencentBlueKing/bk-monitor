@@ -1,7 +1,8 @@
 import copy
 import json
+from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
@@ -231,3 +232,96 @@ class TestCustomESDataSource(SimpleTestCase):
         self.assertEqual(self.query.call_args.args[0]["bkdata_data_token"], "test-token")
         self.assertEqual(self.query.call_args.kwargs, {"request_cookies": False})
         self.meta.assert_not_called()
+
+    def test_calendar_only_fixed_interval_maps_to_calendar_through_clients_and_bkdata(self):
+        body = {
+            "aggs": {
+                "monthly": {"date_histogram": {"field": "ts", "fixed_interval": "1M"}},
+                "weekly": {"date_histogram": {"field": "ts", "fixed_interval": "1w"}},
+                "yearly": {"date_histogram": {"field": "ts", "fixed_interval": "1y"}},
+                "month_name": {"date_histogram": {"field": "ts", "fixed_interval": "month"}},
+                "fixed_30d": {"date_histogram": {"field": "ts", "fixed_interval": "30d"}},
+                "fixed_1d": {"date_histogram": {"field": "ts", "fixed_interval": "1d"}},
+                "pages": {
+                    "composite": {
+                        "sources": [
+                            {"month": {"date_histogram": {"field": "ts", "fixed_interval": "1M"}}},
+                            {"thirty_days": {"date_histogram": {"field": "ts", "fixed_interval": "30d"}}},
+                        ]
+                    }
+                },
+            }
+        }
+        original = copy.deepcopy(body)
+
+        def assert_sent_aggs(aggs, modern):
+            if modern:
+                self.assertEqual(aggs["monthly"]["date_histogram"], {"field": "ts", "calendar_interval": "1M"})
+                self.assertEqual(aggs["weekly"]["date_histogram"], {"field": "ts", "calendar_interval": "1w"})
+                self.assertEqual(aggs["yearly"]["date_histogram"], {"field": "ts", "calendar_interval": "1y"})
+                self.assertEqual(aggs["month_name"]["date_histogram"], {"field": "ts", "calendar_interval": "month"})
+                self.assertEqual(aggs["fixed_30d"]["date_histogram"], {"field": "ts", "fixed_interval": "30d"})
+                self.assertEqual(aggs["fixed_1d"]["date_histogram"], {"field": "ts", "fixed_interval": "1d"})
+                self.assertEqual(
+                    aggs["pages"]["composite"]["sources"],
+                    [
+                        {"month": {"date_histogram": {"field": "ts", "calendar_interval": "1M"}}},
+                        {"thirty_days": {"date_histogram": {"field": "ts", "fixed_interval": "30d"}}},
+                    ],
+                )
+            else:
+                self.assertEqual(aggs["monthly"]["date_histogram"], {"field": "ts", "interval": "1M"})
+                self.assertEqual(aggs["weekly"]["date_histogram"], {"field": "ts", "interval": "1w"})
+                self.assertEqual(aggs["yearly"]["date_histogram"], {"field": "ts", "interval": "1y"})
+                self.assertEqual(aggs["month_name"]["date_histogram"], {"field": "ts", "interval": "month"})
+                self.assertEqual(aggs["fixed_30d"]["date_histogram"], {"field": "ts", "interval": "30d"})
+                self.assertEqual(aggs["fixed_1d"]["date_histogram"], {"field": "ts", "interval": "1d"})
+                self.assertEqual(
+                    aggs["pages"]["composite"]["sources"],
+                    [
+                        {"month": {"date_histogram": {"field": "ts", "interval": "1M"}}},
+                        {"thirty_days": {"date_histogram": {"field": "ts", "interval": "30d"}}},
+                    ],
+                )
+
+        versions = (
+            ("6.8.0", False),
+            ("7.1.0", False),
+            (None, False),
+            ("7.14.2", True),
+            ("8.19.19", True),
+            ("9.4.3", True),
+        )
+        client_cases = (
+            (Scenario.LOG, LogCustomESDataSource, "QueryClientLog", "_connect_info_by_storage_cluster_id"),
+            (Scenario.ES, ESCustomESDataSource, "QueryClientEs", "_connect_info"),
+        )
+        for scenario, datasource_class, client_name, connect_method in client_cases:
+            module = import_module(f"apps.log_esquery.esquery.client.{client_name}")
+            client_class = getattr(module, client_name)
+            for version, modern in versions:
+                with self.subTest(scenario=scenario, version=version):
+                    self.index_set.scenario_id = scenario
+                    self.index_set.storage_cluster_id = 77
+                    es = MagicMock()
+                    es.search.return_value = {"hits": {"total": 0, "hits": []}}
+                    with (
+                        patch.object(
+                            client_class, connect_method, return_value=("localhost", 9200, "u", "p", version, "http")
+                        ),
+                        patch.object(module, "es_socket_ping"),
+                        patch.object(module, "get_es_client", return_value=es),
+                    ):
+                        datasource_class(index_set_id=12).query(body)
+                    assert_sent_aggs(es.search.call_args.kwargs["body"]["aggs"], modern)
+                    self.assertEqual(body, original)
+
+        self.index_set.scenario_id = Scenario.BKDATA
+        self.index_set.storage_cluster_id = -1
+        for version, modern in versions:
+            with self.subTest(scenario=Scenario.BKDATA, version=version):
+                cache.clear()
+                self.meta.return_value["es"]["storage_cluster"]["version"] = version
+                BkDataCustomESDataSource(index_set_id=12).query(body)
+                assert_sent_aggs(self.sent_sql()["body"]["aggs"], modern)
+                self.assertEqual(body, original)
