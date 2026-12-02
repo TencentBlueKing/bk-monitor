@@ -267,6 +267,7 @@ class QueryProfileDataResource(QueryDataResource):
     """
 
     action = "/v3/queryengine/profiling/query_sync/"
+    base_url = settings.BKDATA_PROFILE_QUERY_API_BASE_URL or QueryDataResource.base_url
 
 
 class CommonRequestSerializer(serializers.Serializer):

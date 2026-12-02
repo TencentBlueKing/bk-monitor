@@ -814,14 +814,8 @@ class TailSamplingFlow(ApmFlow):
     def _apply_v4_resources(self, configs: list[dict]) -> None:
         """一次声明全部资源，并等待本次声明的资源全部 Ok。"""
         api.bkdata.apply_data_link(bk_tenant_id=self.bk_tenant_id, config=configs)
-        resource_kinds = {
-            "ResultTable": "resulttables",
-            "ChannelBinding": "channelbindings",
-            "Databus": "databuses",
-            "Flow": "flows",
-        }
         for config in configs:
-            self._wait_resource_ok(resource_kinds[config["kind"]], config["metadata"])
+            self._wait_resource_ok(DataLinkKind.get_choice_value(config["kind"]), config["metadata"])
 
     def _wait_resource_ok(self, kind: str, resource: dict) -> None:
         """轮询本次声明的 BKBase 资源，直到 Ok、失败或超时。"""
