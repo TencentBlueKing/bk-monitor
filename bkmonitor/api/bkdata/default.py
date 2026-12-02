@@ -268,6 +268,11 @@ class QueryProfileDataResource(QueryDataResource):
 
     base_url = settings.BKDATA_PROFILE_QUERY_API_BASE_URL or QueryDataResource.base_url
 
+    def get_request_url(self, validated_request_data):
+        if settings.BKDATA_PROFILE_QUERY_API_URL:
+            return settings.BKDATA_PROFILE_QUERY_API_URL
+        return super().get_request_url(validated_request_data)
+
 
 class CommonRequestSerializer(serializers.Serializer):
     bkdata_authentication_method = serializers.CharField(default="user", label="鉴权模式，默认 user 即可")
