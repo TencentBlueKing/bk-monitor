@@ -4467,22 +4467,22 @@ def active_profiling_scope(monkeypatch):
         lookups.plans.append(bk_biz_id)
         return {"data": [{"task_id": 7}] if bk_biz_id == 2 else [], "total": 1}
 
-    def hosts_by_ip(params_list):
-        # 与门面一致按 IP 逐个查询
-        results = []
-        for params in params_list:
-            lookups.hosts.append(params["bk_biz_id"])
-            owned = params["bk_biz_id"] == 2 and params["ips"] == [{"ip": "127.0.0.1"}]
-            results.append(
-                [NS(bk_host_id=1, bk_host_innerip="127.0.0.1", bk_host_innerip_v6="", bk_cloud_id=0)] if owned else []
-            )
-        return results
+    def list_biz_hosts_topo(params):
+        # 与门面一致按 IP 批量查询 CMDB 原始主机记录
+        lookups.hosts.append(params["bk_biz_id"])
+        ips = {value for rule in params["host_property_filter"]["rules"] for value in rule["value"]}
+        owned = params["bk_biz_id"] == 2 and "127.0.0.1" in ips
+        host = {"bk_host_id": 1, "bk_host_innerip": "127.0.0.1", "bk_host_innerip_v6": "", "bk_cloud_id": 0}
+        info = [{"host": host, "topo": []}] if owned else []
+        return {"count": len(info), "info": info}
 
     monkeypatch.setattr(facade.active_collection.ListExecutionsResource, "request", list_executions)
     monkeypatch.setattr(facade.active_collection.ListTasksResource, "request", list_tasks)
     monkeypatch.setattr(
-        facade, "api", NS(cmdb=NS(get_host_by_ip=NS(bulk_request=hosts_by_ip), get_host_by_id=Mock(return_value=[])))
+        facade.active_collection.ActiveProfilingMetaConfigResource, "_is_enabled", staticmethod(lambda bk_biz_id: True)
     )
+    monkeypatch.setattr(facade, "api", NS(cmdb=NS(get_host_by_id=Mock(return_value=[]))))
+    monkeypatch.setattr(facade, "cmdb_client", NS(list_biz_hosts_topo=list_biz_hosts_topo))
     return lookups
 
 

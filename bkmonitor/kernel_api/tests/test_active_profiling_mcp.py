@@ -42,16 +42,22 @@ COLLECT_TOOLS = {
 SCHEDULED_AT = 1_800_000_000_000
 
 
-def raw_host(bk_host_id, innerip, bk_cloud_id=0):
-    return {"bk_host_id": bk_host_id, "bk_cloud_id": bk_cloud_id, "bk_host_innerip": innerip, "bk_host_innerip_v6": ""}
+def raw_host(bk_host_id, innerip, bk_cloud_id=0, innerip_v6=""):
+    return {
+        "bk_host_id": bk_host_id,
+        "bk_cloud_id": bk_cloud_id,
+        "bk_host_innerip": innerip,
+        "bk_host_innerip_v6": innerip_v6,
+    }
 
 
-# 主机 2 有两个内网 IP，主机 3、4 在不同云区域使用同一个 IP
+# 主机 2 有两个内网 IP，主机 3、4 在不同云区域使用同一个 IP，主机 5 只有 IPv6（CMDB 存展开格式）
 RAW_HOSTS = [
     raw_host(1, "127.0.0.1"),
     raw_host(2, "127.0.0.2,127.0.1.10"),
     raw_host(3, "127.0.0.3", 0),
     raw_host(4, "127.0.0.3", 5),
+    raw_host(5, "", 0, "0000:0000:0000:0000:0000:0000:0000:0001"),
 ]
 
 
@@ -76,6 +82,18 @@ def authenticated(monkeypatch):
     permission = Mock()
     monkeypatch.setattr(facade, "Permission", permission)
     return SimpleNamespace(request=request, permission=permission)
+
+
+@pytest.fixture(autouse=True)
+def disabled_businesses(monkeypatch):
+    """开通状态按页面条件判断，默认所有业务已开通；把业务 ID 加入集合即模拟未开通"""
+    disabled = set()
+    monkeypatch.setattr(
+        WEB.ActiveProfilingMetaConfigResource,
+        "_is_enabled",
+        staticmethod(lambda bk_biz_id: bk_biz_id not in disabled),
+    )
+    return disabled
 
 
 @pytest.fixture
@@ -123,21 +141,27 @@ def web(monkeypatch):
 
 @pytest.fixture
 def cmdb(monkeypatch):
-    """CMDB 按完整的内网 IP 字段匹配，返回归一化后的主机；按 IP 查询走 bulk_request，每个请求一个 IP"""
+    """按 IP 查询走 list_biz_hosts_topo：in 条件命中多 IP 字段中的任一地址，返回未归一化的原始记录；
+    按 ID 查询返回归一化后的主机（多 IP 字段只保留第一个）。返回值记录按 IP 查询的请求参数"""
     queries = []
 
-    def by_ip(params):
+    def list_biz_hosts_topo(params):
         queries.append(params)
-        ips = {item["ip"] for item in params["ips"]}
-        return [normalized(raw) for raw in RAW_HOSTS if ips & set(raw["bk_host_innerip"].split(","))]
+        rules = params["host_property_filter"]["rules"]
+        info = [
+            {"host": dict(raw), "topo": []}
+            for raw in RAW_HOSTS
+            if any(set(rule["value"]) & set(filter(None, raw[rule["field"]].split(","))) for rule in rules)
+        ]
+        return {"count": len(info), "info": info}
 
     fake = SimpleNamespace(
         get_host_by_id=lambda bk_biz_id, bk_host_ids: [
             normalized(raw) for raw in RAW_HOSTS if raw["bk_host_id"] in bk_host_ids
         ],
-        get_host_by_ip=SimpleNamespace(bulk_request=lambda params_list: [by_ip(params) for params in params_list]),
     )
     monkeypatch.setattr(facade, "api", SimpleNamespace(cmdb=fake))
+    monkeypatch.setattr(facade, "cmdb_client", SimpleNamespace(list_biz_hosts_topo=list_biz_hosts_topo))
     return queries
 
 
@@ -146,14 +170,33 @@ def cmdb(monkeypatch):
 
 def test_resolve_target_nodes_merges_ids_and_ips_without_duplicates(cmdb):
     nodes = facade.resolve_target_nodes(2, ips=["127.0.1.10", "127.0.0.1"], bk_host_ids=[1, 1])
-    assert nodes == [{"bk_host_id": 1, "ip": "127.0.0.1"}, {"bk_host_id": 2, "ip": "127.0.1.10"}]
+    assert nodes == [{"bk_host_id": 1, "ip": "127.0.0.1"}, {"bk_host_id": 2, "ip": "127.0.0.2"}]
 
 
-def test_secondary_inner_ip_resolves_after_cmdb_normalization(cmdb):
-    """CMDB 返回的主机只保留第一个内网 IP，按第二个 IP 查询仍要解析到该主机"""
+def test_secondary_inner_ip_resolves_to_snapshot_ip(cmdb):
+    """按次 IP 能选中主机，返回的 ip 是执行端写入快照的主内网 IP，后续查询与取消才能按它匹配"""
     assert normalized(RAW_HOSTS[1]).bk_host_innerip == "127.0.0.2"
-    assert facade.resolve_target_nodes(2, ips=["127.0.1.10"]) == [{"bk_host_id": 2, "ip": "127.0.1.10"}]
-    assert cmdb == [{"bk_biz_id": 2, "ips": [{"ip": "127.0.1.10"}]}]
+    assert facade.resolve_target_nodes(2, ips=["127.0.1.10"]) == [{"bk_host_id": 2, "ip": "127.0.0.2"}]
+
+
+def test_ips_are_resolved_in_one_batched_query(cmdb):
+    """多个 IP 合并为一次 CMDB 查询，不按 IP 逐个请求"""
+    ips = ["127.0.0.1", "127.0.1.10", "::1"]
+    nodes = facade.resolve_target_nodes(2, ips=ips)
+    assert nodes == [
+        {"bk_host_id": 1, "ip": "127.0.0.1"},
+        {"bk_host_id": 2, "ip": "127.0.0.2"},
+        {"bk_host_id": 5, "ip": "0000:0000:0000:0000:0000:0000:0000:0001"},
+    ]
+    assert len(cmdb) == 1
+    assert cmdb[0]["host_property_filter"] == {
+        "condition": "OR",
+        "rules": [
+            {"field": "bk_host_innerip", "operator": "in", "value": ["127.0.0.1", "127.0.1.10"]},
+            {"field": "bk_host_innerip_v6", "operator": "in", "value": ["0000:0000:0000:0000:0000:0000:0000:0001"]},
+        ],
+    }
+    assert cmdb[0]["fields"] == facade.HOST_LOOKUP_FIELDS
 
 
 def test_resolve_target_nodes_rejects_ambiguous_and_unknown_ips(cmdb):
@@ -180,15 +223,12 @@ def test_cmdb_errors_are_not_treated_as_owned(monkeypatch):
     def unavailable(*_args, **_kwargs):
         raise RuntimeError("cmdb unavailable")
 
-    monkeypatch.setattr(
-        facade,
-        "api",
-        SimpleNamespace(
-            cmdb=SimpleNamespace(get_host_by_id=unavailable, get_host_by_ip=SimpleNamespace(bulk_request=unavailable))
-        ),
-    )
+    monkeypatch.setattr(facade, "api", SimpleNamespace(cmdb=SimpleNamespace(get_host_by_id=unavailable)))
+    monkeypatch.setattr(facade, "cmdb_client", SimpleNamespace(list_biz_hosts_topo=unavailable))
     with pytest.raises(RuntimeError):
         facade.resolve_target_nodes(2, ips=["127.0.0.1"])
+    with pytest.raises(RuntimeError):
+        facade.resolve_target_nodes(2, bk_host_ids=[1])
 
 
 # -------------------- 计划与执行的归属 -------------------- #
@@ -945,6 +985,82 @@ def test_create_plan_hints_when_task_id_lookup_fails(web, cmdb):
     )
     assert result["task_id"] is None
     assert "list_active_profiling_plans" in result["message"]
+
+
+def test_disabled_business_is_rejected_with_hint_before_any_call(web, cmdb, disabled_businesses):
+    """业务未开通时后台接口会抛 ValueError 并被包装成 500，MCP 先判断开通状态，按 400 提示开通"""
+    disabled_businesses.add(2)
+    key = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    for resource_class, kwargs in (
+        (facade.StartActiveProfilingResource, {"confirm": True, "collection_type": "go_cpu", "ips": ["127.0.0.1"]}),
+        (facade.SearchActiveProfilingExecutionsResource, {"start_time": 1_800_000_000, "end_time": 1_800_003_600}),
+        (
+            facade.CancelActiveProfilingResource,
+            {"confirm": True, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT},
+        ),
+    ):
+        with pytest.raises(ValidationError) as error:
+            resource_class().request(**{"bk_biz_id": 2, **kwargs})
+        assert "未开通" in str(error.value.detail["bk_biz_id"])
+
+    # 原生权限链在查 IAM 前做执行归属校验，同样先提示未开通
+    with pytest.raises(ValidationError) as error:
+        facade.ensure_active_profiling_execution_belongs_to_biz(key)
+    assert "未开通" in str(error.value.detail["bk_biz_id"])
+    assert web.calls == {}
+    assert cmdb == []
+
+    # 未开通时仍可查看开通状态与计划列表
+    web.returns["ActiveProfilingMetaConfigResource"] = {"enabled": False}
+    assert facade.GetActiveProfilingConfigResource().request(bk_biz_id=2) == {"enabled": False}
+    facade.ListActiveProfilingPlansResource().request(bk_biz_id=2)
+    assert set(web.calls) == {"ActiveProfilingMetaConfigResource", "ListTasksResource"}
+
+
+def test_create_plan_succeeds_when_task_id_lookup_raises(web, cmdb):
+    """计划已提交后回查报错，仍按提交成功返回并提示按名称查询，避免调用方重试撞上重名"""
+
+    def timeout(**_kwargs):
+        raise RuntimeError("upstream timeout")
+
+    web.returns["ListTasksResource"] = timeout
+    result = facade.CreateActiveProfilingPlanResource().request(
+        confirm=True,
+        bk_biz_id=2,
+        name="nightly",
+        collection_type="go_cpu",
+        bk_host_ids=[1],
+        schedule={"type": "cron", "cron_expression": "0 * * * *"},
+    )
+    assert len(web.calls["SubmitTaskResource"]) == 1
+    assert result["task_id"] is None
+    assert "list_active_profiling_plans" in result["message"]
+
+
+def test_start_result_hosts_can_be_passed_to_query_and_cancel(web, cmdb):
+    """按次 IP 启动后，把返回的 hosts[].ip 原样传给结果查询与取消，都要能按执行快照匹配到主机"""
+    started = facade.StartActiveProfilingResource().request(
+        confirm=True, bk_biz_id=2, collection_type="go_cpu", ips=["127.0.1.10"]
+    )
+    assert started["hosts"] == [{"bk_host_id": 2, "ip": "127.0.0.2"}]
+
+    # 执行端按主机 ID 取主内网 IP 写入快照
+    snapshot = [{"bk_host_id": 2, "ip": "127.0.0.2", "status": "running", "started_at": None, "finished_at": None}]
+    web.returns["ListExecutionsResource"] = lambda **_kwargs: {"data": [{"scheduled_at": started["scheduled_at"]}]}
+    web.returns["ExecutionDetailResource"] = {"hosts": snapshot}
+    key = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": started["scheduled_at"]}
+    ip = started["hosts"][0]["ip"]
+
+    with pytest.raises(ValidationError) as error:
+        facade.QueryActiveProfilingResultResource().request(**key, ip=ip)
+    assert "尚未结束" in str(error.value.detail["detail"])
+
+    result = facade.CancelActiveProfilingResource().request(confirm=True, **key, ips=[ip])
+    assert result["cancelled_hosts"] == [{"bk_host_id": 2, "ip": "127.0.0.2"}]
+
+    with pytest.raises(ValidationError) as error:
+        facade.CancelActiveProfilingResource().request(confirm=True, **key, ips=["127.0.1.10"])
+    assert "get_active_profiling_execution" in str(error.value.detail["ips"])
 
 
 def test_collect_permission_is_registered_in_iam():

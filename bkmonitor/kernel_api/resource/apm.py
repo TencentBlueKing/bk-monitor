@@ -22,6 +22,7 @@ from django.utils.translation import gettext as _
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, ValidationError
 
+from api.cmdb import client as cmdb_client
 from apm.resources import ListApplicationResources, QueryTraceDetailResource, QuerySpanDetailResource
 from apm_web.profile.active_collection import resources as active_collection
 from apm_web.profile.active_collection.constants import (
@@ -49,7 +50,9 @@ from apm_web.profile.resources import (
 )
 from apm_web.profile.serializers import ProfileQueryExportSerializer
 from apm_web.trace.resources import ListTraceViewConfigResource, ListFlattenSpanResource
+from bkmonitor.commons.tools import batch_request
 from bkmonitor.iam import ActionEnum, Permission
+from bkmonitor.utils.ip import exploded_ip, is_v6
 from bkmonitor.utils.request import get_request
 from core.drf_resource import api
 from kernel_api.resource.mcp_response import MCPResource as Resource
@@ -365,6 +368,8 @@ TASK_LOOKUP_PAGE_SIZE = 100
 # 列表接口返回的前端表头不进入模型上下文
 DISPLAY_COLUMN_KEYS = ("columns", "task_columns", "host_columns")
 TARGET_NODE_TYPE = "INSTANCE"
+# 按 IP 解析目标主机时只需要这些 CMDB 字段
+HOST_LOOKUP_FIELDS = ["bk_host_id", "bk_cloud_id", "bk_host_innerip", "bk_host_innerip_v6"]
 PLANNED_SCHEDULE_TYPES = ("once_at", "cron")
 RESULT_SORT_FIELDS = ("self", "total")
 
@@ -407,12 +412,47 @@ def _split_ips(value):
     return [ip.strip() for ip in value.split(",") if ip.strip()] if value else []
 
 
-def _host_ips(host):
-    return _split_ips(host.bk_host_innerip) + _split_ips(host.bk_host_innerip_v6)
+def _inner_ips(bk_host_innerip, bk_host_innerip_v6):
+    return _split_ips(bk_host_innerip) + _split_ips(bk_host_innerip_v6)
+
+
+def _snapshot_ip(bk_host_innerip, bk_host_innerip_v6):
+    """执行端按主机 ID 取第一个内网 IPv4（没有再取 IPv6）写入执行快照，查询结果与取消都按它匹配；
+    返回给调用方的主机 IP 与它保持一致，调用方才能原样传给后续工具"""
+    return (_inner_ips(bk_host_innerip, bk_host_innerip_v6) or [""])[0]
+
+
+def _hosts_by_inner_ips(bk_biz_id, ips):
+    """一次批量查询业务内命中这些内网 IP 的主机，返回 {ip: {bk_host_id: CMDB 原始主机记录}}。
+    CMDB 主机接口归一化后只保留第一个内网 IP，多 IP 主机按其他地址命中后看不出命中的是哪个，
+    所以这里用归一化之前的原始记录按完整的内网 IP 列表匹配；IPv6 统一转为展开格式比较"""
+    wanted = {exploded_ip(ip) for ip in ips}
+    rules = []
+    for field, values in (
+        ("bk_host_innerip", sorted(ip for ip in wanted if not is_v6(ip))),
+        ("bk_host_innerip_v6", sorted(ip for ip in wanted if is_v6(ip))),
+    ):
+        if values:
+            rules.append({"field": field, "operator": "in", "value": values})
+    params = {
+        "bk_biz_id": bk_biz_id,
+        "fields": HOST_LOOKUP_FIELDS,
+        "host_property_filter": {"condition": "OR", "rules": rules},
+    }
+
+    matched = {}
+    for record in batch_request(cmdb_client.list_biz_hosts_topo, params):
+        host = record["host"]
+        for value in _inner_ips(host.get("bk_host_innerip"), host.get("bk_host_innerip_v6")):
+            key = exploded_ip(value)
+            if key in wanted:
+                matched.setdefault(key, {})[host["bk_host_id"]] = host
+    return {ip: matched.get(exploded_ip(ip), {}) for ip in ips}
 
 
 def resolve_target_nodes(bk_biz_id, ips=None, bk_host_ids=None):
-    """把 IP 与主机 ID 解析为业务内的目标主机，返回 [{bk_host_id, ip}]；查不到或 IP 对应多台主机时报错"""
+    """把 IP 与主机 ID 解析为业务内的目标主机，返回 [{bk_host_id, ip}]，ip 为执行快照使用的主内网 IP；
+    查不到或 IP 对应多台主机时报错"""
     ips = list(dict.fromkeys(ips or []))
     bk_host_ids = list(dict.fromkeys(bk_host_ids or []))
     if not ips and not bk_host_ids:
@@ -429,28 +469,30 @@ def resolve_target_nodes(bk_biz_id, ips=None, bk_host_ids=None):
             errors["bk_host_ids"] = _("以下主机不属于业务 {}：{}").format(bk_biz_id, "、".join(missing))
         for bk_host_id in bk_host_ids:
             if bk_host_id in hosts:
-                nodes[bk_host_id] = (_host_ips(hosts[bk_host_id]) or [""])[0]
+                host = hosts[bk_host_id]
+                nodes[bk_host_id] = _snapshot_ip(host.bk_host_innerip, host.bk_host_innerip_v6)
 
     if ips:
-        # CMDB 返回主机前只保留第一个内网 IPv4 / IPv6，多 IP 主机按其他地址查到后看不出命中的是哪个；
-        # 按 IP 逐个查询，每次返回的主机都命中该 IP，多台即为不同云区域的同 IP 主机
-        results = api.cmdb.get_host_by_ip.bulk_request([{"bk_biz_id": bk_biz_id, "ips": [{"ip": ip}]} for ip in ips])
         missing, ambiguous = [], []
-        for ip, matched in zip(ips, results):
-            hosts = {host.bk_host_id: host for host in matched or []}
+        for ip, hosts in _hosts_by_inner_ips(bk_biz_id, ips).items():
             if not hosts:
                 missing.append(ip)
             elif len(hosts) > 1:
+                # 同一个 IP 命中多台主机，即不同云区域的同 IP 主机
                 ambiguous.append(
                     "{}（{}）".format(
                         ip,
                         "、".join(
-                            f"bk_host_id={host.bk_host_id}, bk_cloud_id={host.bk_cloud_id}" for host in hosts.values()
+                            f"bk_host_id={host['bk_host_id']}, bk_cloud_id={host.get('bk_cloud_id', 0)}"
+                            for host in hosts.values()
                         ),
                     )
                 )
             else:
-                nodes.setdefault(next(iter(hosts)), ip)
+                host = next(iter(hosts.values()))
+                nodes.setdefault(
+                    host["bk_host_id"], _snapshot_ip(host.get("bk_host_innerip"), host.get("bk_host_innerip_v6"))
+                )
         messages = []
         if missing:
             messages.append(_("以下 IP 不在业务 {} 的主机中：{}").format(bk_biz_id, "、".join(missing)))
@@ -546,8 +588,16 @@ def ensure_active_profiling_plan_belongs_to_biz(bk_biz_id, task_id):
     return task
 
 
+def ensure_active_profiling_enabled(bk_biz_id):
+    """业务未开通时后台接口抛 ValueError，经内层 API 包装后会变成 500；
+    这里按页面同样的条件先判断（内置 Profiling 数据源已有 DataID），直接提示开通"""
+    if not active_collection.ActiveProfilingMetaConfigResource._is_enabled(bk_biz_id):
+        raise ValidationError({"bk_biz_id": _("业务 {} 未开通主动 Profiling，请先在页面开通").format(bk_biz_id)})
+
+
 def ensure_active_profiling_execution_belongs_to_biz(validated_request_data):
     """执行必须属于请求的业务：按定位键在该业务的任务历史中精确查找，返回定位键"""
+    ensure_active_profiling_enabled(validated_request_data["bk_biz_id"])
     key = build_execution_key(validated_request_data)
     filters = {"schedule_types": [key["schedule_type"]]}
     if "task_id" in key:
@@ -675,6 +725,8 @@ class ActiveProfilingMCPMixin:
 
     mcp_action_id = ActionEnum.USING_APM_MCP.id
     requires_confirmation = False
+    # 与页面一致，未开通时只能查看开通状态与计划列表
+    requires_enabled = True
 
     def validate_request_data(self, request_data):
         bk_biz_id = serializers.IntegerField().run_validation(request_data.get("bk_biz_id"))
@@ -688,6 +740,8 @@ class ActiveProfilingMCPMixin:
             permission.is_allowed_by_biz(bk_biz_id, self.mcp_action_id, raise_exception=True)
         if self.requires_confirmation and request_data.get("confirm") is not True:
             raise ValidationError({"confirm": _("用户确认后必须传 true")})
+        if self.requires_enabled:
+            ensure_active_profiling_enabled(bk_biz_id)
         return super().validate_request_data(request_data)
 
 
@@ -709,6 +763,8 @@ def validate_page_request(serializer_class, payload):
 class GetActiveProfilingConfigResource(ActiveProfilingMCPMixin, Resource):
     """业务是否已开通主动采集，以及表单默认参数与枚举"""
 
+    requires_enabled = False
+
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(label="业务 ID")
 
@@ -718,6 +774,8 @@ class GetActiveProfilingConfigResource(ActiveProfilingMCPMixin, Resource):
 
 class ListActiveProfilingPlansResource(ActiveProfilingMCPMixin, Resource):
     """指定时间 / 周期计划列表，含完整采集配置"""
+
+    requires_enabled = False
 
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(label="业务 ID")
@@ -789,7 +847,16 @@ def _find_result_host(hosts, validated_request_data):
     else:
         matched = [host for host in hosts if host["ip"] == validated_request_data["ip"]]
     if not matched:
-        raise ValidationError({"detail": _("该主机不属于该次执行")})
+        if "bk_host_id" in validated_request_data:
+            raise ValidationError({"detail": _("该主机不属于该次执行")})
+        raise ValidationError(
+            {
+                "ip": _(
+                    "该 IP 不在该次执行中；执行按主机的主内网 IP 记录，"
+                    "请使用 get_active_profiling_execution 返回的 ip，或改用 bk_host_id"
+                )
+            }
+        )
     if len(matched) > 1:
         raise ValidationError({"ip": _("该 IP 在该次执行中对应多台主机，请改用 bk_host_id")})
     return matched[0]
@@ -1046,8 +1113,17 @@ class CreateActiveProfilingPlanResource(_TaskSubmitResource):
         validate_page_request(PlannedTaskSubmitRequestSerializer, payload)
         with user_facing_errors():
             active_collection.SubmitTaskResource().request(**payload)
-        # 提交接口不返回计划 ID，任务名在业务内唯一，按名称回查
-        task = find_task(payload["bk_biz_id"], name=payload["name"])
+        # 提交接口不返回计划 ID，任务名在业务内唯一，按名称回查；
+        # 计划此时已创建，回查失败也按提交成功返回，避免调用方误以为失败而重试，撞上任务重名
+        try:
+            task = find_task(payload["bk_biz_id"], name=payload["name"])
+        except Exception:  # pylint: disable=broad-except
+            logger.exception(
+                "[ActiveProfilingMCP] lookup created plan failed, bk_biz_id->[%s], name->[%s]",
+                payload["bk_biz_id"],
+                payload["name"],
+            )
+            task = None
         result = {
             "task_id": task["task_id"] if task else None,
             "deployment_status": task["deployment_status"] if task else None,
@@ -1055,7 +1131,9 @@ class CreateActiveProfilingPlanResource(_TaskSubmitResource):
             "hosts": nodes,
         }
         if task is None:
-            result["message"] = _("计划已提交，但未能回查到计划 ID，请用 list_active_profiling_plans 按名称查询")
+            result["message"] = _(
+                "计划已提交，但未能回查到计划 ID，请用 list_active_profiling_plans 按名称查询，不要重复创建"
+            )
         return result
 
 
@@ -1178,11 +1256,11 @@ class CancelActiveProfilingResource(ActiveProfilingCollectMCPMixin, Resource):
         ips, bk_host_ids = list(dict.fromkeys(ips)), list(dict.fromkeys(bk_host_ids))
         if not ips and not bk_host_ids:
             raise ValidationError({"ips": _("ips 与 bk_host_ids 不能都为空；取消全部运行中的主机时两者都不传")})
-        selected, outside, ambiguous = {}, [], []
+        selected, outside, outside_ips, ambiguous = {}, [], [], []
         for ip in ips:
             matched = [host for host in hosts if host["ip"] == ip]
             if not matched:
-                outside.append(ip)
+                outside_ips.append(ip)
             elif len(matched) > 1:
                 ambiguous.append(
                     "{}（{}）".format(ip, "、".join(f"bk_host_id={host['bk_host_id']}" for host in matched))
@@ -1198,10 +1276,14 @@ class CancelActiveProfilingResource(ActiveProfilingCollectMCPMixin, Resource):
         errors = {}
         if outside:
             errors["detail"] = _("以下主机不属于该次执行：{}").format("、".join(outside))
+        if outside_ips:
+            errors["ips"] = _(
+                "以下 IP 不在该次执行中：{}；执行按主机的主内网 IP 记录，"
+                "请使用 get_active_profiling_execution 返回的 ip，或改用 bk_host_ids"
+            ).format("、".join(outside_ips))
         if ambiguous:
-            errors["ips"] = _("以下 IP 在该次执行中对应多台主机，请改用 bk_host_ids 指定：{}").format(
-                "；".join(ambiguous)
-            )
+            message = _("以下 IP 在该次执行中对应多台主机，请改用 bk_host_ids 指定：{}").format("；".join(ambiguous))
+            errors["ips"] = "；".join(filter(None, [errors.get("ips"), message]))
         if errors:
             raise ValidationError(errors)
         return list(selected.values())
