@@ -106,6 +106,54 @@ def test_search_only_matches_visible_identifiers_or_explicit_directory_ids(direc
     assert result["next_cursor"] is None
 
 
+@pytest.mark.parametrize(
+    "term,scope,expected",
+    [
+        ("#100", SpacePageAccess(None), [100, 61, -2, -3]),
+        ("#100", SpacePageAccess(frozenset({"61", "-2", "-3"})), [61, -2, -3]),
+        ("#100", SpacePageAccess(matches_policy=lambda key: key in {"100", "-3"}), [100, -3]),
+        ("100", SpacePageAccess(None), [100, 61, -2, -3]),
+        ("单号", SpacePageAccess(None), [-3]),
+    ],
+)
+def test_formatted_id_precedes_literal_matches_across_pages(directory, term, scope, expected):
+    rows, _, hydrate = directory
+    rows[1] = dict(space(1, "#100"), space_type_id="bkcc", space_id="61", bk_biz_id=61)
+    rows[2] = dict(space(2, "研发"), space_id="#100")
+    rows[3] = space(3, "单号 #100")
+    rows[200] = dict(space(200, "业务"), space_type_id="bkcc", space_id="100", bk_biz_id=100)
+    result = query(scope, query=term, page_size=1)
+    for i, biz_id in enumerate(expected):
+        assert [row["bk_biz_id"] for row in result["items"]] == [biz_id]
+        if i + 1 < len(expected):
+            assert result["next_cursor"]
+            result = query(scope, query=term, page_size=1, cursor=result["next_cursor"])
+    assert result["next_cursor"] is None
+    point_reads = [call.args[1] for call in hydrate.call_args_list if "row_ids" not in call.kwargs]
+    assert point_reads == ([{"100"}] if term == "#100" and scope.allows("100") else [])
+
+
+def test_resume_exact_homonyms_from_before_and_after_formatted_id_promotion(directory):
+    rows, _, _ = directory
+    rows.update({i: space(i, "#100") for i in range(1, 13)})
+    rows[200] = dict(space(200, "业务"), space_type_id="bkcc", space_id="100", bk_biz_id=100)
+    first = query(query="#100", page_size=1)
+    assert [row["bk_biz_id"] for row in first["items"]] == [100]
+    owner, _, _ = space_page.signing.loads(first["next_cursor"], salt=space_page.CURSOR_SALT)
+    # The previous reader emitted pk=1, buffered the other three exact matches and stopped before pk=5.
+    previous_cursor = space_page.signing.dumps([owner, [(0, 2), (0, 3), (0, 4)], (0, 4)], salt=space_page.CURSOR_SALT)
+    for cursor, expected in (
+        (first["next_cursor"], list(range(-1, -13, -1))),
+        (previous_cursor, [*range(-2, -13, -1), 100]),
+    ):
+        returned = []
+        while cursor:
+            page = query(query="#100", page_size=1, cursor=cursor)
+            returned.extend(row["bk_biz_id"] for row in page["items"])
+            cursor = page["next_cursor"]
+        assert returned == expected
+
+
 def test_cursor_rechecks_current_access_and_names_and_is_query_bound(directory):
     rows, _, _ = directory
     rows.update({i: space(i, "目标") for i in range(1, 5)})

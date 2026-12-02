@@ -15,6 +15,8 @@ from bkmonitor.space.pinyin import selector_reading
 from iam_engine.exceptions import ProviderUnavailable
 
 CURSOR_SALT = "monitor.space-directory.page.v1"
+# Older readers ignore this pending entry: no row has a negative match rank.
+PROMOTED_ID_MARKER = [-1, 0]
 # Stop after a bounded number of narrow keys even if a complex policy or phonetic
 # prefilter rejects every candidate. The same rank and primary key resume on the next request.
 SEARCH_CANDIDATE_LIMIT = 1024
@@ -107,7 +109,8 @@ def search_space_page(tenant, username, params, access, *, external=False, names
         [namespace, tenant, username, external, query, space_type, sorted(known_ids or []), sorted(known_uids or [])]
     )
     fingerprint = hashlib.sha256(signature.encode()).hexdigest()
-    pending, resume = _position(params.get("cursor"), fingerprint)
+    cursor = params.get("cursor")
+    pending, resume = _position(cursor, fingerprint)
     query_ids = access.ids if access.matches_policy is None else None
     if known_ids is not None:
         query_ids = known_ids if query_ids is None else known_ids.intersection(query_ids)
@@ -115,6 +118,12 @@ def search_space_page(tenant, username, params, access, *, external=False, names
     scanned = 0
     items = []
     search_pinyin = query.isascii() and any("a" <= character <= "z" for character in query)
+    requested_id = query[1:] if not cursor and re.fullmatch(r"#[1-9][0-9]{0,18}", query) else None
+    promoted_id = None
+    if pending and pending[-1] == PROMOTED_ID_MARKER:
+        # A cursor issued before ID promotion must still emit the ID at its original position.
+        pending.pop()
+        promoted_id = query[1:]
 
     def query_matches(position):
         nonlocal scanned
@@ -137,7 +146,11 @@ def search_space_page(tenant, username, params, access, *, external=False, names
             ):
                 scanned += 1
                 pk, kind, sid = key[:3]
-                if access.allows(sid if kind == "bkcc" else -pk) and _match_rank(*key, query, search_pinyin) == rank:
+                if (
+                    not (kind == "bkcc" and sid == promoted_id)
+                    and access.allows(sid if kind == "bkcc" else -pk)
+                    and _match_rank(*key, query, search_pinyin) == rank
+                ):
                     if len(ranked) == capacity:
                         return ranked, (rank, pk - 1)
                     ranked.append((rank, pk))
@@ -146,6 +159,15 @@ def search_space_page(tenant, username, params, access, *, external=False, names
         return ranked, None
 
     with trace.get_tracer(__name__).start_as_current_span("space.search_authorized_page") as span:
+        # A copied CMDB ID precedes literal names or identifiers, including exact homonyms.
+        if requested_id and (query_ids is None or requested_id in query_ids) and access.allows(requested_id):
+            rows = SpaceApi.read_space_page_candidates(
+                tenant, {requested_id}, space_type, 0, 1, space_uids=known_uids, type_names=type_names
+            )
+            if rows:
+                items.append((0, rows[0]))
+                scanned += 1
+                promoted_id = requested_id
         while len(items) <= page_size and (pending or resume is not None):
             if not query:
                 rank, after = resume
@@ -197,6 +219,9 @@ def search_space_page(tenant, username, params, access, *, external=False, names
         if len(items) > page_size or (query and resume is not None and scanned >= SEARCH_CANDIDATE_LIMIT):
             if query:
                 pending = [(rank, row["id"]) for rank, row in items[page_size:]] + pending
+                if promoted_id and resume is not None and resume[0] == 0:
+                    # Only a later exact-match scan could encounter the promoted row again.
+                    pending.append(PROMOTED_ID_MARKER)
             else:
                 resume = (0, items[page_size][1]["id"] - 1)
             next_cursor = signing.dumps([fingerprint, pending, resume], salt=CURSOR_SALT, compress=True)
