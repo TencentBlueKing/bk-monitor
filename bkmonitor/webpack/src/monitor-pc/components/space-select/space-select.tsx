@@ -359,7 +359,7 @@ export default class SpaceSelect extends tsc<
       const visible = new Set([...this.pages.items, ...this.alertPages.items].map(row => row.id));
       for (const row of this.localSpaceList) row.show = visible.has(row.id);
     }
-    this.setPaginationData(true);
+    this.refreshLocalPage();
     if (!this.paged && this.hasAuthApply && window.space_list_state !== 'deferred') {
       this.setAllowed();
     }
@@ -452,7 +452,14 @@ export default class SpaceSelect extends tsc<
     const selected = this.isOpen ? this.localValue : this.value;
     this.localValue = [];
     this.handleWatchValue(selected);
-    this.setPaginationData(true);
+    this.refreshLocalPage();
+  }
+  refreshLocalPage() {
+    if (!this.paged && this.isOpen && (this.searchValue || this.searchTypeId)) {
+      this.applyLocalSearch(this.searchValue);
+    } else {
+      this.setPaginationData(true);
+    }
   }
   setPaginationData(isInit = false) {
     if (this.paged && !this.isOpen) {
@@ -668,9 +675,12 @@ export default class SpaceSelect extends tsc<
       if (this.isOpen && session === this.selectionSession) void this.loadDirectory();
       return;
     }
+    this.applyLocalSearch(value);
+  }
+  applyLocalSearch(value: string) {
+    const keyword = value.trim().toLocaleLowerCase();
     // biome-ignore lint/complexity/noForEach: <explanation>
     this.localSpaceList.forEach(item => {
-      const keyword = value.trim().toLocaleLowerCase();
       const typeShow = (() => {
         if (this.searchTypeId) {
           return this.searchTypeId === 'bcs'
@@ -786,6 +796,11 @@ export default class SpaceSelect extends tsc<
       const selected = new Set(value);
       this.selectedRows = this.localSpaceList.filter(row => selected.has(row.id) && !row.isSpecial);
       this.unconfirmedSelectionIds = this.unconfirmedSelectionIds.filter(id => selected.has(id));
+    } else if (this.multiple && window.space_list_state === 'deferred' && !value.some(id => specialIds.includes(id))) {
+      const loaded = new Set(this.localSpaceList.map(row => row.id));
+      for (const id of this.localValue) {
+        if (!loaded.has(id) && !specialIds.includes(id)) value.push(id);
+      }
     }
     this.localValue = value;
     this.isErr = !this.localValue.length;
