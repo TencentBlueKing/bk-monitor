@@ -201,9 +201,10 @@ class DataLinkComponentStatus(BaseModel):
     """数据链路组件状态"""
 
     kind: str = Field(description="组件类型")
+    namespace: str = Field(description="组件命名空间", default="")
     name: str = Field(description="组件名称")
     exists: bool = Field(description="组件是否存在", default=False)
-    config: dict[str, Any] = Field(description="组件配置", default={})
+    config: dict[str, Any] = Field(description="组件配置", default_factory=dict)
     status: str = Field(description="组件状态", default="Unknown")
 
 
@@ -247,7 +248,9 @@ def get_bkdata_status(bk_tenant_id: str, data_link_name: str, with_detail: bool 
         component_list = list(components)
 
         for component in component_list:
-            component_status = DataLinkComponentStatus(name=component.name, kind=component.kind)
+            component_status = DataLinkComponentStatus(
+                name=component.name, kind=component.kind, namespace=component.namespace
+            )
 
             # 将组件状态添加到数据链路状态列表
             datalink_status.component_statuses.append(component_status)
@@ -433,6 +436,13 @@ def get_datalink_status(
     elif bk_data_ids:
         data_sources = data_sources.filter(bk_data_id__in=bk_data_ids)
 
+    tail_link_names = dict(
+        DataLink.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            bk_data_id__in=data_sources.values("bk_data_id"),
+            data_link_strategy=DataLink.BK_APM_TAIL_SAMPLING,
+        ).values_list("bk_data_id", "data_link_name")
+    )
     result: list[DataLinkStatus] = []
     for data_source in data_sources:
         # 获取数据ID状态
@@ -441,12 +451,10 @@ def get_datalink_status(
         )
 
         # 获取数据链路状态
-        if data_id_status.finished and data_id_status.created_from == DataIdCreatedFromSystem.BKDATA:
-            bkdata_status = get_bkdata_status(
-                bk_tenant_id=bk_tenant_id, data_link_name=data_id_status.bkbase_data_id_name, with_detail=with_detail
-            )
-        else:
-            bkdata_status = None
+        link_name = tail_link_names.get(data_source.bk_data_id)
+        if not link_name and data_id_status.finished and data_id_status.created_from == DataIdCreatedFromSystem.BKDATA:
+            link_name = data_id_status.bkbase_data_id_name
+        bkdata_status = get_bkdata_status(bk_tenant_id, link_name, with_detail) if link_name else None
 
         # 获取查询路由状态
         query_router_statuses = get_query_router_status(

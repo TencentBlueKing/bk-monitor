@@ -63,6 +63,7 @@ DRLRB_COMMON_FIELDS = [
 KIND_EXTRA_FIELDS = {
     "DataId": ["bk_data_id"],
     "ResultTable": ["table_id", "data_type", "bkbase_table_id"],
+    "Flow": ["alias", "input_result_tables", "output_table_ids"],
     "ChannelBinding": ["bkbase_result_table_name", "channel_name"],
     "VmStorageBinding": ["vm_cluster_name", "bkbase_result_table_name", "table_id"],
     "ElasticSearchBinding": ["es_cluster_name", "table_id", "bkbase_result_table_name", "timezone"],
@@ -119,6 +120,7 @@ DATALINK_DETAIL_KIND_ORDER = [
     "DataId",
     "ResultTable",
     "ChannelBinding",
+    "Flow",
     "VmStorageBinding",
     "ElasticSearchBinding",
     "DorisBinding",
@@ -284,7 +286,7 @@ def _fetch_component_config_for_item(instance, item, warnings_list):
         "kind": "必填，组件类型: " + _valid_kind_message(VALID_KINDS_FOR_LIST),
         "namespace": "可选，命名空间精确匹配",
         "namespaces": "可选，命名空间数组，最多 100 项；与 namespace 合并去重",
-        "search": "可选，按 name 模糊匹配",
+        "search": "可选，按名称模糊匹配。Flow 还支持别名模糊匹配、输入结果表名称或 namespace/name 精确匹配、输出结果表 ID 精确匹配",
         "status": "可选，状态精确匹配",
         "statuses": "可选，状态数组，最多 100 项；与 status 合并去重",
         "bk_data_id": "可选，数据源 ID (DataId/Databus 类型)",
@@ -347,7 +349,19 @@ def list_components(params: dict[str, Any]) -> dict[str, Any]:
         if namespaces:
             queryset = queryset.filter(namespace__in=namespaces)
         if params.get("search"):
-            queryset = queryset.filter(name__contains=str(params["search"]).strip())
+            search = str(params["search"]).strip()
+            condition = Q(name__contains=search)
+            if kind == "Flow":
+                namespace, _, name = search.rpartition("/")
+                source = {"name": name}
+                if namespace:
+                    source["namespace"] = namespace
+                condition |= (
+                    Q(alias__contains=search)
+                    | Q(input_result_tables__contains=[source])
+                    | Q(output_table_ids__contains=[search])
+                )
+            queryset = queryset.filter(condition)
         statuses = normalize_string_list_filter(params, "status", "statuses")
         if statuses:
             queryset = queryset.filter(status__in=statuses)
