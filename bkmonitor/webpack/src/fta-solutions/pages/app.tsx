@@ -54,7 +54,6 @@ export default class App extends tsc<object> {
   @Ref('menuSearchInput') menuSearchInputRef: any;
   private routeList = createRouteConfig();
   private menuToggle = false;
-  private bizId = window.cc_biz_id;
   private showBizList = false;
   private keyword = '';
   private showNav = false;
@@ -80,6 +79,9 @@ export default class App extends tsc<object> {
   }
   get routeId() {
     return this.$store.getters.navId;
+  }
+  get bizId() {
+    return this.$store.getters.bizId;
   }
   get menuList() {
     return this.routeList.find(item => item.id === this.navActive)?.children;
@@ -110,7 +112,6 @@ export default class App extends tsc<object> {
   }
   created() {
     this.needMenu && this.handleSetNeedMenu();
-    this.bizId = this.$store.getters.bizId;
     this.menuToggle = localStorage.getItem('navigationToggle') === 'true';
     Vue.prototype.$authorityStore = authorityStore;
   }

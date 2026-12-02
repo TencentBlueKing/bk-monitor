@@ -55,6 +55,8 @@ interface IResourceListItem {
   optionTitle: string;
 }
 
+class MissingSelectedSpaceError extends Error {}
+
 const formData = {
   // 表单数据
   clusterName: '', // 集群名称
@@ -308,11 +310,11 @@ export default class ClusterConfig extends tsc<object> {
     if (scope === EScopes.allSpace) return [];
     if (scope === EScopes.spaceType) return space.map(space_type => ({ space_type }));
     const ids = scope === EScopes.currentSpace ? [Number(this.$store.getters.bizId)] : space.map(Number);
-    const records = await resolveSelectedSpaces(ids, this.$store.getters.bizList);
+    const records = await resolveSelectedSpaces(ids, this.$store.getters.bizList, true);
     const byId = new Map<number, { space_id: string; space_type_id: string }>(records.map(item => [item.id, item]));
     return ids.map(id => {
       const record = byId.get(id);
-      if (!record) throw new Error('Missing selected space');
+      if (!record) throw new MissingSelectedSpaceError();
       return { space_type: record.space_type_id, space_id: record.space_id };
     });
   }
@@ -328,9 +330,13 @@ export default class ClusterConfig extends tsc<object> {
     this.submitButtonLoading = true;
     try {
       spaces = await this.getSpaceParams(elasticsearch.space, elasticsearch.scope);
-    } catch {
+    } catch (error) {
       this.submitButtonLoading = false;
-      this.$bkMessage({ theme: 'error', message: this.$t('空间目录加载失败，请刷新页面重试') });
+      const message =
+        error instanceof MissingSelectedSpaceError
+          ? this.$t('所选空间已不可用，请重新选择')
+          : this.$t('空间目录加载失败，请刷新页面重试');
+      this.$bkMessage({ theme: 'error', message });
       return;
     }
     let params = {
