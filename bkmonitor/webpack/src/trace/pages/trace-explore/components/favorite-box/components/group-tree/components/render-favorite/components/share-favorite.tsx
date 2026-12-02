@@ -23,10 +23,11 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, computed, defineComponent, watch } from 'vue';
+import { type PropType, computed, defineComponent, onScopeDispose, watch } from 'vue';
 import { shallowRef } from 'vue';
 
 import { Button, Checkbox, Dialog, Exception, Input, Message, Radio } from 'bkui-vue';
+import { throttle } from 'lodash';
 import { shareFavorite } from 'monitor-api/modules/model';
 import { ETagsType, SPACE_TYPE_MAP } from 'monitor-common/utils/biz';
 import { useI18n } from 'vue-i18n';
@@ -63,6 +64,15 @@ export default defineComponent({
     const favoriteType = useFavoriteType();
 
     const spaceSearchKey = shallowRef('');
+    const filterKeyword = shallowRef('');
+    const applyFilter = throttle((value: string) => {
+      filterKeyword.value = value.trim().toLocaleLowerCase();
+    }, 300);
+    onScopeDispose(applyFilter.cancel);
+    const updateSearch = (value: string) => {
+      spaceSearchKey.value = value;
+      applyFilter(value);
+    };
     const duplicateMode = shallowRef('skip');
     const shareBizIdList = shallowRef([]);
     const isSubmiting = shallowRef(false);
@@ -71,7 +81,8 @@ export default defineComponent({
     const selectingAll = shallowRef(false);
     let selectionRequest = 0;
     const renderBizList = computed(() => {
-      const keyword = spaceSearchKey.value.trim().toLocaleLowerCase();
+      if (!props.isShow) return [];
+      const keyword = filterKeyword.value;
       return (loadedSpaces.value ?? store.bizList)
         .filter(
           bizItem =>
@@ -96,9 +107,10 @@ export default defineComponent({
     });
 
     const isBizSelectAll = computed(() => {
-      if (!loadedSpaces.value && window.space_list_state === 'deferred') return false;
+      const visible = renderBizList.value;
+      if (!visible.length || (!loadedSpaces.value && window.space_list_state === 'deferred')) return false;
       const selectIdMap = makeMap(shareBizIdList.value);
-      return renderBizList.value.length > 0 && renderBizList.value.every(item => selectIdMap[item.id]);
+      return visible.every(item => selectIdMap[item.id]);
     });
 
     watch(
@@ -107,6 +119,8 @@ export default defineComponent({
         selectionRequest++;
         selectingAll.value = false;
         loadedSpaces.value = undefined;
+        applyFilter.cancel();
+        filterKeyword.value = '';
         spaceSearchKey.value = '';
       }
     );
@@ -119,6 +133,7 @@ export default defineComponent({
         return;
       }
       const keyword = spaceSearchKey.value;
+      applyFilter.flush();
       selectingAll.value = true;
       try {
         if (window.space_list_state === 'deferred' && window.loadSpaceDirectory) {
@@ -190,8 +205,9 @@ export default defineComponent({
         <div class='space-wrapper'>
           <div class='space-search'>
             <Input
-              v-model={spaceSearchKey.value}
+              modelValue={spaceSearchKey.value}
               placeholder={t('搜索 空间名')}
+              onUpdate:modelValue={updateSearch}
             />
           </div>
           <div class='space-list'>
