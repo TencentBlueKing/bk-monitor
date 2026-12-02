@@ -401,12 +401,7 @@ def prepare_clustering_source(tenant, table_id, data_id, revision, option):
             raise ValidationError("source databus changed during preparation")
         validated = LogV4DataLinkOption(**option)
         expected = source.get("option")
-        if (
-            validated.doris_storage_config
-            or not validated.es_storage_config
-            or validated.es_storage_config.model_dump() != (expected or source)["es_storage_config"]
-            or (expected and expected != option)
-        ):
+        if validated.doris_storage_config or not validated.es_storage_config or expected != option:
             raise ValidationError("source storage or Clean rules changed")
         current = (
             models.ResultTableOption.objects.select_for_update()
@@ -425,8 +420,6 @@ def prepare_clustering_source(tenant, table_id, data_id, revision, option):
                 name=name,
                 defaults={"value": encoded, "value_type": value_type, "creator": "system"},
             )
-    if not expected:
-        apply_log_datalink(bk_tenant_id=tenant, table_id=table_id)
     return {"prepared": False}
 
 

@@ -744,6 +744,46 @@ class TestEtl(TestCase):
 
                 self.assertEqual(result["params"]["labels"], labels)
 
+    @patch("apps.log_databus.tasks.collector.modify_result_table.delay")
+    @patch("apps.api.TransferApi.modify_result_table")
+    @patch("apps.api.TransferApi.get_result_table")
+    @FakeRedis("apps.utils.cache.cache")
+    @patch("apps.api.TransferApi.get_log_clustering_status", return_value={"source_revision": "snapshot"})
+    def test_worker_saves_page_payload_synchronously_and_propagates_errors(self, status, read, modify, enqueue):
+        collector = CollectorConfig.objects.create(**COLLECTOR_CONFIG)
+        collector.table_id = TABLE_ID
+        collector.enable_v4 = True
+        storage = EtlStorage.get_instance("bk_log_text")
+        kwargs = dict(
+            table_id=TABLE_ID,
+            storage_cluster_id=STORAGE_CLUSTER_ID,
+            retention=1,
+            allocation_min_days=0,
+            storage_replies=0,
+            fields=[],
+            etl_params={},
+        )
+        read.return_value = {"table_id": TABLE_ID}
+        storage.update_or_create_result_table(collector, **kwargs)
+        table = copy.deepcopy(enqueue.call_args.args[0])
+        read.return_value = table
+        enqueue.reset_mock()
+        storage.update_or_create_result_table(collector, **kwargs)
+        page_payload = copy.deepcopy(enqueue.call_args.args[0])
+        source = {
+            "source_revision": "snapshot",
+            "result_table": table,
+            "es_storage_config": table["option"]["log_v4_data_link"]["es_storage_config"],
+        }
+        collector.enable_v4 = False
+        storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
+        modify.assert_called_once_with(page_payload)
+        enqueue.assert_called_once()
+        modify.side_effect = RuntimeError("metadata unavailable")
+        with self.assertRaisesRegex(RuntimeError, "metadata unavailable"):
+            storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
+        enqueue.assert_called_once()
+
     def test_etl_time(self):
         formsts = FieldDateFormatEnum.get_choices_list_dict()
         for format in formsts:

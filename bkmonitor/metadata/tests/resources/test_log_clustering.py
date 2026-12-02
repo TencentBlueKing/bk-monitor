@@ -672,7 +672,7 @@ def test_source_preparation_preserves_unrelated_result_table_options(clustering_
     }
     mocker.patch(
         "metadata.resources.log_clustering.clustering_source",
-        return_value={"consumer": "v4", "ready": True, "source_revision": "current", "es_storage_config": store},
+        return_value={"consumer": "v4", "ready": True, "source_revision": "current", "option": option},
     )
     apply = mocker.patch("metadata.resources.log_clustering.apply_log_datalink")
     models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID, name="log_v4_data_link").delete()
@@ -682,7 +682,7 @@ def test_source_preparation_preserves_unrelated_result_table_options(clustering_
     assert actual["log_v4_data_link"] == option
     assert actual["retain_original_text"] is True
     assert actual["enable_log_v4_data_link"] is True
-    apply.assert_called_once_with(bk_tenant_id="system", table_id=LOG_TABLE_ID)
+    apply.assert_not_called()
 
 
 def test_real_transfer_is_not_prepared(clustering_datalink, bkbase):
@@ -767,17 +767,19 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     assert snapshot["result_table"]["field_list"][0]["field_name"] == "log"
     rules = [{"input_id": "__raw_data", "output_id": "log", "operator": {"type": "assign"}}]
 
-    def adopt(**kwargs):
-        transforms[:] = [{"kind": "Clean", "rules": rules, "context_map": {"use_default_value": "__parse_failure"}}]
-
-    bkbase["apply_log_datalink"].side_effect = adopt
     request = {
         **params,
         "action": "prepare_source",
         "source_revision": snapshot["source_revision"],
         "source_option": {"clean_rules": rules, "es_storage_config": snapshot["es_storage_config"]},
     }
+    # TransferAdaptor 由 BKLog 重存结果表转换；专用补登记入口只接受已生效的 Clean。
+    with pytest.raises(ValidationError, match="Clean rules changed"):
+        OperateLogClusteringResource().request(request)
+    transforms[:] = [{"kind": "Clean", "rules": rules, "context_map": {"use_default_value": "__parse_failure"}}]
+    clean = get.request({**params, "inspect_rules": True})
+    request.update(source_revision=clean["source_revision"], source_option=clean["option"])
     OperateLogClusteringResource().request(request)
     assert get.request({**params, "inspect_rules": True})["prepared"]
     OperateLogClusteringResource().request(request)
-    bkbase["apply_log_datalink"].assert_called_once()
+    bkbase["apply_log_datalink"].assert_not_called()

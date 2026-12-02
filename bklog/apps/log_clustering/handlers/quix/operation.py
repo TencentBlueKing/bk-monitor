@@ -43,7 +43,7 @@ from apps.log_clustering.handlers.quix.adapter import build_binding, build_store
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
-from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, EtlConfig, MetadataTypeEnum
+from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
@@ -67,101 +67,6 @@ NON_RETRYABLE_EXCEPTIONS = (
 def link_is_ready(status: dict) -> bool:
     """metadata 汇总的链路状态：Databus 已引用聚类 Sink，且两者均为 Ok。"""
     return not status.get("errors") and bool(status.get("ready"))
-
-
-def build_source_option(collector: CollectorConfig, source: dict) -> dict:
-    from apps.log_databus.handlers.collector_scenario import CollectorScenario
-    from apps.log_databus.handlers.etl_storage import EtlStorage
-
-    # 从已与活动 TransferAdaptor 核对过的字段生成规则。只传回 V4 option，不重写 RT、ES mapping 或清洗表单。
-    table = source["result_table"]
-    etl_config = EtlStorage.get_etl_config(table, default=collector.etl_config)
-    etl = EtlStorage.get_instance(etl_config)
-
-    form = etl.parse_result_table_config(deepcopy(table))
-    # 路径捕获字段由 filename 的独立正则生成，不能当作日志正文列再次解析。
-    fields = [
-        field
-        for field in form["fields"]
-        if not field["is_built_in"] and field.get("option", {}).get("metadata_type") != MetadataTypeEnum.PATH.value
-    ]
-    etl_params = dict(form["etl_params"], bk_biz_id=collector.get_bk_biz_id())
-    separators = table["option"].get("separator_configs") or []
-    if separators:
-        etl_params["path_regexp"] = separators[0].get("separator_regexp", "")
-    builtin = CollectorScenario.get_instance(collector.collector_scenario_id).get_built_in_config(
-        source["es_version"], etl_config, storage_cluster_type=STORAGE_CLUSTER_TYPE
-    )
-    # RT 字段名为 ES 输出，alias_name 为源键；flat_field 等位置标记仍由采集场景提供。
-    source_keys = {f["field_name"]: f.get("alias_name") or f["field_name"] for f in table["field_list"]}
-    for field in [*builtin["fields"], builtin["time_field"]]:
-        if field["field_name"] in source_keys:
-            field["alias_name"] = source_keys[field["field_name"]]
-    builtin["option"]["es_unique_field_list"] = source["es_storage_config"]["unique_field_list"]
-    generated = etl.get_result_table_config(
-        fields,
-        etl_params,
-        builtin,
-        es_version=source["es_version"],
-        enable_v4=True,
-    )
-
-    if separators:
-        etl.add_metadata_path_configs(etl_params["path_regexp"], generated)
-        if generated["option"].get("separator_configs") != separators:
-            raise QuixClusteringConfigInvalidException(
-                "Clean cannot reproduce the active path extraction configuration"
-            )
-
-    def extraction(fields):
-        keys = ("real_path", "time_zone", "time_format", "time_layout", "timestamp_unit", "default_function")
-        result = {}
-        for field in fields:
-            option = dict(field.get("option") or {})
-            # metadata 比较 Consul 方向字段，此处比较 RT 方向的输出名。
-            if (
-                field["field_name"] == "dtEventTimeStamp"
-                and not option.get("real_path")
-                and not option.get("default_function")
-                and option.get("es_type") == "date"
-                and option.get("time_format") == "yyyy-MM-dd HH:mm:ss"
-                and option.get("time_zone") == 0
-                and option.get("timestamp_unit") is None
-            ):
-                option["timestamp_unit"] = "s"
-            if any(option.get(key) is not None for key in keys):
-                result[field["field_name"]] = tuple(option.get(key) for key in keys)
-        return result
-
-    if extraction(generated["field_list"]) != extraction(table["field_list"]):
-        raise QuixClusteringConfigInvalidException("Clean field extraction or timestamp configuration changed")
-    option = generated["option"]["log_v4_data_link"]
-    # TransferAdaptor 按单个字面键从 iter_item 取解析输入，和保留原文列的来源独立。
-    if etl_config in (EtlConfig.BK_LOG_JSON, EtlConfig.BK_LOG_REGEXP, EtlConfig.BK_LOG_DELIMITER):
-        source_key = table["option"].get("separator_node_source")
-        if not isinstance(source_key, str) or not source_key:
-            raise QuixClusteringConfigInvalidException("Active separator_node_source must be a non-empty string")
-        parser_inputs = [
-            rule["operator"]
-            for rule in option["clean_rules"]
-            if rule["input_id"] == "iter_item"
-            and rule["output_id"] == "iter_string"
-            and rule["operator"]["type"] == "get"
-        ]
-        if len(parser_inputs) != 1:
-            raise QuixClusteringConfigInvalidException("Clean parser input could not be uniquely identified")
-        parser_inputs[0]["key_index"] = [{"type": "key", "value": source_key}]
-
-    if source_keys.get("log", "data") != "data":
-        for rule in option["clean_rules"]:
-            if (
-                rule.get("input_id") == "iter_item"
-                and rule.get("output_id") == "log"
-                and rule["operator"]["type"] == "assign"
-            ):
-                rule["operator"]["key_index"] = source_keys["log"]
-    option["es_storage_config"] = source["es_storage_config"]
-    return option
 
 
 class ModelParameterRejected(Exception):
@@ -354,17 +259,54 @@ class QuixClusteringOperationRunner:
             CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
             return True
 
-        option = source.get("option")
-        if option is None:
-            option = build_source_option(collector, source)
-        TransferApi.operate_log_clustering(
-            {
-                **params,
-                "action": "prepare_source",
-                "source_revision": source["source_revision"],
-                "source_option": option,
-            }
-        )
+        if source.get("option") is not None:
+            # 已经使用 Clean，只补登记正在运行的规则。
+            TransferApi.operate_log_clustering(
+                {
+                    **params,
+                    "action": "prepare_source",
+                    "source_revision": source["source_revision"],
+                    "source_option": source["option"],
+                }
+            )
+        elif self.operation.request_snapshot.get("source_clean_saved"):
+            return False
+        else:
+            from apps.log_databus.handlers.collector import CollectorHandler
+            from apps.log_databus.handlers.etl_storage import EtlStorage
+
+            handler = CollectorHandler.get_instance(collector_config_id=collector.pk)
+            table = source["result_table"]
+            etl_config = EtlStorage.get_etl_config(table, default=collector.etl_config)
+            etl = EtlStorage.get_instance(etl_config)
+            field_settings = handler.get_fields_dict(collector.pk)
+            form = etl.parse_result_table_config(deepcopy(table), fields_dict=field_settings)
+            for key, value in field_settings.get("log", {}).items():
+                form["etl_params"][f"original_text_{key}"] = value
+            fields = [
+                field
+                for field in form["fields"]
+                if not field.get("is_built_in")
+                and field.get("option", {}).get("metadata_type") != MetadataTypeEnum.PATH.value
+            ]
+            separators = table["option"].get("separator_configs") or []
+            if separators:
+                form["etl_params"]["path_regexp"] = separators[0]["separator_regexp"]
+            handler.create_or_update_clean_config(
+                is_update=True,
+                params={
+                    "etl_config": etl_config,
+                    "etl_params": form["etl_params"],
+                    "fields": fields,
+                    "resave_v4_source": source,
+                },
+            )
+            self.operation.request_snapshot["source_clean_saved"] = True
+            self.operation.save(update_fields=["request_snapshot", "updated_at", "updated_by"])
+        current = TransferApi.get_log_clustering_status({**params, "inspect_rules": True})
+        if current.get("consumer") == "v4" and current.get("ready") and current.get("prepared"):
+            CollectorConfig.objects.filter(pk=collector.pk, enable_v4=False).update(enable_v4=True)
+            return True
         return False
 
     def _step_create_task(self) -> bool:

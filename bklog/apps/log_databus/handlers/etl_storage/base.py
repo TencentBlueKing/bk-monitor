@@ -1219,6 +1219,96 @@ class EtlStorage:
             field_list.append(nano_time_field)
         return {"fields": field_list, "time_field": time_field}
 
+    def _build_save_config(
+        self, fields, etl_params, builtin, es_version, enable_v4, storage_cluster_type, table, source=None
+    ):
+        # 内置字段取值及解析输入不在表单中，编辑现有清洗时沿用同类型结果表现有映射。
+        inherit = (
+            enable_v4
+            and storage_cluster_type == STORAGE_CLUSTER_TYPE
+            and table.get("field_list")
+            and self.get_etl_config(table, default=EtlConfig.BK_LOG_TEXT) == self.etl_config
+        )
+        source_keys = {}
+        if inherit:
+            source_keys = {f["field_name"]: f.get("alias_name") or f["field_name"] for f in table["field_list"]}
+            for field in [*builtin["fields"], builtin["time_field"]]:
+                if field["field_name"] in source_keys:
+                    field["alias_name"] = source_keys[field["field_name"]]
+        if source is not None:
+            builtin["option"]["es_unique_field_list"] = source["es_storage_config"]["unique_field_list"]
+        generated = self.get_result_table_config(
+            fields,
+            etl_params,
+            builtin,
+            es_version=es_version,
+            enable_v4=enable_v4,
+            storage_cluster_type=storage_cluster_type,
+        )
+        self.add_metadata_path_configs(etl_params.get("path_regexp", ""), generated)
+        if source is not None:
+            original = source["result_table"]
+            if (generated["option"].get("separator_configs") or []) != (
+                original["option"].get("separator_configs") or []
+            ):
+                raise ValidationError(_("清洗路径提取配置已变化"))
+            if self._time_extraction(generated["field_list"]) != self._time_extraction(original["field_list"]):
+                raise ValidationError(_("清洗字段取值或时间配置已变化"))
+            generated["option"]["log_v4_data_link"]["es_storage_config"] = source["es_storage_config"]
+
+        if not inherit or not generated["option"].get("log_v4_data_link"):
+            return generated
+        option = generated["option"]["log_v4_data_link"]
+        if self.etl_config in (EtlConfig.BK_LOG_JSON, EtlConfig.BK_LOG_REGEXP, EtlConfig.BK_LOG_DELIMITER):
+            source_key = table["option"].get("separator_node_source", "data")
+            if not isinstance(source_key, str) or not source_key:
+                raise ValidationError("Active separator_node_source must be a non-empty string")
+            parser_inputs = [
+                rule["operator"]
+                for rule in option["clean_rules"]
+                if rule["input_id"] == "iter_item"
+                and rule["output_id"] == "iter_string"
+                and rule["operator"]["type"] == "get"
+            ]
+            if len(parser_inputs) != 1:
+                raise ValidationError("Clean parser input could not be uniquely identified")
+            generated["option"]["separator_node_source"] = source_key
+            parser_inputs[0]["key_index"] = [{"type": "key", "value": source_key}]
+
+        if source_keys.get("log", "data") != "data":
+            for field in generated["field_list"]:
+                if field["field_name"] == "log":
+                    field["alias_name"] = source_keys["log"]
+            for rule in option["clean_rules"]:
+                if (
+                    rule.get("input_id") == "iter_item"
+                    and rule.get("output_id") == "log"
+                    and rule["operator"]["type"] == "assign"
+                ):
+                    rule["operator"]["key_index"] = source_keys["log"]
+        return generated
+
+    @staticmethod
+    def _time_extraction(fields):
+        keys = ("real_path", "time_zone", "time_format", "time_layout", "timestamp_unit", "default_function")
+        result = {}
+        for field in fields:
+            option = dict(field.get("option") or {})
+            # metadata 比较 Consul 方向字段，此处比较 RT 方向的输出名。
+            if (
+                field["field_name"] == "dtEventTimeStamp"
+                and not option.get("real_path")
+                and not option.get("default_function")
+                and option.get("es_type") == "date"
+                and option.get("time_format") == "yyyy-MM-dd HH:mm:ss"
+                and option.get("time_zone") == 0
+                and option.get("timestamp_unit") is None
+            ):
+                option["timestamp_unit"] = "s"
+            if any(option.get(key) is not None for key in keys):
+                result[field["field_name"]] = tuple(option.get(key) for key in keys)
+        return result
+
     def update_or_create_result_table(
         self,
         instance: CollectorConfig | CollectorPlugin,
@@ -1238,6 +1328,7 @@ class EtlStorage:
         total_shards_per_node: int = None,
         labels: dict = None,
         storage_cluster_type=STORAGE_CLUSTER_TYPE,
+        resave_v4_source=None,
     ):
         """
         创建或更新结果表
@@ -1351,7 +1442,11 @@ class EtlStorage:
             current_result_table_config = TransferApi.get_result_table({"table_id": params["table_id"]})
             table_id = current_result_table_config.get("table_id")
         except ApiResultError:
-            pass
+            if resave_v4_source is not None:
+                raise
+
+        if resave_v4_source is not None and table_id != instance.table_id:
+            raise ValidationError(_("原结果表不存在或已变更"))
 
         if not table_id and (
             storage_cluster_type == DORIS_CLUSTER_TYPE
@@ -1372,29 +1467,30 @@ class EtlStorage:
         )
         enable_v4 = getattr(instance, "enable_v4", False)
 
+        if resave_v4_source is not None:
+            enable_v4 = True
+
         if not enable_v4:
             # 如果将 doris 作为存储集群, 则强制开启 v4 清洗
             if storage_cluster_type == DORIS_CLUSTER_TYPE:
                 enable_v4 = True
 
         etl_params["bk_biz_id"] = instance.get_bk_biz_id()
-        result_table_config = self.get_result_table_config(
+        result_table_config = self._build_save_config(
             fields,
             etl_params,
             built_in_config,
-            es_version=es_version,
-            enable_v4=enable_v4,
-            storage_cluster_type=storage_cluster_type,
+            es_version,
+            enable_v4,
+            storage_cluster_type,
+            current_result_table_config,
+            resave_v4_source,
         )
         is_nanos = False
         for rt_field in result_table_config["field_list"]:
             if rt_field["field_name"] == "dtEventTimeStampNanos":
                 is_nanos = True
                 break
-
-        # 添加元数据路径配置到结果表配置中
-        etl_path_regexp = etl_params.get("path_regexp", "")
-        self.add_metadata_path_configs(etl_path_regexp, result_table_config)
 
         params.update(result_table_config)
 
@@ -1466,9 +1562,24 @@ class EtlStorage:
         else:
             # 更新结果表
             params["table_id"] = table_id
-            from apps.log_databus.tasks.collector import modify_result_table
+            from apps.log_databus.tasks.collector import modify_result_table, modify_result_table_sync
 
-            modify_result_table.delay(params)
+            if resave_v4_source is None:
+                modify_result_table.delay(params)
+            else:
+                current = TransferApi.get_log_clustering_status(
+                    {
+                        "table_id": table_id,
+                        "source_data_id": instance.bk_data_id,
+                        "inspect_rules": True,
+                    }
+                )
+                if current.get("source_revision") != resave_v4_source["source_revision"]:
+                    raise ValidationError(_("源 Databus 配置已变化，请重新读取"))
+                modify_result_table_sync(params)
+                if not instance.enable_v4:
+                    instance.enable_v4 = True
+                    instance.save(update_fields=["enable_v4"])
 
         if not instance.table_id:
             instance.table_id = table_id
