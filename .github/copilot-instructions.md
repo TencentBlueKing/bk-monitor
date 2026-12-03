@@ -12,7 +12,8 @@ As a Copilot agent reviewing this project, prioritize the following principles:
 2.  **Correctness and Reliability**: Ensure algorithms are implemented correctly. Pay close attention to concurrency (`asyncio`, `threading`, `gevent`), thread safety, and data integrity.
 3.  **Performance**: Monitoring systems deal with high-throughput data. Suggest efficient data structures, batch processing, and async I/O. Use the project's established tooling (`ruff`, `pyright`) to enforce quality.
 4.  **Test Coverage**: Encourage adding `pytest` tests for critical logic, but do not strictly enforce comprehensive coverage for all changes. 
-5.  **MANDATORY Review Acknowledgment**: This is a **REQUIRED** and **NON-NEGOTIABLE** rule. **All code reviews must be provided in Chinese.** When GitHub Copilot generates any PR review summary, it **MUST** begin with the following exact acknowledgment statement:
+5.  **Data Protection (Strictly Enforce `AGENTS.md`)**: **Strictly forbid committing any Mock data, production/staging online data, captured API responses (e.g. `**/architecture-chema/mock/**`, `*.har`, snapshots), real business/space/index identifiers, sensitive credentials (tokens/cookies/secrets), or real business screenshots to Git or GitHub** (including private repos, PR descriptions, comments, and CI artifacts). Immediately flag any violation as a blocking issue.
+6.  **MANDATORY Review Acknowledgment**: This is a **REQUIRED** and **NON-NEGOTIABLE** rule. **All code reviews must be provided in Chinese.** When GitHub Copilot generates any PR review summary, it **MUST** begin with the following exact acknowledgment statement:
     > ✓ 代码评审按照 `.github/copilot-instructions.md 中定义的指南进行。`
 
     **Important Notes:**

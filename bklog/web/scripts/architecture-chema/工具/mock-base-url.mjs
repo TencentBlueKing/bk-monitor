@@ -57,7 +57,7 @@ export async function loadMockConfig(configPath = DEFAULT_CONFIG) {
   return {
     baseUrl: normalizeBaseUrl(raw.baseUrl),
     baseUrlEnv: raw.baseUrlEnv || 'BKLOG_MOCK_BASE_URL',
-    defaultScene: raw.defaultScene || 'retrieve-16176',
+    defaultScene: raw.defaultScene || process.env.BKLOG_MOCK_SCENE || 'retrieve-default',
     task: raw.task || null,
     scenes: raw.scenes || {},
     file,

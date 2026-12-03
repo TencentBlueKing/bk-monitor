@@ -112,6 +112,7 @@ openspec/
 # AAFE-END
 # AAFE: local AI Coding state; do not commit.
 packages/e2e-skills
+scripts/architecture-chema/mock/
 
 # OpenSpec drafts stay local.
 openspec/
