@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from django.db import router
-from django.db.models import Func, Q, Value
+from django.db.models import BooleanField, Case, Func, Q, Value, When
 from django.db.models.functions import NullIf
 from django.utils.translation import gettext as _
 
@@ -34,6 +34,7 @@ from alarm_backends.service.fta_action import (
     get_action_timeout_setting,
 )
 from alarm_backends.service.fta_action.utils import (
+    DOCUMENT_ALERT_FIELDS,
     PushActionProcessor,
     prefetch_receiver_display_mappings,
     to_document,
@@ -332,8 +333,14 @@ def sync_action_instances_every_10_secs(last_sync_time=None):
 def _actions_for_document_sync(action_ids):
     # 同步只使用策略快照中的名称，数据库端裁掉包含查询配置和目标列表的 items。
     # 保留历史快照的其余结构及空文本原本对应的 None；仅用于构造 ES 文档。
-    document_strategy = Func(
-        NullIf("strategy", Value("")), Value("$.items"), function="JSON_REMOVE", output_field=JsonField()
+    # json.dumps 会写出 NaN 等 MySQL 不认的 JSON，这类快照原样返回，否则整片查询报错。
+    document_strategy = Case(
+        When(
+            Func("strategy", function="JSON_VALID", output_field=BooleanField()),
+            then=Func("strategy", Value("$.items"), function="JSON_REMOVE"),
+        ),
+        default=NullIf("strategy", Value(""), output_field=JsonField()),
+        output_field=JsonField(),
     )
     return (
         ActionInstance.objects.filter(id__in=action_ids).defer("strategy").annotate(document_strategy=document_strategy)
@@ -362,12 +369,7 @@ def sync_actions_sharding_task(action_ids):
         all_alerts.extend(instance.alerts[:1])
         all_actions.append(instance)
     # 处理记录的目标和维度来自告警，其策略名称来自处理记录自身。
-    all_alert_docs = {
-        alert.id: alert
-        for alert in AlertDocument.mget(
-            ids=all_alerts, fields={"excludes": ["extra_info.strategy", "event.extra_info.strategy"]}
-        )
-    }
+    all_alert_docs = {alert.id: alert for alert in AlertDocument.mget(ids=all_alerts, fields=DOCUMENT_ALERT_FIELDS)}
     receiver_display_maps = prefetch_receiver_display_mappings(all_actions)
     # 记录需要更新的主任务
     updated_parent_actions = {}

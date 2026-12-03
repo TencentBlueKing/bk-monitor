@@ -294,12 +294,7 @@ class ActionContext:
         return self.ALERT_LEVEL_COLOR.get(self.alert_level, "#000000")
 
     @cached_property
-    def alerts(self) -> list[AlertDocument]:
-        if self.use_alert_snap and self.related_alerts:
-            # 如果强制使用alert缓存并且存在缓存，直接返回
-            return self.related_alerts
-
-        alert_ids = self.action.alerts if self.action else []
+    def alert_keys(self) -> list[AlertKey]:
         alert_keys = {}
         if self.action and self.action.signal != ActionSignal.COLLECT and self.action.alerts:
             # 汇总的通知不需要加载，从关联action里获取即可
@@ -307,12 +302,22 @@ class ActionContext:
                 alert_id=self.action.alerts[0], strategy_id=self.action.strategy_id
             )
         for action in self.related_actions:
-            alert_ids.extend(action.alerts)
             for alert_id in action.alerts:
                 if alert_id not in alert_keys:
                     alert_keys[alert_id] = AlertKey(alert_id=alert_id, strategy_id=action.strategy_id)
+        return list(alert_keys.values())
+
+    @cached_property
+    def alerts(self) -> list[AlertDocument]:
+        if self.use_alert_snap and self.related_alerts:
+            # 如果强制使用alert缓存并且存在缓存，直接返回
+            return self.related_alerts
+
+        alert_ids = self.action.alerts if self.action else []
+        for action in self.related_actions:
+            alert_ids.extend(action.alerts)
         alert_ids = list(set(alert_ids))
-        alert_docs = [AlertDocument(**alert.data) for alert in Alert.mget(list(alert_keys.values()))]
+        alert_docs = [AlertDocument(**alert.data) for alert in Alert.mget(self.alert_keys)]
         if alert_docs:
             return alert_docs
         if not self.related_alerts:
