@@ -123,15 +123,16 @@ class CommonDimensionField:
     """公共维度字段（View / Session 两表共享），OTel 嵌套路径风格。
 
     类型细分：
-    - keyword 类：bk_biz_id / app_name / attributes.session.id / attributes.user.id /
+    - keyword 类：bk_biz_id / app_name / window_id / attributes.session.id / attributes.user.id /
                   resource.* / resource.user_agent.* / resource.device.type /
-                  attributes.network.effective_type / close_reason
+                  attributes.network.effective_type / window_status / close_reason
     - boolean 类：attributes.session.has_replay / closed / is_active
     """
 
     # 业务 / 应用维度
     BK_BIZ_ID = "bk_biz_id"
     APP_NAME = "app_name"
+    WINDOW_ID = "window_id"
 
     # OTel attributes.*
     SESSION_ID = "attributes.session.id"
@@ -160,6 +161,7 @@ class CommonDimensionField:
     # 窗口关闭元数据
     CLOSED = "closed"
     IS_ACTIVE = "is_active"
+    WINDOW_STATUS = "window_status"
     CLOSE_REASON = "close_reason"
 
 
@@ -224,8 +226,7 @@ class ViewSpecificField:
 
     类型细分：
     - keyword：attributes.view.* / view_loading_time_source / end_reason
-    - date（yyyy-MM-dd）：view_date（View 开始时间对应的 UTC 日期）
-    - long（耗时 µs）：web_vitals.fcp / web_vitals.ttfb / view_started_at
+    - long：version / web_vitals.fcp / web_vitals.ttfb
     """
 
     VIEW_ID = "attributes.view.id"
@@ -235,28 +236,24 @@ class ViewSpecificField:
     VIEW_PREVIOUS_URL_TEMPLATE = "attributes.view.previous_url_template"
     VIEW_LOADING_TIME_SOURCE = "view_loading_time_source"
     END_REASON = "end_reason"
-    VIEW_DATE = "view_date"
+    VERSION = "version"
 
     FCP = "web_vitals.fcp"
     TTFB = "web_vitals.ttfb"
-
-    VIEW_STARTED_AT = "view_started_at"
 
 
 class SessionSpecificField:
     """Session 专属字段。
 
     类型细分：
-    - long（耗时 µs）：session_start_ts / session_end_ts
+    - integer：view_count
     - keyword：enter_url_template / exit_url_template
 
     注：date 字段已在公共维度字段中通过 CommonTimestampField.DATE 统一定义，
         Session 无需单独列出。
     """
 
-    SESSION_START_TS = "session_start_ts"
-    SESSION_END_TS = "session_end_ts"
-
+    VIEW_COUNT = "view_count"
     ENTER_URL_TEMPLATE = "enter_url_template"
     EXIT_URL_TEMPLATE = "exit_url_template"
 
@@ -308,6 +305,7 @@ class RumPrecalculateStorageConfig:
     _COMMON_DIMENSION_FIELDS = (
         (CommonDimensionField.BK_BIZ_ID, FIELD_TYPE_INT, TAG_DIMENSION, OPT_INT, "蓝鲸业务 ID"),
         (CommonDimensionField.APP_NAME, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "RUM 应用名称"),
+        (CommonDimensionField.WINDOW_ID, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "窗口实例 ID"),
         (CommonDimensionField.SESSION_ID, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "Session ID"),
         (CommonDimensionField.USER_ID, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "用户 ID"),
         (CommonDimensionField.HAS_REPLAY, FIELD_TYPE_BOOLEAN, TAG_DIMENSION, OPT_BOOLEAN, "Session 是否包含回放"),
@@ -324,10 +322,11 @@ class RumPrecalculateStorageConfig:
         (CommonDimensionField.NETWORK_EFFECTIVE_TYPE, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "有效网络质量"),
         (CommonDimensionField.CLOSED, FIELD_TYPE_BOOLEAN, TAG_DIMENSION, OPT_BOOLEAN, "是否为最终关闭快照"),
         (CommonDimensionField.IS_ACTIVE, FIELD_TYPE_BOOLEAN, TAG_DIMENSION, OPT_BOOLEAN, "是否仍处于活动窗口"),
+        (CommonDimensionField.WINDOW_STATUS, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "窗口状态（OPEN / CLOSED）"),
         (CommonDimensionField.CLOSE_REASON, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "平台派生的窗口关闭原因"),
         (CommonTimestampField.MIN_START_TIME, FIELD_TYPE_LONG, TAG_DIMENSION, OPT_LONG_US, "开始时间，View 取 view.started_at，Session 取会话内最早事件时间"),
         (CommonTimestampField.MAX_END_TIME, FIELD_TYPE_LONG, TAG_DIMENSION, OPT_LONG_US, "聚合对象内最晚事件时间"),
-        (CommonTimestampField.DATE, FIELD_TYPE_DATE, TAG_DIMENSION, OPT_DATE, "min_start_time 对应的 UTC 日期，格式 yyyy-MM-dd"),
+        (CommonTimestampField.DATE, FIELD_TYPE_DATE, TAG_DIMENSION, OPT_DATE, "窗口首次事件确定的稳定 UTC 日期，格式 yyyy-MM-dd"),
     )
 
     # long / integer / double 指标
@@ -369,18 +368,16 @@ class RumPrecalculateStorageConfig:
         (ViewSpecificField.VIEW_PREVIOUS_URL_TEMPLATE, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "前一个 View URL 模板"),
         (ViewSpecificField.VIEW_LOADING_TIME_SOURCE, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "View 加载耗时来源"),
         (ViewSpecificField.END_REASON, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "SDK 原始 view.end_reason"),
-        (ViewSpecificField.VIEW_DATE, FIELD_TYPE_DATE, TAG_DIMENSION, OPT_DATE, "View 开始时间对应的 UTC 日期"),
+        (ViewSpecificField.VERSION, FIELD_TYPE_LONG, TAG_DIMENSION, OPT_LONG, "View 事件版本号"),
         (ViewSpecificField.FCP, FIELD_TYPE_LONG, TAG_METRIC, OPT_LONG_US, "FCP 指标 µs"),
         (ViewSpecificField.TTFB, FIELD_TYPE_LONG, TAG_METRIC, OPT_LONG_US, "TTFB 指标 µs"),
-        (ViewSpecificField.VIEW_STARTED_AT, FIELD_TYPE_LONG, TAG_DIMENSION, OPT_LONG_US, "View 开始时间 µs"),
     )
 
     # ============================================================
     # Session 专属字段 —— 顺序与文档「Session 专属字段」表一致
     # ============================================================
     _SESSION_SPECIFIC_FIELDS = (
-        (SessionSpecificField.SESSION_START_TS, FIELD_TYPE_LONG, TAG_DIMENSION, OPT_LONG_US, "Session 内最早事件时间 µs"),
-        (SessionSpecificField.SESSION_END_TS, FIELD_TYPE_LONG, TAG_DIMENSION, OPT_LONG_US, "Session 内最晚事件时间 µs"),
+        (SessionSpecificField.VIEW_COUNT, FIELD_TYPE_INT, TAG_METRIC, OPT_INT, "Session 内不同 view.id 的近似数量"),
         (SessionSpecificField.ENTER_URL_TEMPLATE, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "Session 入口 View URL 模板"),
         (SessionSpecificField.EXIT_URL_TEMPLATE, FIELD_TYPE_STRING, TAG_DIMENSION, OPT_KEYWORD, "Session 退出 View URL 模板"),
     )
