@@ -826,7 +826,10 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     snapshot = get.request({**params, "inspect_rules": True})
     assert snapshot["ready"] and not snapshot["prepared"]
     assert snapshot["result_table"]["field_list"][0]["field_name"] == "log"
-    rules = [{"input_id": "__raw_data", "output_id": "log", "operator": {"type": "assign"}}]
+    rules = [
+        {"input_id": "__raw_data", "output_id": "parsed", "operator": {"type": "get", "key_index": []}},
+        {"input_id": "parsed", "output_id": "log", "operator": {"type": "assign"}},
+    ]
 
     request = {
         **params,
@@ -844,6 +847,18 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     assert get.request({**params, "inspect_rules": True})["prepared"]
     OperateLogClusteringResource().request(request)
     bkbase["apply_log_datalink"].assert_not_called()
+
+    # 补登记也应接受已配置同等规则的 Clean，保留 metadata 原有的规则表示。
+    adopted_rules = copy.deepcopy(rules)
+    adopted_rules[0]["operator"]["default"] = None
+    adopted_rules[1]["operator"].update(time_fallback=None, desc=None)
+    transforms[0]["rules"] = adopted_rules
+    models.ResultTableOption.objects.filter(**scope, name="enable_log_v4_data_link").delete()
+    clean = get.request({**params, "inspect_rules": True})
+    assert clean["ready"] and not clean["prepared"]
+    request.update(source_revision=clean["source_revision"], source_option=clean["option"])
+    OperateLogClusteringResource().request(request)
+    assert get.request({**params, "inspect_rules": True})["prepared"]
 
     # Transfer 接管必须在 Databus、原文 Binding 和旧消费组都确认后才清理。
     marker = models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
@@ -863,7 +878,19 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     remote["spec"]["consumerGroup"] = "raw_consumer_group"
     current = get.request({**params, "inspect_rules": True})
     assert current["prepared"] and current["transfer_cleanup_pending"]
+    assert (
+        models.ResultTableOption.objects.get(table_id=LOG_TABLE_ID, name="log_v4_data_link").get_value()["clean_rules"]
+        == rules
+    )
     request.update(source_revision=current["source_revision"], source_option=current["option"])
+    for key, value in (("time_fallback", {"field": "event_time"}), ("default_value", None)):
+        operator = adopted_rules[1]["operator"]
+        original = operator.copy()
+        operator[key] = value
+        with pytest.raises(ValidationError, match="Clean rules differ"):
+            OperateLogClusteringResource().request(request)
+        delete.assert_not_called()
+        adopted_rules[1]["operator"] = original
     delete.side_effect = RuntimeError("Consul unavailable")
     with pytest.raises(RuntimeError, match="Consul unavailable"):
         OperateLogClusteringResource().request(request)
