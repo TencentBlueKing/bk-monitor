@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import yaml
+from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from api.cmdb.default import _host_from_raw
@@ -813,6 +815,89 @@ def test_registry_separates_query_and_collection_tools():
         assert ("confirm" in tool.input_schema.get("required", [])) is confirmed, name
     assert tools["export_active_profiling_result"].risk == "data_export"
     assert all(tools[name].forwards_confirmation for name in COLLECT_TOOLS | EXPORT_TOOLS)
+
+
+TOOL_RESOURCES = {
+    "get_active_profiling_config": facade.GetActiveProfilingConfigResource,
+    "list_active_profiling_plans": facade.ListActiveProfilingPlansResource,
+    "search_active_profiling_executions": facade.SearchActiveProfilingExecutionsResource,
+    "search_active_profiling_host_executions": facade.SearchActiveProfilingHostExecutionsResource,
+    "get_active_profiling_execution": facade.GetActiveProfilingExecutionResource,
+    "query_active_profiling_result": facade.QueryActiveProfilingResultResource,
+    "export_active_profiling_result": facade.ExportActiveProfilingResultResource,
+    "preview_active_profiling_processes": facade.PreviewActiveProfilingProcessesResource,
+    "start_active_profiling": facade.StartActiveProfilingResource,
+    "create_active_profiling_plan": facade.CreateActiveProfilingPlanResource,
+    "update_active_profiling_plan": facade.UpdateActiveProfilingPlanResource,
+    "switch_active_profiling_plan": facade.SwitchActiveProfilingPlanResource,
+    "delete_active_profiling_plan": facade.DeleteActiveProfilingPlanResource,
+    "cancel_active_profiling": facade.CancelActiveProfilingResource,
+    "update_active_profiling_execution_name": facade.UpdateActiveProfilingExecutionNameResource,
+}
+# confirm 由鉴权 mixin 在序列化前检查；source 是页面列表序列化器继承来的查询源，不对外开放
+SCHEMA_ONLY_FIELDS = {"confirm"}
+SERIALIZER_ONLY_FIELDS = {"source"}
+
+
+def _schema_type(field):
+    if isinstance(field, serializers.ListField):
+        return "array"
+    if isinstance(field, serializers.BooleanField):
+        return "boolean"
+    if isinstance(field, serializers.IntegerField):
+        return "integer"
+    if isinstance(field, serializers.ChoiceField | serializers.CharField):
+        return "string"
+    if isinstance(field, serializers.DictField | serializers.Serializer):
+        return "object"
+    return type(field).__name__
+
+
+def _schema_mismatches(path, schema, field, top_level=False):
+    """逐字段比对网关 Schema 与序列化器的类型、枚举与必填，返回不一致的描述"""
+    expected, actual = _schema_type(field), schema.get("type")
+    if expected != actual:
+        return [f"{path}: Schema 为 {actual}，序列化器为 {expected}"]
+    problems = []
+    # Schema 漏写 enum 也算不一致，调用方无从得知可选值
+    if isinstance(field, serializers.ChoiceField) and set(schema.get("enum") or []) != set(field.choices):
+        problems.append(f"{path}: 枚举 {schema.get('enum')} 与 {list(field.choices)} 不一致")
+    if isinstance(field, serializers.ListField):
+        problems += _schema_mismatches(f"{path}[]", schema.get("items") or {}, field.child)
+    if isinstance(field, serializers.Serializer):
+        properties, fields = schema.get("properties") or {}, field.fields
+        # 导出的 confirm 由序列化器校验，其余写工具的 confirm 由 mixin 校验
+        schema_only = SCHEMA_ONLY_FIELDS - set(fields) if top_level else set()
+        serializer_only = SERIALIZER_ONLY_FIELDS if top_level else set()
+        for name in set(properties) - set(fields) - schema_only:
+            problems.append(f"{path}.{name}: Schema 有、序列化器没有")
+        for name in set(fields) - set(properties) - serializer_only:
+            problems.append(f"{path}.{name}: 序列化器有、Schema 没有")
+        for name in set(properties) & set(fields):
+            problems += _schema_mismatches(f"{path}.{name}", properties[name], fields[name])
+        required = set(schema.get("required") or []) - schema_only
+        if required != {name for name, sub in fields.items() if sub.required}:
+            problems.append(f"{path}: 必填 {sorted(required)} 与序列化器不一致")
+    return problems
+
+
+def test_gateway_schema_matches_resource_serializers():
+    """网关 Schema 是调用方的契约，必须与 Resource 实际校验的字段类型、枚举、必填一致；
+    曾因 filters.status 声明为单值而序列化器要求列表，导致按 Schema 传参必然 400"""
+    document = yaml.safe_load((SOURCE_ROOT / "apm_mcp.yaml").read_text())
+    operations = {
+        operation["operationId"]: operation
+        for path_item in document["paths"].values()
+        for operation in path_item.values()
+        if isinstance(operation, dict) and "operationId" in operation
+    }
+    assert set(TOOL_RESOURCES) == set(ACTIVE_PROFILING_TARGETS)
+
+    problems = []
+    for name, resource_class in TOOL_RESOURCES.items():
+        schema = operations[name]["requestBody"]["content"]["application/json"]["schema"]
+        problems += _schema_mismatches(name, schema, resource_class.RequestSerializer(), top_level=True)
+    assert problems == []
 
 
 def test_executors_call_the_routed_resources():
