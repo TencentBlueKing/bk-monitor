@@ -1104,6 +1104,7 @@ export default defineComponent({
                                   horizontalScrollAffixedBottom={{ container: () => this.rumExploreViewRef?.$el }}
                                   loading={tableCtx.loading.value}
                                   mode={this.store.mode}
+                                  refreshKey={spanTypeCtx.activeSpanType.value}
                                   scrollLoading={tableCtx.scrollLoading.value}
                                   showSettings={!this.isSpanSpecialPerspective}
                                   sort={tableCtx.sortParams.value}
