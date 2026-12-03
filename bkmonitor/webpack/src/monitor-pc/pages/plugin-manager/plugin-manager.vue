@@ -36,7 +36,7 @@
       <page-tips
         style="margin-bottom: 16px"
         :link-text="$t('采集器安装前往节点管理')"
-        :link-url="`${$store.getters.bkNodeManHost}#/plugin-manager/list`"
+        :link-url="nodemanPluginUrl"
         :tips-text="$t('可以通过制作各种监控插件满足数据采集的需求，该功能依赖服务器安装bkmonitorbeat采集器。')"
       />
       <div class="plugin-manager-header">
@@ -630,6 +630,9 @@ export default {
     // 是否显示引导页
     showGuidePage() {
       return introduce.getShowGuidePageByRoute(this.$route.meta?.navId);
+    },
+    nodemanPluginUrl() {
+      return window.bk_nodeman_plugin_url;
     },
   },
   created() {

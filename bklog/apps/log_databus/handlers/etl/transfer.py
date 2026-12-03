@@ -144,6 +144,7 @@ class TransferEtlHandler(EtlHandler):
         platform_index_filter=None,
         clean_template_id=_CLEAN_TEMPLATE_ID_NOT_PROVIDED,
         use_provided_clean_config=False,
+        resave_v4_source=None,
         *args,
         **kwargs,
     ):
@@ -245,6 +246,7 @@ class TransferEtlHandler(EtlHandler):
             target_fields=target_fields,
             total_shards_per_node=total_shards_per_node,
             labels=labels,
+            resave_v4_source=resave_v4_source,
         )
 
         if not view_roles:

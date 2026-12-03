@@ -395,6 +395,11 @@ class ListResultTableResource(Resource):
         return result_list
 
 
+class ClusteringSourceRevisionSerializer(serializers.Serializer):
+    data_id = serializers.IntegerField(min_value=1)
+    revision = serializers.CharField()
+
+
 class ModifyResultTableResource(Resource):
     """修改结果表"""
 
@@ -402,6 +407,7 @@ class ModifyResultTableResource(Resource):
         bk_tenant_id = TenantIdField(label="租户ID")
         table_id = serializers.CharField(required=True, label="结果表ID")
         operator = serializers.CharField(required=True, label="操作者")
+        clustering_source = ClusteringSourceRevisionSerializer(required=False)
         bk_biz_id_alias = serializers.CharField(required=False, label="过滤条件业务ID别名")
         field_list = FieldSerializer(many=True, required=False, label="字段列表", default=None)
         query_alias_settings = QueryAliasSettingSerializer(
@@ -477,7 +483,13 @@ class ModifyResultTableResource(Resource):
         """修改结果表信息"""
         try:
             result_table = models.ResultTable.objects.get(table_id=table_id, bk_tenant_id=bk_tenant_id)
-            result_table.modify(**validated_request_data)
+            clustering_source = validated_request_data.pop("clustering_source", None)
+            if clustering_source is None:
+                result_table.modify(**validated_request_data)
+            else:
+                from metadata.resources.log_clustering import resave_clustering_source
+
+                resave_clustering_source(result_table, clustering_source, validated_request_data)
         except RetryError as e:
             logger.error(
                 "ModifyResultTableResource: modify table failed,table_id->[%s],error->[%s]", table_id, e.__cause__
@@ -651,16 +663,17 @@ class CreateDownSampleDataFlowResource(Resource):
 
 
 class ApplyDataSourceResource(Resource):
-    """将已有数据源的 DataSource 资源下发到指定 namespace。"""
+    """将已有数据源的 DataId 下发到目标项目。"""
 
     class RequestSerializer(serializers.Serializer):
         bk_tenant_id = TenantIdField(label="租户ID")
         bk_data_id = serializers.IntegerField(required=True, min_value=1, label="数据源ID")
         target_namespace = serializers.CharField(required=True, max_length=64, label="目标命名空间")
+        bk_biz_id = serializers.IntegerField(required=False, min_value=1, label="目标项目所属业务ID")
 
         def validate_target_namespace(self, value):
             if value in _MANAGED_DATA_SOURCE_NAMESPACES:
-                raise serializers.ValidationError(_("独立 DataSource 不允许下发到受管命名空间 bkmonitor、bklog"))
+                raise serializers.ValidationError(_("共享 DataId 不允许下发到受管命名空间 bkmonitor、bklog"))
             return value
 
     def perform_request(self, request_data):
@@ -670,7 +683,9 @@ class ApplyDataSourceResource(Resource):
             )
         except models.DataSource.DoesNotExist:
             raise ValueError(_("数据源不存在，请确认后重试"))
-        return data_source.apply_to_namespace(target_namespace=request_data["target_namespace"])
+        return data_source.apply_to_namespace(
+            target_namespace=request_data["target_namespace"], bk_biz_id=request_data.get("bk_biz_id")
+        )
 
 
 class ListDataSourceNamespacesResource(Resource):

@@ -38,6 +38,7 @@ class DataLinkKind(Enum):
     GRAPHRELATIONBINDING = "GraphRelationBinding"
     ESSTORAGEBINDING = "ElasticSearchBinding"
     DORISBINDING = "DorisBinding"
+    FLOW = "Flow"
     DATABUS = "Databus"
     KAFKACHANNEL = "KafkaChannel"
     CONDITIONALSINK = "ConditionalSink"
@@ -59,6 +60,7 @@ class DataLinkKind(Enum):
         (ESSTORAGEBINDING, "elasticsearchbindings"),
         (DORISBINDING, "dorisbindings"),
         (DATABUS, "databuses"),
+        (FLOW, "flows"),
         (CONDITIONALSINK, "conditionalsinks"),
         (BASEREPORTSINK, "basereportsinks"),
         (SINK, "sinks"),

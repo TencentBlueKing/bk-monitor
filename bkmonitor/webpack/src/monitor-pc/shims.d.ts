@@ -73,6 +73,8 @@ interface ShowLoginModalOption {
   maskZIndex?: number;
   width?: number;
 }
+import type { querySpaceDirectory } from 'monitor-common/utils/space-directory';
+
 declare global {
   interface HTMLElement {
     ___zrEVENTSAVED?: null | Record<string, any>; // echarts zrender instance
@@ -81,10 +83,6 @@ declare global {
     __AuthMap__: Map<string, Map<string, boolean>>;
     __BK_WEWEB_DATA__: Record<string, any>;
     __POWERED_BY_BK_WEWEB__?: boolean;
-    /*
-     * 灰度开启 Profiling 检索主动采集Tab
-     */
-    active_profiling_biz_list?: number[];
     agent_setup_url: string;
     // ai小鲸鱼 api base url
     ai_xiao_jing_base_url?: string;
@@ -105,7 +103,10 @@ declare global {
     bk_iam_url?: string;
     bk_job_url: string;
     bk_log_search_url: string;
+    // 节点管理处理页完整地址：V2/V3 路由不同，由后端按版本拼好下发
+    bk_nodeman_agent_url?: string;
     bk_nodeman_host: string;
+    bk_nodeman_plugin_url?: string;
     bk_paas_host: string;
     bk_shared_res_url: string;
     // 多租户租户id
@@ -136,9 +137,9 @@ declare global {
     enable_create_chat_group: boolean;
     enable_issue_ai_analysis: boolean;
     enable_message_queue: boolean;
+    enable_multi_tenant_mode?: boolean;
     // 多租户用户中心是否开启
     esb_disabled?: boolean;
-    enable_multi_tenant_mode?: boolean;
     FEATURE_TOGGLE?: Record<string, 'off' | 'on'>;
     footer_version: string;
     graph_watermark?: boolean;
@@ -155,6 +156,7 @@ declare global {
     message_queue_dsn: string;
     monitor_managers: string[];
     page_title: string;
+    querySpaceDirectory?: typeof querySpaceDirectory;
     rawDocument: Document;
     rawWindow: Window;
     /*
@@ -165,7 +167,10 @@ declare global {
     site_url: string;
     slimit: number;
     source_app: string;
+    space_access?: 'allowed' | 'denied' | 'error' | 'not_found';
     space_list: ISpaceItem[];
+    space_list_page_supported?: boolean;
+    space_list_state?: 'deferred' | 'full';
     space_uid: string;
     static_url: string;
     tapd_oauth_base_url?: string;
@@ -179,6 +184,7 @@ declare global {
     username: string;
     Vue?: any;
     wxwork_bot_send_image?: boolean;
+    loadSpaceDirectory?: () => Promise<ISpaceItem[]>;
     showLoginModal: (option: ShowLoginModalOption) => void;
     __bk_zIndex_manager: {
       nextZIndex: () => number;

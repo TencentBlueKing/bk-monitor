@@ -12,7 +12,6 @@ from typing import Any
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
-from bkmonitor.data_source import get_auto_interval
 from bkmonitor.utils.time_tools import TIME_ABBREVIATION_MATCH
 from rum_web.constants import RumQueryMode, RumGroupName
 from constants.apm import OperatorGroupRelation
@@ -103,8 +102,7 @@ class RumTimeSeriesRequestSerializer(BaseRumSearchSerializer):
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         attrs = super().validate(attrs)
-        if attrs["interval"] == "auto":
-            attrs["interval"] = get_auto_interval(60, attrs["start_time"], attrs["end_time"], factor=10)
+        # interval 为 auto 时保留到查询层，按有效时间窗口（ID 查询为保留期）换算。
         attrs["group_by"] = ["attributes.span_type"] if attrs["mode"] == RumQueryMode.SPAN.value else []
         return attrs
 

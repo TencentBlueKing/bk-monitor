@@ -149,8 +149,8 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
     loadRelated: (context, mode, detail) => {
       const keyInfo = detail.sections?.find(section => section.key === SectionKeyEnum.KEY_INFO);
       const data = (keyInfo?.data ?? {}) as Record<string, Record<string, unknown>>;
-      const actionId = String(data.action?.['attributes.action.id'] ?? '');
-      return getLongTaskRelated(context, mode, actionId);
+      const actionIds = (data.action?.['attributes.action.ids'] as string[]) ?? [];
+      return getLongTaskRelated(context, mode, actionIds, detail);
     },
   },
 

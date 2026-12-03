@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,7 @@ from rum_web.query.resources import RumTimeSeriesResource, RumTotalResource
 
 REQUEST = {"bk_biz_id": 2, "app_name": "test", "start_time": 1785999600, "end_time": 1786000200}
 FILTERS = [{"key": "attributes.span_type", "operator": "equal", "value": ["resource", "error"]}]
+UUID4 = "c8790a23-1ed7-4bfc-9fbb-e34107939767"
 
 
 @pytest.mark.parametrize(
@@ -68,6 +70,61 @@ def test_overview_uses_list_scope_and_storage_count(mocker, mode, precomputed, c
     assert trend_config["interval"] == 30
     assert request["start_time"] == start and request["end_time"] == end
     assert request["null_as_zero"] is True and request["time_alignment"] is False
+
+
+@pytest.mark.parametrize(
+    "mode,precomputed,query_string,id_fields",
+    [
+        ("span", False, UUID4, ("attributes.view.id", "attributes.session.id")),
+        ("view", False, UUID4, ("attributes.view.id", "attributes.session.id")),
+        ("view", True, UUID4, ("attributes.view.id", "attributes.session.id")),
+        ("session", False, UUID4, ("attributes.session.id",)),
+        ("session", True, UUID4, ("attributes.session.id",)),
+        ("view", True, "view-1785999600000-", ("attributes.view.id",)),
+        ("view", False, "session-1785999600000-abc", ("attributes.session.id",)),
+        ("session", False, "view-1785999600000-abc", ()),
+        ("span", False, " 0123456789abcdef ", ("span_id",)),
+        ("view", False, "0123456789abcdef", ()),
+        ("span", False, "checkout", ()),
+        ("view", True, 'attributes.view.id:"x" OR span_name:"checkout"', ()),
+    ],
+)
+def test_overview_uses_retention_for_bare_ids(mocker, mode, precomputed, query_string, id_fields):
+    start, end = REQUEST["start_time"], REQUEST["end_time"]
+    clock = mocker.patch("bkmonitor.data_source.utils.query.datetime", wraps=datetime)
+    clock.datetime.now.return_value = datetime.datetime.fromtimestamp(end, tz=datetime.timezone.utc)
+    target = TraceDatasourceTarget.build(
+        bk_biz_id=2,
+        app_name="test",
+        table_id="bk_rum.test.span",
+        retention=3,
+        levels=[LevelTarget(mode, [f"bk_rum.test.{mode}"])] if precomputed else [],
+    )
+    handler = RumLevelHandlerFactory.create(mode, [target])
+    execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
+    graph = mocker.patch.object(handler, "_query_graph", return_value={"series": []})
+
+    handler.list_records(start, end, query_string=query_string)
+    execute.return_value = [{"_result_": 0}]
+    handler.total(start, end, query_string=query_string)
+    handler.time_series(start, end, 30, [], query_string=query_string)
+
+    list_request, total_request = [call.kwargs["query_body"] for call in execute.call_args_list]
+    trend_request = graph.call_args.args[0]
+    if id_fields:
+        terms = " OR ".join(f'{field}:"{query_string.strip()}"' for field in id_fields)
+        expected_query = f"({terms})" if len(id_fields) > 1 else terms
+        expected_start = (end - 3 * 86400) * 1000
+        expected_end = (end + handler.query.TIME_PADDING) * 1000
+    else:
+        expected_query = query_string
+        expected_start, expected_end = start * 1000, end * 1000
+
+    for request in (list_request, total_request, trend_request):
+        assert request["query_configs"][0]["query_string"] == expected_query
+        assert (request["start_time"], request["end_time"]) == (expected_start, expected_end)
+        # An older record within retention is covered only by the expanded window.
+        assert (request["start_time"] <= (start - 86400) * 1000 < request["end_time"]) is bool(id_fields)
 
 
 @pytest.fixture

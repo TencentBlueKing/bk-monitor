@@ -13,8 +13,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from bkmonitor.data_source.utils.apm import FilterOperator
 from bkmonitor.data_source.utils.query import BaseQuery
 from core.drf_resource import Resource
+from rum_web.handlers.query.base import BaseRumQuery
 from rum_web.query.resources import (
     RumFieldStatisticsGraphResource,
     RumFieldStatisticsInfoResource,
@@ -160,6 +162,83 @@ class TestRequestProtocolNoExtraConfig:
         assert "extra_config" not in s.fields, f"{serializer_cls.__name__} 不应暴露 extra_config 字段"
 
 
+@pytest.mark.parametrize(
+    "field_name", ["attributes.view.loading_time", "attributes.view.custom_timings.checkout_ready"]
+)
+def test_duration_statistics_graph_counts_records_at_raw_bounds(mocker, field_name):
+    durations = [10.125, 10.1269]
+    field = {"field_name": field_name, "field_type": "double"}
+    params = {"bk_biz_id": 2, "app_name": "my_app", "start_time": 1000, "end_time": 2000, "field": field}
+    mock_app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id="bk_rum.default.span", retention_days=7)
+    mocker.patch("rum_web.query.resources._get_application", return_value=mock_app)
+    topk = mocker.patch.object(BaseRumQuery, "query_field_topk")
+
+    def aggregate(start_time, end_time, field_name, method, filters, query_string):
+        if method == "count":
+            interval = filters[-1]
+            assert interval["key"] == field["field_name"]
+            assert interval["operator"] == FilterOperator.BETWEEN
+            left, right = interval["value"]
+            return sum(left <= duration < right for duration in durations)
+        return {"min": min(durations), "max": max(durations), "avg": sum(durations) / len(durations)}[method]
+
+    aggregate_mock = mocker.patch.object(BaseRumQuery, "query_field_aggregated_value", side_effect=aggregate)
+
+    info = RumFieldStatisticsInfoResource().request(params)
+    assert sorted(call.args[3] for call in aggregate_mock.call_args_list) == ["avg", "max", "min"]
+    assert set(info) == {"value_analysis"}
+    bounds = info["value_analysis"]
+    graph_field = {**field, "values": [bounds["min"], bounds["max"], info.get("distinct_count"), 15]}
+    graph = RumFieldStatisticsGraphResource().request({**params, "field": graph_field})
+
+    assert sum(count for count, _ in graph["series"][0]["datapoints"]) == len(durations)
+    assert (bounds["min"], bounds["max"]) == tuple(durations)
+    topk.assert_not_called()
+
+
+def test_duration_statistics_graph_preserves_counts_across_drilldowns(mocker):
+    field = {"field_name": "elapsed_time", "field_type": "long"}
+    params = {"bk_biz_id": 2, "app_name": "my_app", "start_time": 1000, "end_time": 2000, "field": field}
+    mock_app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id="bk_rum.default.span", retention_days=7)
+    mocker.patch("rum_web.query.resources._get_application", return_value=mock_app)
+    topk = mocker.patch.object(BaseRumQuery, "query_field_topk")
+    durations = range(10_000)
+
+    def aggregate(start_time, end_time, field_name, method, filters, query_string):
+        assert (start_time, end_time) == (params["start_time"], params["end_time"])
+        matching = durations
+        for condition in filters:
+            assert condition["key"] == field["field_name"]
+            assert condition["operator"] == FilterOperator.BETWEEN
+            left, right = map(int, condition["value"])
+            matching = [duration for duration in matching if left <= duration < right]
+        if method == "count":
+            assert field_name == "_index"
+            return len(matching)
+        assert field_name == field["field_name"]
+        return {"min": min, "max": max, "avg": lambda values: sum(values) / len(values)}[method](matching)
+
+    mocker.patch.object(BaseRumQuery, "query_field_aggregated_value", side_effect=aggregate)
+
+    filters = []
+    parent_count = len(durations)
+    for expected_count in (10_000, 1000, 100, 10, 1):
+        info = RumFieldStatisticsInfoResource().request({**params, "filters": filters})
+        assert "distinct_count" not in info
+        bounds = info["value_analysis"]
+        graph_field = {**field, "values": [bounds["min"], bounds["max"], info.get("distinct_count"), 15]}
+        graph = RumFieldStatisticsGraphResource().request({**params, "field": graph_field, "filters": filters})
+        datapoints = graph["series"][0]["datapoints"]
+        assert sum(count for count, _ in datapoints) == parent_count == expected_count
+        if expected_count == 1:
+            assert datapoints == [[1, "0-1"]]
+            break
+        parent_count, interval = next((count, interval) for count, interval in datapoints if count > 0)
+        filters.append({"key": field["field_name"], "operator": FilterOperator.BETWEEN, "value": interval.split("-")})
+
+    topk.assert_not_called()
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # [d] view_config 保留 origin_field，顶层维护全量字段，分组通过字段名引用
 # ─────────────────────────────────────────────────────────────────────────────
@@ -236,6 +315,12 @@ class TestViewConfigProtocol:
         assert isinstance(resident_fields, list)
         for field_name in resident_fields:
             assert isinstance(field_name, str)
+        assert "status.code" in resident_fields
+        assert "attributes.outcome.type" not in resident_fields
+        fields = {field["field_name"]: field for field in view_config_result["fields"]}
+        assert fields["status.code"]["field_type"] == "long"
+        assert [option["value"] for option in fields["status.code"]["option_values"]] == [0, 1, 2]
+        assert "attributes.outcome.type" not in fields
 
     def test_view_config_nested_field_origin_field_is_top_level(self, view_config_result):
         """嵌套字段的 origin_field 应为顶层字段名"""
