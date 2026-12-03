@@ -55,7 +55,7 @@ window.rum = {
   endpoint: "\${BKAPP_RUM_ENDPOINT}",
   token: "\${BKAPP_RUM_TOKEN}",
 }
-window.username = "\${UIN}"
+window.username = "\${request.user.username | n,escapejs}"
 </script>`;
 
 const externalBuildVariates = `
