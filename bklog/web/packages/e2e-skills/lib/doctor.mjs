@@ -18,7 +18,7 @@
  * IN THE SOFTWARE.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -62,11 +62,29 @@ export function runDoctor({ startDir = packageRootFromMeta() } = {}) {
       settingsReady = false;
     }
   }
-  const requiredSceneIds = ['manage-log-collection', 'collect-bkdata-select-dialog', process.env.BKLOG_MOCK_SCENE || 'retrieve-default'];
+  const configuredRetrieve = process.env.BKLOG_MOCK_SCENE || localMock.defaultScene || '';
+  const retrieveSceneLabel = configuredRetrieve || 'retrieve-default';
+  const requiredSceneIds = ['manage-log-collection', 'collect-bkdata-select-dialog', retrieveSceneLabel];
   const requiredScenes = (() => {
     const mockDir = layout.mockDir;
     if (!mockDir) return { required: requiredSceneIds, missing: [...requiredSceneIds] };
-    const missing = requiredSceneIds.filter((scene) => !existsSync(path.join(mockDir, scene, 'manifest.json')));
+    const hasScene = (scene) => {
+      if (existsSync(path.join(mockDir, scene, 'manifest.json'))) return true;
+      if (!configuredRetrieve && scene === 'retrieve-default' && existsSync(mockDir)) {
+        try {
+          return readdirSync(mockDir, { withFileTypes: true }).some(
+            (entry) =>
+              entry.isDirectory() &&
+              entry.name.startsWith('retrieve-') &&
+              existsSync(path.join(mockDir, entry.name, 'manifest.json')),
+          );
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+    const missing = requiredSceneIds.filter((scene) => !hasScene(scene));
     return { required: requiredSceneIds, missing };
   })();
 

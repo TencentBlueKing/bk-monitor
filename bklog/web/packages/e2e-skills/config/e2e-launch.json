@@ -1,7 +1,7 @@
 {
-  "defaultScene": "retrieve-16176",
+  "defaultScene": "retrieve-default",
   "task": {
-    "id": "retrieve-16176-e2e",
+    "id": "retrieve-default-e2e",
     "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
     "priority": ["P0"],
     "includeDetail": false,
@@ -9,9 +9,9 @@
     "excludeIds": ["APP-002"]
   },
   "scenes": {
-    "retrieve-16176": {
+    "retrieve-default": {
       "task": {
-        "id": "retrieve-16176-e2e",
+        "id": "retrieve-default-e2e",
         "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
         "priority": ["P0"],
         "includeDetail": false,

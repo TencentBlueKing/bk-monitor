@@ -119,7 +119,7 @@ async function install(destination) {
     JSON.stringify({
       installed,
       next: `npm --prefix ${installed} install --ignore-scripts`,
-      note: 'Add .e2e-skills/.runs and .e2e-skills/node_modules to project ignores. Import private cases/mock into .aafe/.docs.',
+      note: 'Add .e2e-skills/.runs and .e2e-skills/node_modules to project ignores. Store E2E cases/mock outside the repository via .aafe.config.json (e2e.localMock.dataRoot).',
     }),
   );
 }
@@ -247,7 +247,7 @@ async function main() {
 main().catch((error) => {
   if (error instanceof ValidationError) console.error(error.message);
   console.error(
-    'E2E command failed. Check config/schema, .aafe/.docs import, dependencies and private authentication input; no secret values were logged.',
+    'E2E command failed. Check config/schema, .aafe.config.json (e2e.localMock.dataRoot), dependencies and private authentication input; no secret values were logged.',
   );
   process.exitCode = 1;
 });

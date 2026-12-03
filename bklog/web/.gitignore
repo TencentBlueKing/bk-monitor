@@ -115,11 +115,10 @@ packages/e2e-skills/node_modules/
 packages/e2e-skills/.runs/
 packages/e2e-skills/.auth/
 packages/e2e-skills/*.tgz
-packages/e2e-skills/assets/architecture-chema/cases/
-packages/e2e-skills/assets/architecture-chema/mock/
-packages/e2e-skills/assets/architecture-chema/测试用例/
-packages/e2e-skills/assets/architecture-chema/tests/
+packages/e2e-skills/assets/
+scripts/architecture-chema/cases/
 scripts/architecture-chema/mock/
+scripts/architecture-chema/fixtures/
 
 # OpenSpec drafts stay local.
 openspec/
