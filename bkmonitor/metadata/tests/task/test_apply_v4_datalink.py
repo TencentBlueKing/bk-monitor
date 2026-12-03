@@ -245,7 +245,8 @@ def test_apply_log_keeps_previous_binding(log_v4_datalink_records, mocker, remov
     assert binding_model.objects.filter(pk=binding.pk).exists()
 
 
-def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink_records):
+@pytest.mark.parametrize("defer_cleanup", [False, True])
+def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink_records, defer_cleanup):
     ctx = log_v4_datalink_records
     ds = ctx["ds"]
     ds.created_from = DataIdCreatedFromSystem.BKGSE.value
@@ -255,17 +256,29 @@ def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink
         defaults={"topic": "0bkmonitor_510010", "partition": 1},
     )
 
+    group = f"{settings.TRANSFER_CONSUMER_GROUP_ID}0bkmonitor_510010"
+    if defer_cleanup:
+        models.ResultTableOption.create_option(
+            ctx["table_id"],
+            models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP,
+            group,
+            "test",
+            ctx["bk_tenant_id"],
+        )
+
     with (
         patch.object(models.DataSource, "register_to_bkbase", return_value=None),
-        patch.object(models.DataSource, "delete_consul_config", return_value=None),
+        patch.object(models.DataSource, "delete_consul_config") as delete,
         patch.object(DataLink, "apply_data_link", return_value=None) as mocked_apply,
         patch.object(DataLink, "sync_metadata"),
     ):
         apply_log_datalink(bk_tenant_id=ctx["bk_tenant_id"], table_id=ctx["table_id"])
 
-    assert mocked_apply.call_args.kwargs["consumer_group"] == (
-        f"{settings.TRANSFER_CONSUMER_GROUP_ID}0bkmonitor_510010"
-    )
+    assert mocked_apply.call_args.kwargs["consumer_group"] == group
+    if defer_cleanup:
+        delete.assert_not_called()
+    else:
+        delete.assert_called_once()
 
 
 @pytest.fixture

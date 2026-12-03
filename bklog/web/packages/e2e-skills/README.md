@@ -61,11 +61,11 @@ bklog-e2e validate /absolute/path/to/local.config.json
 bklog-e2e run /absolute/path/to/local.config.json
 ```
 
-`e2e:mock` 会按需启动 `dev:e2e`；配置式 `run` 不替项目启动 Webpack。确认 `appdev.woa.com` 解析到回环地址，以及 `local.settings.e2e.*` / `BKLOG_E2E_DEV` 与项目脚本一致。Mock 模式不获取 Token、不访问真实后端。
+`e2e:mock` 会按需启动 `dev:e2e`；配置式 `run` 不替项目启动 Webpack。确认 `<dev-host>` 解析到回环地址，以及 `local.settings.e2e.*` / `BKLOG_E2E_DEV` 与项目脚本一致。Mock 模式不获取 Token、不访问真实后端。
 
 ## BKOP 在线测试
 
-复制 `templates/online.config.json` 和 `online.case.yaml`。先由 Agent 读取 TAPD 自测描述，填写 evidence/scenario/kind 及完整业务 URL；或填写 Space ID、索引 ID（检索场景）和明确的 route。不能拿历史样例 ID 代替本次环境。完整 URL 原样保留 hash/query，不拼接其他用例路由。在线配置只接受 `https://bklog.bkop.woa.com`。
+复制 `templates/online.config.json` 和 `online.case.yaml`。先由 Agent 读取 TAPD 自测描述，填写 evidence/scenario/kind 及完整业务 URL；或填写 Space ID、索引 ID（检索场景）和明确的 route。不能拿历史样例 ID 代替本次环境。完整 URL 原样保留 hash/query，不拼接其他用例路由。在线配置只接受 `<BKLOG_ONLINE_ORIGIN>`。
 
 MCP 是外部依赖，详见 [MCP 认证](docs/mcp-auth.md)。经授权的在线测试才获取凭据。宿主调用 `get_login_cookie`，将原始 MCP 响应安全写入权限为 0600 的临时 JSON，以 `BKLOG_E2E_MCP_FILE` 传递文件路径（不是 Token 值）。已有有效 MCP Cookie 可复用，不重复触发构建。
 

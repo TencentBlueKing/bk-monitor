@@ -25,7 +25,7 @@ import { CASES_DIR, loadParseCaseYaml } from './context.mjs';
 
 
 export const DEFAULT_TASK = {
-  id: 'retrieve-16176-e2e',
+  id: 'retrieve-default-e2e',
   modules: ['APP', 'QUERY', 'SCENE', 'RESULT', 'FIELDS'],
   priority: ['P0'],
   includeDetail: false,
@@ -73,7 +73,7 @@ export function applySceneEntry(entryPath, scene) {
   const [rawPath, rawQuery = ''] = raw.split('?');
   const sceneQuery = new URLSearchParams(entry.query || {});
   if (raw.includes('/retrieve')) {
-    const pathName = entry.path || '/retrieve/16176';
+    const pathName = entry.path || '/retrieve';
     const search = sceneQuery.toString();
     return search ? `${pathName}?${search}` : pathName;
   }

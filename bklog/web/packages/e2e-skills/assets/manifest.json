@@ -5,8 +5,8 @@
     {
       "source": ".aafe/docs/architecture-chema/README.md",
       "path": "architecture-chema/README.md",
-      "sourceSha256": "db51467a8d404f2b15bc54201fbefa2b77bd6dab8bba94f33243392bfe24d805",
-      "sha256": "db51467a8d404f2b15bc54201fbefa2b77bd6dab8bba94f33243392bfe24d805",
+      "sourceSha256": "058ce601ed180e158526cec14e9540d2e891619336b7182520b32afe299dd4a9",
+      "sha256": "058ce601ed180e158526cec14e9540d2e891619336b7182520b32afe299dd4a9",
       "redactions": 0,
       "status": "reference-not-executed"
     },
@@ -6917,728 +6917,8 @@
     {
       "source": ".aafe/docs/architecture-chema/fixtures/env.json",
       "path": "architecture-chema/fixtures/env.json",
-      "sourceSha256": "e58dbf55f6a881afcbbbeddfbaff7c49aa7aec2d3f160d812b9edcbba8dd2688",
-      "sha256": "e58dbf55f6a881afcbbbeddfbaff7c49aa7aec2d3f160d812b9edcbba8dd2688",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/config.json",
-      "path": "architecture-chema/mock/config.json",
-      "sourceSha256": "a7f92b1816d5e7faffe253153646bf57b9ca73c6da4b7dab213d8c0c8d2acce3",
-      "sha256": "a7f92b1816d5e7faffe253153646bf57b9ca73c6da4b7dab213d8c0c8d2acce3",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/manifest.json",
-      "path": "architecture-chema/mock/manage-log-collection/manifest.json",
-      "sourceSha256": "6a7dea8790a4ad78719b40d8587e115472baac7a650c8833de98b1a473a74a44",
-      "sha256": "6a7dea8790a4ad78719b40d8587e115472baac7a650c8833de98b1a473a74a44",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/001-GET-api_v1_meta_index_html_environment-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/001-GET-api_v1_meta_index_html_environment-da39a3ee.json",
-      "sourceSha256": "b76b7b6178fe03a1cc044cd8dfaacbd9c438b024ed6fd53c6307b32eb64533a7",
-      "sha256": "b76b7b6178fe03a1cc044cd8dfaacbd9c438b024ed6fd53c6307b32eb64533a7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/002-GET-api_v1_meta_globals-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/002-GET-api_v1_meta_globals-da39a3ee.json",
-      "sourceSha256": "40f7af73a733a215ded71749a01e93362e31cc08a24917b5a4fa3ddc27473578",
-      "sha256": "40f7af73a733a215ded71749a01e93362e31cc08a24917b5a4fa3ddc27473578",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/003-GET-api_v1_meta_mine-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/003-GET-api_v1_meta_mine-da39a3ee.json",
-      "sourceSha256": "e2310500190ac00f5b4fac49b3abc4968c9863537f7d648ea9a5bca1ec2a85d7",
-      "sha256": "e2310500190ac00f5b4fac49b3abc4968c9863537f7d648ea9a5bca1ec2a85d7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/004-GET-api_v1_meta_spaces_mine-cc156d9f.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/004-GET-api_v1_meta_spaces_mine-cc156d9f.json",
-      "sourceSha256": "2604be9eeccb453bb748bc08d6aa764ed46b457e6d7887ca37fb9a5edaf983cb",
-      "sha256": "2604be9eeccb453bb748bc08d6aa764ed46b457e6d7887ca37fb9a5edaf983cb",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/005-GET-api_v1_meta_user_guide-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/005-GET-api_v1_meta_user_guide-da39a3ee.json",
-      "sourceSha256": "8f362c9cbdcb24957df5fcee2722b6748682bc39499c04eb2afd5396f4ff2248",
-      "sha256": "8f362c9cbdcb24957df5fcee2722b6748682bc39499c04eb2afd5396f4ff2248",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/006-GET-api_v1_databus_archive-99fc9cd3.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/006-GET-api_v1_databus_archive-99fc9cd3.json",
-      "sourceSha256": "8a582ec0d38738a6a90f7c8956e89bd5b7e8aa367b6555d5818d9a91883e61d1",
-      "sha256": "8a582ec0d38738a6a90f7c8956e89bd5b7e8aa367b6555d5818d9a91883e61d1",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/007-POST-api_v1_frontend_event_report-5a8add00.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/007-POST-api_v1_frontend_event_report-5a8add00.json",
-      "sourceSha256": "d5e2d931282118a76657690297fa8474227eb5cf23195847a4173216864b7aa3",
-      "sha256": "d5e2d931282118a76657690297fa8474227eb5cf23195847a4173216864b7aa3",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/008-GET-api_v1_meta_menu-e65f1477.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/008-GET-api_v1_meta_menu-e65f1477.json",
-      "sourceSha256": "834bbc3f3ac2ce184783c9fdab6d917080741f9fb9c26bab3834ab9802a10785",
-      "sha256": "834bbc3f3ac2ce184783c9fdab6d917080741f9fb9c26bab3834ab9802a10785",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/009-POST-api_v1_frontend_event_report-7a96326a.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/009-POST-api_v1_frontend_event_report-7a96326a.json",
-      "sourceSha256": "66ae7f5f7e8ae0f165e95d023b107d5c9a59599a3dd07bf2a6c4ea6ac17db22c",
-      "sha256": "66ae7f5f7e8ae0f165e95d023b107d5c9a59599a3dd07bf2a6c4ea6ac17db22c",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/010-GET-api_v1_databus_restore-99fc9cd3.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/010-GET-api_v1_databus_restore-99fc9cd3.json",
-      "sourceSha256": "84fb75afb8df713170e8d14873ea8e514750a117cf2451619f098ea1597a1fc5",
-      "sha256": "84fb75afb8df713170e8d14873ea8e514750a117cf2451619f098ea1597a1fc5",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/011-POST-api_v1_frontend_event_report-993deec3.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/011-POST-api_v1_frontend_event_report-993deec3.json",
-      "sourceSha256": "7b3dd6682272d46ae2ace5c61ecc58ef4efe03297218a119bbd12cb2f67b30c5",
-      "sha256": "7b3dd6682272d46ae2ace5c61ecc58ef4efe03297218a119bbd12cb2f67b30c5",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/012-POST-api_v1_iam_meta_check_allowed-a20753f2.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/012-POST-api_v1_iam_meta_check_allowed-a20753f2.json",
-      "sourceSha256": "a4a6974e19ef3778f52af58f402254c237527a56eba4e8647a5ca7da88cb8f5e",
-      "sha256": "a4a6974e19ef3778f52af58f402254c237527a56eba4e8647a5ca7da88cb8f5e",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/013-GET-api_v1_index_set_tag_list-e65f1477.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/013-GET-api_v1_index_set_tag_list-e65f1477.json",
-      "sourceSha256": "457ed62c2964fdfc89d7b950dd0ab9fd8d574c960daa4becaa55915794b0394f",
-      "sha256": "457ed62c2964fdfc89d7b950dd0ab9fd8d574c960daa4becaa55915794b0394f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/014-POST-api_v1_frontend_event_report-fb944e99.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/014-POST-api_v1_frontend_event_report-fb944e99.json",
-      "sourceSha256": "73dc02520210adf5916eeef7033f40705c316eb04e03cb0e450a073365b96792",
-      "sha256": "73dc02520210adf5916eeef7033f40705c316eb04e03cb0e450a073365b96792",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/015-GET-api_v1_index_set-8e0f994b.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/015-GET-api_v1_index_set-8e0f994b.json",
-      "sourceSha256": "9acd4a70ce267dbd0de1d9c42285cb274e36b22499856712fc295f4bbe2ec9b0",
-      "sha256": "9acd4a70ce267dbd0de1d9c42285cb274e36b22499856712fc295f4bbe2ec9b0",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/016-POST-api_v1_index_set_desensitize_config_state-43f4ef5a.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/016-POST-api_v1_index_set_desensitize_config_state-43f4ef5a.json",
-      "sourceSha256": "aae6fe9c6491e6662fa3ef5676cdbd60d0a993a7425261247723190ef520b086",
-      "sha256": "aae6fe9c6491e6662fa3ef5676cdbd60d0a993a7425261247723190ef520b086",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/017-GET-api_v1_databus_clean-404f3659.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/017-GET-api_v1_databus_clean-404f3659.json",
-      "sourceSha256": "07c5486261025c33c7de12981a126a5706a3f853ce325df05ab30709ae41148f",
-      "sha256": "07c5486261025c33c7de12981a126a5706a3f853ce325df05ab30709ae41148f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/018-POST-api_v1_frontend_event_report-10f68998.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/018-POST-api_v1_frontend_event_report-10f68998.json",
-      "sourceSha256": "c221219c805d3c4aa5b69e402ddfa9d1f70a98b842d4a6850e8ae6792ab336b7",
-      "sha256": "c221219c805d3c4aa5b69e402ddfa9d1f70a98b842d4a6850e8ae6792ab336b7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/019-GET-api_v1_databus_clean_template-8249b19c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/019-GET-api_v1_databus_clean_template-8249b19c.json",
-      "sourceSha256": "8e4bfdeac4025cea4e5f9a7b13c773a1f32e475f6adcddbf7168cf6ae16b0fce",
-      "sha256": "8e4bfdeac4025cea4e5f9a7b13c773a1f32e475f6adcddbf7168cf6ae16b0fce",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/020-GET-api_v1_databus_clean_template_operators-e4bb818c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/020-GET-api_v1_databus_clean_template_operators-e4bb818c.json",
-      "sourceSha256": "8b2f333ac07d5b25f9ab242b86a216dc27602b793132e0401bcbe4aac882e55a",
-      "sha256": "8b2f333ac07d5b25f9ab242b86a216dc27602b793132e0401bcbe4aac882e55a",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/021-POST-api_v1_frontend_event_report-d959e728.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/021-POST-api_v1_frontend_event_report-d959e728.json",
-      "sourceSha256": "055bed933d6ee2e9f89582098089c1c85ed700b46a162ed4a923213860becb03",
-      "sha256": "055bed933d6ee2e9f89582098089c1c85ed700b46a162ed4a923213860becb03",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/022-POST-api_v1_iam_meta_check_allowed-7ab38ed6.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/022-POST-api_v1_iam_meta_check_allowed-7ab38ed6.json",
-      "sourceSha256": "b6714443fb4fc7a536a00e147709390ffcef5ea477ee67469932c4951fd43742",
-      "sha256": "b6714443fb4fc7a536a00e147709390ffcef5ea477ee67469932c4951fd43742",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/023-POST-api_v1_frontend_event_report-950f7356.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/023-POST-api_v1_frontend_event_report-950f7356.json",
-      "sourceSha256": "d0acddbdea3085fba383dd7eafda52b07c691211034b61adc79ccfa2a1978e0f",
-      "sha256": "d0acddbdea3085fba383dd7eafda52b07c691211034b61adc79ccfa2a1978e0f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/024-GET-api_v1_databus_collectors-7967d63e.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/024-GET-api_v1_databus_collectors-7967d63e.json",
-      "sourceSha256": "f49f65d8c1333e3c9eb69fa745265e38de646a049171a2791276ccd568da444f",
-      "sha256": "f49f65d8c1333e3c9eb69fa745265e38de646a049171a2791276ccd568da444f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/025-POST-api_v1_index_set_desensitize_config_state-b3ee400f.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/025-POST-api_v1_index_set_desensitize_config_state-b3ee400f.json",
-      "sourceSha256": "eed8151958d4c9b323e20aeee76d37a5c14809b5c5f70ed0776a841ea54dca4e",
-      "sha256": "eed8151958d4c9b323e20aeee76d37a5c14809b5c5f70ed0776a841ea54dca4e",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/026-POST-api_v1_iam_meta_check_allowed-5bca0039.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/026-POST-api_v1_iam_meta_check_allowed-5bca0039.json",
-      "sourceSha256": "b1fcc9286244d01dd862a51ef23288ff9e0dd67bdc07a0ec3a27ee9cc37bc2fb",
-      "sha256": "b1fcc9286244d01dd862a51ef23288ff9e0dd67bdc07a0ec3a27ee9cc37bc2fb",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/027-POST-api_v1_frontend_event_report-d9205472.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/027-POST-api_v1_frontend_event_report-d9205472.json",
-      "sourceSha256": "49de4336b08610c042703920cc4b730193702a12cd95fefa9af465c91dd8b531",
-      "sha256": "49de4336b08610c042703920cc4b730193702a12cd95fefa9af465c91dd8b531",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/028-GET-api_v1_databus_storage-9b2c3a7f.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/028-GET-api_v1_databus_storage-9b2c3a7f.json",
-      "sourceSha256": "66d00ef4fb2969620eb21d5cd47ca522e4d96e7bc5dc1e8464e1acb2078dde3d",
-      "sha256": "66d00ef4fb2969620eb21d5cd47ca522e4d96e7bc5dc1e8464e1acb2078dde3d",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/029-POST-api_v1_iam_meta_check_allowed-587aad68.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/029-POST-api_v1_iam_meta_check_allowed-587aad68.json",
-      "sourceSha256": "86f3366d1a53bb0b804ca14b8834656aa5de653327fe920de157c3cd80b40e3a",
-      "sha256": "86f3366d1a53bb0b804ca14b8834656aa5de653327fe920de157c3cd80b40e3a",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/030-POST-api_v1_frontend_event_report-b797d138.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/030-POST-api_v1_frontend_event_report-b797d138.json",
-      "sourceSha256": "ed590e9f9a0ff3ec15883c17b5bf29433debc8e09d6865e0ef81d9be7d51370d",
-      "sha256": "ed590e9f9a0ff3ec15883c17b5bf29433debc8e09d6865e0ef81d9be7d51370d",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/031-GET-api_v1_log_extract_links-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/031-GET-api_v1_log_extract_links-da39a3ee.json",
-      "sourceSha256": "459f11658ac36ea085e2390f1ec034d59d5e61ad8c2feed733915bf6be962ce5",
-      "sha256": "459f11658ac36ea085e2390f1ec034d59d5e61ad8c2feed733915bf6be962ce5",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/032-GET-api_v1_databus_grok-9f8e9313.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/032-GET-api_v1_databus_grok-9f8e9313.json",
-      "sourceSha256": "f6c786c6a06553333f39b72544b73c44ba4a5f2751bc0f2cac944b80293f0d4c",
-      "sha256": "f6c786c6a06553333f39b72544b73c44ba4a5f2751bc0f2cac944b80293f0d4c",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/033-GET-api_v1_databus_grok_updated_by_list-e4bb818c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/033-GET-api_v1_databus_grok_updated_by_list-e4bb818c.json",
-      "sourceSha256": "4a5525f6c5964fcb1b0e2db2f5ff31d923d8439fab1213474e0fc04d3b8679d5",
-      "sha256": "4a5525f6c5964fcb1b0e2db2f5ff31d923d8439fab1213474e0fc04d3b8679d5",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/034-POST-api_v1_frontend_event_report-e12575b5.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/034-POST-api_v1_frontend_event_report-e12575b5.json",
-      "sourceSha256": "0ab719879832a0a25f410ae033b91d67df69362720fb3621ced48656f3ddf53b",
-      "sha256": "0ab719879832a0a25f410ae033b91d67df69362720fb3621ced48656f3ddf53b",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/035-POST-api_v1_frontend_event_report-98e92a98.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/035-POST-api_v1_frontend_event_report-98e92a98.json",
-      "sourceSha256": "57bdc452e4915321688298d3ac4aa8f9e56a95d3903aba1a693af785fbbb00d3",
-      "sha256": "57bdc452e4915321688298d3ac4aa8f9e56a95d3903aba1a693af785fbbb00d3",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/036-POST-api_v1_frontend_event_report-7947e230.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/036-POST-api_v1_frontend_event_report-7947e230.json",
-      "sourceSha256": "4008f884f20d2e35c29580c2ffbce4862c5679b2fef32a008ce16ee41834762c",
-      "sha256": "4008f884f20d2e35c29580c2ffbce4862c5679b2fef32a008ce16ee41834762c",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/037-GET-api_v1_index_group-e65f1477.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/037-GET-api_v1_index_group-e65f1477.json",
-      "sourceSha256": "eb4716ea37f00496bfa5f9931d7669958bafaac2d56bda739f0d9ddba01c7e47",
-      "sha256": "eb4716ea37f00496bfa5f9931d7669958bafaac2d56bda739f0d9ddba01c7e47",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/038-GET-api_v1_databus_log_access_collector_field_enums-adf55682.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/038-GET-api_v1_databus_log_access_collector_field_enums-adf55682.json",
-      "sourceSha256": "43e7b4959a6c741bcdca2fda906e8b185d59f427d23a6a49bc1946c9aecd0aea",
-      "sha256": "43e7b4959a6c741bcdca2fda906e8b185d59f427d23a6a49bc1946c9aecd0aea",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/039-POST-api_v1_frontend_event_report-77014354.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/039-POST-api_v1_frontend_event_report-77014354.json",
-      "sourceSha256": "0d3db28ccd4ea6643a752130a435596fd99f84858912ce8287db9e6f05d59cc9",
-      "sha256": "0d3db28ccd4ea6643a752130a435596fd99f84858912ce8287db9e6f05d59cc9",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/040-POST-api_v1_frontend_event_report-4dacea8c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/040-POST-api_v1_frontend_event_report-4dacea8c.json",
-      "sourceSha256": "f63e8bc5ff922b961ccf1b8730bf35a1225d03a6d9ec09730f638e4ef49471f7",
-      "sha256": "f63e8bc5ff922b961ccf1b8730bf35a1225d03a6d9ec09730f638e4ef49471f7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/041-GET-api_v1_index_set-98b916cc.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/041-GET-api_v1_index_set-98b916cc.json",
-      "sourceSha256": "a6fed4e1487fdc92aea74f8e4d70de70472fa0e17f1e7d802aabcdff407d078e",
-      "sha256": "a6fed4e1487fdc92aea74f8e4d70de70472fa0e17f1e7d802aabcdff407d078e",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/042-POST-api_v1_index_set_desensitize_config_state-5c0055c1.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/042-POST-api_v1_index_set_desensitize_config_state-5c0055c1.json",
-      "sourceSha256": "0d2a5626bce872c3073a89f8aefe8d1e7f185853f546ef5f0759129d2ca3091e",
-      "sha256": "0d2a5626bce872c3073a89f8aefe8d1e7f185853f546ef5f0759129d2ca3091e",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/043-POST-api_v1_iam_meta_check_allowed-d361f6ae.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/043-POST-api_v1_iam_meta_check_allowed-d361f6ae.json",
-      "sourceSha256": "c771fe8515463b11c05a6049d083a4b505ed5b8a07425a9b6493c041d676e6e4",
-      "sha256": "c771fe8515463b11c05a6049d083a4b505ed5b8a07425a9b6493c041d676e6e4",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/044-POST-api_v1_frontend_event_report-e5f9e011.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/044-POST-api_v1_frontend_event_report-e5f9e011.json",
-      "sourceSha256": "72ba00bb19fddcc1b73aa091081f64b5becf611930cc838bbe5db49043d782f7",
-      "sha256": "72ba00bb19fddcc1b73aa091081f64b5becf611930cc838bbe5db49043d782f7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/045-GET-api_v1_desensitize_rule-53f0557b.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/045-GET-api_v1_desensitize_rule-53f0557b.json",
-      "sourceSha256": "67d159bc5e47430fd897262e3c338bb67a777b9e2077fd87b518220426c5f1ff",
-      "sha256": "67d159bc5e47430fd897262e3c338bb67a777b9e2077fd87b518220426c5f1ff",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/046-POST-api_v1_frontend_event_report-4ea75118.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/046-POST-api_v1_frontend_event_report-4ea75118.json",
-      "sourceSha256": "5d0e0d0f6981b7e05922c324059461ba716cce3d8b81f38e64bcedbd09faadca",
-      "sha256": "5d0e0d0f6981b7e05922c324059461ba716cce3d8b81f38e64bcedbd09faadca",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/047-GET-api_v1_log_extract_tasks-8249b19c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/047-GET-api_v1_log_extract_tasks-8249b19c.json",
-      "sourceSha256": "f3328095b67e757371f0fbd850f50b58f9709fb2e53a85761adeb4b20469e53f",
-      "sha256": "f3328095b67e757371f0fbd850f50b58f9709fb2e53a85761adeb4b20469e53f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/048-POST-api_v1_bizs_5000140_get_display_name-bdbdb302.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/048-POST-api_v1_bizs_5000140_get_display_name-bdbdb302.json",
-      "sourceSha256": "e244d9687586a43ac80c074d5a42ce1cd21a4aedbadc2da6ad926b8b048c95ea",
-      "sha256": "e244d9687586a43ac80c074d5a42ce1cd21a4aedbadc2da6ad926b8b048c95ea",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/049-GET-api_v1_log_extract_tasks_link_list-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/049-GET-api_v1_log_extract_tasks_link_list-da39a3ee.json",
-      "sourceSha256": "4782d339f8c766e20f05eb8368a407ad34350545e1114938ba6ddeacb59eb054",
-      "sha256": "4782d339f8c766e20f05eb8368a407ad34350545e1114938ba6ddeacb59eb054",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/050-POST-api_v1_frontend_event_report-9cc95330.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/050-POST-api_v1_frontend_event_report-9cc95330.json",
-      "sourceSha256": "7a58eff1556c6eb414c4685f9041c5a391ea0eec8412ef1c39f72aa6a0cece61",
-      "sha256": "7a58eff1556c6eb414c4685f9041c5a391ea0eec8412ef1c39f72aa6a0cece61",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/051-GET-api_v1_databus_data_link-da39a3ee.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/051-GET-api_v1_databus_data_link-da39a3ee.json",
-      "sourceSha256": "3a4aeed408de90ec734cdcf08a70b27d4ac2f577937e5b5227eba3c31b20c06a",
-      "sha256": "3a4aeed408de90ec734cdcf08a70b27d4ac2f577937e5b5227eba3c31b20c06a",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/052-POST-api_v1_frontend_event_report-4c30e7d8.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/052-POST-api_v1_frontend_event_report-4c30e7d8.json",
-      "sourceSha256": "e9e5e671fef543675f9de4ee69cfa7332fa74acab1d7506b62f2e7ae90625fda",
-      "sha256": "e9e5e671fef543675f9de4ee69cfa7332fa74acab1d7506b62f2e7ae90625fda",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/053-GET-api_v1_databus_data_link_get_cluster_list-9f03b717.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/053-GET-api_v1_databus_data_link_get_cluster_list-9f03b717.json",
-      "sourceSha256": "99e8c2d925457cc0761d601426c60770f83741404cce8e12f9205896f4b9722b",
-      "sha256": "99e8c2d925457cc0761d601426c60770f83741404cce8e12f9205896f4b9722b",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/054-GET-api_v1_databus_data_link_get_cluster_list-73f61211.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/054-GET-api_v1_databus_data_link_get_cluster_list-73f61211.json",
-      "sourceSha256": "ae55a5576275b12c743ba7d4b78c2a06f8393f7e56b7613a9c9155bf8eb2db1e",
-      "sha256": "ae55a5576275b12c743ba7d4b78c2a06f8393f7e56b7613a9c9155bf8eb2db1e",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/055-POST-api_v1_frontend_event_report-7a3fa0ff.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/055-POST-api_v1_frontend_event_report-7a3fa0ff.json",
-      "sourceSha256": "17f5fdb2794caec49b5588024f95bfe7e89ceb3222beabc5a5cee9efe0c361d0",
-      "sha256": "17f5fdb2794caec49b5588024f95bfe7e89ceb3222beabc5a5cee9efe0c361d0",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/056-GET-api_v1_log_extract_strategies-e4bb818c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/056-GET-api_v1_log_extract_strategies-e4bb818c.json",
-      "sourceSha256": "be6a701d755f31aad8341ca5b1996f3646826af3a320cf0cb699280ebcd27d10",
-      "sha256": "be6a701d755f31aad8341ca5b1996f3646826af3a320cf0cb699280ebcd27d10",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/057-POST-api_v1_frontend_event_report-6151b825.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/057-POST-api_v1_frontend_event_report-6151b825.json",
-      "sourceSha256": "db1e9db13ed80db0e30e78a9376ea8a16506499762f0edaf5d376dbf11f66529",
-      "sha256": "db1e9db13ed80db0e30e78a9376ea8a16506499762f0edaf5d376dbf11f66529",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/058-POST-api_v1_frontend_event_report-6a71b84c.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/058-POST-api_v1_frontend_event_report-6a71b84c.json",
-      "sourceSha256": "6ea57c8d0ee30698b0c0c35dce2807771b3fa72e09f74a96cf765bc19fb38355",
-      "sha256": "6ea57c8d0ee30698b0c0c35dce2807771b3fa72e09f74a96cf765bc19fb38355",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/059-GET-api_v1_regex_template-e65f1477.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/059-GET-api_v1_regex_template-e65f1477.json",
-      "sourceSha256": "df6d02df8cc71aae7e7c084c4af266e0064ff56b83cc7982fdde0b5f5aed969f",
-      "sha256": "df6d02df8cc71aae7e7c084c4af266e0064ff56b83cc7982fdde0b5f5aed969f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/manage-log-collection/responses/060-POST-api_v1_frontend_event_report-4a21ce7d.json",
-      "path": "architecture-chema/mock/manage-log-collection/responses/060-POST-api_v1_frontend_event_report-4a21ce7d.json",
-      "sourceSha256": "2e1610ffda8f0028d4b0cfd0232213a40363e96707932c22cd9b43aab6e4b01a",
-      "sha256": "2e1610ffda8f0028d4b0cfd0232213a40363e96707932c22cd9b43aab6e4b01a",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/manifest.json",
-      "path": "architecture-chema/mock/retrieve-16176/manifest.json",
-      "sourceSha256": "95cf9568083ba5db031e0b49c7149670b57be596f096f3324093bcfa6bb8795f",
-      "sha256": "95cf9568083ba5db031e0b49c7149670b57be596f096f3324093bcfa6bb8795f",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/001-GET-api_v1_meta_index_html_environment-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/001-GET-api_v1_meta_index_html_environment-da39a3ee.json",
-      "sourceSha256": "2a41b26f8a0dc0b3d72155c2263d2abb6fe0b37f3ade23bbb5095f53028cdfaa",
-      "sha256": "2a41b26f8a0dc0b3d72155c2263d2abb6fe0b37f3ade23bbb5095f53028cdfaa",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/002-GET-api_v1_meta_globals-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/002-GET-api_v1_meta_globals-da39a3ee.json",
-      "sourceSha256": "3b2102faada1083ec78b027e4d5f1d87ee3f6ee7afe0a611e25893fbf0264bea",
-      "sha256": "3b2102faada1083ec78b027e4d5f1d87ee3f6ee7afe0a611e25893fbf0264bea",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/003-GET-api_v1_meta_spaces_mine-cc156d9f.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/003-GET-api_v1_meta_spaces_mine-cc156d9f.json",
-      "sourceSha256": "86dde74f9e392415927681173d13ca8905a6cfb8fc664efd6b9de46717b2026d",
-      "sha256": "86dde74f9e392415927681173d13ca8905a6cfb8fc664efd6b9de46717b2026d",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/004-GET-api_v1_meta_mine-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/004-GET-api_v1_meta_mine-da39a3ee.json",
-      "sourceSha256": "d264dcbcdecb9e93c6aad917476d8a7d8ea00f4e99478cfffde48f6ea8e97bc0",
-      "sha256": "d264dcbcdecb9e93c6aad917476d8a7d8ea00f4e99478cfffde48f6ea8e97bc0",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/005-GET-api_v1_meta_menu-e65f1477.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/005-GET-api_v1_meta_menu-e65f1477.json",
-      "sourceSha256": "d1f405ea93bc8d14fa1d4a9e045cc013b19e4ac021ebce4811e498fef66c16c9",
-      "sha256": "d1f405ea93bc8d14fa1d4a9e045cc013b19e4ac021ebce4811e498fef66c16c9",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/006-GET-api_v1_meta_user_guide-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/006-GET-api_v1_meta_user_guide-da39a3ee.json",
-      "sourceSha256": "33c1a00dc051785f9776c5de76aec21d5fac63e2eb6a618238f0479526b97227",
-      "sha256": "33c1a00dc051785f9776c5de76aec21d5fac63e2eb6a618238f0479526b97227",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/007-POST-api_v1_frontend_event_report-24ef6721.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/007-POST-api_v1_frontend_event_report-24ef6721.json",
-      "sourceSha256": "b7a4b603b45d081273306d07a9801c186ad5fcc439fa54004c583f9a61847e23",
-      "sha256": "b7a4b603b45d081273306d07a9801c186ad5fcc439fa54004c583f9a61847e23",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/008-GET-api_v1_ai_assistant_session-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/008-GET-api_v1_ai_assistant_session-da39a3ee.json",
-      "sourceSha256": "8d692a36990420aeffa02cf69df1fc78fc338579fdc4240f2e728b45442d4c5b",
-      "sha256": "8d692a36990420aeffa02cf69df1fc78fc338579fdc4240f2e728b45442d4c5b",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/009-GET-api_v1_search_favorite_list_by_group-8bb57cca.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/009-GET-api_v1_search_favorite_list_by_group-8bb57cca.json",
-      "sourceSha256": "ed7107f898e1c3a9fd39ca362ba242d5b64a15c2d9aa9de25529df2321be24c7",
-      "sha256": "ed7107f898e1c3a9fd39ca362ba242d5b64a15c2d9aa9de25529df2321be24c7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/010-POST-api_v1_ai_assistant_session-2e0dddaa.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/010-POST-api_v1_ai_assistant_session-2e0dddaa.json",
-      "sourceSha256": "cff340888868bbd7131d533c812630aabbd10fdbaed09d75f4ee2543a7907364",
-      "sha256": "cff340888868bbd7131d533c812630aabbd10fdbaed09d75f4ee2543a7907364",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/011-GET-api_v1_search_index_set-c6c50918.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/011-GET-api_v1_search_index_set-c6c50918.json",
-      "sourceSha256": "ab3f13744626fcb13d2d7eb8378bcca5763787dd5a4f207b0ab40c6fddadc931",
-      "sha256": "ab3f13744626fcb13d2d7eb8378bcca5763787dd5a4f207b0ab40c6fddadc931",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/012-GET-api_v1_search_index_set_16176_export_history-76fa5024.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/012-GET-api_v1_search_index_set_16176_export_history-76fa5024.json",
-      "sourceSha256": "4d128d90daca584979624506364ca26dc80e1da4dd7268555965b30479286999",
-      "sha256": "4d128d90daca584979624506364ca26dc80e1da4dd7268555965b30479286999",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/013-GET-api_v1_search_scene_scenes-e4bb818c.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/013-GET-api_v1_search_scene_scenes-e4bb818c.json",
-      "sourceSha256": "599b4982854ee8c1d1d74a0d5998620129fb4c719a3e779ad3f5a7539a61a835",
-      "sha256": "599b4982854ee8c1d1d74a0d5998620129fb4c719a3e779ad3f5a7539a61a835",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/014-GET-api_v1_ai_assistant_session_content_content-b8ec1f8b.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/014-GET-api_v1_ai_assistant_session_content_content-b8ec1f8b.json",
-      "sourceSha256": "9639bd5d8fbd84e9df477fcbd5bf1f88a2ac10cee0b20bcaf1d6939c7f36c351",
-      "sha256": "9639bd5d8fbd84e9df477fcbd5bf1f88a2ac10cee0b20bcaf1d6939c7f36c351",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/015-GET-api_v1_ai_assistant_agent_info-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/015-GET-api_v1_ai_assistant_agent_info-da39a3ee.json",
-      "sourceSha256": "e97e2ddca01cc2b236f3d45caeb8386abff33fa745cba0f73eeb11b4a34f7ea2",
-      "sha256": "e97e2ddca01cc2b236f3d45caeb8386abff33fa745cba0f73eeb11b4a34f7ea2",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/016-POST-api_v1_alert_strategy_16176_alert_records-1c0c5864.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/016-POST-api_v1_alert_strategy_16176_alert_records-1c0c5864.json",
-      "sourceSha256": "2619d72a4f3b68f8fc02b23a75365c272b119c1a8d0ab5b670af0d21ef914cfd",
-      "sha256": "2619d72a4f3b68f8fc02b23a75365c272b119c1a8d0ab5b670af0d21ef914cfd",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/017-POST-api_v1_field_index_set_statistics_total-ddcce796.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/017-POST-api_v1_field_index_set_statistics_total-ddcce796.json",
-      "sourceSha256": "967854670651b02efa46eb77e3e478e5b82c7c101bfc1c1df82819a2d8720741",
-      "sha256": "967854670651b02efa46eb77e3e478e5b82c7c101bfc1c1df82819a2d8720741",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/018-POST-api_v1_search_index_set_16176_aggs_date_histogram-4da356f4.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/018-POST-api_v1_search_index_set_16176_aggs_date_histogram-4da356f4.json",
-      "sourceSha256": "c25d43d349fe4315e38bd1bb1a79437f1ff13f3024e4136b799e135b99c491f6",
-      "sha256": "c25d43d349fe4315e38bd1bb1a79437f1ff13f3024e4136b799e135b99c491f6",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/019-GET-api_v1_search_index_set_16176_fields-c0bdce86.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/019-GET-api_v1_search_index_set_16176_fields-c0bdce86.json",
-      "sourceSha256": "0d6f361becc8a122862ad5ec7456959f18a113c370a8152fc38b3b9ec7235f5a",
-      "sha256": "0d6f361becc8a122862ad5ec7456959f18a113c370a8152fc38b3b9ec7235f5a",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/020-POST-api_v1_alert_strategy_16176_alert_records-810427d3.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/020-POST-api_v1_alert_strategy_16176_alert_records-810427d3.json",
-      "sourceSha256": "5dce0b43d26776937c90f6b59c7edaf35cfc32655b68d9718bfcad276181af05",
-      "sha256": "5dce0b43d26776937c90f6b59c7edaf35cfc32655b68d9718bfcad276181af05",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/021-POST-api_v1_field_index_set_statistics_total-7b669f75.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/021-POST-api_v1_field_index_set_statistics_total-7b669f75.json",
-      "sourceSha256": "17184f37967b1eb27c77ea3ff0b0da9cffb81d6a437756bd117f44e1db03db48",
-      "sha256": "17184f37967b1eb27c77ea3ff0b0da9cffb81d6a437756bd117f44e1db03db48",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/022-POST-api_v1_frontend_event_report-e6722329.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/022-POST-api_v1_frontend_event_report-e6722329.json",
-      "sourceSha256": "1a6fa8267bc33a13c6a094676e2853dfae47c70dea4115d6b4b388f04d252449",
-      "sha256": "1a6fa8267bc33a13c6a094676e2853dfae47c70dea4115d6b4b388f04d252449",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/023-POST-api_v1_search_index_set_16176_aggs_date_histogram-eeadc545.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/023-POST-api_v1_search_index_set_16176_aggs_date_histogram-eeadc545.json",
-      "sourceSha256": "9e0c9169f4cfd5d729e9ce1c14df677ee186752da101dfe9da6dcf7f16b6a8e7",
-      "sha256": "9e0c9169f4cfd5d729e9ce1c14df677ee186752da101dfe9da6dcf7f16b6a8e7",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/024-POST-api_v1_search_index_set_16176_search-848df537.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/024-POST-api_v1_search_index_set_16176_search-848df537.json",
-      "sourceSha256": "b8123c1985cd1f0f20235a093cd2a1f5a3bac80d3bbda4fecb7b878c044dfa1d",
-      "sha256": "b8123c1985cd1f0f20235a093cd2a1f5a3bac80d3bbda4fecb7b878c044dfa1d",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/025-POST-api_v1_frontend_event_report-3e0ba150.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/025-POST-api_v1_frontend_event_report-3e0ba150.json",
-      "sourceSha256": "265227da06e4822ca2669888e6c5b748f73a3dfc90c857707dfd4c4f67ebd613",
-      "sha256": "265227da06e4822ca2669888e6c5b748f73a3dfc90c857707dfd4c4f67ebd613",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/026-GET-api_v1_meta_spaces_mine-da39a3ee.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/026-GET-api_v1_meta_spaces_mine-da39a3ee.json",
-      "sourceSha256": "1c37b5a73257c4ec39824bd9177d1b538a414967c4103abde52c78781bd96958",
-      "sha256": "1c37b5a73257c4ec39824bd9177d1b538a414967c4103abde52c78781bd96958",
-      "redactions": 0,
-      "status": "reference-not-executed"
-    },
-    {
-      "source": ".aafe/docs/architecture-chema/mock/retrieve-16176/responses/027-POST-api_v1_alert_strategy_16176_strategy_records-13782923.json",
-      "path": "architecture-chema/mock/retrieve-16176/responses/027-POST-api_v1_alert_strategy_16176_strategy_records-13782923.json",
-      "sourceSha256": "59c605c3127712654ab72e8e51bec131fad0b313346284fc3bea57b9f82feff8",
-      "sha256": "59c605c3127712654ab72e8e51bec131fad0b313346284fc3bea57b9f82feff8",
+      "sourceSha256": "4d7e2e8bc8f68d029123e7048a997f730a6472c50f5dbff9cad8b3ada4284107",
+      "sha256": "4d7e2e8bc8f68d029123e7048a997f730a6472c50f5dbff9cad8b3ada4284107",
       "redactions": 0,
       "status": "reference-not-executed"
     },
@@ -15691,40 +14971,40 @@
     {
       "source": ".aafe/docs/architecture-chema/工具/capture-manage-mock.mjs",
       "path": "architecture-chema/工具/capture-manage-mock.mjs",
-      "sourceSha256": "5aae67995bb83239d5151728fce52492c5c4b1ac7c21af2afe8d64c8f3ddca2f",
-      "sha256": "5aae67995bb83239d5151728fce52492c5c4b1ac7c21af2afe8d64c8f3ddca2f",
+      "sourceSha256": "6d52b253944f324b46a92df68cfb6c3d819c9ee8aeca4060c354d2d34a083dd9",
+      "sha256": "6d52b253944f324b46a92df68cfb6c3d819c9ee8aeca4060c354d2d34a083dd9",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/capture-retrieve-mock.mjs",
       "path": "architecture-chema/工具/capture-retrieve-mock.mjs",
-      "sourceSha256": "aaf940ada47b84ab2d24c83a08b2423c62f4d0814e6cb9d818a1542924aa940f",
-      "sha256": "aaf940ada47b84ab2d24c83a08b2423c62f4d0814e6cb9d818a1542924aa940f",
+      "sourceSha256": "7d2ce13b015ecfef4568e5c0a9050dbfb3746952776e62f8b1a00c34c25c4316",
+      "sha256": "7d2ce13b015ecfef4568e5c0a9050dbfb3746952776e62f8b1a00c34c25c4316",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/e2e-mock.fixture.mjs",
       "path": "architecture-chema/工具/e2e-mock.fixture.mjs",
-      "sourceSha256": "205ff6e484bb83481aeefb1a11557cd287435ccec1837036b7672f21f2be7e1f",
-      "sha256": "205ff6e484bb83481aeefb1a11557cd287435ccec1837036b7672f21f2be7e1f",
+      "sourceSha256": "3edb12d0d687df20f64c80102e278eacaf149fe6f0e1412db22b40490ef1b645",
+      "sha256": "3edb12d0d687df20f64c80102e278eacaf149fe6f0e1412db22b40490ef1b645",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/e2e-mock.mjs",
       "path": "architecture-chema/工具/e2e-mock.mjs",
-      "sourceSha256": "db7c53cb790e72183b5387d1a0bbee0d862596b59b78b4e967da170832215a3c",
-      "sha256": "db7c53cb790e72183b5387d1a0bbee0d862596b59b78b4e967da170832215a3c",
+      "sourceSha256": "fcfde97978b6f8a49d59024f88effeab449ed426ee42ea7dee4564f1d178fdbf",
+      "sha256": "fcfde97978b6f8a49d59024f88effeab449ed426ee42ea7dee4564f1d178fdbf",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/e2e-mock.spec.mjs",
       "path": "architecture-chema/工具/e2e-mock.spec.mjs",
-      "sourceSha256": "60e68ddfe7fd918e08e373720a4014b8bda6e6fa88238352c8caaf2ff1048efa",
-      "sha256": "60e68ddfe7fd918e08e373720a4014b8bda6e6fa88238352c8caaf2ff1048efa",
+      "sourceSha256": "6a4232d2f49b2a6e72fe976a31c45a906000b459f8a243182ac0a43323fc245b",
+      "sha256": "6a4232d2f49b2a6e72fe976a31c45a906000b459f8a243182ac0a43323fc245b",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -15732,16 +15012,16 @@
     {
       "source": ".aafe/docs/architecture-chema/工具/load-mock-scene.mjs",
       "path": "architecture-chema/工具/load-mock-scene.mjs",
-      "sourceSha256": "43f60060a9bb75a551ac0ea23e86d985d5232d0c472b1e7a4cfab7bfe0a17099",
-      "sha256": "43f60060a9bb75a551ac0ea23e86d985d5232d0c472b1e7a4cfab7bfe0a17099",
+      "sourceSha256": "a0cc4683300bb9f1b98203b04639e533572ff773e4aa38e47bb04750ae89a82e",
+      "sha256": "a0cc4683300bb9f1b98203b04639e533572ff773e4aa38e47bb04750ae89a82e",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/mock-base-url.mjs",
       "path": "architecture-chema/工具/mock-base-url.mjs",
-      "sourceSha256": "98eaad8653fb72a72d6801dacb3a172e9e3fc03d4a9a955db5e4540bd190f766",
-      "sha256": "98eaad8653fb72a72d6801dacb3a172e9e3fc03d4a9a955db5e4540bd190f766",
+      "sourceSha256": "383f0519c0c87c8fc643cf1ad11f8717e83faa5a345aac998574fc17c2c80b00",
+      "sha256": "383f0519c0c87c8fc643cf1ad11f8717e83faa5a345aac998574fc17c2c80b00",
       "redactions": 0,
       "status": "reference-not-executed"
     },
@@ -15756,24 +15036,24 @@
     {
       "source": ".aafe/docs/architecture-chema/工具/run-weekly-release-e2e.mjs",
       "path": "architecture-chema/工具/run-weekly-release-e2e.mjs",
-      "sourceSha256": "fade2ef4079a455dec4b45f6065e11a8d2e4e0c0231fca79d28118397c951d3b",
-      "sha256": "fade2ef4079a455dec4b45f6065e11a8d2e4e0c0231fca79d28118397c951d3b",
+      "sourceSha256": "bd742bc3ebfa1adee7dc287d52389d04b168fbd994e237571bdc8cf24c1227c2",
+      "sha256": "bd742bc3ebfa1adee7dc287d52389d04b168fbd994e237571bdc8cf24c1227c2",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/select-impact-cases.mjs",
       "path": "architecture-chema/工具/select-impact-cases.mjs",
-      "sourceSha256": "3baf465f81bee1b175ac00c7efc61313c0a92510a6bc06827decdfb6810652aa",
-      "sha256": "3baf465f81bee1b175ac00c7efc61313c0a92510a6bc06827decdfb6810652aa",
+      "sourceSha256": "46cd1ac09972c7c8cd82e59a06e84188bee9bc05456c409c3a177b8529f28575",
+      "sha256": "46cd1ac09972c7c8cd82e59a06e84188bee9bc05456c409c3a177b8529f28575",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": ".aafe/docs/architecture-chema/工具/select-mock-cases.mjs",
       "path": "architecture-chema/工具/select-mock-cases.mjs",
-      "sourceSha256": "0a075bb5f7a56da7913a94801c1eeeb3cfcf0c01e542689d72665a7f45fdeb8c",
-      "sha256": "0a075bb5f7a56da7913a94801c1eeeb3cfcf0c01e542689d72665a7f45fdeb8c",
+      "sourceSha256": "6d6f08d2d9403c18e23b75940a6245739fe6d9964ff7e119de2431af68bafe2d",
+      "sha256": "6d6f08d2d9403c18e23b75940a6245739fe6d9964ff7e119de2431af68bafe2d",
       "redactions": 0,
       "status": "reference-not-executed"
     },
@@ -17684,8 +16964,8 @@
     {
       "source": ".aafe/docs/architecture-chema/需求与方案.md",
       "path": "architecture-chema/需求与方案.md",
-      "sourceSha256": "b8887da755997f82c05369d7463d5ab5b29911f2c6894a0a2efabcb8f1cbb2ab",
-      "sha256": "b8887da755997f82c05369d7463d5ab5b29911f2c6894a0a2efabcb8f1cbb2ab",
+      "sourceSha256": "87700b92cfb7fc4e39e3f2057aa7faaa8ff99fbe23ae502fac0a126d0a43ee65",
+      "sha256": "87700b92cfb7fc4e39e3f2057aa7faaa8ff99fbe23ae502fac0a126d0a43ee65",
       "redactions": 0,
       "status": "reference-not-executed"
     },
@@ -17796,8 +17076,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-001.spec.js",
       "path": "e2e/specs/CHG-001.spec.js",
-      "sourceSha256": "de276aacd45e9882834f78e8b879323d95acfd801d2c6a836a1b6b8f73409536",
-      "sha256": "de276aacd45e9882834f78e8b879323d95acfd801d2c6a836a1b6b8f73409536",
+      "sourceSha256": "cb344a9a3bf56299e3aa28993f64ef132056c0895cfc35bcbd0d98b6615c78bf",
+      "sha256": "cb344a9a3bf56299e3aa28993f64ef132056c0895cfc35bcbd0d98b6615c78bf",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17805,8 +17085,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-002.spec.js",
       "path": "e2e/specs/CHG-002.spec.js",
-      "sourceSha256": "e20aba83ad9a0ed50465f401c97254e468a47f14df7c1e552e2bdc42b2f63a0e",
-      "sha256": "e20aba83ad9a0ed50465f401c97254e468a47f14df7c1e552e2bdc42b2f63a0e",
+      "sourceSha256": "7eb6f5d4cb297f8d1efcf979eac245bdd155b32af9b8dba3ffb067c149ecee55",
+      "sha256": "7eb6f5d4cb297f8d1efcf979eac245bdd155b32af9b8dba3ffb067c149ecee55",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17814,8 +17094,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-003.spec.js",
       "path": "e2e/specs/CHG-003.spec.js",
-      "sourceSha256": "c5cf428b4abb37a2f5b9709ea7404384722cc93e7281637cf226b20d1e2410ab",
-      "sha256": "c5cf428b4abb37a2f5b9709ea7404384722cc93e7281637cf226b20d1e2410ab",
+      "sourceSha256": "9cb86fcbbf0d47a86cdb35c8d99c5f2309772d256bbd04b7cad51050faada17f",
+      "sha256": "9cb86fcbbf0d47a86cdb35c8d99c5f2309772d256bbd04b7cad51050faada17f",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17823,8 +17103,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-004.spec.js",
       "path": "e2e/specs/CHG-004.spec.js",
-      "sourceSha256": "efba8058860327a14395c45f47dca4e97c5553d91ed711a323a68f28b7bdc0b7",
-      "sha256": "efba8058860327a14395c45f47dca4e97c5553d91ed711a323a68f28b7bdc0b7",
+      "sourceSha256": "f395fa767b92356daa35f3db639651386b177089cf646594758ad831366636e3",
+      "sha256": "f395fa767b92356daa35f3db639651386b177089cf646594758ad831366636e3",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17832,8 +17112,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-005.spec.js",
       "path": "e2e/specs/CHG-005.spec.js",
-      "sourceSha256": "2e5775603138817dd812c668213f334e7872921b017c2d301d731547130f9af8",
-      "sha256": "2e5775603138817dd812c668213f334e7872921b017c2d301d731547130f9af8",
+      "sourceSha256": "70d66a28ced83fdc46fe7e19b6a7ab46c664fc7d5c11676ee3dc497e7076c475",
+      "sha256": "70d66a28ced83fdc46fe7e19b6a7ab46c664fc7d5c11676ee3dc497e7076c475",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17841,8 +17121,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-006.spec.js",
       "path": "e2e/specs/CHG-006.spec.js",
-      "sourceSha256": "8ee6454aeec34228295083733486ea0ab0f8857df05437a58ce2944fa532cb03",
-      "sha256": "8ee6454aeec34228295083733486ea0ab0f8857df05437a58ce2944fa532cb03",
+      "sourceSha256": "e330b8e8c8567950b3c5c79acdeb19497f47190a2928af12ec9c0452ca6b77e5",
+      "sha256": "e330b8e8c8567950b3c5c79acdeb19497f47190a2928af12ec9c0452ca6b77e5",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17850,8 +17130,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-007.spec.js",
       "path": "e2e/specs/CHG-007.spec.js",
-      "sourceSha256": "a3c24779e28fae4c4805b2ad6ecb6f920d1e84e38bf9b71389f36c73e179b7ff",
-      "sha256": "a3c24779e28fae4c4805b2ad6ecb6f920d1e84e38bf9b71389f36c73e179b7ff",
+      "sourceSha256": "4dd5c0860d113dca93c9706448cf4ad4052b45c60eb48aadb2e3b02cc3ffa4c8",
+      "sha256": "4dd5c0860d113dca93c9706448cf4ad4052b45c60eb48aadb2e3b02cc3ffa4c8",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17859,8 +17139,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-008.spec.js",
       "path": "e2e/specs/CHG-008.spec.js",
-      "sourceSha256": "e64ed554f9178792e0eb31818eaf67c4041afaf24d44efe45028f20f712449a3",
-      "sha256": "e64ed554f9178792e0eb31818eaf67c4041afaf24d44efe45028f20f712449a3",
+      "sourceSha256": "54511457692ec8ddd5ff8e1bdf8840b94ddca9e88a9505aa0ddb04f371ffdb15",
+      "sha256": "54511457692ec8ddd5ff8e1bdf8840b94ddca9e88a9505aa0ddb04f371ffdb15",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17868,8 +17148,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-009.spec.js",
       "path": "e2e/specs/CHG-009.spec.js",
-      "sourceSha256": "f91ee200c40933ec2c7e344baeea78d9452ec1bed3cd3e2f49b2f5471415ade4",
-      "sha256": "f91ee200c40933ec2c7e344baeea78d9452ec1bed3cd3e2f49b2f5471415ade4",
+      "sourceSha256": "ddf59aa26520703d1b4f80d0a5156e25d24829ed7ce79551edaf4f60193e9ae6",
+      "sha256": "ddf59aa26520703d1b4f80d0a5156e25d24829ed7ce79551edaf4f60193e9ae6",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17877,8 +17157,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-010.spec.js",
       "path": "e2e/specs/CHG-010.spec.js",
-      "sourceSha256": "0038031d8bfb3c6ca7c8fe44fa4394d3b3c1b7e2b19c2648eaeb3e934c7689d9",
-      "sha256": "0038031d8bfb3c6ca7c8fe44fa4394d3b3c1b7e2b19c2648eaeb3e934c7689d9",
+      "sourceSha256": "511add44a9d4e6c18b021932e74c2f364fda657934c73186f50664227ecdd0d3",
+      "sha256": "511add44a9d4e6c18b021932e74c2f364fda657934c73186f50664227ecdd0d3",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17886,8 +17166,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-011.spec.js",
       "path": "e2e/specs/CHG-011.spec.js",
-      "sourceSha256": "d82bbabdc6b314b3c7ebaa72769236fd85dc515865c06892d482e75efa5084b8",
-      "sha256": "d82bbabdc6b314b3c7ebaa72769236fd85dc515865c06892d482e75efa5084b8",
+      "sourceSha256": "7da599a099cfb6ea8a575fb339b47d077a0eed916a545c9b55b7fe9faa1af7dd",
+      "sha256": "7da599a099cfb6ea8a575fb339b47d077a0eed916a545c9b55b7fe9faa1af7dd",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17895,8 +17175,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-012.spec.js",
       "path": "e2e/specs/CHG-012.spec.js",
-      "sourceSha256": "2ab9dce1486f8aadbb159b64d95658f4b821ff0d6dc19a6c48d9e983882a0461",
-      "sha256": "2ab9dce1486f8aadbb159b64d95658f4b821ff0d6dc19a6c48d9e983882a0461",
+      "sourceSha256": "c673a848446b407683082fc6e0f3d38b347d4fce21acc490e4189ca2329cd4fa",
+      "sha256": "c673a848446b407683082fc6e0f3d38b347d4fce21acc490e4189ca2329cd4fa",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17904,8 +17184,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-013.spec.js",
       "path": "e2e/specs/CHG-013.spec.js",
-      "sourceSha256": "cc6a456f305ab7dd4e57608d889f2edc56493ab10ed6caaec499abd5d18e1e62",
-      "sha256": "cc6a456f305ab7dd4e57608d889f2edc56493ab10ed6caaec499abd5d18e1e62",
+      "sourceSha256": "c92483b4fa53069532e2f412559d6e3aa3d54d6584b17ed485b33dcb20c0e673",
+      "sha256": "c92483b4fa53069532e2f412559d6e3aa3d54d6584b17ed485b33dcb20c0e673",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17913,8 +17193,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-014.spec.js",
       "path": "e2e/specs/CHG-014.spec.js",
-      "sourceSha256": "5879d7e159f36c93a154c99d9ea59b54843f50ef4f743dd2775380a8eee926b5",
-      "sha256": "5879d7e159f36c93a154c99d9ea59b54843f50ef4f743dd2775380a8eee926b5",
+      "sourceSha256": "b5675a18e91c895739d5ef6b8e39fc320abf3d389f644af299c1825521afb036",
+      "sha256": "b5675a18e91c895739d5ef6b8e39fc320abf3d389f644af299c1825521afb036",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17922,8 +17202,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-015.spec.js",
       "path": "e2e/specs/CHG-015.spec.js",
-      "sourceSha256": "53ead222d7ce4b87007a57d59f56dd52a7221dc8e9ce25e4724775a00fa9ec6a",
-      "sha256": "53ead222d7ce4b87007a57d59f56dd52a7221dc8e9ce25e4724775a00fa9ec6a",
+      "sourceSha256": "043b7bdabd38ee68c9235b364ca6a0dfc6f770962b5607d040709984bf4a81a7",
+      "sha256": "043b7bdabd38ee68c9235b364ca6a0dfc6f770962b5607d040709984bf4a81a7",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17931,8 +17211,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-016.spec.js",
       "path": "e2e/specs/CHG-016.spec.js",
-      "sourceSha256": "77a9005592c660a7eb7258958d90008d707eddf9481e7605e142e2b6e1b80e55",
-      "sha256": "77a9005592c660a7eb7258958d90008d707eddf9481e7605e142e2b6e1b80e55",
+      "sourceSha256": "f5ad10526f141dc741bcc9588163cd33bd203da97d6d52e18c1d5235fd370801",
+      "sha256": "f5ad10526f141dc741bcc9588163cd33bd203da97d6d52e18c1d5235fd370801",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17940,8 +17220,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-017.spec.js",
       "path": "e2e/specs/CHG-017.spec.js",
-      "sourceSha256": "cf8bf5383b9335433d0c723687f6c67d9a6d5ccdb2f84b42b0a0b81520e85e26",
-      "sha256": "cf8bf5383b9335433d0c723687f6c67d9a6d5ccdb2f84b42b0a0b81520e85e26",
+      "sourceSha256": "062616827d9d3d1a4190bb46fbe98dc34298bc813d1a5535acdf311e6e66ea50",
+      "sha256": "062616827d9d3d1a4190bb46fbe98dc34298bc813d1a5535acdf311e6e66ea50",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17949,8 +17229,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-018.spec.js",
       "path": "e2e/specs/CHG-018.spec.js",
-      "sourceSha256": "55a1b96d950d18a7cac0faf7799541658c23f6845b195ccc3698e4b189cb53d4",
-      "sha256": "55a1b96d950d18a7cac0faf7799541658c23f6845b195ccc3698e4b189cb53d4",
+      "sourceSha256": "df9f8c3c07797663365cfa95044db6cac347f98e8ac1a4aa94219cbfea70ded5",
+      "sha256": "df9f8c3c07797663365cfa95044db6cac347f98e8ac1a4aa94219cbfea70ded5",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17958,8 +17238,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-019.spec.js",
       "path": "e2e/specs/CHG-019.spec.js",
-      "sourceSha256": "32b24d314e8b97f9396a472b0e47f12d15a5f79a029973d2baa15b6780fea202",
-      "sha256": "32b24d314e8b97f9396a472b0e47f12d15a5f79a029973d2baa15b6780fea202",
+      "sourceSha256": "99df488130bea11c210493ac67f683a83462e76eadfaa57d09728ef14a23561c",
+      "sha256": "99df488130bea11c210493ac67f683a83462e76eadfaa57d09728ef14a23561c",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17967,8 +17247,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-020.spec.js",
       "path": "e2e/specs/CHG-020.spec.js",
-      "sourceSha256": "08061cd2fb20b7b33adf7b1ae98de08154b0d6d975e09d1eee877229a962ba53",
-      "sha256": "08061cd2fb20b7b33adf7b1ae98de08154b0d6d975e09d1eee877229a962ba53",
+      "sourceSha256": "7290f5171c02fbbbd05b14ba01399dbfa72a818d3aa1ceb95e99c46cdd7561ab",
+      "sha256": "7290f5171c02fbbbd05b14ba01399dbfa72a818d3aa1ceb95e99c46cdd7561ab",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17976,8 +17256,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-021.spec.js",
       "path": "e2e/specs/CHG-021.spec.js",
-      "sourceSha256": "7d80a14f9ddf20c9b3dbe7178142340ebdbb9d217aa5fe380a2755148cb6eb2c",
-      "sha256": "7d80a14f9ddf20c9b3dbe7178142340ebdbb9d217aa5fe380a2755148cb6eb2c",
+      "sourceSha256": "afe529c204594befb4638ce91761d641eb716b687cf20f1f2c642cc2794ce421",
+      "sha256": "afe529c204594befb4638ce91761d641eb716b687cf20f1f2c642cc2794ce421",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17985,8 +17265,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-022.spec.js",
       "path": "e2e/specs/CHG-022.spec.js",
-      "sourceSha256": "729c743b871e7526dd8d95433e3d706a00a665badb8b3ccdfe11f8a2f6a8865d",
-      "sha256": "729c743b871e7526dd8d95433e3d706a00a665badb8b3ccdfe11f8a2f6a8865d",
+      "sourceSha256": "09983652d9fc1021bbe3376544b4ea02ee4597c19ac794d78269a1124403a55a",
+      "sha256": "09983652d9fc1021bbe3376544b4ea02ee4597c19ac794d78269a1124403a55a",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -17994,8 +17274,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-023.spec.js",
       "path": "e2e/specs/CHG-023.spec.js",
-      "sourceSha256": "a262abe1533eb304e1d3f73ff847f6b72cf8cbb738b6ed27966a293bd952af5b",
-      "sha256": "a262abe1533eb304e1d3f73ff847f6b72cf8cbb738b6ed27966a293bd952af5b",
+      "sourceSha256": "38221a550e5dac27ed40f35a0605a3652fed519b76901f55f0c8e34ed3d13af7",
+      "sha256": "38221a550e5dac27ed40f35a0605a3652fed519b76901f55f0c8e34ed3d13af7",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18003,8 +17283,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-024.spec.js",
       "path": "e2e/specs/CHG-024.spec.js",
-      "sourceSha256": "32fb5bd6fe54e65e5d8018978ee0f1cd39088390e28cdc39c630344c0cd7c3be",
-      "sha256": "32fb5bd6fe54e65e5d8018978ee0f1cd39088390e28cdc39c630344c0cd7c3be",
+      "sourceSha256": "74bd8800cc9f96ced056ebe7e2e0f829888ec436d97cdb2ae5d98d87a13592a0",
+      "sha256": "74bd8800cc9f96ced056ebe7e2e0f829888ec436d97cdb2ae5d98d87a13592a0",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18012,8 +17292,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-025.spec.js",
       "path": "e2e/specs/CHG-025.spec.js",
-      "sourceSha256": "c9e6c955ae71273a7a58fc5f1ce968f85b3c0da3ea227443c7e29df19d37a75c",
-      "sha256": "c9e6c955ae71273a7a58fc5f1ce968f85b3c0da3ea227443c7e29df19d37a75c",
+      "sourceSha256": "a34869092b5786a23088f298f33452271f901a419a3eb100f060fcb88f4d9c98",
+      "sha256": "a34869092b5786a23088f298f33452271f901a419a3eb100f060fcb88f4d9c98",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18021,8 +17301,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-026.spec.js",
       "path": "e2e/specs/CHG-026.spec.js",
-      "sourceSha256": "4564ad9445d19631134ad9ea289d5c252aa34386a508fb2492a24c1cf40ea924",
-      "sha256": "4564ad9445d19631134ad9ea289d5c252aa34386a508fb2492a24c1cf40ea924",
+      "sourceSha256": "4ba9c2a59f46707b4d2ab3f1c57db725c97dcebf36d0d9e004d146303322ca30",
+      "sha256": "4ba9c2a59f46707b4d2ab3f1c57db725c97dcebf36d0d9e004d146303322ca30",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18030,8 +17310,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-027.spec.js",
       "path": "e2e/specs/CHG-027.spec.js",
-      "sourceSha256": "2c9f647070c71790add8eb6325fde61137ad7fb03adda662a58b336556b0ca44",
-      "sha256": "2c9f647070c71790add8eb6325fde61137ad7fb03adda662a58b336556b0ca44",
+      "sourceSha256": "b561ad70a683bb93730fcd800a863856706f27a90e95bf46e283cb75a6574cb9",
+      "sha256": "b561ad70a683bb93730fcd800a863856706f27a90e95bf46e283cb75a6574cb9",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18039,8 +17319,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-028.spec.js",
       "path": "e2e/specs/CHG-028.spec.js",
-      "sourceSha256": "5f457e6ce429c750b6c472dcb1303435470d025f198bb07e00ab67199936694f",
-      "sha256": "5f457e6ce429c750b6c472dcb1303435470d025f198bb07e00ab67199936694f",
+      "sourceSha256": "6849b12fe72993c241d63032626d588c660ee426615fd222e847d8762ad34c16",
+      "sha256": "6849b12fe72993c241d63032626d588c660ee426615fd222e847d8762ad34c16",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18048,8 +17328,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-029.spec.js",
       "path": "e2e/specs/CHG-029.spec.js",
-      "sourceSha256": "2ad7248b9b09f46fbe6965f8997a0f30761da527d9dc55975f807dc18d63bee1",
-      "sha256": "2ad7248b9b09f46fbe6965f8997a0f30761da527d9dc55975f807dc18d63bee1",
+      "sourceSha256": "14270c33e75d64f35b435e45c5e27d8fb18d620904495e9f1dd01873cf63fe36",
+      "sha256": "14270c33e75d64f35b435e45c5e27d8fb18d620904495e9f1dd01873cf63fe36",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18057,8 +17337,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-030.spec.js",
       "path": "e2e/specs/CHG-030.spec.js",
-      "sourceSha256": "885747d23f1be4d305d5a5dbfb15ebf29d4b8de19daec5114cd5cc3c2f9835aa",
-      "sha256": "885747d23f1be4d305d5a5dbfb15ebf29d4b8de19daec5114cd5cc3c2f9835aa",
+      "sourceSha256": "6f6fd4da751f7b812f7767fb5de0d018d9749491f3be20e069c85305042da825",
+      "sha256": "6f6fd4da751f7b812f7767fb5de0d018d9749491f3be20e069c85305042da825",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18066,8 +17346,8 @@
     {
       "source": ".aafe/e2e/specs/CHG-cluster-search-refresh.spec.js",
       "path": "e2e/specs/CHG-cluster-search-refresh.spec.js",
-      "sourceSha256": "575b68969056d4e52d2bf5fc123a77fe6064ab1da73fd3366c948ededa179d0e",
-      "sha256": "575b68969056d4e52d2bf5fc123a77fe6064ab1da73fd3366c948ededa179d0e",
+      "sourceSha256": "537dd066e55cc021629d53c9d25d2225e6a813b8c034655cee3e0453a9f2d2a7",
+      "sha256": "537dd066e55cc021629d53c9d25d2225e6a813b8c034655cee3e0453a9f2d2a7",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18084,8 +17364,8 @@
     {
       "source": ".aafe/e2e/specs/PR-001.spec.js",
       "path": "e2e/specs/PR-001.spec.js",
-      "sourceSha256": "7f0cf4f773fa2f6a4eaacb738bc92bfda6667f622dd73010b3e752fe3fd09188",
-      "sha256": "7f0cf4f773fa2f6a4eaacb738bc92bfda6667f622dd73010b3e752fe3fd09188",
+      "sourceSha256": "897c2df7d81835d643ae2a9f0bf1a2137baf92f6758cd2a754d1461fef4bf364",
+      "sha256": "897c2df7d81835d643ae2a9f0bf1a2137baf92f6758cd2a754d1461fef4bf364",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18093,8 +17373,8 @@
     {
       "source": ".aafe/e2e/specs/PR-002.spec.js",
       "path": "e2e/specs/PR-002.spec.js",
-      "sourceSha256": "2448cc0b4edf8d9f707f7bc4d23db0695ede1193131ffb32bce5b1a04cd6b66b",
-      "sha256": "2448cc0b4edf8d9f707f7bc4d23db0695ede1193131ffb32bce5b1a04cd6b66b",
+      "sourceSha256": "99313bd7a26944375fddf871a37bca840ab2fac2b30d75b4b27c7432cb6ce887",
+      "sha256": "99313bd7a26944375fddf871a37bca840ab2fac2b30d75b4b27c7432cb6ce887",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18102,8 +17382,8 @@
     {
       "source": ".aafe/e2e/specs/PR-003.spec.js",
       "path": "e2e/specs/PR-003.spec.js",
-      "sourceSha256": "362b5f941c0398189ac5297131e195fa44790a4b7992811f0a8a96205150e217",
-      "sha256": "362b5f941c0398189ac5297131e195fa44790a4b7992811f0a8a96205150e217",
+      "sourceSha256": "f24109719834cbc22e87b39b9f45dfd2ef90a353736d103fd627c7af098369e7",
+      "sha256": "f24109719834cbc22e87b39b9f45dfd2ef90a353736d103fd627c7af098369e7",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 0
@@ -18219,8 +17499,8 @@
     {
       "source": ".aafe/e2e/specs/space-load-recovery.spec.js",
       "path": "e2e/specs/space-load-recovery.spec.js",
-      "sourceSha256": "8dedb28187ae654d84cf559d85abf957a38a33dc0dbd0a939ae6ddf7d9ff3c77",
-      "sha256": "8dedb28187ae654d84cf559d85abf957a38a33dc0dbd0a939ae6ddf7d9ff3c77",
+      "sourceSha256": "4acef75c5a23cb1802278daed301e21fc87a618efa676710e93b3950779b2006",
+      "sha256": "4acef75c5a23cb1802278daed301e21fc87a618efa676710e93b3950779b2006",
       "redactions": 0,
       "status": "reference-not-executed",
       "skippedUnsupported": 9
@@ -18468,48 +17748,48 @@
     {
       "source": "tests/ui-ai/cases/CHG-cluster-search-refresh.yaml",
       "path": "e2e/cases/CHG-cluster-search-refresh.yaml",
-      "sourceSha256": "9d868aee89db7b50c57d05e42cb3791ec7384ce95f7c52f1acae265e2ec87e11",
-      "sha256": "9d868aee89db7b50c57d05e42cb3791ec7384ce95f7c52f1acae265e2ec87e11",
+      "sourceSha256": "df4a8b1c41e2ac24f6c78832f49a470d181ad794a1b40b4e99b72e8c762663ff",
+      "sha256": "df4a8b1c41e2ac24f6c78832f49a470d181ad794a1b40b4e99b72e8c762663ff",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": "tests/ui-ai/cases/CHG-expand-view-search.yaml",
       "path": "e2e/cases/CHG-expand-view-search.yaml",
-      "sourceSha256": "891f83ba1217dab9695d6b52f64b17b34d6e58a21034befc844415593e1bd604",
-      "sha256": "891f83ba1217dab9695d6b52f64b17b34d6e58a21034befc844415593e1bd604",
+      "sourceSha256": "5633585ba4ce89682dfa623529583b0dcc8025f3a2f20dbc0a66f51296af9f20",
+      "sha256": "5633585ba4ce89682dfa623529583b0dcc8025f3a2f20dbc0a66f51296af9f20",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": "tests/ui-ai/cases/PR-001.yaml",
       "path": "e2e/cases/PR-001.yaml",
-      "sourceSha256": "adb54af72d05bf37b26b79aa67881ee49f0c83154bb477744b9fae76fc09329a",
-      "sha256": "adb54af72d05bf37b26b79aa67881ee49f0c83154bb477744b9fae76fc09329a",
+      "sourceSha256": "f65c5e99316a17857bf23160a117d97ccbbcc36a32056f668ea44de0db088e0f",
+      "sha256": "f65c5e99316a17857bf23160a117d97ccbbcc36a32056f668ea44de0db088e0f",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": "tests/ui-ai/cases/PR-002.yaml",
       "path": "e2e/cases/PR-002.yaml",
-      "sourceSha256": "cfeb6a6f5af57ee613b1124d1f948267658906190e98714099fcd591ce2a0c3e",
-      "sha256": "cfeb6a6f5af57ee613b1124d1f948267658906190e98714099fcd591ce2a0c3e",
+      "sourceSha256": "90a5f75d69964fca05df926b902538c2db448d444a035bae36492e94976fc7e2",
+      "sha256": "90a5f75d69964fca05df926b902538c2db448d444a035bae36492e94976fc7e2",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": "tests/ui-ai/cases/PR-003.yaml",
       "path": "e2e/cases/PR-003.yaml",
-      "sourceSha256": "78e17ddd3e7048ab66f727895f13b08c0f8a703b4d31a9aea93300ffb0cf38f9",
-      "sha256": "78e17ddd3e7048ab66f727895f13b08c0f8a703b4d31a9aea93300ffb0cf38f9",
+      "sourceSha256": "68f08fbb5fd95a015d95cc958d20787f47902977729a5e3ccacfb269beb61b45",
+      "sha256": "68f08fbb5fd95a015d95cc958d20787f47902977729a5e3ccacfb269beb61b45",
       "redactions": 0,
       "status": "reference-not-executed"
     },
     {
       "source": "tests/ui-ai/cases/PR-004.yaml",
       "path": "e2e/cases/PR-004.yaml",
-      "sourceSha256": "27e12caa7ba15779ed1fea732034c557be9314cd25c814b904890ddc724adbce",
-      "sha256": "27e12caa7ba15779ed1fea732034c557be9314cd25c814b904890ddc724adbce",
+      "sourceSha256": "66cd494fc386e0c56b0316d34e5be6305edd14623f2de7ef541d676d9113d5ab",
+      "sha256": "66cd494fc386e0c56b0316d34e5be6305edd14623f2de7ef541d676d9113d5ab",
       "redactions": 0,
       "status": "reference-not-executed"
     },

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import type { CollectionMethodEnum, ShortcutCronEnum } from '../utils/collection';
+import type { CollectionMethodEnum, ProcessSelectorDisplayKindEnum, ShortcutCronEnum } from '../utils/collection';
 import type { CollectionHistoryFilters, CollectionResultSelection } from './collection-history';
 import type { CollectionResultsState } from './collection-results';
 import type { TableProps } from '@blueking/tdesign-ui';
@@ -222,6 +222,20 @@ export type ProcessSelector =
     }
   | { config: { pid_path: string }; type: 'pid_file' }
   | { config: { pids: string }; type: 'pid' };
+
+/** 进程选择配置的展示模型，仅承载结构数据，文案由组件按 kind 组装 */
+export type ProcessSelectorDisplay =
+  | { excludePattern: string; kind: typeof ProcessSelectorDisplayKindEnum.COMMAND; matchPattern: string }
+  | { groups: ProcessSelectorHostGroup[]; kind: typeof ProcessSelectorDisplayKindEnum.HOSTS }
+  | { kind: typeof ProcessSelectorDisplayKindEnum.EMPTY }
+  | { kind: typeof ProcessSelectorDisplayKindEnum.PID; pids: string }
+  | { kind: typeof ProcessSelectorDisplayKindEnum.PID_FILE; pidPath: string };
+
+export interface ProcessSelectorHostGroup {
+  hostId: number;
+  ip?: string;
+  pids: number[];
+}
 
 export interface ResourceGuardConfig {
   auto_stop_on_resource_pressure: boolean;

@@ -37,7 +37,7 @@ import {runRetrieveRowPilot} from './retrieve-row-pilot.mjs';
 const require = createRequire(new URL('../../packages/web-v3/package.json', import.meta.url));
 const {chromium, expect} = require('@playwright/test');
 const target = process.argv[2];
-if (!target || new URL(target).hostname !== 'appdev.woa.com') throw new Error('DEV_HOST_REQUIRED');
+if (!target || new URL(target).hostname !== (process.env.BKLOG_DEV_HOST || 'localhost')) throw new Error('DEV_HOST_REQUIRED');
 const rules = bindTargetContracts(JSON.parse(readFileSync(new URL('../spec/read-policy.json', import.meta.url), 'utf8')).rules, target);
 for (const rule of rules) {
   const body = readFileSync(new URL('../../packages/web-v2/src/' + rule.source.file, import.meta.url));

@@ -62,7 +62,7 @@ export function runDoctor({ startDir = packageRootFromMeta() } = {}) {
       settingsReady = false;
     }
   }
-  const requiredSceneIds = ['manage-log-collection', 'collect-bkdata-select-dialog', 'retrieve-16176'];
+  const requiredSceneIds = ['manage-log-collection', 'collect-bkdata-select-dialog', process.env.BKLOG_MOCK_SCENE || 'retrieve-default'];
   const requiredScenes = (() => {
     const mockDir = layout.mockDir;
     if (!mockDir) return { required: requiredSceneIds, missing: [...requiredSceneIds] };

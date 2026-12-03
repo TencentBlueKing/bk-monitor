@@ -111,6 +111,6 @@ node analyze-info/harness/verify-calibration.mjs
 node analyze-info/harness/run-browser-calibration.mjs
 ```
 
-浏览器访问只使用appdev.woa.com和实际监听端口。登录失败停止依赖真实页面的采集，等待用户本地更新.cookie。业务写入按端点语义阻止，不返回伪造成功响应。
+浏览器访问只使用<dev-host>和实际监听端口。登录失败停止依赖真实页面的采集，等待用户本地更新.cookie。业务写入按端点语义阻止，不返回伪造成功响应。
 
 源码图保留不能静态解析的入口和旧语法警告。源摘要、数据或工具变化后，应重建相关证据，不修改旧结果为通过。

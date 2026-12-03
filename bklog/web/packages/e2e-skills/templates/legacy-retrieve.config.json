@@ -1,12 +1,12 @@
 {
   "version": 1,
   "mode": "mock",
-  "baseURL": "http://appdev.woa.com:8011",
+  "baseURL": "http://127.0.0.1:8011",
   "cases": [
     "../assets/architecture-chema/cases/APP-001.yaml"
   ],
-  "legacyMock": "../assets/architecture-chema/mock/retrieve-16176",
-  "entryOverride": "/#/retrieve/16176?spaceUid=bkcc__5000140&bizId=5000140",
+  "legacyMock": "../assets/architecture-chema/mock/retrieve-default",
+  "entryOverride": "/#/retrieve/10001?spaceUid=bkcc__100001&bizId=100001",
   "apiPrefixes": [
     "/api/",
     "/search/",

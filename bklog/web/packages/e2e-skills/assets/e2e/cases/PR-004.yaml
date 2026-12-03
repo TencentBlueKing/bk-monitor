@@ -25,9 +25,9 @@ sources:
     ref: https://github.com/TencentBlueKing/bk-monitor/pull/12442
     section: legacy-un-authorized
   - kind: tapd
-    ref: https://tapd.woa.com/tapd_fe/10158081/story/detail/1010158081137994989
+    ref: tapd-story-1010158081137994989
 entry:
-  path: "/un-authorized?type=space&spaceUid=bkcc__63119&bkBizId=639111&indexId=137994989&page_from=retrieve"
+  path: "/un-authorized?type=space&spaceUid=bkcc__100001&bkBizId=100001&indexId=137994989&page_from=retrieve"
 preconditions:
   - type: environment
     name: AAFE_E2E_BASE_URL

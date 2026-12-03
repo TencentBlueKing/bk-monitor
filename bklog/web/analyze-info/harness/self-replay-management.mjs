@@ -40,7 +40,7 @@ const require = createRequire(new URL('../../packages/web-v3/package.json', impo
 const {chromium} = require('@playwright/test');
 const [privateInput, target, version = 'v2', baselineReport] = process.argv.slice(2);
 if (!['v2', 'v3'].includes(version)) throw new Error('TARGET_VERSION_REQUIRED');
-if (!target || new URL(target).hostname !== 'appdev.woa.com') throw new Error('DEV_HOST_REQUIRED');
+if (!target || new URL(target).hostname !== (process.env.BKLOG_DEV_HOST || 'localhost')) throw new Error('DEV_HOST_REQUIRED');
 const rules = bindTargetContracts(JSON.parse(readFileSync(new URL('../spec/read-policy.json', import.meta.url), 'utf8')).rules, target);
 const cancelContracts = bindTargetContracts(JSON.parse(readFileSync(new URL('../spec/cancel-contracts.json', import.meta.url), 'utf8')).contracts, target);
 const sourceRoot = fileURLToPath(new URL('../../packages/web-v2/src/', import.meta.url));

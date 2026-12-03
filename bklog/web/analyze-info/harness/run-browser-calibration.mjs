@@ -51,7 +51,7 @@ document.querySelectorAll('form button').forEach(b=>b.onclick=()=>document.query
 </script></body></html>`;
 let writes=0,requestCounter=0;
 const server=createServer(async(req,res)=>{
- const path=new URL(req.url,'http://appdev.woa.com').pathname;
+ const path=new URL(req.url,`http://${process.env.BKLOG_DEV_HOST || '127.0.0.1'}`).pathname;
  if(path==='/observer.mjs'){res.writeHead(200,{'Content-Type':'text/javascript'});res.end(readFileSync(new URL('./observer.mjs',import.meta.url)));return;}
  if(!path.startsWith('/api/')){res.writeHead(200,{'Content-Type':'text/html'});res.end(html);return;}
  let raw='';for await(const chunk of req)raw+=chunk;
@@ -65,7 +65,7 @@ const source={sha256:'controlled-calibration-source'},rules=['/api/read/','/api/
 const results=[];let browser;
 try{
  await new Promise((yes,no)=>{server.once('error',no);server.listen(0,'0.0.0.0',yes);});
- const base=`http://appdev.woa.com:${server.address().port}`;
+ const base=`http://${process.env.BKLOG_DEV_HOST || '127.0.0.1'}:${server.address().port}`;
  browser=await chromium.launch({headless:true,executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
  async function one(id,run){const context=await browser.newContext({viewport:{width:1440,height:900}}),page=await context.newPage(),blocks=[];try{
   await context.route('**/api/**',async route=>{const request=route.request(),decision=requestPolicy({method:request.method(),url:request.url()},rules);if(decision.decision==='ALLOW')await route.continue();else{blocks.push(decision);await route.abort('blockedbyclient');}});

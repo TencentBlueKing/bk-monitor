@@ -22,14 +22,22 @@ import path from 'node:path';
 import { parse } from 'yaml';
 import { adaptLegacyCase, loadLegacyMock } from './legacy.mjs';
 
-export const BKOP = 'https://bklog.bkop.woa.com';
+export const BKOP = process.env.BKLOG_ONLINE_ORIGIN || 'https://bklog.example.com';
+const TAPD_HOST = process.env.BKLOG_TAPD_HOST || 'tapd.example.com';
+const LOCAL_DEV_HOSTS = [
+  'localhost',
+  '127.0.0.1',
+  '[::1]',
+  ...(process.env.BKLOG_DEV_HOST ? [process.env.BKLOG_DEV_HOST] : []),
+  ...(process.env.AAFE_E2E_HOST ? [process.env.AAFE_E2E_HOST] : []),
+];
 export class ValidationError extends Error {}
 const assert = (ok, message) => { if (!ok) throw new ValidationError(message); };
 const filled = value => typeof value === 'string' && value.trim() && !/REPLACE_WITH/.test(value);
 export function onlineTarget(target) {
   assert(target && filled(target.evidence) && filled(target.scenario), 'online requires TAPD evidence and concrete scenario');
   const tapd = new URL(target.tapdUrl);
-  assert(tapd.protocol === 'https:' && tapd.hostname === 'tapd.woa.com' && /\/(story|bug)\/detail\/\d+/.test(tapd.pathname), 'invalid TAPD story/bug URL');
+  assert(tapd.protocol === 'https:' && tapd.hostname === TAPD_HOST && /\/(story|bug)\/detail\/\d+/.test(tapd.pathname), 'invalid TAPD story/bug URL');
   assert(['retrieve', 'manage'].includes(target.kind), 'target.kind must be retrieve or manage');
   let url;
   if (filled(target.url)) url = new URL(target.url);
@@ -91,7 +99,7 @@ export async function loadConfig(file) {
   assert(c.version === 1 && ['mock','online'].includes(c.mode), 'config requires version 1 and mode mock|online');
   assert(Array.isArray(c.cases) && c.cases.length, 'no cases selected');
   c.baseURL = c.mode === 'online' ? BKOP : new URL(c.baseURL).origin;
-  if (c.mode === 'mock') assert(['localhost','127.0.0.1','[::1]','appdev.woa.com'].includes(new URL(c.baseURL).hostname), 'mock target must be local');
+  if (c.mode === 'mock') assert(LOCAL_DEV_HOSTS.includes(new URL(c.baseURL).hostname), 'mock target must be local');
   c.targetURL = c.mode === 'online' ? onlineTarget(c.target) : c.baseURL;
   c.caseData = await Promise.all(c.cases.map(async f => validateCase(adaptLegacyCase(parse(await fs.readFile(path.resolve(root,f),'utf8'))))));
   assert(new Set(c.caseData.map(x=>x.id)).size === c.caseData.length, 'duplicate case id');

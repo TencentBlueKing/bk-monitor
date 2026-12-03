@@ -109,6 +109,16 @@ export default defineComponent({
      * 索引是否可选
      */
     const isSetDisabled = (id: unknown) => props.configData.indexes.some((item: { result_table_id: any; }) => item.result_table_id === id);
+    /**
+     * 同时按结果表别名与英文结果表 ID 搜索匹配
+     */
+    const filterBkdataOption = (searchWords: string, option: { label?: string; value?: string }) => {
+      const keyword = String(searchWords ?? '').trim().toLowerCase();
+      if (!keyword) return true;
+      const alias = String(option?.label ?? '');
+      const resultTableId = String(option?.value ?? '');
+      return `${alias}(${resultTableId})`.toLowerCase().includes(keyword);
+    };
 
     // 选择采集项获取字段列表
     const handleSelected = async (id: number) => {
@@ -198,6 +208,7 @@ export default defineComponent({
             required={true}
           >
             <bk-select
+              filter={filterBkdataOption}
               loading={basicLoading.value}
               value={indexName.value}
               searchable

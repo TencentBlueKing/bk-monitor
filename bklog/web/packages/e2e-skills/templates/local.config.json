@@ -1,7 +1,7 @@
 {
   "version": 1,
   "mode": "mock",
-  "baseURL": "http://appdev.woa.com:8011",
+  "baseURL": "http://127.0.0.1:8011",
   "cases": [
     "local.case.yaml"
   ],

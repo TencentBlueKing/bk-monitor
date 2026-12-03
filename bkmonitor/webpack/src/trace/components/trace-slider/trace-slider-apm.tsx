@@ -41,7 +41,7 @@ const resolveEmbedBizId = (bizId: unknown): number => {
 };
 
 /**
- * Vue2 宿主用的 Trace 侧滑适配层：把 bridge props 转成 TraceSlider，并标记嵌入态以便复制链接走 /trace/。
+ * Vue2 宿主用的 Trace 侧滑适配层：把 bridge props 转成 TraceSlider，并标记嵌入态。
  */
 export default defineComponent({
   name: 'TraceSliderApm',

@@ -64,6 +64,10 @@ export default {
   '将使用当前配置发起一次采集，原有执行计划保持不变。':
     'Start a collection using the current configuration. The existing schedule will remain unchanged.',
   '已选择 {n} 个进程': '{n} processes selected',
+  '已选择 {processCount} 个进程，分布在 {hostCount} 台主机':
+    '{processCount} processes selected across {hostCount} hosts',
+  '主机 ID：{id}（IP 暂不可用）': 'Host ID: {id} (IP unavailable)',
+  '{host}（PID: {pids}）': '{host} (PID: {pids})',
   '已选择动态下发，无需具体选择进程': 'Dynamic matching is enabled. Selecting individual processes is not required.',
   已配置动态下发: 'Dynamic matching configured',
   '开启后保存匹配条件，在每次执行时重新匹配进程，无需选择具体进程':
@@ -154,7 +158,6 @@ export default {
   /** RUM 检索表格 */
   '页面 URL': 'Page URL',
   字段分析: 'Field analysis',
-  排序: 'Sort',
   省略方式: 'Ellipsis mode',
   /** RUM 检索详情 */
   '无匹配的 Span': 'No matching spans',
@@ -310,6 +313,8 @@ export default {
     'Enable profiling and report data to analyze service performance hotspots',
   '也可以上传本地文件，无需接入应用即可开始分析':
     'You can also upload a local file and start analysis without integrating an application',
+  '也可以上传本地文件，或主动采集主机进程的性能数据':
+    'You can also upload a local file, or actively collect performance data from host processes',
   选择应用服务: 'Select Application Service',
   分析本地文件: 'Analyze Local Files',
   '已上报数据？刷新列表': 'Already reporting data? Refresh the list',
@@ -495,5 +500,5 @@ export default {
   'pprof 文件已生成，请查看浏览器下载列表': 'pprof file generated. Check your browser downloads.',
   '查看 Session': 'View Session',
   '查看 Trace': 'View Trace',
-  打开模拟页面: 'Open simulated page',
+  前往: 'Go to',
 };

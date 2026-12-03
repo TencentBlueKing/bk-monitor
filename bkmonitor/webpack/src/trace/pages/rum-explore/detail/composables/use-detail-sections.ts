@@ -26,6 +26,7 @@
 import { computed, unref } from 'vue';
 import type { MaybeRef } from 'vue';
 
+import { formatUnitValue } from '../../utils';
 import {
   CARD_GROUP_TITLE_MAP,
   CARDS_PER_ROW,
@@ -42,7 +43,6 @@ import {
 } from '../constants';
 import { getCardDescriptor, itemToCard } from '../registry/card-registry';
 import { getSpanTypeDetailConfig } from '../registry/span-type-registry';
-import { formatDuration } from '@/components/trace-view/utils/date';
 
 import type { RumRatingType } from '../../typings/enum';
 import type { IRumExtraCardBuilder } from '../registry/span-type-registry';
@@ -88,7 +88,7 @@ export function buildWaterfall(data: IRumWaterfallData, spanType: string): IRumW
       key: phase.key,
       hover: phase.hover,
       label: phase.alias || phase.key,
-      durationText: formatDuration(Number(phase.duration) || 0, '', 2, data.unit || 'us').replace(/ /g, ''),
+      durationText: formatUnitValue(Number(phase.duration), data.unit || 'us'),
       startPercent: Math.min((phase.start / total) * 100, 100),
       durationPercent: Math.max(Math.min((phase.duration / total) * 100, 100), phase.duration > 0 ? 1 : 0),
       color: WATERFALL_PHASE_COLOR[phase.key] || WATERFALL_FALLBACK_COLORS[index % WATERFALL_FALLBACK_COLORS.length],
@@ -106,7 +106,7 @@ export function buildWaterfall(data: IRumWaterfallData, spanType: string): IRumW
       percent: Math.min((marker.value / total) * 100, 100),
       value: marker.value,
       color: RATING_META[matchRating(marker.value, marker['display.rating_config'])].color,
-      valueText: formatDuration(Number(marker.value) || 0, '', 2, data.unit || 'us').replace(/ /g, ''),
+      valueText: formatUnitValue(marker.value, data.unit || 'us'),
     })),
     milestones: data.milestones
       ?.filter(item => item.value)
@@ -114,7 +114,7 @@ export function buildWaterfall(data: IRumWaterfallData, spanType: string): IRumW
         key: item.key,
         hover: item.hover,
         name: MILESTONES_KEY_MAP[item.key],
-        value: formatDuration(item.value, '', 2, data.unit || 'us').replace(/ /g, ''),
+        value: formatUnitValue(item.value, data.unit || 'us'),
       })),
   };
 }
@@ -210,7 +210,7 @@ export function useDetailSections(
             ...base,
             waterfall,
             subTitle: waterfallData.total_duration
-              ? `${t('总耗时')}：${formatDuration(Number(waterfallData.total_duration) || 0, '', 2, waterfallData.unit || 'us').replace(/ /g, '')}`
+              ? `${t('总耗时')}：${formatUnitValue(Number(waterfallData.total_duration) || 0, waterfallData.unit || 'us')}`
               : '',
             spanType: type,
           });
@@ -262,7 +262,7 @@ function buildRatingBar(data: IRumRatingBarData): IRumRatingBarVM {
    * lcp / fcp / inp / ttfb 为毫秒耗时，按 ms 自适应换算展示（如 2.5s、180ms）；
    * cls 为 0~1 的无量纲分数，原样展示，不拼时间单位
    */
-  const formatValue = (num: number) => (unit ? formatDuration(num, '', 2, 'ms') : String(num));
+  const formatValue = (num: number) => (unit ? formatUnitValue(num, unit) : String(num));
   const segments: IRumRatingSegmentVM[] = [];
   let thumbPercent = 0;
   /** 指标值可能恰好落在 0%，不能用 thumbPercent 自身判断是否已定位 */
@@ -339,8 +339,8 @@ function buildTtfbBreakdown(data: IRumWaterfallData): IRumTtfbBreakdownVM | unde
   if (!items.length) return undefined;
   const itemsTotal = items.reduce((sum, phase) => sum + (Number(phase.duration) || 0), 0);
   return {
-    itemsTotalText: formatDuration(itemsTotal, '', 2, unit).replace(/ /g, ''),
-    diffText: formatDuration(Math.abs(ttfbValue - itemsTotal), '', 2, unit).replace(/ /g, ''),
+    itemsTotalText: formatUnitValue(itemsTotal, unit),
+    diffText: formatUnitValue(Math.abs(ttfbValue - itemsTotal), unit),
   };
 }
 

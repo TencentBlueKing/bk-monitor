@@ -60,6 +60,7 @@ interface IProps {
   checked?: number;
   highlightId?: null | number | string;
   list: IListItem[];
+  loading?: boolean;
   theme?: ThemeType;
 }
 
@@ -80,6 +81,7 @@ export default class List extends Mixins(UserConfigMixin, tsc<IProps, IEvents>) 
   @Prop({ default: null, type: [Number, String] }) highlightId: null | number | string;
   /** 列表数据 */
   @Prop({ default: () => [], type: Array }) list: IListItem[];
+  @Prop({ default: false, type: Boolean }) loading: boolean;
   /** 主题 */
   @Prop({
     default: 'light',
@@ -230,6 +232,13 @@ export default class List extends Mixins(UserConfigMixin, tsc<IProps, IEvents>) 
               ))}
             </div>
           ))
+        ) : this.loading ? (
+          <div
+            class='no-data'
+            role='status'
+          >
+            {this.$t('加载中...')}
+          </div>
         ) : (
           <bk-exception
             class='no-data'
