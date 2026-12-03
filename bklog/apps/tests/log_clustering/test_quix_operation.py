@@ -452,6 +452,55 @@ class TestQuixEnableRunner(TestCase):
         self.bkfara.create_task.assert_called_once()
         save.assert_called_once()
 
+    @patch("apps.log_clustering.tasks.quix.run_quix_clustering_operation.delay")
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    @patch("apps.log_clustering.handlers.quix.operation.BaseIndexSetHandler.sync_router")
+    def test_retry_resumes_adopted_clean_and_publishes_routes(
+        self, sync_router, collector_handler, collector_get, delay
+    ):
+        self.create_clustering_config()
+        self.operation.request_snapshot.update(prepare_source=True, source_clean_saved=True)
+        self.operation.status = ClusteringOperationStatusEnum.FAILED.value
+        self.operation.step = "prepare_source"
+        self.operation.save()
+        collector_get.return_value.pk = self.operation.index_set_id
+        readback = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": True,
+            "transfer_cleanup_pending": True,
+            "source_revision": "adopted-clean",
+            "option": {},
+        }
+        self.transfer.get_log_clustering_status.side_effect = [readback, {"ready": False}, ADOPTED_STATUS]
+        self.transfer.operate_log_clustering.return_value = {"prepared": True}
+
+        index_set = LogIndexSet.objects.get(index_set_id=INDEX_SET_ID)
+        with self.captureOnCommitCallbacks(execute=True):
+            QuixClusteringHandler(index_set).retry(self.operation.operation_id)
+        delay.assert_called_once_with(self.operation.operation_id)
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.step, "register_query_routes")
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
+        collector_handler.assert_not_called()
+        self.transfer.operate_log_clustering.assert_called_once()
+        self.assertEqual(self.transfer.operate_log_clustering.call_args.args[0]["action"], "prepare_source")
+        self.bkfara.create_task.assert_called_once()
+        self.transfer.set_log_clustering_config.assert_called_once()
+
+        self.assertIsNone(self.run_operation())
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.SUCCESS.value)
+        self.assertEqual(LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID).phase, "running")
+        self.assertTrue(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).access_finished)
+        labels = [call.args[0]["data_label"] for call in self.transfer.bulk_create_or_update_log_router.call_args_list]
+        self.assertEqual(labels, ["bklog_index_set_42_clustered", "bklog_index_set_42_pattern"])
+        self.bkfara.create_task.assert_called_once()
+        self.transfer.set_log_clustering_config.assert_called_once()
+        sync_router.assert_called_once()
+
     def test_append_mode_is_forwarded_from_saved_config_on_retry(self):
         runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
         runtime.pending_config["result_mode"] = "append"
