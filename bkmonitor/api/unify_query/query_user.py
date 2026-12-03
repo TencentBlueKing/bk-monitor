@@ -35,21 +35,21 @@ def get_query_username(bk_tenant_id: str) -> str | None:
     return None
 
 
-def add_query_user_headers(headers: dict[str, str], method: str, url: str) -> None:
+def add_query_user_headers(headers: dict[str, str], method: str, url: str) -> bool:
     """用后台应用身份签发此请求的租户、账号和空间。账号与签名一起发送。"""
     app_code = getattr(settings, "APP_CODE", "")
     try:
         secret = settings.SECRET_KEY
     except ImproperlyConfigured:
         # Django 在 SECRET_KEY 为空时抛出异常，旧配置继续发送原请求。
-        return
+        return False
     if not app_code or not secret:
-        return
+        return False
 
     tenant = headers["X-Bk-Tenant-Id"]
     username = get_query_username(tenant)
     if not username:
-        return
+        return False
 
     timestamp = str(int(time.time()))
     signing_key = hmac.digest(secret.encode(), f"{SIGNATURE_DOMAIN}:{app_code}".encode(), "sha256")
@@ -71,6 +71,7 @@ def add_query_user_headers(headers: dict[str, str], method: str, url: str) -> No
     signature = hmac.digest(signing_key, "\n".join(fields).encode(), "sha256").hex()
     headers[QUERY_USERNAME_HEADER] = username
     headers[QUERY_SIGNATURE_HEADER] = f"{app_code}:{timestamp}:{signature}"
+    return True
 
 
 def strip_query_user_on_redirect(response, **kwargs):

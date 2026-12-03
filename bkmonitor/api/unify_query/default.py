@@ -17,7 +17,7 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
-from api.unify_query.query_user import QUERY_SIGNATURE_HEADER, add_query_user_headers, strip_query_user_on_redirect
+from api.unify_query.query_user import add_query_user_headers, strip_query_user_on_redirect
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -137,6 +137,7 @@ class UnifyQueryAPIResource(Resource):
         url = urljoin(get_unify_query_url(space_uid), request_path.format(**params))
 
         headers = {}
+        requests_params = {"method": self.method, "url": url, "headers": headers}
         if space_uid is None or is_global:
             # 跨业务查询
             headers["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
@@ -153,11 +154,8 @@ class UnifyQueryAPIResource(Resource):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
             # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
-                add_query_user_headers(headers, self.method, url)
-
-        requests_params = {"method": self.method, "url": url, "headers": headers}
-        if QUERY_SIGNATURE_HEADER in headers:
-            requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+                if add_query_user_headers(headers, self.method, url):
+                    requests_params["hooks"] = {"response": strip_query_user_on_redirect}
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
         elif self.method in ["GET", "HEAD", "DELETE"]:
