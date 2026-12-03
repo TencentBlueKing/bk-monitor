@@ -49,10 +49,14 @@ class HistogramNiceNumberGenerator:
         histogram_bucket_size = histogram_bucket_sizes[bucket_size_index]
 
         bucket_size = int(max(histogram_bucket_size, min_bucket_size))
-        left_x = math.floor(min_value / bucket_size) * bucket_size
-        right_x = math.ceil(max_value / bucket_size) * bucket_size
-        if right_x == max_value:
-            right_x += bucket_size
+        if isinstance(min_value, int) and isinstance(max_value, int):
+            left_x = (min_value // bucket_size) * bucket_size
+            right_x = (max_value // bucket_size + 1) * bucket_size
+        else:
+            left_x = math.floor(min_value / bucket_size) * bucket_size
+            right_x = math.ceil(max_value / bucket_size) * bucket_size
+            if right_x == max_value:
+                right_x += bucket_size
         num_buckets = int((right_x - left_x) // bucket_size)
 
         return left_x, right_x, bucket_size, num_buckets
