@@ -42,7 +42,10 @@ const ARCH = path.resolve(HERE, '..');
 const WEB = path.resolve(ARCH, '../..');
 const DEFAULT_SCENE = 'manage-log-collection';
 const DEFAULT_STORAGE = path.join(WEB, '.aafe/e2e/auth/mcp-local.json');
-const DEFAULT_QUERY = { bizId: '5000140', spaceUid: 'bkcc__5000140' };
+const DEFAULT_QUERY = {
+  bizId: process.env.BKLOG_CAPTURE_BIZ_ID || '',
+  spaceUid: process.env.BKLOG_CAPTURE_SPACE_UID || '',
+};
 const API_PREFIXES = [
   '/api/',
   '/search/',
@@ -306,6 +309,9 @@ async function main() {
   const baseUrl = resolveBaseUrl({ cliBaseUrl: args.baseUrl, config: mockConfig });
   if (!baseUrl && !args.url) {
     throw new Error('baseUrl missing: set --base-url, BKLOG_MOCK_BASE_URL, or mock/config.json');
+  }
+  if (!args.url && (!DEFAULT_QUERY.bizId || !DEFAULT_QUERY.spaceUid)) {
+    throw new Error('target URL missing: pass --url or set BKLOG_CAPTURE_BIZ_ID and BKLOG_CAPTURE_SPACE_UID');
   }
   const pageUrl =
     args.url ||

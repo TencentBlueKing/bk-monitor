@@ -32,8 +32,9 @@ const WEB = path.resolve(ARCH, '../..');
 const SELECT = path.join(HERE, 'select-impact-cases.mjs');
 const RUNNER = path.join(HERE, 'e2e-mock.mjs');
 
+const DEFAULT_RETRIEVE_SCENE = process.env.BKLOG_MOCK_SCENE || 'retrieve-default';
 const SMOKE_SCENES = [
-  { scene: 'retrieve-16176', entryIncludes: '/retrieve' },
+  { scene: DEFAULT_RETRIEVE_SCENE, entryIncludes: '/retrieve' },
   { scene: 'manage-log-collection', entryIncludes: '/manage,/template-manage' },
 ];
 
@@ -148,10 +149,10 @@ async function main() {
       const sceneDir = path.join(reportDir, 'smoke-other');
       const run = runNode(
         RUNNER,
-        [`--scene=retrieve-16176`, `--ids=${leftover.join(',')}`, `--report-dir=${sceneDir}`, ...runFlags],
+        [`--scene=${DEFAULT_RETRIEVE_SCENE}`, `--ids=${leftover.join(',')}`, `--report-dir=${sceneDir}`, ...runFlags],
         true,
       );
-      const row = { suite: 'smoke', scene: 'other→retrieve-16176', ids: leftover, cases: leftover.length, exitCode: run.status ?? 1, ok: run.status === 0 };
+      const row = { suite: 'smoke', scene: `other→${DEFAULT_RETRIEVE_SCENE}`, ids: leftover, cases: leftover.length, exitCode: run.status ?? 1, ok: run.status === 0 };
       smokeResults.push(row);
       if (!row.ok) failed += 1;
     }

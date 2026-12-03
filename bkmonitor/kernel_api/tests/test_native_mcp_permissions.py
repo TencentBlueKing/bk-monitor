@@ -3321,6 +3321,7 @@ def test_unified_resource_reuses_original_route_permission_native_first(request_
     perform = source_method(
         "kernel_api/resource/unified_mcp.py",
         "ExecuteToolResource.perform_request",
+        normalize_biz_id_arg=auth.normalize_biz_id_arg,
         get_tool_registry=registry.get_tool_registry,
         get_request=lambda **kwargs: request,
         execute_native_tool=auth.execute_native_tool,
@@ -3348,6 +3349,7 @@ def test_unified_resource_requires_and_routes_explicit_confirmation(request_fact
     perform = source_method(
         "kernel_api/resource/unified_mcp.py",
         "ExecuteToolResource.perform_request",
+        normalize_biz_id_arg=auth.normalize_biz_id_arg,
         get_tool_registry=registry.get_tool_registry,
         get_request=lambda **kwargs: request,
         Draft7Validator=Draft7Validator,
@@ -3377,6 +3379,7 @@ def test_unified_resource_preserves_exempt_space_discovery(request_factory):
     perform = source_method(
         "kernel_api/resource/unified_mcp.py",
         "ExecuteToolResource.perform_request",
+        normalize_biz_id_arg=auth.normalize_biz_id_arg,
         get_tool_registry=registry.get_tool_registry,
         get_request=lambda **kwargs: request,
         Draft7Validator=Draft7Validator,
@@ -3396,6 +3399,7 @@ def test_unified_resource_rejects_private_mcp_tool_as_unknown():
     perform = source_method(
         "kernel_api/resource/unified_mcp.py",
         "ExecuteToolResource.perform_request",
+        normalize_biz_id_arg=auth.normalize_biz_id_arg,
         get_tool_registry=registry.get_tool_registry,
         ValidationError=ValidationError,
     )
@@ -3411,6 +3415,7 @@ def test_unified_resource_cannot_reuse_legacy_checked_flag(request_factory, io):
     perform = source_method(
         "kernel_api/resource/unified_mcp.py",
         "ExecuteToolResource.perform_request",
+        normalize_biz_id_arg=auth.normalize_biz_id_arg,
         get_tool_registry=registry.get_tool_registry,
         Draft7Validator=Draft7Validator,
         ValidationError=ValidationError,
@@ -3536,6 +3541,7 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
         perform = source_method(
             "kernel_api/resource/unified_mcp.py",
             "ExecuteToolResource.perform_request",
+            normalize_biz_id_arg=auth.normalize_biz_id_arg,
             get_tool_registry=registry.get_tool_registry,
             get_request=lambda **kw: request,
             Draft7Validator=Draft7Validator,
@@ -4577,6 +4583,8 @@ def test_other_mcp_formats_cannot_select_application_authorization(direct_gatewa
 # ---- Profiling 主动采集：按 MCP 工具开发流程验收权限与资源归属 ----
 
 ACTIVE_PROFILING_SCHEDULED_AT = 1800000000000
+# 列表工具的最小参数，时间跨度在 MCP 上限内
+ACTIVE_PROFILING_LIST_ARGS = {"start_time": 1800000000, "end_time": 1800003600}
 ACTIVE_PROFILING_ARGS = {
     "get_active_profiling_execution": {
         "bk_biz_id": "2",
@@ -4745,3 +4753,85 @@ def test_active_profiling_writes_require_confirmation(active_profiling_scope, re
     with pytest.raises(ValidationError):
         auth.execute_native_tool(registry.get_tool_registry().get(tool_name), args, request_factory())
     io.dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("native_enabled", [False, True])
+def test_direct_gateway_accepts_integer_biz_id_from_standalone_schema(monkeypatch, direct_gateway, io, native_enabled):
+    """standalone 网关 Schema 的 bk_biz_id 为整数，Unified 公共 Schema 为字符串：
+    未启用原生权限时也要先转成字符串，不能按 Unified Schema 直接拒掉整数"""
+    if not native_enabled:
+        monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
+    io.monitor.iam_client.is_allowed.side_effect = None
+    io.monitor.iam_client.is_allowed.return_value = True
+
+    response, request, permission, ordinary = direct_gateway(
+        tool_name="get_active_profiling_config", args={"bk_biz_id": 2}
+    )
+
+    assert response.status_code == 200, response.content
+    io.dispatch.assert_called_once_with("get_active_profiling_config", {"bk_biz_id": "2"})
+
+
+def test_unified_resource_without_native_permission_accepts_integer_biz_id(monkeypatch, request_factory, io):
+    """unified.execute_tool 未启用原生权限的分支与原生分支一致：整数 bk_biz_id 转为字符串，bool 仍按 Schema 拒绝"""
+    monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
+    request = request_factory()
+    request.unified_mcp_permission_checked = False
+    permission = Mock()
+    perform = source_method(
+        "kernel_api/resource/unified_mcp.py",
+        "ExecuteToolResource.perform_request",
+        normalize_biz_id_arg=auth.normalize_biz_id_arg,
+        get_tool_registry=registry.get_tool_registry,
+        get_request=lambda **kwargs: request,
+        Draft7Validator=Draft7Validator,
+        ValidationError=ValidationError,
+        get_permission_client=lambda: permission,
+        execute_native_tool=auth.execute_native_tool,
+        dispatch_tool=io.dispatch,
+    )
+
+    perform(
+        NS(),
+        {
+            "tool_name": "search_active_profiling_executions",
+            "tool_args": {**ACTIVE_PROFILING_LIST_ARGS, "bk_biz_id": 2},
+        },
+    )
+
+    io.dispatch.assert_called_once_with(
+        "search_active_profiling_executions", {**ACTIVE_PROFILING_LIST_ARGS, "bk_biz_id": "2"}
+    )
+    permission.is_allowed_by_biz.assert_called_once_with(2, "using_apm_mcp", raise_exception=True)
+
+    io.dispatch.reset_mock()
+    # 只转换整数：bool、None、浮点数与容器在 Schema 阶段直接报类型错误，不会被转成 "None"、"2.0" 再往下走
+    for value in (True, None, 2.0, [2], {}):
+        with pytest.raises(ValidationError) as error:
+            perform(
+                NS(),
+                {
+                    "tool_name": "search_active_profiling_executions",
+                    "tool_args": {**ACTIVE_PROFILING_LIST_ARGS, "bk_biz_id": value},
+                },
+            )
+        assert "is not of type 'string'" in str(error.value.detail["tool_args.bk_biz_id"]), value
+    io.dispatch.assert_not_called()
+
+
+def test_normalize_biz_id_arg_only_converts_integers():
+    assert auth.normalize_biz_id_arg({"bk_biz_id": 2}) == {"bk_biz_id": "2"}
+    assert auth.normalize_biz_id_arg({"bk_biz_id": "2"}) == {"bk_biz_id": "2"}
+    assert auth.normalize_biz_id_arg({}) == {}
+    for value in (True, None, 2.0, [2], {}):
+        assert auth.normalize_biz_id_arg({"bk_biz_id": value}) == {"bk_biz_id": value}
+
+
+def test_active_profiling_status_filter_is_an_array_in_unified_schema():
+    """执行状态筛选与后端序列化器一致为数组：Unified 按 Schema 校验时接受数组、拒绝单值"""
+    tool = registry.get_tool_registry().get("search_active_profiling_host_executions")
+    validator = Draft7Validator(tool.input_schema)
+    base = {**ACTIVE_PROFILING_LIST_ARGS, "bk_biz_id": "2"}
+
+    assert not list(validator.iter_errors({**base, "filters": {"status": ["succeed", "failed"]}}))
+    assert list(validator.iter_errors({**base, "filters": {"status": "succeed"}}))
