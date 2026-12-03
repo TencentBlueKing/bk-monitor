@@ -29,6 +29,8 @@ import { Action, Mutation, getModule, Module, VuexModule } from 'vuex-module-dec
 import { join } from '@/global/utils/path';
 import store from '@/store';
 
+import { isPlatformConfigRecord, pickDocumentTitleI18n, pickShortcutIcon } from './platform-config-guard';
+
 interface II18nData {
   name: string;
 }
@@ -65,14 +67,19 @@ class PlatformConfigStore extends VuexModule {
     const bkRepoUrl = window.BK_SHARED_RES_URL;
     if (bkRepoUrl) {
       configPromise = getPlatformConfig(join(bkRepoUrl, 'bk_log_search/base.js'), initialConfig);
-    } else {
-      configPromise = getPlatformConfig(initialConfig);
+      const configData = await configPromise;
+      const favicon = pickShortcutIcon(configData);
+      if (favicon) {
+        setShortcutIcon(favicon);
+      }
+      const titleI18n = pickDocumentTitleI18n(configData);
+      if (titleI18n) {
+        setDocumentTitle(titleI18n);
+      }
+      if (isPlatformConfigRecord(configData)) {
+        this.updatePlatformConfig(configData as IPlatformConfig);
+      }
     }
-
-    const configData = await configPromise;
-    setShortcutIcon(configData.favicon);
-    setDocumentTitle(configData.i18n);
-    this.updatePlatformConfig(configData);
   }
 }
 

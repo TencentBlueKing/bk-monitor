@@ -122,6 +122,8 @@ packages/e2e-skills/assets/architecture-chema/tests/
 scripts/architecture-chema/mock/
 
 # OpenSpec drafts stay local.
+openspec/
+.env.local
 
 # Keep the cluster migration regression test reviewable without exposing local test drafts.
 !packages/web-v3/tests/
