@@ -264,8 +264,7 @@ def _clean_options(options):
 
 
 def _comparable_clean_rules(rules):
-    # BKBase 回读会把这些未设置的可选字段序列化为 null。只规整已知字段，
-    # 保留规则顺序、实际配置值以及其他字段，避免把清洗行为变化当作等价。
+    # BKBase 回读会补齐算子的协议默认值。仅在比较时去掉这些值，保留保存时的声明。
     nullable = {
         "assign": {
             "desc",
@@ -276,20 +275,18 @@ def _comparable_clean_rules(rules):
             "time_fallback",
             "time_format",
         },
-        "get": {"default"},
+        "get": {"default", "missing_strategy"},
     }
     normalized = []
     for rule in rules:
-        operator = rule["operator"]
-        optional_fields = nullable.get(operator.get("type"), ())
-        normalized.append(
-            {
-                **rule,
-                "operator": {
-                    key: value for key, value in operator.items() if value is not None or key not in optional_fields
-                },
-            }
-        )
+        operator = rule["operator"].copy()
+        operator_type = operator.get("type")
+        for key in nullable.get(operator_type, ()):
+            if operator.get(key) is None:
+                operator.pop(key, None)
+        if operator_type in {"split_str", "regex"} and operator.get("error_strategy") == "drop":
+            del operator["error_strategy"]
+        normalized.append({**rule, "operator": operator})
     return normalized
 
 

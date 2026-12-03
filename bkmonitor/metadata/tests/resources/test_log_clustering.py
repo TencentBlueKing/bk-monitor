@@ -773,7 +773,8 @@ def test_probe_resolves_databus_source_before_worker(clustering_datalink, bkbase
         GetLogClusteringStatusResource().request(params)
 
 
-def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase, mocker):
+@pytest.mark.parametrize("parser", [{"type": "split_str", "delimiter": "|"}, {"type": "regex", "regex": "(.*)"}])
+def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase, mocker, parser):
     ds = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
     models.DataSource.objects.filter(bk_data_id=ds.bk_data_id).update(created_from="bkdata")
     clustering_datalink.bk_data_id = ds.bk_data_id
@@ -827,8 +828,13 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
     assert snapshot["ready"] and not snapshot["prepared"]
     assert snapshot["result_table"]["field_list"][0]["field_name"] == "log"
     rules = [
-        {"input_id": "__raw_data", "output_id": "parsed", "operator": {"type": "get", "key_index": []}},
+        {"input_id": "__raw_data", "output_id": "parsed", "operator": parser},
         {"input_id": "parsed", "output_id": "log", "operator": {"type": "assign"}},
+        {
+            "input_id": "__raw_data",
+            "output_id": "utctime",
+            "operator": {"type": "get", "key_index": [{"type": "key", "value": "utctime"}]},
+        },
     ]
 
     request = {
@@ -850,8 +856,9 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
 
     # 补登记也应接受已配置同等规则的 Clean，保留 metadata 原有的规则表示。
     adopted_rules = copy.deepcopy(rules)
-    adopted_rules[0]["operator"]["default"] = None
+    adopted_rules[0]["operator"]["error_strategy"] = "drop"
     adopted_rules[1]["operator"].update(time_fallback=None, desc=None)
+    adopted_rules[2]["operator"].update(default=None, missing_strategy=None)
     transforms[0]["rules"] = adopted_rules
     models.ResultTableOption.objects.filter(**scope, name="enable_log_v4_data_link").delete()
     clean = get.request({**params, "inspect_rules": True})
@@ -883,14 +890,20 @@ def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase
         == rules
     )
     request.update(source_revision=current["source_revision"], source_option=current["option"])
-    for key, value in (("time_fallback", {"field": "event_time"}), ("default_value", None)):
-        operator = adopted_rules[1]["operator"]
+    for index, key, value in (
+        (0, "error_strategy", "null"),
+        (1, "time_fallback", {"field": "event_time"}),
+        (1, "default_value", None),
+        (2, "missing_strategy", "drop"),
+        (2, "missing_strategy", "default"),
+    ):
+        operator = adopted_rules[index]["operator"]
         original = operator.copy()
         operator[key] = value
         with pytest.raises(ValidationError, match="Clean rules differ"):
             OperateLogClusteringResource().request(request)
         delete.assert_not_called()
-        adopted_rules[1]["operator"] = original
+        adopted_rules[index]["operator"] = original
     delete.side_effect = RuntimeError("Consul unavailable")
     with pytest.raises(RuntimeError, match="Consul unavailable"):
         OperateLogClusteringResource().request(request)
