@@ -33,7 +33,6 @@ from rest_framework.exceptions import ValidationError
 
 from apps.api import BkDataAccessApi, NodeApi, TransferApi
 from apps.api.modules.bk_node import BKNodeApi
-from apps.api.modules.utils import get_non_bkcc_space_related_bkcc_biz_id
 from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
 from apps.decorators import user_operation_record
 from apps.exceptions import ApiError
@@ -1231,30 +1230,25 @@ class CollectorHandler:
             raise CollectorConfigDataIdNotExistException()
         return self.data.bk_data_id
 
-    def _business_namespaces(self, tenant):
-        bk_biz_id = self.data.bk_biz_id
-        if bk_biz_id < 0:
-            bk_biz_id = get_non_bkcc_space_related_bkcc_biz_id(bk_biz_id)
-        if bk_biz_id <= 0:
-            return {}
-
+    @staticmethod
+    def _user_namespaces(tenant):
         namespaces = BkDataAccessApi.list_namespaces(
             {"tenant": tenant if settings.ENABLE_MULTI_TENANT_MODE else "default"},
             bk_tenant_id=tenant,
         )
-        business_namespaces = {}
+        projects = {}
         for entry in namespaces:
-            name = entry["metadata"]["name"]
             spec = entry["spec"]
-            namespace_biz_id = spec.get("bk_biz_id", spec.get("bkBizId"))
-            if namespace_biz_id == bk_biz_id:
-                business_namespaces[name] = {"alias": spec.get("alias"), "bk_biz_id": namespace_biz_id}
-        return business_namespaces
+            projects[entry["metadata"]["name"]] = {
+                "alias": spec.get("alias"),
+                "bk_biz_id": spec.get("bk_biz_id", spec.get("bkBizId")),
+            }
+        return projects
 
     def list_authorized_namespaces(self):
         data_id = self._namespace_data_id()
         tenant = get_request_tenant_id()
-        namespaces = self._business_namespaces(tenant)
+        namespaces = self._user_namespaces(tenant)
         if not namespaces:
             return []
         registered = TransferApi.list_data_source_namespaces({"bk_data_id": data_id}, bk_tenant_id=tenant)
@@ -1272,11 +1266,14 @@ class CollectorHandler:
     def authorize_namespace(self, name):
         data_id = self._namespace_data_id()
         tenant = get_request_tenant_id()
-        namespaces = self._business_namespaces(tenant)
+        namespaces = self._user_namespaces(tenant)
         if name not in namespaces:
-            raise ValidationError(_("目标命名空间不在当前采集项关联业务的可选范围内"))
+            raise ValidationError(_("目标命名空间不在当前用户的可选项目范围内"))
+        params = {"bk_data_id": data_id, "target_namespace": name}
+        if namespaces[name]["bk_biz_id"] is not None:
+            params["bk_biz_id"] = namespaces[name]["bk_biz_id"]
         result = TransferApi.apply_data_source(
-            {"bk_data_id": data_id, "target_namespace": name, "bk_biz_id": namespaces[name]["bk_biz_id"]},
+            params,
             bk_tenant_id=tenant,
             request_cookies=False,
         )
