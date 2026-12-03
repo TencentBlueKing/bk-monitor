@@ -27,7 +27,7 @@ export { expect };
 export const test = base.extend({
   page: async ({ page }, use) => {
     const scene = await loadMockScene({
-      scene: process.env.BKLOG_MOCK_SCENE || 'retrieve-16176',
+      scene: process.env.BKLOG_MOCK_SCENE || 'retrieve-default',
       baseUrl: process.env.BKLOG_MOCK_BASE_URL,
     });
     await page.context().addCookies([{ name: 'bk_token', value: 'mock-e2e', url: scene.baseUrl }]);

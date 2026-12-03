@@ -24,7 +24,7 @@ import { installMockRoutes, loadMockScene } from './load-mock-scene.mjs';
 
 test('retrieve mock e2e without remote token', async ({ page }) => {
   const scene = await loadMockScene({
-    scene: process.env.BKLOG_MOCK_SCENE || 'retrieve-16176',
+    scene: process.env.BKLOG_MOCK_SCENE || 'retrieve-default',
     baseUrl: process.env.BKLOG_MOCK_BASE_URL,
   });
   await page.context().addCookies([
