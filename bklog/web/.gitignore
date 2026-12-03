@@ -116,3 +116,4 @@ scripts/architecture-chema/mock/
 
 # OpenSpec drafts stay local.
 openspec/
+.env.local
