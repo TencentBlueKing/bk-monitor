@@ -138,8 +138,11 @@ export default defineComponent({
     // 使用文件下载 Hook
     const { downloadFile: download } = useDownloadFile();
 
+    const allFilterOption = { text: t('全部'), value: '' };
+
     // 任务状态选项
     const taskStatuses = [
+      allFilterOption,
       { text: t('待审批'), value: TaskStatus.PENDING_APPROVAL },
       { text: t('审批通过'), value: TaskStatus.APPROVED },
       { text: t('审批拒绝'), value: TaskStatus.REJECTED },
@@ -159,6 +162,7 @@ export default defineComponent({
 
     // 任务阶段选项
     const taskScenes = [
+      allFilterOption,
       { text: t('登录后'), value: TaskScene.AFTER_LOGIN },
       { text: t('登录前'), value: TaskScene.BEFORE_LOGIN },
     ];
@@ -505,7 +509,7 @@ export default defineComponent({
               label={t('创建人')}
               prop='created_by'
               column-key='created_by'
-              filters={props.createdBys}
+              filters={[allFilterOption, ...props.createdBys]}
               filter-multiple={false}
               filter-searchable
               v-slots={creatorSlot}
