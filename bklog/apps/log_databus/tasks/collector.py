@@ -697,19 +697,14 @@ def modify_result_table(params):
     更新结果表
     """
     try:
-        TransferApi.modify_result_table(params)
-        logger.info(
-            "[modify_result_table] executed successfully, table_id->%s",
-            params["table_id"],
-        )
-    except Exception as e:  # pylint: disable=broad-except
-        logger.exception(
-            "[modify_result_table] executed failed, table_id->%s, reason: %s",
-            params["table_id"],
-            e,
-        )
-        return
+        modify_result_table_sync(params)
+    except Exception:
+        logger.exception("[modify_result_table] update failed, table_id->%s", params["table_id"])
 
+
+def modify_result_table_sync(params):
+    TransferApi.modify_result_table(params)
+    logger.info("[modify_result_table] executed successfully, table_id->%s", params["table_id"])
     try:
         md5_key = md5_sum(CACHE_KEY_CLUSTER_INFO.format(params["table_id"]))
         cache.delete(md5_key)

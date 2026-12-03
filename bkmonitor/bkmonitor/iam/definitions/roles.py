@@ -55,6 +55,8 @@ _view_space = [
     Actions.USING_ALARM_MCP,
     Actions.USING_APM_MCP,
     Actions.USING_OPERATION_MCP,
+    Actions.USING_UPTIME_CHECK_MCP,
+    Actions.USING_METRIC_COLLECTION_MCP,
 ]
 
 # ---- Manage actions on space ----
@@ -78,6 +80,9 @@ _manage_space = [
     Actions.USING_ALARM_HANDLING_MCP,
     Actions.USING_LOG_COLLECTION_MCP,
     Actions.USING_LOG_EXTRACT_MCP,
+    Actions.USING_UPTIME_CHECK_EDIT_MCP,
+    Actions.USING_METRIC_COLLECTION_EDIT_MCP,
+    Actions.USING_PROFILING_COLLECT_MCP,
 ]
 
 # ---- Sub-resource actions (by resource type) ----

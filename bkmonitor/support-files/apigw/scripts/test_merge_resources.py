@@ -108,6 +108,16 @@ def test_check_unique_operation_ids_ignores_missing_operation_id():
     check_unique_operation_ids(merged)
 
 
+def test_check_openapi_schema_types_rejects_type_list():
+    schema = {"type": "object", "properties": {"limit": {"type": ["string", "null"]}}}
+    merged = {"/mcp/a/": {"post": {"requestBody": {"content": {"application/json": {"schema": schema}}}}}}
+    with pytest.raises(ValueError, match=r"properties\.limit: OpenAPI 3\.0 schema type must be a string"):
+        merge_resources.check_openapi_schema_types(merged)
+
+    schema["properties"]["limit"] = {"type": "string", "nullable": True}
+    merge_resources.check_openapi_schema_types(merged)
+
+
 def test_alert_mcp_resource_groups_are_disjoint():
     """告警查询与处置 MCP 必须保持独立，查询资源固定为当前 12 个。"""
     query_paths = _load_paths(_ALERT_MCP_FILE)
@@ -729,11 +739,23 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
     merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
     personal_token_exports = {"export_profile_pprof"}
     enabled = set()
+    hidden_files = ("operation_mcp.yaml", "ops_mcp.yaml", "openclaw_recovering_mcp.yaml")
+    hidden_paths = {
+        path for filename in hidden_files for path in _load_paths(_RESOURCES_DIR / "internal/user" / filename)
+    }
     for path, methods in merged.items():
         for operation in methods.values():
-            config = operation["x-bk-apigateway-resource"]["authConfig"]
+            resource = operation["x-bk-apigateway-resource"]
+            config = resource["authConfig"]
+            if path in hidden_paths:
+                assert not config.get("oauth2PersonalClientEnabled")
+                assert resource["isPublic"] is False
             if not config.get("oauth2PersonalClientEnabled"):
+                if path.startswith("/mcp/"):
+                    assert resource["isPublic"] is False
                 continue
+            assert resource["isPublic"] is True
+            assert operation["tags"] == [merge_resources.PERSONAL_TOKEN_TAG]
             name = operation["operationId"]
             assert config["userVerifiedRequired"] is True
             assert config["appVerifiedRequired"] is False
@@ -759,6 +781,98 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
         *personal_token_exports,
     } <= enabled
     assert "execute_tool" not in enabled
+
+
+def test_personal_token_resources_get_generated_docs(tmp_path):
+    import shutil
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    (tmp_path / "docs/zh").mkdir(parents=True)
+    (tmp_path / "docs/zh/search_spaces.md").write_text("hand-written")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+
+    names = {
+        operation["operationId"]
+        for methods in merged.values()
+        for operation in methods.values()
+        if operation["tags"] == [merge_resources.PERSONAL_TOKEN_TAG]
+    }
+    assert {path.stem for path in (tmp_path / "docs/zh").glob("*.md")} == names
+    assert (tmp_path / "docs/zh/search_spaces.md").read_text() == "hand-written"
+
+    tree_doc = (tmp_path / "docs/zh/get_dashboard_tree_list.md").read_text()
+    assert "`GET /mcp/get_dashboard_tree_list/`" in tree_doc
+    assert "| bk_biz_id | number | 是 | Business ID 业务ID |" in tree_doc
+
+    profile_doc = (tmp_path / "docs/zh/query_graph_profile.md").read_text()
+    assert "| bk_biz_id | integer | 是 |" in profile_doc
+    assert "| app_name | string | 条件必填 |" in profile_doc
+    assert "| service_name | string | 条件必填 |" in profile_doc
+    assert "| profile_id | string | 条件必填 |" in profile_doc
+    assert "| global_query | boolean | 条件必填 |" in profile_doc
+    assert (
+        "参数组合约束（满足以下有且仅有一项）：\n"
+        "- `global_query` = `false`；必填 `app_name`、`service_name`\n"
+        "- `global_query` = `true`；必填 `global_query`、`profile_id`"
+    ) in profile_doc
+
+    extract_doc = (tmp_path / "docs/zh/list_log_extract_allowed_paths.md").read_text()
+    assert "| target_node_type | string | 条件必填 |" in extract_doc
+    assert "| ip_list[].bk_host_id | integer | 条件必填 |" in extract_doc
+    assert (
+        "`ip_list[]` 参数组合约束（至少满足以下一项）：\n"
+        "- Host ID：必填 `ip_list[].bk_host_id`\n"
+        "- IP and cloud area：必填 `ip_list[].ip`、`ip_list[].bk_cloud_id`"
+    ) in extract_doc
+
+    collector_doc = (tmp_path / "docs/zh/get_log_collector_status.md").read_text()
+    assert "| task_ids | array[string / integer] | 否 |" in collector_doc
+    assert "参数组合约束" not in collector_doc
+
+
+def test_render_resource_doc_flattens_request_body():
+    operation = {
+        "description": "demo",
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["filters"],
+                        "oneOf": [{"required": ["a"]}, {"required": ["b"]}],
+                        "properties": {
+                            "filters": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["op"],
+                                    "properties": {
+                                        "op": {"type": "string", "enum": ["eq", "ne"], "description": "a|b"}
+                                    },
+                                },
+                            },
+                            "ids": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer"}]}},
+                            "limit": {"type": "integer", "default": 10},
+                            "a": {"type": "string"},
+                            "b": {"type": "string"},
+                        },
+                    }
+                }
+            }
+        },
+    }
+
+    doc = merge_resources.render_resource_doc("/mcp/demo/", "post", operation)
+
+    assert "`POST /mcp/demo/`" in doc
+    assert "| filters | array[object] | 是 |  |" in doc
+    assert '| filters[].op | string | 是 | a\\|b 可选值：`"eq"`、`"ne"` |' in doc
+    assert "| ids | array[string / integer] | 否 |  |" in doc
+    assert "| limit | integer | 否 | 默认值：`10` |" in doc
+    assert "| a | string | 条件必填 |  |" in doc
+    assert "| b | string | 条件必填 |  |" in doc
+    assert "参数组合约束（满足以下有且仅有一项）：\n- 必填 `a`\n- 必填 `b`" in doc
 
 
 def test_shared_read_backends_move_only_mcp_resources(tmp_path):

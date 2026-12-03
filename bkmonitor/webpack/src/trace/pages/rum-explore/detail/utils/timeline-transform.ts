@@ -27,6 +27,7 @@ import dayjs from 'dayjs';
 import { hexToRgba } from 'monitor-common/utils/colorHelpers';
 
 import { SPAN_TYPE_META } from '../../constants';
+import { formatUnitValue } from '../../utils';
 import { buildWaterfall, matchRating } from '../composables/use-detail-sections';
 import {
   RATING_FALLBACK_META,
@@ -43,9 +44,8 @@ import {
 } from '../constants';
 import { RumSectionTypeEnum } from '../constants';
 import { getTimelineSpanTypeConfig } from '../registry/timeline-span-registry';
-import { formatDuration } from '@/components/trace-view/utils/date';
 
-import type { IRumTraceInfo } from '../services';
+import type { IRumTraceInfo } from '../../typings';
 import type { IRumWaterfallData } from '../typings';
 import type {
   IRumTimelineItemVM,
@@ -184,9 +184,9 @@ export function buildViewVM(
     actionCount: children.filter(child => getAttributes(recordMap.get(child.span_id)).span_type === 'action').length,
     errorCount: countSubtree(children, recordMap, item => {
       const attributes = getAttributes(item);
-      return attributes.span_type === 'error' || attributes.error === true || attributes['outcome.type'] === 'error';
+      return attributes.span_type === 'error' || attributes.error === true || item?.origin_data?.status.code === 2;
     }),
-    durationText: isValidNumber(duration) ? formatDuration(Number(duration), '', 2, 'ms') : '',
+    durationText: isValidNumber(duration) ? formatUnitValue(Number(duration), 'ms') : '',
   };
 }
 
@@ -217,7 +217,7 @@ function buildSpanVM(node: IRumTimelineNode, ctx: IRumTimelineBuildCtx, level: n
     title: origin.span_name || node.span_id,
     /** 开始时间以微秒存储，按毫秒交给 dayjs */
     timeText: isValidNumber(origin.start_time) ? dayjs.tz(Number(origin.start_time) / 1000).format('HH:mm:ss') : '--',
-    durationText: isValidNumber(origin.elapsed_time) ? formatDuration(Number(origin.elapsed_time), '', 2, 'us') : '--',
+    durationText: isValidNumber(origin.elapsed_time) ? formatUnitValue(Number(origin.elapsed_time), 'us') : '--',
     tag: {
       label: config.tagLabel?.(attributes) || meta?.label || spanType,
       icon: meta?.icon || '',
@@ -250,7 +250,7 @@ function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] 
     const meta = RATING_META[matchRating(value, vital['display.rating_config'] || [])] || RATING_FALLBACK_META;
     const unit = VITAL_METRIC_META[key]?.unit ?? 'ms';
     /** cls 为 0~1 的无量纲分数，原样展示；其余按 ms 自适应换算 */
-    const valueText = unit ? formatDuration(value, '', 2, 'ms') : String(value);
+    const valueText = unit ? formatUnitValue(value, 'ms') : String(value);
     metrics.push({
       key,
       text: `${key.toUpperCase()} ${valueText}`,
@@ -261,15 +261,18 @@ function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] 
   return metrics;
 }
 
-/** 统计子树中满足条件的节点数 */
+/** 按 span_id 去重统计子树中满足条件的节点数；后台可能把同一节点挂到多个父节点下 */
 function countSubtree(
   nodes: IRumTimelineNode[],
   recordMap: Map<string, IRumTimelineRecord>,
   predicate: (record?: IRumTimelineRecord) => boolean
 ): number {
-  return nodes.reduce(
-    (sum, node) =>
-      sum + (predicate(recordMap.get(node.span_id)) ? 1 : 0) + countSubtree(node.children ?? [], recordMap, predicate),
-    0
-  );
+  const visited = new Set<string>();
+  const count = (list: IRumTimelineNode[]): number =>
+    list.reduce((sum, node) => {
+      if (visited.has(node.span_id)) return sum;
+      visited.add(node.span_id);
+      return sum + (predicate(recordMap.get(node.span_id)) ? 1 : 0) + count(node.children ?? []);
+    }, 0);
+  return count(nodes);
 }

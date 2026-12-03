@@ -585,7 +585,11 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         if resolved_tool is not None:
             # The middleware resolved this server-owned ToolDefinition after gateway authentication.
-            tool_args = request.GET.dict() if request.method in {"GET", "HEAD"} else mcp_request_data
+            tool_args = (
+                resolved_tool.standalone_query_args(request.GET)
+                if request.method in {"GET", "HEAD"}
+                else mcp_request_data
+            )
             return self._handle_native_mcp(request, resolved_tool, tool_args)
 
         if is_unified_execute_tool:
@@ -659,8 +663,8 @@ class AuthenticationMiddleware(MiddlewareMixin):
             tool_args = (
                 mcp_request_data.get("tool_args")
                 if is_unified_execute_tool
-                else request.GET.dict()
-                if request.method == "GET"
+                else native_tool.standalone_query_args(request.GET)
+                if request.method in {"GET", "HEAD"}
                 else mcp_request_data
             )
             return self._handle_native_mcp(request, native_tool, tool_args, unified=is_unified_execute_tool)

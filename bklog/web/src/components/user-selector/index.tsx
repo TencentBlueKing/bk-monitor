@@ -29,6 +29,7 @@ import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import BkUserSelector from '@blueking/bk-user-selector/vue2';
 
+import { resolveUserWebApiRoot } from '../../views/retrieve-core/user-api-root';
 import './index.scss';
 
 export default defineComponent({
@@ -78,8 +79,12 @@ export default defineComponent({
 
     const tenantId = computed(() => store.state.userMeta.bk_tenant_id);
 
-    // 开发环境放自己的本地测试地址即可
-    const apiBaseUrl = window.BK_LOGIN_URL;
+    const apiBaseUrl = resolveUserWebApiRoot({
+      nodeEnv: process.env.NODE_ENV,
+      bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
+      bkPaasApiHost: window.BK_PAAS_API_HOST,
+      pageProtocol: window.location.protocol,
+    });
 
     watch(
       () => props.value,

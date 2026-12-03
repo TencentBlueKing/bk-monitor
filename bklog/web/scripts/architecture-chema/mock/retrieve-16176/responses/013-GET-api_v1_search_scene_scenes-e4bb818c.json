@@ -1,0 +1,320 @@
+{
+  "method": "GET",
+  "url": "/api/v1/search/scene/scenes/?bk_biz_id=5000140",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/search/scene/scenes/",
+  "search": "?bk_biz_id=5000140",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 06:17:11 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9fc1fa-111789116",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-f8f448207e85cd66ff5b184fcd3930b3-bcfcb382b34750de-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": [
+      {
+        "id": "k8s",
+        "name": "容器场景",
+        "dimensions": [
+          {
+            "key": "cluster_id",
+            "name": "BCS 集群",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne",
+              "req",
+              "nreq"
+            ],
+            "choices_type": "dynamic"
+          },
+          {
+            "key": "stream",
+            "name": "日志流类型",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "static",
+            "choices": [
+              {
+                "id": "stdout",
+                "name": "标准输出"
+              },
+              {
+                "id": "file",
+                "name": "容器文件"
+              }
+            ]
+          },
+          {
+            "key": "__ext.io_kubernetes_pod_namespace",
+            "name": "命名空间",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "__ext.io_kubernetes_workload_type",
+            "name": "工作负载类型",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "__ext.io_kubernetes_workload_name",
+            "name": "工作负载名称",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "__ext.io_kubernetes_pod",
+            "name": "Pod名称",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "__ext.container_name",
+            "name": "容器名称",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "__ext.io_kubernetes_pod_ip",
+            "name": "节点IP",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "path",
+            "name": "日志路径",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          }
+        ]
+      },
+      {
+        "id": "host",
+        "name": "主机场景",
+        "dimensions": [
+          {
+            "key": "serverIp",
+            "name": "IP地址",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "cloudId",
+            "name": "云区域",
+            "required": false,
+            "type": "integer",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "bk_host_id",
+            "name": "主机ID",
+            "required": false,
+            "type": "integer",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "path",
+            "name": "日志路径",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          }
+        ]
+      },
+      {
+        "id": "trpc",
+        "name": "TRPC 场景",
+        "dimensions": [
+          {
+            "key": "resource.server",
+            "name": "服务名",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "resource.target",
+            "name": "目标服务",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "resource.namespace",
+            "name": "命名空间",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "resource.env",
+            "name": "环境",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "trace_id",
+            "name": "Trace ID",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "severity_text",
+            "name": "日志级别",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "resource.containerName",
+            "name": "容器名称",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "resource.instance",
+            "name": "实例IP",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          },
+          {
+            "key": "attributes.line",
+            "name": "代码位置",
+            "required": false,
+            "type": "string",
+            "ops": [
+              "eq",
+              "ne"
+            ],
+            "choices_type": "free_input"
+          }
+        ]
+      }
+    ],
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T06:17:11.780Z"
+}

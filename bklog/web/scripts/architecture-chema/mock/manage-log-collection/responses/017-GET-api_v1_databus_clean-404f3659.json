@@ -1,0 +1,231 @@
+{
+  "method": "GET",
+  "url": "/api/v1/databus/clean/?keyword=&etl_config=&bk_biz_id=5000140&page=1&pagesize=10",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/databus/clean/",
+  "search": "?keyword=&etl_config=&bk_biz_id=5000140&page=1&pagesize=10",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 08:13:43 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9jhw38-100602946",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, POST, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-8eea02be24b72bbe3c1c1b7d721949d4-9011f137c7e70538-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "total": 54,
+      "list": [
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1579221,
+          "collector_config_name": "容器日志采集示例",
+          "result_table_id": "5000140_bklog_container_log_demo",
+          "collector_config_id": 10388,
+          "etl_config": "bk_log_delimiter",
+          "bkdata_auth_url": null,
+          "index_set_id": 16176,
+          "updated_by": "jayjhwu",
+          "updated_at": "2026-09-11 15:32:24+0800",
+          "is_active": true,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1579687,
+          "collector_config_name": "主机采集示例",
+          "result_table_id": "5000140_bklog_host_collect_demo",
+          "collector_config_id": 10663,
+          "etl_config": "bk_log_delimiter",
+          "bkdata_auth_url": null,
+          "index_set_id": 16462,
+          "updated_by": "v_czezcheng",
+          "updated_at": "2026-09-04 17:50:01+0800",
+          "is_active": true,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1603727,
+          "collector_config_name": "agent-test-normal",
+          "result_table_id": "5000140_bklog_agent_test_normal",
+          "collector_config_id": 31053,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 39098,
+          "updated_by": "yuxiaogao",
+          "updated_at": "2026-08-28 16:44:37+0800",
+          "is_active": true,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1603531,
+          "collector_config_name": "agent-test-agentlens",
+          "result_table_id": "5000140_bklog_agent_test_agentlens",
+          "collector_config_id": 30885,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 38898,
+          "updated_by": "admin",
+          "updated_at": "2026-08-11 03:30:16+0800",
+          "is_active": true,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1603532,
+          "collector_config_name": "agent-test-galileo",
+          "result_table_id": "5000140_bklog_agent_test_galileo",
+          "collector_config_id": 30886,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 38899,
+          "updated_by": "admin",
+          "updated_at": "2026-08-11 03:30:08+0800",
+          "is_active": true,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1602835,
+          "collector_config_name": "trpc_agent_test_galileo",
+          "result_table_id": "5000140_bklog_trpc_agent_test_galileo",
+          "collector_config_id": 30411,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 38178,
+          "updated_by": "admin",
+          "updated_at": "2026-08-10 12:03:22+0800",
+          "is_active": false,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1602750,
+          "collector_config_name": "trpc_agent_gopy_test",
+          "result_table_id": "5000140_bklog_trpc_agent_gopy_test",
+          "collector_config_id": 30343,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 38098,
+          "updated_by": "admin",
+          "updated_at": "2026-08-10 12:03:19+0800",
+          "is_active": false,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1603417,
+          "collector_config_name": "agentlens_test",
+          "result_table_id": "5000140_bklog_agentlens_test",
+          "collector_config_id": 30783,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 38780,
+          "updated_by": "admin",
+          "updated_at": "2026-08-10 12:03:18+0800",
+          "is_active": false,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1602756,
+          "collector_config_name": "tracehelloworld",
+          "result_table_id": "5000140_bklog_tracehelloworld",
+          "collector_config_id": 30348,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 38104,
+          "updated_by": "admin",
+          "updated_at": "2026-07-21 03:30:07+0800",
+          "is_active": true,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        },
+        {
+          "space_uid": "bkcc__5000140",
+          "bk_data_id": 1602629,
+          "collector_config_name": "trpc_agent_test",
+          "result_table_id": "5000140_bklog_trpc_agent_test",
+          "collector_config_id": 30237,
+          "etl_config": "bk_log_json",
+          "bkdata_auth_url": null,
+          "index_set_id": 37982,
+          "updated_by": "admin",
+          "updated_at": "2026-07-20 20:21:45+0800",
+          "is_active": false,
+          "permission": {
+            "search_log_v2": true,
+            "view_collection_v2": true,
+            "manage_collection_v2": true
+          }
+        }
+      ]
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T08:13:43.232Z"
+}

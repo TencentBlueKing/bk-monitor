@@ -36,7 +36,7 @@ import { mergeWhereList } from '../../../components/retrieval-filter/utils';
 import { intTimestampStr } from '../../../components/time-range/utils';
 import { useRumExploreStore } from '../../../store/modules/rum-explore';
 import { tryURLDecode, tryURLDecodeParse } from '../../trace-explore/utils';
-import { RumModeEnum } from '../constants';
+import { type RumEllipsisModeType, RumModeEnum } from '../constants';
 import { generateQueryString } from '../services/rum-search';
 
 import type { IWhereItem } from '../../../components/retrieval-filter/typing';
@@ -44,6 +44,7 @@ import type { TimeRangeType } from '../../../components/time-range/utils';
 import type { IRumCommonParams, IRumFilter, RumModeType } from '../typings';
 
 interface IUseRumQueryOptions {
+  ellipsisMode: Readonly<Ref<RumEllipsisModeType>>;
   /** 由快捷筛选等区域附加的查询条件，与检索条件区的条件合并后一起下发 */
   extraFilters: Ref<IRumFilter[]>;
 }
@@ -56,12 +57,14 @@ const EMPTY_COMMON_PARAMS: IRumCommonParams = {
 };
 
 /**
- * 检索条件状态与查询触发。
+ * @description 管理检索条件、查询触发及 URL 同步。
  *
- * commonParams 只在 handleQuery 时整体替换，用户在检索框里编辑条件不会立刻打接口；
- * 同时把可复现的查询状态同步到 URL，方便刷新和分享。
+ * commonParams 只在 handleQuery 时整体替换，编辑检索条件不会立即发起查询。
+ * 可复现的查询状态会同步到 URL，方便刷新和分享。
+ * @param options 检索依赖的附加筛选条件和当前展示省略方式
+ * @returns 检索状态、查询操作和 URL 同步方法
  */
-export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
+export const useRumQuery = ({ extraFilters, ellipsisMode }: IUseRumQueryOptions) => {
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
@@ -87,6 +90,11 @@ export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
    * 只在用户改当前 tab 上已有字段时增删；目标 tab 没有的 key 不参与检索，但留在这里。
    */
   const residentValueCache = shallowRef<Record<string, IWhereItem>>({});
+  /**
+   * Session / View / Span 共用的检索条件缓存（UI 模式 where）。
+   * 切 tab 时按目标 tab 的可检索字段过滤生效；目标 tab 没有的 key 不参与检索，但留在这里。
+   */
+  const whereValueCache = shallowRef<IWhereItem[]>([]);
 
   function buildFilters(): IRumFilter[] {
     const merged = mergeWhereList(where.value || [], commonWhere.value || []) as IRumFilter[];
@@ -129,6 +137,7 @@ export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
       commonWhere: encodeURIComponent(JSON.stringify(commonWhere.value)),
       queryString: encodeURIComponent(queryString.value),
       showResidentBtn: `${showResidentBtn.value}`,
+      ellipsisMode: ellipsisMode.value,
       // 记录用户意图而非当前生效值，避免把回落的 default_sort 固化成显式排序
       sortBy: encodeURIComponent(JSON.stringify(store.userSort)),
       ...pickDetailQuery(),
@@ -178,6 +187,7 @@ export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
     });
     filterMode.value = (query.filterMode as EMode) || EMode.ui;
     where.value = tryURLDecodeParse<IWhereItem[]>(query.where, []);
+    whereValueCache.value = cloneWhereList(where.value);
     commonWhere.value = tryURLDecodeParse<IWhereItem[]>(query.commonWhere, []);
     residentValueCache.value = buildResidentValueCache(commonWhere.value);
     queryString.value = tryURLDecode(query.queryString);
@@ -194,6 +204,7 @@ export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
     commonWhere.value = [];
     queryString.value = '';
     residentValueCache.value = {};
+    whereValueCache.value = [];
     handleQuery();
   }
 
@@ -211,6 +222,24 @@ export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
       if (residentKeySet.has(key) && !nextKeys.has(key)) delete cache[key];
     }
     residentValueCache.value = cache;
+  }
+
+  /** 用当前 tab 的可检索字段把生效条件写回共用缓存：这些字段以当前值为准，其它字段保留。 */
+  function saveWhereValueCache(fieldKeys: string[]) {
+    const keySet = new Set(fieldKeys);
+    const nextKeys = new Set((where.value || []).map(item => item?.key));
+    const kept = whereValueCache.value.filter(item => !keySet.has(item.key) && !nextKeys.has(item.key));
+    whereValueCache.value = [...kept, ...cloneWhereList(where.value)];
+  }
+
+  /** 按目标 tab 的可检索字段取出缓存条件；没有的 key 不返回，缓存本身不动。 */
+  function projectWhere(fieldKeys: string[]) {
+    const keySet = new Set(fieldKeys);
+    return whereValueCache.value.filter(item => keySet.has(item.key)).map(item => cloneResidentWhereItem(item));
+  }
+
+  function clearWhereValueCache() {
+    whereValueCache.value = [];
   }
 
   /** 按目标 tab 的常驻字段顺序取出缓存；没有的 key 不返回，缓存本身不动。 */
@@ -361,8 +390,11 @@ export function useRumQuery({ extraFilters }: IUseRumQueryOptions) {
     clearResidentValueCache,
     snapshotResidentValueCache,
     restoreResidentValueCache,
+    saveWhereValueCache,
+    projectWhere,
+    clearWhereValueCache,
   };
-}
+};
 
 function buildResidentValueCache(items: IWhereItem[]) {
   const cache: Record<string, IWhereItem> = {};
@@ -380,4 +412,8 @@ function cloneResidentWhereItem(item: IWhereItem): IWhereItem {
     value: Array.isArray(item.value) ? [...item.value] : [],
     ...(item.options ? { options: { ...item.options } } : {}),
   };
+}
+
+function cloneWhereList(items: IWhereItem[]): IWhereItem[] {
+  return (Array.isArray(items) ? items : []).map(item => cloneResidentWhereItem(item));
 }

@@ -1,0 +1,66 @@
+{
+  "method": "GET",
+  "url": "/api/v1/meta/user_guide/",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/meta/user_guide/",
+  "search": "",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 06:17:10 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9fc0dl-130411677",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-fcb82d8a05d246634af71bb59409f425-7d31dcc70627b353-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "default": {
+        "step_list": [
+          {
+            "title": "业务选择框",
+            "target": "#bizSelectorGuide",
+            "content": "业务选择框的位置全部换到左侧导航"
+          },
+          {
+            "title": "管理能力增强",
+            "target": "#manageMenuGuide",
+            "content": "日志提取任务挪到管理；增加数据存储、使用等状态管理"
+          }
+        ],
+        "current_step": 0
+      },
+      "function_guide": {
+        "search_favorite": false
+      }
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T06:17:10.656Z"
+}

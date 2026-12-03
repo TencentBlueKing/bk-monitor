@@ -1,0 +1,2722 @@
+{
+  "method": "GET",
+  "url": "/api/v1/search/index_set/16176/fields/?start_time=1789884129114&end_time=1789885029115&is_realtime=True",
+  "origin": "{{baseUrl}}",
+  "pathname": "/api/v1/search/index_set/16176/fields/",
+  "search": "?start_time=1789884129114&end_time=1789885029115&is_realtime=True",
+  "status": 200,
+  "ok": true,
+  "resourceType": "xhr",
+  "headers": {
+    "content-encoding": "gzip",
+    "x-forwarded-for": "9.146.100.179,11.176.19.106",
+    "x-content-type-options": "nosniff",
+    "x-proxy-by": "AIO-Forward",
+    "date": "Sun, 20 Sep 2026 06:17:13 GMT",
+    "content-type": "application/json",
+    "vary": "Accept-Encoding, Origin, Accept-Language, Cookie",
+    "transfer-encoding": "chunked",
+    "cross-origin-opener-policy": "same-origin",
+    "x-rio-seq": "mu9fc2go-125548229",
+    "connection": "close",
+    "referrer-policy": "same-origin",
+    "allow": "GET, HEAD, OPTIONS",
+    "access-control-allow-origin": "*",
+    "content-language": "zh-cn",
+    "x-powered-by": "Express"
+  },
+  "request": {
+    "headers": {
+      "traceparent": "00-1a97d66a92bb52a01b0ebaa2b418e9ea-844b7f97158aabe6-01",
+      "referer": "{{baseUrl}}",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.7922.34 Safari/537.36",
+      "accept": "application/json, text/plain, */*",
+      "x-bk-space-uid": "bkcc__5000140",
+      "x-bklog-timezone": "Asia/Shanghai"
+    },
+    "body": null
+  },
+  "body": {
+    "result": true,
+    "data": {
+      "fields": [
+        {
+          "field_type": "date",
+          "field_name": "time",
+          "field_alias": "数据上报时间",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "timestamp",
+          "origin_field": "time",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "<",
+              "label": "<",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "<=",
+              "label": "<=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">",
+              "label": ">",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">=",
+              "label": ">=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "数据上报时间",
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.bk_bcs_cluster_id",
+          "field_alias": "",
+          "query_alias": "cId2",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.bkms-system",
+          "field_alias": "",
+          "query_alias": "cSys",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.container_id",
+          "field_alias": "",
+          "query_alias": "ccss",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.container_image",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.container_name",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.io_kubernetes_pod",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.io_kubernetes_pod_ip",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.io_kubernetes_pod_namespace",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.io_kubernetes_pod_uid",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.io_kubernetes_workload_name",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.io_kubernetes_workload_type",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.app",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.app_kubernetes_io_bk_component",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.app_kubernetes_io_component",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.bcs_cluster_reporter",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.chart",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.controller_revision_hash",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.controller_uid",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.heritage",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.io_tencent_bcs_clusterid",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.io_tencent_bcs_controller_name",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.io_tencent_bcs_controller_type",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.io_tencent_bcs_namespace",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.io_tencent_paas_projectid",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.io_tencent_paas_source_type",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.jobLabel",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.job_name",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.pod_template_generation",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.pod_template_hash",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.release",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.statefulset_kubernetes_io_pod_name",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__ext.labels.test_yaml",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__ext",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "boolean",
+          "field_name": "__parse_failure",
+          "field_alias": "清洗失败标记",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "__parse_failure",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "is true",
+              "label": "is true",
+              "placeholder": "字段为true"
+            },
+            {
+              "operator": "is false",
+              "label": "is false",
+              "placeholder": "字段为false"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "清洗失败标记",
+          "is_built_in": true
+        },
+        {
+          "field_type": "integer",
+          "field_name": "bk_host_id",
+          "field_alias": "主机ID",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "bk_host_id",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "<",
+              "label": "<",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "<=",
+              "label": "<=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">",
+              "label": ">",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">=",
+              "label": ">=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "主机ID",
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "cid",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "cid",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": "",
+          "metadata_type": "path",
+          "is_built_in": false
+        },
+        {
+          "field_type": "integer",
+          "field_name": "cloudId",
+          "field_alias": "云区域ID",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "cloudId",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "<",
+              "label": "<",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "<=",
+              "label": "<=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">",
+              "label": ">",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">=",
+              "label": ">=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "云区域ID",
+          "is_built_in": true
+        },
+        {
+          "field_type": "integer",
+          "field_name": "iterationIndex",
+          "field_alias": "迭代ID",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "iterationIndex",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "<",
+              "label": "<",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "<=",
+              "label": "<=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">",
+              "label": ">",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">=",
+              "label": ">=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "迭代ID",
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "level",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": true,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "level",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": "",
+          "is_built_in": false
+        },
+        {
+          "field_type": "text",
+          "field_name": "log",
+          "field_alias": "original_text",
+          "query_alias": "",
+          "is_display": true,
+          "is_editable": true,
+          "tag": "metric",
+          "origin_field": "log",
+          "es_doc_values": false,
+          "is_analyzed": true,
+          "field_operator": [
+            {
+              "operator": "contains match phrase",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "not contains match phrase",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "@&()='\",;:<>[]{}/ \n\t\r\\",
+          "description": "original_text",
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "logtime",
+          "field_alias": "",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "metric",
+          "origin_field": "logtime",
+          "es_doc_values": false,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": "",
+          "is_time": true,
+          "field_time_zone": 8,
+          "field_time_format": "yyyy-MM-dd HH:mm:ss.SSS",
+          "is_built_in": false
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "path",
+          "field_alias": "日志路径",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "path",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": "日志路径",
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "serverIp",
+          "field_alias": "ip",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "serverIp",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "is_case_sensitive": true,
+          "tokenize_on_chars": "",
+          "description": "ip",
+          "is_built_in": true
+        },
+        {
+          "field_type": "keyword",
+          "field_name": "__dist_05",
+          "field_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "=~"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔",
+              "wildcard_operator": "!=~"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            },
+            {
+              "operator": "contains",
+              "label": "包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "not contains",
+              "label": "不包含",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            }
+          ],
+          "description": null,
+          "is_built_in": true
+        },
+        {
+          "field_type": "__virtual__",
+          "field_name": "__module__",
+          "field_alias": "模块",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "es_doc_values": false,
+          "is_analyzed": false,
+          "description": null,
+          "is_built_in": false
+        },
+        {
+          "field_type": "__virtual__",
+          "field_name": "__set__",
+          "field_alias": "集群",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "es_doc_values": false,
+          "is_analyzed": false,
+          "description": null,
+          "is_built_in": false
+        },
+        {
+          "field_type": "__virtual__",
+          "field_name": "__ipv6__",
+          "field_alias": "IPv6",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "es_doc_values": false,
+          "is_analyzed": false,
+          "description": null,
+          "is_built_in": false
+        },
+        {
+          "field_type": "__virtual__",
+          "field_name": "__bcs_cluster_name__",
+          "field_alias": "BCS 集群名称",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "es_doc_values": false,
+          "is_analyzed": false,
+          "description": null,
+          "is_built_in": false
+        },
+        {
+          "field_type": "date",
+          "field_name": "dtEventTimeStamp",
+          "field_alias": "数据时间",
+          "query_alias": "",
+          "is_display": true,
+          "is_editable": true,
+          "tag": "timestamp",
+          "origin_field": "dtEventTimeStamp",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "<",
+              "label": "<",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "<=",
+              "label": "<=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">",
+              "label": ">",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">=",
+              "label": ">=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "数据时间",
+          "is_built_in": true
+        },
+        {
+          "field_type": "long",
+          "field_name": "gseIndex",
+          "field_alias": "gse索引",
+          "query_alias": "",
+          "is_display": false,
+          "is_editable": true,
+          "tag": "dimension",
+          "origin_field": "gseIndex",
+          "es_doc_values": true,
+          "is_analyzed": false,
+          "field_operator": [
+            {
+              "operator": "=",
+              "label": "=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "!=",
+              "label": "!=",
+              "placeholder": "请选择或直接输入，Enter分隔"
+            },
+            {
+              "operator": "<",
+              "label": "<",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "<=",
+              "label": "<=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">",
+              "label": ">",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": ">=",
+              "label": ">=",
+              "placeholder": "请选择或直接输入"
+            },
+            {
+              "operator": "exists",
+              "label": "存在",
+              "placeholder": "确认字段已存在"
+            },
+            {
+              "operator": "does not exists",
+              "label": "不存在",
+              "placeholder": "确认字段不存在"
+            }
+          ],
+          "is_case_sensitive": false,
+          "tokenize_on_chars": "",
+          "description": "gse索引",
+          "is_built_in": true
+        }
+      ],
+      "default_sort_list": [
+        [
+          "dtEventTimeStamp",
+          "desc"
+        ]
+      ],
+      "display_fields": [
+        "dtEventTimeStamp",
+        "log",
+        "level"
+      ],
+      "sort_list": [
+        [
+          "dtEventTimeStamp",
+          "desc"
+        ],
+        [
+          "gseIndex",
+          "asc"
+        ],
+        [
+          "iterationIndex",
+          "desc"
+        ]
+      ],
+      "time_field": "dtEventTimeStamp",
+      "time_field_type": "date",
+      "time_field_unit": "millisecond",
+      "config": [
+        {
+          "name": "bcs_web_console",
+          "is_active": true
+        },
+        {
+          "name": "trace",
+          "is_active": false
+        },
+        {
+          "name": "context_and_realtime",
+          "is_active": true,
+          "extra": {
+            "reason": "",
+            "context_fields": [
+              "bk_host_id",
+              "serverIp",
+              "gseIndex",
+              "__ext.container_id",
+              "path",
+              "iterationIndex"
+            ]
+          }
+        },
+        {
+          "name": "bkmonitor",
+          "is_active": true
+        },
+        {
+          "name": "async_export",
+          "is_active": true,
+          "extra": {
+            "fields": [
+              "dtEventTimeStamp",
+              "serverIp",
+              "gseIndex",
+              "iterationIndex"
+            ]
+          }
+        },
+        {
+          "name": "ip_topo_switch",
+          "is_active": true
+        },
+        {
+          "name": "apm_relation",
+          "is_active": false
+        },
+        {
+          "name": "clustering_config",
+          "is_active": true,
+          "extra": {
+            "collector_config_id": 10388,
+            "signature_switch": true,
+            "clustering_field": "log"
+          }
+        },
+        {
+          "name": "clean_config",
+          "is_active": true,
+          "extra": {
+            "collector_scenario_id": "row",
+            "collector_config_id": 10388
+          }
+        }
+      ],
+      "config_id": 19588,
+      "user_custom_config": {
+        "sortList": [
+          [
+            "level",
+            "asc"
+          ]
+        ],
+        "fieldsWidth": {},
+        "displayFields": [
+          "__ext",
+          "level",
+          "dtEventTimeStamp",
+          "__ext.io_kubernetes_pod",
+          "log",
+          "__ext.bkms-system",
+          "__ext.io_kubernetes_pod_ip",
+          "__ext.container_name",
+          "__ext.container_image",
+          "__ext.container_id",
+          "__ext.io_kubernetes_workload_name",
+          "__ext.io_kubernetes_pod_uid"
+        ],
+        "filterSetting": [
+          {
+            "tag": "dimension",
+            "minWidth": 0,
+            "field_name": "__ext.container_id",
+            "field_type": "keyword",
+            "is_display": false,
+            "description": null,
+            "field_alias": "",
+            "is_analyzed": false,
+            "is_built_in": true,
+            "is_editable": true,
+            "filterExpand": false,
+            "origin_field": "",
+            "es_doc_values": true,
+            "filterVisible": true,
+            "field_operator": [
+              {
+                "label": "=",
+                "operator": "=",
+                "placeholder": "Please select or enter directly, enter separation",
+                "wildcard_operator": "=~"
+              },
+              {
+                "label": "!=",
+                "operator": "!=",
+                "placeholder": "Please select or enter directly, enter separation",
+                "wildcard_operator": "!=~"
+              },
+              {
+                "label": "exists",
+                "operator": "exists",
+                "placeholder": "Confirm field exists"
+              },
+              {
+                "label": "does not exist",
+                "operator": "does not exists",
+                "placeholder": "Confirm field does not exist"
+              },
+              {
+                "label": "Include",
+                "operator": "contains",
+                "placeholder": "Please select or enter directly, enter separation"
+              },
+              {
+                "label": "Exclude",
+                "operator": "not contains",
+                "placeholder": "Please select or enter directly, enter separation"
+              }
+            ],
+            "is_case_sensitive": false,
+            "tokenize_on_chars": ""
+          },
+          {
+            "tag": "dimension",
+            "width": 246,
+            "minWidth": 246,
+            "field_name": "__ext.io_kubernetes_pod",
+            "field_type": "keyword",
+            "is_display": true,
+            "description": null,
+            "field_alias": "",
+            "is_analyzed": false,
+            "is_built_in": true,
+            "is_editable": true,
+            "filterExpand": false,
+            "origin_field": "",
+            "es_doc_values": true,
+            "filterVisible": true,
+            "field_operator": [
+              {
+                "label": "=",
+                "operator": "=",
+                "placeholder": "Please select or enter directly, enter separation",
+                "wildcard_operator": "=~"
+              },
+              {
+                "label": "!=",
+                "operator": "!=",
+                "placeholder": "Please select or enter directly, enter separation",
+                "wildcard_operator": "!=~"
+              },
+              {
+                "label": "exists",
+                "operator": "exists",
+                "placeholder": "Confirm field exists"
+              },
+              {
+                "label": "does not exist",
+                "operator": "does not exists",
+                "placeholder": "Confirm field does not exist"
+              },
+              {
+                "label": "Include",
+                "operator": "contains",
+                "placeholder": "Please select or enter directly, enter separation"
+              },
+              {
+                "label": "Exclude",
+                "operator": "not contains",
+                "placeholder": "Please select or enter directly, enter separation"
+              }
+            ],
+            "is_case_sensitive": false,
+            "tokenize_on_chars": ""
+          }
+        ],
+        "filterAddition": [],
+        "fixedFilterAddition": true
+      },
+      "custom_config": {
+        "grade_options": {
+          "type": "custom",
+          "field": "level",
+          "disabled": false,
+          "settings": [
+            {
+              "id": "level_1",
+              "name": "fatal",
+              "color": "#D46D5D",
+              "enable": true,
+              "regExp": "/\\b(?:FATAL|CRITICAL|EMERGENCY)\\b/i",
+              "fieldValue": []
+            },
+            {
+              "id": "level_2",
+              "name": "error",
+              "color": "#F59789",
+              "enable": true,
+              "regExp": "/\\b(?:ERROR|ERR|FAIL(?:ED|URE)?)\\b/i",
+              "fieldValue": [
+                "ERROR"
+              ]
+            },
+            {
+              "id": "level_3",
+              "name": "warn",
+              "color": "#F5C78E",
+              "enable": true,
+              "regExp": "/\\b(?:WARNING|WARN|ALERT|NOTICE)\\b/i",
+              "fieldValue": [
+                "WARN"
+              ]
+            },
+            {
+              "id": "level_4",
+              "name": "info",
+              "color": "#6FC5BF",
+              "enable": true,
+              "regExp": "/\\b(?:INFO|INFORMATION)\\b/i",
+              "fieldValue": [
+                "INFO"
+              ]
+            },
+            {
+              "id": "level_5",
+              "name": "debug",
+              "color": "#92D4F1",
+              "enable": true,
+              "regExp": "/\\b(?:DEBUG|DIAGNOSTIC)\\b/i",
+              "fieldValue": []
+            },
+            {
+              "id": "level_6",
+              "name": "trace",
+              "color": "#A3B1CC",
+              "enable": true,
+              "regExp": "/\\b(?:TRACE|TRACING)\\b/i"
+            },
+            {
+              "id": "others",
+              "name": "others",
+              "color": "#DCDEE5",
+              "enable": true,
+              "regExp": "--"
+            }
+          ],
+          "fieldType": "keyword",
+          "valueType": "regexp"
+        }
+      }
+    },
+    "code": 0,
+    "message": ""
+  },
+  "capturedAt": "2026-09-20T06:17:13.115Z"
+}
