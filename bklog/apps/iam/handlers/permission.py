@@ -32,6 +32,7 @@ the project delivered to anyone in the future.
 # 反向回调仍走 views/resources.py 与 views/resources_v4.py，不经过本门面。
 # ---------------------------------------------------------------------------
 
+import sys
 import warnings
 from collections.abc import Mapping
 
@@ -104,7 +105,7 @@ class Permission:
                         raise ValueError("must provide `username` or `request` param to init")
             except Exception:  # pylint: disable=broad-except
                 self.bk_tenant_id = settings.BK_APP_TENANT_ID
-                self.username = get_request_username()
+                self.username = get_request_username(use_backend="celery" in sys.argv)
 
         self.iam_client = self.get_iam_client(self.bk_tenant_id)
         # 是否跳过权限中心校验

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,6 +7,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
 import json
 import sys
 
@@ -21,6 +21,7 @@ from alarm_backends.management.story.base import (
     register_step,
     register_story,
 )
+from bkmonitor.utils.user import single_tenant_backend_username
 
 try:
     from conf.api.production.gunicorn_config import bind
@@ -50,7 +51,7 @@ class LegacyAndWildSubscriptionNumber(CheckStep):
     def check(self):
         if not bind:
             self.story.info("Error, Can't get bind url.")
-        headers = {"bk_app_code": "bk_monitorv3", "bk_username": "admin"}
+        headers = {"bk_app_code": "bk_monitorv3", "bk_username": single_tenant_backend_username("admin")}
 
         problems = []
 
@@ -76,9 +77,7 @@ class LegacyAndWildSubscriptionNumber(CheckStep):
 
         # 野订阅
         if len(wild_subscription_ids) > 0:
-            warn_text = (
-                f"total wild subscription_ids number: [{len(wild_subscription_ids)}]" f"id: {wild_subscription_ids}"
-            )
+            warn_text = f"total wild subscription_ids number: [{len(wild_subscription_ids)}]id: {wild_subscription_ids}"
 
             if len(wild_subscription_ids) > 5:
                 problems.append(WildSubscriptionsProblem(warn_text, self.story))

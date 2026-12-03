@@ -19,7 +19,7 @@ from django.http import HttpResponseForbidden
 from rest_framework.authentication import SessionAuthentication
 
 from bkmonitor.models import logger
-from bkmonitor.utils.user import get_admin_username
+from bkmonitor.utils.user import get_admin_username, get_backend_username
 from constants.common import DEFAULT_TENANT_ID
 
 
@@ -77,13 +77,13 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         token_type = record.type
         # grafana、as_code场景权限模式：使用当前租户的管理员用户
         if token_type in ["as_code", "grafana"]:
-            username = get_admin_username(record.bk_tenant_id)
+            username = get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.skip_check = True
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
-            username = record.create_user or get_admin_username(record.bk_tenant_id)
+            username = record.create_user or get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.token = token

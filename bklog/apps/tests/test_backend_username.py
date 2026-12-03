@@ -137,3 +137,44 @@ class BackendUsernameTest(SimpleTestCase):
         self.assertEqual(execute.call_args.kwargs["bk_username"], "virtual-id")
         self.assertEqual(status.call_args.kwargs["params"]["bk_username"], "virtual-id")
         lookup.assert_called_once()
+
+    @patch.object(local.BKLoginApi, "batch_lookup_virtual_user", return_value=[{"bk_username": "iam-user"}])
+    def test_iam_model_and_worker_fallback(self, lookup):
+        from apps.iam.backends.v4.model_migrator import V4ModelMigrator
+        from apps.iam.handlers.permission import Permission
+
+        with (
+            patch.object(Permission, "get_iam_client"),
+            patch("apps.iam.handlers.permission.get_request", return_value=None),
+            patch("apps.iam.handlers.permission.get_local_username", return_value=None),
+            patch.object(local, "get_request", return_value=None),
+            patch.object(local.sys, "argv", ["celery"]),
+        ):
+            for login, expected in [(None, "admin"), ("", "admin"), ("  ", "admin"), ("iam-login", "iam-user")]:
+                with self.subTest(login=login), override_settings(BK_ADMIN_USERNAME=login):
+                    self.assertEqual(V4ModelMigrator.from_settings(bk_tenant_id="default").client.username, expected)
+                    self.assertEqual(Permission().username, expected)
+            explicit = V4ModelMigrator.from_settings(bk_tenant_id="default", username="caller")
+            self.assertEqual(explicit.client.username, "caller")
+            with patch.object(local.sys, "argv", ["web"]):
+                self.assertEqual(Permission().username, "")
+        lookup.assert_called_once()
+
+    @patch.object(local.BKLoginApi, "batch_lookup_virtual_user", return_value=[{"bk_username": "probe-user"}])
+    def test_paas_health_probe_resolves_identity_per_call(self, lookup):
+        from unittest.mock import Mock
+
+        from home_application.utils.third_party import THIRD_PARTY_CHECK_API, ThirdParty
+
+        send = Mock()
+        probe = {"method": send, "kwargs": {"bk_username": "admin"}}
+        with (
+            patch.dict(THIRD_PARTY_CHECK_API, paas=probe),
+            patch("home_application.utils.third_party.activate_request"),
+        ):
+            self.assertTrue(ThirdParty.call_api("paas")["status"])
+            send.assert_called_with({"bk_username": "probe-user"})
+            with override_settings(BK_ADMIN_USERNAME=None):
+                self.assertTrue(ThirdParty.call_api("paas")["status"])
+                send.assert_called_with({"bk_username": "admin"})
+        lookup.assert_called_once()

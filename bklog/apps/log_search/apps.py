@@ -27,7 +27,7 @@ from django.contrib.auth.signals import user_logged_in
 from django.db.models.signals import post_migrate
 
 from apps.iam.model_sync import migrate_iam_models
-from apps.utils.local import activate_request
+from apps.utils.local import activate_request, single_tenant_backend_username
 from apps.utils.log import logger
 from apps.utils.thread import generate_request
 
@@ -124,7 +124,9 @@ class ApiConfig(AppConfig):
                 # 错误情况下，记录下日志，同时认为对应的APP未部署
                 logger.exception(e)
         else:
-            client = get_client_by_user(user_or_username=settings.SYSTEM_USE_API_ACCOUNT)
+            client = get_client_by_user(
+                user_or_username=single_tenant_backend_username(settings.SYSTEM_USE_API_ACCOUNT)
+            )
             bk_apps = client.bk_paas.get_app_info()
             if bk_apps["result"]:
                 bk_apps = [item["bk_app_code"] for item in bk_apps["data"]]
