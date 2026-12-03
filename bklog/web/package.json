@@ -51,7 +51,7 @@
     "@blueking/login-userinfo": "^0.0.13",
     "@blueking/notice-component-vue2": "2.0.3",
     "@blueking/open-telemetry": "^0.0.31",
-    "@blueking/platform-config": "1.0.2",
+    "@blueking/platform-config": "1.0.6",
     "@blueking/user-selector": "1.0.12",
     "@codemirror/autocomplete": "^6.18.6",
     "@codemirror/commands": "^6.8.1",
