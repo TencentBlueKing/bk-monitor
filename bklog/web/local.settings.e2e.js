@@ -46,11 +46,11 @@ const port = Number(process.env.AAFE_E2E_PORT || new URL(process.env.AAFE_E2E_DE
 const devProxyUrl = loadLocalDevProxyUrl() || process.env.AAFE_E2E_PROXY_TARGET || '';
 const loginHost = `${devProxyUrl}/login`;
 const hostMatch = String(devProxyUrl).match(/\.([^.]+)\.com\/?/);
-const host = hostMatch ? `appdev.${hostMatch[1]}.com` : 'appdev.woa.com';
+const host = hostMatch ? `appdev.${hostMatch[1]}.com` : (process.env.AAFE_E2E_HOST || '127.0.0.1');
 
 if (!devProxyUrl) {
   throw new Error(
-    'Missing e2e proxy URL. Create bklog/web/local.settings.e2e.proxy.js exporting { devProxyUrl: \'https://bklog.bkop.woa.com\' } (gitignored).',
+    'Missing e2e proxy URL. Create bklog/web/local.settings.e2e.proxy.js exporting { devProxyUrl: \'https://bklog.example.com\' } (gitignored).',
   );
 }
 
