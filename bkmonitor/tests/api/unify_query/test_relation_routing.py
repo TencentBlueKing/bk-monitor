@@ -2,6 +2,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from django.conf import settings
@@ -152,9 +153,7 @@ def test_managed_query_changes_url_and_preserves_body_and_identity(
         module,
         "requests",
         SimpleNamespace(
-            request=lambda **kwargs: (
-                sent.update(kwargs) or SimpleNamespace(status_code=200, json=lambda: {"ok": True})
-            )
+            request=lambda **kwargs: sent.update(kwargs) or SimpleNamespace(status_code=200, json=lambda: {"ok": True})
         ),
     )
     params = {"space_uid": space_uid, "bk_tenant_id": "tenant-a", "query_list": [{"source_type": "pod"}]}
@@ -169,3 +168,47 @@ def test_managed_query_changes_url_and_preserves_body_and_identity(
     else:
         expected_headers["X-Bk-Scope-Space-Uid"] = space_uid
     assert sent["headers"] == expected_headers
+
+
+@pytest.mark.parametrize(
+    ("strategy_ids", "strategy_tenant", "space_tenant", "request_user", "resolved", "source", "expected_user"),
+    [
+        ("1", "tenant-a", "tenant-a", "", "uid-a", "strategy:1", "uid-a"),
+        ("1,2", "tenant-a", "tenant-a", "", "uid-a", "strategy:1,2", "uid-a"),
+        ("1", "tenant-a", "tenant-a", "", None, "strategy:1", None),
+        ("1", None, "tenant-a", "", "uid-a", "strategy:1", None),
+        ("1", "tenant-b", "tenant-a", "", "uid-b", "strategy:1", None),
+        ("1", "tenant-a", None, "", "uid-a", "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "viewer", "uid-a", "username:viewer", None),
+        (None, None, "tenant-a", "", "uid-a", "backend", None),
+    ],
+)
+def test_strategy_query_username(
+    monkeypatch, strategy_ids, strategy_tenant, space_tenant, request_user, resolved, source, expected_user
+):
+    module = load_default_module(monkeypatch)
+    monkeypatch.setattr(module, "local", SimpleNamespace(strategy_id=strategy_ids, strategy_tenant_id=strategy_tenant))
+    request = SimpleNamespace(user=SimpleNamespace(username=request_user))
+    monkeypatch.setattr(module, "get_request", lambda **kw: request)
+    space = SimpleNamespace(bk_biz_id=1, is_global=False)
+    monkeypatch.setattr(module, "SpaceApi", SimpleNamespace(get_space_detail=lambda **kw: space))
+    monkeypatch.setattr(module, "space_uid_to_bk_tenant_id", lambda uid: space_tenant)
+    monkeypatch.setattr(module, "get_unify_query_url", lambda uid: "http://unify-query/")
+    lookup = Mock(return_value=resolved)
+    transport = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {"ok": True}))
+    monkeypatch.setattr(module, "get_query_username", lookup)
+    monkeypatch.setattr(module.requests, "request", transport)
+
+    params = {"space_uid": "bkcc__1", "query_list": []}
+    assert module.QueryDataResource().perform_request(params.copy()) == {"ok": True}
+    transport.assert_called_once()
+    sent = transport.call_args.kwargs
+    assert sent["json"] == params
+    expected_headers = {"Bk-Query-Source": source, "X-Bk-Tenant-Id": "tenant-a", "X-Bk-Scope-Space-Uid": "bkcc__1"}
+    if expected_user:
+        expected_headers["X-Bk-Query-Username"] = expected_user
+    assert sent["headers"] == expected_headers
+    if strategy_ids and space_tenant and strategy_tenant == space_tenant and not request_user:
+        lookup.assert_called_once_with(space_tenant)
+    else:
+        lookup.assert_not_called()

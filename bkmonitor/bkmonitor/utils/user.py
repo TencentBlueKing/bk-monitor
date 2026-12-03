@@ -60,18 +60,25 @@ def set_local_username(username):
     local.username = username
 
 
+def backend_admin_login() -> str | None:
+    """后台调用需要解析的登录名。单租户沿用公共账号时直接使用已有用户名。"""
+    login = settings.BK_ADMIN_USERNAME
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        return "bk_admin" if login is None else login
+    return (login or "").strip() or None
+
+
 @lru_cache(maxsize=1000)
 def get_admin_username(bk_tenant_id: str) -> str | None:
     if not settings.ENABLE_MULTI_TENANT_MODE:
         return getattr(settings, "COMMON_USERNAME", None)
 
-    login_name = settings.BK_ADMIN_USERNAME
-    return _lookup_admin_username(bk_tenant_id, "bk_admin" if login_name is None else login_name)
+    return lookup_backend_username(bk_tenant_id, backend_admin_login())
 
 
 def single_tenant_backend_username(fallback):
     """单租户仅在显式配置登录名时解析系统调用身份。"""
-    login_name = (settings.BK_ADMIN_USERNAME or "").strip()
+    login_name = backend_admin_login()
     if settings.ENABLE_MULTI_TENANT_MODE or not login_name:
         return fallback
     return _single_tenant_admin_username(login_name)
@@ -79,18 +86,21 @@ def single_tenant_backend_username(fallback):
 
 @lru_cache(maxsize=1000)
 def _single_tenant_admin_username(login_name: str) -> str:
-    username = _lookup_admin_username("default", login_name)
+    username = lookup_backend_username(DEFAULT_TENANT_ID, login_name)
     if not username:
         raise ValueError(_("get_admin_username: 获取管理员用户失败"))
     return username
 
 
-def _lookup_admin_username(bk_tenant_id: str, login_name: str) -> str | None:
+def lookup_backend_username(bk_tenant_id: str, login_name: str) -> str | None:
+    """按后台登录名向 BKUser 读取当前执行账号，单租户沿用其 default 查询契约。"""
     from core.drf_resource import api
 
     # 获取管理员用户
     result = api.bk_login.batch_lookup_virtual_user(
-        bk_tenant_id=bk_tenant_id, lookup_field="login_name", lookups=login_name
+        bk_tenant_id=bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else "default",
+        lookup_field="login_name",
+        lookups=login_name,
     )
     if result:
         return result[0].get("bk_username")

@@ -17,6 +17,7 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
+from api.unify_query.query_user import QUERY_USERNAME_HEADER, get_query_username
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -119,6 +120,7 @@ class UnifyQueryAPIResource(Resource):
             except ValueError:
                 pass
 
+        resource_tenant_id = bk_tenant_id
         # 如果租户ID不存在，则使用请求的租户ID
         if not bk_tenant_id:
             bk_tenant_id = get_request_tenant_id(peaceful=True)
@@ -131,13 +133,20 @@ class UnifyQueryAPIResource(Resource):
         url = urljoin(get_unify_query_url(space_uid), request_path.format(**params))
 
         # 记录查询来源
+        headers = {}
         source = "backend"
         if username:
             source = f"username:{username}"
         elif getattr(local, "strategy_id", None):
             source = f"strategy:{local.strategy_id}"
+            # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
+            if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
+                query_username = get_query_username(resource_tenant_id)
+                if query_username:
+                    headers[QUERY_USERNAME_HEADER] = query_username
 
-        requests_params = {"method": self.method, "url": url, "headers": {"Bk-Query-Source": source}}
+        headers["Bk-Query-Source"] = source
+        requests_params = {"method": self.method, "url": url, "headers": headers}
         if space_uid is None or is_global:
             # 跨业务查询
             requests_params["headers"]["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
