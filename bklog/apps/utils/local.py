@@ -77,9 +77,13 @@ def get_request_username(default="admin", *, use_backend=False):
     """
     from apps.utils.function import ignored
 
+    task_username = get_local_param("request.username", default="")
+    if use_backend and task_username:
+        return task_username
     username = ""
     with ignored(Exception):
-        username = get_request().user.username or get_local_param("request.username", default="")
+        username = get_request().user.username
+    username = username or task_username
     if username:
         return username
     if "celery" in sys.argv:

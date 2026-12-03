@@ -114,9 +114,11 @@ class ThirdParty:
             kwargs = THIRD_PARTY_CHECK_API[module].get("kwargs", {})
             if "bk_username" in kwargs:
                 kwargs = {**kwargs, "bk_username": single_tenant_backend_username(kwargs["bk_username"])}
-            THIRD_PARTY_CHECK_API[module]["method"](kwargs)
-            result["status"] = True
-        except ApiResultError:
+            try:
+                THIRD_PARTY_CHECK_API[module]["method"](kwargs)
+            except ApiResultError:
+                # 目标服务返回业务错误，也说明服务可达。
+                pass
             result["status"] = True
         except Exception as e:  # pylint: disable=broad-except
             logger.error(f"failed to check {module}, err: {e}")

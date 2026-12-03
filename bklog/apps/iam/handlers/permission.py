@@ -35,6 +35,7 @@ the project delivered to anyone in the future.
 import sys
 import warnings
 from collections.abc import Mapping
+from os.path import basename
 
 from django.conf import settings
 from iam import Resource
@@ -70,7 +71,14 @@ from iam_engine.provider.capabilities import (
 )
 from iam_engine.provider.router import ModeRouter
 from apps.iam.mode import get_mode_provider
-from apps.utils.local import get_request, get_request_username, get_local_username, get_request_tenant_id
+from apps.utils.local import (
+    get_local_param,
+    get_local_username,
+    get_request,
+    get_request_tenant_id,
+    get_request_username,
+    single_tenant_backend_username,
+)
 from apps.utils.log import logger
 
 # 探测「不限实例」授权用的哨兵实例 ID。真实资源 ID 都是自增整数，
@@ -101,11 +109,18 @@ class Permission:
                     )
                     # 后台设置
                     self.username = get_local_username()
-                    if self.username is None:
-                        raise ValueError("must provide `username` or `request` param to init")
             except Exception:  # pylint: disable=broad-except
                 self.bk_tenant_id = settings.BK_APP_TENANT_ID
-                self.username = get_request_username(use_backend="celery" in sys.argv)
+                self.username = None
+
+            is_worker = "celery" in sys.argv or (basename(sys.argv[0]) == "celery" and "worker" in sys.argv)
+            if is_worker:
+                self.username = username or get_local_param("request.username") or self.username
+            if self.username is None:
+                self.username = get_request_username(use_backend=is_worker)
+            elif is_worker and not self.username:
+                # 启动探测可能留下匿名 request；未配置时沿用它的空用户名。
+                self.username = single_tenant_backend_username(self.username)
 
         self.iam_client = self.get_iam_client(self.bk_tenant_id)
         # 是否跳过权限中心校验

@@ -178,3 +178,106 @@ class BackendUsernameTest(SimpleTestCase):
                 self.assertTrue(ThirdParty.call_api("paas")["status"])
                 send.assert_called_with({"bk_username": "admin"})
         lookup.assert_called_once()
+
+    @patch.object(local.BKLoginApi, "batch_lookup_virtual_user", return_value=[{"bk_username": "virtual-id"}])
+    def test_worker_request_and_task_identities(self, lookup):
+        from apps.iam.handlers.permission import Permission
+        from apps.utils.thread import generate_request
+
+        with patch.object(Permission, "get_iam_client"), patch.object(local, "_local", local.local()):
+            for argv, legacy in ((["manage.py", "celery", "worker"], "admin"), (["/venv/bin/celery", "worker"], "")):
+                for login in (None, "", "  ", "service-login"):
+                    configured = bool(login and login.strip())
+                    with (
+                        self.subTest(argv=argv, login=login),
+                        patch.object(local.sys, "argv", argv),
+                        override_settings(BK_ADMIN_USERNAME=login),
+                    ):
+                        local.del_local_param("request")
+                        self.assertEqual(Permission().username, "virtual-id" if configured else legacy)
+                        local.set_request_username("task-user")
+                        self.assertEqual(Permission().username, "task-user")
+                        self.assertEqual(local.get_request_username(use_backend=True), "task-user")
+                        self.assertEqual(Permission(username="caller").username, "caller")
+                        local.activate_request(generate_request("request-user"))
+                        self.assertEqual(Permission().username, "task-user")
+                        self.assertEqual(local.get_request_username(use_backend=True), "task-user")
+                        local.del_local_param("request.username")
+                        local.activate_request(generate_request())
+                        self.assertEqual(Permission().username, "virtual-id" if configured else "")
+                        local.activate_request(generate_request("request-user"))
+                        self.assertEqual(Permission().username, "request-user")
+            with patch.object(local.sys, "argv", ["gunicorn"]):
+                local.activate_request(generate_request())
+                self.assertEqual(Permission().username, "")
+        lookup.assert_called_once()
+
+    def test_pipeline_username_scope(self):
+        from unittest.mock import Mock
+
+        from apps.utils.pipline import BaseService
+
+        service, data = Mock(), Mock()
+        inputs = {"username": "task-user"}
+        data.get_one_of_inputs.side_effect = inputs.get
+        observed = []
+
+        def record_username(*args):
+            observed.append(local.get_local_param("request.username"))
+            return True
+
+        service._execute.side_effect = service._schedule.side_effect = record_username
+        with patch.object(local, "_local", local.local()):
+            BaseService.execute(service, data, None)
+            self.assertEqual(local.get_local_param("request.username", ""), "")
+            inputs.clear()
+            BaseService.execute(service, data, None)
+            inputs["username"] = "poll-user"
+            local.set_request_username("outer-user")
+            BaseService.schedule(service, data, None)
+            self.assertEqual(local.get_local_param("request.username"), "outer-user")
+            service._execute.side_effect = ValueError("failed")
+            with self.assertRaisesRegex(Exception, "failed"):
+                BaseService.execute(service, data, None, is_raise_exception=True)
+            self.assertEqual(local.get_local_param("request.username"), "outer-user")
+        self.assertEqual(observed, ["task-user", None, "poll-user"])
+
+    @override_settings(RUN_VER="open", IS_K8S_DEPLOY_MODE=False, MENUS=[{"id": "monitor"}], FEATURE_TOGGLE={})
+    def test_startup_can_continue_without_paas_discovery(self):
+        from apps.exceptions import ApiResultError
+        from apps.log_search.apps import ApiConfig
+
+        with (
+            patch("apps.log_search.apps.get_client_by_user", create=True) as client,
+            patch.object(local.BKLoginApi, "batch_lookup_virtual_user", side_effect=ApiResultError("lookup failed")),
+        ):
+            ApiConfig.check_feature(None)
+            client.assert_not_called()
+            self.assertEqual(settings.MENUS[0]["feature"], "off")
+            self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "off")
+            with override_settings(BK_ADMIN_USERNAME=None):
+                client.return_value.bk_paas.get_app_info.return_value = {
+                    "result": True,
+                    "data": [{"bk_app_code": settings.SAAS_MONITOR}],
+                }
+                ApiConfig.check_feature(None)
+                client.assert_called_once_with(user_or_username=settings.SYSTEM_USE_API_ACCOUNT)
+                self.assertEqual(settings.MENUS[0]["feature"], "on")
+
+    def test_health_probe_requires_a_response_from_the_target(self):
+        from unittest.mock import Mock
+
+        from apps.exceptions import ApiResultError
+        from home_application.utils.third_party import THIRD_PARTY_CHECK_API, ThirdParty
+
+        target = Mock(side_effect=ApiResultError("target returned a business error"))
+        with (
+            patch.dict(THIRD_PARTY_CHECK_API, paas={"method": target, "kwargs": {"bk_username": "admin"}}),
+            patch("home_application.utils.third_party.activate_request"),
+            patch.object(local.BKLoginApi, "batch_lookup_virtual_user", side_effect=ApiResultError("lookup failed")),
+        ):
+            self.assertFalse(ThirdParty.call_api("paas")["status"])
+            target.assert_not_called()
+            with override_settings(BK_ADMIN_USERNAME=None):
+                self.assertTrue(ThirdParty.call_api("paas")["status"])
+                target.assert_called_once_with({"bk_username": "admin"})
