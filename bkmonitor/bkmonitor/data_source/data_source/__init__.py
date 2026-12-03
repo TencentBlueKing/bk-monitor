@@ -2597,6 +2597,11 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
         return records
 
     def process_unify_query_log(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        selected_object_fields: set[str] | None = (
+            {field.split(self.OBJECT_FIELD_SEPERATOR, 1)[0] for field in self.select} & self.OBJECT_FIELDS
+            if self.select
+            else None
+        )
         processed_records: list[dict[str, Any]] = []
         for record in records:
             processed_record: dict[str, Any] = {}
@@ -2639,15 +2644,15 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
             # 对于 Object 类型的数据：
             # 1）ES 返回结构化的数据，即：{"attributes": {"a": "xxx"}}
             # 2）UnifyQuery 返回打平后的数据，例如 {"attributes.a": "xxx"}
-            # 如果 attributes 为 {}，UnifyQuery 将不会返回该字段，而在 Trace 场景，部分 object 字段是必需的，
-            # 例如 attributes、resource、status，下面逻辑将对上述情况，对标准字段进行补全。
-            if self.select:
-                # 指定某些字段进行返回，仅需确保这些字段存在。
-                select_object_fields: set[str] = set(self.select) & self.OBJECT_FIELDS
+            # 如果 attributes 为 {}（或投影子键均未命中），UnifyQuery 不会返回该字段；而在 Trace 场景，
+            # 部分 object 字段是必需的（例如 attributes、resource、status），下面逻辑对其进行补全。
+            if selected_object_fields is not None:
+                # 指定字段（含对象子键）返回时，确保对应对象根字段存在。
+                select_object_fields: set[str] = selected_object_fields
             else:
                 # 如果没有指定 select，则需根据数据类型（Span or 预计算），确保返回的对象字段存在。
                 is_span: bool = OtlpKey.SPAN_ID in processed_record
-                select_object_fields: set[str] = self.PRE_CALCULATE_OBJECT_FIELDS
+                select_object_fields = self.PRE_CALCULATE_OBJECT_FIELDS
                 if is_span:
                     select_object_fields = self.SPAN_OBJECT_FIELDS
 

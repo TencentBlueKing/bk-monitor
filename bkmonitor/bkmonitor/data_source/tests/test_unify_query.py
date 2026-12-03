@@ -803,6 +803,47 @@ class TestQueryRawResource:
         assert serializer.is_valid(), serializer.errors
         assert serializer.validated_data["is_es_batch"] is True
 
+    def test_pagination_and_time_align_fields_are_optional_without_implicit_defaults(self):
+        params = {
+            "query_list": [],
+            "metric_merge": "a",
+            "start_time": "100",
+            "end_time": "200",
+            "step": "1m",
+            "space_uid": None,
+        }
+
+        serializer = QueryRawResource.RequestSerializer(data=params)
+
+        assert serializer.is_valid(), serializer.errors
+        for field in ("scroll", "is_search_after", "not_time_align", "result_table_options"):
+            assert field not in serializer.validated_data
+
+    def test_pagination_and_time_align_fields_pass_through(self):
+        options = {"2_bkapm.trace_demo|3": {"scroll_id": "cursor-1", "search_after": ["trace-1"]}}
+        params = {
+            "query_list": [],
+            "metric_merge": "a",
+            "start_time": "1796027406420843",
+            "end_time": "1796028006420842",
+            "step": "1m",
+            "space_uid": "bkcc__2",
+            "order_by": [],
+            "scroll": "20s",
+            "is_search_after": True,
+            "not_time_align": True,
+            "result_table_options": options,
+        }
+
+        serializer = QueryRawResource.RequestSerializer(data=params)
+
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["order_by"] == []
+        assert serializer.validated_data["scroll"] == "20s"
+        assert serializer.validated_data["is_search_after"] is True
+        assert serializer.validated_data["not_time_align"] is True
+        assert serializer.validated_data["result_table_options"] == options
+
 
 class TestGetDimensionDataResource:
     def test_accepts_unify_query_dimension_params(self):

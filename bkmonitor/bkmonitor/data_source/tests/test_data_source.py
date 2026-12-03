@@ -2071,3 +2071,60 @@ class TestBkApmTraceDataSource:
                 "keep_columns": select,
             }
         ]
+
+    def test_process_unify_query_log_pads_missing_object_roots_for_selected_subkeys(self):
+        data_source = BkApmTraceDataSource(
+            bk_biz_id=2,
+            table="2_bkapm.trace_demo",
+            time_field="end_time",
+            select=["trace_id", "span_id", "resource", "status.code", "attributes.http.method"],
+            order_by=[],
+        )
+
+        records = data_source.process_unify_query_log(
+            [
+                {
+                    "trace_id": "trace-1",
+                    "span_id": "span-1",
+                    "resource.service.name": "collector",
+                },
+                {
+                    "trace_id": "trace-1",
+                    "span_id": "span-2",
+                    "resource.service.name": "query",
+                    "status.code": 0,
+                    "attributes.http.method": "GET",
+                    "attributes.db.system": "mysql",
+                },
+            ]
+        )
+
+        assert records == [
+            {
+                "trace_id": "trace-1",
+                "span_id": "span-1",
+                "resource": {"service.name": "collector"},
+                "status": {},
+                "attributes": {},
+            },
+            {
+                "trace_id": "trace-1",
+                "span_id": "span-2",
+                "resource": {"service.name": "query"},
+                "status": {"code": 0},
+                "attributes": {"http.method": "GET", "db.system": "mysql"},
+            },
+        ]
+
+    def test_process_unify_query_log_does_not_pad_unselected_object_roots(self):
+        data_source = BkApmTraceDataSource(
+            bk_biz_id=2,
+            table="2_bkapm.trace_demo",
+            time_field="end_time",
+            select=["trace_id"],
+            order_by=[],
+        )
+
+        records = data_source.process_unify_query_log([{"trace_id": "trace-1"}])
+
+        assert records == [{"trace_id": "trace-1"}]
