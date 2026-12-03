@@ -91,20 +91,35 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 折叠面板是否展开，透传 ChartCollapse.defaultIsExpand，后续变化会同步到面板 */
+    expanded: {
+      type: Boolean,
+      default: true,
+    },
+    /** 图表容器初始高度（px），0 表示高度随内容自适应 */
     defaultHeight: {
       type: Number,
       default: 166,
     },
+    /** 拖拽调整的最小高度（px） */
     minHeight: {
       type: Number,
       default: 120,
     },
+    /** 拖拽调整的最大高度（px） */
     maxHeight: {
       type: Number,
       default: 360,
     },
   },
-  emits: ['dataZoomChange', 'restore'],
+  emits: {
+    /** 展开/收起切换后触发，参数为切换后的展开状态 */
+    collapseChange: (_expanded: boolean) => true,
+    /** 图表框选缩放后触发，参数为 [起始时间, 结束时间] 时间戳，由外层写回时间范围 */
+    dataZoomChange: (_value: [number, number]) => true,
+    /** 点击复位按钮触发，恢复到哪个区间由外层决定 */
+    restore: () => true,
+  },
   setup(props, { emit }) {
     const { t } = useI18n();
 
@@ -119,13 +134,19 @@ export default defineComponent({
 
     /** 汇聚周期，auto 由服务端按时间范围推导 */
     const interval = shallowRef<number | string>('auto');
+    /**
+     * @description 更新汇聚周期，由 chartParams 合并进图表查询参数
+     * @param {number | string} value 汇聚周期，auto 时由服务端按时间范围推导
+     */
     const handleIntervalChange = (value: number | string) => {
       interval.value = value;
     };
 
     /** 图表请求耗时与加载状态，由 ExploreChart 回传 */
     const duration = shallowRef(0);
+    /** 图表自身的加载状态，仅由 handleLoadingChange 写入 */
     const chartLoading = shallowRef(false);
+    /** 外层检索与图表任一处于加载中，头部即显示骨架 */
     const summaryLoading = computed(() => props.loading || chartLoading.value);
 
     /** 汇聚周期是图表的查询参数，统一在此合并，外层无需关心 */
@@ -157,10 +178,12 @@ export default defineComponent({
       <div class='trend-chart-panel'>
         <ChartCollapse
           defaultHeight={this.defaultHeight}
+          defaultIsExpand={this.expanded}
           hasResize={true}
           maxHeight={this.maxHeight}
           minHeight={this.minHeight}
           title={this.title}
+          onCollapseChange={(value: boolean) => this.$emit('collapseChange', value)}
         >
           {{
             triggerDescription: () =>

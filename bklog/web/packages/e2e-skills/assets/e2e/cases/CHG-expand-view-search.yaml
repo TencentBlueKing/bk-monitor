@@ -32,7 +32,7 @@ entry:
 preconditions:
   - type: environment
     name: AAFE_E2E_BASE_URL
-    description: 本机 e2e webpack http://appdev.woa.com:8011
+    description: 本机 e2e webpack http://127.0.0.1:8011
     required: true
 steps:
   - action: navigate

@@ -28,7 +28,7 @@ import { expect, test } from '@playwright/test';
 
 const TARGET_URL =
   String(process.env.AAFE_E2E_BASE_URL ?? '') ||
-  'http://appdev.woa.com:8001/#/retrieve/34592?page_from=retrieve&type=indexset&spaceUid=bkcc__639&bizId=639&tab=clustering&clusterParams=%7B%22pattern_level%22%3A%2205%22,%22year_on_year_hour%22%3A0,%22show_new_pattern%22%3Afalse,%22group_by%22%3A%5B%22service_name%22%5D,%22size%22%3A10000,%22remark_config%22%3A%22all%22,%22owner_config%22%3A%22all%22,%22owners%22%3A%5B%5D%7D&search_mode=ui&keyword=&addition=%5B%5D&pid=%5B%22%23%22%5D';
+  'http://127.0.0.1:8011/#/retrieve/10001?page_from=retrieve&type=indexset&spaceUid=bkcc__100001&bizId=100001&tab=clustering&clusterParams=%7B%22pattern_level%22%3A%2205%22,%22year_on_year_hour%22%3A0,%22show_new_pattern%22%3Afalse,%22group_by%22%3A%5B%22service_name%22%5D,%22size%22%3A10000,%22remark_config%22%3A%22all%22,%22owner_config%22%3A%22all%22,%22owners%22%3A%5B%5D%7D&search_mode=ui&keyword=&addition=%5B%5D&pid=%5B%22%23%22%5D';
 
 const isClusterSearch = response => {
   const url = response.url();

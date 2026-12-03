@@ -1,0 +1,58 @@
+.collection-target-process {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.collection-target-process-heading {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: 400;
+}
+
+.collection-target-process-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 20px;
+  white-space: nowrap;
+
+  .collection-target-process-toggle {
+    font-size: inherit;
+    font-weight: 400;
+
+    .bk-button-text {
+      line-height: 20px;
+    }
+  }
+}
+
+.collection-target-process-hosts {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0;
+  margin: 12px 0 0;
+  list-style: none;
+}
+
+// 纯文本形态是组件的独立根节点，与分组形态互斥
+.collection-target-process-text {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collection-target-process-text.is-tag {
+  display: inline-block;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 22px;
+  vertical-align: top;
+  color: #4d4f56;
+  background: #f0f1f5;
+  border-radius: 2px;
+}

@@ -1424,7 +1424,7 @@ class ActiveProfilingCancelHandler(ActiveProfilingDeployMixin):
                 )
                 # 占位行从没上报过 Event，没有证据表明它在采集，下发失败也写 cancelled，之后真跑起来由真实 finished 覆盖
                 if host_rows[bk_host_id].event_time:
-                    failed_ips.append(host["ip"])
+                    failed_ips.append(host["ip"] or str(bk_host_id))
                     continue
             cancelled_host_ids.append(bk_host_id)
 
@@ -1441,7 +1441,9 @@ class ActiveProfilingCancelHandler(ActiveProfilingDeployMixin):
                 execution_id=execution.id, bk_host_id__in=list(hosts)
             )
         }
-        outside_ips = [host["ip"] for bk_host_id, host in hosts.items() if bk_host_id not in host_rows]
+        outside_ips = [
+            host["ip"] or str(bk_host_id) for bk_host_id, host in hosts.items() if bk_host_id not in host_rows
+        ]
         if outside_ips:
             raise ValueError(_("以下主机不属于该次执行：{}").format("、".join(outside_ips)))
         return host_rows

@@ -12,7 +12,7 @@ test("无效空间UID首页可切业务并继续切索引集", async ({ page }) 
   page.on('response', (response) => {
     if (response.status() >= 400) httpErrors.push(response.status() + ' ' + response.url());
   });
-  await page.goto("http://appdev.woa.com:8011/invalid-space-uid");
+  await page.goto("http://127.0.0.1:8011/invalid-space-uid");
   await page.locator(".bk-exception").waitFor({ state: "visible" });
   // skipped unsupported step click
   // skipped unsupported step click
@@ -27,7 +27,7 @@ test("无效空间UID首页可切业务并继续切索引集", async ({ page }) 
 });
 
 function entryUrl() {
-  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://appdev.woa.com:8011";
+  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://127.0.0.1:8011";
   const entryPath = "/retrieve";
   if (/^https?:\/\//i.test(entryPath)) return entryPath;
   if (!base) return entryPath;

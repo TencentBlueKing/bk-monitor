@@ -58,7 +58,7 @@ const API_PREFIXES = [
 const EMPTY_OK = { result: true, data: {}, code: 0, message: '' };
 
 export function loadE2eSettings(webRoot = WEB) {
-  // Prefer V2 webpack e2e settings (appdev.woa.com:8011). AAFE cjs needs e2e.devServer.url.
+  // Prefer V2 webpack e2e settings (127.0.0.1:8011). AAFE cjs needs e2e.devServer.url.
   const candidates = [
     path.join(webRoot, 'packages/web-v2/local.settings.e2e.js'),
     path.join(webRoot, 'local.settings.e2e.js'),
@@ -70,7 +70,7 @@ export function loadE2eSettings(webRoot = WEB) {
     if (!existsSync(file)) continue;
     try {
       const settings = require(file);
-      const host = settings.host || 'appdev.woa.com';
+      const host = settings.host || process.env.AAFE_E2E_HOST || '127.0.0.1';
       const port = Number(settings.port || 8011);
       return {
         host,
@@ -132,7 +132,7 @@ export function serializeMockBody(body) {
   return JSON.stringify(body);
 }
 
-export async function loadMockScene({ scene = 'retrieve-16176', baseUrl = '' } = {}) {
+export async function loadMockScene({ scene = 'retrieve-default', baseUrl = '' } = {}) {
   const config = await loadMockConfig();
   const resolvedBaseUrl = normalizeBaseUrl(baseUrl) || resolveE2eMockBaseUrl({ config });
   const sceneDir = path.isAbsolute(scene) ? scene : path.join(MOCK_ROOT, scene);

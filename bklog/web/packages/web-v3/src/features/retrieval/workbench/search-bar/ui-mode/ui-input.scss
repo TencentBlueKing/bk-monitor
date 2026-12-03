@@ -271,24 +271,27 @@ ul.search-items {
 
       &.disabled {
         .tag-row {
+          &.match-name {
+            .match-name-label,
+            .symbol {
+              color: var(--bk-text-caption);
+              text-decoration: line-through;
+            }
+          }
+
           &.match-value {
             color: var(--bk-text-caption);
 
-            .match-value-text {
-              position: relative;
+            .match-value-text,
+            .match-value-relation,
+            .match-value-more {
+              color: var(--bk-text-caption);
               text-decoration: line-through;
 
-              // &::after {
-              //   position: absolute;
-              //   top: 50%;
-              //   left: 0;
-              //   width: 100%;
-              //   height: 1px;
-              //   content: '';
-              //   border-bottom: 1px solid var(--bk-border-form);
-              // }
-            };
-           
+              &:hover {
+                text-decoration: line-through;
+              }
+            }
           }
         }
 

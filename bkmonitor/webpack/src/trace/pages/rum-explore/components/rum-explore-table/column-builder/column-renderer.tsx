@@ -166,7 +166,12 @@ export const buildRumColumnRenderer = (
 
       const value = row[fieldName];
       return (
-        <div class={['explore-col explore-text-col', { 'is-align-right': count }]}>
+        <div
+          class={[
+            'explore-col explore-text-col',
+            { 'is-align-right': count, 'is-align-with-title': count && !!column.sorter },
+          ]}
+        >
           <div class={isSpanName ? 'rum-plain-ellipsis' : ctx.isEnabledCellEllipsis(runtimeColumn)}>
             {hasFieldValue(value) ? (
               <FieldValue
@@ -262,7 +267,7 @@ function renderUrlAction(
       hoverPopoverTools={hoverPopoverTools}
       href={url}
       icon='icon-mc-goto'
-      tooltip={window.i18n.t('打开模拟页面')}
+      tooltip={window.i18n.t('前往')}
     />
   );
 }

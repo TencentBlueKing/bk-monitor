@@ -1415,6 +1415,8 @@ MAIL_REPORT_URL = urljoin(BK_MONITOR_HOST, "#/email-subscriptions")
 BK_INCIDENT_APIGW_URL = os.getenv("BKAPP_INCIDENT_APIGW_URL", "")
 # BKFara 源码分析使用独立 APIGW；联调环境由 BKFara 提供具体地址。
 BKFARA_APIGW_BASE_URL = os.getenv("BKAPP_BKFARA_APIGW_BASE_URL") or os.getenv("BKFARA_APIGW_BASE_URL", "")
+# 降噪查询保持 TLS 校验；内部 CA 可通过部署环境传入受信任的证书文件。
+BKFARA_CA_BUNDLE = os.getenv("BKAPP_BKFARA_CA_BUNDLE") or os.getenv("BKFARA_CA_BUNDLE", "")
 # 源码分析流水线访问监控的环境；部署阶段（prod/stag）不能区分目标集群。
 # 默认沿用模板的 bkte，BKOP 部署需显式配置为 bkop。
 BKAI_MCP_ENV = os.getenv("BKAPP_BKAI_MCP_ENV") or os.getenv("BKAI_MCP_ENV") or "bkte"
@@ -2000,9 +2002,6 @@ K8S_V2_BIZ_LIST = []
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []
 
-# Profiling 主动采集灰度列表，关闭灰度: [0] 或删除该配置
-ACTIVE_PROFILING_BIZ_LIST = []
-
 # Profiling 主动采集下发的 bkmonitorbeat 插件版本
 ACTIVE_PROFILING_PLUGIN_VERSION = "latest"
 
@@ -2144,6 +2143,24 @@ def _parse_aiops_sas_threshold(name, default):
 AIOPS_SAS_FATAL_THRESHOLD = _parse_aiops_sas_threshold("BKAPP_AIOPS_SAS_FATAL_THRESHOLD", 0.8)
 AIOPS_SAS_WARNING_THRESHOLD = _parse_aiops_sas_threshold("BKAPP_AIOPS_SAS_WARNING_THRESHOLD", 0.5)
 # bkfara apigew地址
+# 严格模式仅按策略灰度，复用已有 KPI 请求入口。
+AIOPS_KPI_STRICT_SDK_STRATEGY_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", "").split(",")
+    if strategy_id.strip()
+}
+AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS", "").split(",")
+    if strategy_id.strip()
+}
+
+AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS", "").split(",")
+    if strategy_id.strip()
+}
+
 BKFARA_AIOPS_SERVICE_USE_APIGW = bool(str(os.getenv("BKFARA_AIOPS_SERVICE_USE_APIGW", False)).lower() == "true")
 BKFARA_AIOPS_SERVICE_APIGW_HOST = os.getenv("BKFARA_AIOPS_SERVICE_APIGW_HOST", "")
 BKFARA_AIOPS_SERVICE_HOST_PREFIX = os.getenv("BKFARA_AIOPS_SERVICE_HOST_PREFIX", "")

@@ -37,13 +37,12 @@ import { Loading, Message, Popover } from 'bkui-vue';
 import { AngleDownFill, AngleUpFill } from 'bkui-vue/lib/icon';
 import { traceDiagram, traceStatistics } from 'monitor-api/modules/apm_trace';
 import { random } from 'monitor-common/utils';
-import { isAidevEmbed } from 'monitor-common/utils/global-feature-map';
-import { getUrlHashValue } from 'monitor-common/utils/url';
 import { debounce } from 'throttle-debounce';
 import { useI18n } from 'vue-i18n';
 
 import { statisticDiffTableSetting, statisticTableSetting } from '../../pages/main/inquire-content/table-settings';
 import { useTraceStore } from '../../store/modules/trace';
+import { getAppLink } from '../../utils/app-link';
 import { updateTemporaryCompareTrace } from '../../utils/compare';
 import EmptyStatus from '../empty-status/empty-status';
 
@@ -142,37 +141,8 @@ const createCommonTableColumnFilter = (list: ITableFilter[]) => {
 };
 
 function openStatisticsPage(page: 'application' | 'home' | 'service', query: Record<string, string>) {
-  const target = new URL(location.href);
-  const standaloneApm = window.source_app === 'apm' && !window.__POWERED_BY_BK_WEWEB__;
-  const aidevEmbed = isAidevEmbed();
   const app = page === 'home' ? 'trace' : 'apm';
-  const params = new URLSearchParams(query);
-  if (standaloneApm && app === 'trace') {
-    // APM 自身没有 Span 检索路由，独立 Trace 应用在部署根目录下的 trace/。
-    if (process.env.NODE_ENV === 'development') {
-      target.port = '7002';
-      target.pathname = '/';
-    } else {
-      target.pathname = `${(window.site_url || '/').replace(/\/$/, '')}/trace/`;
-    }
-  }
-  if (aidevEmbed || standaloneApm) {
-    if (aidevEmbed) target.searchParams.delete('from');
-    target.searchParams.delete('needMenu');
-    target.searchParams.delete('parentOrigin');
-    if (!target.searchParams.has('space_uid') && !target.searchParams.has('bizId') && window.cc_biz_id) {
-      target.searchParams.set('bizId', String(window.cc_biz_id));
-    }
-    const from = getUrlHashValue('from');
-    const to = getUrlHashValue('to');
-    if (from && to) {
-      params.set(app === 'trace' ? 'start_time' : 'from', from);
-      params.set(app === 'trace' ? 'end_time' : 'to', to);
-    }
-  }
-  const prefix = standaloneApm ? '' : `/${app}`;
-  target.hash = `${prefix}/${page}?${params}`;
-  window.open(target.href, '_blank', 'noopener');
+  window.open(getAppLink(`#/${app}/${page}?${new URLSearchParams(query)}`), '_blank', 'noopener');
 }
 
 export default defineComponent({
@@ -1045,7 +1015,7 @@ export default defineComponent({
       sortType?: SortType
     ) => {
       if (sortField === selectedField.value && sortChildField === selectedChildField.value) {
-        const currentIndex = mapOfSortType.findIndex(type => type === selectedSortType.value);
+        const currentIndex = mapOfSortType.indexOf(selectedSortType.value);
         // 如果有 sortType 说明是通过按 上下 箭头，没有则为按 标签 进行排序。
         if (sortType) {
           // 这里需要判断重复点击同一个排序按钮的情况。

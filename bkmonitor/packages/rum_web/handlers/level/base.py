@@ -30,6 +30,7 @@ from core.drf_resource import resource
 from rum_web.constants import RUM_SEARCH_PAGE_GROUPS, RumQueryMode
 from rum_web.handlers.builder.span import BUILDERS, build as build_span_detail
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
+from semconv.constants import FieldDisplayType, FieldUnit
 from semconv.rum.trace import SpanSpec
 
 
@@ -208,6 +209,17 @@ class BaseRumLevelHandler:
 
         return {"field": field, "distinct_count": distinct_count, "list": topk_list}
 
+    @classmethod
+    def _uses_range_buckets(cls, field: dict[str, Any]) -> bool:
+        """耗时和字节大小的数值字段始终按区间展示。"""
+        if not EnabledStatisticsDimension.from_value(field["field_type"]).is_numeric():
+            return False
+        spec = cls.SPEC.from_field(field["field_name"])
+        return spec.field_unit == FieldUnit.BYTES.value or (
+            spec.field_display_type == FieldDisplayType.DURATION.value
+            and spec.field_unit in {FieldUnit.US.value, FieldUnit.MS.value}
+        )
+
     def field_statistics_info(
         self,
         start_time: int,
@@ -221,19 +233,24 @@ class BaseRumLevelHandler:
 
         - keyword 类型：返回 total_count、field_count、distinct_count、field_percent
         - 数值类型：额外补充 value_analysis: {max, min, avg, median}
+        - 区间字段：仅查询分桶所需的 min/max 和展示用的 avg，桶计数由 graph 查询
         - 支持通过 extra_config["exclude_property"] 排除部分统计属性
         """
         filters = filters or []
         extra_config = extra_config or {}
-        exclude_property: list[str] = extra_config.get("exclude_property") or []
+        exclude_property = set(extra_config.get("exclude_property") or [])
 
-        # 基础统计属性
         statistics_properties: set[str] = (
             self.BASE_STATISTICS_PROPERTIES | self.NUMERIC_STATISTICS_PROPERTIES
             if EnabledStatisticsDimension.from_value(field["field_type"]).is_numeric()
             else self.BASE_STATISTICS_PROPERTIES
         )
-        target_properties: set[str] = statistics_properties - set(exclude_property)
+        if self._uses_range_buckets(field):
+            exclude_property.update(
+                statistics_properties
+                - {StatisticsProperty.MIN.value, StatisticsProperty.MAX.value, StatisticsProperty.AVG.value}
+            )
+        target_properties = statistics_properties - exclude_property
 
         statistics_info: dict[str, Any] = {}
         if field["field_name"] in self.query.virtual_fields:
@@ -295,9 +312,10 @@ class BaseRumLevelHandler:
     @classmethod
     def _process_statistics_info(cls, statistics_info: dict[str, Any]) -> dict[str, Any]:
         processed: dict[str, Any] = {}
-        # 分类并处理结果
         for statistics_property, value in statistics_info.items():
-            value = format_percent(value, 3, 3, 3)
+            # graph 使用原始极值确定分桶边界，不能在 info 中提前舍入。
+            if statistics_property not in (StatisticsProperty.MIN.value, StatisticsProperty.MAX.value):
+                value = format_percent(value, 3, 3, 3)
             if statistics_property in cls.NUMERIC_STATISTICS_PROPERTIES:
                 processed.setdefault("value_analysis", {})[statistics_property] = value
                 continue
@@ -373,12 +391,13 @@ class BaseRumLevelHandler:
         if min_value is None or max_value is None or interval_num is None:
             return self._process_graph_info([])
 
-        # 字段枚举数量小于等于区间数量，或 INTEGER / LONG 类型的区间最大数量小于等于区间数，直接查询枚举值返回
-        use_discrete_values = distinct_count is not None and distinct_count <= interval_num
-        if field_type_enum.is_integer():
-            use_discrete_values |= (max_value - min_value + 1) <= interval_num
+        # 普通数值字段在去重数较少或整数取值范围较窄时可按值枚举。
+        use_discrete_values = distinct_count is not None and (
+            distinct_count <= interval_num
+            or (field_type_enum.is_integer() and (max_value - min_value + 1) <= interval_num)
+        )
 
-        if use_discrete_values:
+        if use_discrete_values and not self._uses_range_buckets(field):
             topk_buckets = self.query.query_field_topk(
                 start_time, end_time, field_name, distinct_count, filters, query_string
             )

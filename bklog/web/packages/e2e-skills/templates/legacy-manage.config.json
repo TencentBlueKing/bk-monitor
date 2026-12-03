@@ -1,12 +1,12 @@
 {
   "version": 1,
   "mode": "mock",
-  "baseURL": "http://appdev.woa.com:8011",
+  "baseURL": "http://127.0.0.1:8011",
   "cases": [
     "../assets/architecture-chema/cases/COLLECT-001.yaml"
   ],
   "legacyMock": "../assets/architecture-chema/mock/manage-log-collection",
-  "entryOverride": "/#/manage/log-collection/collection-item/list?bizId=5000140&spaceUid=bkcc__5000140",
+  "entryOverride": "/#/manage/log-collection/collection-item/list?bizId=100001&spaceUid=bkcc__100001",
   "apiPrefixes": [
     "/api/",
     "/search/",

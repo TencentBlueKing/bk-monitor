@@ -38,8 +38,11 @@ import {
 
 import { HERE, ARCH, WEB, CASES_DIR, MOCK_ROOT, REPO, PLAYWRIGHT_BIN, assertDocsReady, loadCompileCaseToSpec, loadParseCaseYaml } from './context.mjs';
 const DEFAULT_ENTRY = {
-  path: '/retrieve/16176',
-  query: { spaceUid: 'bkcc__5000140', bizId: '5000140' },
+  path: process.env.BKLOG_E2E_ENTRY_PATH || '/retrieve',
+  query: {
+    spaceUid: process.env.BKLOG_E2E_SPACE_UID || '',
+    bizId: process.env.BKLOG_E2E_BIZ_ID || '',
+  },
 };
 const DEFAULT_STORAGE = path.join(WEB, '.aafe/e2e/auth/mcp-local.json');
 const API_PREFIXES = [

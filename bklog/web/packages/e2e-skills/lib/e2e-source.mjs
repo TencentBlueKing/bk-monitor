@@ -42,7 +42,7 @@ function mockDirHasScenes(dir) {
       return false;
     }
   }
-  return existsSync(path.join(dir, 'config.json')) || existsSync(path.join(dir, 'retrieve-16176', 'manifest.json'));
+  return existsSync(path.join(dir, 'config.json')) || existsSync(path.join(dir, process.env.BKLOG_MOCK_SCENE || 'retrieve-default', 'manifest.json'));
 }
 
 export function launchFile(webRoot = findWebRoot(), env = process.env) {

@@ -40,13 +40,16 @@ const defalutTimes = [
 interface IProps {
   data?: any;
   spaceTypes?: any[];
+  spaceTypesIncomplete?: boolean;
   onChange?: (v: any) => void;
+  onOpenSpaceTypes?: (open: boolean) => void;
 }
 @Component
 export default class ClusterMoreConfig extends tsc<IProps> {
   @Prop({ type: String }) selectedType: string;
   @Prop({ type: Object, default: () => null }) data: any;
   @Prop({ type: Array, default: () => [] }) spaceTypes: { id: string; name: string }[];
+  @Prop({ type: Boolean, default: false }) spaceTypesIncomplete: boolean;
   localFormData = {
     kafka: {
       is_register_gse: false,
@@ -151,6 +154,7 @@ export default class ClusterMoreConfig extends tsc<IProps> {
                         v-model={this.localFormData.elasticsearch.space}
                         multiple
                         onChange={this.handleEmitChange}
+                        onToggle={open => this.$emit('openSpaceTypes', open)}
                       >
                         {this.spaceTypes.map(item => (
                           <bk-option
@@ -159,6 +163,15 @@ export default class ClusterMoreConfig extends tsc<IProps> {
                             name={item.name}
                           />
                         ))}
+                        {this.spaceTypesIncomplete && (
+                          <bk-button
+                            slot='extension'
+                            text
+                            onClick={() => this.$emit('openSpaceTypes', true)}
+                          >
+                            {this.$tc('重试')}
+                          </bk-button>
+                        )}
                       </bk-select>
                     ) : (
                       <SpaceSelect
@@ -167,6 +180,7 @@ export default class ClusterMoreConfig extends tsc<IProps> {
                         needAuthorityOption={false}
                         spaceList={this.$store.getters.bizList}
                         value={this.localFormData.elasticsearch.space}
+                        remote
                         onChange={this.handleBizIdsChange}
                       />
                     )}

@@ -28,7 +28,7 @@ sources:
   - kind: change
     path: src/views/retrieve-v3/search-result/log-clustering/log-table/index.tsx
 entry:
-  path: "/retrieve/34592"
+  path: "/retrieve/10001"
 preconditions:
   - type: environment
     name: AAFE_E2E_BASE_URL

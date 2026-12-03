@@ -27,7 +27,7 @@ test("日志聚类责任人点空白处退出编辑且无残留浮层", async ({
 });
 
 function entryUrl() {
-  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "https://bklog.bkop.woa.com/#/retrieve/839?spaceUid=bkcc__2&bizId=2&tab=clustering&clusterParams=%7B%22pattern_level%22%3A%2205%22,%22year_on_year_hour%22%3A0,%22show_new_pattern%22%3Afalse,%22group_by%22%3A%5B%22path%22%5D,%22size%22%3A10000,%22remark_config%22%3A%22all%22,%22owner_config%22%3A%22all%22,%22owners%22%3A%5B%5D%7D&start_time=1788192000000&end_time=now&interval=auto&timezone=Asia%2FShanghai&format=YYYY-MM-DD%20HH%3Amm%3Ass";
+  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://127.0.0.1:8011/#/retrieve/10001?spaceUid=bkcc__100001&bizId=100001&tab=clustering&clusterParams=%7B%22pattern_level%22%3A%2205%22,%22year_on_year_hour%22%3A0,%22show_new_pattern%22%3Afalse,%22group_by%22%3A%5B%22path%22%5D,%22size%22%3A10000,%22remark_config%22%3A%22all%22,%22owner_config%22%3A%22all%22,%22owners%22%3A%5B%5D%7D&start_time=1788192000000&end_time=now&interval=auto&timezone=Asia%2FShanghai&format=YYYY-MM-DD%20HH%3Amm%3Ass";
   const entryPath = "/retrieve/839";
   if (/^https?:\/\//i.test(entryPath)) return entryPath;
   if (!base) return entryPath;

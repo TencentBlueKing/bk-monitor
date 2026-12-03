@@ -42,7 +42,10 @@ const ARCH = path.resolve(HERE, '..');
 const WEB = path.resolve(ARCH, '../..');
 const DEFAULT_SCENE = 'manage-log-collection';
 const DEFAULT_STORAGE = path.join(WEB, '.aafe/e2e/auth/mcp-local.json');
-const DEFAULT_QUERY = { bizId: '5000140', spaceUid: 'bkcc__5000140' };
+const DEFAULT_QUERY = {
+  bizId: process.env.BKLOG_E2E_BIZ_ID || '',
+  spaceUid: process.env.BKLOG_E2E_SPACE_UID || '',
+};
 const API_PREFIXES = [
   '/api/',
   '/search/',

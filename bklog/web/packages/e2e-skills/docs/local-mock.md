@@ -10,7 +10,7 @@
 - **知识文档**：仍在 `.aafe/docs`。禁止把 GLOBAL_SMOKE / cases / mock 放进 `bklog/web`。
 - 任务启动后：`e2e:sync-smoke`（如需）→ `e2e:doctor` → `e2e:mock`。
 
-本地模式只测本地页面与合成 API 响应，不调用 MCP。基址必须是 localhost、127.0.0.1、::1 或项目 appdev.woa.com 别名；使用别名时先确认 hosts 指向本机。不要混淆本地 UI baseURL 与线上后端 devProxyUrl。
+本地模式只测本地页面与合成 API 响应，不调用 MCP。基址必须是 localhost、127.0.0.1、::1 或项目 <dev-host> 别名；使用别名时先确认 hosts 指向本机。不要混淆本地 UI baseURL 与线上后端 devProxyUrl。
 
 Mock JSON：version=1，records 数组。每条必须有 method（大写）、pathname、search（显式空串或完整 ?query）、status、body；可选 requestBody（JSON 精确深比较）、headers（仅 content-type/retry-after）、delayMs、required。query 顺序精确匹配，不会回退到最后一条同路径响应；动态参数需按测试固定值构造用例。
 

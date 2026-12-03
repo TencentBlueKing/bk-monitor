@@ -25,6 +25,7 @@
  */
 import { getPlatformConfig, setShortcutIcon, setDocumentTitle } from '@blueking/platform-config';
 import { defineStore } from 'pinia';
+import { join } from '@/shared/global/utils/path';
 import { applicationPinia } from '../pinia';
 
 
@@ -59,9 +60,8 @@ export const usePlatformConfigStore = defineStore('bklog.platform-config', {
     },
     async fetchConfig() {
       const bkRepoUrl = window.BK_SHARED_RES_URL;
-      const repoUrl = bkRepoUrl && (bkRepoUrl.endsWith('/') ? bkRepoUrl : `${bkRepoUrl}/`);
-      const configData = await (repoUrl
-        ? getPlatformConfig(`${repoUrl}/bk_log_search/base.js`, initialConfig)
+      const configData = await (bkRepoUrl
+        ? getPlatformConfig(join(bkRepoUrl, 'bk_log_search/base.js'), initialConfig)
         : getPlatformConfig(initialConfig));
       setShortcutIcon(configData.favicon);
       setDocumentTitle(configData.i18n);

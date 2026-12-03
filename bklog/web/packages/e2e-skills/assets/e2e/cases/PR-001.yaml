@@ -25,7 +25,7 @@ sources:
     ref: https://github.com/TencentBlueKing/bk-monitor/pull/12481
     section: owner-dropdown-close
   - kind: tapd
-    ref: https://tapd.woa.com/tapd_fe/10158081/story/detail/1010158081138178130
+    ref: tapd-story-1010158081138178130
   - kind: authoritative-doc
     path: src/views/retrieve-v3/search-result/log-clustering/log-table/content-table/index.tsx
 entry:

@@ -19,7 +19,7 @@ test("冒烟：打开 /retrieve-v3/container/", async ({ page }) => {
 });
 
 function entryUrl() {
-  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://appdev.woa.com:8001/#/retrieve/34592?page_from=retrieve&type=indexset&spaceUid=bkcc__639&bizId=639&tab=clustering&search_mode=ui";
+  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://127.0.0.1:8011/#/retrieve/10001?page_from=retrieve&type=indexset&spaceUid=bkcc__100001&bizId=100001&tab=clustering&search_mode=ui";
   const entryPath = "/retrieve-v3/container/";
   if (/^https?:\/\//i.test(entryPath)) return entryPath;
   if (!base) return entryPath;

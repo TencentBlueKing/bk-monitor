@@ -230,3 +230,7 @@ bkmonitor-files/
 **/playwright-report/
 **/test-results/
 **/playwright/.auth/
+
+# Local mock data / captured network dumps (never commit to GitHub)
+bklog/web/scripts/architecture-chema/mock/
+bklog/web/packages/e2e-skills/assets/architecture-chema/mock/

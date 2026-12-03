@@ -19,7 +19,7 @@ test("冒烟：打开 /retrieve-v3/favorite/components/collect-list/add-group", 
 });
 
 function entryUrl() {
-  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://appdev.woa.com:8011";
+  const base = String(process.env["AAFE_E2E_BASE_URL"] ?? '') || "http://127.0.0.1:8011";
   const entryPath = "/retrieve-v3/favorite/components/collect-list/add-group";
   if (/^https?:\/\//i.test(entryPath)) return entryPath;
   if (!base) return entryPath;

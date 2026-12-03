@@ -33,7 +33,7 @@ const SELECT = path.join(HERE, 'select-impact-cases.mjs');
 const RUNNER = path.join(HERE, 'e2e-mock.mjs');
 
 const SMOKE_SCENES = [
-  { scene: 'retrieve-16176', entryIncludes: '/retrieve' },
+  { scene: 'retrieve-default', entryIncludes: '/retrieve' },
   { scene: 'manage-log-collection', entryIncludes: '/manage,/template-manage' },
 ];
 
@@ -148,10 +148,10 @@ async function main() {
       const sceneDir = path.join(reportDir, 'smoke-other');
       const run = runNode(
         RUNNER,
-        [`--scene=retrieve-16176`, `--ids=${leftover.join(',')}`, `--report-dir=${sceneDir}`, ...runFlags],
+        [`--scene=retrieve-default`, `--ids=${leftover.join(',')}`, `--report-dir=${sceneDir}`, ...runFlags],
         true,
       );
-      const row = { suite: 'smoke', scene: 'other→retrieve-16176', ids: leftover, cases: leftover.length, exitCode: run.status ?? 1, ok: run.status === 0 };
+      const row = { suite: 'smoke', scene: 'other→retrieve-default', ids: leftover, cases: leftover.length, exitCode: run.status ?? 1, ok: run.status === 0 };
       smokeResults.push(row);
       if (!row.ok) failed += 1;
     }

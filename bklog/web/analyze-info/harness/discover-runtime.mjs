@@ -34,7 +34,7 @@ import { resolve } from 'node:path';
 const require = createRequire(new URL('../../packages/web-v3/package.json', import.meta.url));
 const {chromium} = require('@playwright/test');
 const target = process.argv[2];
-if (!target || new URL(target).hostname !== 'appdev.woa.com') throw new Error('Use verified appdev.woa.com dev target');
+if (!target || new URL(target).hostname !== (process.env.BKLOG_DEV_HOST || 'localhost')) throw new Error('Use verified local dev target (BKLOG_DEV_HOST)');
 const out = fileURLToPath(localArtifactUrl('runs/discovery/'));
 mkdirSync(out, {recursive: true});
 const {classifyResponse} = await import('./response-classifier.mjs');

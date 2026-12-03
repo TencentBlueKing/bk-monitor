@@ -193,6 +193,16 @@ class ActionEnum:
         version=1,
     )
 
+    USING_PROFILING_COLLECT_MCP = ActionMeta(
+        id="using_profiling_collect_mcp",
+        name=_("使用Profiling主动采集MCP"),
+        name_en="Using Profiling Collection MCP",
+        type="manage",
+        related_resource_types=[SPACE_RESOURCE],
+        related_actions=[USING_APM_MCP.id],
+        version=1,
+    )
+
     USING_OPERATION_MCP = ActionMeta(
         id="using_operation_mcp",
         name=_("使用运营数据MCP"),

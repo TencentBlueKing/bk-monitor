@@ -34,7 +34,7 @@ import {waitForUiIdle} from './ui-snapshot.mjs';
 const require = createRequire(new URL('../../packages/web-v3/package.json', import.meta.url));
 const {chromium, expect} = require('@playwright/test');
 const requested = process.argv[2];
-if (!requested || new URL(requested).hostname !== 'appdev.woa.com') throw new Error('DEV_HOST_REQUIRED');
+if (!requested || new URL(requested).hostname !== (process.env.BKLOG_DEV_HOST || 'localhost')) throw new Error('DEV_HOST_REQUIRED');
 const target = new URL('/__fixtures__/collection-label-contract', requested).href;
 const tracked = ['src/platform/compat/tdesign/runtime-contract.ts', 'src/platform/compat/vue3-component-model.ts', 'src/shared/ui/user-selector/index.tsx', 'src/features/clusters/current/cluster-manage/es-slider.tsx', 'src/features/clusters/current/cluster-manage/es-dialog.tsx', 'fixtures/collection-label-contract.tsx', 'fixtures/collection-label-contract.html', 'src/features/collection/current/components/common-comp/tag-more.tsx', 'src/features/collection/current/components/common-comp/tag-more.scss', 'src/features/collection/current/components/common-comp/use-label-picker-keyboard.ts', 'src/shared/composables/use-visible-input-focus.ts', 'src/features/collection/current/components/list-main/stop-type-dialog.tsx', 'src/features/collection/current/components/business-comp/step2/add-index-set.tsx', 'src/shared/ui/empty-status/index.vue', 'src/shared/ui/empty-status/types.ts', ...['403','404','500','building','empty','search-empty','login'].map(type=>'src/shared/assets/exception/'+type+'.svg')];
 const sourceDigests = () => tracked.map(path => ({path, sha256: createHash('sha256').update(readFileSync(new URL('../../packages/web-v3/' + path, import.meta.url))).digest('hex')}));
