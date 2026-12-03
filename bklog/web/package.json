@@ -6,6 +6,7 @@
   "description": "BKLog Vue 3 前端。默认启动 packages/web-v3。Vue 2 封版在 packages/web-v2。",
   "scripts": {
     "dev": "pnpm --dir packages/web-v3 --ignore-workspace dev",
+    "dev:unlock-menus": "BKLOG_DEV_UNLOCK_MANAGE_MENUS=1 pnpm --dir packages/web-v3 --ignore-workspace dev",
     "build": "node scripts/build-web.mjs",
     "build:dual": "node scripts/build-web.mjs",
     "dev:web-version": "node scripts/dev-web-version.mjs",

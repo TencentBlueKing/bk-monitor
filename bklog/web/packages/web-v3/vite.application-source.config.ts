@@ -35,6 +35,9 @@ const sourceRoot = resolve(here, 'src');
 const require = createRequire(resolve(here, 'package.json'));
 const { parse: preprocess } = require('ifdef-loader/preprocessor');
 const app = process.env.MONITOR_APP || 'log';
+const isBuildCommand = process.env.NODE_ENV === 'production' || process.argv.includes('build');
+const isDevUnlockManageMenus =
+  !isBuildCommand && /^(1|true)$/i.test(String(process.env.BKLOG_DEV_UNLOCK_MANAGE_MENUS || ''));
 const nativeConfig = mergeConfig(base, defineConfig({
  root: sourceRoot,
  cacheDir: resolve(here, 'node_modules/.vite-application-source'),
@@ -65,6 +68,7 @@ const nativeConfig = mergeConfig(base, defineConfig({
    'process.env.devHost': JSON.stringify(process.env.BKLOG_DEV_HOST || 'localhost'),
    'process.env.devUrl': JSON.stringify(process.env.BKLOG_DEV_URL || 'localhost:4175'),
    'process.env.devProxyUrl': JSON.stringify(process.env.BKLOG_DEV_PROXY_URL || ''),
+   __BKLOG_DEV_UNLOCK_MANAGE_MENUS__: JSON.stringify(isDevUnlockManageMenus),
  },
  optimizeDeps: { noDiscovery: true, include: ['vue', 'vue-router', 'pinia'], esbuildOptions: { loader: { '.eot': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' } } },
  server: { port: 4176, strictPort: true },
