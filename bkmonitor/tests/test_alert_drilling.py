@@ -1,16 +1,66 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from django.utils import timezone
 
 from bkmonitor.utils.alert_drilling import (
     ClusteringType,
     build_log_search_condition,
+    build_log_search_url,
+    get_alert_dimensions,
     get_log_clustering_filter_dict,
     get_log_clustering_info,
 )
 from bkmonitor.utils.event_related_info import get_clustering_log
+from monitor_adapter.home.alert_redirect import generate_log_search_url
+
+
+def test_get_alert_dimensions_handles_missing_origin_alarm() -> None:
+    assert get_alert_dimensions(SimpleNamespace(origin_alarm=None)) == {}
+
+
+def test_notification_log_url_preserves_keyword_addition_and_time_window(settings, mocker) -> None:
+    settings.BKLOGSEARCH_HOST = "https://logs.example/"
+    keyword = 'message: "错误 & timeout"'
+    redirect_info = SimpleNamespace(
+        alert=SimpleNamespace(first_anomaly_time=3600, event=SimpleNamespace(bk_biz_id=2)),
+        query_config={
+            "data_source_label": "bk_log_search",
+            "data_type_label": "log",
+            "index_set_id": 7,
+            "query_string": keyword,
+        },
+        dimensions={"service": "api+worker"},
+    )
+    mocker.patch("monitor_adapter.home.alert_redirect._get_alert_redirect_info", return_value=redirect_info)
+    with timezone.override("UTC"):
+        url = generate_log_search_url(bk_biz_id=1, collect_id="test-action")
+
+    assert url.startswith("https://logs.example/#/retrieve/7?")
+    assert parse_qs(urlsplit(urlsplit(url).fragment).query) == {
+        "bizId": ["2"],
+        "addition": [json.dumps([{"field": "service", "operator": "=", "value": ["api+worker"]}])],
+        "start_time": ["1970-01-01 00:55:00"],
+        "end_time": ["1970-01-01 01:55:00"],
+        "keyword": [keyword],
+    }
+
+
+def test_build_log_search_url_supports_ui_index_filters(settings) -> None:
+    settings.BKLOGSEARCH_HOST = "https://logs.example/"
+    addition = [{"field": "signature", "operator": "=", "value": ["code=10001"]}]
+
+    url = build_log_search_url(
+        bk_biz_id=3, index_set_id=8, start_time=0, end_time=60, keyword="", addition=addition, search_mode="ui"
+    )
+
+    params = parse_qs(urlsplit(urlsplit(url).fragment).query, keep_blank_values=True)
+    assert params["search_mode"] == ["ui"]
+    assert params["keyword"] == [""]
+    assert json.loads(params["addition"][0]) == addition
 
 
 def _clustering_alert(agg_dimension, agg_condition, dimensions):

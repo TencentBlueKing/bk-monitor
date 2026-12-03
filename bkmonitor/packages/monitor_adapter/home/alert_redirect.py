@@ -17,11 +17,12 @@ from django.conf import settings
 
 from bkmonitor.documents import ActionInstanceDocument, AlertDocument
 from bkmonitor.models import ActionInstance
-from bkmonitor.utils import time_tools
 from bkmonitor.utils.alert_drilling import (
     build_log_search_condition,
+    build_log_search_url,
     get_alert_dimensions,
     get_alert_query_config_or_none,
+    get_log_search_time_range,
     merge_dimensions_into_conditions,
 )
 from constants.apm import ApmAlertHelper
@@ -98,8 +99,8 @@ def generate_data_retrieval_url(bk_biz_id, collect_id):
     return None
 
 
-def generate_log_search_url(bk_biz_id, collect_id):
-    # 生成跳转日志检索的url
+def generate_log_search_url(bk_biz_id: int, collect_id: str) -> str | None:
+    """生成通知动作所关联告警的日志检索链接。"""
     redirect_info: AlertRedirectInfo | None = _get_alert_redirect_info(collect_id)
     if not redirect_info:
         return None
@@ -107,32 +108,22 @@ def generate_log_search_url(bk_biz_id, collect_id):
     alert: AlertDocument = redirect_info.alert
     query_config: dict[str, Any] = redirect_info.query_config
 
-    if (
-        query_config["data_source_label"] == DataSourceLabel.BK_LOG_SEARCH
-        and query_config["data_type_label"] == DataTypeLabel.LOG
+    if (query_config["data_source_label"], query_config["data_type_label"]) != (
+        DataSourceLabel.BK_LOG_SEARCH,
+        DataTypeLabel.LOG,
     ):
-        index_set_id = query_config["index_set_id"]
-        start_time = int(alert.first_anomaly_time) - 5 * 60
-        end_time = start_time + 60 * 60
-        start_time_str = time_tools.utc2biz_str(start_time)
-        end_time_str = time_tools.utc2biz_str(end_time)
+        return None
 
-        # 构造日志查询过滤条件
-        log_search_condition: dict[str, Any] = build_log_search_condition(
-            query_config=query_config,
-            dimensions=redirect_info.dimensions,
-        )
-
-        params = {
-            "bizId": alert.event.bk_biz_id or bk_biz_id,
-            "addition": json.dumps(log_search_condition["addition"]),
-            "start_time": start_time_str,
-            "end_time": end_time_str,
-            "keyword": log_search_condition["keyword"],
-        }
-        # 如果为指定不截断原始关联信息，则拼接查询链接
-        bklog_link = f"{settings.BKLOGSEARCH_HOST}#/retrieve/{index_set_id}?{urlencode(params)}"
-        return bklog_link
+    start_time, end_time = get_log_search_time_range(alert.first_anomaly_time)
+    condition: dict[str, Any] = build_log_search_condition(query_config, redirect_info.dimensions)
+    return build_log_search_url(
+        bk_biz_id=alert.event.bk_biz_id or bk_biz_id,
+        index_set_id=query_config["index_set_id"],
+        start_time=start_time,
+        end_time=end_time,
+        keyword=condition["keyword"],
+        addition=condition["addition"],
+    )
 
 
 def generate_apm_rpc_url(bk_biz_id: int, collect_id: str) -> str | None:
