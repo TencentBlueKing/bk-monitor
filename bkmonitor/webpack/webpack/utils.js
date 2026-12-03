@@ -44,6 +44,8 @@ const mobileBuildVariates = `
 
 const pcBuildVariates = `
 <script>
+<% from django.utils.html import escapejs %>
+window.footer_version = "\${FOOTER_VERSION | n,escapejs}"
 window.site_url = "\${SITE_URL}"
 window.static_url = "\${STATIC_URL}"
 window.csrf_cookie_name = "\${CSRF_COOKIE_NAME}"
@@ -53,6 +55,7 @@ window.rum = {
   endpoint: "\${BKAPP_RUM_ENDPOINT}",
   token: "\${BKAPP_RUM_TOKEN}",
 }
+window.username = "\${request.user.username | n,escapejs}"
 </script>`;
 
 const externalBuildVariates = `

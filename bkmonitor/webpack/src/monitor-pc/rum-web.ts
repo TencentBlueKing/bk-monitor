@@ -59,7 +59,9 @@ const redactRumUrl = (url: string): string => {
     parsed.search = '';
     // 分享凭据既可能在 pathname 中，也可能在 hash 路由中。
     parsed.pathname = parsed.pathname.replace(SHARE_TOKEN_PATH, '$1***');
-    parsed.hash = (parsed.hash.match(/^#!?\/[^?#]*/)?.[0] || '').replace(SHARE_TOKEN_PATH, '$1***');
+    // 分开处理 hash 路径和原始 query，保留重复参数及编码，丢弃页内锚点。
+    const hashRoute = parsed.hash.match(/^(#!?\/[^?#]*)(\?[^#]*)?/);
+    parsed.hash = hashRoute ? hashRoute[1].replace(SHARE_TOKEN_PATH, '$1***') + (hashRoute[2] || '') : '';
     return parsed.href;
   } catch {
     return '';
@@ -77,11 +79,7 @@ const getComponentStack = (vm: null | Vue) => {
 };
 
 // 初始化蓝鲸 RUM 上报 SDK，仅在后端下发 window.rum.enabled 且提供 endpoint 时启用
-export const initRumWeb = (
-  router: VueRouter,
-  store: Store<unknown>,
-  apiBaseUrl?: string
-): BkRumWeb | undefined => {
+export const initRumWeb = (router: VueRouter, store: Store<unknown>, apiBaseUrl?: string): BkRumWeb | undefined => {
   if (rumWeb) return rumWeb;
   if (!window.rum?.enabled || !window.rum.endpoint?.trim()) return;
 
@@ -136,8 +134,8 @@ export const initRumWeb = (
         },
       },
       blankScreen: {
-        // SPA 挂载根节点，避免对整页 body 误判白屏
-        rootSelector: '#app',
+        // Vue 2 挂载后会替换 #app，只检查路由内容，避免常驻导航掩盖白屏。
+        rootSelector: '.bk-monitor .page-container',
       },
       longTask: true,
       cspViolation: true,
@@ -180,7 +178,11 @@ export const initRumWeb = (
                 instance.reportCustomEvent({
                   name: 'vue_error',
                   error: error instanceof Error ? error : new Error(String(error)),
-                  attributes: { 'error.framework': 'vue', 'vue.info': info, 'vue.component_stack': getComponentStack(vm) },
+                  attributes: {
+                    'error.framework': 'vue',
+                    'vue.info': info,
+                    'vue.component_stack': getComponentStack(vm),
+                  },
                 });
               } finally {
                 if (previousErrorHandler) previousErrorHandler.call(null, error, vm, info);
