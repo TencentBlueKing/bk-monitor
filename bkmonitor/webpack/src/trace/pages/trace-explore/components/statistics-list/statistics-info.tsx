@@ -78,7 +78,7 @@ export default defineComponent({
 
     /** 柱状图（耗时区间 / 数值分布）点击柱子：按区间追加条件，与列表搜索图标的 between 行为一致 */
     function handleBarClick(value: string) {
-      emit('conditionChange', { key: props.fieldName, method: 'between', value });
+      emit('conditionChange', { key: props.fieldName, method: props.mode === 'duration' ? 'between' : 'equal', value });
     }
 
     return { t, handleBarClick };
