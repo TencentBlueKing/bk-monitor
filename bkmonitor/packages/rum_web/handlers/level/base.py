@@ -10,8 +10,10 @@ specific language governing permissions and limitations under the License.
 
 import bisect
 import copy
+import re
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
+from uuid import UUID
 
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
@@ -44,6 +46,10 @@ class BaseRumLevelHandler:
     SPEC = SpanSpec
     MODE: str = RumQueryMode.SPAN.value
 
+    SPAN_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
+    # SDK 的随机值为 0 时，回退 ID 的十六进制尾串为空。
+    PREFIXED_ID_PATTERN = re.compile(r"(view|session)-[0-9]+-[0-9a-f]*")
+
     VIEW_CONFIG_IGNORE_KEYS = ["is_case_sensitive", "is_analyzed", "wildcard_case_insensitive", "tokenize_on_chars"]
     BASE_STATISTICS_PROPERTIES: set[str] = {
         StatisticsProperty.TOTAL_COUNT.value,
@@ -71,6 +77,31 @@ class BaseRumLevelHandler:
     def __init__(self, data_sources: list[TraceDatasourceTarget]):
         self.data_sources = data_sources
 
+    @classmethod
+    def enhance_query_string(cls, query_string: str) -> str:
+        """将裸 ID 转为当前层级的字段等值查询。"""
+        raw = query_string.strip()
+        if match := cls.PREFIXED_ID_PATTERN.fullmatch(raw):
+            candidates = (f"attributes.{match.group(1)}.id",)
+        elif len(raw) == 36:
+            try:
+                uuid = UUID(raw)
+            except ValueError:
+                return query_string
+            if uuid.version != 4 or str(uuid) != raw:
+                return query_string
+            candidates = ("attributes.view.id", "attributes.session.id")
+        elif cls.SPAN_ID_PATTERN.fullmatch(raw):
+            candidates = ("span_id",)
+        else:
+            return query_string
+
+        available_fields = {field.get_full_field_name() for field in cls.SPEC.fields()}
+        terms = [f'{field}:"{raw}"' for field in candidates if field in available_fields]
+        if len(terms) > 1:
+            return "(" + " OR ".join(terms) + ")"
+        return terms[0] if terms else query_string
+
     def list_records(
         self,
         start_time: int,
@@ -82,6 +113,7 @@ class BaseRumLevelHandler:
         sort: list[str] | None = None,
         extra_config: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        query_string = self.enhance_query_string(query_string)
         return self.query.query_list(start_time, end_time, offset, limit, filters, query_string, sort)
 
     def total(
@@ -91,6 +123,7 @@ class BaseRumLevelHandler:
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, int]:
+        query_string = self.enhance_query_string(query_string)
         return {"total": self.query.query_total(start_time, end_time, filters, query_string)}
 
     def time_series(
@@ -102,6 +135,7 @@ class BaseRumLevelHandler:
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, Any]:
+        query_string = self.enhance_query_string(query_string)
         config: dict[str, Any] = self.query.query_time_series_config(
             start_time, end_time, interval, group_by, filters, query_string
         )
