@@ -510,12 +510,26 @@ class TestQuixEnableRunner(TestCase):
         runner._step_metadata_set()
         params = self.transfer.set_log_clustering_config.call_args.args[0]
         self.assertEqual(params["result_mode"], "append")
+        self.assertNotIn("runtime_cluster", params)
         self.assertEqual(params["pattern_store"]["table_id"], "2_bklog.index_set_42_pattern")
         self.assertEqual(
             params["result_store"], {"table_id": "2_bklog.index_set_42_clustered", "cluster_id": STORAGE_CLUSTER_ID}
         )
         runner._step_metadata_set()
         self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], params)
+
+    def test_metadata_retry_preserves_previously_saved_runtime_cluster(self):
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        runner._step_create_task()
+        runner._step_metadata_set()
+        operation = LogClusteringOperation.objects.get(pk=self.operation.pk)
+        saved = operation.request_payloads["metadata_set"]
+        saved["runtime_cluster"] = QUIX_CONFIG["runtime_cluster"]
+        operation.save(update_fields=["request_payloads"])
+
+        QuixClusteringOperationRunner(self.operation.operation_id)._step_metadata_set()
+
+        self.assertEqual(self.transfer.set_log_clustering_config.call_args.args[0], saved)
 
     def test_store_tables_follow_source_database_and_index_set_cluster(self):
         runner = QuixClusteringOperationRunner(self.operation.operation_id)

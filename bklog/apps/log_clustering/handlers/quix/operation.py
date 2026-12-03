@@ -380,7 +380,6 @@ class QuixClusteringOperationRunner:
             "metadata_set",
             lambda: self._clustering_config_params(
                 binding=build_binding(self.runtime, clustering_config, self.quix_config.get("max_message_bytes")),
-                runtime_cluster=self.quix_config["runtime_cluster"],
                 result_mode=clustering_config.get("result_mode", "update_original"),
             ),
         )
