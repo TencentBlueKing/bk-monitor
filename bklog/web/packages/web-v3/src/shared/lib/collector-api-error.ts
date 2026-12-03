@@ -24,8 +24,9 @@
  * IN THE SOFTWARE.
  */
 
-import Vue from 'vue';
+import { createApp } from 'vue';
 
+import { zIndexManager } from '@/shared/global/overlay/z-index-manager';
 import { messageError } from './message';
 import { makeMessage } from './util';
 import i18n from '@/platform/i18n/i18n';
@@ -68,44 +69,38 @@ export function getCollectorApiErrorCopy(kind, t = i18n.t.bind(i18n)) {
   };
 }
 
-let activeToast = null;
-
-function destroyToast(vm) {
-  if (!vm) {
-    return;
-  }
-  vm.$destroy();
-  if (vm.$el?.parentNode) {
-    vm.$el.parentNode.removeChild(vm.$el);
-  }
-  if (activeToast === vm) {
-    activeToast = null;
-  }
-}
+let destroyActiveToast: (() => void) | null = null;
 
 export function showFriendlyApiError({ kind, requestId, original }) {
   if (original) {
     console.error(original);
   }
   const copy = getCollectorApiErrorCopy(kind);
-  if (activeToast) {
-    destroyToast(activeToast);
-  }
-  const Ctor = Vue.extend(ApiErrorToast);
-  const vm = new Ctor({
-    i18n,
-    propsData: {
-      title: copy.title,
-      suggestion: copy.suggestion,
-      requestId: requestId || '',
-      original: original || '',
-    },
+  destroyActiveToast?.();
+
+  const container = document.createElement('div');
+  container.className = 'bklog-advanced-message-container';
+  container.style.top = '30px';
+  container.style.zIndex = String(zIndexManager?.nextMessageZIndex() ?? 'var(--bklog-z-message)');
+  const destroy = () => {
+    if (destroyActiveToast !== destroy) {
+      return;
+    }
+    destroyActiveToast = null;
+    app.unmount();
+    container.remove();
+  };
+  const app = createApp(ApiErrorToast, {
+    ...copy,
+    requestId: requestId || '',
+    original: original || '',
+    onClosed: destroy,
   });
-  vm.$on('closed', () => destroyToast(vm));
-  vm.$mount();
-  document.body.appendChild(vm.$el);
-  activeToast = vm;
-  return vm;
+  i18n.install(app);
+  document.body.appendChild(container);
+  const toast = app.mount(container);
+  destroyActiveToast = destroy;
+  return toast;
 }
 
 export function showCaughtApiError(error, traceparent, { catchIsShowMessage = true, fallbackKind = null } = {}) {

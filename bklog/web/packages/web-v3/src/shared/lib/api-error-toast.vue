@@ -31,7 +31,7 @@
       class="bk-message bk-message-error bklog-api-error-message"
     >
       <i class="bk-message-icon bk-icon icon-close-circle-shape"></i>
-      <div class="bk-message-content">
+      <div class="bklog-api-error-message__content">
         <div class="bklog-api-error-message__title">{{ title }}</div>
         <div class="bklog-api-error-message__suggestion">{{ suggestion }}</div>
         <div
@@ -67,6 +67,7 @@
 <script>
   export default {
     name: 'ApiErrorToast',
+    emits: ['closed'],
     props: {
       title: {
         type: String,
@@ -109,7 +110,7 @@
       this.visible = true;
       this.startTimer();
     },
-    beforeDestroy() {
+    beforeUnmount() {
       this.clearTimer();
     },
     methods: {
@@ -141,11 +142,10 @@
 
 <style lang="scss">
   .bklog-api-error-message {
-    z-index: var(--bklog-z-message);
     max-width: 560px;
 
-    .bk-message-content {
-      display: block;
+    &__content {
+      min-width: 0;
       max-width: 500px;
       overflow: visible;
       line-height: 20px;
