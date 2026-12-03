@@ -65,14 +65,11 @@ class PlatformConfigStore extends VuexModule {
     const bkRepoUrl = window.BK_SHARED_RES_URL;
     if (bkRepoUrl) {
       configPromise = getPlatformConfig(join(bkRepoUrl, 'bk_log_search/base.js'), initialConfig);
-    } else {
-      configPromise = getPlatformConfig(initialConfig);
+      const configData = await configPromise;
+      setShortcutIcon(configData.favicon);
+      setDocumentTitle(configData.i18n);
+      this.updatePlatformConfig(configData);
     }
-
-    const configData = await configPromise;
-    setShortcutIcon(configData.favicon);
-    setDocumentTitle(configData.i18n);
-    this.updatePlatformConfig(configData);
   }
 }
 
