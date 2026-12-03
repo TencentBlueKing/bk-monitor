@@ -3,8 +3,8 @@
 import hmac
 import logging
 import time
-from urllib.parse import urlsplit
 
+import requests
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
@@ -53,12 +53,15 @@ def add_query_user_headers(headers: dict[str, str], method: str, url: str) -> No
 
     timestamp = str(int(time.time()))
     signing_key = hmac.digest(secret.encode(), f"{SIGNATURE_DOMAIN}:{app_code}".encode(), "sha256")
+    # 与实际发送的请求采用同一套 URL 编码；只准备 URL，不重复准备查询正文。
+    prepared_url = requests.PreparedRequest()
+    prepared_url.prepare_url(url, None)
     fields = (
         SIGNATURE_DOMAIN,
         app_code,
         timestamp,
         method.upper(),
-        urlsplit(url).path or "/",
+        prepared_url.path_url.partition("?")[0],
         tenant,
         username,
         headers["Bk-Query-Source"],

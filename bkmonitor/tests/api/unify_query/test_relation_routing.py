@@ -254,16 +254,21 @@ def test_strategy_without_app_credentials_keeps_original_headers(monkeypatch, ap
     lookup.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/query/ts", "9c7fec4506ffedda3d878726a3b94b31db97097f625fcd8c70f5175c32739b64"),
+        ("/星/%61", "11e3e3475b08c79daf616c4998bab3e92980aeee4a8fdb7578097ca9a3015536"),
+    ],
+)
 @override_settings(APP_CODE="sample-app", SECRET_KEY="example-secret")
-def test_signature_binds_global_scope_and_path(monkeypatch):
+def test_signature_binds_global_scope_and_wire_path(monkeypatch, path, expected):
     monkeypatch.setattr(query_user, "get_query_username", lambda tenant: "uid-a")
     monkeypatch.setattr(query_user, "time", SimpleNamespace(time=lambda: 1700000000))
     headers = {"X-Bk-Tenant-Id": "tenant-a", "Bk-Query-Source": "strategy:1,2", "X-Bk-Scope-Skip-Space": "sample-app"}
-    query_user.add_query_user_headers(headers, "post", "https://example.test/query/ts?limit=1")
+    query_user.add_query_user_headers(headers, "post", f"https://example.test{path}?limit=1")
     assert headers["X-Bk-Query-Username"] == "uid-a"
-    assert headers["X-Bk-Query-Signature"] == (
-        "sample-app:1700000000:9c7fec4506ffedda3d878726a3b94b31db97097f625fcd8c70f5175c32739b64"
-    )
+    assert headers["X-Bk-Query-Signature"] == f"sample-app:1700000000:{expected}"
 
 
 @override_settings(APP_CODE="sample-app", SECRET_KEY="example-secret")
