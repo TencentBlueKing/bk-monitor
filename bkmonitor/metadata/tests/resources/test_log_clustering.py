@@ -264,6 +264,37 @@ def test_first_set_creates_sink_and_applies_whole_datalink(clustering_datalink, 
     assert result["databus"] == {"tenant": "system", "namespace": "bklog", "name": LOG_DATA_LINK_NAME}
 
 
+def test_first_set_without_runtime_cluster_leaves_placement_to_bkbase(clustering_datalink, bkbase):
+    params = build_params()
+    params.pop("runtime_cluster")
+
+    result = SetLogClusteringConfigResource().request(params)
+
+    sink = get_sink()
+    assert not sink.runtime_cluster
+    assert "runtime_cluster" not in sink.compose_config(raw_sink=ES_BINDING_REF)["spec"]["clustering"]
+    assert result["applied_scope"] == "datalink"
+
+
+@pytest.mark.parametrize("explicit_cluster", [True, False])
+def test_set_without_runtime_cluster_preserves_existing_placement(clustering_datalink, bkbase, explicit_cluster):
+    params = build_params()
+    params.pop("runtime_cluster")
+    SetLogClusteringConfigResource().request(build_params() if explicit_cluster else params)
+    attach_remotely(bkbase)
+    if not explicit_cluster:
+        bkbase["remote_databus"]["spec"].pop("preferCluster")
+    bkbase["apply_log_datalink"].reset_mock()
+
+    result = SetLogClusteringConfigResource().request(params)
+
+    assert get_sink().runtime_cluster == (RUNTIME_CLUSTER if explicit_cluster else {})
+    assert result["applied_scope"] == "sink_only"
+    bkbase["apply_log_datalink"].assert_not_called()
+    (configs,), _ = bkbase["apply_data_link"].call_args
+    assert configs[-1]["spec"]["clustering"].get("runtime_cluster") == (RUNTIME_CLUSTER if explicit_cluster else None)
+
+
 def test_result_mode_is_kept_unless_requested(clustering_datalink, bkbase):
     set_config(result_mode="append", result_store=CLUSTERED_TARGET)
     assert get_sink().result == {"mode": "append", **CLUSTERED_TARGET}
