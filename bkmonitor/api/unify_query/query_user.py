@@ -1,38 +1,29 @@
-"""策略取数使用的可选 BKBase 执行账号。请求路径只读取已解析的用户名。"""
+"""策略取数使用的可选 BKBase 执行账号。"""
 
+import hmac
 import logging
+import time
+from urllib.parse import urlsplit
 
-from cachetools.func import ttl_cache
 from django.conf import settings
-from django.core.cache import cache
-
-from bkmonitor.utils.user import backend_admin_login, get_backend_username, lookup_backend_username
-from constants.common import DEFAULT_TENANT_ID
+from django.core.exceptions import ImproperlyConfigured
 
 logger = logging.getLogger(__name__)
 QUERY_USERNAME_HEADER = "X-Bk-Query-Username"
-
-
-def _cache_key(tenant_id: str, login: str) -> str:
-    return f"unify_query:backend_username:{settings.ENABLE_MULTI_TENANT_MODE}:{tenant_id}:{login}"
-
-
-@ttl_cache(maxsize=1000, ttl=60)
-def _read_username(key: str) -> str | None:
-    try:
-        return cache.get(key)
-    except Exception:
-        logger.exception("read cached UQ execution username failed")
-        return None
+QUERY_SIGNATURE_HEADER = "X-Bk-Query-Signature"
+SIGNATURE_DOMAIN = "bk-monitor/uq-query-user/v1"
 
 
 def get_query_username(bk_tenant_id: str) -> str | None:
-    login = backend_admin_login()
-    if login is None:
+    from bkmonitor.utils.user import get_backend_username
+
+    try:
         username = get_backend_username(bk_tenant_id=bk_tenant_id)
-    else:
-        username = _read_username(_cache_key(bk_tenant_id, login))
-    # 无效的可选账号不能令 requests 在发送原查询前抛出 InvalidHeader。
+    except Exception:
+        logger.exception("resolve UQ execution username for tenant %s failed", bk_tenant_id)
+        return None
+
+    # 无法用于 HTTP 请求头的账号必须省略，避免影响原查询。
     if (
         isinstance(username, str)
         and username
@@ -44,39 +35,43 @@ def get_query_username(bk_tenant_id: str) -> str | None:
     return None
 
 
-def _strategy_tenants() -> set[str]:
-    from alarm_backends.core.cache.strategy import StrategyCacheManager
-    from bkm_space.api import SpaceApi
-
-    businesses = set(StrategyCacheManager.get_all_bk_biz_ids())
-    return {
-        space["bk_tenant_id"]
-        for space in SpaceApi.list_spaces_dict()
-        if space.get("bk_biz_id") in businesses and space.get("bk_tenant_id")
-    }
-
-
-def refresh_query_usernames():
-    """独立于取数和策略刷新，避免 BKUser 不可用时阻塞告警。"""
-    login = backend_admin_login()
-    if not login or not login.strip() or not (settings.BK_USER_API_BASE_URL or settings.BK_COMPONENT_API_URL):
+def add_query_user_headers(headers: dict[str, str], method: str, url: str) -> None:
+    """用后台应用身份签发此请求的租户、账号和空间。账号与签名一起发送。"""
+    app_code = getattr(settings, "APP_CODE", "")
+    try:
+        secret = settings.SECRET_KEY
+    except ImproperlyConfigured:
+        # Django 在 SECRET_KEY 为空时抛出异常，旧配置继续发送原请求。
         return
-    from alarm_backends.core.lock.service_lock import renewing_share_lock
+    if not app_code or not secret:
+        return
 
-    with renewing_share_lock("refresh_uq_query_usernames") as check_lease:
-        if check_lease is None:
-            return
-        tenant_ids = _strategy_tenants() if settings.ENABLE_MULTI_TENANT_MODE else [DEFAULT_TENANT_ID]
-        for tenant_id in tenant_ids:
-            check_lease()
-            key = _cache_key(tenant_id, login)
-            try:
-                username = lookup_backend_username(tenant_id, login)
-            except Exception:
-                logger.exception("resolve UQ execution username for tenant %s failed", tenant_id)
-                username = None
-            check_lease()
-            if username:
-                cache.set(key, username, timeout=20 * 60)
-            else:
-                cache.delete(key)
+    tenant = headers["X-Bk-Tenant-Id"]
+    username = get_query_username(tenant)
+    if not username:
+        return
+
+    timestamp = str(int(time.time()))
+    signing_key = hmac.digest(secret.encode(), f"{SIGNATURE_DOMAIN}:{app_code}".encode(), "sha256")
+    fields = (
+        SIGNATURE_DOMAIN,
+        app_code,
+        timestamp,
+        method.upper(),
+        urlsplit(url).path or "/",
+        tenant,
+        username,
+        headers["Bk-Query-Source"],
+        headers.get("X-Bk-Scope-Space-Uid", ""),
+        headers.get("X-Bk-Scope-Skip-Space", ""),
+    )
+    signature = hmac.digest(signing_key, "\n".join(fields).encode(), "sha256").hex()
+    headers[QUERY_USERNAME_HEADER] = username
+    headers[QUERY_SIGNATURE_HEADER] = f"{app_code}:{timestamp}:{signature}"
+
+
+def strip_query_user_on_redirect(response, **kwargs):
+    if response.is_redirect:
+        # requests 会复制上一跳的 PreparedRequest；仅原始 UQ 请求有权携带此次委托。
+        response.request.headers.pop(QUERY_USERNAME_HEADER, None)
+        response.request.headers.pop(QUERY_SIGNATURE_HEADER, None)

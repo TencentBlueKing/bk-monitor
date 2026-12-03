@@ -5,6 +5,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import requests
 from django.conf import settings
 
 if not settings.configured:
@@ -13,12 +14,14 @@ if not settings.configured:
         ENABLE_MULTI_TENANT_MODE=True,
         RELATION_V1BETA3_BIZ_ID_WHITE_LIST=[],
         REST_FRAMEWORK={},
+        SECRET_KEY="example-secret",
         UNIFY_QUERY_ROUTING_RULES=[],
         UNIFY_QUERY_URL="http://unify-query/",
     )
 
 from django.test import override_settings  # noqa: E402
 
+from api.unify_query import query_user  # noqa: E402
 from api.unify_query.relation_routing import (  # noqa: E402
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -176,39 +179,121 @@ def test_managed_query_changes_url_and_preserves_body_and_identity(
         ("1", "tenant-a", "tenant-a", "", "uid-a", "strategy:1", "uid-a"),
         ("1,2", "tenant-a", "tenant-a", "", "uid-a", "strategy:1,2", "uid-a"),
         ("1", "tenant-a", "tenant-a", "", None, "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "", ValueError("lookup failed"), "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "", "bad\nvalue", "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "", " 用户", "strategy:1", None),
         ("1", None, "tenant-a", "", "uid-a", "strategy:1", None),
         ("1", "tenant-b", "tenant-a", "", "uid-b", "strategy:1", None),
+        ("1", "tenant-a", "tenant-b", "", "uid-a", "strategy:1", None),
         ("1", "tenant-a", None, "", "uid-a", "strategy:1", None),
         ("1", "tenant-a", "tenant-a", "viewer", "uid-a", "username:viewer", None),
         (None, None, "tenant-a", "", "uid-a", "backend", None),
     ],
 )
+@pytest.mark.parametrize("explicit_tenant", [False, True])
+@override_settings(APP_CODE="sample-app", SECRET_KEY="example-secret", ENABLE_MULTI_TENANT_MODE=True)
 def test_strategy_query_username(
-    monkeypatch, strategy_ids, strategy_tenant, space_tenant, request_user, resolved, source, expected_user
+    monkeypatch,
+    strategy_ids,
+    strategy_tenant,
+    space_tenant,
+    request_user,
+    resolved,
+    source,
+    expected_user,
+    explicit_tenant,
 ):
     module = load_default_module(monkeypatch)
     monkeypatch.setattr(module, "local", SimpleNamespace(strategy_id=strategy_ids, strategy_tenant_id=strategy_tenant))
-    request = SimpleNamespace(user=SimpleNamespace(username=request_user))
+    request = SimpleNamespace(
+        user=SimpleNamespace(username=request_user),
+        headers={"X-Bk-Query-Username": "untrusted", "X-Bk-Query-Signature": "untrusted"},
+    )
     monkeypatch.setattr(module, "get_request", lambda **kw: request)
-    space = SimpleNamespace(bk_biz_id=1, is_global=False)
+    space = SimpleNamespace(bk_biz_id=1, is_global=False, bk_tenant_id=space_tenant)
     monkeypatch.setattr(module, "SpaceApi", SimpleNamespace(get_space_detail=lambda **kw: space))
     monkeypatch.setattr(module, "space_uid_to_bk_tenant_id", lambda uid: space_tenant)
     monkeypatch.setattr(module, "get_unify_query_url", lambda uid: "http://unify-query/")
-    lookup = Mock(return_value=resolved)
+    lookup = Mock(side_effect=resolved) if isinstance(resolved, Exception) else Mock(return_value=resolved)
+    monkeypatch.setattr(query_user, "time", SimpleNamespace(time=lambda: 1700000000))
     transport = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {"ok": True}))
-    monkeypatch.setattr(module, "get_query_username", lookup)
+    monkeypatch.setitem(sys.modules, "bkmonitor.utils.user", SimpleNamespace(get_backend_username=lookup))
     monkeypatch.setattr(module.requests, "request", transport)
 
     params = {"space_uid": "bkcc__1", "query_list": []}
+    if explicit_tenant:
+        params["bk_tenant_id"] = "tenant-a"
     assert module.QueryDataResource().perform_request(params.copy()) == {"ok": True}
     transport.assert_called_once()
     sent = transport.call_args.kwargs
     assert sent["json"] == params
-    expected_headers = {"Bk-Query-Source": source, "X-Bk-Tenant-Id": "tenant-a", "X-Bk-Scope-Space-Uid": "bkcc__1"}
+    sent_tenant = "tenant-a" if explicit_tenant else space_tenant or "tenant-a"
+    expected_headers = {"Bk-Query-Source": source, "X-Bk-Tenant-Id": sent_tenant, "X-Bk-Scope-Space-Uid": "bkcc__1"}
     if expected_user:
         expected_headers["X-Bk-Query-Username"] = expected_user
+        signatures = {
+            "strategy:1": "7001f2d630df9d4757f108de1c71ef7447a4a7dd89c677239853d6515333a1c7",
+            "strategy:1,2": "fed972558a7f4fc385c3ec4ab4399c56bdb866586579f1f11c005da52e1535d7",
+        }
+        expected_headers["X-Bk-Query-Signature"] = f"sample-app:1700000000:{signatures[source]}"
     assert sent["headers"] == expected_headers
     if strategy_ids and space_tenant and strategy_tenant == space_tenant and not request_user:
-        lookup.assert_called_once_with(space_tenant)
+        lookup.assert_called_once_with(bk_tenant_id=space_tenant)
     else:
         lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(("app_code", "secret"), [("", "example-secret"), ("sample-app", "")])
+def test_strategy_without_app_credentials_keeps_original_headers(monkeypatch, app_code, secret):
+    lookup = Mock()
+    monkeypatch.setattr(query_user, "get_query_username", lookup)
+    headers = {"X-Bk-Tenant-Id": "tenant-a", "Bk-Query-Source": "strategy:1"}
+    with override_settings(APP_CODE=app_code, SECRET_KEY=secret):
+        query_user.add_query_user_headers(headers, "POST", "http://example.test/query/ts")
+    assert headers == {"X-Bk-Tenant-Id": "tenant-a", "Bk-Query-Source": "strategy:1"}
+    lookup.assert_not_called()
+
+
+@override_settings(APP_CODE="sample-app", SECRET_KEY="example-secret")
+def test_signature_binds_global_scope_and_path(monkeypatch):
+    monkeypatch.setattr(query_user, "get_query_username", lambda tenant: "uid-a")
+    monkeypatch.setattr(query_user, "time", SimpleNamespace(time=lambda: 1700000000))
+    headers = {"X-Bk-Tenant-Id": "tenant-a", "Bk-Query-Source": "strategy:1,2", "X-Bk-Scope-Skip-Space": "sample-app"}
+    query_user.add_query_user_headers(headers, "post", "https://example.test/query/ts?limit=1")
+    assert headers["X-Bk-Query-Username"] == "uid-a"
+    assert headers["X-Bk-Query-Signature"] == (
+        "sample-app:1700000000:9c7fec4506ffedda3d878726a3b94b31db97097f625fcd8c70f5175c32739b64"
+    )
+
+
+@override_settings(APP_CODE="sample-app", SECRET_KEY="example-secret")
+def test_redirect_keeps_original_query_without_forwarding_signed_identity(monkeypatch):
+    module = load_default_module(monkeypatch)
+    monkeypatch.setattr(module, "local", SimpleNamespace(strategy_id="1", strategy_tenant_id="tenant-a"))
+    monkeypatch.setattr(module, "get_unify_query_url", lambda _: "https://source.example.test/")
+    monkeypatch.setattr(query_user, "get_query_username", lambda _: "uid-a")
+    sent = []
+
+    def send(adapter, request, **kwargs):
+        sent.append((request.url, request.headers.copy(), request.body))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = 307 if len(sent) == 1 else 200
+        response._content = b"{}"
+        response._content_consumed = True
+        if len(sent) == 1:
+            response.headers["Location"] = "https://target.example.test/query/ts"
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    assert module.QueryDataResource().perform_request({"bk_tenant_id": "tenant-a", "query_list": []}) == {}
+    first, second = sent
+    assert first[0] == "https://source.example.test/query/ts"
+    assert first[1]["X-Bk-Query-Username"] == "uid-a"
+    assert first[1]["X-Bk-Query-Signature"]
+    assert second[0] == "https://target.example.test/query/ts"
+    assert "X-Bk-Query-Username" not in second[1]
+    assert "X-Bk-Query-Signature" not in second[1]
+    assert second[1]["Bk-Query-Source"] == "strategy:1"
+    assert first[2] == second[2]

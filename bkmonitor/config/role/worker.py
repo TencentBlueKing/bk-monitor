@@ -299,7 +299,6 @@ DEFAULT_CRONTAB += [
 ]
 # 耗时任务单独队列处理
 LONG_TASK_CRONTAB = [
-    ("api.unify_query.query_user.refresh_query_usernames", "*/10 * * * *", "global"),
     # 清理任务耗时较久，半个小时执行一次
     # ("metadata.task.config_refresh.clean_influxdb_tag", "*/30 * * * *", "global"),
     # ("metadata.task.config_refresh.clean_influxdb_storage", "*/30 * * * *", "global"),
