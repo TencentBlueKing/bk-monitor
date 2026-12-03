@@ -34,15 +34,15 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | Server 后缀 | 声明工具数 |
 | --- | ---: |
 | metadata-query | 2 |
-| metrics-query | 4 |
-| log-query | 6 |
+| metrics-query | 5 |
+| log-query | 7 |
 | log-scene-search | 4 |
 | event-query | 3 |
 | alarm | 12 |
 | alarm-handling | 18 |
 | dashboard-query | 2 |
 | dashboard-edit | 2 |
-| tracing | 11 |
+| tracing | 12 |
 | profiling-query | 12 |
 | profiling-collect | 8 |
 | relation-query | 2 |
