@@ -211,6 +211,12 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
         :param output_client
         :param data_list_key：数据队列，默认为 key.DATA_LIST_KEY
         """
+        from alarm_backends.service.access.data.group_batch import enqueue_records
+        from alarm_backends.service.detect.group_batch import configured
+
+        if data_list_key is None and configured(item.strategy.id):
+            enqueue_records(item, record_list, self.record_list)
+            return
         data_list_key = data_list_key or key.DATA_LIST_KEY
         client = output_client or data_list_key.client
         output_key = data_list_key.get_key(strategy_id=item.strategy.strategy_id, item_id=item.id)
@@ -446,6 +452,12 @@ class AccessDataProcess(BaseAccessDataProcess):
                 if hasattr(local, field):
                     delattr(local, field)
 
+        from alarm_backends.service.access.data.group_batch import grouped_access
+        from alarm_backends.service.detect.group_batch import GroupBatchError
+
+        if grouped_access(self.items) and any(getattr(item.query, "is_partial", False) for item in self.items):
+            raise GroupBatchError("Partial query cannot establish complete ACD comparison groups")
+
         # 当点数大于阈值时，将数据拆分为多个批量任务
         point_total = len(points)
         if point_total > (settings.ACCESS_DATA_BATCH_PROCESS_THRESHOLD or 500000):
@@ -465,7 +477,7 @@ class AccessDataProcess(BaseAccessDataProcess):
                     strategy_name=item.strategy.name,
                     redis_node=redis_node,
                 ).inc(point_total)
-            if settings.ACCESS_DATA_BATCH_PROCESS_THRESHOLD > 0:
+            if settings.ACCESS_DATA_BATCH_PROCESS_THRESHOLD > 0 and not grouped_access(self.items):
                 points = self.send_batch_data(points, settings.ACCESS_DATA_BATCH_PROCESS_SIZE)
 
         # 过滤重复数据并实例化
@@ -576,6 +588,10 @@ class AccessDataProcess(BaseAccessDataProcess):
         agg_interval = min(query_config["agg_interval"] for query_config in first_item.query_configs)
         min_last_checkpoint = min([i.item_config["update_time"] for i in self.items])
         checkpoint = Checkpoint(self.strategy_group_key).get(min_last_checkpoint, interval=agg_interval)
+        from alarm_backends.service.access.data.group_batch import access_cursor, grouped_access
+
+        if grouped_access(self.items):
+            checkpoint = access_cursor(self.items, checkpoint)
         checkpoint = checkpoint // agg_interval * agg_interval
 
         # 同组监控项的回看配置一致；未配置时保持全局默认行为。
@@ -622,6 +638,9 @@ class AccessDataProcess(BaseAccessDataProcess):
             # 保证查询时间范围是< until_timestamp 而不是<=即可
             until_timestamp = (now_timestamp - time_delay) // agg_interval * agg_interval
 
+        if grouped_access(self.items):
+            # Backpressure must not turn recovery into an unbounded history query.
+            until_timestamp = min(until_timestamp, self.from_timestamp + 30 * agg_interval)
         self.until_timestamp = until_timestamp
 
     def send_batch_data(self, points: list[dict], batch_threshold: int = 50000) -> list[dict]:
@@ -1190,6 +1209,11 @@ class AccessDataProcess(BaseAccessDataProcess):
         return last_checkpoint
 
     def push(self, records: list = None, output_client=None):
+        from alarm_backends.service.access.data.group_batch import grouped_access
+
+        grouped = grouped_access(self.items)
+        if grouped and self.sub_task_id is not None:
+            raise RuntimeError("A legacy access subtask cannot publish complete ACD windows")
         # 限制处理的时间点数量（在处理阶段限制，不影响查询）
         # 这样可以控制推送到下游 detect 模块的数据量
         limited_records, last_time_point, discarded_times = self._limit_records_by_time_points(self.record_list)
@@ -1219,9 +1243,9 @@ class AccessDataProcess(BaseAccessDataProcess):
             )
 
         # 刷新去重缓存，将保留的数据写入 Redis
-        if dup_obj:
+        if dup_obj and not grouped:
             dup_obj.refresh_cache()
-        else:
+        elif not dup_obj:
             # 异常情况：dup_obj 为 None 可能表示 filter_duplicates 未被调用
             logger.warning(
                 f"strategy_group_key({self.strategy_group_key}) "
@@ -1254,10 +1278,18 @@ class AccessDataProcess(BaseAccessDataProcess):
             # 走原有流程：推送到 Redis 队列，由 detect 异步任务处理
             super().push(records=prepared_records, output_client=output_client, prepared=True)
 
+        # A failed/out-of-capacity durable enqueue must remain queryable on retry.
+        if grouped and dup_obj:
+            dup_obj.refresh_cache()
+
         if self.sub_task_id is None:
             # 主任务 需要额外做一些事情
             # 更新checkpoint
             last_checkpoint = self._update_checkpoint(last_time_point)
+            if grouped:
+                from alarm_backends.service.access.data.group_batch import advance_access_cursor
+
+                advance_access_cursor(self.items, last_checkpoint)
             logger.info(
                 f"strategy_group_key({self.strategy_group_key}), process records({len(self.record_list)}), last_checkpoint({arrow.get(last_checkpoint).strftime(constants.STD_LOG_DT_FORMAT)})"
             )

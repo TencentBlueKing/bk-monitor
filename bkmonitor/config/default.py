@@ -1921,6 +1921,10 @@ SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES = ["mysql", "tspider", "hdfs"]
 ACCESS_DATA_BATCH_PROCESS_SIZE = 50000
 ACCESS_DATA_BATCH_PROCESS_THRESHOLD = 0
 
+# Explicit opt-in only. Keep empty until all access/detect workers have this code
+# and the selected strategies' old detection tasks and data queues have drained.
+AIOPS_ACD_GROUP_TASK_STRATEGY_IDS = []
+
 # metadata请求es超时配置, 单位为秒，默认10秒
 # 格式: {default: 10, 集群域名: 20}
 METADATA_REQUEST_ES_TIMEOUT = {}
