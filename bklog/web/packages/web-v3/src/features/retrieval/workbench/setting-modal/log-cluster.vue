@@ -479,7 +479,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       .bk-icon {
         margin-left: 8px;
         font-size: 18px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 
@@ -487,7 +487,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       position: sticky;
       bottom: 40px;
       padding: 10px 0;
-      background: #fff;
+      background: var(--bklog-surface);
     }
   }
 

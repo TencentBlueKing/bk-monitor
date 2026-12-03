@@ -40,6 +40,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
   type PropType,
 } from 'vue';
 import TextHighlight from '@/shared/ui/text-highlight';
@@ -179,6 +180,65 @@ export default defineComponent({
     /** 聚类配置数据 */
     const clusteringConfigData = ref<ClusteringConfigData | null>(null);
 
+    const CLUSTER_GROUP_HEADER_HEIGHT = 36;
+    const tableRootRef = ref<HTMLElement>();
+    const stickyGroupRow = ref<ITableItem | null>(null);
+    const stickyGroupOffset = ref(0);
+    let stickyGroupRaf = 0;
+    let stickyScrollRoot: Element | null = null;
+
+    const updateStickyGroup = () => {
+      if (!showGroupBy.value || !tableRootRef.value || !tableWraperRef.value) {
+        stickyGroupRow.value = null;
+        stickyGroupOffset.value = 0;
+        return;
+      }
+
+      const headerEl = tableRootRef.value
+        .closest('.log-table-main')
+        ?.querySelector('.log-table-header-main-wraper') as HTMLElement | null;
+      const headerBottom = headerEl?.getBoundingClientRect().bottom ?? 0;
+      const groupEls = Array.from(
+        tableWraperRef.value.querySelectorAll('tr.is-row-group:not(.is-flatten-count)'),
+      ) as HTMLTableRowElement[];
+
+      let nextRow: ITableItem | null = null;
+      let nextOffset = 0;
+
+      for (let i = 0; i < groupEls.length; i++) {
+        const groupEl = groupEls[i];
+        if (!groupEl.classList.contains('is-open')) {
+          continue;
+        }
+
+        const top = groupEl.getBoundingClientRect().top;
+        const nextGroupEl = groupEls[i + 1];
+        const bottom = nextGroupEl
+          ? nextGroupEl.getBoundingClientRect().top
+          : tableWraperRef.value.getBoundingClientRect().bottom;
+
+        if (top < headerBottom - 0.5 && bottom > headerBottom) {
+          const hashKey = groupEl.dataset.clusterGroup;
+          nextRow = props.tableList.find(item => item.isGroupRow && item.hashKey === hashKey) ?? null;
+          nextOffset = Math.min(0, bottom - headerBottom - CLUSTER_GROUP_HEADER_HEIGHT);
+          break;
+        }
+      }
+
+      stickyGroupRow.value = nextRow;
+      stickyGroupOffset.value = nextOffset;
+    };
+
+    const scheduleStickyGroupUpdate = () => {
+      if (stickyGroupRaf) {
+        return;
+      }
+      stickyGroupRaf = requestAnimationFrame(() => {
+        stickyGroupRaf = 0;
+        updateStickyGroup();
+      });
+    };
+
     // 获取聚类配置（只调用一次）
     onMounted(() => {
       ServicesInstance.logClustering.getConfig({
@@ -189,6 +249,11 @@ export default defineComponent({
         .then(res => {
           clusteringConfigData.value = res.data as ClusteringConfigData;
         });
+
+      stickyScrollRoot = document.querySelector(RetrieveHelper.getScrollSelector());
+      stickyScrollRoot?.addEventListener('scroll', scheduleStickyGroupUpdate, { passive: true });
+      window.addEventListener('resize', scheduleStickyGroupUpdate);
+      nextTick(updateStickyGroup);
     });
 
     onBeforeUnmount(() => {
@@ -196,6 +261,12 @@ export default defineComponent({
       popoverInstance?.hide();
       popoverInstance?.destroy?.();
       popoverInstance = null;
+      stickyScrollRoot?.removeEventListener('scroll', scheduleStickyGroupUpdate);
+      window.removeEventListener('resize', scheduleStickyGroupUpdate);
+      if (stickyGroupRaf) {
+        cancelAnimationFrame(stickyGroupRaf);
+        stickyGroupRaf = 0;
+      }
     });
 
     const handleMarkClick = (markIndex: number, markText: string, row: ITableItem) => {
@@ -232,6 +303,12 @@ export default defineComponent({
      * 当前窗口数据由父组件 walkVisibleWindow 产出，这里不再对全量列表 filter。
      */
     const tablePageData = computed(() => props.tableList);
+
+    watch(
+      () => [props.tableList, props.groupListState, showGroupBy.value],
+      () => nextTick(scheduleStickyGroupUpdate),
+      { deep: true },
+    );
 
     // 计算展示列数量
     const columnLength = computed(() => {
@@ -564,8 +641,15 @@ export default defineComponent({
 
       // 分组模式
       if (showGroupBy.value) {
+        const isOpen = groupState.value[row.hashKey]?.isOpen ?? false;
         return (
-          <tr class='is-row-group'>
+          <tr
+            class={{
+              'is-row-group': true,
+              'is-open': isOpen,
+            }}
+            data-cluster-group={row.hashKey}
+          >
             <td colspan={columnLength.value}>{renderGroupItem(row)}</td>
           </tr>
         );
@@ -625,10 +709,10 @@ export default defineComponent({
                 style={{
                   color:
                     row.data?.year_on_year_percentage < 0
-                      ? '#2CAF5E'
+                      ? 'var(--bk-color-success-02)'
                       : row.data?.year_on_year_percentage === 0
-                        ? '#313238'
-                        : '#E71818',
+                        ? 'var(--bk-text-body)'
+                        : 'var(--bk-color-danger-01)',
                 }}
                 class='compared-change'
               >
@@ -767,7 +851,7 @@ export default defineComponent({
                 {getOwners(row.data).length > 0 ? (
                   <div class='is-able'>
                     <TSwitch
-
+                      size='small'
                       value={row.data?.strategy_enabled}
                       onChange={(value) => { if (typeof value === 'boolean') ((val: boolean) => changeStrategy(val, row.data))(value); }}
                     />
@@ -783,7 +867,7 @@ export default defineComponent({
                 ) : (
                   <TSwitch
                     v-log-tooltip={t('暂无配置责任人，无法自动创建告警策略')}
-
+                    size='small'
                     value={row.data?.strategy_enabled}
                     disabled
                   />
@@ -831,16 +915,27 @@ export default defineComponent({
 
     return () => (
       <div
+        ref={tableRootRef}
         style={{
-          borderLeft: showGroupBy.value ? '1px solid #dcdee5' : 'none',
-          borderRight: showGroupBy.value ? '1px solid #dcdee5' : 'none',
+          borderLeft: showGroupBy.value ? '1px solid var(--bk-border-strong)' : 'none',
+          borderRight: showGroupBy.value ? '1px solid var(--bk-border-strong)' : 'none',
         }}
         class='log-content-table-main'
         v-show={props.tableList.length > 0}
       >
+        {showGroupBy.value && stickyGroupRow.value && (
+          <div class='cluster-group-sticky-slot'>
+            <div
+              class='cluster-group-sticky-inner'
+              style={{ transform: `translateY(${stickyGroupOffset.value}px)` }}
+            >
+              {renderGroupItem(stickyGroupRow.value)}
+            </div>
+          </div>
+        )}
         <div
           ref={tableWraperRef}
-          class='log-content-table-wraper'
+          class='log-content-table-wraper bklog-fill-offset-x'
         >
           <table class='log-content-table'>
             <thead class='hide-header'>

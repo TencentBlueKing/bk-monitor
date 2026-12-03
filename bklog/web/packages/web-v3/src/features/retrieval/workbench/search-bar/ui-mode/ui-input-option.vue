@@ -538,7 +538,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
   };
 
   const getFieldIconColor = (type: string | number | null) => {
-    return fieldTypeMap.value?.[String(type)] ? fieldTypeMap.value?.[String(type)]?.color : '#EAEBF0';
+    return fieldTypeMap.value?.[String(type)] ? fieldTypeMap.value?.[String(type)]?.color : 'var(--bklog-surface-component-hover)';
   };
 
   const getFieldIconTextColor = (type: string | number | null) => {

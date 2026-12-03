@@ -59,8 +59,8 @@ export default defineComponent({
     const tagStyle = `padding: 2px 2px;
     font-family: var(--bklog-v3-row-tag-font);
     font-weight: 500;
-    background-color: #ebeef5;
-    border-radius: 2px;
+    background-color: var(--bk-border-weak);
+    border-radius: var(--bklog-standard-control-radius);
     display: inline-block;
     line-height: 16px;`;
 

@@ -26,7 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Empty as TEmpty, Tooltip as TTooltip } from 'tdesign-vue-next';
+import { Tooltip as TTooltip } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { Component, Emit, Prop, Ref, Vue, Watch } from 'vue-property-decorator';
@@ -520,9 +520,9 @@ export default class FieldAnalysis extends Vue {
     return `<div id="monitor-chart-tooltips">
       <ul class="tooltips-content">
         <li class="tooltips-content-item" style="align-items: center;">
-          <span class="item-name" style="color: #fff;font-weight: 500;">${params[0].axisValue}:</span>
+          <span class="item-name" style="color: var(--bk-text-reverse);font-weight: 500;">${params[0].axisValue}:</span>
           <div class="item-value-box">
-            <span class="item-value" style="color: #fff;font-weight: 500;">${params[0].value}</span>
+            <span class="item-value" style="color: var(--bk-text-reverse);font-weight: 500;">${params[0].value}</span>
           </div>
         </li>
       </ul>
@@ -775,25 +775,19 @@ export default class FieldAnalysis extends Vue {
         >
           {isShowEmpty ? (
             <div class='not-data-empty'>
-              <TEmpty
-                size='small'
-                type={emptyTipsStr ? 'fail' : 'empty'}
-                title={() => (
-                  <div style={{ marginTop: '10px' }}>
-                    <span>{emptyStr}</span>
-                    {emptyTipsStr && (
-                      <TTooltip content={emptyTipsStr}>
-                        <i class='bk-icon icon-exclamation-circle' />
-                      </TTooltip>
-                    )}
-                  </div>
+              <bk-exception type={emptyTipsStr ? '500' : 'empty'} scene='part'>
+                <span>{emptyStr}</span>
+                {emptyTipsStr && (
+                  <TTooltip content={emptyTipsStr}>
+                    <i class='bk-icon icon-exclamation-circle' />
+                  </TTooltip>
                 )}
-              />
+              </bk-exception>
             </div>
           ) : (
             <div>
               <div class='chart-title'>
-                <span style={{ color: '#313238', fontSize: '14px' }}>{chartTitle}</span>
+                <span style={{ color: 'var(--bk-text-strong)', fontSize: '14px' }}>{chartTitle}</span>
                 <span class='chart-title-time'>{pillarQueryTime}</span>
               </div>
 
@@ -815,7 +809,7 @@ export default class FieldAnalysis extends Vue {
                         onClick={(e) => this.handleLegendEvent(e, 'click', legend)}
                       >
                         <span style={{ backgroundColor: legend.show ? legend.color : '#ccc' }} class='legend-icon' />
-                        <div style={{ color: legend.show ? '#63656e' : '#ccc' }} class='legend-name title-overflow'>
+                        <div style={{ color: legend.show ? 'var(--bk-text-body)' : '#ccc' }} class='legend-name title-overflow'>
                           {legend.name}
                         </div>
                       </div>

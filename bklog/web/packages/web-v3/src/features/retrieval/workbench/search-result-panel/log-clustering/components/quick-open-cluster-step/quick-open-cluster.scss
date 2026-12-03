@@ -3,7 +3,7 @@
   min-width: 1120px;
   height: 100%;
   padding: 36px 20px;
-  color: #313238;
+  color: var(--bk-text-strong);
   @include flex-justify(space-between);
 
   .left-box {
@@ -12,7 +12,7 @@
 
     p {
       margin-top: 8px;
-      color: #63656E;
+      color: var(--bk-text-body);
     }
   }
 
@@ -60,7 +60,7 @@
     .icon-info {
       margin-right: 8px;
       font-size: 16px;
-      color: #979BA5;
+      color: var(--bk-text-caption);
     }
   }
 }

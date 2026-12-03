@@ -46,21 +46,31 @@
     align-items: center;
     justify-content: center;
     gap: var(--bklog-space-4);
-    height: calc(var(--bklog-space-24) + var(--bklog-space-4));
+    box-sizing: border-box;
+    height: var(--bklog-control-size-medium);
     padding: 0 var(--bklog-space-12);
+    font-family: inherit;
     font-size: var(--bklog-font-body);
+    font-weight: 400;
     line-height: var(--bklog-line-height-body);
-    color: var(--bklog-brand-primary);
+    color: var(--bklog-navigation-header-text);
     white-space: nowrap;
     cursor: pointer;
-    background: var(--bklog-surface);
+    background: transparent;
     border: 0;
-    border-radius: calc(var(--bklog-space-12) + var(--bklog-space-2));
-    transition: background-color 0.2s, color 0.2s;
+    border-radius: var(--bklog-standard-control-radius);
+    outline: none;
+    appearance: none;
 
     .bklog-icon {
-      font-size: 14px;
+      font-size: var(--bklog-font-large);
       line-height: 1;
+    }
+
+    &:hover,
+    &:active {
+      color: var(--bklog-navigation-selector-text);
+      background: var(--bklog-navigation-selector-surface);
     }
 
     &:focus-visible {
@@ -68,23 +78,14 @@
       outline-offset: var(--bklog-space-2);
     }
 
-    &:hover {
-      color: var(--bklog-text-inverse);
-      background: color-mix(in srgb, var(--bklog-brand-primary) 32%, var(--bklog-surface));
-    }
-
-    // 顶部深色导航：与空间选择器同系的深色胶囊
     &.is-dark {
-      color: var(--bklog-navigation-selector-text);
-      background: var(--bklog-navigation-selector-surface);
+      color: var(--bklog-navigation-header-text);
+      background: transparent;
 
-      &:hover {
-        color: var(--bklog-text-inverse);
-        background: color-mix(
-          in srgb,
-          var(--bklog-brand-primary) 32%,
-          var(--bklog-navigation-selector-surface)
-        );
+      &:hover,
+      &:active {
+        color: var(--bklog-navigation-selector-text);
+        background: var(--bklog-navigation-selector-surface);
       }
     }
   }

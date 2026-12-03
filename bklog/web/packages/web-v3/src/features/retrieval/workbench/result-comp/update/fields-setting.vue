@@ -750,7 +750,7 @@ export default {
               cursor: pointer;
               background: var(--td-bg-color-secondarycontainer);
               border: 1px solid var(--bklog-panel-divider, var(--td-component-stroke));
-              border-radius: 2px;
+              border-radius: var(--bklog-standard-control-radius);
               box-shadow: var(--td-shadow-1);
 
               &:hover {

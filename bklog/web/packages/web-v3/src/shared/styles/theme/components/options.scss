@@ -282,6 +282,18 @@
   --td-shadow-2: var(--bklog-dropdown-shadow);
 }
 
+:root :where(.t-dropdown, .t-select__dropdown, .t-cascader__popup) > .t-popup__content {
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
+}
+
+:root :where(.t-date-picker__panel-container, .t-date-range-picker__panel-container) {
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
+}
+
+:root :where(.t-popup__content:has(> .t-time-picker__panel)) {
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
+}
+
 :root :where(.t-popconfirm) {
   --td-radius-medium: var(--bklog-panel-radius);
 }
@@ -429,7 +441,7 @@
   .t-dropdown,
   .t-select__dropdown,
   .t-cascader__popup {
-    --td-component-border: var(--bklog-standard-control-border-disabled);
+    --td-component-border: var(--bk-border-weak);
   }
 
   // Panel padding stays at zero so row highlights reach the panel edges.
@@ -714,6 +726,10 @@
   --td-comp-paddingLR-s: 0px;
   --td-radius-medium: var(--bklog-standard-control-radius);
   --td-shadow-2: var(--bklog-dropdown-shadow);
+
+  > .t-popup__content {
+    border: var(--bklog-border-width) solid var(--bk-border-weak);
+  }
 }
 
 .bklog-dropdown-popup .bk-dropdown-list {

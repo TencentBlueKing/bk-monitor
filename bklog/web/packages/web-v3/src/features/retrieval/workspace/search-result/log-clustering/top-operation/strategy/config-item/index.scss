@@ -1,55 +1,55 @@
 .strategy-operate-main {
   width: 180px;
   height: 28px;
-  font-size: 12px;
+  font-size: var(--bklog-font-body);
   display: flex;
   align-items: center;
-  background: #f0f2f7;
-  border-radius: 2px;
+  background: var(--bk-bg-strong);
+  border-radius: var(--bklog-standard-control-radius);
 
   .icon-wraper {
     width: 28px;
     height: 28px;
     background: #a3b1cc;
-    border-radius: 2px 0 0 2px;
+    border-radius: var(--bklog-standard-control-radius) 0 0 var(--bklog-standard-control-radius);
     font-size: 22px;
     display: flex;
     justify-content: center;
     align-items: center;
-    color: #fff;
-    margin-right: 6px;
+    color: var(--bk-text-reverse);
+    margin-right: var(--bklog-space-8);
   }
 
   .type-title {
     width: 84px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
   }
 
   .not-config {
-    color: #8e9bb3;
+    color: var(--bk-text-caption);
   }
 
   .configed {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 
   .more-icon-wraper {
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    margin-left: 3px;
+    margin-left: var(--bklog-space-4);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    font-size: 14px;
+    font-size: var(--bklog-font-action);
 
     &:hover {
-      background-color: #fff;
+      background-color: var(--bklog-surface);
     }
 
     .more-icon {
-      color: #8e9bb3;
+      color: var(--bk-text-caption);
     }
   }
 
@@ -57,11 +57,11 @@
 
 // Popup content is teleported to body, outside .strategy-operate-main.
 .clustering-strategy-operation-popup.t-popup[data-popper-placement] .t-popup__content {
-  padding: 4px 0;
-  margin-top: 4px;
-  border: 1px solid var(--bklog-border-muted, #dcdee5);
-  border-radius: var(--bklog-radius-control, 2px);
-  box-shadow: 0 2px 6px rgba(51, 60, 72, 0.1);
+  padding: var(--bklog-space-4) 0;
+  margin-top: var(--bklog-space-4);
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
+  border-radius: var(--bklog-standard-control-radius);
+  box-shadow: var(--bklog-shadow-popup);
 }
 
 .clustering-strategy-operation-menu {
@@ -80,11 +80,11 @@
     width: 100%;
     height: 32px;
     padding-left: 12px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     cursor: pointer;
 
     &:hover {
-      background-color: #f5f7fa;
+      background-color: var(--bklog-surface-hover);
     }
 
     .item-icon {

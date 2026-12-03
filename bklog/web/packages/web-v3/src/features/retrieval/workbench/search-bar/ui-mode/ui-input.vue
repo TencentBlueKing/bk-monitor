@@ -676,7 +676,7 @@ import { set } from "@/shared/lib/reactivity";
           >
             <span
               v-if="item.value.length > 3 && !item.showAll"
-              style="color: #f59500"
+              style="color: var(--bk-color-warning-02)"
               class="match-value-more"
               @click.stop
             >
@@ -789,7 +789,7 @@ import { set } from "@/shared/lib/reactivity";
 @use './ui-input.scss' as *;
   .bklog-match-value-popup {
     padding: 4px 0;
-    background: #fff;
+    background: var(--bklog-surface);
 
     .match-value-select,
     .match-value-child {
@@ -799,15 +799,15 @@ import { set } from "@/shared/lib/reactivity";
       padding: 0 12px;
       font-size: 12px;
       line-height: 32px;
-      color: #63656e;
+      color: var(--bk-text-body);
       cursor: pointer;
-      background: #fff;
+      background: var(--bklog-surface);
     }
 
     .match-value-select:hover,
     .match-value-child:hover {
-      color: #3a84ff;
-      background: #f5f7fa;
+      color: var(--bklog-brand-primary);
+      background: var(--bklog-surface-hover);
     }
 
     .match-value-content {
@@ -816,7 +816,7 @@ import { set } from "@/shared/lib/reactivity";
     }
 
     .delete-line {
-      color: #979ba5;
+      color: var(--bk-text-caption);
       text-decoration: line-through;
     }
   }
@@ -824,9 +824,9 @@ import { set } from "@/shared/lib/reactivity";
 <style lang="scss">
   [data-tippy-root] .tippy-box {
     &[data-theme='log-light'] {
-      color: #4d4f56;
-      background-color: #ffffff;
-      border-radius: 2px;
+      color: var(--bk-text-body);
+      background-color: var(--bklog-surface);
+      border-radius: var(--bklog-standard-control-radius);
       box-shadow: 0 2px 15px 0 rgba(0, 0, 0, 0.16);
       transform: translateY(-2px);
 
@@ -835,10 +835,10 @@ import { set } from "@/shared/lib/reactivity";
       }
 
       .tippy-arrow {
-        color: #fff;
+        color: var(--bk-text-reverse);
 
         &::after {
-          background-color: #fff;
+          background-color: var(--bklog-surface);
           box-shadow: 0 2px 6px 0 #0000001a;
         }
 
@@ -877,10 +877,10 @@ import { set } from "@/shared/lib/reactivity";
     }
 
     &[data-theme='log-dark'] {
-      color: #fff;
-      background-color: #4d4f56;
-      border-radius: 2px;
-      box-shadow: 0 2px 6px 0 #fff;
+      color: var(--bk-text-reverse);
+      background-color: var(--bk-text-body);
+      border-radius: var(--bklog-standard-control-radius);
+      box-shadow: 0 2px 6px 0 var(--bklog-surface);
       transform: translateY(-2px);
 
       .tippy-content {
@@ -888,11 +888,11 @@ import { set } from "@/shared/lib/reactivity";
       }
 
       .tippy-arrow {
-        color: #4d4f56;
+        color: var(--bk-text-body);
 
         &::after {
-          background-color: #4d4f56;
-          box-shadow: 0 2px 6px 0 #fff;
+          background-color: var(--bk-text-body);
+          box-shadow: 0 2px 6px 0 var(--bklog-surface);
         }
 
         &::before {
@@ -917,11 +917,11 @@ import { set } from "@/shared/lib/reactivity";
       font-size: 12px;
       line-height: 32px;
       cursor: pointer;
-      background-color: #fff;
+      background-color: var(--bklog-surface);
     }
 
     .delete-line {
-      color: #979ba5;
+      color: var(--bk-text-caption);
       text-decoration: line-through;
     }
   }
@@ -948,35 +948,35 @@ import { set } from "@/shared/lib/reactivity";
 
   .v3-bklog-search-bar-choice-list {
     padding: 4px 0;
-    background-color: #ffffff;
-    border-radius: 2px;
+    background-color: var(--bklog-surface);
+    border-radius: var(--bklog-standard-control-radius);
     box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.1);
 
     .v3-bklog-search-bar-choice-list-item {
       padding: 4px 12px;
       font-size: 12px;
       line-height: 20px;
-      color: #4d4f56;
+      color: var(--bk-text-body);
       cursor: pointer;
 
       &:hover {
-        background-color: #f5f7fa;
+        background-color: var(--bklog-surface-hover);
       }
 
       &.is-selected {
-        background-color: #f5f7fa;
+        background-color: var(--bklog-surface-hover);
       }
 
       &:not(:last-child) {
-        border-bottom: 1px solid #f0f1f5;
+        border-bottom: 1px solid var(--bklog-surface-component);
       }
     }
 
     .first-use-guide {
       padding: 16px;
       margin-top: -4px;
-      background-image: radial-gradient(circle at 50% 0%, #f5f1ff 0%, #ffffff 48%);
-      border-radius: 2px;
+      background-image: radial-gradient(circle at 50% 0%, #f5f1ff 0%, var(--bklog-surface) 48%);
+      border-radius: var(--bklog-standard-control-radius);
 
       .guide-header {
         margin-bottom: 12px;
@@ -985,7 +985,7 @@ import { set } from "@/shared/lib/reactivity";
           margin-bottom: 4px;
           font-size: 12px;
           line-height: 20px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
 
           .ai-search-text {
             display: inline-block;
@@ -1009,10 +1009,10 @@ import { set } from "@/shared/lib/reactivity";
           height: 32px;
           padding: 0 12px;
           font-size: 12px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
           cursor: pointer;
           background: #f0f3fa;
-          border-radius: 4px;
+          border-radius: var(--bklog-standard-control-radius);
           transition: background-color 0.2s;
 
           &:hover {
@@ -1036,7 +1036,7 @@ import { set } from "@/shared/lib/reactivity";
             flex: 1;
             overflow: hidden;
             font-size: 12px;
-            color: #313238;
+            color: var(--bk-text-strong);
             text-overflow: ellipsis;
             white-space: nowrap;
           }

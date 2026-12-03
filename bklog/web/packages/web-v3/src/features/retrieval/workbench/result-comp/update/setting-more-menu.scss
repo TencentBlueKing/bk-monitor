@@ -6,16 +6,16 @@
 
     .bklog-more {
       font-size: 16px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
     &.is-active {
       .bklog-more {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
   }
@@ -25,7 +25,7 @@
   width: 58px;
   padding: 4px 0;
   pointer-events: all;
-  background: #ffffff;
+  background: var(--bklog-surface);
 
   .menu-item {
     display: flex;
@@ -34,11 +34,11 @@
     height: 32px;
     font-size: 12px;
     line-height: 32px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     cursor: pointer;
 
     &:hover {
-      background: #f5f7fa;
+      background: var(--bklog-surface-hover);
     }
   }
 }

@@ -32,7 +32,7 @@
     height: 32px;
     margin: 0;
     background-color: var(--bk-bg-strong);
-    border-radius: 4px;
+    border-radius: var(--bklog-standard-control-radius);
 
     .sort-time {
       display: flex;

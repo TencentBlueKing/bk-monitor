@@ -949,7 +949,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                                   <div style='display: flex; align-items: center;'>
                                     <span style='width: calc(100% - 20px);'>{row.name}</span>
                                     <i
-                                      style='font-size: 16px; margin-left: 5px; color: #3A84FF; cursor: pointer;'
+                                      style='font-size: 16px; margin-left: 5px; color: var(--bklog-brand-primary); cursor: pointer;'
                                       class='bklog-icon bklog-copy-2'
                                       onClick={() => {
                                         this.handleCopy(row.name);
@@ -1060,10 +1060,10 @@ class QuickCreateSubscription extends tsc<IProps> {
                   {this.formData.subscriber_type === 'others' && (
                     <span style='margin-left: 10px;'>
                       <i
-                        style='margin-right: 10px; color: #EA3636; font-size: 14px;'
+                        style='margin-right: 10px; color: var(--bk-color-danger-02); font-size: 14px;'
                         class='bklog-icon bklog-info-fill'
                       />
-                      <span style='color: #63656E; font-size: 12px;'>{this.$t('给他人订阅需要经过管理员审批')}</span>
+                      <span style='color: var(--bk-text-body); font-size: 12px;'>{this.$t('给他人订阅需要经过管理员审批')}</span>
                     </span>
                   )}
                 </div>

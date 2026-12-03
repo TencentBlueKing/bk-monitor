@@ -35,6 +35,7 @@ import {
 // import { logRetrieveSearchIngest } from '@/platform/persistence/utils/retrieve-search-ingest.logger.ts';
 import { normalizeRetrieveFields } from '@/platform/persistence/utils/retrieve-field-meta';
 import { normalizeSearchTotal } from '@/platform/persistence/utils/normalize-search-total';
+import { getDefaultGradeOption } from '@/features/retrieval/core/grade-options';
 
 import { formatAdditionalFields, getCommonFilterAdditionWithValues, isSceneRetrieve } from '../helper.ts';
 import { reportRouteLog } from '../modules/report-helper.ts';
@@ -205,12 +206,13 @@ function requestIndexSetFieldInfoActionImpl(application, isCurrent) {
   application.requestPool.execCanceToken(cancelTokenKey);
   const requestCancelToken = application.requestPool.getCancelToken(cancelTokenKey);
 
-  if (!ids.length) {
+  const isScene = isSceneRetrieve(state);
+
+  if (!isScene && !ids.length) {
     return;
   }
 
   application.resetIndexFieldInfo({ is_loading: true });
-  const isScene = isSceneRetrieve(state);
   const urlStr = isScene
     ? ServicesInstance.retrieve.getSceneFields
     : isUnionIndex
@@ -285,18 +287,33 @@ function requestIndexSetFieldInfoActionImpl(application, isCurrent) {
         });
       });
 
-      application.updateIndexFieldInfo(
-        Object.assign({}, res.data ?? {}, {
-          field_scope: fieldScope,
-          default_sort_list: defaultSortList,
-        }),
+      const fieldInfo = {
+        ...(res.data ?? {}),
+        fields: normalizedFields,
+        field_scope: fieldScope,
+        default_sort_list: defaultSortList,
+      };
+      const indexSet = (application.retrieve?.flatIndexSetList ?? []).find(
+        (item) => String(item.index_set_id) === String(ids[0]),
       );
+      if (
+        !isScene &&
+        !isUnionIndex &&
+        indexSet?.collector_scenario_id === 'custom' &&
+        !fieldInfo.custom_config?.grade_options
+      ) {
+        fieldInfo.custom_config = {
+          ...fieldInfo.custom_config,
+          grade_options: getDefaultGradeOption(normalizedFields, true),
+        };
+      }
+      application.updateIndexFieldInfo(fieldInfo);
       // updateIndexFieldInfo 已同步写入内存 meta；IndexedDB 后台落盘，不挡住后续 search。
       application.updataOperatorDictionary(res.data ?? {});
       application.updateNotTextTypeFields(res.data ?? {});
       application.updateIndexSetFieldConfig(res.data ?? {});
       application.retrieve.updateFiledSettingConfigID(res.data?.config_id ?? -1);
-      application.retrieve.updateCatchFieldCustomConfig(res.data.user_custom_config);
+      application.retrieve.updateCatchFieldCustomConfig(res.data?.user_custom_config);
       application.resetVisibleFields();
       application.resetIndexSetOperatorConfig();
       application.updateIsSetDefaultTableColumn();

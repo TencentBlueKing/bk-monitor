@@ -24,6 +24,7 @@ from bkmonitor.commons.tools import is_ipv6_biz
 from bkmonitor.iam.my_perm import get_iam_my_perm_url
 from bkmonitor.utils import time_tools
 from bkmonitor.utils.common_utils import fetch_biz_id_from_request, safe_int
+from bkmonitor.utils.nodeman_site import get_nodeman_page_urls
 from bkmonitor.utils.request import get_request_tenant_id
 from common.log import logger
 from constants.common import DEFAULT_TENANT_ID
@@ -133,6 +134,8 @@ def get_core_context(request):
         except Exception:
             logger.error(f"Get user {username} time zone failed")
 
+    nodeman_page_urls = get_nodeman_page_urls()
+
     return {
         # healthz 自监控引用
         "PLATFORM": Platform,
@@ -162,6 +165,9 @@ def get_core_context(request):
         "CE_URL": settings.CE_URL,
         "BKLOGSEARCH_HOST": settings.BKLOGSEARCH_HOST,
         "BK_NODEMAN_HOST": settings.BK_NODEMAN_HOST,
+        # 节点管理处理页完整地址：V2/V3 路由不同，由后端按版本拼好下发，前端直接打开
+        "BK_NODEMAN_AGENT_URL": nodeman_page_urls["agent"],
+        "BK_NODEMAN_PLUGIN_URL": nodeman_page_urls["plugin"],
         # 用户管理站点（用于个人中心跳转等）
         "BK_USER_SITE_URL": settings.BK_USER_SITE_URL,
         "TAM_ID": settings.TAM_ID,

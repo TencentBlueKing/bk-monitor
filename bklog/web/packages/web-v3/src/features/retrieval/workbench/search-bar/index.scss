@@ -6,7 +6,7 @@
     box-shadow: none;
 
     .search-bar-container {
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-right: none;
     }
 
@@ -19,22 +19,22 @@
   &.log-platform {
     box-shadow: none;
     .search-bar-container {
-      border: 1px solid #C1CDE5;
-      border-radius: 4px;
+      border: 1px solid var(--bk-border-form);
+      border-radius: var(--bklog-standard-control-radius);
       .search-options {
-        border-right: 1px solid #C1CDE5;
-        border-radius: 4px 0 0 4px;
+        border-right: 1px solid var(--bk-border-form);
+        border-radius: var(--bklog-standard-control-radius) 0 0 var(--bklog-standard-control-radius);
       }
     
       .search-input {
-        border-radius: 0 4px 4px 0;
+        border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
       }
     }
 
     .search-bar-row > .search-btn {
       width: 48px;
       max-width: 48px;
-      border-radius: 4px;
+      border-radius: var(--bklog-standard-control-radius);
       margin-left: 12px;
       overflow: hidden;
     }
@@ -127,7 +127,7 @@
       min-width: 48px;
       max-width: 48px;
       font-size: 14px;
-      color: #ffffff;
+      color: var(--bk-text-reverse);
       cursor: pointer;
       background-color: var(--bklog-brand-primary);
       border-radius: 0 2px 2px 0;
@@ -139,24 +139,26 @@
 
   .search-bar-container {
     display: flex;
-    background-color: #fff;
-    border-radius: 2px;
+    background-color: var(--bklog-surface);
+    border-radius: var(--bklog-standard-control-radius);
     // box-shadow: 0 2px 4px 0 #19192914;
 
     .search-options {
       display: flex;
+      flex-shrink: 0;
       align-items: center;
       justify-content: center;
       width: 100%;
       max-width: 82px;
       min-height: 48px;
+      padding-inline-start: var(--bklog-space-4);
       cursor: pointer;
-      border-right: solid 1px #dcdee5;
+      border-right: solid 1px var(--bk-border-strong);
 
       .mode-text {
         display: inline-flex;
         font-size: 12px;
-        color: #313238;
+        color: var(--bk-text-strong);
       }
 
       .mode-icon {
@@ -165,7 +167,7 @@
 
       .bklog-qiehuan-2 {
         margin-left: 4px;
-        color: #4d4f56;
+        color: var(--bk-text-body);
       }
 
       &:hover {
@@ -185,8 +187,8 @@
       width: 100%;
       min-height: 48px;
       // padding-right: 120px;
-      background: #ffffff;
-      border-radius: 2px;
+      background: var(--bklog-surface);
+      border-radius: var(--bklog-standard-control-radius);
 
       &.disabled {
         &::after {
@@ -234,14 +236,14 @@
           // width: 60px;
           // padding-right: 4px;
           // right: 48px;
-          color: #4d4f56;
+          color: var(--bk-text-body);
 
           .bklog-keyword-inspect {
             width: 280px;
             padding: 12px;
             cursor: default;
-            background: #ffffff;
-            border: 1px solid #dcdee5;
+            background: var(--bklog-surface);
+            border: 1px solid var(--bk-border-strong);
             box-shadow: 0 2px 6px 0 #0000001a;
 
             .inspect-row {
@@ -256,7 +258,7 @@
                 height: 20px;
                 font-size: 12px;
                 line-height: 20px;
-                color: #313238;
+                color: var(--bk-text-strong);
 
                 .inspect-keyword-replace {
                   font-size: 12px;
@@ -276,11 +278,11 @@
 
                 font-size: 12px;
                 line-height: 20px;
-                color: #e71818;
+                color: var(--bk-color-danger-01);
                 word-break: break-all;
                 white-space: break-word;
-                background: #f5f7fa;
-                border-radius: 2px;
+                background: var(--bklog-surface-hover);
+                border-radius: var(--bklog-standard-control-radius);
               }
 
               &:last-child {
@@ -297,9 +299,9 @@
             height: 24px;
             margin-right: 2px;
             font-size: 18px;
-            color: #4d4f56;
+            color: var(--bk-text-body);
             cursor: pointer;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
 
             &.disabled {
               color: var(--bk-text-disabled);
@@ -307,12 +309,12 @@
             }
 
             &:hover {
-              background: #eaebf0;
+              background: var(--bklog-surface-component-hover);
             }
 
             &.is-focused {
               color: var(--bklog-brand-primary);
-              background: #e1ecff;
+              background: var(--bk-color-brand-06);
             }
 
             &.bklog-keyword-validate {
@@ -354,7 +356,7 @@
         width: 1px;
         height: 14px;
         content: '';
-        background-color: #dcdee5;
+        background-color: var(--bk-border-strong);
       }
     }
 
@@ -371,7 +373,7 @@
       .bklog-icon {
         padding: 0 5px 0 17px;
         font-size: 14px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .active-text {
@@ -381,7 +383,7 @@
       .icon-angle-down {
         margin: 0 10px;
         font-size: 22px;
-        color: #63656e;
+        color: var(--bk-text-body);
         transition: transform 0.3s;
 
         &.active {
@@ -401,7 +403,7 @@
         width: 1px;
         height: 14px;
         content: '';
-        background-color: #dcdee5;
+        background-color: var(--bk-border-strong);
       }
     }
 
@@ -418,8 +420,8 @@
       left: 0;
       height: 4px;
       width: 100%;
-      background-image: linear-gradient(90deg, #FFFFFF 0%, #DEB2F3 63%, #7C90E1 100%);
-      border-radius: 2px;
+      background-image: linear-gradient(90deg, var(--bklog-surface) 0%, #DEB2F3 63%, #7C90E1 100%);
+      border-radius: var(--bklog-standard-control-radius);
       animation: ai-progress-animation 2s linear infinite;
     }
 
@@ -437,12 +439,12 @@
     }
 
     &.set-border {
-      border-bottom: 1px solid #dcdee5;
+      border-bottom: 1px solid var(--bk-border-strong);
     }
 
     &.inspect-error {
       .search-input {
-        background: #fff0f0;
+        background: var(--bk-color-danger-07);
       }
     }
   }

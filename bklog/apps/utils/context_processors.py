@@ -25,7 +25,7 @@ context_processor for common(setting)
 除setting外的其他context_processor内容，均采用组件的方式(string)
 """
 import datetime  # noqa
-from urllib.parse import urlparse  # noqa
+from urllib.parse import urlparse, urlsplit, urlunsplit  # noqa
 
 from blueapps.account.conf import ConfFixture  # noqa
 from django.conf import settings  # noqa
@@ -35,6 +35,15 @@ from django.utils.translation import gettext_lazy as _  # noqa
 from apps.iam.mode import get_effective_mode
 from apps.utils.local import get_request_tenant_id
 from iam_engine.core.config import AuthMode
+
+
+def _normalize_doc_site_url(url):
+    """把文档站点根地址规范为以单个斜杠结尾，空值保持为空。"""
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    path = f"{parts.path.rstrip('/')}/"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
 def _get_guide_url(request, configured_url, doc_path):
@@ -117,7 +126,7 @@ def mysetting(request):
         "TITLE_MENU": settings.TITLE_MENU_CONFIG["en"]
         if translation.get_language() == "en"
         else settings.TITLE_MENU_CONFIG["zh"],
-        "BK_DOC_URL": settings.BK_DOC_URL,
+        "BK_DOC_URL": _normalize_doc_site_url(settings.BK_DOC_URL),
         "BK_LOG_ACCESS_GUIDE_URL": _get_guide_url(
             request,
             settings.BK_LOG_ACCESS_GUIDE_URL,

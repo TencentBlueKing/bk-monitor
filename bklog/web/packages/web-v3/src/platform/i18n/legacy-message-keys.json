@@ -2761,5 +2761,13 @@
   "不以指定值开头": "content_does_not_start_with_13401",
   "以指定值结尾": "content_ends_with_13401",
   "不以指定值结尾": "content_does_not_end_with_13401",
-  "获取聚类状态失败": "content_could_not_retrieve_clustering_status_13401"
+  "获取聚类状态失败": "content_could_not_retrieve_clustering_status_13401",
+  "数据加工": "label_data_processing_13560",
+  "数据平台空间": "label_data_platform_namespace_13560",
+  "已授权": "label_authorized_13560",
+  "授权中": "label_authorizing_13560",
+  "前往": "label_go_13560",
+  "选择数据平台空间后，该日志数据自动同步至数据平台对应空间": "content_select_namespace_auto_sync_13560",
+  "该日志数据源将自动同步至 BKBase 指定空间「{space}」。": "content_log_source_auto_sync_bkbase_13560",
+  "您可以针对这部分数据进行清洗配置等操作，不会影响该采集。是否确认？": "content_confirm_cleaning_without_affecting_collection_13560"
 }

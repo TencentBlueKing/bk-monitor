@@ -52,9 +52,25 @@ test('scene results show the matching empty state only after the field request s
     hideSearchResult: true,
     showResultSkeleton: true,
   };
+  const unfiltered = {
+    showSceneEmptyTip: true,
+    showFieldEmptyTip: false,
+    showFieldErrorTip: false,
+    hideSearchResult: true,
+    showResultSkeleton: false,
+  };
+  // 1. Default unfiltered scene mode -> "当前日志未过滤"
+  assert.deepEqual(
+    resolveSceneEmptyView({ ...initial, isSceneFilterEmpty: true, isSceneLoading: false }),
+    unfiltered,
+  );
+  // 2. First filter added before clicking query -> still "当前日志未过滤" (not blank, not skeleton)
+  assert.deepEqual(resolveSceneEmptyView({ ...initial, isSceneLoading: false }), unfiltered);
+  // 2.5 Clicked query, field request in flight -> skeleton
   assert.deepEqual(resolveSceneEmptyView(initial), loading);
   const refreshingEmpty = { ...initial, isFieldListFetched: true, isFieldListEmpty: true };
   assert.deepEqual(resolveSceneEmptyView(refreshingEmpty), loading);
+  // 3. Clicked query, empty fields -> "未匹配到索引集"
   assert.deepEqual(resolveSceneEmptyView({ ...refreshingEmpty, isSceneLoading: false }), {
     ...loading,
     showFieldEmptyTip: true,
@@ -67,11 +83,7 @@ test('scene results show the matching empty state only after the field request s
     showFieldErrorTip: true,
     showResultSkeleton: false,
   });
-  assert.deepEqual(resolveSceneEmptyView({ ...initial, isSceneFilterEmpty: true }), {
-    ...loading,
-    showSceneEmptyTip: true,
-    showResultSkeleton: false,
-  });
+  assert.deepEqual(resolveSceneEmptyView({ ...initial, isSceneFilterEmpty: true }), unfiltered);
   for (const input of [{ ...initial, isSceneMode: false }, { ...initial, isFieldListFetched: true }]) {
     assert.deepEqual(resolveSceneEmptyView(input), {
       ...loading,
@@ -79,6 +91,22 @@ test('scene results show the matching empty state only after the field request s
       showResultSkeleton: false,
     });
   }
+});
+
+test('scene filter keeps query hint hidden before first query and resets fetched state when cleared', () => {
+  const sceneFilterSource = readFileSync(
+    new URL('../src/features/retrieval/workspace/search-bar/scene-filter/index.tsx', import.meta.url),
+    'utf8',
+  );
+  const workspaceSource = readFileSync(
+    new URL('../src/features/retrieval/workspace/index.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    sceneFilterSource,
+    /if \(lastQueriedFilterValues\.value === null\)\s*\{[\s\S]*?showQueryHint\.value = false;[\s\S]*?isSceneFilterChanged: hasValues/,
+  );
+  assert.match(workspaceSource, /watch\(isSceneFilterEmpty,\s*empty\s*=>\s*\{[\s\S]*?isFieldListFetched\.value = false;/);
 });
 
 test('clustering tab renders skeleton immediately during initial status request and avoids hidden duplicate mount', () => {

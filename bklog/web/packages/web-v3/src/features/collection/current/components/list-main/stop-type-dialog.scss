@@ -96,7 +96,7 @@ body .t-dialog.stop-type-dialog {
   }
 
   .t-dialog__close {
-    top: 5px;
-    right: 5px;
+    inset-block-start: var(--bklog-space-16);
+    inset-inline-end: var(--bklog-space-16);
   }
 }

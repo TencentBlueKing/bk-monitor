@@ -10,7 +10,7 @@
     <template #default>
       <pre
         class="per"
-        style="height: 424px; white-space: pre-wrap; background: #f5f7fa"
+        style="height: 424px; white-space: pre-wrap; background: var(--bklog-surface-hover)"
       >
         <!-- eslint-disable-next-line vue/no-v-html -- Generated SQL line markup is sanitized by DOMPurify via $xss. -->
         <code class="flex-column" v-html="$xss(highlightedCode)" />
@@ -100,7 +100,7 @@
       color: #8c8f99;
       text-align: right;
       user-select: none;
-      background: #eaebf0;
+      background: var(--bklog-surface-component-hover);
     }
 
     .pl-min {
@@ -119,7 +119,7 @@
         z-index: 0;
         width: 35px;
         height: 100%;
-        background: #eaebf0;
+        background: var(--bklog-surface-component-hover);
       }
     }
 

@@ -3,7 +3,7 @@
   align-items: center;
   height: 28px;
   padding: 0 8px;
-  border-radius: 2px;
+  border-radius: var(--bklog-standard-control-radius);
   font-size: 12px;
   line-height: 28px;
   transition: all 0.3s ease;
@@ -18,13 +18,13 @@
 
     .ai-parse-label-left {
       .bklog-icon {
-        color: #299e56;
+        color: var(--bk-color-success-01);
       }
     }
   }
 
   &.is-failed {
-    background: var(--Danger-7, #FFF0F0);
+    background: var(--Danger-7, var(--bk-color-danger-07));
 
     &.show-border {
       border: 1px solid var(--Danger-4, #F8B4B4);
@@ -32,7 +32,7 @@
 
     .ai-parse-label-left {
       .bklog-icon {
-        color: #e71818;
+        color: var(--bk-color-danger-01);
       }
     }
   }
@@ -92,12 +92,12 @@
   }
 
   .ai-parse-success-label {
-    color: #299e56;
+    color: var(--bk-color-success-01);
     font-weight: 500;
   }
 
   .ai-parse-failed-label {
-    color: #e71818;
+    color: var(--bk-color-danger-01);
     font-weight: 500;
   }
 }
@@ -107,14 +107,14 @@
   min-width: 0;
   height: 26px;
   padding: 0 8px;
-  background: #fff;
-  border-radius: 2px;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-standard-control-radius);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   line-height: 26px;
   box-sizing: border-box;
-  color: #4d4f56;
+  color: var(--bk-text-body);
 
   &.is-expanded {
     width: 100%;
@@ -133,14 +133,14 @@
   flex: 1;
   min-width: 0;
   height: 26px;
-  // background: #fff;
-  border-radius: 2px;
+  // background: var(--bklog-surface);
+  border-radius: var(--bklog-standard-control-radius);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   line-height: 26px;
   box-sizing: border-box;
-  color: #4d4f56;
+  color: var(--bk-text-body);
 
   &.is-expanded {
     padding: 0 8px;
@@ -160,7 +160,7 @@
     height: 26px;
     line-height: 26px;
     box-sizing: border-box;
-    background: #fff;
+    background: var(--bklog-surface);
 
     >span:first-child {
       display: inline-flex;
@@ -170,8 +170,8 @@
       min-width: 80px; // 最小宽度限制，确保能展示部分内容
       max-width: 50%; // 最大不超过50%，确保右侧也能展示
       padding: 0;
-      background: var(--Danger-7, #FFF0F0);
-      border-radius: 2px 0 0 2px;
+      background: var(--Danger-7, var(--bk-color-danger-07));
+      border-radius: var(--bklog-standard-control-radius) 0 0 2px;
       overflow: hidden;
       box-sizing: border-box;
 
@@ -186,7 +186,7 @@
         // flex: 1;
         min-width: 0;
         padding: 0 8px;
-        background: #fff;
+        background: var(--bklog-surface);
         border-radius: 0;
         overflow: hidden;
       }
@@ -200,7 +200,7 @@
       min-width: 80px; // 最小宽度限制，确保能展示部分内容
       max-width: 50%; // 最大不超过50%，确保左侧也能展示
       padding: 0;
-      background: var(--Danger-7, #FFF0F0);
+      background: var(--Danger-7, var(--bk-color-danger-07));
       border-radius: 0 2px 2px 0;
       overflow: hidden;
       box-sizing: border-box;
@@ -216,7 +216,7 @@
         // flex: 1;
         min-width: 0;
         padding: 0 8px;
-        background: #fff;
+        background: var(--bklog-surface);
         border-radius: 0 2px 2px 0;
         overflow: hidden;
       }
@@ -254,19 +254,19 @@
         flex: 1;
         min-width: 80px;
         max-width: none;
-        border-radius: 2px 0 0 2px;
+        border-radius: var(--bklog-standard-control-radius) 0 0 2px;
         white-space: normal;
         word-break: break-word;
         display: inline-block;
         overflow: visible;
         height: fit-content;
-        background-color: #fff;
+        background-color: var(--bklog-surface);
         padding: 8px;
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
         width: 100%;
 
         >span:first-child {
-          background-color: #fff;
+          background-color: var(--bklog-surface);
           font-weight: 500;
         }
 
@@ -276,7 +276,7 @@
           word-break: break-word;
           display: block;
           overflow: visible;
-          border-radius: 4px;
+          border-radius: var(--bklog-standard-control-radius);
           background: rgba(240, 241, 245, 0.50);
           width: fit-content;
         }
@@ -292,13 +292,13 @@
         display: inline-block;
         height: fit-content;
         margin-top: 4px;
-        background-color: #fff;
+        background-color: var(--bklog-surface);
         padding: 8px;
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
         width: 100%;
 
         >span:first-child {
-          background-color: #fff;
+          background-color: var(--bklog-surface);
           font-weight: 500;
           padding-left: 0;
         }
@@ -308,7 +308,7 @@
           word-break: break-word;
           display: block;
           overflow: visible;
-          border-radius: 4px;
+          border-radius: var(--bklog-standard-control-radius);
           background: rgba(240, 241, 245, 0.50);
           width: fit-content;
         }

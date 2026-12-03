@@ -312,9 +312,9 @@ import { asDictionary } from '@/shared/utils/typed-record';
   // 已恢复：RECOVERED
   // 已失效：CLOSED
   const STATUS_COLOR_MAP = asDictionary({
-    CLOSED: '#979BA5',
-    RECOVERED: '#2CAF5E',
-    ABNORMAL: '#EA3636',
+    CLOSED: 'var(--bk-text-caption)',
+    RECOVERED: 'var(--bk-color-success-02)',
+    ABNORMAL: 'var(--bk-color-danger-02)',
     DEFAULT: '#000000',
   });
 
@@ -332,9 +332,9 @@ import { asDictionary } from '@/shared/utils/typed-record';
   };
 
   const LEVEL_COLOR_MAP = asDictionary({
-    1: '#E71818',
-    2: '#F59500',
-    3: '#3A84FF',
+    1: 'var(--bk-color-danger-01)',
+    2: 'var(--bk-color-warning-02)',
+    3: 'var(--bklog-brand-primary)',
     DEFAULT: '#000000',
   });
 
@@ -860,7 +860,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
         .skeleton {
           display: inline-block;
           height: 12px;
-          background: linear-gradient(90deg, #f0f2f5 25%, #e6e9ed 50%, #f0f2f5 75%);
+          background: linear-gradient(90deg, var(--bklog-surface-hover) 25%, var(--bk-border-weak) 50%, var(--bklog-surface-hover) 75%);
           background-size: 400% 100%;
           border-radius: var(--bklog-radius-control, 2px);
           animation: warning-table-shimmer 1.4s infinite linear;

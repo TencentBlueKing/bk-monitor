@@ -181,6 +181,11 @@ enum RetrieveEvent {
   SCENE_FILTER_PANEL_HEIGHT_CHANGE = 'scene-filter-panel-height-change',
 
   /**
+   * 场景检索条是否贴顶吸住
+   */
+  SCENE_SEARCH_STUCK = 'scene-search-stuck',
+
+  /**
    * 获取的字段列表为空
    */
   SCENE_FIELD_EMPTY = 'scene-field-empty',

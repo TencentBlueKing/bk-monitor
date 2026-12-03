@@ -259,6 +259,7 @@ export default defineComponent({
           class='strategy-form'
           v-loading={{ loading: formLoading.value, indicator: renderDrawerFormSkeleton }}
           form-type='vertical'
+          requiredMarkPosition='right'
           {...{
             ...{
               model: formData.value,
@@ -369,6 +370,7 @@ export default defineComponent({
                 ),
               }}
               value={formData.value.user_groups}
+              placeholder={t('请选择')}
               ext-popover-cls='strategy-create-groups'
               display-tag
               multiple

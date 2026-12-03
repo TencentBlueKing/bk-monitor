@@ -226,7 +226,7 @@ class FieldItem extends tsc<FieldItemProps> {
       const typeMap = this.fieldTypeMap[fieldType] || {};
       this.fieldIconCache[fieldType] = {
         icon: typeMap.icon || 'bklog-icon bklog-unkown',
-        color: typeMap.color || '#EAEBF0',
+        color: typeMap.color || 'var(--bklog-surface-component-hover)',
         textColor: typeMap.textColor || '',
       };
     }
@@ -274,7 +274,7 @@ class FieldItem extends tsc<FieldItemProps> {
   }
 
   getFieldIconColor = (type: string | number) => {
-    return this.fieldTypeMap?.[type] ? this.fieldTypeMap?.[type]?.color : '#EAEBF0';
+    return this.fieldTypeMap?.[type] ? this.fieldTypeMap?.[type]?.color : 'var(--bklog-surface-component-hover)';
   };
 
   getFieldIconTextColor = (type: string | number) => {

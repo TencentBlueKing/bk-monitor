@@ -552,14 +552,14 @@
     font-size: 13px;
     font-weight: 500;
     line-height: 18px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     cursor: pointer;
-    background: #f0f1f5;
+    background: var(--bklog-surface-component);
     border-radius: 50%;
 
     &:hover {
-      color: #3a84ff;
-      background: #e1ecff;
+      color: var(--bklog-brand-primary);
+      background: var(--bk-color-brand-06);
     }
   }
 
@@ -723,7 +723,7 @@
     align-items: center;
     margin-bottom: 12px;
     font-size: 12px;
-    color: #63656e;
+    color: var(--bk-text-body);
     white-space: nowrap;
 
     :deep(.t-radio-group) {
@@ -743,7 +743,7 @@
     flex: 0 0 auto;
     margin-right: 16px;
     font-weight: 500;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     white-space: nowrap;
   }
 

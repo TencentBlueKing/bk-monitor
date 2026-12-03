@@ -9,15 +9,15 @@
 
   thead {
     tr {
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       height: 42px;
-      background: #f0f1f5;
+      background: var(--bklog-surface-component);
 
       text-align: left;
-      color: #313238;
+      color: var(--bk-text-strong);
 
       th {
-        border-right: 1px solid #dcdee5;
+        border-right: 1px solid var(--bk-border-strong);
         font-weight: normal;
         padding-left: 8px;
       }
@@ -27,13 +27,13 @@
   tbody {
     tr {
       height: 42px;
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-top: none;
 
       td {
         padding: 0;
         height: 42px;
-        border-right: 1px solid #dcdee5;
+        border-right: 1px solid var(--bk-border-strong);
 
         .drag-column {
           width: 100%;
@@ -45,7 +45,7 @@
 
         .index-column {
           padding-left: 8px;
-          background: #fafbfd;
+          background: var(--bklog-surface-disabled);
           height: 100%;
           display: flex;
           align-items: center;
@@ -57,12 +57,12 @@
           display: flex;
           align-items: center;
           justify-content: center;
-          background: #fafbfd;
+          background: var(--bklog-surface-disabled);
 
           .rect {
             width: 18px;
             height: 18px;
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
           }
         }
 
@@ -84,15 +84,15 @@
 
           .delete-icon {
             font-size: 18px;
-            color: #c4c6cc;
+            color: var(--bk-text-disabled);
             cursor: pointer;
 
             &:hover {
-              color: #979ba5;
+              color: var(--bk-text-caption);
             }
 
             &.is-disabled {
-              color: #dcdee5;
+              color: var(--bk-border-strong);
               cursor: not-allowed;
             }
           }

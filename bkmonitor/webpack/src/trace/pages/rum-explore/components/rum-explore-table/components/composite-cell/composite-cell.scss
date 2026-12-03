@@ -1,0 +1,80 @@
+/* stylelint-disable selector-class-pattern */
+.explore-col.rum-composite-col {
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+
+  .rum-composite-line {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    min-height: 20px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+
+    &.is-secondary {
+      gap: 2px;
+      color: #7b8ba8;
+    }
+
+    > .rum-composite-main {
+      display: flex;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+
+      > .rum-composite-member {
+        display: inline-flex;
+        align-items: center;
+        min-width: 0;
+
+        // 目标元素按可用宽度串联多个路径节点，成员需要占满正文后再交给内部测量。
+        &:has(> .rum-action-target-cell) {
+          flex: 1 1 0;
+        }
+
+        > .rum-composite-separator {
+          flex-shrink: 0;
+          white-space: pre;
+        }
+
+        .rum-field-detail-trigger {
+          font-weight: 700;
+          color: #3974ff;
+        }
+      }
+    }
+
+    // 选择器优先级高于上面的基础样式，需放在其后以满足 no-descending-specificity。
+    &:has(> .rum-composite-badges, > .rum-composite-actions) {
+      flex-wrap: wrap;
+      row-gap: 2px;
+
+      > .rum-composite-main {
+        // 给正文保留少量可读空间，有余量时再扩展到正文的实际宽度。
+        flex: 1 1 3em;
+        max-width: max-content;
+      }
+    }
+
+    // 目标元素副行只有一个成员：把整行剩余宽度交给正文，节点溢出测量才能拿到准确可用宽度。
+    &.is-secondary > .rum-composite-main {
+      flex: 1 1 0;
+    }
+
+    > .rum-composite-badges {
+      display: contents;
+
+      > .rum-composite-badge {
+        display: contents;
+      }
+    }
+
+    > .rum-composite-actions {
+      display: contents;
+    }
+  }
+}

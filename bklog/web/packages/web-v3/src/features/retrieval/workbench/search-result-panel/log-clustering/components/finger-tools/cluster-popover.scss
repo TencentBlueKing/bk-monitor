@@ -3,8 +3,8 @@
   cursor: pointer;
 
   mark {
-    color: #313238;
-    background: #f0f1f5;
+    color: var(--bk-text-strong);
+    background: var(--bklog-surface-component);
   }
 }
 
@@ -25,11 +25,11 @@
     @include flex-center();
 
     &.top-line {
-      border-top: 1px solid #EAEBF0;
+      border-top: 1px solid var(--bklog-surface-component-hover);
     }
 
     &:hover {
-      background: #eaf3ff;
+      background: var(--bk-color-brand-06);
     }
   }
 
@@ -41,7 +41,7 @@
     @include flex-justify(left);
 
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 

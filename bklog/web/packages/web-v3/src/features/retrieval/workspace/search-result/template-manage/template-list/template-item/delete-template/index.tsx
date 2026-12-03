@@ -82,10 +82,10 @@ export default defineComponent({
         </div>
         <div>
           <i18n
-            style='color:#4D4F56'
+            style='color:var(--bk-text-body)'
             path='删除后，使用该模板的 {0} 个 {1} 将与模板 {2}，相关配置转成 {3}'
           >
-            <span style='color:#3A84FF;font-weight: 500'>{props.data.related_index_set_list.length}</span>
+            <span style='color:var(--bklog-brand-primary);font-weight: 500'>{props.data.related_index_set_list.length}</span>
             <span style='font-weight: 500'>{t('索引集')}</span>
             <span style='font-weight: 500'>{t('解绑')}</span>
             <span style='font-weight: 500'>{t('自定义')}</span>

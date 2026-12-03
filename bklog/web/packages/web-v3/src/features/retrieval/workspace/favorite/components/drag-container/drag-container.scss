@@ -20,14 +20,14 @@
       width: 1px;
       height: 100%;
       content: ' ';
-      background-color: #ffffff;
+      background-color: var(--bklog-surface);
     }
 
     &.drag-ing,
     &:hover {
       &::after {
         width: 2px;
-        background-color: #3a84ff;
+        background-color: var(--bklog-brand-primary);
       }
     }
   }

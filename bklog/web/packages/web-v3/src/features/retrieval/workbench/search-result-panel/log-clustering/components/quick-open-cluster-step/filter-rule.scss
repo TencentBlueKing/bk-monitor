@@ -13,7 +13,7 @@
     .error-icon {
       margin-right: 4px;
       font-size: 16px;
-      color: #ea3636;
+      color: var(--bk-color-danger-02);
     }
   }
 
@@ -28,15 +28,15 @@
       line-height: 28px;
       text-align: center;
       cursor: pointer;
-      background: #fff;
-      border: 1px solid #c4c6cc;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-form);
 
       .bk-select-name {
         padding: 0 10px;
       }
 
       .icon-plus-line {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
   }
@@ -60,13 +60,13 @@
     .and-or {
       min-width: 62px;
       line-height: 30px;
-      color: #ff9c01;
+      color: var(--bk-color-warning-02);
     }
 
     .condition {
       // padding: 0 10px;
       line-height: 30px;
-      color: #3A84FF;
+      color: var(--bklog-brand-primary);
     }
 
     .min-100 {
@@ -86,7 +86,7 @@
     .is-not-error {
       &.bk-select,
       &.t-tag-input > .t-input:not(.t-input--focused, :focus-within) {
-        border: var(--bklog-border-width) solid var(--bklog-border-control, #c4c6cc);
+        border: var(--bklog-border-width) solid var(--bklog-border-control, var(--bk-border-form));
       }
     }
 

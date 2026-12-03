@@ -5,7 +5,7 @@
     placement="bottom-right"
     trigger="click"
   >
-    <span style="color: #3a84ff; cursor: pointer">
+    <span style="color: var(--bklog-brand-primary); cursor: pointer">
       <span style="font-size: 14px" class="bklog-icon bklog-save"></span>
       {{ $t('另存为模板') }}
     </span>

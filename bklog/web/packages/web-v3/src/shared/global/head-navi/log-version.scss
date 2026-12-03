@@ -1,15 +1,15 @@
 .bklog-v3-version {
   display: flex;
   margin: -33px -24px -26px;
-  background-color: #fff;
+  background-color: var(--bklog-surface);
   
   &-left {
     display: flex;
     flex: 0 0 180px;
     padding: 40px 0;
     font-size: 12px;
-    background-color: #fafbfd;
-    border-right: 1px solid #dcdee5;
+    background-color: var(--bklog-surface-disabled);
+    border-right: 1px solid var(--bk-border-strong);
 
     .left-list {
       display: flex;
@@ -17,8 +17,8 @@
       width: 100%;
       height: 520px;
       overflow: auto;
-      border-top: 1px solid #dcdee5;
-      border-bottom: 1px solid #dcdee5;
+      border-top: 1px solid var(--bk-border-strong);
+      border-bottom: 1px solid var(--bk-border-strong);
 
       &-item {
         position: relative;
@@ -27,20 +27,20 @@
         flex-direction: column;
         justify-content: center;
         padding-left: 30px;
-        border-bottom: 1px solid #dcdee5;
+        border-bottom: 1px solid var(--bk-border-strong);
 
         &:hover {
           cursor: pointer;
-          background-color: #fff;
+          background-color: var(--bklog-surface);
         }
 
         .item-title {
           font-size: 16px;
-          color: #313238;
+          color: var(--bk-text-strong);
         }
 
         .item-date {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
 
         .item-current {
@@ -52,13 +52,13 @@
           justify-content: center;
           width: 58px;
           height: 20px;
-          color: #fff;
-          background-color: #699df4;
-          border-radius: 2px;
+          color: var(--bk-text-reverse);
+          background-color: var(--bklog-brand-hover);
+          border-radius: var(--bklog-standard-control-radius);
         }
 
         &.item-active {
-          background-color: #fff;
+          background-color: var(--bklog-surface);
 
           &::before {
             position: absolute;
@@ -67,7 +67,7 @@
             left: 0;
             width: 6px;
             content: ' ';
-            background-color: #3a84ff;
+            background-color: var(--bklog-brand-primary);
           }
         }
       }

@@ -54,9 +54,11 @@ interface Histogram { buckets?: HistogramBucket[]; }
 interface TrendAggregations { group_by_histogram?: Histogram; }
 type TrendPoint = [number, number | null, string | null];
 interface ChartWorkerPayload {
+  requestId: number;
   aggs: any;
   fieldName?: string;
   gradeOptions: any[];
+  isValueMatch: boolean;
   retrieveParams: any;
   runningInterval: string;
   timezone: string;
@@ -105,6 +107,7 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
   // ======= Worker 相关 =======
   let chartWorker: Worker | null = null;
   let useWorker = false; // 是否使用 Worker
+  let workerRequestId = 0;
 
   const initWorker = () => {
     if (typeof Worker === 'undefined' || useWorker) {
@@ -135,11 +138,15 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
         return;
       }
 
+      workerRequestId += 1;
+      const requestId = workerRequestId;
       const timeout = setTimeout(() => {
+        chartWorker?.removeEventListener('message', handler);
         reject(new Error('Worker timeout'));
       }, 5000);
 
       const handler = (event: MessageEvent) => {
+        if (event.data.requestId !== requestId) return;
         clearTimeout(timeout);
         chartWorker?.removeEventListener('message', handler);
 
@@ -152,9 +159,11 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
 
       chartWorker.addEventListener('message', handler);
       chartWorker.postMessage(toWorkerMessage({
+        requestId,
         aggs,
         fieldName,
-        gradeOptions,
+        gradeOptions: gradeOptions.filter(setting => setting.enable),
+        isValueMatch: isGradeMatchValue.value,
         retrieveParams,
         runningInterval,
         timezone,
@@ -484,6 +493,35 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
     return setDefaultData(eggs, isInit);
   };
 
+  const setWorkerChartData = (result: ChartWorkerResult, fieldName: string | undefined, isInit: boolean) => {
+    if (isInit) {
+      xLabelMap.clear();
+      dataset.clear();
+      sortKeys = gradeOptionsGroups.value.map(group => group.id);
+      options.series = result.series.map(series => getSeriesData({ ...series, data: [] }));
+      if (fieldName) {
+        gradeOptionsGroups.value.forEach((group, index) => {
+          dataset.set(group.id, { group, dst: options.series[index], dataMap: new Map() });
+        });
+      }
+    }
+
+    Object.entries(result.xLabelMap).forEach(([key, label]) => xLabelMap.set(Number(key), label));
+    result.series.forEach((series, index) => {
+      const dst = options.series[index];
+      const dataMap = fieldName
+        ? dataset.get(sortKeys[index]).dataMap
+        : new Map(dst.data.map((point: TrendPoint) => [point[0], point]));
+      series.data.forEach(([time, count, label]: TrendPoint) => {
+        const total = (dataMap.get(time)?.[1] ?? 0) + (count ?? 0);
+        dataMap.set(time, [time, total || null, label]);
+      });
+      dst.data = Array.from(dataMap.values()).sort((a: any, b: any) => a[0] - b[0]);
+    });
+    options.color = result.series.map(series => series.color);
+    updateChart(isInit);
+  };
+
   // 渐进式更新的方法
   const appendChartData = (eggs: TrendAggregations | undefined, fieldName?: string|number) => {
     if (fieldName) {
@@ -792,6 +830,7 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
   return {
     initChartData,
     setChartData,
+    setWorkerChartData,
     appendChartData,
     clearChartData,
     destroyChart,

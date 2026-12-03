@@ -1,7 +1,7 @@
 .delete-template-main {
   width: 320px;
   padding: 16px;
-  color: #313238;
+  color: var(--bk-text-strong);
   font-size: 12px;
 
   .title-main {
@@ -12,7 +12,7 @@
   .name-display {
     margin-bottom: 12px;
     .title {
-      color: #4d4f56;
+      color: var(--bk-text-body);
     }
   }
 

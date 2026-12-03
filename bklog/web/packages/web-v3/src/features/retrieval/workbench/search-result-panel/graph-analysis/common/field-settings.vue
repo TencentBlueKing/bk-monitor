@@ -175,7 +175,7 @@ function change(axis: string, newValue: unknown) {
   .title {
     margin: 10px 0;
     font-size: 12px;
-    color: #63656e;
+    color: var(--bk-text-body);
   }
 }
 </style>

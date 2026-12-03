@@ -2,33 +2,34 @@
   width: 100%;
   display: flex;
   flex-direction: column;
-  padding: 12px 12px 0 12px;
+  padding: var(--bklog-space-12) var(--bklog-space-12) 0;
 
   .operations-main {
     width: 100%;
     flex-wrap: nowrap;
     align-items: center;
     height: 28px;
-    color: #63656e;
+    color: var(--bk-text-body);
     display: flex;
     justify-content: space-between;
-    margin-bottom: 8px;
+    margin-bottom: var(--bklog-space-8);
 
     .right-operation-main {
       display: flex;
       align-items: center;
+      gap: var(--bklog-space-8);
     }
   }
 
   .tags-main {
     width: 100%;
-    margin-bottom: 8px;
+    margin-bottom: var(--bklog-space-8);
 
     .t-tag {
-      margin: 0 4px 0 0;
-      background: var(--bklog-surface-disabled, #fafbfd);
-      border: 1px solid var(--bklog-border-muted, #dcdee5);
-      color: var(--bklog-text-strong, #4d4f56);
+      margin: 0 var(--bklog-space-4) 0 0;
+      background: var(--bklog-surface-disabled);
+      border: var(--bklog-border-width) solid var(--bk-border-strong);
+      color: var(--bk-text-body);
     }
   }
 }

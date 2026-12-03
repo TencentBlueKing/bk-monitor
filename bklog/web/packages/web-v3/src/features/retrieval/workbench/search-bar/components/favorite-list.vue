@@ -161,7 +161,7 @@ import { computed } from 'vue';
 
         .active {
           font-size: 14px;
-          // color: #ffb848;
+          // color: var(--bk-color-warning-03);
         }
 
         .list-item-type {
@@ -169,11 +169,11 @@ import { computed } from 'vue';
           margin-left: 4px;
           font-size: 12px;
           font-weight: 500;
-          // color: #3a84ff;
+          // color: var(--bklog-brand-primary);
           color: var(--bk-text-strong);
           text-align: center;
 
-          // background: #f0f5ff;
+          // background: var(--bk-color-brand-07);
         }
 
         .list-item-information {

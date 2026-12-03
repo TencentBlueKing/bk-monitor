@@ -24,7 +24,7 @@
     align-items: center;
 
     .btn-spacing:first-child {
-      margin-right: 17px;
+      margin-right: var(--bklog-space-16);
     }
   }
 
@@ -45,7 +45,7 @@
   }
 
   .btn-alert-dashboard {
-    margin-right: 17px;
+    margin-right: var(--bklog-space-16);
   }
 
   .retrieve-panel {
@@ -66,11 +66,11 @@
     border-start-end-radius: var(--bklog-panel-radius);
 
     &:hover:not(.active) {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
 
     &.active {
-      font-weight: 500;
+      font-weight: 700;
       color: var(--bklog-brand-primary);
       background: var(--bklog-surface);
     }

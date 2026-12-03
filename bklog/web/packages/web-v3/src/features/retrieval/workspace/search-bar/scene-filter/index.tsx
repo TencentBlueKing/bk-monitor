@@ -31,7 +31,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
 import { ServicesInstance } from '@/platform/services';
 
-import { computed, defineComponent, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 
 import { getOs } from '@/shared/lib/util';
@@ -161,6 +161,7 @@ export default defineComponent({
     const updateQueryHint = () => {
       if (lastQueriedFilterValues.value === null) {
         const hasValues = Object.keys(normalizeFilterValues(filterValues.value)).length > 0;
+        showQueryHint.value = false;
         store.updateIndexItem({ isSceneFilterChanged: hasValues });
         return;
       }
@@ -229,10 +230,14 @@ export default defineComponent({
     };
 
     const handleClear = () => {
+      cancelPendingRetrieveRequests(store);
       filterValues.value = {};
       filterLabels.value = {};
+      lastQueriedFilterValues.value = null;
+      lastQueriedScene.value = null;
       showQueryHint.value = false;
       store.updateIndexItem({ isSceneFilterChanged: false });
+      resetRetrieveData(store);
     };
 
     // 每场景独立的显示字段配置
@@ -352,23 +357,55 @@ export default defineComponent({
     };
 
     // 监听场景筛选面板高度变化并上报
+    const panelSectionRef = ref<HTMLElement>();
+    const isFilterCollapsed = ref(false);
     let panelObserver: ResizeObserver | undefined;
+    let panelScrollRoot: HTMLElement | undefined;
 
-    onMounted(() => {
-      const el = document.querySelector('.scene-filter-panel-section') as HTMLElement;
+    const syncFilterCollapsed = () => {
+      const el = panelSectionRef.value;
+      const root = panelScrollRoot ?? (document.querySelector('.v3-bklog-content') as HTMLElement | null);
+      if (!el || !root) {
+        isFilterCollapsed.value = false;
+        RetrieveHelper.fire(RetrieveEvent.SCENE_SEARCH_STUCK, false);
+        return;
+      }
+      const rootRect = root.getBoundingClientRect();
+      const panelRect = el.getBoundingClientRect();
+      const collapsed = panelRect.bottom <= rootRect.top + 1;
+      isFilterCollapsed.value = collapsed;
+      RetrieveHelper.fire(RetrieveEvent.SCENE_SEARCH_STUCK, collapsed);
+    };
+
+    const bindPanelObservers = () => {
+      const el =
+        panelSectionRef.value ?? (document.querySelector('.scene-filter-panel-section') as HTMLElement | null);
       if (!el) return;
 
-      // 初始化高度
+      panelSectionRef.value = el;
       RetrieveHelper.setSceneFilterPanelHeight(el.offsetHeight);
 
-      panelObserver = new ResizeObserver(entries => {
-        for (const entry of entries) {
-          RetrieveHelper.setSceneFilterPanelHeight((entry.target as HTMLElement).offsetHeight);
-        }
-      });
-      panelObserver.observe(el);
+      if (!panelObserver) {
+        panelObserver = new ResizeObserver(entries => {
+          for (const entry of entries) {
+            RetrieveHelper.setSceneFilterPanelHeight((entry.target as HTMLElement).offsetHeight);
+          }
+        });
+        panelObserver.observe(el);
+      }
 
-      // 注册全局快捷键监听
+      const scrollRoot = document.querySelector('.v3-bklog-content') as HTMLElement | null;
+      if (scrollRoot && panelScrollRoot !== scrollRoot) {
+        panelScrollRoot?.removeEventListener('scroll', syncFilterCollapsed);
+        panelScrollRoot = scrollRoot;
+        panelScrollRoot.addEventListener('scroll', syncFilterCollapsed, { passive: true });
+        syncFilterCollapsed();
+      }
+    };
+
+    onMounted(() => {
+      bindPanelObservers();
+      nextTick(bindPanelObservers);
       document.addEventListener('keydown', handleShortcutKeySearch);
     });
 
@@ -377,21 +414,26 @@ export default defineComponent({
         panelObserver.disconnect();
         panelObserver = undefined;
       }
-      // 组件卸载时重置高度为 0
+      panelScrollRoot?.removeEventListener('scroll', syncFilterCollapsed);
+      panelScrollRoot = undefined;
       RetrieveHelper.setSceneFilterPanelHeight(0);
-
-      // 移除全局快捷键监听
+      RetrieveHelper.fire(RetrieveEvent.SCENE_SEARCH_STUCK, false);
       document.removeEventListener('keydown', handleShortcutKeySearch);
     });
 
+    const showStickyFilterTags = computed(() => isFilterCollapsed.value || props.isSticky);
+
     return () => (
       <div class='scene-filter-root'>
-        <div class='scene-filter-panel-section'>
+        <div
+          ref={panelSectionRef}
+          class='scene-filter-panel-section'
+        >
           <FilterPanel
             activeScene={activeScene.value}
             filterValues={filterValues.value}
             displayFields={currentDisplayFields.value}
-            isSticky={props.isSticky}
+            isSticky={showStickyFilterTags.value}
             onSceneChange={handleSceneChange}
             onFilterChange={handleFilterChange}
             onClear={handleClear}
@@ -400,7 +442,7 @@ export default defineComponent({
           />
         </div>
         <div class='scene-search-sticky'>
-          {props.isSticky && <SceneFilterTags filterLabels={tagLabels.value} />}
+          {showStickyFilterTags.value && <SceneFilterTags filterLabels={tagLabels.value} />}
           <V3Searchbar />
           <transition name='slide-hint'>
             {showQueryHint.value && !isSceneFilterEmpty.value && (

@@ -46,7 +46,7 @@
         width: 40px;
         height: 40px;
         margin-right: 16px;
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
 
         &.active {
           background: var(--td-bg-color-page);
@@ -130,7 +130,7 @@
               padding: 3px 4px;
               line-height: 32px;
               background: var(--td-bg-color-page);
-              border-radius: 2px;
+              border-radius: var(--bklog-standard-control-radius);
 
               &.white {
                 background: transparent;
@@ -179,7 +179,7 @@
         margin: 0 0 16px 0;
         margin-bottom: 0;
         background: var(--td-bg-color-container);
-        border-radius: 2px;
+        border-radius: var(--bklog-standard-control-radius);
 
         box-shadow:
           0 -2px 4px -1px #1919290d,
@@ -205,7 +205,7 @@
             height: 24px;
             padding: 2px;
             background: var(--td-bg-color-component);
-            border-radius: 2px;
+            border-radius: var(--bklog-standard-control-radius);
 
             > span {
               display: flex;

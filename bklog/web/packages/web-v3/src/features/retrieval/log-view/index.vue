@@ -150,7 +150,7 @@
           this.normalizedFilterKey.forEach(key => {
             list.push({
               str: key,
-              style: 'color: #FF5656; font-size: 12px; font-weight: 500;',
+              style: 'color: var(--bk-color-danger-03); font-size: 12px; font-weight: 500;',
               isUnique: true,
             });
           });
@@ -327,8 +327,8 @@
       },
       getLineColor(item) {
         return `background: ${item.color.light}; color: ${
-          this.showType === 'log' ? '#16171A' : '#313238'
-        }; padding: 0 4px; border-radius: 2px; height: 22px; display: inline-block; line-height: 22px; font-weight: 500;`;
+          this.showType === 'log' ? '#16171A' : 'var(--bk-text-strong)'
+        }; padding: 0 4px; border-radius: var(--bklog-standard-control-radius); height: 22px; display: inline-block; line-height: 22px; font-weight: 500;`;
       },
     },
   };
@@ -348,7 +348,7 @@
 
   .log-view {
     min-height: 100%;
-    color: #f0f1f5;
+    color: var(--bklog-surface-component);
     background: #292929;
 
     #log-content {
@@ -392,7 +392,7 @@
         margin-left: -36px;
         font-weight: 400;
         line-height: 24px;
-        color: #eaebf0;
+        color: var(--bklog-surface-component-hover);
         text-align: right;
         user-select: none;
       }
