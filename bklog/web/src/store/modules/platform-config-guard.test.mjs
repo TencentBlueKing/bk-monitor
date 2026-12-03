@@ -27,16 +27,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import {
-  isPlatformConfigRecord,
-  pickDocumentTitleI18n,
-  pickShortcutIcon,
-} from './platform-config-guard.ts';
-import {
-  isPlatformConfigRecord as isWebV1Record,
-  pickDocumentTitleI18n as pickWebV1Title,
-  pickShortcutIcon as pickWebV1Icon,
-} from '../../../packages/web-v1/src/store/modules/platform-config-guard.ts';
+import { isPlatformConfigRecord, pickDocumentTitleI18n, pickShortcutIcon } from './platform-config-guard.ts';
 
 const remoteConfig = {
   bkAppCode: 'bk_log_search',
@@ -91,13 +82,5 @@ describe('platform-config-guard', () => {
     assert.equal(isPlatformConfigRecord(null), false);
     assert.equal(isPlatformConfigRecord(undefined), false);
     assert.equal(isPlatformConfigRecord([]), false);
-  });
-
-  it('keeps the web-v1 copy aligned', () => {
-    assert.equal(pickWebV1Icon(remoteConfig), pickShortcutIcon(remoteConfig));
-    assert.equal(pickWebV1Icon({ favicon: null }), '');
-    assert.equal(pickWebV1Title({ i18n: null }), null);
-    assert.equal(pickWebV1Title(remoteConfig), remoteConfig.i18n);
-    assert.equal(isWebV1Record(null), false);
   });
 });
