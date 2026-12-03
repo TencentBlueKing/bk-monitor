@@ -665,6 +665,16 @@ def execute_native_tool(tool: ToolDefinition, tool_args: dict, request):
         raise
 
 
+def normalize_biz_id_arg(args):
+    """Unified 公共 Schema 中 bk_biz_id 为字符串，standalone 工具的网关 Schema 与多数客户端传整数；
+    执行前把整数转为字符串，原生权限与旧 MCP 权限两条执行路径共用。
+    只转换整数：bool、None、浮点数与容器原样保留，由 JSON Schema 直接给出准确的类型错误。"""
+    value = args.get("bk_biz_id")
+    if isinstance(value, int) and not isinstance(value, bool):
+        args["bk_biz_id"] = str(value)
+    return args
+
+
 def _execute_native_tool(tool, tool_args, request):
     """校验请求契约、权限和资源范围后调用共享 dispatcher。"""
     if not tool.native_permission:
@@ -683,8 +693,7 @@ def _execute_native_tool(tool, tool_args, request):
     args = dict(tool_args)
     if INTERNAL_FIELDS.intersection(args):
         raise ValidationError("MCP identity and permission fields are server-owned.")
-    if "bk_biz_id" in args and not isinstance(args["bk_biz_id"], bool):
-        args["bk_biz_id"] = str(args["bk_biz_id"])
+    normalize_biz_id_arg(args)
     # standalone 历史告警 Schema 需要 bk_biz_ids；这里只接受与 bk_biz_id 相同的单业务，
     # 随后仍由共享 dispatcher 重新派生，调用方不能扩大业务范围。
     if "bk_biz_ids" in tool.backend_derived_fields and "bk_biz_ids" in args:
