@@ -15,7 +15,7 @@ class Migration(migrations.Migration):
             name="DataLink",
             fields=[
                 ("id", models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
-                ("bk_biz_id", models.IntegerField(verbose_name="业务id")),
+                ("bk_biz_id", models.IntegerField(unique=True, verbose_name="业务id")),
                 ("kafka_cluster_id", models.IntegerField(verbose_name="kafka集群id", null=True)),
                 (
                     "elasticsearch_cluster_id",

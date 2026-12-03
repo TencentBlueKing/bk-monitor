@@ -12,8 +12,8 @@ from django.db import models
 
 from bkmonitor.utils.db import JsonField
 
-# 全局默认数据链路配置对应的业务 ID。保持与 packages/rum_web/core/discover/precalculation/storage.py
-# 中同名常量一致；本模块独立定义以避免 rum_web → rum.models 的循环导入。
+# 全局默认数据链路配置对应的业务 ID。保持与 rum/core/discover/precalculation/storage.py
+# 中同名常量一致；本模块独立定义以避免循环导入。
 GLOBAL_CONFIG_BK_BIZ_ID = 0
 
 
@@ -35,7 +35,7 @@ class DataLink(models.Model):
     }
     """
 
-    bk_biz_id = models.IntegerField("业务id")
+    bk_biz_id = models.IntegerField("业务id", unique=True)
     kafka_cluster_id = models.IntegerField("kafka集群id", null=True)
     elasticsearch_cluster_id = models.IntegerField(
         "默认ES集群ID(在快速创建应用、创建默认预计算集群时会用到)", null=True
@@ -53,7 +53,8 @@ class DataLink(models.Model):
 
     @classmethod
     def create_global(cls, **kwargs):
-        return cls.objects.create(bk_biz_id=GLOBAL_CONFIG_BK_BIZ_ID, **kwargs)
+        data_link, _ = cls.objects.get_or_create(bk_biz_id=GLOBAL_CONFIG_BK_BIZ_ID, defaults=kwargs)
+        return data_link
 
     def to_json(self):
         return {

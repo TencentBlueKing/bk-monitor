@@ -174,7 +174,7 @@ DEFAULT_CRONTAB = [
     # apm 检测预计算表字段是否有更新 1小时执行检测一次
     ("apm.task.tasks.check_pre_calculate_fields_update", "0 */1 * * *", "global"),
     # RUM 预计算表字段/集群变更检测 1小时执行检测一次
-    ("rum_web.tasks.check_rum_pre_calculate_fields_update", "0 */1 * * *", "global"),
+    ("rum.task.tasks.check_rum_pre_calculate_fields_update", "0 */1 * * *", "global"),
     # apm 检查consul配置是否有更新 1小时执行检测一次
     ("apm.task.tasks.check_apm_consul_config", "0 */1 * * *", "global"),
     # apm 主动 Profiling 事件分组 DataID 的 consul 配置对账 1小时执行一次

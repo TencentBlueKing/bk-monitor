@@ -158,9 +158,19 @@ class Application(AbstractRecordModel):
 
         for table_kind in ("session", "view"):
             try:
-                RumPrecalculateStorage(
-                    bk_biz_id=self.bk_biz_id, app_name=self.app_name, table_kind=table_kind, need_client=False
+                storage = RumPrecalculateStorage(
+                    bk_biz_id=self.bk_biz_id,
+                    app_name=self.app_name,
+                    table_kind=table_kind,
+                    need_client=False,
+                    bk_tenant_id=self.bk_tenant_id,
                 )
+                if not storage.is_valid:
+                    logger.warning(
+                        "[ensure_precalculate_storage] %s RT storage not valid for app(%s)",
+                        table_kind,
+                        self.application_id,
+                    )
             except Exception as e:  # noqa: BLE001
                 logger.warning(
                     "[ensure_precalculate_storage] %s RT ensure failed for app(%s): %s",
