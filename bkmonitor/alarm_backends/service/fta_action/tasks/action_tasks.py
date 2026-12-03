@@ -358,7 +358,8 @@ def sync_actions_sharding_task(action_ids):
     all_actions = []
     all_alerts = []
     for instance in _actions_for_document_sync(action_ids):
-        all_alerts.extend(instance.alerts)
+        # 构造文档只用首条告警；汇总记录的 alerts 是整个收敛组的告警并集。
+        all_alerts.extend(instance.alerts[:1])
         all_actions.append(instance)
     # 处理记录的目标和维度来自告警，其策略名称来自处理记录自身。
     all_alert_docs = {

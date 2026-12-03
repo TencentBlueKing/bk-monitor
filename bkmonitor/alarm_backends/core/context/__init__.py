@@ -233,7 +233,10 @@ class ActionContext:
                     converge_id__in=related_ids, related_type=ConvergeType.ACTION
                 ).values_list("related_id", flat=True)
             )
-        return list(ActionInstance.objects.filter(id__in=set(related_ids)).filter(status=ActionStatus.SKIPPED))
+        # 收敛组成员不读策略快照；告警风暴时组内同一策略的快照会被整份重复加载。
+        return list(
+            ActionInstance.objects.filter(id__in=set(related_ids)).filter(status=ActionStatus.SKIPPED).defer("strategy")
+        )
 
     @cached_property
     def action_config_id(self):
