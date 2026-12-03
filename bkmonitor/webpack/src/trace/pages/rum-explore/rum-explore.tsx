@@ -632,20 +632,22 @@ export default defineComponent({
       /** 范围值；切视角时 viewConfig 可能异步清空，字段缺失按普通等值条件处理 */
       const isRangeValue =
         (field?.field_display_type === 'duration' && field?.field_unit !== 'vital') || field?.field_unit === 'bytes';
-      const matched = value.match(/^(-?\d+)-(-?\d+)$/);
+      const matched = value.match(/^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/);
+      /** 统计图表的区间条件（耗时 / 数值分布柱子都是 between） */
+      const isRangeCondition = (isRangeValue || operator === 'between') && matched;
       if (queryCtx.filterMode.value === EMode.ui) {
         queryCtx.addCondition(
           {
             key,
             operator,
-            value: isRangeValue && matched ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
+            value: isRangeCondition ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
           },
           isFromDimensionFilterPanel
         );
         return;
       }
       let endStr = `${operator === EMethod.eq ? '' : 'NOT '}${key} : "${value || ''}"`;
-      if (isRangeValue && matched) {
+      if (isRangeCondition) {
         endStr = `${key} : [${matched[1]} TO ${matched[2] || matched[1]}]`;
       }
       // 语句里已有完全相同的条件时忽略本次添加，避免重复检索；

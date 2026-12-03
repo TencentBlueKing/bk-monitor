@@ -59,12 +59,16 @@ export default defineComponent({
       default: () => [],
     },
   },
-  setup(props) {
+  emits: {
+    /** 柱状图点击类目区域，回传该柱子对应的原始区间值（非坐标轴展示的格式化文本） */
+    barClick: (value: string) => typeof value === 'string',
+  },
+  setup(props, { emit }) {
     const { t } = useI18n();
     const chartContainer = shallowRef();
     const width = shallowRef(370);
     const height = shallowRef(136);
-    const baseEchartRef = shallowRef();
+    const baseEchartRef = shallowRef<InstanceType<typeof BaseEchart>>();
     const legendList = shallowRef<ILegendItem[]>([]);
     const options = shallowRef<MonitorEchartOptions>({});
 
@@ -144,6 +148,7 @@ export default defineComponent({
           barMinHeight: 6,
           barCategoryGap: -1,
           color: item.color,
+          cursor: 'pointer',
           itemStyle: {
             color: item.color,
           },
@@ -183,6 +188,7 @@ export default defineComponent({
           symbol: 'none',
           z: 6,
           color: item.color,
+          cursor: 'pointer',
           itemStyle: {
             color: item.color,
           },
@@ -258,6 +264,39 @@ export default defineComponent({
         );
       }
     }
+
+    /** 已绑定过点击的图表实例，实例重建后重新绑定 */
+    const boundCharts = new WeakSet<object>();
+
+    /**
+     * 柱状图（耗时区间 / 数值分布）点击类目区域：zr 事件覆盖整个绘图区，点柱子和柱子上下左右的空白都算；
+     * 类目索引换算出来后再回溯原始区间值，坐标轴 category 是格式化文本不能用。
+     */
+    function handleAreaClick(event: { offsetX: number; offsetY: number }) {
+      if (!props.isDuration && props.seriesType !== 'histogram') return;
+      const instance = baseEchartRef.value?.instance;
+      const originValue = props.data[0]?.originValue as [number, string][] | undefined;
+      if (!instance || !originValue?.length) return;
+      const point: [number, number] = [event.offsetX, event.offsetY];
+      if (!instance.containPixel({ gridIndex: 0 }, point)) return;
+      // 必须按 series 定位：xAxisIndex 形式的 finder 对 category 轴换算不出像素，会返回 NaN
+      const pointInGrid = instance.convertFromPixel({ seriesIndex: 0 }, point);
+      const xValue = Array.isArray(pointInGrid) ? pointInGrid[0] : pointInGrid;
+      if (!Number.isFinite(xValue)) return;
+      const origin = originValue[Math.round(xValue)];
+      if (!origin) return;
+      emit('barClick', String(origin[1]));
+    }
+
+    /** 图表实例就绪后把类目区域点击绑到 zr 画布上，实例销毁时监听随之释放 */
+    watch(
+      () => baseEchartRef.value?.instance,
+      instance => {
+        if (!instance || boundCharts.has(instance)) return;
+        boundCharts.add(instance);
+        instance.getZr().on('click', handleAreaClick);
+      }
+    );
 
     function handleSelectLegend({ actionType, item }: { actionType: LegendActionType; item: ILegendItem }) {
       let list: ILegendItem[] = deepClone(legendList.value);

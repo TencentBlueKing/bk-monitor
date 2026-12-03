@@ -166,6 +166,19 @@ export function useStatisticsData(props: IStatisticsDataProps, callbacks: IStati
     }
   );
 
+  /**
+   * 检索条件变化时弹层不会关闭，统计内容需按当前字段重新请求。
+   * commonParams 是整对象替换，内容没变（如仅触发一次查询）时跳过，避免重复请求。
+   */
+  watch(
+    () => props.commonParams,
+    (val, oldVal) => {
+      if (!props.isShow) return;
+      if (JSON.stringify(val) === JSON.stringify(oldVal)) return;
+      void handleShowStatistics();
+    }
+  );
+
   /** 拼接公共查询参数与时间范围 */
   function withTimeParams(params: Record<string, unknown>) {
     const [startTime, endTime] = handleTransformToTimestamp(currentTimeRange.value);
