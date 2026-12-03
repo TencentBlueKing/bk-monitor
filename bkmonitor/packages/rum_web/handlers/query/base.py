@@ -9,15 +9,19 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
-from copy import deepcopy
+import re
+from copy import copy, deepcopy
 from functools import cached_property
 from typing import Any
 
 from django.db.models import Q
+from luqum import tree
+from luqum.exceptions import ParseError
+from luqum.parser import lexer, parser
 from rest_framework.exceptions import ValidationError
 
 from bkm_space.utils import bk_biz_id_to_space_uid
-
+from bkmonitor.data_source import get_auto_interval
 from bkmonitor.data_source.format import flatten_dict_data
 from bkmonitor.data_source.unify_query.builder import QueryConfigBuilder, UnifyQuerySet
 from bkmonitor.data_source.utils import types
@@ -70,6 +74,59 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
     }
 
     VIRTUAL_OPERATORS = {FilterOperator.EQUAL, FilterOperator.NOT_EQUAL}
+
+    #: 精确查询时忽略页面时间范围的 ID 字段
+    ID_FIELDS: tuple[str, ...] = ("span_id", "attributes.view.id", "attributes.session.id")
+    ID_VALUE_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+    # luqum 可能把未转义的符号操作符当成裸值的一部分。
+    _SAFE_QUERY_TOKEN = re.compile(r'(?:\\[^\r\n]|[^\\&|!"<>/\r\n])+')
+
+    @classmethod
+    def is_id_query(cls, filters: list[types.Filter] | None = None, query_string: str | None = "") -> bool:
+        """仅在能确认查询受正向 ID 等值条件约束时，才扩大到保留期。"""
+        for filter_item in filters or []:
+            values = filter_item["value"]
+            if (
+                filter_item["key"] in cls.ID_FIELDS
+                and filter_item.get("operator") == FilterOperator.EQUAL
+                and values
+                and all(cls.ID_VALUE_PATTERN.fullmatch(str(value)) for value in values)
+            ):
+                return True
+
+        if not query_string or not query_string.strip():
+            return False
+        try:
+            # 各请求独立持有 PLY 的解析状态，解析表仍共享。
+            root = copy(parser).parse(query_string, lexer=lexer.clone())
+            return cls._has_id_constraint(root) is True
+        except (ParseError, RecursionError):
+            return False
+
+    @classmethod
+    def _has_id_constraint(cls, node: tree.Item, field: str | None = None) -> bool | None:
+        """返回每个分支是否都受正向 ID 约束，语义不明确时返回 None。"""
+        if isinstance(node, tree.Group | tree.FieldGroup):
+            return cls._has_id_constraint(node.expr, field)
+        if isinstance(node, tree.SearchField) and field is None and cls._SAFE_QUERY_TOKEN.fullmatch(node.name):
+            return cls._has_id_constraint(node.expr, node.name)
+        if isinstance(node, tree.AndOperation | tree.OrOperation):
+            is_and = isinstance(node, tree.AndOperation)
+            # 后端不保证常规优先级，混用 AND / OR 时必须显式分组。
+            opposite = tree.OrOperation if is_and else tree.AndOperation
+            if any(isinstance(child, opposite) for child in node.children):
+                return None
+            constraints = [cls._has_id_constraint(child, field) for child in node.children]
+            return None if None in constraints else (any if is_and else all)(constraints)
+        if isinstance(node, tree.Not | tree.Prohibit | tree.Range | tree.OpenRange):
+            # 排除和范围不提供精确 ID 约束，其中的歧义仍需向上传递。
+            return None if any(cls._has_id_constraint(child, field) is None for child in node.children) else False
+        if isinstance(node, tree.Word) and not cls._SAFE_QUERY_TOKEN.fullmatch(node.value):
+            return None
+        if isinstance(node, tree.Word | tree.Phrase):
+            value = node.value[1:-1] if isinstance(node, tree.Phrase) else node.value
+            return field in cls.ID_FIELDS and cls.ID_VALUE_PATTERN.fullmatch(value) is not None
+        return None
 
     @cached_property
     def virtual_fields(self) -> dict[str, VirtualField]:
@@ -169,6 +226,10 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         query_string: str = "",
         sort: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        if self.is_id_query(filters, query_string):
+            # 如果是 ID 精确查询，重置查询范围，默认使用应用数据过期时间。
+            start_time, end_time = None, None
+
         order_by = self.process_sort_fields(self.expand_sort_fields(sort or self.DEFAULT_SORT))
         queries = [q.order_by(*order_by) for q in self.get_queries(filters, query_string)]
         records = self._query_list(queries, start_time, end_time, offset, limit)
@@ -176,11 +237,15 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     def query_total(
         self,
-        start_time: int,
-        end_time: int,
+        start_time: int | None,
+        end_time: int | None,
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> int:
+        if self.is_id_query(filters, query_string):
+            # 与列表保持一致，避免分页总数与列表结果不符。
+            start_time, end_time = None, None
+
         queries: list[QueryConfigBuilder] = self.get_queries(filters, query_string, for_analysis=False)
         if self.MODE == RumQueryMode.SPAN.value:
             return self._query_total(queries, start_time, end_time)
@@ -188,13 +253,23 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     def query_time_series_config(
         self,
-        start_time: int,
-        end_time: int,
-        interval: int,
+        start_time: int | None,
+        end_time: int | None,
+        interval: int | str,
         group_by: list[str],
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, Any]:
+        if self.is_id_query(filters, query_string):
+            # 与列表一致，使用应用数据保留期。
+            start_time, end_time = None, None
+
+        qs = self.get_qs(start_time, end_time).expression("a")
+        if interval == "auto":
+            # 查询集的时间戳是毫秒；auto 按同一个有效窗口计算秒级间隔。
+            accuracy = self.TIME_FIELD_ACCURACY
+            interval = get_auto_interval(60, qs.query.start_time // accuracy, qs.query.end_time // accuracy, factor=10)
+
         field, method = (
             ("_index", "count") if self.MODE == RumQueryMode.SPAN.value else (self.RECORD_ID_FIELD, "distinct")
         )
@@ -202,7 +277,7 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
             q.alias("a").metric(field=field, method=method, alias="a").group_by(*group_by).interval(interval)
             for q in self.get_queries(filters, query_string, for_analysis=False)
         ]
-        return self._add_query(self.get_qs(start_time, end_time).expression("a"), queries).config
+        return self._add_query(qs, queries).config
 
     def query_group_list(
         self,
@@ -216,6 +291,10 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         sort: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """按字段折叠后分页，每组返回排序后的第一条完整记录。"""
+        if self.is_id_query(filters, query_string):
+            # 如果是 ID 精确查询，重置查询范围，默认使用应用数据过期时间。
+            start_time, end_time = None, None
+
         order_by = self.process_sort_fields(self.expand_sort_fields(sort or self.DEFAULT_SORT))
         queries = [q.order_by(*order_by) for q in self.get_queries(filters, query_string)]
         return self._query_group_list(queries, start_time, end_time, group_field, offset, limit)

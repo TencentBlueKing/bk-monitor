@@ -263,6 +263,33 @@ def _clean_options(options):
     }
 
 
+def _comparable_clean_rules(rules):
+    # BKBase 回读会补齐算子的协议默认值。仅在比较时去掉这些值，保留保存时的声明。
+    nullable = {
+        "assign": {
+            "desc",
+            "fixed_value",
+            "in_place_time_parsing",
+            "input_type",
+            "is_time_field",
+            "time_fallback",
+            "time_format",
+        },
+        "get": {"default", "missing_strategy"},
+    }
+    normalized = []
+    for rule in rules:
+        operator = rule["operator"].copy()
+        operator_type = operator.get("type")
+        for key in nullable.get(operator_type, ()):
+            if operator.get(key) is None:
+                operator.pop(key, None)
+        if operator_type in {"split_str", "regex"} and operator.get("error_strategy") == "drop":
+            del operator["error_strategy"]
+        normalized.append({**rule, "operator": operator})
+    return normalized
+
+
 def _source_table(tenant, table_id, options):
     fields = models.ResultTableField.batch_get_fields([table_id], False, tenant).get(table_id, [])
     return {"table_id": table_id, "field_list": fields, "option": _clean_options(options)}
@@ -429,12 +456,18 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
         }:
             raise ValidationError("source Clean uses a custom filter or context")
         option = {"clean_rules": transform["rules"], "es_storage_config": store}
-        if saved.get("clean_rules") and saved["clean_rules"] != option["clean_rules"]:
-            raise ValidationError("source Clean rules differ from the configured rules")
+        comparable_rules = _comparable_clean_rules(option["clean_rules"])
+        comparable_saved = saved
+        if saved.get("clean_rules"):
+            saved_rules = _comparable_clean_rules(saved["clean_rules"])
+            if saved_rules != comparable_rules:
+                raise ValidationError("source Clean rules differ from the configured rules")
+            comparable_saved = {**saved, "clean_rules": saved_rules}
         ready = (
             options.get("enable_log_v4_data_link") is True
             and saved
-            and LogV4DataLinkOption(**saved) == LogV4DataLinkOption(**option)
+            and LogV4DataLinkOption(**comparable_saved)
+            == LogV4DataLinkOption(**{**option, "clean_rules": comparable_rules})
         )
         result = {"consumer": "v4", "ready": True, "prepared": bool(ready), "option": option}
     else:
@@ -497,8 +530,10 @@ def prepare_clustering_source(tenant, table_id, data_id, revision, option):
         )
         if current:
             current_rules = json.loads(current.value).get("clean_rules")
-            if current_rules and current_rules != option["clean_rules"]:
-                raise ValidationError("proposed Clean differs from configured rules")
+            if current_rules:
+                if _comparable_clean_rules(current_rules) != _comparable_clean_rules(option["clean_rules"]):
+                    raise ValidationError("proposed Clean differs from configured rules")
+                option = {**option, "clean_rules": current_rules}
         for name, value in {"log_v4_data_link": option, "enable_log_v4_data_link": True}.items():
             encoded, value_type = models.ResultTableOption._parse_value(value)
             models.ResultTableOption.objects.update_or_create(
