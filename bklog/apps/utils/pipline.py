@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -19,8 +18,10 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+
 import datetime
 import traceback
+from functools import wraps
 
 from django.utils.translation import gettext_lazy as _
 from pipeline.builder import ServiceActivity, Var
@@ -30,8 +31,27 @@ from pipeline.core.flow.activity import Service
 
 from apps.log_clustering.models import ClusteringConfig
 from apps.log_measure.events import PIPELINE_MONITOR_EVENT
-from apps.utils.local import set_request_username
+from apps.utils.local import del_local_param, get_local_param, set_request_username
 from apps.utils.log import logger
+
+
+def _with_task_username(method):
+    @wraps(method)
+    def wrapped(self, data, *args, **kwargs):
+        username = data.get_one_of_inputs("username")
+        if not username:
+            return method(self, data, *args, **kwargs)
+        previous = get_local_param("request.username")
+        set_request_username(username)
+        try:
+            return method(self, data, *args, **kwargs)
+        finally:
+            if previous is None:
+                del_local_param("request.username")
+            else:
+                set_request_username(previous)
+
+    return wrapped
 
 
 class BaseService(Service):
@@ -52,14 +72,12 @@ class BaseService(Service):
             raise Exception(_("service name 不能为None"))
         super().__init__(name=self.name)
 
+    @_with_task_username
     def execute(self, data, parent_data, is_raise_exception=False):
         reason = ""
-        username = data.get_one_of_inputs("username")
         root_pipeline_id = getattr(self, "root_pipeline_id", "")
         node_id = getattr(self, "id", "")
         exc_info = ""
-        if username:
-            set_request_username(username)
         logger.info(
             _("开始{name} pipeline_id=>{pipeline_id} node_id=>{node_id} ").format(
                 name=self.name, pipeline_id=root_pipeline_id, node_id=node_id
@@ -127,6 +145,7 @@ class BaseService(Service):
             )
         return result
 
+    @_with_task_username
     def schedule(self, data, parent_data, callback_data=None):
         root_pipeline_id = getattr(self, "root_pipeline_id", "")
         node_id = getattr(self, "id", "")
@@ -224,7 +243,7 @@ class SleepTimerService(BaseService):
 
         now = datetime.datetime.now()
         eta = now + datetime.timedelta(seconds=int(timing))
-        self.logger.info("planning time: {}".format(eta))
+        self.logger.info(f"planning time: {eta}")
         data.outputs.timing_time = eta
         return True
 
@@ -241,12 +260,12 @@ class SleepTimerService(BaseService):
         if t_delta.total_seconds() > self.BK_TIMEMING_TICK_INTERVAL > 60 * 5:
             self.interval.interval = self.BK_TIMEMING_TICK_INTERVAL - 60 * 5
             wake_time = now + datetime.timedelta(seconds=self.interval.interval)
-            self.logger.info("wake time: {}".format(wake_time))
+            self.logger.info(f"wake time: {wake_time}")
             return True
 
         # 这里减去 0.5s 的目的是尽可能的减去 execute 执行带来的误差
         self.interval.interval = t_delta.total_seconds() - 0.5
-        self.logger.info("wake time: {}".format(timing_time))
+        self.logger.info(f"wake time: {timing_time}")
         return True
 
 

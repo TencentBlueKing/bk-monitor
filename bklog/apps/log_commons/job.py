@@ -1,16 +1,16 @@
-from typing import Any, Dict, List
+from typing import Any
 
 from apps.api import JobApi
 from apps.constants import DEFAULT_EXECUTE_SCRIPT_TIMEOUT, ScriptType
 from apps.log_commons.adapt_ipv6 import fill_bk_host_id, fill_ip_and_cloud_id
-from apps.utils.local import activate_request
+from apps.utils.local import temporary_request
 from apps.utils.thread import generate_request
 from django.conf import settings
 
 
 class JobHelper:
     @classmethod
-    def adapt_hosts_target_server(cls, bk_biz_id: int, hosts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def adapt_hosts_target_server(cls, bk_biz_id: int, hosts: list[dict[str, Any]]) -> dict[str, Any]:
         """
         转换JOB目标机器, IPV6环境下, 主机只能用host_id_list, IPV4环境下, ip_list/host_id_list都可以
         :param bk_biz_id: 业务ID
@@ -30,7 +30,7 @@ class JobHelper:
     def execute_script(
         cls,
         script_content: str,
-        target_server: List[Dict[str, Any]],
+        target_server: list[dict[str, Any]],
         bk_biz_id: int,
         bk_username: str,
         account: str,
@@ -70,5 +70,5 @@ class JobHelper:
         if script_param:
             kwargs["script_param"] = script_param
         # 调用JOB平台的fast_execute_script 执行脚本时用operator用户调用
-        activate_request(generate_request(username=bk_username))
-        return JobApi.fast_execute_script(kwargs, request_cookies=False)
+        with temporary_request(generate_request(username=bk_username)):
+            return JobApi.fast_execute_script(kwargs, request_cookies=False)
