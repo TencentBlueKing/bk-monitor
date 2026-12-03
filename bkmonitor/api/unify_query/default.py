@@ -242,6 +242,10 @@ class QueryRawResource(UnifyQueryAPIResource):
         instant = serializers.BooleanField(required=False)
         order_by = serializers.ListField(allow_null=True, required=False, allow_empty=True)
         is_es_batch = serializers.BooleanField(required=False)
+        scroll = serializers.CharField(required=False)
+        is_search_after = serializers.BooleanField(required=False)
+        not_time_align = serializers.BooleanField(required=False)
+        result_table_options = serializers.DictField(required=False)
 
     def perform_request(self, params):
         params["from"] = params.pop("_from", 0)

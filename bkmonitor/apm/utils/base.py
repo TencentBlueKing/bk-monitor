@@ -15,6 +15,11 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import json
+from typing import Any
+
+_COMPACT_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=str)
+
 
 def divide_biscuit(iterator, interval):
     """分段"""
@@ -49,3 +54,9 @@ def get_bar_interval_number(start_time, end_time, size=30) -> int:
         return 60
 
     return int((end_time - start_time) // size)
+
+
+def encoded_json_bytes(value: Any) -> int:
+    """计算单个 JSON 可序列化对象的紧凑 UTF-8 字节数。"""
+    encoded: str = _COMPACT_JSON_ENCODER.encode(value)
+    return len(encoded) if encoded.isascii() else len(encoded.encode("utf-8"))

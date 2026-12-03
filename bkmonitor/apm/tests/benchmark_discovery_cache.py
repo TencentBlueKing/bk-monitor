@@ -10,6 +10,7 @@ import ast
 import copy
 import hashlib
 import importlib
+import itertools
 import json
 import logging
 import os
@@ -38,6 +39,7 @@ from apm.core.discover.root_endpoint import RootEndpointDiscover
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.models import Endpoint, TopoNode
 from apm.tests.test_discovery_group_query import build_trace_span, trace_discovery  # noqa: F401
+from apm.utils.base import divide_biscuit
 from constants.apm import SpanKind, TelemetryDataType
 
 pytestmark = pytest.mark.django_db(databases="__all__")
@@ -123,7 +125,7 @@ def baseline_method(revision, cls, name):
         next(node for node in definition.body if isinstance(node, ast.FunctionDef) and node.name == name)
     )
     tree = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
-    namespace = vars(module).copy()
+    namespace = {**vars(module), "itertools": itertools, "divide_biscuit": divide_biscuit}
     exec(compile(tree, f"baseline:{relative}:{name}", "exec"), namespace)
     return namespace[name]
 
@@ -132,7 +134,7 @@ def baseline_method(revision, cls, name):
 def original_implementation(revision):
     methods = {
         name: baseline_method(revision, TopoHandler, name)
-        for name in ("discover", "_discover_spans", "_discover_handle")
+        for name in ("discover", "_discover_spans", "_discover_handle", "calculate_round_count")
     }
     original_refresh = baseline_method(revision, CachedDiscoverMixin, "handle_cache_refresh_after_create")
 
@@ -142,8 +144,12 @@ def original_implementation(revision):
         return original_refresh(self, *args, **kwargs)
 
     with ExitStack() as stack:
+        stack.enter_context(
+            mock.patch.object(TopoHandler, "_get_trace_task_splits", return_value=(10000, 1, "table"), create=True)
+        )
+        stack.enter_context(mock.patch.object(TopoHandler, "PER_ROUND_TRACE_ID_MAX_SIZE", 100, create=True))
         for name, method in methods.items():
-            stack.enter_context(mock.patch.object(TopoHandler, name, method))
+            stack.enter_context(mock.patch.object(TopoHandler, name, method, create=True))
         stack.enter_context(mock.patch.object(CachedDiscoverMixin, "handle_cache_refresh_after_create", refresh))
         yield
 
@@ -183,13 +189,13 @@ def measured_run(handler, redis, pages):
     sql = Counter()
     created = Counter()
 
-    def list_pages(_index, _stats=None, _max_result_count=None):
+    def list_pages(*_args, **_kwargs):
         for page in range(pages):
             consumed["pages"] += 1
             consumed["traces"] += 100
             yield [f"{page}-{index}" for index in range(100)]
 
-    def fetch_spans(identifiers, *_args):
+    def fetch_spans(identifiers, *_args, **_kwargs):
         spans = [span for identifier in identifiers for span in spans_for_trace(identifier)]
         consumed["spans"] += len(spans)
         return spans

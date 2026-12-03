@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from typing import Any
+
 from opentelemetry.semconv.trace import SpanAttributes
 
 from apm.constants import ApmCacheType
@@ -63,38 +65,50 @@ class RemoteServiceRelationDiscover(CachedDiscoverMixin, DiscoverBase):
         instances = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         return self.process_duplicate_records(instances, True)
 
-    def discover(self, origin_data, remain_data: dict[tuple, RemoteServiceRelationInstanceData]):
+    def discover(
+        self,
+        origin_data: list[dict[str, Any]],
+        remain_data: dict[tuple, RemoteServiceRelationInstanceData],
+    ) -> None:
         rules, other_rule = self.get_rules()
 
-        without_peer_mapping = {}
-        with_peer_spans_mapping = {}
+        without_peer_mapping: dict[tuple[str, str], dict[str, Any]] = {}
+        with_peer_spans: list[dict[str, Any]] = []
         for span in origin_data:
-            (without_peer_mapping, with_peer_spans_mapping)[
-                exists_field((OtlpKey.ATTRIBUTES, SpanAttributes.PEER_SERVICE), span)
-            ][span[OtlpKey.SPAN_ID]] = span
-
-        need_update_instances = []
-        need_create_instances = set()
-
-        for span_id, span in with_peer_spans_mapping.items():
-            match_rule = self.get_match_rule(span, rules, other_rule)
-            parent_span_id = span[OtlpKey.PARENT_SPAN_ID]
-            if not parent_span_id or parent_span_id not in without_peer_mapping:
+            if exists_field((OtlpKey.ATTRIBUTES, SpanAttributes.PEER_SERVICE), span):
+                with_peer_spans.append(span)
                 continue
 
+            trace_id: str | None = span.get(OtlpKey.TRACE_ID)
+            span_id: str | None = span.get(OtlpKey.SPAN_ID)
+            if trace_id and span_id:
+                without_peer_mapping[(trace_id, span_id)] = span
+
+        found_keys: set[tuple[str, Any, str]] = set()
+        for span in with_peer_spans:
+            trace_id = span.get(OtlpKey.TRACE_ID)
+            parent_span_id: str | None = span.get(OtlpKey.PARENT_SPAN_ID)
+            if not trace_id or not parent_span_id:
+                continue
+
+            parent_span: dict[str, Any] | None = without_peer_mapping.get((trace_id, parent_span_id))
+            if parent_span is None:
+                continue
+
+            match_rule = self.get_match_rule(span, rules, other_rule)
             topo_node_key = get_topo_instance_key(
                 [(OtlpKey.ATTRIBUTES, SpanAttributes.PEER_SERVICE)],
                 ApmTopoDiscoverRule.TOPO_REMOTE_SERVICE,
                 match_rule.category_id,
                 span,
             )
-            category, endpoint_name = self.get_parent_endpoint(rules, other_rule, without_peer_mapping[parent_span_id])
+            category, endpoint_name = self.get_parent_endpoint(rules, other_rule, parent_span)
+            found_keys.add((topo_node_key, endpoint_name, category))
 
-            found_key = (topo_node_key, endpoint_name, category)
-            if found_key in remain_data:
-                need_update_instances.append(remain_data[found_key])
-            else:
-                need_create_instances.add(found_key)
+        need_create_instances: set[tuple[str, Any, str]] = found_keys.difference(remain_data)
+        need_update_instances: list[RemoteServiceRelationInstanceData] = [
+            remain_data[key] for key in found_keys if key in remain_data
+        ]
 
         created_instances = [
             RemoteServiceRelation(

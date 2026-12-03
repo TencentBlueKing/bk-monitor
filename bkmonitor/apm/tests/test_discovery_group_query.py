@@ -26,7 +26,12 @@ from apm.models import (
     TopoRelation,
     TraceDataSource,
 )
-from apm.resources import QueryTopoInstanceResource, QueryTopoNodeResource
+from apm.resources import (
+    QueryRemoteServiceRelationResource,
+    QueryTopoInstanceResource,
+    QueryTopoNodeResource,
+    QueryTopoRelationResource,
+)
 from bkmonitor.data_source.data_source import (
     BkApmTraceDataSource,
     LogSearchLogDataSource,
@@ -105,8 +110,7 @@ def test_trace_fallback_discovers_sparse_service_before_heartbeat(failure: str |
         return True
 
     with (
-        mock.patch.object(handler, "_get_trace_task_splits", return_value=(100, 1, "table")),
-        mock.patch.object(handler, "list_trace_ids", return_value=(page for page in ())),
+        mock.patch.object(handler, "list_trace_ids", return_value=[]),
         mock.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[]),
         mock.patch.object(TopoHandler, "_trace_target", new_callable=mock.PropertyMock, return_value=SimpleNamespace()),
         mock.patch("apm.core.discover.base.SpanQuery") as query,
@@ -215,8 +219,7 @@ def test_fallback_real_node_creation_survives_relation_failure(existing_source: 
         return [func(*args) for args in params]
 
     with (
-        mock.patch.object(handler, "_get_trace_task_splits", return_value=(100, 1, "table")),
-        mock.patch.object(handler, "list_trace_ids", return_value=(page for page in ())),
+        mock.patch.object(handler, "list_trace_ids", return_value=[]),
         mock.patch(
             "apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[NodeDiscover, RelationDiscover]
         ),
@@ -258,7 +261,6 @@ def trace_discovery(mocker: MockerFixture, settings: Any) -> tuple[TopoHandler, 
     TraceDataSource.objects.create(bk_biz_id=2, app_name="app", result_table_id="2_trace.app")
     ESStorage.objects.create(table_id="2_trace.app", storage_cluster_id=1, retention=7)
     handler = TopoHandler(2, "app")
-    mocker.patch.object(handler, "_get_trace_task_splits", return_value=(10000, 1, "table"))
     mocker.patch("apm.core.discover.base.bk_biz_id_to_bk_tenant_id", return_value="system")
     mocker.patch.object(ApmTopoDiscoverRule, "get_application_rule", return_value=build_rules())
     mocker.patch.object(HostDiscover, "list_bk_cloud_id", return_value={})
@@ -314,7 +316,7 @@ def test_fallback_reuses_objects_created_in_regular_round(
     )
     client["attributes"]["peer.service"] = "catalog"
     server = build_trace_span("back", "trace", "server", "client", "GET /catalog", 120000000, 180000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace"],)))
+    mocker.patch.object(handler, "list_trace_ids", return_value=[["trace"]])
     mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root, client, server])
     expected_counts = {
         TopoNode: 3,
@@ -361,7 +363,7 @@ def test_fallback_does_not_promote_downstream_endpoint_to_root(
     root_old = build_trace_span("front", "old", "root-old", "", "GET /entry", 100000000, 150000000)
     downstream = build_trace_span("back", "old", "downstream", "root-old", "GET /downstream", 110000000, 130000000)
     root_new = build_trace_span("front", "new", "root-new", "", "GET /new-entry", 180000000, 190000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["old", "new"],)))
+    mocker.patch.object(handler, "list_trace_ids", return_value=[["old", "new"]])
     mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root_old, downstream, root_new])
     query.query_group_list.return_value = [root_new, downstream]
 
@@ -379,7 +381,7 @@ def test_fallback_discovers_sparse_service_without_inventing_root(
 ) -> None:
     handler, query = trace_discovery
     downstream = build_trace_span("back", "trace", "downstream", "upstream", "GET /downstream", 110000000, 130000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in ()))
+    mocker.patch.object(handler, "list_trace_ids", return_value=[])
     query.query_group_list.return_value = [downstream]
 
     assert handler.discover() is True
@@ -490,7 +492,7 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
             model.objects.filter(bk_biz_id=2, app_name="app").delete()
         for cls in discovers:
             cache.redis_client.delete(cache.get_cache_key(cls._get_cache_type(), 2, "app"))
-        list_ids.return_value = ([f"page-{i}"] for i in range(page_count))
+        list_ids.return_value = [[f"page-{i}"] for i in range(page_count)]
         fetch.return_value = spans * (3 if page_count == 1 else 1)
         assert handler.discover() is True
         snapshot = {}
@@ -506,3 +508,466 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
         assert not RootEndpoint.objects.filter(service_name="sparse").exists()
         snapshots.append(snapshot)
     assert snapshots[0] == snapshots[1]
+
+
+def test_uq_regular_discovery_end_to_end_restores_projected_spans_for_all_discoverers(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock], mocker: MockerFixture
+) -> None:
+    from apm.core.discover.endpoint import EndpointDiscover
+    from apm.core.discover.instance import InstanceDiscover
+    from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
+    from apm.core.discover.root_endpoint import RootEndpointDiscover
+
+    handler, query = trace_discovery
+    query.query_group_list.return_value = []
+    all_rules = build_rules()
+    mocker.patch.object(
+        ApmTopoDiscoverRule,
+        "get_application_rule",
+        side_effect=lambda _biz, _app, _type="category": (
+            all_rules if _type == "all" else [rule for rule in all_rules if rule.type == _type]
+        ),
+    )
+    mocker.patch("apm.core.discover.base.bk_biz_id_to_space_uid", return_value="bkcc__2")
+    mocker.patch(
+        "apm.core.discover.base.DiscoverContainer.list_discovers",
+        return_value=[
+            NodeDiscover,
+            EndpointDiscover,
+            InstanceDiscover,
+            HostDiscover,
+            RelationDiscover,
+            RemoteServiceRelationDiscover,
+            RootEndpointDiscover,
+        ],
+    )
+
+    table_id = "2_trace.app"
+    # 模拟 UQ 打平返回：span-health 无任何 attributes.* 命中，用于验证空 attributes 补齐避免 EndpointDiscover KeyError。
+    flat_rows: list[dict[str, Any]] = [
+        {
+            "trace_id": "trace-1",
+            "span_id": "span-root",
+            "parent_span_id": "",
+            "span_name": "GET /entry",
+            "start_time": 100_000_000,
+            "end_time": 150_000_000,
+            "elapsed_time": 50_000_000,
+            "kind": SpanKind.SPAN_KIND_SERVER,
+            "status.code": 0,
+            "resource.service.name": "collector",
+            "resource.bk.instance.id": "python:collector:127.0.0.1:8080",
+            "resource.net.host.ip": "127.0.0.1",
+            "resource.telemetry.sdk.name": "opentelemetry",
+            "resource.telemetry.sdk.version": "1.24.0",
+            "resource.telemetry.sdk.language": "python",
+            "attributes.http.method": "GET",
+            "attributes.gen_ai.operation.name": "chat",
+        },
+        {
+            "trace_id": "trace-1",
+            "span_id": "span-health",
+            "parent_span_id": "span-root",
+            "span_name": "/healthz",
+            "start_time": 105_000_000,
+            "end_time": 106_000_000,
+            "elapsed_time": 1_000_000,
+            "kind": SpanKind.SPAN_KIND_SERVER,
+            "status.code": 0,
+            "resource.service.name": "collector",
+            "resource.bk.instance.id": "python:collector:127.0.0.1:8080",
+            "resource.net.host.ip": "127.0.0.1",
+        },
+        {
+            "trace_id": "trace-1",
+            "span_id": "span-client",
+            "parent_span_id": "span-root",
+            "span_name": "GET /query",
+            "start_time": 110_000_000,
+            "end_time": 140_000_000,
+            "elapsed_time": 30_000_000,
+            "kind": SpanKind.SPAN_KIND_CLIENT,
+            "status.code": 0,
+            "resource.service.name": "collector",
+            "resource.bk.instance.id": "python:collector:127.0.0.1:8080",
+            "resource.net.host.ip": "127.0.0.1",
+            "attributes.http.method": "GET",
+            "attributes.peer.service": "remote-catalog",
+        },
+        {
+            "trace_id": "trace-1",
+            "span_id": "span-server",
+            "parent_span_id": "span-client",
+            "span_name": "GET /query",
+            "start_time": 120_000_000,
+            "end_time": 135_000_000,
+            "elapsed_time": 15_000_000,
+            "kind": SpanKind.SPAN_KIND_SERVER,
+            "status.code": 0,
+            "resource.service.name": "query",
+            "resource.bk.instance.id": "go:query:127.0.0.2:8080",
+            "resource.net.host.ip": "127.0.0.2",
+            "attributes.http.method": "GET",
+        },
+    ]
+    mocker.patch(
+        "apm.core.discover.base.api.unify_query.query_raw",
+        side_effect=[
+            {
+                "done": False,
+                "status": None,
+                "result_table_id": [table_id],
+                "result_table_options": {f"{table_id}|3": {"from": 0, "search_after": ["trace-1"]}},
+                "list": [{"trace_id": "trace-1"}],
+            },
+            {
+                "done": False,
+                "status": None,
+                "result_table_id": [table_id],
+                "result_table_options": {f"{table_id}|3": {"from": 0, "scroll_id": "scroll-1"}},
+                "list": flat_rows,
+            },
+            {
+                "done": False,
+                "status": None,
+                "result_table_id": [table_id],
+                "result_table_options": {f"{table_id}|3": {"scroll_id": "scroll-1"}},
+                "list": [],
+            },
+            {
+                "done": False,
+                "status": None,
+                "result_table_id": [table_id],
+                "result_table_options": {f"{table_id}|3": {"from": 0}},
+                "list": [],
+            },
+        ],
+    )
+
+    assert handler.discover() is True
+    assert set(TopoNode.objects.values_list("topo_key", flat=True)) == {"collector", "query", "http:remote-catalog"}
+    assert TopoNode.objects.get(topo_key="collector").extra_data["llm"]["product"] == "default"
+    assert Endpoint.objects.filter(service_name="collector", endpoint_name="/healthz").exists()
+    assert RootEndpoint.objects.filter(service_name="collector", endpoint_name="GET /entry").exists()
+    assert HostInstance.objects.filter(topo_node_key="collector", ip="127.0.0.1").exists()
+    assert TopoInstance.objects.filter(topo_node_key="query").exists()
+    assert TopoRelation.objects.filter(from_topo_key="collector", to_topo_key="query").exists()
+    assert RemoteServiceRelation.objects.filter(
+        topo_node_key="http:remote-catalog", from_endpoint_name="GET /entry"
+    ).exists()
+
+
+def test_discover_shares_single_rule_snapshot_between_projection_and_discoverers(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock], mocker: MockerFixture
+) -> None:
+    from apm.core.discover.endpoint import EndpointDiscover
+    from apm.core.discover.root_endpoint import RootEndpointDiscover
+
+    handler, query = trace_discovery
+    custom_rules = build_rules()
+    for rule in custom_rules:
+        if rule.category_id == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP:
+            rule.endpoint_key = "attributes.custom.route"
+
+    rule_calls: list[str] = []
+
+    def load_rules(_biz: int, _app: str, _type: str = "category") -> list[ApmTopoDiscoverRule]:
+        rule_calls.append(_type)
+        # 禁止同一轮内二次读取或读取不同 _type 缓存。
+        assert len(rule_calls) == 1
+        assert _type == "all"
+        return custom_rules
+
+    mocker.patch.object(ApmTopoDiscoverRule, "get_application_rule", side_effect=load_rules)
+    mocker.patch("apm.core.discover.base.bk_biz_id_to_space_uid", return_value="bkcc__2")
+    mocker.patch(
+        "apm.core.discover.base.DiscoverContainer.list_discovers",
+        return_value=[NodeDiscover, EndpointDiscover, RootEndpointDiscover],
+    )
+
+    fallback_span = build_trace_span("sparse", "trace-fb", "span-fb", "", "GET /ignored", 110_000_000, 120_000_000)
+    fallback_span["attributes"]["custom.route"] = "/fallback-custom"
+    query.query_group_list.return_value = [fallback_span]
+
+    table_id = "2_trace.app"
+    raw_span: dict[str, Any] = {
+        "trace_id": "trace-custom",
+        "span_id": "span-custom",
+        "parent_span_id": "",
+        "span_name": "GET /ignored",
+        "start_time": 100_000_000,
+        "end_time": 150_000_000,
+        "elapsed_time": 50_000_000,
+        "kind": SpanKind.SPAN_KIND_SERVER,
+        "status.code": 0,
+        "resource.service.name": "collector",
+        "resource.bk.instance.id": "python:collector:127.0.0.1:8080",
+        "resource.net.host.ip": "127.0.0.1",
+        "attributes.http.method": "GET",
+        "attributes.custom.route": "/custom",
+        "attributes.unused.blob": "drop-me",
+    }
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("is_search_after"):
+            if "result_table_options" not in kwargs:
+                return {
+                    "done": False,
+                    "status": None,
+                    "result_table_id": [table_id],
+                    "result_table_options": {f"{table_id}|3": {"from": 0, "search_after": ["trace-custom"]}},
+                    "list": [{"trace_id": "trace-custom"}],
+                }
+            return {
+                "done": False,
+                "status": None,
+                "result_table_id": [table_id],
+                "result_table_options": {f"{table_id}|3": {"from": 0}},
+                "list": [],
+            }
+        if "result_table_options" in kwargs:
+            return {
+                "done": False,
+                "status": None,
+                "result_table_id": [table_id],
+                "result_table_options": {f"{table_id}|3": {"scroll_id": "scroll-custom"}},
+                "list": [],
+            }
+        keep_columns = set(kwargs["query_list"][0]["keep_columns"])
+        projected_row = {
+            key: value
+            for key, value in raw_span.items()
+            if key in keep_columns or key.startswith("resource.") or key.startswith("status.")
+        }
+        return {
+            "done": False,
+            "status": None,
+            "result_table_id": [table_id],
+            "result_table_options": {f"{table_id}|3": {"from": 0, "scroll_id": "scroll-custom"}},
+            "list": [projected_row],
+        }
+
+    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
+
+    assert handler.discover() is True
+    assert rule_calls == ["all"]
+    assert Endpoint.objects.filter(service_name="collector", endpoint_name="/custom").exists()
+    assert RootEndpoint.objects.filter(service_name="collector", endpoint_name="/custom").exists()
+    assert Endpoint.objects.filter(service_name="sparse", endpoint_name="/fallback-custom").exists()
+
+
+@pytest.mark.parametrize(
+    "case_name",
+    ["same_span_id_foreign_after", "same_span_id_foreign_before", "distinct_foreign_span_id"],
+)
+def test_remote_service_relation_isolates_parent_span_by_trace_id(
+    case_name: str,
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+    mocker: MockerFixture,
+) -> None:
+    from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
+
+    all_rules = build_rules()
+    mocker.patch.object(
+        ApmTopoDiscoverRule,
+        "get_application_rule",
+        side_effect=lambda _biz, _app, _type="category": (
+            all_rules if _type == "all" else [rule for rule in all_rules if rule.type == _type]
+        ),
+    )
+
+    cache = ApmCacheHandler()
+    cache_key = cache.get_cache_key(ApmCacheType.REMOTE_SERVICE_RELATION, 2, "app")
+    cache.redis_client.delete(cache_key)
+
+    trace_a = "d3100000000000000000000000000000"
+    trace_b = "d3110000000000000000000000000004"
+    root_a = build_trace_span(
+        "collector", trace_a, "0000000000000001", "", "GET /api/v1/traces", 100_000_000, 150_000_000
+    )
+    peer_a = build_trace_span(
+        "collector",
+        trace_a,
+        "0000000000000002",
+        "0000000000000001",
+        "GET /api/v1/spans",
+        110_000_000,
+        140_000_000,
+        SpanKind.SPAN_KIND_CLIENT,
+    )
+    peer_a["attributes"]["peer.service"] = "remote-storage"
+    foreign_b = build_trace_span(
+        "llm-worker", trace_b, "0000000000000001", "", "model.generate", 100_000_000, 150_000_000
+    )
+    foreign_b["attributes"] = {"langfuse.observation.type": "GENERATION"}
+
+    cases: dict[str, list[dict[str, Any]]] = {
+        "same_span_id_foreign_after": [root_a, peer_a, foreign_b],
+        "same_span_id_foreign_before": [foreign_b, root_a, peer_a],
+        "distinct_foreign_span_id": [root_a, peer_a, {**foreign_b, "span_id": "0000000000000009"}],
+    }
+    try:
+        RemoteServiceRelationDiscover(2, "app").discover(cases[case_name], {})
+        expected = [("http:remote-storage", "GET /api/v1/traces", "http")]
+        assert (
+            list(
+                RemoteServiceRelation.objects.filter(bk_biz_id=2, app_name="app").values_list(
+                    "topo_node_key", "from_endpoint_name", "category"
+                )
+            )
+            == expected
+        )
+        rpc_items = QueryRemoteServiceRelationResource().perform_request(
+            {"bk_biz_id": 2, "app_name": "app", "topo_node_key": "http:remote-storage"}
+        )
+        assert [(item["topo_node_key"], item["from_endpoint_name"], item["category"]) for item in rpc_items] == expected
+    finally:
+        cache.redis_client.delete(cache_key)
+
+
+def test_remote_service_relation_preserves_colliding_peers_and_rejects_cross_trace_or_empty_trace(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+) -> None:
+    from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
+
+    cache = ApmCacheHandler()
+    cache_key = cache.get_cache_key(ApmCacheType.REMOTE_SERVICE_RELATION, 2, "app")
+    cache.redis_client.delete(cache_key)
+
+    trace_a = "trace-a"
+    trace_b = "trace-b"
+    trace_c = "trace-c"
+
+    root_a = build_trace_span(
+        "service-a", trace_a, "0000000000000001", "", "GET /api/v1/ingest", 100_000_000, 150_000_000
+    )
+    peer_a_1 = build_trace_span(
+        "service-a", trace_a, "0000000000000002", "0000000000000001", "GET /api/v1/index", 110_000_000, 130_000_000, 3
+    )
+    peer_a_1["attributes"]["peer.service"] = "remote-index"
+    # 同 Trace 异常重复 span_id 的 peer Span 也应各自保留，不被后写覆盖。
+    peer_a_dup_id = build_trace_span(
+        "service-a", trace_a, "0000000000000002", "0000000000000001", "GET /api/v1/meta", 115_000_000, 135_000_000, 3
+    )
+    peer_a_dup_id["attributes"]["peer.service"] = "remote-meta"
+
+    root_b = build_trace_span(
+        "service-b", trace_b, "0000000000000001", "", "POST /api/v1/export", 100_000_000, 150_000_000
+    )
+    root_b["attributes"] = {"rpc.system": "grpc"}
+    peer_b = build_trace_span(
+        "service-b", trace_b, "0000000000000002", "0000000000000001", "POST /api/v1/sink", 110_000_000, 130_000_000, 3
+    )
+    peer_b["attributes"]["peer.service"] = "remote-sink"
+
+    # Trace C 缺失父 Span，即使 Trace A/B 有同名 span_id=0000000000000001 也不得跨 Trace 补父节点。
+    orphan_peer_c = build_trace_span(
+        "service-c", trace_c, "0000000000000002", "0000000000000001", "GET /api/v1/orphan", 110_000_000, 130_000_000, 3
+    )
+    orphan_peer_c["attributes"]["peer.service"] = "remote-orphan"
+
+    # 缺失/空 trace_id 的非 peer 与 peer Span 不得通过 ("", span_id) 误绑定。
+    empty_trace_root = build_trace_span("service-empty", "", "shared-empty", "", "GET /empty", 100_000_000, 150_000_000)
+    empty_trace_peer = build_trace_span(
+        "service-empty", "", "peer-empty", "shared-empty", "GET /empty-peer", 110_000_000, 130_000_000, 3
+    )
+    empty_trace_peer["attributes"]["peer.service"] = "remote-empty"
+
+    try:
+        RemoteServiceRelationDiscover(2, "app").discover(
+            [root_a, peer_a_1, peer_a_dup_id, root_b, peer_b, orphan_peer_c, empty_trace_root, empty_trace_peer], {}
+        )
+        assert set(
+            RemoteServiceRelation.objects.filter(bk_biz_id=2, app_name="app").values_list(
+                "topo_node_key", "from_endpoint_name", "category"
+            )
+        ) == {
+            ("http:remote-index", "GET /api/v1/ingest", "http"),
+            ("http:remote-meta", "GET /api/v1/ingest", "http"),
+            ("http:remote-sink", "POST /api/v1/export", "rpc"),
+        }
+    finally:
+        cache.redis_client.delete(cache_key)
+
+
+def test_relation_discover_isolates_sync_and_async_edges_by_trace_id(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+) -> None:
+    cache = ApmCacheHandler()
+    cache_key = cache.get_cache_key(ApmCacheType.RELATION, 2, "app")
+    cache.redis_client.delete(cache_key)
+
+    # 同步调用：Trace A 与 Trace B 的 CLIENT/SERVER 共享相同 span_id/parent_span_id，必须各自独立成边。
+    client_a = build_trace_span(
+        "service-a", "trace-a", "0000000000000001", "", "GET /a", 100_000_000, 150_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    server_a = build_trace_span(
+        "callee-a", "trace-a", "0000000000000002", "0000000000000001", "GET /a", 110_000_000, 140_000_000
+    )
+    client_b = build_trace_span(
+        "service-b", "trace-b", "0000000000000001", "", "GET /b", 100_000_000, 150_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    server_b = build_trace_span(
+        "callee-b", "trace-b", "0000000000000002", "0000000000000001", "GET /b", 110_000_000, 140_000_000
+    )
+    # Trace C 仅含孤儿 SERVER，即使 parent_span_id 与 Trace A/B 相同，也不得跨 Trace 挂边。
+    orphan_server_c = build_trace_span(
+        "callee-orphan", "trace-c", "0000000000000003", "0000000000000001", "GET /c", 110_000_000, 140_000_000
+    )
+    # 异步调用：Trace D 的 PRODUCER 与 Trace E 的 CONSUMER 共享 span_id/parent_span_id，不得跨 Trace 串边。
+    producer_d = build_trace_span(
+        "mq-pub", "trace-d", "0000000000000010", "", "send", 100_000_000, 120_000_000, SpanKind.SPAN_KIND_PRODUCER
+    )
+    producer_d["attributes"] = {"messaging.system": "kafka", "messaging.destination": "span-events"}
+    consumer_e = build_trace_span(
+        "mq-sub-other",
+        "trace-e",
+        "0000000000000011",
+        "0000000000000010",
+        "recv",
+        105_000_000,
+        130_000_000,
+        SpanKind.SPAN_KIND_CONSUMER,
+    )
+    consumer_e["attributes"] = {"messaging.system": "kafka", "messaging.destination": "span-events"}
+    # 空 trace_id 的 CLIENT/SERVER 不得通过 ("", span_id) 误绑定。
+    empty_client = build_trace_span(
+        "empty-from", "", "shared-empty", "", "GET /empty", 100_000_000, 120_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    empty_server = build_trace_span(
+        "empty-to", "", "child-empty", "shared-empty", "GET /empty", 105_000_000, 115_000_000
+    )
+
+    try:
+        RelationDiscover(2, "app").discover(
+            [
+                client_a,
+                server_a,
+                client_b,
+                server_b,
+                orphan_server_c,
+                producer_d,
+                consumer_e,
+                empty_client,
+                empty_server,
+            ],
+            {},
+        )
+        expected_edges = {
+            ("service-a", "callee-a", TopoRelation.RELATION_KIND_SYNC),
+            ("service-b", "callee-b", TopoRelation.RELATION_KIND_SYNC),
+            ("mq-pub", "mq-pub-kafka", TopoRelation.RELATION_KIND_ASYNC),
+            ("mq-sub-other-kafka", "mq-sub-other", TopoRelation.RELATION_KIND_ASYNC),
+        }
+        assert (
+            set(
+                TopoRelation.objects.filter(bk_biz_id=2, app_name="app").values_list(
+                    "from_topo_key", "to_topo_key", "kind"
+                )
+            )
+            == expected_edges
+        )
+        rpc_items = QueryTopoRelationResource().perform_request({"bk_biz_id": 2, "app_name": "app"})
+        assert {(item["from_topo_key"], item["to_topo_key"], item["kind"]) for item in rpc_items} == expected_edges
+    finally:
+        cache.redis_client.delete(cache_key)

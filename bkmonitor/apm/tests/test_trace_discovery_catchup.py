@@ -28,7 +28,7 @@ def discovery(mocker):
     clock.now.return_value = real_datetime.fromtimestamp(10000)
     client = fakeredis.FakeRedis(decode_responses=True)
     mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=client)
-    mocker.patch.object(handler, "_get_trace_task_splits", return_value=(10000, 1, "index"))
+    mocker.patch("apm.core.discover.base.ApmTopoDiscoverRule.get_application_rule", return_value=[])
     mocker.patch.object(handler, "list_trace_ids", side_effect=lambda *_: (page for page in ()))
     mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
     mocker.patch.object(TopoHandler, "_trace_target", new_callable=mocker.PropertyMock, return_value=SimpleNamespace())
@@ -74,10 +74,10 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
     clock.monotonic.side_effect = lambda: elapsed
     discovery.handler.list_trace_ids.side_effect = lambda *_: (page for page in (["first"], ["second"]))
 
-    def fetch(*args):
+    def fetch(*args, **kwargs):
         nonlocal elapsed
         elapsed += 3
-        return []
+        return [make_span("collector", 2, 9000)]
 
     def process(*args, is_fallback=False):
         nonlocal elapsed
@@ -476,7 +476,7 @@ def test_regular_discovery_reuses_instances_and_flushes_before_fallback(discover
         def flush_cache_updates(self):
             events.append(("other_flush", self))
 
-    def pages(*args):
+    def pages(*args, **kwargs):
         yield ["first"]
         yield ["second"]
         if fail_scan:
