@@ -13,12 +13,17 @@ from apps.log_clustering.constants import (
 from apps.exceptions import ApiRequestError, ValidationError
 from apps.log_clustering.exceptions import QuixClusteringConfigInvalidException
 from apps.log_clustering.handlers.quix.adapter import build_clustering_config
+from apps.log_clustering.handlers.quix.handler import QuixClusteringHandler
 from apps.log_clustering.handlers.quix.operation import (
     POLL_INTERVAL_SECONDS,
     WAIT_TIMEOUT_SECONDS,
     QuixClusteringOperationRunner,
 )
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
+from apps.log_databus.constants import STORAGE_CLUSTER_TYPE
+from apps.log_databus.exceptions import ClusteringSourceTimeMismatch
+from apps.log_databus.handlers.collector_scenario import CollectorScenario
+from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_search.models import LogIndexSet
 
 INDEX_SET_ID = 42
@@ -43,6 +48,16 @@ ADOPTED_STATUS = {
     "errors": [],
 }
 STORAGE_CLUSTER_ID = 3
+
+
+def legacy_time_table():
+    builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+    primary_time = dict(builtin["time_field"], default_value=None, is_disabled=False)
+    old_time = dict(deepcopy(primary_time), field_name="time", tag="timestamp", default_value="")
+    return {
+        "field_list": [*builtin["fields"], primary_time, old_time],
+        "option": builtin["option"],
+    }
 
 
 class TestTransferAdaptorCleanMapping(TestCase):
@@ -185,6 +200,46 @@ class TestTransferAdaptorCleanMapping(TestCase):
         with self.assertRaises(ValidationError):
             self.build_option(self.collector, self.source)
 
+    def test_explicit_legacy_time_uses_the_same_collection_time_after_resave(self):
+        table = legacy_time_table()
+        rules = self.build_option(self.collector, {"result_table": table})["clean_rules"]
+        time_rules = {rule["output_id"]: rule for rule in rules if rule["output_id"] in {"time", "dtEventTimeStamp"}}
+        for name in ("time", "dtEventTimeStamp"):
+            rule = time_rules[name]
+            self.assertEqual(rule["input_id"], "json_data")
+            self.assertEqual(rule["operator"]["key_index"], "utctime")
+            self.assertEqual(
+                rule["operator"]["in_place_time_parsing"],
+                {
+                    "from": {"format": "%Y-%m-%d %H:%M:%S", "zone": 0},
+                    "interval_format": None,
+                    "to": "millis",
+                    "now_if_parse_failed": True,
+                },
+            )
+
+    def test_explicit_legacy_time_rejects_changed_input_or_parsing(self):
+        for key, value in (
+            ("alias_name", "other_timestamp"),
+            ("time_zone", 8),
+            ("time_format", "epoch_millis"),
+            ("timestamp_unit", "ms"),
+            ("real_path", "bk_separator_object.event_time"),
+        ):
+            with self.subTest(key=key):
+                table = legacy_time_table()
+                old_time = table["field_list"][-1]
+                field_config = old_time if key == "alias_name" else old_time["option"]
+                field_config[key] = value
+                with self.assertRaisesRegex(ClusteringSourceTimeMismatch, "清洗字段 time"):
+                    self.build_option(self.collector, {"result_table": table})
+
+    def test_metadata_default_time_without_extraction_options_can_be_resaved(self):
+        table = legacy_time_table()
+        old_time = table["field_list"][-1]
+        old_time.update(alias_name="", option={"es_type": "date", "es_format": "epoch_millis"})
+        self.assertTrue(self.build_option(self.collector, {"result_table": table})["clean_rules"])
+
 
 def create_enable_operation():
     _, operation = LogClusteringRuntime.start_operation(
@@ -263,6 +318,60 @@ class TestQuixEnableRunner(TestCase):
         self.transfer.operate_log_clustering.assert_not_called()
         self.operation.refresh_from_db()
         self.assertEqual(self.operation.step, "prepare_source")
+
+    def test_source_metadata_error_keeps_retrying(self):
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+        self.transfer.get_log_clustering_status.side_effect = TimeoutError("metadata timed out")
+
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS * 2)
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.RUNNING.value)
+        self.assertIsNotNone(self.operation.next_retry_at)
+        self.bkfara.create_task.assert_not_called()
+
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    def test_source_time_mismatch_fails_immediately_and_is_visible_in_access_status(self, handler_get, collector_get):
+        table = legacy_time_table()
+        table["field_list"][-1]["alias_name"] = "other_timestamp"
+        collector_get.return_value.etl_config = "bk_log_text"
+        handler = handler_get.return_value
+        handler.get_fields_dict.return_value = {}
+
+        def build_clean_config(*, is_update, params):
+            builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", params["etl_config"])
+            EtlStorage.get_instance(params["etl_config"])._build_save_config(
+                params["fields"],
+                params["etl_params"],
+                builtin,
+                "7.10",
+                True,
+                STORAGE_CLUSTER_TYPE,
+                table,
+                params["resave_v4_source"],
+            )
+
+        handler.create_or_update_clean_config.side_effect = build_clean_config
+        self.transfer.get_log_clustering_status.return_value = {
+            "consumer": "transfer",
+            "ready": True,
+            "result_table": table,
+        }
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+
+        self.assertIsNone(self.run_operation())
+        self.bkfara.create_task.assert_not_called()
+        self.operation.refresh_from_db()
+        self.assertIsNone(self.operation.next_retry_at)
+        self.assertEqual(self.operation.retry_count, 1)
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.FAILED.value)
+        index_set = LogIndexSet.objects.get(index_set_id=INDEX_SET_ID)
+        access = QuixClusteringHandler(index_set).get_access_status()
+        self.assertEqual(access["flow_create"], {"status": "FAILED", "message": self.operation.last_error})
+        self.assertIn("清洗字段 time 的取值或时间配置已变化", access["flow_create"]["message"])
+        self.assertEqual(access["flow_run"]["status"], "PENDING")
 
     @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
     @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")

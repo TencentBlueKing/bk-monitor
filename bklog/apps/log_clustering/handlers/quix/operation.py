@@ -44,6 +44,7 @@ from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
 from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
+from apps.log_databus.exceptions import ClusteringSourceTimeMismatch
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import InnerTag
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
@@ -61,6 +62,7 @@ STEP_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 NON_RETRYABLE_EXCEPTIONS = (
     QuixClusteringConfigInvalidException,
     QuixClusteringParamsInvalidException,
+    ClusteringSourceTimeMismatch,
 )
 
 
