@@ -281,3 +281,95 @@ class BackendUsernameTest(SimpleTestCase):
             with override_settings(BK_ADMIN_USERNAME=None):
                 self.assertTrue(ThirdParty.call_api("paas")["status"])
                 target.assert_called_once_with({"bk_username": "admin"})
+
+    def test_reused_worker_keeps_task_audit_and_gateway_identity_together(self):
+        import json
+        from unittest.mock import Mock
+
+        from django.db import models
+
+        from apps.api import JobApi
+        from apps.api.base import get_request_api_headers
+        from apps.iam.handlers.permission import Permission
+        from apps.log_commons.job import JobHelper
+        from apps.log_extract.models import Tasks
+        from apps.utils.pipline import BaseService
+        from apps.utils.thread import generate_request
+
+        data, service = Mock(), Mock()
+        inputs = {"username": "first-user"}
+        data.get_one_of_inputs.side_effect = inputs.get
+
+        def send_job(params, **kwargs):
+            self.assertEqual(params["bk_username"], "job-operator")
+            self.assertEqual(local.get_request().user.username, "job-operator")
+            return True
+
+        def execute(*args):
+            return JobHelper.execute_script("test", {}, 1, "job-operator", "test", "test")
+
+        def poll(*args):
+            record = Tasks(updated_by="previous-editor")
+            record._state.adding = False
+            with patch.object(models.Model, "save"):
+                record.save()
+            gateway_username = json.loads(get_request_api_headers({}))["bk_username"]
+            return Permission().username, gateway_username, record.updated_by
+
+        service._execute.side_effect = execute
+        service._schedule.side_effect = poll
+        with (
+            patch.object(local.sys, "argv", ["manage.py", "celery", "worker"]),
+            patch.object(Permission, "get_iam_client"),
+            patch.object(JobApi, "fast_execute_script", side_effect=send_job),
+            patch.object(local.BKLoginApi, "batch_lookup_virtual_user", return_value=[{"bk_username": "system-user"}]),
+        ):
+            for login in (None, "service-login"):
+                for outer_username in (None, "outer-user"):
+                    with (
+                        self.subTest(login=login, outer_username=outer_username),
+                        override_settings(BK_ADMIN_USERNAME=login),
+                        patch.object(local, "_local", local.local()),
+                    ):
+                        outer = None
+                        if outer_username:
+                            outer = local.activate_request(generate_request(outer_username), request_id="outer-id")
+                        inputs["username"] = "first-user"
+                        self.assertTrue(BaseService.execute(service, data, None))
+                        self.assertIs(local.get_request(peaceful=True), outer)
+                        if outer:
+                            self.assertEqual(outer.request_id, "outer-id")
+                        inputs["username"] = "second-user"
+                        self.assertEqual(BaseService.schedule(service, data, None), ("second-user",) * 3)
+                        inputs.clear()
+                        fallback = outer_username or ("system-user" if login else "admin")
+                        self.assertEqual(
+                            BaseService.schedule(service, data, None),
+                            (fallback, fallback, outer_username or "previous-editor"),
+                        )
+
+    def test_extract_and_job_restore_requests_on_error(self):
+        from apps.api import JobApi
+        from apps.log_commons.job import JobHelper
+        from apps.log_extract.tasks.extract import LogExtractUtils, log_extract_task
+
+        def failed_job(*args, **kwargs):
+            self.assertEqual(local.get_request().user.username, "operator")
+            raise RuntimeError("job failed")
+
+        def extract():
+            request = local.get_request()
+            self.assertEqual(request.user.username, "extract-user")
+            try:
+                JobHelper.execute_script("test", {}, 1, "operator", "test", "test")
+            finally:
+                self.assertIs(local.get_request(), request)
+
+        with (
+            patch.object(local, "_local", local.local()),
+            patch.object(LogExtractUtils, "extract", side_effect=extract),
+            patch.object(JobApi, "fast_execute_script", side_effect=failed_job),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "job failed"):
+                log_extract_task.run(1, "operator", 1, [], [], "", "", "test", "linux", "extract-user")
+            self.assertIsNone(local.get_request(peaceful=True))

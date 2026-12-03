@@ -48,7 +48,7 @@ from apps.log_extract.utils.packing import (
 )
 from apps.log_extract.utils.transit_server import TransitServer
 from apps.utils.db import array_chunk
-from apps.utils.local import activate_request, set_local_param
+from apps.utils.local import set_local_param, temporary_request
 from apps.utils.log import logger
 from apps.utils.remote_storage import BKREPOStorage
 from apps.utils.thread import generate_request
@@ -68,21 +68,21 @@ def log_extract_task(
     username,
     time_zone=None,
 ):
-    activate_request(generate_request(username=username))
-    set_local_param("time_zone", time_zone or settings.TIME_ZONE)
+    with temporary_request(generate_request(username=username)):
+        set_local_param("time_zone", time_zone or settings.TIME_ZONE)
 
-    LogExtractUtils(
-        task_id=task_id,
-        operator=operator,
-        bk_biz_id=bk_biz_id,
-        ip_list=ip_list,
-        file_path=file_path,
-        filter_type=filter_type,
-        filter_content=filter_content,
-        account=account,
-        os_type=os_type,
-        username=username,
-    ).extract()
+        LogExtractUtils(
+            task_id=task_id,
+            operator=operator,
+            bk_biz_id=bk_biz_id,
+            ip_list=ip_list,
+            file_path=file_path,
+            filter_type=filter_type,
+            filter_content=filter_content,
+            account=account,
+            os_type=os_type,
+            username=username,
+        ).extract()
 
 
 class LogExtractUtils:
