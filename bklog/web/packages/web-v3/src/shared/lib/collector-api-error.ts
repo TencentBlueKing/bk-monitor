@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { createApp } from 'vue';
+import { MessagePlugin } from 'tdesign-vue-next';
+import { h, shallowRef, type ShallowRef } from 'vue';
 
 import { zIndexManager } from '@/shared/global/overlay/z-index-manager';
 import { messageError } from './message';
@@ -69,38 +70,65 @@ export function getCollectorApiErrorCopy(kind, t = i18n.t.bind(i18n)) {
   };
 }
 
-let destroyActiveToast: (() => void) | null = null;
+interface ApiErrorToastContent {
+  key: symbol;
+  title: string;
+  suggestion: string;
+  requestId: string;
+  original: string;
+}
 
-export function showFriendlyApiError({ kind, requestId, original }) {
+let activeToast: ShallowRef<ApiErrorToastContent> | null = null;
+
+export function showFriendlyApiError({ kind, requestId, original }: {
+  kind: string;
+  requestId?: string;
+  original?: string;
+}) {
   if (original) {
     console.error(original);
   }
-  const copy = getCollectorApiErrorCopy(kind);
-  destroyActiveToast?.();
-
-  const container = document.createElement('div');
-  container.className = 'bklog-advanced-message-container';
-  container.style.top = '30px';
-  container.style.zIndex = String(zIndexManager?.nextMessageZIndex() ?? 'var(--bklog-z-message)');
-  const destroy = () => {
-    if (destroyActiveToast !== destroy) {
-      return;
-    }
-    destroyActiveToast = null;
-    app.unmount();
-    container.remove();
-  };
-  const app = createApp(ApiErrorToast, {
-    ...copy,
+  const nextContent = {
+    key: Symbol(),
+    ...getCollectorApiErrorCopy(kind),
     requestId: requestId || '',
     original: original || '',
-    onClosed: destroy,
+  };
+  if (activeToast) {
+    activeToast.value = nextContent;
+    return;
+  }
+
+  const content = shallowRef(nextContent);
+  const clearActiveToast = () => {
+    if (activeToast === content) {
+      activeToast = null;
+    }
+  };
+  const message = MessagePlugin.error({
+    duration: 0,
+    closeBtn: true,
+    className: 'bklog-api-error-message',
+    zIndex: zIndexManager?.nextMessageZIndex(),
+    content: () => {
+      const props = content.value;
+      return h(ApiErrorToast, {
+        ...props,
+        onExpired: () => {
+          if (activeToast === content && content.value === props) {
+            MessagePlugin.close(message);
+          }
+        },
+        onVnodeUnmounted: () => {
+          if (content.value === props) {
+            clearActiveToast();
+          }
+        },
+      });
+    },
+    onClose: clearActiveToast,
   });
-  i18n.install(app);
-  document.body.appendChild(container);
-  const toast = app.mount(container);
-  destroyActiveToast = destroy;
-  return toast;
+  activeToast = content;
 }
 
 export function showCaughtApiError(error, traceparent, { catchIsShowMessage = true, fallbackKind = null } = {}) {

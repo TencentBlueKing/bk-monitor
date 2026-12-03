@@ -25,49 +25,37 @@
 -->
 
 <template>
-  <transition name="bk-message-fade">
+  <div class="bklog-api-error-message__content">
+    <div class="bklog-api-error-message__title">{{ title }}</div>
+    <div class="bklog-api-error-message__suggestion">{{ suggestion }}</div>
     <div
-      v-show="visible"
-      class="bk-message bk-message-error bklog-api-error-message"
+      v-if="requestId || original"
+      class="bklog-api-error-message__meta"
     >
-      <i class="bk-message-icon bk-icon icon-close-circle-shape"></i>
-      <div class="bklog-api-error-message__content">
-        <div class="bklog-api-error-message__title">{{ title }}</div>
-        <div class="bklog-api-error-message__suggestion">{{ suggestion }}</div>
-        <div
-          v-if="requestId || original"
-          class="bklog-api-error-message__meta"
-        >
-          <span v-if="requestId">{{ $t('请求 ID：{n}', { n: requestId }) }}</span>
-          <button
-            v-if="original"
-            class="bklog-api-error-message__detail"
-            type="button"
-            @click="expanded = !expanded"
-          >
-            {{ expanded ? $t('收起详情') : $t('查看详情') }}
-          </button>
-        </div>
-        <pre
-          v-if="expanded && original"
-          class="bklog-api-error-message__original"
-          >{{ original }}</pre
-        >
-      </div>
-      <div
-        class="bk-message-close"
-        @click.stop="close"
+      <span v-if="requestId">{{ t('请求 ID：{n}', { n: requestId }) }}</span>
+      <button
+        v-if="original"
+        class="bklog-api-error-message__detail"
+        type="button"
+        @click="expanded = !expanded"
       >
-        <i class="bk-icon icon-close"></i>
-      </div>
+        {{ expanded ? t('收起详情') : t('查看详情') }}
+      </button>
     </div>
-  </transition>
+    <pre
+      v-if="expanded && original"
+      class="bklog-api-error-message__original"
+      >{{ original }}</pre
+    >
+  </div>
 </template>
 
 <script>
+  import { t } from '@/shared/composables/use-locale';
+
   export default {
     name: 'ApiErrorToast',
-    emits: ['closed'],
+    emits: ['expired'],
     props: {
       title: {
         type: String,
@@ -92,7 +80,6 @@
     },
     data() {
       return {
-        visible: false,
         expanded: false,
         timer: null,
       };
@@ -107,20 +94,21 @@
       },
     },
     mounted() {
-      this.visible = true;
       this.startTimer();
     },
     beforeUnmount() {
       this.clearTimer();
     },
     methods: {
+      t,
       startTimer() {
         this.clearTimer();
         if (this.expanded || this.delay <= 0) {
           return;
         }
         this.timer = window.setTimeout(() => {
-          this.close();
+          this.timer = null;
+          this.$emit('expired');
         }, this.delay);
       },
       clearTimer() {
@@ -129,22 +117,20 @@
           this.timer = null;
         }
       },
-      close() {
-        this.clearTimer();
-        this.visible = false;
-        window.setTimeout(() => {
-          this.$emit('closed');
-        }, 300);
-      },
     },
   };
 </script>
 
 <style lang="scss">
+  .t-message.bklog-api-error-message {
+    align-items: flex-start;
+  }
+
   .bklog-api-error-message {
     max-width: 560px;
 
     &__content {
+      flex: 1;
       min-width: 0;
       max-width: 500px;
       overflow: visible;
