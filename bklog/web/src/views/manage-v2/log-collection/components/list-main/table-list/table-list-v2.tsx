@@ -281,8 +281,7 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const showStopTypeDialog = ref(false);
-    const showDataProcessingDialog = ref(false);
-    const processingCollectorId = ref<number | string>('');
+    const processingCollector = ref<ITableRowData | null>(null);
     const showCollectIssuedSlider = ref(false);
     const currentRow = ref<ITableRowData>({} as ITableRowData);
     /**
@@ -1965,8 +1964,7 @@ export default defineComponent({
 
       if (key === 'data_processing') {
         if (!checkCollectionManageAuth(row)) return;
-        processingCollectorId.value = row.collector_config_id ?? '';
-        showDataProcessingDialog.value = true;
+        processingCollector.value = row;
         return;
       }
 
@@ -2558,10 +2556,11 @@ export default defineComponent({
             }}
           />
           <DataProcessingDialog
-            visible={showDataProcessingDialog.value}
-            collectorConfigId={processingCollectorId.value}
+            visible={!!processingCollector.value}
+            collectorConfigId={processingCollector.value?.collector_config_id ?? ''}
+            bkDataId={processingCollector.value?.bk_data_id ?? ''}
             on-close={() => {
-              showDataProcessingDialog.value = false;
+              processingCollector.value = null;
             }}
           />
           <StopTypeDialog
