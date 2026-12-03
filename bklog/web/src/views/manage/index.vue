@@ -59,7 +59,6 @@
                 :href="getRouteHref(navItem.id)"
               >
                 <bk-navigation-menu-item
-                  v-if="shouldShowMenuItem(navItem.id)"
                   :id="navItem.id"
                   :data-test-id="`navBox_nav_${navItem.id}`"
                   :icon="getMenuIcon(navItem)"
@@ -268,8 +267,7 @@
           // 外部版只保留【日志提取任务】
           return safeList.filter(menu => menu.id === 'log-extract-task' && this.isValidRouteName(menu.id));
         }
-        // 仅展示已注册的路由项，过滤 collectAccess / addIndexSet 等权限元数据菜单
-        return safeList.filter(menu => this.isValidRouteName(menu.id));
+        return safeList.filter(({ id }) => this.shouldShowMenuItem(id));
       },
       getRouteHref(pageName) {
         if (!this.isValidRouteName(pageName)) {
@@ -291,6 +289,10 @@
         // 如果是 tgpa-task 菜单项，需要检查功能开关
         if (menuId === 'tgpa-task') {
           return this.checkTgpaTaskFeatureToggle();
+        }
+
+        if (menuId === 'log-desensitize') {
+          return this.$store.getters.isShowMaskingTemplate;
         }
 
         // 如果是新版采集(log_manage_v2)启用，则隐藏计算平台、第三方ES、自定义上报
