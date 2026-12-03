@@ -31,6 +31,7 @@ import jsCookie from 'js-cookie';
 import { useRoute } from 'vue-router';
 
 import { getFeatureToggleStatus } from '../../shared/composables/use-feature-toggle';
+import { isDevUnlockManageMenusEnabled } from '@/features/management/manage/dev-unlock-manage-menus';
 import { isMonitorIframeContext } from '../../shared/lib/embed-layout-query';
 import useLocale from '../../shared/composables/use-locale';
 import useResizeObserve from '../../shared/composables/use-resize-observe';
@@ -111,7 +112,8 @@ export default defineComponent({
 
     /** 初始化脱敏灰度相关的数据 */
     const initMaskingToggle = () => {
-      const logDesensitize = getFeatureToggleStatus('log_desensitize');
+      const unlockManageMenus = isDevUnlockManageMenusEnabled();
+      const logDesensitize = unlockManageMenus ? 'on' : getFeatureToggleStatus('log_desensitize');
 
       if (logDesensitize === 'off') {
         store.updateState({ globalSettingList: [] });
