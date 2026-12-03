@@ -215,3 +215,7 @@ worktrees/
 .codebuddy
 .claude/
 bkmonitor-files/
+
+# Local mock data / captured network dumps (never commit to GitHub)
+*.har
+bklog/web/scripts/architecture-chema/mock/
