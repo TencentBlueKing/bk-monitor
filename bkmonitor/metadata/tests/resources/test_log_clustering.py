@@ -789,16 +789,48 @@ def test_resave_rejects_a_concurrent_es_storage_change(clustering_datalink, bkba
     )
 
 
-def test_probe_resolves_databus_source_before_worker(clustering_datalink, bkbase):
+@pytest.mark.parametrize(
+    "preferred,assigned,cluster_type,placement",
+    [
+        (None, None, None, "unassigned"),
+        (None, "DatabusCluster/bklog/source_pool", "clean", "ordinary"),
+        (None, "DatabusCluster/system/log_clustering/legacy_pool", None, "clustering"),
+        (
+            {"kind": "DatabusCluster", "namespace": "bkbase", "name": "source_pool"},
+            "DatabusCluster/system/bklog/other_pool",
+            "logclustering",
+            "clustering",
+        ),
+    ],
+)
+def test_probe_resolves_databus_source_before_worker(
+    clustering_datalink, bkbase, mocker, preferred, assigned, cluster_type, placement
+):
     source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
     clustering_datalink.bk_data_id = source.bk_data_id
     clustering_datalink.table_ids = [LOG_TABLE_ID]
     clustering_datalink.save()
     params = {"bk_tenant_id": "system", "table_id": LOG_TABLE_ID, "source_data_id": source.bk_data_id}
     ref = {"kind": "DataId", "name": "log_source", "namespace": "bklog"}
-    bkbase["remote_databus"] = {"spec": {"sources": [ref]}}
+    bkbase["remote_databus"] = {
+        "metadata": {"annotations": {"Cluster": assigned} if assigned else {}},
+        "spec": {"sources": [ref], "preferCluster": preferred},
+    }
     bkbase[("DataId", "log_source")] = {"spec": {"predefined": {"dataId": source.bk_data_id}}}
-    assert GetLogClusteringStatusResource().request(params) == {"consumer": "v4"}
+    get_cluster = mocker.patch(
+        "metadata.resources.log_clustering.api.bkdata.get_data_link",
+        return_value={"spec": {"clusterType": cluster_type}},
+    )
+    assert GetLogClusteringStatusResource().request(params) == {"consumer": "v4", "databus_placement": placement}
+    if cluster_type:
+        get_cluster.assert_called_once_with(
+            bk_tenant_id="system",
+            kind="databusclusters",
+            namespace="bkbase" if preferred else "bklog",
+            name="source_pool",
+        )
+    else:
+        get_cluster.assert_not_called()
     bkbase[("DataId", "log_source")]["spec"]["predefined"]["dataId"] += 1
     with pytest.raises(ValidationError, match="different DataID"):
         GetLogClusteringStatusResource().request(params)

@@ -22,7 +22,7 @@ from rest_framework.exceptions import ValidationError
 from tenacity import RetryError
 
 from bkmonitor.utils.serializers import TenantIdField
-from core.drf_resource import Resource
+from core.drf_resource import Resource, api
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.constants import DataIdCreatedFromSystem
@@ -348,6 +348,23 @@ def resave_clustering_source(result_table, request, changes):
         model.modify(**changes)
 
 
+def source_databus_placement(tenant: str, remote: dict[str, Any]) -> str:
+    preferred = remote["spec"].get("preferCluster")
+    if preferred:
+        namespace, name = preferred["namespace"], preferred["name"]
+    else:
+        assigned = remote.get("metadata", {}).get("annotations", {}).get("Cluster")
+        if not assigned:
+            return "unassigned"
+        _, namespace, name = assigned.rsplit("/", 2)
+
+    # 存量聚类集群登记在这个专用命名空间，资源类型仍是 clean。
+    if namespace == "log_clustering":
+        return "clustering"
+    cluster = api.bkdata.get_data_link(bk_tenant_id=tenant, kind="databusclusters", namespace=namespace, name=name)
+    return "clustering" if cluster["spec"]["clusterType"] == "logclustering" else "ordinary"
+
+
 def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     """确认当前源消费者，并返回构造 Clean 所需的清洗字段；不返回 shipper 或连接配置。"""
     scope = {"bk_tenant_id": tenant, "table_id": table_id}
@@ -397,7 +414,7 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     if str(data["spec"].get("predefined", {}).get("dataId")) != str(data_id):
         raise ValidationError("source databus consumes a different DataID")
     if not inspect_rules:
-        return {"consumer": "v4"}
+        return {"consumer": "v4", "databus_placement": source_databus_placement(tenant, remote)}
     # 已有 Databus 时，确认当前消费权已完成切换。
     if not models.DataSource.objects.filter(
         bk_tenant_id=tenant, bk_data_id=data_id, created_from=DataIdCreatedFromSystem.BKDATA.value
