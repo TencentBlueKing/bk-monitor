@@ -1314,20 +1314,28 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
         verbose_name_plural = verbose_name
         unique_together = (("bk_tenant_id", "namespace", "name"), ("bk_tenant_id", "namespace", "data_link_name"))
 
-    def compose_config(self, raw_sink: dict[str, Any]) -> dict[str, Any]:
+    @property
+    def result_only(self) -> bool:
+        return self.result.get("mode") == "result_only"
+
+    def compose_config(self, raw_sink: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         组装 LogClusteringSink 配置，资源引用与 binding 按已保存的内容输出
 
         Args:
-            raw_sink: 本链路原日志存储绑定的引用，作为 spec.raw_sink
+            raw_sink: 本链路原日志存储绑定的引用。独立聚类省略该字段。
         """
         required = {
-            "raw_sink": raw_sink,
             "binding": self.binding,
             "kafka_resource": self.kafka_resource,
             "pattern_store": self.pattern_store,
             "runtime_cluster": self.runtime_cluster,
         }
+        if self.result_only:
+            if raw_sink is not None:
+                raise ValueError("result_only must omit raw_sink")
+        else:
+            required["raw_sink"] = raw_sink
         missing = [field for field, value in required.items() if not value]
         if missing:
             raise ValueError(f"compose log clustering sink config: {', '.join(missing)} is empty, name->[{self.name}]")
@@ -1346,7 +1354,9 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
                 }
             },
             "spec": {
+                {% if raw_sink %}
                 "raw_sink": {{raw_sink}},
+                {% endif %}
                 "clustering": {
                     "kafka_resource": {{kafka_resource}},
                     "pattern_store": {{pattern_store}},
@@ -1364,7 +1374,7 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
             "name": self.name,
             "namespace": self.namespace,
             "bk_biz_id": self.datalink_biz_ids.label_biz_id,
-            "raw_sink": json.dumps(raw_sink),
+            "raw_sink": json.dumps(raw_sink) if raw_sink else None,
             "kafka_resource": json.dumps(self.kafka_resource),
             "pattern_store": json.dumps(self._bkbase_refs(self.pattern_store)),
             "result": json.dumps(self._bkbase_refs(self.result or {"mode": "update_original"})),

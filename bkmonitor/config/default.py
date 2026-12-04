@@ -2015,6 +2015,11 @@ APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
 EVENT_UNIFY_QUERY_BLACK_BIZ_LIST = []
 
 # 日志 UnifyQuery 查询业务黑名单（环境变量，逗号分隔业务 ID）
+# 首次接入独立聚类的原日志表，格式为 tenant/table_id，多个以逗号分隔。
+LOG_CLUSTERING_RESULT_ONLY_TABLES = {
+    table.strip() for table in os.getenv("BKAPP_LOG_CLUSTERING_RESULT_ONLY_TABLES", "").split(",") if table.strip()
+}
+
 _log_uq_black_biz_env: str = os.getenv("LOG_UNIFY_QUERY_BLACK_BIZ_LIST", "")
 LOG_UNIFY_QUERY_BLACK_BIZ_LIST_ENV: list[int] = (
     [int(biz_id.strip()) for biz_id in _log_uq_black_biz_env.split(",") if biz_id.strip()]

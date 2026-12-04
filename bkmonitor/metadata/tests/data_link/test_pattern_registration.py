@@ -112,7 +112,9 @@ def test_existing_log_source_corrects_metric_without_clustering(log_datalink):
     assert next(c for c in configs if c["kind"] == "ResultTable")["spec"]["dataType"] == "log"
 
 
-def test_append_registers_original_fields_and_separate_targets(log_datalink, mocker):
+@pytest.mark.parametrize("mode", ["append", "result_only"])
+def test_append_registers_original_fields_and_separate_targets(log_datalink, mocker, mode):
+    raw_sink = None if mode == "result_only" else RAW_SINK
     models.ResultTableField.objects.create(
         bk_tenant_id="system",
         table_id=LOG_TABLE_ID,
@@ -124,7 +126,7 @@ def test_append_registers_original_fields_and_separate_targets(log_datalink, moc
     models.ResultTableFieldOption.create_option(
         LOG_TABLE_ID, "message", "es_type", "text", creator="system", bk_tenant_id="system"
     )
-    sink = create_clustering_sink(result={"mode": "append"})
+    sink = create_clustering_sink(result={"mode": mode, **CLUSTERED_TARGET})
     configs = prepare_clustering_stores(sink)
     assert prepare_clustering_stores(sink) == configs
     rt, binding = configs[2:]
@@ -144,7 +146,7 @@ def test_append_registers_original_fields_and_separate_targets(log_datalink, moc
     assert storage.index_body["mappings"]["properties"]["message"]["type"] == "text"
     assert storage.index_body["mappings"]["properties"]["__log_signature"]["type"] == "keyword"
     assert storage.index_body["mappings"]["properties"]["__log_cluster_publish_revision"]["type"] == "long"
-    assert sink.compose_config(RAW_SINK)["spec"]["clustering"]["result"] == bkbase_refs(sink.result)
+    assert sink.compose_config(raw_sink)["spec"]["clustering"]["result"] == bkbase_refs(sink.result)
     # 表名由日志平台声明，物理名与原日志表一样由 table_id 推导。
     assert rt_model.table_id == CLUSTERED_TARGET["table_id"]
     assert storage.index_name == CLUSTERED_TARGET["table_id"].replace(".", "_")
@@ -165,16 +167,21 @@ def test_append_registers_original_fields_and_separate_targets(log_datalink, moc
     assert declared["log_signature"] == "int"
     assert declared["__log_signature"] == "string"
     assert models.ResultTableField.objects.filter(table_id=rt_model.table_id, field_name__in=RESULT_FIELDS).count() == 2
+    if mode == "result_only":
+        assert "raw_sink" not in sink.compose_config()["spec"]
+        assert not models.ResultTableField.objects.filter(table_id=LOG_TABLE_ID, field_name__in=RESULT_FIELDS).exists()
+        return
+
     old_result = copy.deepcopy(sink.result)
     old_pattern = copy.deepcopy(sink.pattern_store)
-    old_config = sink.compose_config(RAW_SINK)
+    old_config = sink.compose_config(raw_sink)
     switch_source(710102, timezone.now())
     declare_cluster(sink, 710102)
     prepare_clustering_stores(sink)
     assert sink.result["result_table"] == old_result["result_table"]
     assert sink.result["es_binding"] != old_result["es_binding"]
     assert sink.pattern_store["es_binding"] != old_pattern["es_binding"]
-    merged = models.DataLink.merge_component_config(old_config, sink.compose_config(RAW_SINK))
+    merged = models.DataLink.merge_component_config(old_config, sink.compose_config(raw_sink))
     assert merged["spec"]["clustering"]["result"] == bkbase_refs(sink.result)
 
 

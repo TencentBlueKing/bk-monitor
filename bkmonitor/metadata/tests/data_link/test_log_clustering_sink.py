@@ -324,6 +324,18 @@ def test_compose_log_configs_without_clustering_sink_keeps_es_binding(log_datali
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=False)
 @pytest.mark.django_db(databases="__all__")
+def test_composing_original_log_link_ignores_independent_clustering(log_datalink):
+    original, _ = compose(*log_datalink)
+    create_clustering_sink(result={"mode": "result_only"})
+
+    configs, context = compose(*log_datalink)
+
+    assert configs == original
+    log_datalink[0]._check_leftover_or_raise(context)
+
+
+@override_settings(ENABLE_MULTI_TENANT_MODE=False)
+@pytest.mark.django_db(databases="__all__")
 def test_compose_log_configs_with_attached_sink_only_replaces_databus_sinks(log_datalink):
     plain_configs, _ = compose(*log_datalink)
     sink = create_clustering_sink()

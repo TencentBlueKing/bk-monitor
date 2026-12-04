@@ -103,7 +103,7 @@ def bkbase(mocker):
     mocker.patch(
         "metadata.models.DataLink.get_existing_component_config",
         side_effect=lambda kind, name, namespace: copy.deepcopy(
-            state["remote_databus"]
+            state.get((kind, name), state["remote_databus"] if name == LOG_DATA_LINK_NAME else None)
             if kind == "Databus"
             else state["remote_sink"]
             if kind == "LogClusteringSink"
@@ -318,6 +318,102 @@ def test_set_without_recovery_fields(clustering_datalink, bkbase):
     clustering = get_sink().compose_config(ES_BINDING_REF)["spec"]["clustering"]
     assert "recovery_resource" not in clustering
     assert "state_index" not in clustering["binding"]
+
+
+@pytest.fixture
+def independent_source(clustering_datalink, bkbase, settings):
+    settings.LOG_CLUSTERING_RESULT_ONLY_TABLES = {f"system/{LOG_TABLE_ID}"}
+    create_es_binding()
+    bkbase["remote_databus"] = {
+        "kind": "Databus",
+        "metadata": {"name": LOG_DATA_LINK_NAME, "namespace": "bklog"},
+        "status": {"phase": "Ok"},
+        "spec": {
+            "sources": [{"kind": "DataId", "namespace": "bklog", "name": "bkm_registered_data_id"}],
+            "sinks": [ES_BINDING_REF],
+            "transforms": [{"kind": "Clean", "rules": []}],
+            "consumerGroup": "raw_consumer_group",
+        },
+    }
+    return bkbase
+
+
+def test_append_applies_result_only_on_independent_databus(independent_source):
+    state = independent_source
+    original = copy.deepcopy(state["remote_databus"])
+    response = set_config(result_mode="append", result_store=CLUSTERED_TARGET)
+
+    sink, databus = state["apply_data_link"].call_args.args[0]
+    assert response["databus"]["name"] == databus["metadata"]["name"] != original["metadata"]["name"]
+    assert response["sink"]["name"] == sink["metadata"]["name"]
+    assert "raw_sink" not in sink["spec"]
+    assert sink["spec"]["clustering"]["result"]["mode"] == "result_only"
+    assert databus["spec"]["sources"] == original["spec"]["sources"]
+    assert databus["spec"]["transforms"] == original["spec"]["transforms"]
+    assert databus["spec"]["sinks"] == [get_sink().reference]
+    assert databus["spec"]["consumerGroup"] != original["spec"]["consumerGroup"]
+    assert databus["spec"]["autoOffsetReset"] == "latest"
+    assert databus["spec"]["preferCluster"] == RUNTIME_CLUSTER
+    assert state["remote_databus"] == original
+    state["apply_log_datalink"].assert_not_called()
+
+    # A retry or filter update targets the same Sink and keeps the deployed Clean config.
+    state[("Databus", databus["metadata"]["name"])] = {**databus, "status": {"phase": "Ok"}}
+    state["remote_sink"] = {**sink, "status": {"phase": "Ok"}}
+    assert get_status()["ready"] is True
+    assert set_config(result_mode="append", result_store=CLUSTERED_TARGET)["applied_scope"] == "sink_only"
+    assert [c["kind"] for c in state["apply_data_link"].call_args.args[0]] == ["LogClusteringSink"]
+
+
+def test_independent_close_waits_for_databus_removal_and_reopens_with_same_group(independent_source, mocker, settings):
+    state = independent_source
+    response = set_config(result_mode="append", result_store=CLUSTERED_TARGET)
+    sink, databus = state["apply_data_link"].call_args.args[0]
+    key = ("Databus", response["databus"]["name"])
+    state[key] = {**databus, "status": {"phase": "Ok"}}
+    state["remote_sink"] = {**sink, "status": {"phase": "Ok"}}
+    delete = mocker.patch("metadata.resources.log_clustering.api.bkdata.delete_data_link")
+    original = copy.deepcopy(state["remote_databus"])
+    settings.LOG_CLUSTERING_RESULT_ONLY_TABLES = set()
+    assert operate("disable")["attached"] is True
+    assert state["apply_data_link"].call_args.args[0][0]["spec"]["clustering"]["enabled"] is False
+
+    assert operate("detach")["attached"] is False
+    delete.assert_called_once_with(bk_tenant_id="system", kind="databuses", namespace="bklog", name=key[1])
+    assert get_status()["detached"] is False
+    assert get_status()["ready"] is False
+
+    state[key]["status"]["phase"] = "Terminating"
+    operate("detach")
+    assert get_status()["detached"] is False
+    delete.assert_called_once()
+    del state[key]
+    assert get_status()["detached"] is True
+
+    assert operate("attach")["attached"] is True
+    reopened = state["apply_data_link"].call_args.args[0][-1]
+    assert reopened == databus
+    assert get_sink().result_only
+    assert state["remote_databus"] == original
+    state["apply_log_datalink"].assert_not_called()
+
+
+def test_existing_append_cannot_be_changed_by_enabling_independent_mode(clustering_datalink, bkbase, settings):
+    response = set_config(result_mode="append", result_store=CLUSTERED_TARGET)
+    settings.LOG_CLUSTERING_RESULT_ONLY_TABLES = {f"system/{LOG_TABLE_ID}"}
+
+    assert set_config(result_mode="append", result_store=CLUSTERED_TARGET) == response
+    assert get_sink().result["mode"] == "append"
+    assert bkbase["apply_log_datalink"].call_count == 2
+
+
+@pytest.mark.parametrize("result_store", [{"table_id": LOG_TABLE_ID, "cluster_id": PATTERN_CLUSTER_ID}, PATTERN_TARGET])
+def test_result_only_rejects_original_and_pattern_targets(independent_source, result_store):
+    with pytest.raises(ValidationError, match="must use separate storage"):
+        set_config(result_mode="append", result_store=result_store)
+
+    assert not models.LogClusteringSinkConfig.objects.exists()
+    independent_source["apply_data_link"].assert_not_called()
 
 
 def test_set_on_attached_sink_only_applies_sink(clustering_datalink, bkbase):
@@ -706,7 +802,7 @@ def test_real_transfer_returns_current_table_for_resave(clustering_datalink, bkb
     with pytest.raises(ValidationError, match="not dedicated"):
         get.request(inspect)
     other.delete()
-    bkbase["remote_databus"] = {"kind": "Databus"}
+    bkbase[("Databus", f"l_{source.bk_data_id}")] = {"kind": "Databus"}
     with pytest.raises(ValidationError, match="incomplete"):
         GetLogClusteringStatusResource().request(params)
     bkbase["apply_log_datalink"].assert_not_called()

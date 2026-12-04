@@ -1661,7 +1661,7 @@ class DataLink(models.Model):
             data_link_name=self.data_link_name,
             attached=True,
         ).first()
-        if clustering_sink is None:
+        if clustering_sink is None or clustering_sink.result_only:
             return None
         if len(databus_sinks) != 1 or databus_sinks[0]["kind"] != DataLinkKind.ESSTORAGEBINDING.value:
             raise ValueError(

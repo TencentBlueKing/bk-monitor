@@ -22,7 +22,8 @@ from rest_framework.exceptions import ValidationError
 from tenacity import RetryError
 
 from bkmonitor.utils.serializers import TenantIdField
-from core.drf_resource import Resource
+from core.drf_resource import Resource, api
+from core.errors.api import BKAPIError
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.constants import DataIdCreatedFromSystem
@@ -211,6 +212,119 @@ def get_databus_sink_refs(databus_config: dict[str, Any] | None) -> list[dict[st
     return databus_config.get("spec", {}).get("sinks", [])
 
 
+def result_only_configured(tenant: str, table_id: str) -> bool:
+    return f"{tenant}/{table_id}" in settings.LOG_CLUSTERING_RESULT_ONLY_TABLES
+
+
+def has_only_sink(databus: dict[str, Any], expected: dict[str, str]) -> bool:
+    refs = get_databus_sink_refs(databus)
+    return len(refs) == 1 and all(refs[0].get(key) == value for key, value in expected.items())
+
+
+def result_only_databus(datalink: models.DataLink, sink: models.LogClusteringSinkConfig) -> dict[str, Any]:
+    """Copy the effective Clean configuration once, using a separate consumer group."""
+    original = get_log_clustering_databus(datalink)
+    source = datalink.get_existing_component_config(original.kind, original.name, original.namespace) or {}
+    spec = source.get("spec", {})
+    raw = get_log_clustering_raw_sink(datalink)
+    if (
+        not raw
+        or not has_only_sink(source, raw)
+        or source.get("status", {}).get("phase") != DataLinkResourceStatus.OK.value
+        or source.get("metadata", {}).get("annotations", {}).get("task_stopped") == "true"
+    ):
+        raise ValidationError("result_only requires a running Databus with its original ES sink")
+
+    sources = spec.get("sources", [])
+    transforms = spec.get("transforms", [])
+    if (
+        len(sources) != 1
+        or sources[0].get("kind") != DataLinkKind.DATAID.value
+        or sources[0].get("name") != (original.source_name or original.data_id_name)
+        or len(transforms) != 1
+        or transforms[0].get("kind") != "Clean"
+    ):
+        raise ValidationError("result_only requires an existing DataID and Clean transform")
+
+    identity = f"{sink.bk_tenant_id}/{sink.namespace}/{sink.name}"
+    consumer_group = f"bklog-clustering-{hashlib.sha256(identity.encode()).hexdigest()}"
+    if consumer_group == spec.get("consumerGroup"):
+        raise ValidationError("result_only cannot reuse the original consumer group")
+
+    return {
+        "kind": original.kind,
+        "metadata": {
+            "name": sink.name,
+            "namespace": sink.namespace,
+            **({"tenant": sink.bk_tenant_id} if settings.ENABLE_MULTI_TENANT_MODE else {}),
+            "labels": {"bk_biz_id": str(sink.datalink_biz_ids.label_biz_id)},
+        },
+        "spec": {
+            **{
+                key: copy.deepcopy(spec[key])
+                for key in ("sources", "transforms", "batch", "maintainers")
+                if key in spec
+            },
+            "sinks": [sink.reference],
+            "consumerGroup": consumer_group,
+            "autoOffsetReset": "latest",
+            "preferCluster": sink.runtime_cluster,
+        },
+    }
+
+
+def reconcile_result_only(datalink: models.DataLink) -> str:
+    """Use the latest stored intent for retries. Never apply or delete the source Databus."""
+    from metadata.models.data_link.log_clustering import prepare_clustering_stores
+
+    with transaction.atomic(using=DATABASE_CONNECTION_NAME):
+        lock_log_clustering_datalink(datalink)
+        sink = get_log_clustering_sink(datalink, for_update=True)
+        if sink is None or not sink.result_only:
+            raise ValidationError("independent clustering configuration was removed")
+        remote = datalink.get_existing_component_config(DataLinkKind.DATABUS.value, sink.name, sink.namespace)
+        if remote and not has_only_sink(remote, sink.reference):
+            raise ValidationError("existing Databus does not belong to the result_only Sink")
+
+        terminating = remote and remote.get("status", {}).get("phase") == "Terminating"
+        if not sink.attached:
+            if remote and not terminating:
+                try:
+                    api.bkdata.delete_data_link(
+                        bk_tenant_id=sink.bk_tenant_id,
+                        kind=DataLinkKind.get_choice_value(DataLinkKind.DATABUS.value),
+                        name=sink.name,
+                        namespace=sink.namespace,
+                    )
+                except BKAPIError as error:
+                    if not datalink._is_remote_component_not_found(error):
+                        raise
+            return "detached_requested"
+
+        if terminating:
+            raise ValidationError("waiting for the previous result_only Databus to stop")
+
+        # Keep the original rules and Kafka position on filter updates. Reopen
+        # uses a new resource with the same name and consumer group.
+        databus = None if remote else result_only_databus(datalink, sink)
+        configs = prepare_clustering_stores(sink) + [sink.compose_config()]
+        if databus:
+            configs.append(databus)
+        configs = datalink.merge_existing_component_configs(configs)
+        try:
+            datalink.apply_data_link_with_retry(configs)
+        except RetryError as error:
+            raise error.__cause__ if error.__cause__ else error
+    return "databus" if databus else "sink_only"
+
+
+def clustering_databus_identity(datalink, sink, databus=None) -> dict[str, str]:
+    # The independent Databus shares the Sink name across kinds. Its identity
+    # survives deletion, so reopen reuses the same consumer group.
+    component = sink if sink.result_only else (databus or get_log_clustering_databus(datalink))
+    return format_log_clustering_identity(datalink.bk_tenant_id, component)
+
+
 def _source_ref(link, refs, kind):
     if len(refs) != 1:
         raise ValidationError(f"expected one {kind} reference on source databus")
@@ -363,6 +477,8 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     if not relations:
         source = models.DataSource.objects.get(bk_tenant_id=tenant, bk_data_id=data_id)
         if source.can_refresh_consul_and_gse():
+            if inspect_rules and result_only_configured(tenant, table_id):
+                raise ValidationError("independent clustering requires an already prepared V4 Clean source")
             if not models.DataBusConfig.objects.filter(
                 bk_tenant_id=tenant, namespace="bklog", bk_data_id=data_id
             ).exists():
@@ -494,6 +610,10 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
         }
     if takeover_group:
         result["transfer_cleanup_pending"] = True
+    sink = get_log_clustering_sink(link)
+    independent = sink.result_only if sink else result_only_configured(tenant, table_id)
+    if independent and (not result.get("prepared") or result.get("transfer_cleanup_pending")):
+        raise ValidationError("independent clustering requires an already prepared V4 Clean source")
     result["source_revision"] = _source_revision(
         bus.name, spec, storage, options, result, _source_storage_revision(tenant, table_id)
     )
@@ -604,8 +724,11 @@ class SetLogClusteringConfigResource(Resource):
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
             lock_log_clustering_datalink(datalink)
             sink = get_log_clustering_sink(datalink, for_update=True)
-            is_new_sink = sink is None
-            if is_new_sink:
+            independent = sink.result_only if sink else result_only_configured(bk_tenant_id, table_id)
+            requested_mode = validated_request_data.get("result_mode")
+            if independent and requested_mode != "append" and (requested_mode is not None or sink is None):
+                raise ValidationError({"result_mode": "independent clustering requires append"})
+            if sink is None:
                 sink = data_link_utils.create_resource_with_random_name(
                     models.LogClusteringSinkConfig,
                     DataLinkNameScene.LOG_CLUSTERING_SINK,
@@ -616,22 +739,48 @@ class SetLogClusteringConfigResource(Resource):
                     bk_biz_id=databus.bk_biz_id,
                     table_id=table_id,
                 )
-            mode = validated_request_data.get("result_mode") or sink.result.get("mode") or "update_original"
-            result = {"mode": mode}
-            if mode == "append":
+            mode = requested_mode or sink.result.get("mode") or "update_original"
+            result = {"mode": "result_only" if independent else mode}
+            if independent or mode == "append":
                 result_store = validated_request_data.get("result_store") or {
                     key: sink.result[key] for key in ("table_id", "cluster_id") if key in sink.result
                 }
                 if not result_store:
                     raise ValidationError({"result_store": "required when result_mode is append"})
+                if (
+                    independent
+                    and sink.result
+                    and any(sink.result.get(key) != value for key, value in result_store.items())
+                ):
+                    raise ValidationError({"result_store": "independent clustering cannot change its result target"})
                 # 同一结果表的已登记引用由准备存储时按当前集群覆盖
-                result = {**sink.result, **result_store, "mode": mode}
+                result = {**sink.result, **result_store, **result}
+            pattern_store = validated_request_data["pattern_store"]
+            if (
+                independent
+                and sink.pattern_store
+                and any(sink.pattern_store.get(key) != value for key, value in pattern_store.items())
+            ):
+                raise ValidationError({"pattern_store": "independent clustering cannot change its Pattern target"})
             sink.result = result
-            sink.pattern_store = {**sink.pattern_store, **validated_request_data["pattern_store"]}
+            sink.pattern_store = {**sink.pattern_store, **pattern_store}
+            if independent:
+                from metadata.models.data_link.log_clustering import validate_result_only_targets
+
+                validate_result_only_targets(sink)
             for field, value in config_fields.items():
                 setattr(sink, field, value)
             sink.attached = True
             sink.save()
+
+        if sink.result_only:
+            applied_scope = reconcile_result_only(datalink)
+            return {
+                "attached": sink.attached,
+                "applied_scope": applied_scope,
+                "sink": format_log_clustering_identity(bk_tenant_id, sink),
+                "databus": clustering_databus_identity(datalink, sink, databus),
+            }
 
         # 本地绑定先提交；下发失败时调用方重试同一请求，按远端 Databus 实际引用情况重新下发
         remote_databus = datalink.get_existing_component_config(
@@ -665,6 +814,19 @@ class SetLogClusteringConfigResource(Resource):
             "sink": format_log_clustering_identity(bk_tenant_id, sink),
             "databus": format_log_clustering_identity(bk_tenant_id, databus),
         }
+
+
+def apply_clustering_enabled(datalink, sink, enabled: bool) -> None:
+    remote_sink = datalink.get_existing_component_config(sink.kind, sink.name, sink.namespace)
+    if remote_sink is None:
+        raise ValidationError(f"log clustering sink({sink.name}) does not exist in BKBase")
+    # 保留完整远端配置，只更新开关；不把 status 等运行态写回，也不重下发 Databus。
+    config = {key: copy.deepcopy(remote_sink[key]) for key in ("kind", "metadata", "spec")}
+    config["spec"]["clustering"]["enabled"] = enabled
+    try:
+        datalink.apply_data_link_with_retry([config])
+    except RetryError as error:
+        raise error.__cause__ if error.__cause__ else error
 
 
 class OperateLogClusteringResource(Resource):
@@ -715,20 +877,17 @@ class OperateLogClusteringResource(Resource):
             if action in SINK_REFERENCE_ACTIONS:
                 sink.attached = SINK_REFERENCE_ACTIONS[action]
                 sink.save()
+            elif sink.result_only:
+                # 与独立 Databus 下发串行，避免配置更新覆盖刚提交的开关。
+                apply_clustering_enabled(datalink, sink, CLUSTERING_ENABLE_ACTIONS[action])
 
         if action in SINK_REFERENCE_ACTIONS:
-            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
-        else:
-            remote_sink = datalink.get_existing_component_config(sink.kind, sink.name, sink.namespace)
-            if remote_sink is None:
-                raise ValidationError(f"log clustering sink({sink.name}) does not exist in BKBase")
-            # 保留完整远端配置，只更新开关；不把 status 等运行态写回，也不重下发 Databus。
-            config = {key: copy.deepcopy(remote_sink[key]) for key in ("kind", "metadata", "spec")}
-            config["spec"]["clustering"]["enabled"] = CLUSTERING_ENABLE_ACTIONS[action]
-            try:
-                datalink.apply_data_link_with_retry([config])
-            except RetryError as e:
-                raise e.__cause__ if e.__cause__ else e
+            if sink.result_only:
+                reconcile_result_only(datalink)
+            else:
+                apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
+        elif not sink.result_only:
+            apply_clustering_enabled(datalink, sink, CLUSTERING_ENABLE_ACTIONS[action])
 
         logger.info("OperateLogClusteringResource: table_id->[%s] sink->[%s] action->[%s]", table_id, sink.name, action)
         return {
@@ -768,7 +927,7 @@ class GetLogClusteringStatusResource(Resource):
         sink = get_log_clustering_sink(datalink)
         if sink is None:
             return {"configured": False}
-        databus = get_log_clustering_databus(datalink)
+        databus = clustering_databus_identity(datalink, sink)
 
         errors: list[dict[str, Any]] = []
 
@@ -792,30 +951,40 @@ class GetLogClusteringStatusResource(Resource):
         databus_resource = (
             fetch(
                 "databus_resource",
-                lambda: datalink.get_existing_component_config(databus.kind, databus.name, databus.namespace),
+                lambda: datalink.get_existing_component_config(
+                    DataLinkKind.DATABUS.value, databus["name"], databus["namespace"]
+                ),
             )
             or {}
         )
         sink_phase = (sink_resource.get("status") or {}).get("phase")
         databus_ok = (databus_resource.get("status") or {}).get("phase") == DataLinkResourceStatus.OK.value
         sink_referenced = is_databus_referencing_sink(databus_resource, sink)
-        raw_sink = get_log_clustering_raw_sink(datalink)
-        raw_sink_referenced = bool(raw_sink) and any(
-            ref.get("kind") == raw_sink["kind"] and ref.get("name") == raw_sink["name"]
-            for ref in get_databus_sink_refs(databus_resource)
-        )
+        if sink.result_only:
+            detached = not sink.attached and not databus_resource and not errors
+        else:
+            raw_sink = get_log_clustering_raw_sink(datalink)
+            raw_sink_referenced = bool(raw_sink) and any(
+                ref.get("kind") == raw_sink["kind"] and ref.get("name") == raw_sink["name"]
+                for ref in get_databus_sink_refs(databus_resource)
+            )
+            detached = raw_sink_referenced and not sink_referenced and databus_ok
 
         result = {
             "configured": True,
             "attached": sink.attached,
             "sink": format_log_clustering_identity(bk_tenant_id, sink),
-            "databus": format_log_clustering_identity(bk_tenant_id, databus),
+            "databus": databus,
             "enabled": ((sink_resource.get("spec") or {}).get("clustering") or {}).get("enabled"),
             "sink_phase": sink_phase,
             # Databus 已引用聚类 Sink，且两者均为 Ok
-            "ready": sink_referenced and databus_ok and sink_phase == DataLinkResourceStatus.OK.value,
-            # Databus 已恢复引用原存储绑定，不再引用聚类 Sink
-            "detached": raw_sink_referenced and not sink_referenced and databus_ok,
+            "ready": (
+                (not sink.result_only or sink.attached)
+                and sink_referenced
+                and databus_ok
+                and sink_phase == DataLinkResourceStatus.OK.value
+            ),
+            "detached": detached,
             "clustering_status": parse_clustering_status(sink_resource),
             "errors": errors,
         }

@@ -5,6 +5,7 @@ import json
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from metadata.config import DATABASE_CONNECTION_NAME
 
@@ -54,15 +55,56 @@ def register_result_fields(table_id, tenant):
         )
 
 
+def validate_result_only_targets(sink):
+    """Prevent result and Pattern resources from claiming existing log storage."""
+    from metadata import models
+
+    tenant = sink.bk_tenant_id
+    targets = (sink.pattern_store, sink.result)
+    table_ids = {target["table_id"] for target in targets}
+    names = {f"bklog_{table_id.rsplit('.', 1)[-1]}" for table_id in table_ids}
+    aliases = {table_id.replace(".", "_") for table_id in table_ids}
+    if min(len(table_ids), len(names), len(aliases)) != len(targets) or sink.table_id in table_ids:
+        raise ValidationError("original, Pattern and clustering result must use separate storage")
+
+    for target in targets:
+        table_id = target["table_id"]
+        name = f"bklog_{table_id.rsplit('.', 1)[-1]}"
+        alias = table_id.replace(".", "_")
+        if models.DataSourceResultTable.objects.filter(bk_tenant_id=tenant, table_id=table_id).exists():
+            raise ValidationError("independent clustering cannot write to a source table")
+        if (
+            models.ESStorage.objects.filter(
+                bk_tenant_id=tenant, storage_cluster_id=target["cluster_id"], index_set=alias
+            )
+            .exclude(table_id=table_id)
+            .exists()
+        ):
+            raise ValidationError("clustering ES write alias is already used by another table")
+        if (
+            models.ResultTableConfig.objects.filter(bk_tenant_id=tenant, namespace=sink.namespace, name=name)
+            .exclude(table_id=table_id)
+            .exists()
+        ):
+            raise ValidationError("clustering result resource name is already used by another table")
+        if not target.get("result_table") and (
+            models.ResultTable.objects.filter(bk_tenant_id=tenant, table_id=table_id).exists()
+            or models.ESStorage.objects.filter(bk_tenant_id=tenant, table_id=table_id).exists()
+        ):
+            raise ValidationError("clustering target already exists and is not owned by this Sink")
+
+
 def prepare_clustering_stores(sink):
     """按调用方登记的表名和集群，准备 Pattern 表及独立结果表。"""
     from metadata.models.data_link.utils import generate_result_table_field_list
 
     if not (sink.pattern_store or {}).get("table_id"):
         raise ValueError(f"log clustering sink({sink.name}) pattern storage is not declared")
+    if sink.result_only:
+        validate_result_only_targets(sink)
     configs, refs = _prepare_store(sink, "pattern", PATTERN_FIELDS, sink.pattern_store)
     sink.pattern_store = {**sink.pattern_store, **refs}
-    if sink.result.get("mode") == "append":
+    if sink.result.get("mode") == "append" or sink.result_only:
         from metadata import models
         from metadata.models.result_table import LogV4DataLinkOption
 
@@ -109,7 +151,7 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
         bk_tenant_id=tenant, cluster_id=target["cluster_id"], cluster_type=models.ClusterInfo.TYPE_ES
     )
     with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-        table, _ = models.ResultTable.objects.get_or_create(
+        table, created = models.ResultTable.objects.get_or_create(
             bk_tenant_id=tenant,
             table_id=table_id,
             defaults={
@@ -122,6 +164,8 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
             },
         )
         models.ResultTable.objects.select_for_update().get(pk=table.pk)
+        if sink.result_only and not created and not target.get("result_table"):
+            raise ValidationError("clustering target already exists and is not owned by this Sink")
         if suffix == "pattern":
             existing_fields = set(
                 models.ResultTableField.objects.filter(table_id=table_id, bk_tenant_id=tenant).values_list(
@@ -195,12 +239,16 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
                     option.table_id = table_id
                     option.save()
             register_result_fields(table_id, tenant)
-        rt, _ = models.ResultTableConfig.objects.update_or_create(
+        result_tables = models.ResultTableConfig.objects
+        update_result_table = result_tables.get_or_create if sink.result_only else result_tables.update_or_create
+        rt, _ = update_result_table(
             bk_tenant_id=tenant,
             namespace=sink.namespace,
             name=name,
             defaults={"data_link_name": name, "bk_biz_id": sink.bk_biz_id, "table_id": table_id, "data_type": "log"},
         )
+        if sink.result_only and rt.table_id != table_id:
+            raise ValidationError("clustering result resource name is already used by another table")
         rt_config = rt.compose_config(
             fields=[
                 {
@@ -214,7 +262,9 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
                 for index, (field, kind) in enumerate(fields.items())
             ]
         )
-        binding, _ = models.ESStorageBindingConfig.objects.update_or_create(
+        bindings = models.ESStorageBindingConfig.objects
+        update_binding = bindings.get_or_create if sink.result_only else bindings.update_or_create
+        binding, _ = update_binding(
             bk_tenant_id=tenant,
             namespace=sink.namespace,
             name=f"{name}_{cluster.cluster_id}",
@@ -227,6 +277,8 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
                 "timezone": source.time_zone,
             },
         )
+        if sink.result_only and binding.table_id != table_id:
+            raise ValidationError("clustering ES binding name is already used by another table")
         # 与原日志表相同，物理名称由 table_id 推导；不同集群使用同一名称，历史路由可复用原查询目标。
         physical_name = table_id.replace(".", "_")
         storage = models.ESStorage.objects.filter(bk_tenant_id=tenant, table_id=table_id).first()
