@@ -11,7 +11,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function load(file, globals, dependencies) {
   if (!compiled.has(file)) {
     compiled.set(file, ts.transpileModule(fs.readFileSync(path.join(source, file), 'utf8'), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+      fileName: file,
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, experimentalDecorators: true,
+        jsx: ts.JsxEmit.React, jsxFactory: 'h' },
     }).outputText);
   }
   const exports = {};
@@ -20,6 +22,11 @@ function load(file, globals, dependencies) {
   );
   return exports;
 }
+
+const pendingPath = 'components/aidev-permission-pending/aidev-permission-pending';
+const pendingModule = load('monitor-pc/' + pendingPath + '.tsx', {}, {
+  'vue-property-decorator': require('vue-property-decorator'), 'vue-tsx-support': require('vue-tsx-support'),
+});
 
 const space = id => ({ bk_biz_id: id, space_name: String(id), space_uid: 'space__' + id });
 const basic = (id, access = 'allowed') => ({
@@ -45,7 +52,8 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
         append(...nodes) { this.children.push(...nodes); },
       }) },
   };
-  const getUrlParam = k => location.searchParams.get(k);
+  const { getUrlParam } = load('monitor-common/utils/utils.js', globals, {});
+  const features = load('monitor-common/utils/global-feature-map.ts', globals, { './utils': { getUrlParam } });
   const utils = load('monitor-common/utils/index.ts', globals, { './constant': { LOCAL_BIZ_STORE_KEY: 'recent' }, './utils': { getUrlParam } });
   const fetch = name => (params, config) => new Promise((resolve, reject) => {
     requests.push({ name, params, config, resolve, reject });
@@ -64,7 +72,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     constructor(config) {
       if (config?.el) {
         this.$el = vue2Root;
-        mounts.push(config.router ? 'app' : 'pending');
+        mounts.push(config.router ? 'app' : config.render(component => component));
       }
     }
     $destroy() {}
@@ -74,9 +82,7 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     'monitor-api/axios/axios': { default: { defaults: {} } }, 'monitor-api/utils/index': { setVue() {} },
     'monitor-common/service-worker/service-worker': { immediateRegister() {} },
     'monitor-common/utils': { ...utils, getUrlParam }, 'monitor-common/utils/space-entry': entry,
-    'monitor-common/utils/global-feature-map': load('monitor-common/utils/global-feature-map.ts', globals, {
-      './utils': { getUrlParam },
-    }),
+    'monitor-common/utils/global-feature-map': features,
     './store/store': { default: store }, './store/modules/app': { useAppStore: () => pinia },
     './store/modules/authority': { useAuthorityStore: () => ({}) }, './router/router': { default: {} },
     './rum-web': { initRumWeb() {} }, 'monitor-common/utils/iframe-bridge': { initIframeBroadcast() {} },
@@ -85,7 +91,9 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     'monitor-pc/common/user-display-name': { userDisplayNameConfigure() {} },
   };
   function mount(shell) {
-    load(shell + '/index.ts', globals, deps);
+    if (shell === 'monitor-pc') deps['./router/router'] = { default: createRouter() };
+    const pendingImport = (shell === 'monitor-pc' ? './' : 'monitor-pc/') + pendingPath;
+    load(shell + '/index.ts', globals, { ...deps, [pendingImport]: pendingModule });
   }
   function start(data) {
     window.space_list = utils.mergeSpaceList(data.SPACE_LIST);
@@ -95,14 +103,17 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     return entry.initializeSpaceEntry(data);
   }
   function createRouter(Router = require('vue-router'), Vue = require('vue')) {
-    const routeNames = ['share', 'event-center', 'settings', 'no-business'];
+    const routeNames = ['share', 'event-center', 'settings', 'no-business', 'exception'];
     const routes = routeNames.map(name => ({ name, path: '/' + name }));
     routes.push({ name: 'alarm-center', path: '/trace/alarm-center' });
     const routeDeps = Object.fromEntries(['dashboard', 'data-retrieval', 'event', 'integrated', 'manager', 'others',
-      'scenes', 'platform-setting', 'dashboard/email-subscriptions'].map(name => ['./' + name, { default: [] }]));
+      'platform-setting', 'dashboard/email-subscriptions'].map(name => ['./' + name, { default: [] }]));
+    const apmRoutes = load('monitor-pc/router/scenes/apm.ts', globals, {
+      '../../common': load('monitor-pc/common/index.ts', globals, {}),
+    });
     return load('monitor-pc/router/router.ts', globals, {
       ...deps, ...routeDeps, vue: { default: Vue }, 'vue-router': { default: Router },
-      'monitor-common/utils/utils': { getUrlParam }, './home': { default: routes },
+      'monitor-common/utils/utils': { getUrlParam }, './home': { default: routes }, './scenes': apmRoutes,
       '../store/store': { default: { ...store, getters: { bizList: [] } } },
       '../store/modules/report-log': { default: { reportRouteLog() {} } },
       './router-config': { isInCommonRoute: () => false, getRouteRootName() {}, getRouteConfigById() {} },
@@ -250,38 +261,33 @@ test('standalone FTA keeps a denied explicit target on the entry error screen', 
   }
 });
 
-test('AIDev waits when the explicit target is missing from the visible spaces on either backend', async () => {
+test('standalone AIDev APM waits for a missing explicit target on either backend', async () => {
   for (const target of ['bizId=17', 'space_uid=space__17']) {
-    for (const response of [basic(-1, 'not_found'), basic(17, 'denied'), { SPACE_LIST: [space(18)] }]) {
+    for (const response of [basic(-1, 'not_found'), { SPACE_LIST: [space(18)] }]) {
       const url = '/apm/?from=aidev&needMenu=false&' + target + '#/service';
       const h = setup({ url, response });
       h.mount('apm');
       await flush();
-      assert.deepEqual(h.mounts, ['pending']);
+      assert.deepEqual(h.mounts, [pendingModule.default]);
       assert.deepEqual(h.requests.map(r => r.name), ['basic']);
       assert.equal(h.location.pathname + h.location.search + h.location.hash, url);
     }
   }
 });
 
-test('AIDev mounts authorized targets and lets admission failures retry immediately', async () => {
+test('authorized AIDev APM mounts on either backend and an ordinary APM link shows a missing-space error', async () => {
   for (const response of [basic(17), { BK_BIZ_ID: 17, SPACE_LIST: [space(17)] }]) {
     const h = setup({ url: '?from=aidev&bizId=17#/service', response });
     h.mount('apm');
     await flush();
     assert.deepEqual(h.mounts, ['app']);
   }
-  for (const [url, access, message] of [
-    ['?from=aidev&bizId=17#/service', 'error', '空间权限检查失败，请重试'],
-    ['?bizId=17#/service?from=aidev', 'not_found', '空间不存在'],
-  ]) {
-    const h = setup({ url, response: basic(-1, access) });
-    h.mount('apm');
-    await flush();
-    assert.deepEqual(h.mounts, []);
-    assert.equal(h.root.children[0].children[0].children[1].textContent, message);
-    assert.deepEqual(h.requests.map(r => r.name), ['basic']);
-  }
+  const h = setup({ url: '?bizId=17#/service?from=aidev', response: basic(-1, 'not_found') });
+  h.mount('apm');
+  await flush();
+  assert.deepEqual(h.mounts, []);
+  assert.equal(h.root.children[0].children[0].children[1].textContent, '空间不存在');
+  assert.deepEqual(h.requests.map(r => r.name), ['basic']);
 });
 
 test('AIDev only waits on private entries with a concrete target', () => {
@@ -291,7 +297,90 @@ test('AIDev only waits on private entries with a concrete target', () => {
     ['?from=aidev&bizId=17#/service', 'sample'],
   ]) {
     const h = setup({ url, token });
+    h.window.source_app = 'apm';
     assert.equal(h.entry.isAidevPermissionPending(basic(-1, 'not_found')), false);
+  }
+});
+
+for (const [shell, route] of [['monitor-pc', '/apm/service'], ['apm', '/service']]) {
+  const uid = 'bksaas__demo-stag';
+  for (const [target, requestedId, spaceUid] of [['bizId=2', 2], ['space_uid=' + uid, undefined, uid],
+    ['space_uid=' + uid + '&bizId=2', undefined, uid]]) {
+    test(shell + ' preserves the denied AIDev LLM session and retries ' + target + ' after reload', async () => {
+      const id = spaceUid ? -12 : 2;
+      const url = '?' + target + '&from=aidev&needMenu=false&parentOrigin=https%3A%2F%2Fparent.example#' + route
+        + '?dashboardId=service-llm_session&sceneId=apm_service&sceneType=overview&filter-app_name=sample-app'
+        + '&filter-service_name=sample-service&from=now-1h&to=now';
+      const denied = setup({ url, response: basic(id, 'denied') });
+      const original = new URL(denied.location);
+      denied.mount(shell);
+      await flush();
+      assert.deepEqual(denied.mounts, [pendingModule.default]);
+      assert.deepEqual(denied.requests.map(r => [r.name, r.params.bk_biz_id, r.params.space_uid]), [['basic', requestedId, spaceUid]]);
+      assert.deepEqual(denied.states, []);
+      assert.equal(denied.location.href, original.href);
+
+      const response = { ...basic(id), SPACE_LIST_PAGE_SUPPORTED: true };
+      if (spaceUid) response.SPACE_LIST[0].space_uid = spaceUid;
+      const reload = setup({ url: denied.location.href, response });
+      reload.mount(shell);
+      await flush();
+      assert.deepEqual(reload.mounts, ['app']);
+      assert.deepEqual(reload.requests.map(r => [r.name, r.params.bk_biz_id, r.params.space_uid]), [
+        ['basic', requestedId, spaceUid], ['extra', id, spaceUid],
+      ]);
+      if (spaceUid) original.searchParams.delete('bizId');
+      assert.equal(reload.location.href, original.href);
+    });
+  }
+
+  test(shell + ' keeps AIDev entry errors distinguishable from pending permission', async () => {
+    const errors = [['error', '空间权限检查失败，请重试']];
+    if (shell === 'monitor-pc') errors.push(['not_found', '空间不存在']);
+    for (const [access, message] of errors) {
+      const h = setup({ url: '?space_uid=missing&from=aidev#' + route, response: basic(-1, access) });
+      h.mount(shell);
+      await flush();
+      assert.deepEqual(h.mounts, []);
+      const title = h.root.children[0].children[0].children[1];
+      assert.equal(title.role, 'alert');
+      assert.equal(title.textContent, message);
+      assert.deepEqual(h.requests.map(r => r.name), ['basic']);
+    }
+  });
+}
+
+test('AIDev monitor entry checks the explicit target on a legacy backend before any business redirect', async () => {
+  for (const [target, path] of [['bizId=-12', '/apm/home'], ['space_uid=space__18&bizId=17', '/apm/application/add']]) {
+    const url = '?' + target + '&from=aidev#' + path;
+    const h = setup({ url, response: { BK_BIZ_ID: 17, SPACE_LIST: [space(17)] } });
+    h.mount('monitor-pc');
+    await flush();
+    assert.deepEqual(h.mounts, [pendingModule.default]);
+    assert.deepEqual(h.requests.map(r => r.name), ['basic']);
+    assert.equal(h.location.search + h.location.hash, url);
+  }
+});
+
+test('monitor only waits for AIDev APM links with an explicit denied target', async () => {
+  for (const url of ['?bizId=17#/apm/service?from=aidev', '?bizId=17&from=other#/apm/home',
+    '?bizId=17&from=aidev#/settings', '?bizId=17&from=aidev#/apm-other', '?from=aidev#/apm/service']) {
+    const h = setup({ url, response: basic(17, 'denied') });
+    h.mount('monitor-pc');
+    await flush();
+    assert.deepEqual(h.mounts, ['app'], url);
+    assert.equal(h.location.hash, '#/no-business', url);
+  }
+});
+
+test('AIDev monitor entry preserves public links and token admission', async () => {
+  for (const [path, token] of [['/share/sample'], ['/trace/alarm-center/detail/sample'], ['/apm/home', 'sample']]) {
+    const url = '?bizId=17&from=aidev#' + path;
+    const h = setup({ url, token, response: basic(17, 'denied') });
+    h.mount('monitor-pc');
+    await flush();
+    assert.deepEqual(h.mounts, ['app'], url);
+    assert.equal(h.location.search + h.location.hash, url);
   }
 });
 

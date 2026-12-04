@@ -141,7 +141,10 @@ export function isAidevPermissionPending(data: Record<string, any>) {
   const uid = getUrlParam('space_uid');
   const id = targetBizId(getUrlParam('bizId'));
   if ((!uid && id == null) || isPublicEntry(location.hash)) return false;
-  if (data.SPACE_LIST_STATE === 'deferred') return data.SPACE_ACCESS === 'denied' || data.SPACE_ACCESS === 'not_found';
+  if (data.SPACE_LIST_STATE === 'deferred') {
+    // 独立 APM 保留等待空间创建的行为，主应用对缺失空间给出明确提示。
+    return data.SPACE_ACCESS === 'denied' || (window.source_app === 'apm' && data.SPACE_ACCESS === 'not_found');
+  }
   return !data.SPACE_LIST.some(item => (uid ? item.space_uid === uid : +item.bk_biz_id === id));
 }
 
