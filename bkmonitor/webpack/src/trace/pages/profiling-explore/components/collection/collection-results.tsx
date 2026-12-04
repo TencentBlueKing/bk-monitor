@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { type PropType, computed, defineComponent, nextTick, shallowRef, watch } from 'vue';
+import { type PropType, computed, defineComponent, nextTick, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { type TableProps, PrimaryTable } from '@blueking/tdesign-ui';
 import { Alert, Button, Dialog, Message } from 'bkui-vue';
@@ -84,6 +84,14 @@ const defaultResultFields = ['ip', 'processes', 'collection_type', 'started_at',
 // 结果列表显示列与列宽的本地缓存 key；执行范围的列由后端下发，与默认列表分开存储
 const resultColumnsStorageKey = 'trace_profiling_collection_result_columns';
 const executionResultColumnsStorageKey = 'trace_profiling_collection_execution_result_columns';
+
+// 列表存在过渡态行时静默刷新的间隔，静默刷新不展示 loading
+const SILENT_REFRESH_INTERVAL = 5000;
+// 同一列表连续静默刷新的上限：采集时长最长 300s（60 轮），结束后还会进入 parsing，
+// 取 90 轮（450s）覆盖整段过渡态，避免采集未结束就停止轮询
+const SILENT_REFRESH_LIMIT = 90;
+// 需要轮询刷新的过渡态：采集中、解析中；到终态后停止
+const pendingResultStatuses = ['running', 'parsing'];
 
 export default defineComponent({
   name: 'CollectionResults',
@@ -284,6 +292,46 @@ export default defineComponent({
       if (h.records.value.length) h.loadMore();
       else h.refresh();
     }
+    // 列表存在采集中/解析中的行时静默轮询刷新，不展示 loading；
+    // 同一列表刷新 SILENT_REFRESH_LIMIT 次仍处于过渡态则视为超时并停止
+    const hasPendingResult = computed(() => h.records.value.some(row => pendingResultStatuses.includes(row.status)));
+    let silentRefreshCount = 0;
+    let silentRefreshStopped = false;
+    let silentRefreshTimer: null | ReturnType<typeof setTimeout> = null;
+    function stopSilentRefresh() {
+      if (!silentRefreshTimer) return;
+      clearTimeout(silentRefreshTimer);
+      silentRefreshTimer = null;
+    }
+    function scheduleSilentRefresh() {
+      if (silentRefreshStopped) return;
+      stopSilentRefresh();
+      // 主动加载中、查询失败、提交操作中、无过渡态行或已达刷新上限时不再轮询
+      if (h.loading.value || h.error.value || h.busy.value || !hasPendingResult.value) return;
+      if (silentRefreshCount >= SILENT_REFRESH_LIMIT) return;
+      silentRefreshTimer = setTimeout(async () => {
+        silentRefreshTimer = null;
+        if (silentRefreshStopped) return;
+        silentRefreshCount += 1;
+        await h.silentRefresh();
+        if (silentRefreshStopped) return;
+        // 过渡态行消失时 watch 会结束轮询，这里负责继续下一轮
+        scheduleSilentRefresh();
+      }, SILENT_REFRESH_INTERVAL);
+    }
+    watch(
+      [h.loading, h.error, h.busy, hasPendingResult],
+      () => {
+        // 重新查询会先清空列表，此时重新计时；加载更多不重置，避免同一列表超时后又被续期
+        if (!h.records.value.length || !hasPendingResult.value) silentRefreshCount = 0;
+        scheduleSilentRefresh();
+      },
+      { immediate: true }
+    );
+    onScopeDispose(() => {
+      silentRefreshStopped = true;
+      stopSilentRefresh();
+    });
     watch([h.loading, h.hasMore], () => {
       nextTick(() => loadVisiblePage());
     });

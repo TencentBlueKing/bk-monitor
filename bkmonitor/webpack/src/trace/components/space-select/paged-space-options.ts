@@ -91,8 +91,11 @@ export class PagedSpaceOptions {
           const alerts = await queryAlertSpaceDirectory({ bkBizIds: unseen, pageSize: unseen.length });
           if (generation !== this.lookupGeneration) return false;
           for (const item of alerts.items) this.references.set(item.bk_biz_id, item);
-          if (alerts.partial && unseen.some(id => !this.references.has(id)))
-            throw new Error('Incomplete alert space lookup');
+          for (const id of unseen) {
+            if (this.references.has(id)) continue;
+            if (alerts.partial) throw new Error('Incomplete alert space lookup');
+            this.references.set(id, { ...selectedSpacePlaceholder(id), noAuth: true, hasData: false });
+          }
         }
       }
     } catch (error) {
@@ -123,4 +126,20 @@ export class PagedSpaceOptions {
       if (!this.order.has(item.bk_biz_id)) this.order.set(item.bk_biz_id, item);
     }
   }
+}
+
+export function selectedSpacePlaceholder(id: number): DirectoryOption {
+  return {
+    bk_biz_id: id,
+    id,
+    is_demo: false,
+    space_code: '',
+    space_name: `#${id}`,
+    space_id: String(id),
+    space_type_id: '',
+    space_uid: '',
+    status: '',
+    text: `#${id}`,
+    type_name: '',
+  };
 }
