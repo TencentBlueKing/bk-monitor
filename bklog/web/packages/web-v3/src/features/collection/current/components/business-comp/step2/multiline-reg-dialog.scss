@@ -5,7 +5,7 @@
       color: var(--bklog-text-primary, #313238);
     }
     .t-textarea__inner {
-      @include scroller($backgroundColor: #c4c6cc, $width: 4px);
+      @include scroller($backgroundColor: var(--bk-border-weak), $width: 4px);
     }
     .test-container {
       display: flex;
@@ -32,7 +32,7 @@
         .match-counts {
           margin: 0 4px;
           font-weight: bold;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
     }

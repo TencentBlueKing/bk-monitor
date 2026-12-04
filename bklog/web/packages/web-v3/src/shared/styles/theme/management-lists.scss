@@ -4,13 +4,83 @@
 .manage-ui-aligned {
   @include actions.management-actions;
 
+  // Every management table shell is 4px. Do not leave a page on the default square corners.
+  .t-table,
+  .king-table {
+    overflow: hidden;
+    border-radius: var(--bklog-standard-control-radius);
+
+    .t-table__content {
+      border: none;
+    }
+
+    .t-table__filter-icon-wrap {
+      color: var(--bk-text-icon);
+
+      .filter-icon {
+        color: var(--bk-text-icon);
+      }
+    }
+
+    td .t-button--variant-text {
+      font-size: var(--bklog-font-body);
+    }
+
+    .t-table__pagination {
+      background: var(--bklog-surface);
+    }
+
+    .t-pagination__total {
+      flex: none;
+      width: auto;
+      margin-right: var(--bklog-space-8);
+      color: var(--bk-text-body);
+    }
+
+    .t-pagination__select {
+      margin-left: 0;
+      margin-right: auto;
+
+      .t-input.t-size-s {
+        --td-comp-size-xs: var(--bklog-control-size-medium);
+
+        height: var(--bklog-control-size-medium);
+      }
+    }
+  }
+
+  // TableComponent sets the total to 100px and the page-size select to margin-left 10px.
+  .new-table-component-box .new-table-component-main .t-table__pagination {
+    .t-pagination__total {
+      width: auto;
+      margin-right: var(--bklog-space-8);
+    }
+
+    .t-pagination__select {
+      margin-left: 0;
+      margin-right: auto;
+    }
+  }
+
   .bklog-legacy-table,
   &.es-access-container .king-table {
     color: #575961;
-    background: #fff;
+    background: var(--bklog-surface);
 
-    &:not(.is-borderless) {
-      border: 1px solid #dfe0e5;
+    overflow: hidden;
+    border: none;
+    border-radius: var(--bklog-standard-control-radius);
+
+    .t-table__content {
+      border: none;
+    }
+
+    .t-table__filter-icon-wrap {
+      color: var(--bk-text-icon);
+
+      .filter-icon {
+        color: var(--bk-text-icon);
+      }
     }
 
     .t-table__header th {
@@ -52,19 +122,25 @@
       padding: 15px;
       margin-top: -1px;
       border-top: 1px solid #dfe0e5;
-      background: var(--bklog-surface-disabled, #fafbfd);
+      background: var(--bklog-surface);
     }
 
     .t-pagination__total {
       flex: none;
       width: auto;
-      margin-right: 12px;
+      margin-right: var(--bklog-space-8);
       line-height: 32px;
-      color: #989dab;
+      color: var(--bk-text-body);
     }
 
     .t-pagination__select {
       margin-right: auto;
+
+      .t-input.t-size-s {
+        --td-comp-size-xs: var(--bklog-control-size-medium);
+
+        height: var(--bklog-control-size-medium);
+      }
     }
 
     // Management tables use the standard controls within TDesign's compact table pager.
@@ -72,6 +148,79 @@
       --td-comp-size-xs: var(--bklog-control-size-medium);
       --bklog-pagination-arrow-size: var(--bklog-space-16);
     }
+  }
+
+  &.es-access-container .king-table {
+    .t-table__header th,
+    .t-table__th-cell-inner {
+      font-weight: var(--bklog-table-header-font-weight);
+      color: var(--bk-text-strong);
+    }
+  }
+}
+
+// Empty tables do not show a pager. This covers every aligned management table.
+.manage-ui-aligned .t-table:has(.t-table__empty, .t-table__empty-row) .t-table__pagination-wrap {
+  display: none;
+}
+
+// List cards scroll inside the table. The header and pager stay in view.
+.manage-ui-aligned:is(
+  .grok-manage,
+  .log-clean-container,
+  .log-archive-list,
+  .log-archive-repository,
+  .log-archive-restore,
+  .extract-auth-manage,
+  .masking-list-container
+) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  .grok-table,
+  .log-clean-list,
+  .log-archive-table,
+  .log-repository-table,
+  .log-restore-table,
+  .masking-table-container,
+  .management-list-loading {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .t-table {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    width: 100%;
+    max-height: 100%;
+    min-height: 0;
+  }
+
+  .t-table__content {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .t-table__pagination-wrap {
+    flex: none;
+  }
+
+  .t-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 31;
+  }
+
+  .t-table thead th.t-table__cell--fixed-left,
+  .t-table thead th.t-table__cell--fixed-right {
+    z-index: 32;
   }
 }
 

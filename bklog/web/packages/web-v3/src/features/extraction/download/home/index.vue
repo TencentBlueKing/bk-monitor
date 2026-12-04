@@ -607,7 +607,7 @@ import { ServicesInstance } from '@/platform/services';
 
     /*表格内容样式*/
     :deep(.king-table) {
-      background-color: #fff;
+      background-color: var(--bklog-surface);
 
       /*分页下拉*/
       .bk-select-name {
@@ -621,7 +621,7 @@ import { ServicesInstance } from '@/platform/services';
 
         .task-operation {
           margin-right: 12px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
         }
 
@@ -679,7 +679,7 @@ import { ServicesInstance } from '@/platform/services';
       padding: 14px 20px 10px;
       font-size: 15px;
       line-height: 40px;
-      color: #63656e;
+      color: var(--bk-text-body);
 
       .list-title {
         display: flex;
@@ -696,7 +696,7 @@ import { ServicesInstance } from '@/platform/services';
           font-size: 16px;
           font-weight: 500;
           line-height: 20px;
-          color: #313238;
+          color: var(--bk-text-strong);
           word-break: break-all;
         }
 
@@ -714,13 +714,13 @@ import { ServicesInstance } from '@/platform/services';
       }
 
       .list-box {
-        border-top: 1px solid #dcdee5;
+        border-top: 1px solid var(--bk-border-strong);
 
         .list-item {
           padding: 10px 0;
           line-height: 20px;
           word-break: break-all;
-          border-bottom: 1px solid #dcdee5;
+          border-bottom: 1px solid var(--bk-border-strong);
 
           &:hover {
             background-color: #f0f1f5;

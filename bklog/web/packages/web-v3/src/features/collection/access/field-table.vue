@@ -204,7 +204,7 @@
                         :class="getFieldEditDisabled(props.row) ? 'participle-icon-color' : ''"
                       >
                         <i
-                          style="color: #3a84ff; margin: 0 10px"
+                          style="color: var(--bklog-brand-primary); margin: 0 10px"
                           class="bk-icon bklog-icon bklog-yingshe"
                         ></i>
                       </div>
@@ -507,7 +507,7 @@
               >
                 <template #default="props">
                   <span
-                    :style="`color:${isSetDisabled ? '#dcdee5' : '#3a84ff'};`"
+                    :style="`color:${isSetDisabled ? 'var(--bk-border-strong)' : 'var(--bklog-brand-primary)'};`"
                     class="table-link"
                     @click="isDisableOperate(props.row)"
                   >
@@ -1437,7 +1437,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       .participle-select-icon {
         font-size: 20px;
         font-weight: 500;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 
@@ -1459,7 +1459,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         height: 100%;
 
         span:nth-child(2) {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
 
         .render-Participle {
@@ -1489,7 +1489,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       }
 
       .empty-text {
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
 
       .participle-popconfirm {
@@ -1526,8 +1526,8 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
     .preview-panel-right {
       width: 335px;
       font-size: 12px;
-      color: #c4c6cc;
-      background: #63656e;
+      color: var(--bk-text-disabled);
+      background: var(--bk-text-body);
       border-bottom: 1px solid #72757d;
       border-radius: 0 2px 2px 0;
 
@@ -1562,7 +1562,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       }
 
       .preview-title {
-        color: #fff;
+        color: var(--bk-text-reverse);
       }
     }
 
@@ -1572,11 +1572,11 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       }
       .bklog-eye {
         font-size: 16px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
       .bklog-eye-slash {
         font-size: 16px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
       .bklog-log-delete {
         font-size: 17px;
@@ -1591,29 +1591,29 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       outline: none;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
       &.field-date-active {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
 
         .icon-date-picker {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
 
       &.field-date-disable {
-        color: #dcdee5;
+        color: var(--bk-border-strong);
         cursor: not-allowed;
       }
     }
 
     .icon-date-picker {
-      color: #979ba5;
+      color: var(--bk-text-caption);
 
       &.active {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
     .source-box {
@@ -1624,7 +1624,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         background: #f0f1f5;
         border-radius: 2px;
         font-size: 12px;
-        color: #4d4f56;
+        color: var(--bk-text-body);
         padding: 4px 6px;
       }
       .source-add {
@@ -1638,7 +1638,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         background: #e1ecff;
         border-radius: 2px;
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         padding: 4px 6px;
       }
     }
@@ -1653,12 +1653,12 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       padding: 6px 7px;
       margin-bottom: 20px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #f6f6f6;
 
       span {
         font-weight: 600;
-        color: #313238;
+        color: var(--bk-text-strong);
       }
     }
 
@@ -1675,11 +1675,11 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       padding: 0 10px;
       font-size: 12px;
       line-height: 32px;
-      color: #63656e;
+      color: var(--bk-text-body);
       cursor: pointer;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         background: #e1ecff;
       }
     }

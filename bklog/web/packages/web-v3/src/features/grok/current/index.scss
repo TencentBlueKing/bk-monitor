@@ -1,5 +1,14 @@
 .grok-manage {
-  padding: var(--bklog-space-24);
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--bklog-space-16);
+  overflow: hidden;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
 
   .operating-area {
     display: flex;
@@ -16,6 +25,7 @@
 
     .operating-right {
       width: min(480px, 100%);
+      margin-left: auto;
 
       .bk-input-text,
       .t-input__wrap {

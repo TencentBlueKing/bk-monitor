@@ -9,9 +9,9 @@
   min-height: 0;
   padding: 16px;
   overflow: hidden;
-  background: #fff;
-  border-radius: 4px;
-  box-shadow: 0 2px 4px 0 #1919290d;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
 
   /*新增任务样式*/
   .option-container {
@@ -19,14 +19,16 @@
     flex-shrink: 0;
     gap: 16px;
     align-items: center;
+    flex-wrap: wrap;
+    row-gap: var(--bklog-space-8);
     justify-content: space-between;
-    margin-bottom: 12px;
+    margin-bottom: var(--bklog-space-12);
 
     .create-task-button {
       min-width: 64px;
-      height: 32px;
-      padding: 0 16px;
-      border-radius: 2px;
+      height: var(--bklog-control-size-medium);
+      padding: 0 var(--bklog-space-16);
+      border-radius: var(--bklog-standard-control-radius);
     }
 
     .king-input-search {
@@ -34,9 +36,11 @@
       width: 480px;
       min-width: 0;
 
+      margin-left: auto;
+
       .icon-search {
         &:hover {
-          color: #3b84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
         }
       }
@@ -53,18 +57,19 @@
   /*表格内容样式*/
   .king-table {
     font-size: 12px;
-    color: #4d4f56;
-    background-color: #fff;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
 
     th,
     td {
       height: 42px;
-      border-bottom-color: #dcdee5;
+      border-bottom-color: var(--bk-border-strong);
     }
 
     th {
-      color: #313238;
-      background: #f5f7fa;
+      font-weight: var(--bklog-table-header-font-weight);
+      color: var(--bk-text-strong);
+      background: var(--bk-bg-weak);
     }
 
     .cell {
@@ -99,7 +104,7 @@
         padding: 0;
         font: inherit;
         font-weight: 700;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
         background: transparent;
         border: 0;
@@ -139,7 +144,7 @@
 
       .tag-more-indicator {
         flex-shrink: 0;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         background: #e9edf5;
       }
     }
@@ -157,7 +162,7 @@
       white-space: nowrap;
 
       .task-operation {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -172,7 +177,7 @@
       gap: 4px;
       align-items: center;
       font-weight: 400;
-      color: #4d4f56;
+      color: var(--bk-text-body);
       white-space: nowrap;
 
       .task-status-icon {
@@ -201,7 +206,7 @@
       .task-status-info {
         flex-shrink: 0;
         font-size: 16px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
         cursor: pointer;
       }
     }

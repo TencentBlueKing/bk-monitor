@@ -13,18 +13,18 @@
   .bk-options {
     .bk-option {
       margin: 0;
-      color: #4d4f56;
-      background: #fff;
+      color: var(--bk-text-body);
+      background: var(--bklog-surface);
 
       &:hover,
       &.is-highlight {
-        color: #4d4f56;
+        color: var(--bk-text-body);
         background: #f5f7fa;
       }
 
       &.is-selected {
-        color: #4d4f56;
-        background: #fff;
+        color: var(--bk-text-body);
+        background: var(--bklog-surface);
 
         &:hover,
         &.is-highlight {

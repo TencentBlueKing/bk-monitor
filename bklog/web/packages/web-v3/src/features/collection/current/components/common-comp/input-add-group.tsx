@@ -128,6 +128,7 @@ export default defineComponent({
           <TInput
             value={item.value}
             class={isError ? 'input-error' : ''}
+            status={isError ? 'error' : 'default'}
             onChange={(val: string | number | undefined) => handleChange(index, val == null ? '' : String(val))}
           />
           <span

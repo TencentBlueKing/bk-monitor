@@ -209,7 +209,7 @@
 
     .select-label {
       margin-top: 4px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
 
       .manually {
         margin-right: 15px;

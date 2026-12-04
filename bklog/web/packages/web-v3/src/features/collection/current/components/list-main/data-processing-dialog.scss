@@ -123,7 +123,7 @@
   color: var(--bk-text-strong, var(--td-text-color-primary));
   background: var(--bklog-surface, var(--td-bg-color-container));
   border: 1px solid var(--bk-border-strong, var(--td-component-stroke));
-  border-radius: var(--bklog-standard-control-radius, 4px);
+  border-radius: var(--bklog-panel-radius);
   box-shadow: var(--td-shadow-2);
 
   .tippy-content {
@@ -136,55 +136,5 @@
 }
 
 .namespace-confirm {
-  box-sizing: border-box;
-  width: 318px;
-  padding: 16px;
-  font-size: 12px;
   text-align: left;
-
-  .namespace-confirm-content {
-    display: flex;
-    gap: 12px;
-    align-items: flex-start;
-  }
-
-  .namespace-confirm-icon {
-    display: flex;
-    flex: 0 0 36px;
-    align-items: center;
-    justify-content: center;
-    height: 36px;
-    color: var(--td-brand-color);
-    background: var(--td-brand-color-light);
-    border-radius: 6px;
-
-    .bk-icon {
-      font-size: 24px;
-    }
-  }
-
-  .namespace-confirm-copy {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .namespace-confirm-title {
-    margin-bottom: 8px;
-    font-size: 16px;
-    font-weight: 500;
-    line-height: 24px;
-  }
-
-  .namespace-confirm-description {
-    line-height: 20px;
-    color: var(--bk-text-body, var(--td-text-color-secondary));
-    overflow-wrap: anywhere;
-  }
-
-  .namespace-confirm-actions {
-    display: flex;
-    gap: 8px;
-    justify-content: flex-end;
-    margin-top: 16px;
-  }
 }

@@ -121,7 +121,7 @@ export default defineComponent({
 
     /** 获取高亮行颜色样式（代码风格：深色背景+浅色文字） */
     const getLineColor = (item: ColorHighlightItem): string =>
-      `background: ${item.color.light}; color: #313238; padding: 0 4px; border-radius: 2px; height: 22px; display: inline-block; line-height: 22px; font-weight: 500;`;
+      `background: ${item.color.light}; color: var(--bk-text-strong); padding: 0 4px; border-radius: 2px; height: 22px; display: inline-block; line-height: 22px; font-weight: 500;`;
 
     /** 判断行文本是否匹配过滤关键字（AND 逻辑：所有关键词都必须匹配） */
     const handleMatch = (item: Record<string, any>): boolean => {

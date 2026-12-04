@@ -1,7 +1,7 @@
 .config-rule-popover {
   .tippy-tooltip {
     padding: 0;
-    border: 1px solid #dcdee5;
+    border: 1px solid var(--bk-border-strong);
     border-radius: 2px;
   }
 }
@@ -17,7 +17,7 @@
     .field-list {
       min-width: 360px;
       width: 360px;
-      border-right: solid 1px #dcdee5;
+      border-right: solid 1px var(--bk-border-strong);
 
       .search-input {
         width: 100%;
@@ -54,7 +54,7 @@
 
         &::-webkit-scrollbar-thumb {
           height: 6px;
-          background-color: #dcdee5;
+          background-color: var(--bk-border-strong);
           border-radius: 3px;
         }
 
@@ -73,7 +73,7 @@
             background-color: #f5f7fa;
 
             .field-alias {
-              color: #3a84ff !important;
+              color: var(--bklog-brand-primary) !important;
             }
 
             .field-name {
@@ -93,7 +93,7 @@
             }
 
             .field-alias {
-              color: #3a84ff !important;
+              color: var(--bklog-brand-primary) !important;
             }
 
             .field-name {
@@ -137,7 +137,7 @@
               padding: 0 4px;
               font-size: 12px;
               line-height: 20px;
-              color: #313238;
+              color: var(--bk-text-strong);
               letter-spacing: 0;
             }
 
@@ -184,8 +184,8 @@
           width: 100%;
           max-height: 150px;
           min-height: 32px;
-          background: #ffffff;
-          border: 1px solid #c4c6cc;
+          background: var(--bklog-surface);
+          border: 1px solid var(--bk-border-form);
           border-radius: 2px;
           margin-top: 5px;
           box-shadow: 0 2px 6px 0 #0000001a;
@@ -197,7 +197,7 @@
             max-width: 312px;
             height: 32px;
             line-height: 32px;
-            color: #63656e;
+            color: var(--bk-text-body);
             padding: 0 8px;
             overflow: hidden;
             white-space: nowrap;
@@ -222,8 +222,8 @@
     padding-right: 24px;
     padding-left: 8px;
     background: #fafbfd;
-    // border-top: solid 1px #dcdee5;
-    box-shadow: 0 -1px 0 0 #dcdee5;
+    // border-top: solid 1px var(--bk-border-strong);
+    box-shadow: 0 -1px 0 0 var(--bk-border-strong);
 
     .shortcut-key {
       display: flex;

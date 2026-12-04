@@ -17,19 +17,19 @@ export const STATUS_ENUM = [
   {
     label: window.$t('部署中'),
     value: 'RUNNING',
-    color: '#3A84FF',
+    color: 'var(--bklog-brand-primary)',
     background: '#C5DBFF',
   },
   {
     label: window.$t('未知'),
     value: 'UNKNOWN',
-    color: '#3A84FF',
+    color: 'var(--bklog-brand-primary)',
     background: '#C5DBFF',
   },
   {
     label: window.$t('部署中'),
     value: 'PREPARE',
-    color: '#3A84FF',
+    color: 'var(--bklog-brand-primary)',
     background: '#C5DBFF',
   },
   {
@@ -47,7 +47,7 @@ export const STATUS_ENUM = [
   {
     label: window.$t('停用'),
     value: 'TERMINATED',
-    color: '#979BA5',
+    color: 'var(--bk-text-caption)',
     background: '#979ba529',
   },
 ];

@@ -384,7 +384,7 @@ export default class MaskingField extends tsc<IProps> {
     if (fieldItem?.is_origin && !this.isHiddenSyncNum) {
       heightNum += 1;
     }
-    const backgroundColor = this.hoverFieldName === fieldItem.field_name ? '#F5F7FA' : '#FFF';
+    const backgroundColor = this.hoverFieldName === fieldItem.field_name ? '#F5F7FA' : 'var(--bklog-surface)';
     return `height:${heightNum * 30 + 12}px; background: ${backgroundColor}`;
   }
 

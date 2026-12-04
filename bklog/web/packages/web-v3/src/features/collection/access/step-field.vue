@@ -95,7 +95,7 @@
                 >
                   <span class="text">
                     <span>{{ option.collector_config_name }}</span>
-                    <span style="color: #979ba5">（{{ `#${option.collector_config_id}` }}）</span>
+                    <span style="color: var(--bk-text-caption)">（{{ `#${option.collector_config_id}` }}）</span>
                   </span>
                   <span
                     class="apply-text"
@@ -109,7 +109,7 @@
                   class="option-slot-container"
                 >
                   <span>{{ option.collector_config_name }}</span>
-                  <span style="color: #979ba5">（{{ `#${option.collector_config_id}` }}）</span>
+                  <span style="color: var(--bk-text-caption)">（{{ `#${option.collector_config_id}` }}）</span>
                 </div>
               </bk-option>
             </bk-select>
@@ -225,7 +225,7 @@
                 <template v-if="params.etl_config === 'bk_log_regexp'">
                   <span
                     v-log-tooltip="{ allowHtml: true, placement: 'right', content: '#reg-tip' }"
-                    style="margin-left: 10px; color: #979ba5; cursor: pointer"
+                    style="margin-left: 10px; color: var(--bk-text-caption); cursor: pointer"
                     class="bklog-icon bklog-info-fill fl"
                   ></span>
                   <div id="reg-tip">
@@ -938,7 +938,7 @@
       >
         <div class="template-content">
           <div v-if="isSaveTempDialog">
-            <label style="color: #63656e">{{ $t('模板名称') }}</label>
+            <label style="color: var(--bk-text-body)">{{ $t('模板名称') }}</label>
             <t-input
               v-model="saveTempName"
               style="margin-top: 8px"
@@ -2159,7 +2159,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
               style: {
                 whiteSpace: 'normal',
                 padding: '0 28px',
-                color: '#63656e',
+                color: 'var(--bk-text-body)',
               },
             },
             this.$t('高级清洗需要跳转到计算平台并终止当前流程，请确认是否继续跳转'),
@@ -3014,13 +3014,13 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       label {
         margin-right: 16px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
     }
 
     .origin-log-config {
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
 
       .title {
         display: inline-block;
@@ -3049,7 +3049,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         height: 32px;
         padding: 0 8px;
         background: #fafbfd;
-        border: 1px solid #c4c6cc;
+        border: 1px solid var(--bk-border-form);
         border-radius: 2px 0 0 2px;
         transform: translateX(1px);
 
@@ -3087,15 +3087,15 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       margin-bottom: 20px;
       font-size: 14px;
       font-weight: 600;
-      color: #63656e;
-      border-bottom: 1px solid #dcdee5;
+      color: var(--bk-text-body);
+      border-bottom: 1px solid var(--bk-border-strong);
     }
 
     .switcher-tips {
       position: absolute;
       top: 20px;
       font-size: 12px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
 
     .expand-depth-form-item {
@@ -3113,7 +3113,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         margin: 8px 0 0;
         font-size: 12px;
         line-height: 20px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
 
       .expand-depth-alert {
@@ -3135,12 +3135,12 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       line-height: 18px;
 
       .expand-depth-option-name {
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .expand-depth-option-desc {
         font-size: 12px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 
@@ -3148,7 +3148,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       display: inline-block;
       font-size: 12px;
       font-weight: normal;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
 
       span {
         margin-left: 10px;
@@ -3216,7 +3216,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
 
       .toggle-icon {
         margin-right: 4px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -3231,7 +3231,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         .toggle-icon,
         .visible-deleted-text,
         .field-method-link {
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
         }
 
         .toggle-icon,
@@ -3243,7 +3243,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
 
     .field-template-head {
       padding-bottom: 20px;
-      border-bottom: 1px solid #dcdee5;
+      border-bottom: 1px solid var(--bk-border-strong);
     }
 
     .field-method-title {
@@ -3260,7 +3260,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       margin-right: 22px;
       font-size: 14px;
       font-weight: 600;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .bk-tab-label-wrapper .bk-tab-label-item .bk-tab-label {
@@ -3280,17 +3280,17 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
     .field-step {
       .step-text {
         font-size: 14px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .template-text {
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
       .template-disabled {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         cursor: not-allowed;
       }
 
@@ -3318,11 +3318,11 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       top: 20px;
       left: -94px;
       font-size: 12px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
 
       &.disabled {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         cursor: not-allowed;
       }
     }
@@ -3343,9 +3343,9 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       align-items: center;
       height: 40px;
       padding-left: 4px;
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-top: none;
-      border-bottom: 1.5px solid #dcdee5;
+      border-bottom: 1.5px solid var(--bk-border-strong);
       border-radius: 0 0 2px 2px;
       transform: translateY(-1px);
 
@@ -3357,7 +3357,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         .text,
         .icon {
           font-size: 22px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
 
         .text {
@@ -3374,11 +3374,11 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
 
     .debug-btn {
       margin-left: 12px;
-      color: #3a84ff;
-      background: #fff;
+      color: var(--bklog-brand-primary);
+      background: var(--bklog-surface);
 
       &:hover {
-        color: #fff;
+        color: var(--bk-text-reverse);
       }
     }
 
@@ -3434,10 +3434,10 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         .disable-tips {
           margin-left: 10px;
           font-size: 12px;
-          color: #63656e;
+          color: var(--bk-text-body);
 
           a {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
           }
         }
       }
@@ -3451,7 +3451,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         padding: 0;
         font-size: 12px;
         line-height: 20px;
-        color: #63656e;
+        color: var(--bk-text-body);
 
         &.has-desc > span {
           margin-right: 20px;
@@ -3469,7 +3469,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
 
     .visible-deleted-text {
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .format-error {
@@ -3482,7 +3482,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
 
       .bk-form-textarea:focus {
         /* stylelint-disable-next-line declaration-no-important */
-        background-color: #313238 !important;
+        background-color: var(--bk-text-strong) !important;
         border-radius: 2px;
       }
 
@@ -3523,17 +3523,17 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         margin-top: 26px;
         font-size: 14px;
         line-height: 20px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .remark {
         margin-top: 20px;
         font-size: 12px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
 
       .link {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
 
         span {
@@ -3569,8 +3569,8 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
   }
 
   .json-text-style {
-    color: #c4c6cc;
-    background-color: #313238;
+    color: var(--bk-text-disabled);
+    background-color: var(--bk-text-strong);
   }
 
   .option-slot-container {
@@ -3582,7 +3582,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
       cursor: not-allowed;
 
       .text {
@@ -3592,7 +3592,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       .apply-text {
         display: none;
         flex-shrink: 0;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -3621,8 +3621,8 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       &:hover,
       &:focus,
       &.active {
-        color: #3a84ff;
-        border: 1px solid #3a84ff;
+        color: var(--bklog-brand-primary);
+        border: 1px solid var(--bklog-brand-primary);
       }
     }
   }
@@ -3637,7 +3637,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         margin-bottom: 8px;
         font-size: 12px;
         font-weight: 600;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .example-code {
@@ -3646,7 +3646,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         overflow: auto;
         font-size: 12px;
         line-height: 20px;
-        color: #63656e;
+        color: var(--bk-text-body);
         word-break: break-all;
         white-space: pre-wrap;
         background: #f5f7fa;
@@ -3656,7 +3656,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       .example-note {
         margin: 8px 0 0;
         font-size: 12px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
   }

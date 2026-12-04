@@ -34,7 +34,7 @@
         @click="handleActiveDetails(null)"
       >
         <span
-          :style="`color:${isOpenWindow ? '#3A84FF;' : ''}`"
+          :style="`color:${isOpenWindow ? 'var(--bklog-brand-primary);' : ''}`"
           class="bk-icon icon-text-file"
         ></span>
       </div>
@@ -235,9 +235,9 @@ import { ServicesInstance } from '@/platform/services';
       width: 100%;
       height: 100vh;
       padding: 16px 0 0 24px;
-      color: #63656e;
-      background: #fff;
-      border-left: 1px solid #dcdee5;
+      color: var(--bk-text-body);
+      background: var(--bklog-surface);
+      border-left: 1px solid var(--bk-border-strong);
 
       .top-title {
         height: 28px;
@@ -295,7 +295,7 @@ import { ServicesInstance } from '@/platform/services';
         .help-md {
           a {
             display: inline-block;
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
           }
         }
 
@@ -303,7 +303,7 @@ import { ServicesInstance } from '@/platform/services';
           display: inline-block;
           margin: 10px 0;
           font-size: 12px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
 
           span {
             display: inline-block;
@@ -340,7 +340,7 @@ import { ServicesInstance } from '@/platform/services';
       }
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
         background: #f0f1f5;
         border-radius: 2px;
@@ -357,7 +357,7 @@ import { ServicesInstance } from '@/platform/services';
       .qw-icon {
         margin-right: 10px;
         font-size: 38px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 

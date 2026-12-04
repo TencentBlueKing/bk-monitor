@@ -168,25 +168,25 @@
       box-sizing: border-box;
       max-height: 264px;
       margin-bottom: 12px;
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-radius: 2px;
 
       .view-title {
         padding: 6px 12px;
         cursor: pointer;
         background: #f0f1f5;
-        border-bottom: 1px solid #dcdee5;
+        border-bottom: 1px solid var(--bk-border-strong);
 
         @include flex-justify(space-between);
 
         .match {
           font-weight: 700;
-          color: #63656e;
+          color: var(--bk-text-body);
         }
 
         .number {
           font-weight: 700;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
 

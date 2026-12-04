@@ -240,9 +240,9 @@ import { ServicesInstance } from '@/platform/services';
       min-width: 48px;
       padding: 0 6px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #fafbfd;
-      border: 1px solid #c4c6cc;
+      border: 1px solid var(--bk-border-form);
       border-radius: 2px 0 0 2px;
       transform: translateX(1px);
 
@@ -259,7 +259,7 @@ import { ServicesInstance } from '@/platform/services';
     top: 6px;
     right: 4px;
     font-size: 21px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     transition: transform 0.3s;
   }
 

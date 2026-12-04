@@ -704,8 +704,6 @@ export default class MaskingSetting extends tsc<IProps> {
               await this.handleChangeRuleSwitch(row);
               return false;
             }}
-            size='small'
-
           />
         </div>
       ),
@@ -737,7 +735,7 @@ export default class MaskingSetting extends tsc<IProps> {
     };
 
     const columns: PrimaryTableCol[] = [
-      { colKey: 'ruleName', title: this.$t('规则名称'), width: this.getTableWidth.ruleName,
+      { colKey: 'ruleName', title: this.$t('规则名称'), fixed: 'left', width: this.getTableWidth.ruleName,
         cell: (_h, scope) => ruleNameSlot.default({ row: scope.row as MaskingRuleRow }) },
       { colKey: 'matchFields', title: this.$t('匹配字段名'), width: this.getTableWidth.matchFields,
         cell: (_h, scope) => matchFieldNameSlot.default({ row: scope.row as MaskingRuleRow }) },
@@ -757,13 +755,14 @@ export default class MaskingSetting extends tsc<IProps> {
         cell: (_h, { row }) => <span class='overflow-tips' v-log-overflow-tips>{row.updatedAt}</span> },
       { colKey: 'isActive', title: this.$t('启/停'), width: this.getTableWidth.isActive,
         align: 'center', cell: (_h, scope) => switcherSlot.default({ row: scope.row as MaskingRuleRow }) },
-      { colKey: 'operate', title: this.$t('操作'), width: this.getTableWidth.operate,
+      { colKey: 'operate', title: this.$t('操作'), fixed: 'right', width: this.getTableWidth.operate,
         cell: (_h, scope) => operatorSlot.default({ row: scope.row as MaskingRuleRow }) },
     ];
     const visibleColumns = columns.filter(column => column.colKey === 'operate'
       || this.tableSetting.selectedFields.some(field => (field.id === 'maskingRules' ? 'operator' : field.id) === column.colKey));
     visibleColumns.push({
       colKey: 'setting',
+      fixed: 'right',
       width: 40,
       title: () => (
         <Popup trigger='click' placement='bottom-right' v-slots={{
@@ -826,7 +825,7 @@ export default class MaskingSetting extends tsc<IProps> {
             '脱敏规则会应用到本业务全部索引集。为保证脱敏规则效力，配置规则后，需针对计算平台索引集、第三方ES索引集进行手动校准指定，校准后索引集恢复可用状态。',
           )}
           theme={'info'}
-          closeBtn={true} data-v2-display='alert'
+          closeBtn={false}
         />
 
         <div class='search-box'>
@@ -875,14 +874,14 @@ export default class MaskingSetting extends tsc<IProps> {
               this.tableFilters = filters;
               this.searchRule();
             }}
-            pagination={{
+            pagination={this.pagination.count > 0 ? {
               current: this.pagination.current,
               total: this.pagination.count,
               pageSize: this.pagination.limit,
               pageSizeOptions: this.pagination.limitList,
-            }}
+            } : undefined}
             disableDataPage={true}
-            size='small'
+            hover
             onPageChange={({ current, pageSize }) => {
               if (pageSize !== this.pagination.limit) this.pageLimitChange(pageSize);
               else this.pageChange(current);

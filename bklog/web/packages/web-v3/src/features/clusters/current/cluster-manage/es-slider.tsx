@@ -1508,6 +1508,7 @@ export default defineComponent({
           size='640px'
           visible={props.showSlider}
           header={isEdit.value ? t('编辑集群') : t('新建集群')}
+          closeBtn={true}
           attach='body'
           closeOnEscKeydown
           closeOnOverlayClick

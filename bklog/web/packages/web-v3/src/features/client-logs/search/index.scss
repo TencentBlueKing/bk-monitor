@@ -1,6 +1,6 @@
 /* 公共卡片样式 */
 .client-log-search-root .client-log-card {
-  background-color: #fff;
+  background-color: var(--bklog-surface);
   padding: 12px;
   border: 1px solid #E9EDF5;
   box-shadow: 0px 1px 2px 0px #19192905;
@@ -32,7 +32,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      background-color: #fff;
+      background-color: var(--bklog-surface);
       margin-top: 16px;
 
       .empty-state-content {
@@ -43,13 +43,13 @@
 
         .empty-state-title {
           font-size: 20px;
-          color: #313238;
+          color: var(--bk-text-strong);
           font-weight: 600;
         }
 
         .empty-state-subtitle {
           font-size: 12px;
-          color: #979BA5;
+          color: var(--bk-text-caption);
         }
 
         .empty-state-tips {
@@ -57,12 +57,12 @@
           flex-direction: column;
           gap: 4px;
           font-size: 12px;
-          color: #63656E;
+          color: var(--bk-text-body);
           text-align: left;
           margin-top: 8px;
 
           .bk-helper-link {
-            color: #3A84FF;
+            color: var(--bklog-brand-primary);
             text-decoration: none;
             cursor: pointer;
             margin-left: 4px;

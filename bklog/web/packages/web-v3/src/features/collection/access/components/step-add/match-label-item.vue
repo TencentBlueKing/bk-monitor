@@ -408,7 +408,7 @@
       .operator,
       .select-operator {
         /* stylelint-disable-next-line declaration-no-important */
-        color: #979ba5 !important;
+        color: var(--bk-text-caption) !important;
       }
     }
   }
@@ -484,7 +484,7 @@
 
       .icon-close-line-2 {
         margin-right: 8px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
     }
   }
@@ -534,7 +534,7 @@
         line-height: 24px;
         color: #ff9c01;
         text-align: center;
-        background: #fff;
+        background: var(--bklog-surface);
         border-radius: 2px;
       }
 
@@ -563,7 +563,7 @@
 
   .edit {
     font-size: 18px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     visibility: hidden;
 
     .bk-icon {

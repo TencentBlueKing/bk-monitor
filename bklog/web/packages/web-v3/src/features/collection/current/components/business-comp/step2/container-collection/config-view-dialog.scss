@@ -5,7 +5,7 @@
     font-size: 12px;
 
     .view-container {
-        border: 1px solid #dcdee5;
+        border: 1px solid var(--bk-border-strong);
         border-radius: 2px;
         box-sizing: border-box;
         margin-bottom: 12px;
@@ -13,20 +13,20 @@
 
         .view-title {
             background: #f0f1f5;
-            border-bottom: 1px solid #dcdee5;
+            border-bottom: 1px solid var(--bk-border-strong);
             cursor: pointer;
             display: flex;
             justify-content: space-between;
             padding: 6px 12px;
 
             .match {
-                color: #63656e;
+                color: var(--bk-text-body);
                 font-weight: 700;
             }
         }
 
         .number {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
             font-weight: 700;
         }
 

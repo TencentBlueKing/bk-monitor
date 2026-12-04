@@ -24,10 +24,10 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, type PropType } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
+import BklogConfirmPopover from '@/shared/ui/confirm-popover';
 import { debounce } from 'lodash';
 import tippy, { type Instance, type SingleTarget } from 'tippy.js';
 
@@ -164,6 +164,7 @@ export default defineComponent({
         content,
         arrow: true,
         placement: 'bottom',
+        maxWidth: 'none',
         theme,
         onShow: () => {
           tippyInstance?.hide();
@@ -297,29 +298,17 @@ export default defineComponent({
 
     // 删除索引集
     const renderDelIndexSet = (item: IListItemData) => (
-      <div class='popover-del-index-set'>
-        <div class='title'>{t('确认删除该索引集？')}</div>
-        <div class='del-content'>
-          {t('索引集名称')}：<span class='del-index-name'>{item.index_set_name}</span>
-        </div>
-        <div class='del-tips'>{t('删除索引集，不影响已有的采集项。')}</div>
-        <div class='btns-box del-btns'>
-          <TButton
-            class='mr8'
-            size='small'
-            theme='danger'
-            onClick={handleDelSubmit}
-          >
-            {t('删除')}
-          </TButton>
-          <TButton theme="default"
-            size='small'
-            onClick={handleDelCancel}
-          >
-            {t('取消')}
-          </TButton>
-        </div>
-      </div>
+      <BklogConfirmPopover
+        theme='danger'
+        title={t('确认删除该索引集？')}
+        nameLabel={`${t('索引集名称')}：`}
+        name={item.index_set_name}
+        description={t('删除索引集，不影响已有的采集项。')}
+        confirmText={t('删除')}
+        cancelText={t('取消')}
+        onConfirm={handleDelSubmit}
+        onCancel={handleDelCancel}
+      />
     );
 
     return () => (
@@ -337,15 +326,16 @@ export default defineComponent({
           <i class={`bklog-icon item-icon bklog-${props.data.icon || 'file-close'}`} />
           <div class='item-label'>{props.data.index_set_name}</div>
           <div class='item-count'>{props.data.index_count}</div>
+          {isEnableGroupAction.value && (
+            <span
+              ref={rootRef}
+              class='base-item-more'
+              onClick={(event: MouseEvent) => event.stopPropagation()}
+            >
+              <i class='bklog-icon bklog-more' />
+            </span>
+          )}
         </div>
-        {isEnableGroupAction.value && (
-          <span
-            ref={rootRef}
-            class='base-item-more'
-          >
-            <i class='bklog-icon bklog-more' />
-          </span>
-        )}
         {isEnableGroupAction.value && (
           <div>
             {renderOperations()}

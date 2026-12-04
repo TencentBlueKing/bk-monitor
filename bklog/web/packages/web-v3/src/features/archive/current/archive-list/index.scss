@@ -2,20 +2,42 @@
 @use '@/shared/styles/conf' as *;
 @use '@/shared/styles/devops-common.scss' as *;
 .log-archive-list {
-  padding: 20px 24px;
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  padding: var(--bklog-space-16);
+  overflow: auto;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
 
   .top-operation {
-    margin-bottom: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--bklog-space-8);
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: var(--bklog-space-16);
 
-    @include clearfix;
+    &::before,
+    &::after {
+      content: none;
+    }
+
+    .fl,
+    .fr {
+      float: none;
+    }
 
     .t-button {
-      width: 120px;
+      width: auto;
+      min-width: 0;
     }
   }
 
   .list-search {
-    width: 320px;
+    width: min(320px, 100%);
+    margin-left: auto;
   }
 
   .archive-table {

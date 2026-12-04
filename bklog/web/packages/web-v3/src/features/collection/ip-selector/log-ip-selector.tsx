@@ -41,6 +41,7 @@ import create from './bk-ip-selector-vue3';
 import type { VNode } from 'vue';
 
 import '@blueking/ip-selector/dist/styles/vue2.6.x.css';
+import './ip-selector-theme.scss';
 const BkIpSelector = create({
   version: '3',
   serviceConfigError: false,

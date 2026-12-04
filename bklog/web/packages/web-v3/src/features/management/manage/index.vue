@@ -39,7 +39,12 @@
         @mouseenter="handleMouseEnter"
         @mouseleave="handleMouseLeave"
       >
-        <t-menu :value="activeManageNav.id || ''" :collapsed="!isExpand" :width="['var(--bklog-manage-menu-width)', 'var(--bklog-manage-menu-width-collapsed)']" theme="dark">
+        <t-menu
+          :value="activeManageNav.id || ''"
+          :collapsed="false"
+          width="100%"
+          theme="dark"
+        >
           <template v-for="groupItem in menuList" :key="groupItem.id">
             <t-menu-group
               v-if="getGroupChildren(groupItem.children).length"
@@ -57,7 +62,7 @@
                 >
                   <t-menu-item :value="navItem.id">
                     <template #icon><i :class="getMenuIcon(navItem)"></i></template>
-                    <span v-show="isExpand">{{ navItem.name }}</span>
+                    <span class="nav-item-name">{{ navItem.name }}</span>
                   </t-menu-item>
                 </a>
               </template>
@@ -225,6 +230,8 @@ export default {
   },
   created() {
     this.refreshKey = this.buildRefreshKey();
+    this.isFixed = localStorage.getItem('bklog-manage-nav-fixed') === 'true';
+    this.isExpand = this.isFixed;
   },
   mounted() {
     const bkBizId = useApplicationStore().bkBizId;
@@ -241,11 +248,6 @@ export default {
       .then(() => {
         this.updateRefreshKey();
       });
-    if (!this.isHeadless) {
-      setTimeout(() => {
-        if (!this.isFixed) this.handleToggle(false);
-      }, 10);
-    }
   },
   beforeUnmount() {
     this.clearHoverTimer();
@@ -304,6 +306,7 @@ export default {
       this.clearHoverTimer();
       this.isFixed = !this.isFixed;
       this.isExpand = this.isFixed;
+      localStorage.setItem('bklog-manage-nav-fixed', String(this.isFixed));
     },
     handleToggle(data) {
       if (typeof data === 'boolean') {
@@ -448,20 +451,28 @@ export default {
 }
 
 .manage-sidebar-slider {
+  --manage-nav-motion: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  position: relative;
   display: flex;
   flex-direction: column;
   width: var(--bklog-manage-menu-width-collapsed);
   height: 100%;
   overflow: hidden;
   background: var(--bklog-navigation-surface, #2c354d);
-  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  container-type: inline-size;
+  container-name: manage-side-nav;
+  transition: width var(--manage-nav-motion);
 
   &.is-expanded {
     width: var(--bklog-manage-menu-width);
   }
 
-  :deep(.t-default-menu) {
+  :deep(.t-default-menu),
+  :deep(.t-default-menu__inner) {
     flex: 1;
+    width: 100%;
+    min-width: 0;
     min-height: 0;
     height: auto;
     --td-gray-color-13: var(--bklog-navigation-surface);
@@ -470,9 +481,12 @@ export default {
   }
 
   :deep(.t-default-menu .t-menu) {
-    padding: 12px 0 4px;
-    // V2 hides the navigation scrollbar while keeping wheel/trackpad scrolling.
+    box-sizing: border-box;
+    width: 100%;
+    padding: var(--bklog-space-12) var(--bklog-space-16) 0;
+    gap: var(--bklog-space-8);
     scrollbar-width: none;
+    transition: padding var(--manage-nav-motion);
 
     &::-webkit-scrollbar {
       display: none;
@@ -481,68 +495,70 @@ export default {
     }
   }
 
+  :deep(.t-default-menu .t-menu-group) {
+    min-height: 0;
+  }
+
+  :deep(.t-default-menu .t-menu-group + .t-menu-group) {
+    margin-top: var(--bklog-space-16);
+  }
+
+  :deep(.t-default-menu .t-menu-group:first-child .t-menu-group__title) {
+    padding-top: 0;
+  }
+
   :deep(.t-default-menu .t-menu-group__title) {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     box-sizing: border-box;
-    min-height: var(--bklog-control-size-medium);
-    padding: 0 calc(var(--bklog-space-16) + var(--bklog-space-2));
+    align-self: stretch;
+    width: 100%;
+    min-width: 0;
+    height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
+    min-height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
+    padding: 0 0 0 var(--bklog-space-2);
     margin: 0;
+    overflow: hidden;
     font-size: var(--bklog-font-body);
     font-weight: 400;
     line-height: var(--bklog-line-height-body);
     color: var(--bklog-standard-control-border-hover);
+    text-align: left;
     white-space: nowrap;
+    transition: margin-left var(--manage-nav-motion), width var(--manage-nav-motion);
   }
 
-  &:not(.is-expanded) :deep(.t-default-menu .t-menu-group__title) {
-    justify-content: center;
-    padding-inline: 0;
-  }
-
-  :deep(.t-default-menu.t-is-collapsed .t-menu-group:first-child .t-menu-group__title) {
-    display: flex;
-  }
-
-  :deep(.t-default-menu.t-is-collapsed .t-menu-group__title::after) {
+  :deep(.t-default-menu .t-menu-group__title::after) {
     display: none;
   }
 
   :deep(.t-default-menu .t-menu .t-menu-group > .nav-item) {
-    height: 44px;
-    padding: 2px 0;
+    height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
+    padding: 0;
     margin: 0;
   }
 
   :deep(.t-default-menu .t-menu .t-menu__item) {
     justify-content: flex-start;
-    height: 40px;
-    min-height: 40px;
-    padding: 0 12px 0 22px;
+    box-sizing: border-box;
+    width: 100%;
+    height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
+    min-height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
+    padding: 0 calc(var(--bklog-space-8) + var(--bklog-space-2));
     margin: 0;
+    overflow: hidden;
     font-size: var(--bklog-font-action, 14px);
-    border-radius: 0;
+    border-radius: var(--bklog-standard-control-radius);
+    transition: padding var(--manage-nav-motion), width var(--manage-nav-motion);
 
     > i {
-      flex: 0 0 16px;
-      width: 16px;
-      margin-right: 22px;
+      flex: 0 0 var(--bklog-font-large, 16px);
+      width: var(--bklog-font-large, 16px);
+      margin-right: var(--bklog-space-12);
       font-size: var(--bklog-font-large, 16px);
-    }
-  }
-
-  &.is-expanded :deep(.t-default-menu .t-menu-group > .nav-item) {
-    padding: var(--bklog-space-4) var(--bklog-space-16);
-
-    .t-menu__item {
-      height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
-      min-height: 0;
-      padding-inline: calc(var(--bklog-space-8) + var(--bklog-space-2));
-      border-radius: var(--bklog-standard-control-radius);
-
-      > i {
-        margin-inline: 0 var(--bklog-space-12);
-      }
+      text-align: center;
+      transition: margin-right var(--manage-nav-motion);
     }
   }
 
@@ -558,27 +574,30 @@ export default {
     }
   }
 
+  .nav-item-name {
+    overflow: hidden;
+    white-space: nowrap;
+    transition: opacity var(--manage-nav-motion);
+  }
+
   &:not(.is-expanded) {
-    :deep(.t-default-menu .t-menu .t-menu-group > .nav-item) {
-      padding: var(--bklog-space-4) var(--bklog-space-12);
+    :deep(.t-default-menu .t-menu) {
+      padding: var(--bklog-space-12) var(--bklog-space-12) 0;
     }
 
-    :deep(.t-default-menu .t-menu .t-menu__item) {
-      justify-content: center;
-      height: calc(var(--bklog-control-size-medium) + var(--bklog-space-4));
-      min-height: 0;
-      padding: 0;
-      overflow: hidden;
-      white-space: nowrap;
-      border-radius: var(--bklog-standard-control-radius);
-
-      > i {
-        margin-inline: 0;
-      }
+    :deep(.t-default-menu .t-menu-group__title) {
+      margin-left: var(--bklog-space-4);
+      width: calc(100% - var(--bklog-space-4));
     }
 
+    :deep(.t-default-menu .t-menu .t-menu__item > i) {
+      margin-right: 0;
+    }
+
+    .nav-item-name,
     :deep(.t-menu__content) {
-      display: none;
+      opacity: 0;
+      pointer-events: none;
     }
   }
 }
@@ -588,7 +607,8 @@ export default {
   flex: 0 0 var(--bklog-navigation-header-height);
   align-items: center;
   justify-content: flex-start;
-  padding-inline-start: calc(var(--bklog-space-12) + var(--bklog-space-2));
+  padding-inline-start: calc(var(--bklog-space-16) + var(--bklog-space-2));
+  transition: padding-inline-start 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 
   .footer-icon {
     display: flex;
@@ -632,8 +652,10 @@ export default {
   }
 }
 
-.manage-sidebar-slider.is-expanded .nav-slider-footer {
-  padding-inline-start: calc(var(--bklog-space-16) + var(--bklog-space-2));
+@container manage-side-nav (max-width: 72px) {
+  .nav-slider-footer {
+    padding-inline-start: calc(var(--bklog-space-12) + var(--bklog-space-2));
+  }
 }
 
 @media (max-width: 640px) {
@@ -667,23 +689,36 @@ export default {
     height: calc(100% - var(--bklog-navigation-header-height));
     overflow: auto;
 
-    @include scroller($backgroundColor: #c4c6cc, $width: 4px);
+    @include scroller($backgroundColor: var(--bk-border-weak), $width: 4px);
   }
 
   .manage-main {
     position: relative;
     height: 100%;
+
+    &:has(.log-archive-list, .log-archive-repository, .log-archive-restore, .grok-manage, .extract-auth-manage, .log-clean-container, .masking-list-container, .es-access-container) {
+      display: flow-root;
+      background: var(--bk-bg-page);
+
+      > .manage-content {
+        box-sizing: border-box;
+        top: calc(var(--bklog-navigation-header-height) + var(--bklog-space-16));
+        height: calc(100% - var(--bklog-navigation-header-height) - 2 * var(--bklog-space-16));
+        margin: 0 var(--bklog-space-16) var(--bklog-space-16);
+        overflow: hidden;
+      }
+    }
   }
 
   :deep(.bk-table) {
-    background: #fff;
+    background: var(--bklog-surface);
 
     .cell {
       display: block;
     }
 
     .bk-table-pagination-wrapper {
-      background: #fafbfd;
+      background: var(--bklog-surface);
     }
   }
 }

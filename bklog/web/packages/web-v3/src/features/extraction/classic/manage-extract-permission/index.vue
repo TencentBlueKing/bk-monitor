@@ -402,7 +402,7 @@ import { ServicesInstance } from '@/platform/services';
 
         .task-operation {
           margin-right: 12px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
         }
       }

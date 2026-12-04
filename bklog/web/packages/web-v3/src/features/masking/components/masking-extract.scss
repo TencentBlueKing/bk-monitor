@@ -41,19 +41,19 @@
     .rule-name {
       display: inline-block;
       width: 160px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .rule-value {
       display: inline-block;
       flex: 1;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .rule-icon {
       display: inline-block;
       font-size: 14px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       visibility: hidden;
     }
   }
@@ -62,7 +62,7 @@
     position: absolute;
     top: -32px;
     left: 60px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 
   .replace-item {
@@ -76,9 +76,9 @@
       min-width: 48px;
       padding: 0 6px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #fafbfd;
-      border: 1px solid #c4c6cc;
+      border: 1px solid var(--bk-border-form);
       border-radius: 2px 0 0 2px;
       transform: translateX(1px);
 
@@ -101,7 +101,7 @@
     height: 48px;
     padding-left: 24px;
     background: #fafbfd;
-    box-shadow: 0 -1px 0 0 #dcdee5;
+    box-shadow: 0 -1px 0 0 var(--bk-border-strong);
 
     @include flex-align();
 
@@ -124,7 +124,7 @@
 
     .icon-plus-circle-shape,
     .icon-minus-circle-shape {
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
       cursor: pointer;
     }
 
@@ -165,6 +165,6 @@
     margin-bottom: 10px;
     font-size: 16px;
     line-height: 24px;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 }

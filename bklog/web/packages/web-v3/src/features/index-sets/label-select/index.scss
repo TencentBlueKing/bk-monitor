@@ -265,8 +265,8 @@ tr.hover-row {
 
   .add-new-label {
     width: 100%;
-    height: 40px;
-    color: #63656e;
+    height: 100%;
+    color: var(--bk-text-body);
     cursor: pointer;
 
     @include flex-center();
@@ -287,7 +287,7 @@ tr.hover-row {
     align-items: center;
     margin-left: 8px;
     font-size: 16px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
 
     span {
       cursor: pointer;
@@ -299,7 +299,37 @@ tr.hover-row {
     }
 
     > :last-child {
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
+  }
+}
+
+.add-label-btn {
+  position: relative;
+  z-index: var(--bklog-z-dropdown);
+  width: 24px;
+  height: 24px;
+  font-size: 14px;
+  cursor: pointer;
+  visibility: hidden;
+
+  @include flex-center();
+
+  &::after {
+    position: absolute;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    content: ' ';
+    background: transparent;
+    border-radius: 50%;
+  }
+
+  &.disabled {
+    cursor: not-allowed;
+  }
+
+  .icon-plus-line {
+    color: var(--bklog-brand-primary);
   }
 }

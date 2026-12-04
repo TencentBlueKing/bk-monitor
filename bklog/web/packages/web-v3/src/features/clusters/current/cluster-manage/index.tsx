@@ -730,7 +730,8 @@ export default defineComponent({
         colKey: 'id',
         cell: (_h, { row }) => row.cluster_config.cluster_id,
         title: 'ID',
-        minWidth: '60',
+        fixed: 'left',
+        width: 100,
       } satisfies PrimaryTableCol,
       {
         colKey: 'cluster_config.display_name',
@@ -860,6 +861,7 @@ export default defineComponent({
             {
               colKey: 'operate',
               title: t('操作'),
+              fixed: 'right',
               width: '100',
               cell: (_h, props) => (
                 <div class='collect-table-operate'>
@@ -880,6 +882,7 @@ export default defineComponent({
             {
               colKey: 'operate',
               title: t('操作'),
+              fixed: 'right',
               width: '180',
               cell: (_h, props) => (
                 <div class='collect-table-operate'>
@@ -921,7 +924,7 @@ export default defineComponent({
               ),
             } satisfies PrimaryTableCol,
           ]),
-      { colKey: 'setting', width: 44, title: renderColumnSettings, cell: () => null } satisfies PrimaryTableCol,
+      { colKey: 'setting', width: 44, fixed: 'right', title: renderColumnSettings, cell: () => null } satisfies PrimaryTableCol,
     ]);
 
     return () => (
@@ -935,7 +938,6 @@ export default defineComponent({
           <div class='main-operator-container'>
             {activeTab.value !== CLUSTER_TYPES.DORIS && (
               <TButton
-                style='width: 120px'
                 data-test-id='esAccessBox_button_addNewEsAccess'
                 disabled={isAllowedCreate.value === null || tableLoading.value}
                 theme='primary'

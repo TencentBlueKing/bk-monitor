@@ -133,7 +133,7 @@ export default defineComponent({
             onClick={() => handleActiveDetails(null)}
           >
             <span
-              style={props.isOpenWindow ? 'color:#3A84FF;' : ''}
+              style={props.isOpenWindow ? 'color:var(--bklog-brand-primary);' : ''}
               class='bk-icon icon-text-file'
             />
           </div>

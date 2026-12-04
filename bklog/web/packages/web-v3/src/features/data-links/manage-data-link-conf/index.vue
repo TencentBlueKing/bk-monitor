@@ -31,7 +31,6 @@
   >
     <div class="header">
       <t-button
-        style="width: 120px"
         data-test-id="linkConfigBox_button_addNewLinkConfig"
         theme="primary"
         @click="createConfig"

@@ -6,13 +6,13 @@
   .icon-log-loading {
     margin-right: 8px;
     font-size: 14px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 
   .right-fix {
     flex-shrink: 0;
     padding: 4px 6px;
-    color: #63656e;
+    color: var(--bk-text-body);
     cursor: pointer;
     background: #f0f1f5;
     border-radius: 2px;
@@ -35,7 +35,7 @@
 
     .text,
     .icon {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
 
     .text {
@@ -45,10 +45,10 @@
   // .json-editor {
   //   .mtk20 {
   //     background: #EAEBF0;
-  //     color: #63656E;
+  //     color: var(--bk-text-body);
   //   }
   //   .mtk5 {
-  //     color: #63656E;
+  //     color: var(--bk-text-body);
   //   }
   // }
   .sync-rule-box {
@@ -216,7 +216,7 @@
   position: sticky;
   top: 0;
   z-index: var(--bklog-z-dropdown);
-  background: #fff;
+  background: var(--bklog-surface);
 
   &.other-color {
     background: #f5f7fa;

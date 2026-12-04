@@ -206,17 +206,17 @@ import { ServicesInstance } from '@/platform/services';
         .match-counts {
           margin: 0 4px;
           font-weight: bold;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
     }
 
     :deep(.bk-label-text) {
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     :deep(.bk-form-textarea) {
-      @include scroller($backgroundColor: #c4c6cc, $width: 4px);
+      @include scroller($backgroundColor: var(--bk-border-weak), $width: 4px);
     }
   }
 

@@ -13,7 +13,7 @@
     align-items: center;
     max-width: 480px;
     height: 100%;
-    padding-left: 16px;
+    padding-left: calc(var(--bklog-space-8) + 2px);
     margin-right: var(--bklog-space-8);
     overflow: hidden;
     font-size: 18px;
