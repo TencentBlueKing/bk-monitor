@@ -195,6 +195,7 @@ def test_update_clean_config_forwards_complete_payload_and_returns_readback(monk
     )
     assert get_collector.call_count == 2
     assert result["requested_by"] == "alice"
+    assert result["ignored_fields"] == []
     assert result["readback"]["clean_config"]["etl_params"]["retain_original_text"] is False
     assert result["readback"]["storage"]["allocation_min_days"] == 0
     assert result["readback"]["storage"]["storage_replies"] == 0
@@ -308,10 +309,20 @@ def test_clean_config_sanitizes_echoed_builtins_but_keeps_log_time_collisions(et
         {"field_name": "time"},
         {"field_name": "path", "alias_name": "user_path"},
     ]
-    prepared = UpdateLogCollectorCleanConfigResource().prepare_write(
+    prepared, ignored = UpdateLogCollectorCleanConfigResource().prepare_write(
         collector, 7, build_request_data(etl_config=etl_config, fields=fields)
     )
     assert prepared["fields"] == ([] if etl_config == "bk_log_text" else fields[-3:])
+    if etl_config == "bk_log_text":
+        assert len(ignored) == len(fields)
+        assert all(item["reason"] == "bk_log_text_ignores_fields" for item in ignored)
+    else:
+        assert ignored == [
+            {"field_name": "PATH", "alias_name": "", "reason": "built_in_field"},
+            {"field_name": "", "alias_name": "__ext", "reason": "built_in_field"},
+            {"field_name": "serverIp", "alias_name": "", "reason": "built_in_field"},
+            {"field_name": "log", "alias_name": "", "reason": "built_in_field"},
+        ]
     assert build_clean_config_readback(collector)["clean_config"]["fields"] == []
 
 
@@ -378,12 +389,22 @@ def update_storage(**options):
     return UpdateLogCollectorStorageResource().perform_request(serializer.validated_data)
 
 
-@pytest.mark.parametrize("switched", [True, False])
-def test_storage_write_preserves_clean_config_and_merges_cluster_defaults(storage_backend, switched):
+@pytest.mark.parametrize(
+    "switched,current_retention,expected_retention",
+    [
+        (False, 5, 5),
+        (True, 5, 5),
+        (True, None, 7),
+    ],
+)
+def test_storage_write_preserves_clean_config_and_merges_cluster_defaults(
+    storage_backend, switched, current_retention, expected_retention
+):
     collector, _, read, write = storage_backend
+    collector["retention"] = current_retention
     if switched:
         collector["storage_cluster_id"] = -1
-    read.side_effect = [collector, {**collector, "storage_cluster_id": 501}]
+    read.side_effect = [collector, {**collector, "storage_cluster_id": 501, "retention": expected_retention}]
     result = update_storage(storage_cluster_id=501)
     write.assert_called_once_with(
         collector_config_id=101,
@@ -399,12 +420,13 @@ def test_storage_write_preserves_clean_config_and_merges_cluster_defaults(storag
         },
         fields=[{"field_name": "level", "option": {}, "is_delete": False}],
         storage_cluster_id=501,
-        retention=7 if switched else 5,
+        retention=expected_retention,
         allocation_min_days=0 if switched else 1,
         es_shards=1 if switched else 2,
         storage_replies=0 if switched else 1,
     )
     assert read.call_count == 2
+    assert result["ignored_fields"] == []
     assert result["write_result"] == {"retention": 7}
     assert result["readback"]["storage"]["storage_cluster_id"] == 501
     assert result["status_query"]["arguments"] == {"bk_biz_id": 7, "collector_config_id": 101}
@@ -436,6 +458,7 @@ def test_storage_only_text_uses_empty_fields_and_explicit_zeroes(storage_backend
         ({}, {"enable_hot_warm": False}, {"allocation_min_days": 1}, "hot-warm"),
         ({}, {}, {"allocation_min_days": 6}, "cannot exceed retention"),
         ({}, {}, {"retention": 8}, "exceeds"),
+        ({"storage_cluster_id": 500, "retention": 30}, {}, {"storage_cluster_id": 501}, "exceeds"),
         ({}, {}, {"storage_replies": 2}, "exceeds"),
         ({}, {}, {"es_shards": 3}, "exceeds"),
     ],

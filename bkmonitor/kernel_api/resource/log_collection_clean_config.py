@@ -175,8 +175,16 @@ class UpdateLogCollectorCleanConfigResource(Resource):
     def prepare_write(self, collector, bk_biz_id, request_data):
         self.ensure_table_id_matches_collector(collector, request_data["table_id"])
         if request_data["etl_config"] == "bk_log_text":
+            ignored_fields = [
+                {
+                    "field_name": field.get("field_name") or "",
+                    "alias_name": field.get("alias_name") or "",
+                    "reason": "bk_log_text_ignores_fields",
+                }
+                for field in request_data["fields"]
+            ]
             request_data["fields"] = []
-            return request_data
+            return request_data, ignored_fields
 
         def signature(field):
             return (field.get("field_name") or "").lower(), (field.get("alias_name") or "").lower()
@@ -187,6 +195,7 @@ class UpdateLogCollectorCleanConfigResource(Resource):
             if isinstance(field, Mapping) and field.get("is_built_in")
         }
         fields = []
+        ignored_fields = []
         for field in request_data["fields"]:
             name, alias = signature(field)
             output_name = alias or name
@@ -194,10 +203,17 @@ class UpdateLogCollectorCleanConfigResource(Resource):
                 output_name not in {"log", "time"}
                 and ((name, alias) in builtin_pairs or output_name in SYSTEM_INTERNAL_NAMES)
             ):
+                ignored_fields.append(
+                    {
+                        "field_name": field.get("field_name") or "",
+                        "alias_name": field.get("alias_name") or "",
+                        "reason": "built_in_field",
+                    }
+                )
                 continue
             fields.append(field)
         request_data["fields"] = fields
-        return request_data
+        return request_data, ignored_fields
 
     def perform_request(self, validated_request_data):
         request_data = dict(validated_request_data)
@@ -215,7 +231,7 @@ class UpdateLogCollectorCleanConfigResource(Resource):
             bk_username=username,
         )
         self.ensure_collector_belongs_to_biz(collector, bk_biz_id)
-        request_data = self.prepare_write(collector, bk_biz_id, request_data)
+        request_data, ignored_fields = self.prepare_write(collector, bk_biz_id, request_data)
 
         write_result = (
             api.log_search.update_log_collector_clean_config(
@@ -238,6 +254,7 @@ class UpdateLogCollectorCleanConfigResource(Resource):
             "collector_config_id": collector_config_id,
             "bk_biz_id": bk_biz_id,
             "requested_by": username,
+            "ignored_fields": ignored_fields,
             "write_result": {
                 key: write_result.get(key)
                 for key in (
@@ -311,11 +328,15 @@ class UpdateLogCollectorStorageResource(UpdateLogCollectorCleanConfigResource):
         switched = str(current_id) != str(target_id)
         setup = normalize_json_object(cluster.get("setup_config"))
         hot_warm = cluster.get("enable_hot_warm", False)
-        retention = collector.get("retention") or setup.get("retention_days_default") or 7
+        raw_retention = collector.get("retention")
+        try:
+            current_retention = int(raw_retention) if raw_retention is not None else 0
+        except (TypeError, ValueError):
+            current_retention = 0
+        retention = current_retention if current_retention >= 1 else (setup.get("retention_days_default") or 7)
         shards = collector.get("storage_shards_nums") or setup.get("es_shards_default") or 1
         replicas = collector.get("storage_replies")
         if switched:
-            retention = setup.get("retention_days_default") or retention
             shards = setup.get("es_shards_default") or shards
             replicas = setup.get("number_of_replicas_default")
         storage = {
@@ -369,4 +390,7 @@ class UpdateLogCollectorStorageResource(UpdateLogCollectorCleanConfigResource):
             if etl_config != "bk_log_text"
             else []
         )
-        return {**storage, "table_id": table_id, "etl_config": etl_config, "etl_params": params, "fields": fields}
+        return (
+            {**storage, "table_id": table_id, "etl_config": etl_config, "etl_params": params, "fields": fields},
+            [],
+        )

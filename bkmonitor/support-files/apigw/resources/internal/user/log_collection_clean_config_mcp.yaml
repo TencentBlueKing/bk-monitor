@@ -318,8 +318,10 @@ paths:
       operationId: update_log_collector_storage
       description: >-
         Update only the storage of a log collector, preserving its cleaning rules. Supply at least one storage
-        parameter and confirm=true. On a cluster switch, omitted settings use target cluster defaults and hot-warm
-        allocation resets to zero. 仅修改采集存储，保留清洗配置。至少指定一个存储参数；切换集群可用默认配置，冷热分配默认关闭。
+        parameter and confirm=true. On a cluster switch, existing retention is preserved when within the target
+        cluster limit (or must be specified explicitly if it exceeds the limit), omitted shard and replica settings
+        use target cluster defaults, and hot-warm allocation resets to zero. 仅修改采集存储，保留清洗配置。至少指定一个存储参数；
+        切换集群时若现保留天数未超目标集群上限则沿用现值（超限须显式指定），分片与副本缺省取目标集群默认值，冷热分配重置为 0。
       tags: [log_collection_mcp]
       requestBody:
         required: true
@@ -354,4 +356,3 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
-          oauth2PersonalClientEnabled: true

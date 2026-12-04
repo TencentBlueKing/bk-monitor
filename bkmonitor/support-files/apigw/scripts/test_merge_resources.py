@@ -177,7 +177,7 @@ def test_log_collection_clean_config_mcp_contract():
     resource = storage["x-bk-apigateway-resource"]
     assert resource["backend"]["method"] == "post"
     assert resource["backend"]["path"] == "/api/v4/log_collection_clean_config/update_storage/"
-    assert resource["authConfig"]["oauth2PersonalClientEnabled"] is True
+    assert not resource["authConfig"].get("oauth2PersonalClientEnabled")
     schema = storage["requestBody"]["content"]["application/json"]["schema"]
     required = {"bk_biz_id", "collector_config_id", "confirm"}
     optional = {"storage_cluster_id", "retention", "allocation_min_days", "storage_replies", "es_shards"}
@@ -748,24 +748,32 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
 
+def _extract_dict_constant(tree: ast.Module, name: str) -> dict:
+    merged: dict = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            merged.update(ast.literal_eval(node.value))
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            if (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == name
+                and func.attr == "update"
+                and node.value.args
+            ):
+                merged.update(ast.literal_eval(node.value.args[0]))
+    return merged
+
+
 def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
     """Keep personal authentication user-scoped and require explicit review of export opt-ins."""
     import shutil
 
     registry_path = _SCRIPT.parents[3] / "kernel_api/unified_mcp/registry.py"
     tree = ast.parse(registry_path.read_text())
-    capabilities = next(
-        ast.literal_eval(node.value)
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "CAPABILITIES" for t in node.targets)
-    )
-    aliases = next(
-        ast.literal_eval(node.value)
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "PUBLIC_TOOL_NAMES" for t in node.targets)
-    )
+    capabilities = _extract_dict_constant(tree, "CAPABILITIES")
+    aliases = _extract_dict_constant(tree, "PUBLIC_TOOL_NAMES")
     shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
     merge_resources_func(tmp_path / "resources")
     merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
