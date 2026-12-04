@@ -10,14 +10,20 @@ specific language governing permissions and limitations under the License.
 
 from contextlib import nullcontext
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from api.unify_query.default import GetDimensionDataResource, QueryDataResource, QueryRawResource
+from api.unify_query.default import (
+    GetDimensionDataResource,
+    QueryDataResource,
+    QueryRawResource,
+    QueryRawWithScrollResource,
+)
 from bkmonitor.data_source.data_source import LogSearchLogDataSource
-from bkmonitor.data_source.unify_query.builder import QueryHelper
+from bkmonitor.data_source.unify_query.builder import QueryConfigBuilder, QueryHelper, UnifyQuerySet
 from bkmonitor.data_source.unify_query.query import UnifyQuery
+from constants.data_source import DataSourceLabel, DataTypeLabel
 
 
 @pytest.fixture
@@ -803,8 +809,9 @@ class TestQueryRawResource:
         assert serializer.is_valid(), serializer.errors
         assert serializer.validated_data["is_es_batch"] is True
 
-    def test_pagination_and_time_align_fields_are_optional_without_implicit_defaults(self):
-        params = {
+    def test_scroll_resource_path_and_optional_clear_cache(self):
+        assert QueryRawWithScrollResource.path == "/query/ts/raw_with_scroll"
+        base_params = {
             "query_list": [],
             "metric_merge": "a",
             "start_time": "100",
@@ -812,37 +819,120 @@ class TestQueryRawResource:
             "step": "1m",
             "space_uid": None,
         }
+        default_serializer = QueryRawWithScrollResource.RequestSerializer(data=base_params)
+        assert default_serializer.is_valid(), default_serializer.errors
+        assert "clear_cache" not in default_serializer.validated_data
 
-        serializer = QueryRawResource.RequestSerializer(data=params)
+        clear_serializer = QueryRawWithScrollResource.RequestSerializer(data={**base_params, "clear_cache": True})
+        assert clear_serializer.is_valid(), clear_serializer.errors
+        assert clear_serializer.validated_data["clear_cache"] is True
 
-        assert serializer.is_valid(), serializer.errors
-        for field in ("scroll", "is_search_after", "not_time_align", "result_table_options"):
-            assert field not in serializer.validated_data
 
-    def test_pagination_and_time_align_fields_pass_through(self):
-        options = {"2_bkapm.trace_demo|3": {"scroll_id": "cursor-1", "search_after": ["trace-1"]}}
-        params = {
-            "query_list": [],
-            "metric_merge": "a",
-            "start_time": "1796027406420843",
-            "end_time": "1796028006420842",
-            "step": "1m",
-            "space_uid": "bkcc__2",
-            "order_by": [],
-            "scroll": "20s",
-            "is_search_after": True,
-            "not_time_align": True,
-            "result_table_options": options,
-        }
+class TestUnifyQuerySetScroll:
+    def test_is_scroll_routes_to_query_raw_with_scroll_and_updates_done_per_cloned_page(
+        self, mocker, mock_query_metrics
+    ):
+        mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_bk_tenant_id", return_value="system")
+        mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
+        mocker.patch(
+            "bkmonitor.data_source.unify_query.query.tracer.start_as_current_span",
+            return_value=nullcontext(MagicMock()),
+        )
+        query_raw = mocker.patch("bkmonitor.data_source.unify_query.query.api.unify_query.query_raw")
+        query_scroll = mocker.patch(
+            "bkmonitor.data_source.unify_query.query.api.unify_query.query_raw_with_scroll",
+            side_effect=[
+                {"list": [], "done": False},
+                {"list": [{"trace_id": "t-1"}], "done": False},
+                {"list": [], "done": True},
+            ],
+        )
 
-        serializer = QueryRawResource.RequestSerializer(data=params)
+        query_builder = (
+            QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM))
+            .table("2_bkapm.trace_demo")
+            .order_by("_doc")
+            .values("trace_id")
+        )
+        base_qs = (
+            UnifyQuerySet()
+            .scope(2)
+            .start_time(100_000)
+            .end_time(220_000)
+            .time_align(False)
+            .limit(1000)
+            .add_query(query_builder)
+        )
+        assert base_qs.done is None
 
-        assert serializer.is_valid(), serializer.errors
-        assert serializer.validated_data["order_by"] == []
-        assert serializer.validated_data["scroll"] == "20s"
-        assert serializer.validated_data["is_search_after"] is True
-        assert serializer.validated_data["not_time_align"] is True
-        assert serializer.validated_data["result_table_options"] == options
+        page_0 = base_qs.is_scroll(clear_cache=True)
+        assert page_0.done is None
+        assert list(page_0) == []
+        assert page_0.done is False
+
+        page_1 = base_qs.is_scroll()
+        assert page_1.done is None
+        assert list(page_1) == [{"trace_id": "t-1"}]
+        assert page_1.done is False
+
+        page_2 = page_1.is_scroll()
+        assert page_2.done is None
+        assert list(page_2) == []
+        assert page_2.done is True
+
+        query_raw.assert_not_called()
+        assert query_scroll.call_count == 3
+        assert query_scroll.call_args_list[0].kwargs["clear_cache"] is True
+        assert query_scroll.call_args_list[0].kwargs["order_by"] == ["_doc"]
+        assert "clear_cache" not in query_scroll.call_args_list[1].kwargs
+        assert "clear_cache" not in query_scroll.call_args_list[2].kwargs
+
+    def test_query_log_with_total_rejects_is_scroll(self):
+        query_builder = QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM)).table("2_bkapm.trace_demo")
+        qs = UnifyQuerySet().scope(2).start_time(100_000).end_time(220_000).add_query(query_builder).is_scroll()
+
+        with pytest.raises(ValueError, match="exact total requires one plain raw query"):
+            qs.query_log_with_total()
+
+    def test_empty_query_and_datasource_fallback_mark_scroll_done(self, mocker, mock_query_metrics, settings):
+        mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_bk_tenant_id", return_value="system")
+        mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
+
+        # 1) 未添加子查询的空 UnifyQuerySet
+        empty_qs = UnifyQuerySet().scope(2).is_scroll()
+        assert list(empty_qs) == []
+        assert empty_qs.done is True
+
+        # 2) to_unify_query_config 返回空列表导致 query_list 为空
+        settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+        with patch("bkmonitor.data_source.data_source.BkApmTraceDataSource.to_unify_query_config", return_value=[]):
+            blank_table_qs = (
+                UnifyQuerySet()
+                .scope(2)
+                .start_time(100_000)
+                .end_time(220_000)
+                .add_query(QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM)).table(""))
+                .is_scroll()
+            )
+            assert list(blank_table_qs) == []
+            assert blank_table_qs.done is True
+
+        # 3) 命中 APM_UNIFY_QUERY_BLACK_BIZ_LIST 回切 ES 数据源直查时单页后置 done=True
+        settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = [2]
+        mocker.patch(
+            "bkmonitor.data_source.data_source.BkApmTraceDataSource.query_log",
+            return_value=([{"trace_id": "es-fallback"}], 1),
+        )
+        fallback_qs = (
+            UnifyQuerySet()
+            .scope(2)
+            .start_time(100_000)
+            .end_time(220_000)
+            .add_query(QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM)).table("2_bkapm.trace_demo"))
+            .is_scroll()
+        )
+        assert list(fallback_qs) == [{"trace_id": "es-fallback"}]
+        assert fallback_qs.done is True
 
 
 class TestGetDimensionDataResource:

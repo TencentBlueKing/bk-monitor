@@ -2597,7 +2597,7 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
         return records
 
     def process_unify_query_log(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        selected_object_fields: set[str] | None = (
+        projected_object_fields: set[str] | None = (
             {field.split(self.OBJECT_FIELD_SEPERATOR, 1)[0] for field in self.select} & self.OBJECT_FIELDS
             if self.select
             else None
@@ -2605,7 +2605,6 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
         processed_records: list[dict[str, Any]] = []
         for record in records:
             processed_record: dict[str, Any] = {}
-            exists_object_fields: set[str] = set()
             for field, value in record.items():
                 field = self.FIELD_MAPPING.get(field, field)
                 if field in ["_meta"]:
@@ -2627,8 +2626,6 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
                 if self.OBJECT_FIELD_SEPERATOR not in field:
                     # 不包含分隔符，设置 kv 并提前返回。
                     processed_record[field] = value
-                    if field in self.OBJECT_FIELDS:
-                        exists_object_fields.add(field)
                     continue
 
                 root_field, attr_field = field.split(".", 1)
@@ -2636,7 +2633,6 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
                     # unify-query 将 object 字段打平返回，这里将其重新转为结构化数据，确保和之前的逻辑一致。
                     # events 等 nested 字段返回格式与之前一致，无需处理。
                     # 转换示例：resource.a.b / resource.a.c -> resource: {"a.b": "xxx", "a.c": "xxxx"}
-                    exists_object_fields.add(root_field)
                     processed_record.setdefault(root_field, {})[attr_field] = value
                 else:
                     processed_record[field] = value
@@ -2644,22 +2640,20 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
             # 对于 Object 类型的数据：
             # 1）ES 返回结构化的数据，即：{"attributes": {"a": "xxx"}}
             # 2）UnifyQuery 返回打平后的数据，例如 {"attributes.a": "xxx"}
-            # 如果 attributes 为 {}（或投影子键均未命中），UnifyQuery 不会返回该字段；而在 Trace 场景，
+            # 如果 attributes 为 {}（或投影子键均未命中），UnifyQuery / ES 不会返回该字段；而在 Trace 场景，
             # 部分 object 字段是必需的（例如 attributes、resource、status），下面逻辑对其进行补全。
-            if selected_object_fields is not None:
+            required_object_fields: set[str]
+            if projected_object_fields is not None:
                 # 指定字段（含对象子键）返回时，确保对应对象根字段存在。
-                select_object_fields: set[str] = selected_object_fields
+                required_object_fields = projected_object_fields
+            elif OtlpKey.SPAN_ID in processed_record:
+                required_object_fields = self.SPAN_OBJECT_FIELDS
             else:
-                # 如果没有指定 select，则需根据数据类型（Span or 预计算），确保返回的对象字段存在。
-                is_span: bool = OtlpKey.SPAN_ID in processed_record
-                select_object_fields = self.PRE_CALCULATE_OBJECT_FIELDS
-                if is_span:
-                    select_object_fields = self.SPAN_OBJECT_FIELDS
+                required_object_fields = self.PRE_CALCULATE_OBJECT_FIELDS
 
-            for field in select_object_fields:
-                if field not in exists_object_fields:
-                    # 如果 select 中的对象字段不存在，则添加空对象。
-                    processed_record[field] = {}
+            for field in required_object_fields:
+                # 如果 select 中的对象字段不存在，则添加空对象。
+                processed_record.setdefault(field, {})
 
             processed_records.append(processed_record)
 
@@ -2736,7 +2730,8 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
         self, start_time: int = None, end_time: int = None, limit: int = None, offset: int = None, *args, **kwargs
     ) -> tuple[list, int]:
         start_time, end_time = self._process_time_range(start_time, end_time)
-        return super().query_log(start_time, end_time, limit, offset, *args, **kwargs)
+        result, total = super().query_log(start_time, end_time, limit, offset, *args, **kwargs)
+        return self.process_unify_query_log(result), total
 
 
 class BkApmTraceTimeSeriesDataSource(BkApmTraceDataSource):

@@ -70,33 +70,34 @@ class RemoteServiceRelationDiscover(CachedDiscoverMixin, DiscoverBase):
         origin_data: list[dict[str, Any]],
         remain_data: dict[tuple, RemoteServiceRelationInstanceData],
     ) -> None:
+        """按 (trace_id, span_id) 匹配远端服务调用的父 Span，生成并增量刷新关系实例。"""
         rules, other_rule = self.get_rules()
 
         without_peer_mapping: dict[tuple[str, str], dict[str, Any]] = {}
         with_peer_spans: list[dict[str, Any]] = []
         for span in origin_data:
+            trace_id: str | None = span.get(OtlpKey.TRACE_ID)
+            if not trace_id:
+                continue
             if exists_field((OtlpKey.ATTRIBUTES, SpanAttributes.PEER_SERVICE), span):
                 with_peer_spans.append(span)
                 continue
 
-            trace_id: str | None = span.get(OtlpKey.TRACE_ID)
             span_id: str | None = span.get(OtlpKey.SPAN_ID)
-            if trace_id and span_id:
+            if span_id:
                 without_peer_mapping[(trace_id, span_id)] = span
 
         found_keys: set[tuple[str, Any, str]] = set()
         for span in with_peer_spans:
-            trace_id = span.get(OtlpKey.TRACE_ID)
             parent_span_id: str | None = span.get(OtlpKey.PARENT_SPAN_ID)
-            if not trace_id or not parent_span_id:
+            if not parent_span_id:
                 continue
-
-            parent_span: dict[str, Any] | None = without_peer_mapping.get((trace_id, parent_span_id))
+            parent_span: dict[str, Any] | None = without_peer_mapping.get((span[OtlpKey.TRACE_ID], parent_span_id))
             if parent_span is None:
                 continue
 
             match_rule = self.get_match_rule(span, rules, other_rule)
-            topo_node_key = get_topo_instance_key(
+            topo_node_key: str = get_topo_instance_key(
                 [(OtlpKey.ATTRIBUTES, SpanAttributes.PEER_SERVICE)],
                 ApmTopoDiscoverRule.TOPO_REMOTE_SERVICE,
                 match_rule.category_id,
@@ -110,7 +111,7 @@ class RemoteServiceRelationDiscover(CachedDiscoverMixin, DiscoverBase):
             remain_data[key] for key in found_keys if key in remain_data
         ]
 
-        created_instances = [
+        created_instances: list[RemoteServiceRelation] = [
             RemoteServiceRelation(
                 bk_biz_id=self.bk_biz_id,
                 app_name=self.app_name,

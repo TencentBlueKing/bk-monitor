@@ -68,6 +68,7 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
         )
 
     def get_relation_map(self, origin_data: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+        """按 (trace_id, span_id) 聚合跨服务调用关系，隔离不同 Trace 的同 ID Span。"""
         relation_mapping: defaultdict[tuple[str, str], dict[str, Any]] = defaultdict(
             lambda: {"from": None, "to": [], "kind": ""}
         )
@@ -85,11 +86,7 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
 
                 relation: dict[str, Any] = relation_mapping[(trace_id, span_id)]
                 relation["from"] = span
-                relation["kind"] = (
-                    TopoRelation.RELATION_KIND_SYNC
-                    if span_kind == SpanKind.SPAN_KIND_CLIENT
-                    else TopoRelation.RELATION_KIND_ASYNC
-                )
+                relation["kind"] = TopoRelation.KIND_MAPPING[span_kind]
 
             elif span_kind in (SpanKind.SPAN_KIND_CONSUMER, SpanKind.SPAN_KIND_SERVER):
                 parent_span_id: str | None = span.get(OtlpKey.PARENT_SPAN_ID)
@@ -98,14 +95,6 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
 
                 relation = relation_mapping[(trace_id, parent_span_id)]
                 relation["to"].append(span)
-
-                # priority depends on from span
-                if not relation["kind"]:
-                    relation["kind"] = (
-                        TopoRelation.RELATION_KIND_SYNC
-                        if span_kind == SpanKind.SPAN_KIND_SERVER
-                        else TopoRelation.RELATION_KIND_ASYNC
-                    )
 
         return {key: item for key, item in relation_mapping.items() if item["from"]}
 

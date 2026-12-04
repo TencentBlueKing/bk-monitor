@@ -1,21 +1,26 @@
-import json
 import logging
+from collections import Counter
+from contextlib import closing
 from datetime import datetime as real_datetime
 from types import SimpleNamespace
 from typing import Any
 
 import fakeredis
 import pytest
+import requests
 
 from apm.constants import ApmCacheType
-from apm.core.discover.base import SpanFetchStats, TopoHandler, TracePageStats
+from apm.core.discover.base import TopoHandler, TracePageStats
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.models import ApmTopoDiscoverRule
-from apm.utils.base import encoded_json_bytes
+from core.errors.api import BKAPIError
 
-WINDOW_END_US = 1_796_028_006_420_843
+WINDOW_END_S = 1_796_028_006
+WINDOW_END_US = WINDOW_END_S * 1_000_000
 EXCLUSIVE_TABLE = "2_bkapm.trace_demo"
 SHARED_TABLE = "apm_global.shared_trace_0002"
+QUERY_RAW_TARGET = "core.drf_resource.api.unify_query.query_raw"
+QUERY_RAW_SCROLL_TARGET = "core.drf_resource.api.unify_query.query_raw_with_scroll"
 
 
 def make_rule(
@@ -30,48 +35,18 @@ def make_rule(
     )
 
 
-def make_enum_response(
-    trace_ids: list[str],
-    *,
-    table_id: str = EXCLUSIVE_TABLE,
-    search_after: list[Any] | None = None,
-    status: dict[str, Any] | None = None,
-    include_options: bool = True,
-) -> dict[str, Any]:
-    option: dict[str, Any] = {"from": 0}
-    if search_after is not None:
-        option["search_after"] = search_after
+def make_raw_response(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        "done": False,
-        "status": status,
-        "result_table_id": [table_id],
-        "result_table_options": {f"{table_id}|3": option} if include_options else {},
-        "list": [{"trace_id": trace_id} for trace_id in trace_ids],
-        "total": len(trace_ids),
+        "list": rows,
+        "total": len(rows),
     }
 
 
-def make_scroll_response(
-    rows: list[dict[str, Any]],
-    *,
-    table_id: str = EXCLUSIVE_TABLE,
-    scroll_id: str | None = "scroll-cursor-1",
-    status: dict[str, Any] | None = None,
-    result_table_id: list[str] | None = None,
-    result_table_options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    if result_table_options is None:
-        option: dict[str, Any] = {"from": 0}
-        if scroll_id is not None:
-            option["scroll_id"] = scroll_id
-        result_table_options = {f"{table_id}|3": option}
+def make_scroll_response(rows: list[dict[str, Any]], *, done: bool = False) -> dict[str, Any]:
     return {
-        "done": False,
-        "status": status,
-        "result_table_id": [table_id] if result_table_id is None else result_table_id,
-        "result_table_options": result_table_options,
         "list": rows,
         "total": len(rows),
+        "done": done,
     }
 
 
@@ -108,51 +83,85 @@ def make_flat_span(
     return row
 
 
+def extract_trace_ids(kwargs: dict[str, Any]) -> list[str]:
+    return next(
+        cond["value"]
+        for cond in kwargs["query_list"][0]["conditions"]["field_list"]
+        if cond["field_name"] == "trace_id"
+    )
+
+
 @pytest.fixture
-def handler(mocker) -> TopoHandler:
+def handler(mocker, settings) -> TopoHandler:
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
     instance = object.__new__(TopoHandler)
     instance.bk_biz_id = 2
     instance.app_name = "demo"
     instance.task_id = "task-1"
     instance.datasource = SimpleNamespace(result_table_id=EXCLUSIVE_TABLE, retention=7)
+    instance.TRACE_ID_SCAN_SLICES = 1
     mocker.patch("apm.core.discover.base.bk_biz_id_to_bk_tenant_id", return_value="system")
-    mocker.patch("apm.core.discover.base.bk_biz_id_to_space_uid", return_value="bkcc__2")
+    mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_bk_tenant_id", return_value="system")
+    mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
     mocker.patch.object(ApmTopoDiscoverRule, "get_application_rule", return_value=[])
     return instance
 
 
+@pytest.fixture
+def discover_env(mocker) -> SimpleNamespace:
+    dt_clock = mocker.patch("apm.core.discover.base.datetime.datetime")
+    dt_clock.now.return_value = real_datetime.fromtimestamp(10_000)
+    redis_client = fakeredis.FakeRedis(decode_responses=True)
+    mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis_client)
+    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
+    span_query_cls = mocker.patch("apm.core.discover.base.SpanQuery")
+    span_query_cls.QUERY_MAX_LIMIT = 10000
+    span_query_cls.return_value.query_group_list.return_value = []
+    heartbeat = mocker.patch("apm.core.discover.base.TopoNode.touch_heartbeat", return_value=True)
+    mocker.patch("apm.core.discover.base.ThreadPool").return_value.map_ignore_exception.side_effect = lambda fn, args: [
+        fn(*item) for item in args
+    ]
+    return SimpleNamespace(redis_client=redis_client, span_query_cls=span_query_cls, heartbeat=heartbeat)
+
+
 @pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("processing_s,budget_exhausted", [(60, False), (596, True)])
-def test_list_trace_ids_uses_fixed_window_search_after_and_round_budget(
+@pytest.mark.parametrize("processing_s,budget_exhausted", [(60, False), (598, True)])
+def test_list_trace_ids_uses_query_builder_is_scroll_doc_order_and_done_contract(
     handler: TopoHandler, mocker, shared: bool, processing_s: int, budget_exhausted: bool
 ) -> None:
     table_id = SHARED_TABLE if shared else EXCLUSIVE_TABLE
     handler.datasource.result_table_id = table_id
-    elapsed = 0
+    mocker.patch.object(handler, "TRACE_ID_SCAN_PAGE_SIZE", 2)
+    mocker.patch.object(handler, "PER_ROUND_TRACE_ID_MAX_SIZE", 2)
+    elapsed = 0.0
     clock = mocker.patch("apm.core.discover.base.time")
-    clock.time_ns.side_effect = lambda: (WINDOW_END_US + elapsed * 1_000_000) * 1_000
+    clock.time.side_effect = lambda: WINDOW_END_S + int(elapsed)
     clock.monotonic.side_effect = lambda: elapsed
 
     responses = [
-        make_enum_response(["trace-a"], table_id=table_id, search_after=["trace-a"]),
-        make_enum_response(["trace-b"], table_id=table_id, search_after=["trace-b"]),
-        make_enum_response([], table_id=table_id),
+        # 首页短页 (len < limit) 但 done=False，不能按 len < limit 提前退出，且 sample_sent=False 应先产出一批样本。
+        make_scroll_response([{"trace_id": "trace-a"}], done=False),
+        make_scroll_response([{"trace_id": "trace-b"}], done=False),
+        make_scroll_response([], done=True),
     ]
     call_index = 0
 
-    def query_raw(**kwargs: Any) -> dict[str, Any]:
+    def query_scroll(**kwargs: Any) -> dict[str, Any]:
         nonlocal elapsed, call_index
-        assert kwargs["start_time"] == str(WINDOW_END_US - TopoHandler.TRACE_ID_LOOKBACK_US)
-        assert kwargs["end_time"] == str(WINDOW_END_US - 1)
-        assert kwargs["not_time_align"] is True
-        assert kwargs["is_search_after"] is True
-        assert kwargs["order_by"] == ["trace_id"]
-        assert kwargs["limit"] == TopoHandler.TRACE_ID_PAGE_SIZE
+        assert kwargs["start_time"] == str(WINDOW_END_S - TopoHandler.TRACE_ID_LOOKBACK_SECONDS)
+        assert kwargs["end_time"] == str(WINDOW_END_S)
+        assert kwargs["order_by"] == ["_doc"]
+        assert kwargs["limit"] == 2
+        assert kwargs["_from"] == 0
         assert kwargs["space_uid"] == "bkcc__2"
+        if call_index == 0:
+            assert kwargs["clear_cache"] is True
+        else:
+            assert "clear_cache" not in kwargs
         query_item = kwargs["query_list"][0]
         assert query_item["data_source"] == "bkapm"
         assert query_item["table_id"] == table_id
-        assert query_item["collapse"] == {"field": "trace_id"}
+        assert "collapse" not in query_item or not query_item["collapse"]
         assert query_item["keep_columns"] == ["trace_id"]
         field_list = query_item["conditions"]["field_list"]
         assert {"field_name": "trace_id", "value": [""], "op": "existed"} in field_list
@@ -161,52 +170,280 @@ def test_list_trace_ids_uses_fixed_window_search_after_and_round_budget(
             assert {"field_name": "app_name", "value": ["demo"], "op": "eq"} in field_list
         else:
             assert len(field_list) == 1
-        if call_index == 0:
-            assert "result_table_options" not in kwargs
-        else:
-            prev_cursor = "trace-a" if call_index == 1 else "trace-b"
-            assert kwargs["result_table_options"] == {f"{table_id}|3": {"from": 0, "search_after": [prev_cursor]}}
         response = responses[call_index]
         call_index += 1
-        elapsed += 2
+        elapsed += 2.0
         return response
 
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
+    query_raw = mocker.patch(QUERY_RAW_TARGET)
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
     stats = TracePageStats()
-    pages = handler.list_trace_ids(stats, window_end_us=WINDOW_END_US)
+    with closing(handler.list_trace_ids(stats, end_time=WINDOW_END_S)) as pages:
+        assert next(pages) == ["trace-a"]
+        elapsed += processing_s
+        assert list(pages) == ([] if budget_exhausted else [["trace-b"]])
 
-    assert next(pages) == ["trace-a"]
-    elapsed += processing_s
-    assert list(pages) == ([] if budget_exhausted else [["trace-b"]])
+    query_raw.assert_not_called()
     assert stats == TracePageStats(
-        requests=2 if budget_exhausted else 3,
-        query_duration_s=4 if budget_exhausted else 6,
+        requests=1 if budget_exhausted else 3,
+        query_duration_s=2.0 if budget_exhausted else 6.0,
+        scanned_hits=1 if budget_exhausted else 2,
         budget_exhausted=budget_exhausted,
+        limit_reached=False,
     )
 
 
-def test_list_trace_ids_rejects_error_status_and_invalid_cursor(handler: TopoHandler, mocker) -> None:
-    query_raw = mocker.patch("apm.core.discover.base.api.unify_query.query_raw")
-
-    # HTTP 200 但 status 非空必须判失败。
-    query_raw.return_value = make_enum_response(
-        [], status={"code": "SPACE_TABLE_ID_FIELD_IS_NOT_EXISTS", "message": "missing table"}
+def test_list_trace_ids_continues_on_empty_retry_page_until_done_is_true(handler: TopoHandler, mocker) -> None:
+    # UQ raw_with_scroll 分片瞬时报错重试期间会返回 list=[], done=False；严禁把空页误判为读完。
+    query_scroll = mocker.patch(
+        QUERY_RAW_SCROLL_TARGET,
+        side_effect=[
+            make_scroll_response([], done=False),
+            make_scroll_response([], done=False),
+            make_scroll_response([{"trace_id": "recovered-a"}, {"trace_id": "recovered-b"}], done=False),
+            make_scroll_response([], done=True),
+        ],
     )
-    with pytest.raises(RuntimeError, match="error status"):
-        list(handler.list_trace_ids(TracePageStats(), window_end_us=WINDOW_END_US))
+    stats = TracePageStats()
 
-    # 非空枚举页缺少 search_after 游标必须判失败。
-    query_raw.return_value = make_enum_response(["trace-a"], search_after=None)
-    with pytest.raises(RuntimeError, match="without advancing cursor"):
-        list(handler.list_trace_ids(TracePageStats(), window_end_us=WINDOW_END_US))
+    batches = list(handler.list_trace_ids(stats, end_time=WINDOW_END_S))
 
-    # 非空枚举页游标未推进必须判失败，避免死循环。
-    query_raw.side_effect = [
-        make_enum_response(["trace-a"], search_after=["trace-a"]),
-        make_enum_response(["trace-a"], search_after=["trace-a"]),
+    assert batches == [["recovered-a", "recovered-b"]]
+    assert query_scroll.call_count == 4
+    assert query_scroll.call_args_list[0].kwargs["clear_cache"] is True
+    assert all("clear_cache" not in call.kwargs for call in query_scroll.call_args_list[1:])
+    assert stats.requests == 4
+    assert stats.scanned_hits == 2
+    assert stats.budget_exhausted is False
+
+
+@pytest.mark.parametrize(
+    "limit,expected,expected_requests",
+    [
+        (3, [["A"], ["B", "C"]], 3),
+        (10, [["A"], ["B", "C"], ["D"]], 4),
+    ],
+)
+def test_list_trace_ids_sample_sent_early_flush_and_cross_page_dedup_before_limit(
+    handler: TopoHandler, mocker, limit: int, expected: list[list[str]], expected_requests: int
+) -> None:
+    handler.PER_ROUND_TRACE_ID_MAX_SIZE = 2
+    handler.TRACE_ID_MAX_SIZE = limit
+    query_scroll = mocker.patch(
+        QUERY_RAW_SCROLL_TARGET,
+        side_effect=[
+            make_scroll_response([{"trace_id": "A"}, {"trace_id": ""}, {}], done=False),
+            make_scroll_response([{"trace_id": "A"}, {"trace_id": "B"}], done=False),
+            make_scroll_response([{"trace_id": "B"}, {"trace_id": "C"}, {"trace_id": "D"}], done=False),
+            make_scroll_response([], done=True),
+        ],
+    )
+    stats = TracePageStats()
+
+    assert list(handler.list_trace_ids(stats, end_time=WINDOW_END_S)) == expected
+    assert query_scroll.call_count == expected_requests
+    assert stats.limit_reached is (limit == 3)
+    assert stats.scanned_hits == 8
+
+
+def test_list_trace_ids_fetches_1000_page_yields_100_batches_and_supports_closing(handler: TopoHandler, mocker) -> None:
+    assert TopoHandler.TRACE_ID_SCAN_SLICES == 5
+    assert TopoHandler.TRACE_ID_SCAN_PAGE_SIZE == 1000
+    assert TopoHandler.PER_ROUND_TRACE_ID_MAX_SIZE == 100
+    assert TopoHandler.TRACE_ID_MAX_SIZE == 50000
+
+    rows: list[dict[str, Any]] = [
+        *([{"trace_id": f"trace-{idx:04d}"} for idx in range(250)]),
+        {"trace_id": "trace-0001"},
+        {"trace_id": ""},
+        {},
     ]
-    with pytest.raises(RuntimeError, match="without advancing cursor"):
-        list(handler.list_trace_ids(TracePageStats(), window_end_us=WINDOW_END_US))
+    query_scroll = mocker.patch(QUERY_RAW_SCROLL_TARGET, return_value=make_scroll_response(rows, done=True))
+    stats = TracePageStats()
+
+    batches = list(handler.list_trace_ids(stats, end_time=WINDOW_END_S))
+
+    query_scroll.assert_called_once()
+    assert query_scroll.call_args.kwargs["limit"] == 1000
+    assert [len(batch) for batch in batches] == [100, 100, 50]
+    assert [tid for batch in batches for tid in batch] == [f"trace-{idx:04d}" for idx in range(250)]
+    assert stats.requests == 1
+    assert stats.scanned_hits == len(rows)
+    assert stats.limit_reached is False
+
+    # 下游提前 close 生成器时不再发起后续续页请求。
+    full_page: list[dict[str, Any]] = [{"trace_id": f"full-{idx:04d}"} for idx in range(1000)]
+    query_scroll.reset_mock()
+    query_scroll.return_value = make_scroll_response(full_page, done=False)
+    with closing(handler.list_trace_ids(TracePageStats(), end_time=WINDOW_END_S)) as pages:
+        first_batch = next(pages)
+    assert len(first_batch) == 100
+    query_scroll.assert_called_once()
+
+
+@pytest.mark.parametrize("end_s,first", [(3_000, 0), (3_120, 1), (3_600, 1)])
+def test_busy_slice_cannot_consume_other_slices_quota_and_limit_reached_returns_true(
+    handler: TopoHandler,
+    discover_env: SimpleNamespace,
+    mocker,
+    caplog: pytest.LogCaptureFixture,
+    end_s: int,
+    first: int,
+) -> None:
+    discover_env_clock = mocker.patch("apm.core.discover.base.datetime.datetime")
+    discover_env_clock.now.return_value = real_datetime.fromtimestamp(end_s)
+    handler.TRACE_ID_SCAN_SLICES = 5
+    handler.TRACE_ID_MAX_SIZE = 10
+    window_start = end_s - handler.TRACE_ID_LOOKBACK_SECONDS
+    visited: list[int] = []
+
+    def query_scroll(**kwargs: Any) -> dict[str, Any]:
+        assert kwargs["clear_cache"] is True
+        start_s = int(kwargs["start_time"])
+        end_bound_s = int(kwargs["end_time"])
+        slice_index, remainder = divmod(start_s - window_start, 120)
+        assert remainder == 0 and end_bound_s == start_s + 120
+        visited.append(slice_index)
+        # b{first} 在首片因配额截断未被采纳，不应被提前记入 seen；若各片唯一 ID 独立，每片仅贡献 2 个新 ID。
+        return make_scroll_response(
+            [{"trace_id": trace} for trace in ("shared", f"a{slice_index}", f"b{slice_index}", f"c{slice_index}")],
+            done=False,
+        )
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        trace_ids = extract_trace_ids(kwargs)
+        return make_raw_response([make_flat_span(tid, f"{tid}-s1") for tid in trace_ids])
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    stats = TracePageStats()
+    batches = list(handler.list_trace_ids(stats, end_time=end_s))
+
+    expected_order = [(first + step) % 5 for step in range(5)]
+    assert visited == expected_order
+    assert batches == [["shared", f"a{first}"], *([f"a{idx}", f"b{idx}"] for idx in expected_order[1:])]
+    assert sum(len(batch) for batch in batches) == 10
+    assert stats.limit_reached is True
+    assert stats.budget_exhausted is False
+    assert stats.scanned_hits == 20
+
+    visited.clear()
+    with caplog.at_level(logging.INFO, logger="apm"):
+        # limit_reached=True 属于正常流量保护上限，整轮不应判为部分失败。
+        assert handler.discover() is True
+    (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
+    assert "trace_count=10" in summary
+    assert "trace_scan_hits=20 trace_id_limit_reached=True" in summary
+    assert "budget_exhausted=False" in summary
+
+
+def test_list_trace_ids_black_biz_es_fallback_marks_done_and_exits_each_slice(
+    handler: TopoHandler, mocker, settings
+) -> None:
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = [handler.bk_biz_id]
+    handler.TRACE_ID_SCAN_SLICES = 2
+    es_query = mocker.patch(
+        "bkmonitor.data_source.data_source.BkApmTraceDataSource.query_log",
+        side_effect=[
+            ([{"trace_id": "es-a"}], 1),
+            ([{"trace_id": "es-a"}, {"trace_id": "es-b"}], 2),
+        ],
+    )
+    query_scroll = mocker.patch(QUERY_RAW_SCROLL_TARGET)
+    stats = TracePageStats()
+
+    batches = list(handler.list_trace_ids(stats, end_time=WINDOW_END_S))
+
+    assert batches == [["es-a"], ["es-b"]]
+    query_scroll.assert_not_called()
+    assert es_query.call_count == 2
+    assert stats.requests == 2
+    assert stats.budget_exhausted is False
+
+
+@pytest.mark.parametrize(
+    "timeout_exc",
+    [
+        requests.Timeout("read timed out"),
+        BKAPIError(system_name="unify-query", url="/query/ts/raw_with_scroll", result="context deadline exceeded"),
+    ],
+)
+def test_slow_slice_timeout_isolates_slice_and_continues_later_slices(
+    handler: TopoHandler,
+    discover_env: SimpleNamespace,
+    mocker,
+    caplog: pytest.LogCaptureFixture,
+    timeout_exc: Exception,
+) -> None:
+    elapsed = 0.0
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.monotonic.side_effect = lambda: elapsed
+    handler.TRACE_ID_SCAN_SLICES = 5
+    handler.ROUND_BUDGET_SECONDS = 40
+
+    slice_calls: Counter[str] = Counter()
+
+    def query_scroll(**kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed
+        start_key = kwargs["start_time"]
+        slice_calls[start_key] += 1
+        if len(slice_calls) == 1:
+            if slice_calls[start_key] == 1:
+                assert kwargs["clear_cache"] is True
+                return make_scroll_response([{"trace_id": "busy"}] * 5, done=False)
+            assert "clear_cache" not in kwargs
+            if slice_calls[start_key] == 2:
+                # 首片第 2 页不足整批被暂存到尾批；随后第 3 页在切片截止线超时时不得越预算下发，也不得提前污染跨片 seen。
+                return make_scroll_response([{"trace_id": "shared-tail"}], done=False)
+            elapsed += 8.0
+            raise timeout_exc
+        if len(slice_calls) == 2 and slice_calls[start_key] == 1:
+            return make_scroll_response([{"trace_id": "shared-tail"}, {"trace_id": "later"}], done=True)
+        return make_scroll_response([], done=True)
+
+    queried_trace_batches: list[list[str]] = []
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        trace_ids = extract_trace_ids(kwargs)
+        queried_trace_batches.append(list(trace_ids))
+        return make_raw_response([make_flat_span(tid, f"{tid}-s1") for tid in trace_ids])
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    with caplog.at_level(logging.INFO, logger="apm"):
+        assert handler.discover() is False
+
+    assert len(slice_calls) == 5
+    assert queried_trace_batches == [["busy"], ["shared-tail", "later"]]
+    (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
+    assert "trace_count=3 span_count=3" in summary
+    assert "budget_exhausted=True" in summary
+
+
+@pytest.mark.parametrize(
+    "exc,advance_s",
+    [
+        (requests.Timeout("early socket timeout"), 2.0),
+        (BKAPIError(system_name="unify-query", url="/query/ts/raw_with_scroll", result="bad query syntax"), 10.0),
+    ],
+)
+def test_slice_non_timeout_or_early_timeout_still_propagates(
+    handler: TopoHandler, mocker, exc: Exception, advance_s: float
+) -> None:
+    elapsed = 0.0
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.monotonic.side_effect = lambda: elapsed
+    handler.TRACE_ID_SCAN_SLICES = 5
+    handler.ROUND_BUDGET_SECONDS = 40
+
+    def query_scroll(**_kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed
+        elapsed += advance_s
+        raise exc
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    with pytest.raises(type(exc)):
+        list(handler.list_trace_ids(end_time=WINDOW_END_S))
 
 
 def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler, mocker) -> None:
@@ -260,11 +497,12 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
 
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("retention,expected_days", [(3, 3), (None, 7)])
-def test_list_span_by_trace_ids_scrolls_to_empty_page_and_restores_empty_attributes(
-    handler: TopoHandler, mocker, shared: bool, retention: int | None, expected_days: int
+def test_list_span_by_trace_ids_paginates_by_offset_stops_on_short_page_and_restores_empty_attributes(
+    handler: TopoHandler, mocker, shared: bool, retention: Any, expected_days: int
 ) -> None:
     table_id = SHARED_TABLE if shared else EXCLUSIVE_TABLE
     handler.datasource = SimpleNamespace(result_table_id=table_id, retention=retention)
+    mocker.patch.object(handler, "SPAN_PAGE_SIZE", 2)
     page1_rows = [
         make_flat_span("trace-a", "span-1", service_name="collector"),
         make_flat_span(
@@ -274,20 +512,19 @@ def test_list_span_by_trace_ids_scrolls_to_empty_page_and_restores_empty_attribu
             extra={"attributes.http.method": "GET", "attributes.db.system": "mysql"},
         ),
     ]
+    # 第 2 页 1 条 < SPAN_PAGE_SIZE(2)，应提前终止，不再请求第 3 页空尾页。
     page2_rows = [
         make_flat_span("trace-b", "span-3", service_name="collector", extra={"attributes.rpc.system": "grpc"})
     ]
     query_raw = mocker.patch(
-        "apm.core.discover.base.api.unify_query.query_raw",
+        QUERY_RAW_TARGET,
         side_effect=[
-            make_scroll_response(page1_rows, table_id=table_id, scroll_id="scroll-1"),
-            make_scroll_response(page2_rows, table_id=table_id, scroll_id="scroll-2"),
-            make_scroll_response([], table_id=table_id, scroll_id="scroll-2"),
+            make_raw_response(page1_rows),
+            make_raw_response(page2_rows),
         ],
     )
-    stats = SpanFetchStats()
 
-    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], window_end_us=WINDOW_END_US, stats=stats)
+    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], end_time=WINDOW_END_S)
 
     assert len(spans) == 3
     assert [span["span_id"] for span in spans] == ["span-1", "span-2", "span-3"]
@@ -298,16 +535,19 @@ def test_list_span_by_trace_ids_scrolls_to_empty_page_and_restores_empty_attribu
     assert "__index" not in spans[0]
     assert "_meta" not in spans[0]
     assert spans[1]["attributes"] == {"http.method": "GET", "db.system": "mysql"}
-    assert stats == SpanFetchStats(requests=3, partial_batches=0, skipped_trace_ids=0)
+    assert handler._span_fetch_requests == 2
+    assert handler._partial_batches == 0
+    assert handler._skipped_trace_ids == 0
+    assert handler._budget_exhausted is False
 
-    assert query_raw.call_count == 3
+    assert query_raw.call_count == 2
     first_kwargs = query_raw.call_args_list[0].kwargs
-    assert first_kwargs["start_time"] == str(WINDOW_END_US - expected_days * 86_400_000_000)
-    assert first_kwargs["end_time"] == str(WINDOW_END_US - 1)
-    assert first_kwargs["limit"] == TopoHandler.SPAN_SCROLL_PAGE_SIZE
-    assert first_kwargs["scroll"] == TopoHandler.SPAN_SCROLL_TTL
-    assert first_kwargs["order_by"] == []
-    assert first_kwargs["not_time_align"] is True
+    assert first_kwargs["start_time"] == str(WINDOW_END_S - expected_days * 86_400)
+    assert first_kwargs["end_time"] == str(WINDOW_END_S)
+    assert first_kwargs["limit"] == 2
+    assert first_kwargs["_from"] == 0
+    assert first_kwargs["order_by"] == ["-end_time", "span_id"]
+    assert "scroll" not in first_kwargs
     assert "result_table_options" not in first_kwargs
     query_item = first_kwargs["query_list"][0]
     assert query_item["table_id"] == table_id
@@ -316,361 +556,194 @@ def test_list_span_by_trace_ids_scrolls_to_empty_page_and_restores_empty_attribu
     if shared:
         assert {"field_name": "bk_biz_id", "value": ["2"], "op": "eq"} in field_list
         assert {"field_name": "app_name", "value": ["demo"], "op": "eq"} in field_list
-    assert query_raw.call_args_list[1].kwargs["result_table_options"] == {
-        f"{table_id}|3": {"from": 0, "scroll_id": "scroll-1"}
-    }
-    assert query_raw.call_args_list[2].kwargs["result_table_options"] == {
-        f"{table_id}|3": {"from": 0, "scroll_id": "scroll-2"}
-    }
+    assert query_raw.call_args_list[1].kwargs["_from"] == 2
+    assert query_raw.call_args_list[1].kwargs["limit"] == 2
+
+
+def test_list_span_by_trace_ids_sorts_by_end_time_desc_and_span_id_for_tie_stability(
+    handler: TopoHandler, mocker
+) -> None:
+    mocker.patch.object(handler, "SPAN_PAGE_SIZE", 2)
+    rows: list[dict[str, Any]] = [
+        make_flat_span("trace-c", "0000000000000002", extra={"__doc_id": "doc-c"}),
+        make_flat_span("trace-a", "0000000000000001", extra={"__doc_id": "doc-a"}),
+        make_flat_span("trace-b", "0000000000000009", extra={"end_time": WINDOW_END_US, "__doc_id": "doc-b"}),
+    ]
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        order_by: list[str] = kwargs["order_by"]
+        ordered: list[dict[str, Any]] = sorted(
+            rows,
+            key=lambda item: tuple(-item[field[1:]] if field.startswith("-") else item[field] for field in order_by),
+        )
+        page: list[dict[str, Any]] = [
+            dict(item) for item in ordered[kwargs["_from"] : kwargs["_from"] + kwargs["limit"]]
+        ]
+        return make_raw_response(page)
+
+    mocked_query = mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    spans: list[dict[str, Any]] = handler.list_span_by_trace_ids(
+        [row["trace_id"] for row in rows], end_time=WINDOW_END_S
+    )
+
+    assert [call.kwargs["order_by"] for call in mocked_query.call_args_list] == [
+        ["-end_time", "span_id"],
+        ["-end_time", "span_id"],
+    ]
+    assert [span["span_id"] for span in spans] == [
+        "0000000000000009",
+        "0000000000000001",
+        "0000000000000002",
+    ]
 
 
 def test_list_span_by_trace_ids_empty_input_skips_query(handler: TopoHandler, mocker) -> None:
-    query_raw = mocker.patch("apm.core.discover.base.api.unify_query.query_raw")
-    stats = SpanFetchStats()
+    query_raw = mocker.patch(QUERY_RAW_TARGET)
 
-    assert handler.list_span_by_trace_ids([], window_end_us=WINDOW_END_US, stats=stats) == []
+    assert handler.list_span_by_trace_ids([], end_time=WINDOW_END_S) == []
     query_raw.assert_not_called()
-    assert stats == SpanFetchStats()
 
 
 @pytest.mark.parametrize(
-    "side_effect",
+    "side_effect,expected_requests",
     [
-        [make_scroll_response([], status={"code": "PARTIAL", "message": "shard failed"})],
-        [make_scroll_response([], result_table_options={})],
-        [make_scroll_response([], result_table_id=[])],
-        [make_scroll_response([make_flat_span("trace-a", "span-1")], scroll_id=None)],
-        [
-            make_scroll_response([make_flat_span("trace-a", "span-1")], scroll_id="scroll-1"),
-            RuntimeError("scroll failed"),
-        ],
+        ([RuntimeError("first page failed")], 1),
+        (
+            [
+                make_raw_response([make_flat_span("trace-a", "span-1"), make_flat_span("trace-a", "span-2")]),
+                RuntimeError("second page failed"),
+            ],
+            2,
+        ),
     ],
 )
-def test_list_span_by_trace_ids_discards_incomplete_scroll_and_marks_partial(
-    handler: TopoHandler, mocker, side_effect: list[Any]
+def test_list_span_by_trace_ids_discards_incomplete_batch_on_query_error_and_marks_partial(
+    handler: TopoHandler, mocker, side_effect: list[Any], expected_requests: int
 ) -> None:
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=side_effect)
-    stats = SpanFetchStats()
+    mocker.patch.object(handler, "SPAN_PAGE_SIZE", 2)
+    mocker.patch(QUERY_RAW_TARGET, side_effect=side_effect)
 
-    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], window_end_us=WINDOW_END_US, stats=stats)
+    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], end_time=WINDOW_END_S)
 
     assert spans == []
-    assert stats.partial_batches == 1
-    assert stats.skipped_trace_ids == 2
+    assert handler._span_fetch_requests == expected_requests
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 2
+
+
+def test_circuit_breaker_default_10000_max_spans_never_requests_offset_10000(handler: TopoHandler, mocker) -> None:
+    assert TopoHandler.SPAN_PAGE_SIZE == 2000
+    assert TopoHandler.SPAN_BATCH_MAX_SPANS == 10000
+
+    seen_offsets: list[int] = []
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        offset = kwargs["_from"]
+        limit = kwargs["limit"]
+        assert offset + limit <= 10000
+        seen_offsets.append(offset)
+        trace_ids = extract_trace_ids(kwargs)
+        if "trace-giant" in trace_ids:
+            rows = [
+                make_flat_span("trace-giant" if idx < 1999 else "trace-normal", f"s-{offset + idx}")
+                for idx in range(2000)
+            ]
+            return make_raw_response(rows)
+        return make_raw_response([make_flat_span("trace-normal", "n-1")])
+
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+
+    spans = handler.list_span_by_trace_ids(["trace-giant", "trace-normal"], end_time=WINDOW_END_S)
+
+    assert [span["span_id"] for span in spans] == ["n-1"]
+    assert seen_offsets == [0, 2000, 4000, 6000, 8000, 0]
+    assert handler._span_fetch_requests == 6
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 1
+    assert handler._budget_exhausted is False
 
 
 def test_circuit_breaker_max_spans_isolates_heavy_trace_and_recovers_normal(
     handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
 ) -> None:
     mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 10)
-    mocker.patch.object(handler, "HEAVY_TRACE_MIN_SPANS", 5)
     requested_batches: list[list[str]] = []
 
     def query_raw(**kwargs: Any) -> dict[str, Any]:
-        trace_ids = next(
-            cond["value"]
-            for cond in kwargs["query_list"][0]["conditions"]["field_list"]
-            if cond["field_name"] == "trace_id"
-        )
-        has_cursor = "result_table_options" in kwargs
-        if not has_cursor:
+        trace_ids = extract_trace_ids(kwargs)
+        if kwargs["_from"] == 0:
             requested_batches.append(list(trace_ids))
         if "trace-giant" in trace_ids:
             rows = [make_flat_span("trace-giant", f"g-{i}") for i in range(8)] + [
                 make_flat_span("trace-a", "a-1"),
                 make_flat_span("trace-b", "b-1"),
             ]
-            return make_scroll_response(rows, scroll_id="scroll-giant")
-        if has_cursor:
-            return make_scroll_response([], scroll_id="scroll-ok")
-        rows = [make_flat_span(tid, f"{tid}-1") for tid in trace_ids]
-        return make_scroll_response(rows, scroll_id="scroll-ok")
+            return make_raw_response(rows)
+        return make_raw_response([make_flat_span(tid, f"{tid}-1") for tid in trace_ids])
 
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
-    stats = SpanFetchStats()
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
     with caplog.at_level(logging.WARNING, logger="apm"):
-        spans = handler.list_span_by_trace_ids(
-            ["trace-a", "trace-giant", "trace-b"], window_end_us=WINDOW_END_US, stats=stats
-        )
+        spans = handler.list_span_by_trace_ids(["trace-a", "trace-giant", "trace-b"], end_time=WINDOW_END_S)
 
     assert [span["trace_id"] for span in spans] == ["trace-a", "trace-b"]
-    # 直接剔除高占比重 Trace，仅重查其余正常 ID。
+    # 直接剔除高占比重 Trace，仅重查其余正常 ID，且短页 1 次结束无空尾页。
     assert requested_batches == [["trace-a", "trace-giant", "trace-b"], ["trace-a", "trace-b"]]
-    assert stats == SpanFetchStats(requests=3, partial_batches=1, skipped_trace_ids=1)
+    assert handler._span_fetch_requests == 2
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 1
+    assert handler._budget_exhausted is False
     (tripped_log,) = [
         record.getMessage() for record in caplog.records if "event=span_batch_tripped" in record.getMessage()
     ]
     assert "skipped_trace_count=1 remaining_trace_count=2" in tripped_log
 
 
-def test_circuit_breaker_max_bytes_isolates_heavy_trace_and_recovers_normal(handler: TopoHandler, mocker) -> None:
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_BYTES", 2500)
-    mocker.patch.object(handler, "HEAVY_TRACE_MIN_SPANS", 2000)
+def test_circuit_breaker_all_heavy_traces_skipped_directly(
+    handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 10)
     requested_batches: list[list[str]] = []
 
     def query_raw(**kwargs: Any) -> dict[str, Any]:
-        trace_ids = next(
-            cond["value"]
-            for cond in kwargs["query_list"][0]["conditions"]["field_list"]
-            if cond["field_name"] == "trace_id"
-        )
-        has_cursor = "result_table_options" in kwargs
-        if not has_cursor:
-            requested_batches.append(list(trace_ids))
-        if "trace-heavy-links" in trace_ids:
-            heavy_payload = "x" * 700
-            rows = [
-                make_flat_span("trace-heavy-links", "h-1", extra={"resource.custom.text": heavy_payload}),
-                make_flat_span("trace-heavy-links", "h-2", extra={"resource.custom.text": heavy_payload}),
-                make_flat_span("trace-normal", "n-1"),
-            ]
-            return make_scroll_response(rows, scroll_id="scroll-bytes")
-        if has_cursor:
-            return make_scroll_response([], scroll_id="scroll-clean")
-        return make_scroll_response([make_flat_span("trace-normal", "n-1")], scroll_id="scroll-clean")
+        trace_ids = extract_trace_ids(kwargs)
+        requested_batches.append(list(trace_ids))
+        rows = [make_flat_span("trace-g1", f"g1-{idx}") for idx in range(5)] + [
+            make_flat_span("trace-g2", f"g2-{idx}") for idx in range(5)
+        ]
+        return make_raw_response(rows)
 
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
-    stats = SpanFetchStats()
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
-    spans = handler.list_span_by_trace_ids(
-        ["trace-normal", "trace-heavy-links"], window_end_us=WINDOW_END_US, stats=stats
-    )
-
-    assert [span["trace_id"] for span in spans] == ["trace-normal"]
-    # max_bytes 按字节占比剔除 trace-heavy-links，并重查挽回 trace-normal。
-    assert requested_batches == [["trace-normal", "trace-heavy-links"], ["trace-normal"]]
-    assert stats == SpanFetchStats(requests=3, partial_batches=1, skipped_trace_ids=1)
-
-
-def test_circuit_breaker_all_heavy_traces_skipped_directly(handler: TopoHandler, mocker) -> None:
-    # 场景 1：5 个各约 7 KiB 的 Trace 合计超 32 KiB，字节占比均为 20%，全部直接跳过。
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_BYTES", 32 * 1024)
-    mocker.patch.object(handler, "HEAVY_TRACE_MIN_SPANS", 2000)
-    payload_7k = "x" * (7 * 1024)
-
-    def query_raw_bytes(**kwargs: Any) -> dict[str, Any]:
-        trace_ids = next(
-            cond["value"]
-            for cond in kwargs["query_list"][0]["conditions"]["field_list"]
-            if cond["field_name"] == "trace_id"
-        )
-        if "result_table_options" in kwargs:
-            return make_scroll_response([], scroll_id="scroll-7k")
-        rows = [make_flat_span(tid, f"{tid}-1", extra={"resource.custom.text": payload_7k}) for tid in trace_ids]
-        return make_scroll_response(rows, scroll_id="scroll-7k")
-
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw_bytes)
-    byte_stats = SpanFetchStats()
-    byte_tids = [f"trace-7k-{i}" for i in range(5)]
-    byte_spans = handler.list_span_by_trace_ids(byte_tids, window_end_us=WINDOW_END_US, stats=byte_stats)
-
-    assert byte_spans == []
-    assert byte_stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=5)
-
-    # 场景 2：5 个各 4 条 Span 的 Trace 合计触及 20 条上限，占比均为 20% 且达条数阈值，全部直接跳过。
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_BYTES", 32 * 1024 * 1024)
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 20)
-    mocker.patch.object(handler, "HEAVY_TRACE_MIN_SPANS", 2)
-
-    def query_raw_spans(**kwargs: Any) -> dict[str, Any]:
-        trace_ids = next(
-            cond["value"]
-            for cond in kwargs["query_list"][0]["conditions"]["field_list"]
-            if cond["field_name"] == "trace_id"
-        )
-        if "result_table_options" in kwargs:
-            return make_scroll_response([], scroll_id="scroll-4s")
-        rows = [make_flat_span(tid, f"{tid}-{idx}") for tid in trace_ids for idx in range(4)]
-        return make_scroll_response(rows, scroll_id="scroll-4s")
-
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw_spans)
-    span_stats = SpanFetchStats()
-    span_tids = [f"trace-4s-{i}" for i in range(5)]
-    recovered = handler.list_span_by_trace_ids(span_tids, window_end_us=WINDOW_END_US, stats=span_stats)
-
-    assert recovered == []
-    assert span_stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=5)
-
-
-def test_encoded_json_bytes_matches_compact_utf8_json_and_trips_escaped_payload(handler: TopoHandler, mocker) -> None:
-    samples: list[dict[str, Any]] = [
-        {
-            "trace_id": "trace-exact",
-            "span_id": "span-exact",
-            "start_time": 1_796_027_406_420_843,
-            "end_time": 1_796_028_006_420_842,
-            "kind": 2,
-            "ok": True,
-            "err": False,
-            "none_val": None,
-            "ratio": 0.125,
-            "text": '中文"转义\\\n\r\t\x00\x1f',
-            "nested": [{"k": [1, -9876543210123456, ""]}, {}, []],
-        },
-        {
-            "trace_id": "trace-chunked",
-            "resource.custom.text": "\n" * 70_000,
-        },
-    ]
-    for sample in samples:
-        expected = len(json.dumps(sample, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        assert encoded_json_bytes(sample) == expected
-
-    # 原始字符串长度 17 KiB（< 32 KiB），但 JSON 转义后约 34 KiB（>= 32 KiB），必须触发 max_bytes 熔断。
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_BYTES", 32 * 1024)
-    escaped_row = make_flat_span("trace-escaped", "span-escaped", extra={"resource.custom.text": "\n" * (17 * 1024)})
-    mocker.patch(
-        "apm.core.discover.base.api.unify_query.query_raw",
-        side_effect=[
-            make_scroll_response([escaped_row], scroll_id="scroll-esc"),
-            make_scroll_response([], scroll_id="scroll-esc"),
-        ],
-    )
-    stats = SpanFetchStats()
-
-    spans = handler.list_span_by_trace_ids(["trace-escaped"], window_end_us=WINDOW_END_US, stats=stats)
+    with caplog.at_level(logging.WARNING, logger="apm"):
+        spans = handler.list_span_by_trace_ids(["trace-g1", "trace-g2"], end_time=WINDOW_END_S)
 
     assert spans == []
-    assert stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=1)
+    assert requested_batches == [["trace-g1", "trace-g2"]]
+    assert handler._span_fetch_requests == 1
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 2
+    assert handler._budget_exhausted is False
+    messages = [record.getMessage() for record in caplog.records]
+    assert not any("event=span_batch_halved" in msg for msg in messages)
+    (tripped_log,) = [msg for msg in messages if "event=span_batch_tripped" in msg]
+    assert "reason=max_spans" in tripped_log
+    assert "skipped_trace_count=2 remaining_trace_count=0" in tripped_log
 
 
 def test_round_deadline_stops_isolation_queue_and_enters_fallback(
-    handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker, caplog: pytest.LogCaptureFixture
 ) -> None:
-    dt_clock = mocker.patch("apm.core.discover.base.datetime.datetime")
-    dt_clock.now.return_value = real_datetime.fromtimestamp(10_000)
     elapsed = 0.0
     mono_clock = mocker.patch("apm.core.discover.base.time")
     mono_clock.monotonic.side_effect = lambda: elapsed
 
-    redis_client = fakeredis.FakeRedis(decode_responses=True)
-    mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis_client)
-    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
-    span_query_cls = mocker.patch("apm.core.discover.base.SpanQuery")
-    span_query_cls.QUERY_MAX_LIMIT = 10000
-    span_query_cls.return_value.query_group_list.return_value = []
-    mocker.patch("apm.core.discover.base.TopoNode.touch_heartbeat", return_value=True)
-    mocker.patch("apm.core.discover.base.ThreadPool").return_value.map_ignore_exception.side_effect = lambda fn, args: [
-        fn(*item) for item in args
-    ]
-
     page_tids = [f"trace-{i:03d}" for i in range(100)]
-    scroll_requests = 0
-
-    def query_raw(**kwargs: Any) -> dict[str, Any]:
-        nonlocal elapsed, scroll_requests
-        if kwargs.get("is_search_after"):
-            if "result_table_options" not in kwargs:
-                return make_enum_response(page_tids, search_after=[page_tids[-1]])
-            return make_enum_response([], include_options=True)
-
-        scroll_requests += 1
-        elapsed += 31.0
-        trace_ids = next(
-            cond["value"]
-            for cond in kwargs["query_list"][0]["conditions"]["field_list"]
-            if cond["field_name"] == "trace_id"
-        )
-        rows = [make_flat_span(tid, f"{tid}-s1") for tid in trace_ids]
-        return make_scroll_response(rows, scroll_id="scroll-slow")
-
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
-    with caplog.at_level(logging.INFO, logger="apm"):
-        assert handler.discover() is False
-
-    # 整轮 600s 预算应在 ~20 次 31s 请求后停止隔离二分，不能演变成上百次请求。
-    assert scroll_requests <= 20
-    assert elapsed <= 620.0
-    span_query_cls.return_value.query_group_list.assert_called_once()
-    (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
-    assert "partial_batches=1" in summary
-    assert "skipped_trace_ids=100" in summary
-    assert "budget_exhausted=True" in summary
-
-
-def test_discover_enumeration_error_propagates_without_fallback_or_heartbeat(handler: TopoHandler, mocker) -> None:
-    dt_clock = mocker.patch("apm.core.discover.base.datetime.datetime")
-    dt_clock.now.return_value = real_datetime.fromtimestamp(10_000)
-    redis_client = fakeredis.FakeRedis(decode_responses=True)
-    mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis_client)
-    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
-    span_query_cls = mocker.patch("apm.core.discover.base.SpanQuery")
-    heartbeat = mocker.patch("apm.core.discover.base.TopoNode.touch_heartbeat")
-    mocker.patch(
-        "apm.core.discover.base.api.unify_query.query_raw",
-        return_value=make_enum_response([], status={"code": "ERR", "message": "enum failed"}),
-    )
-
-    with pytest.raises(RuntimeError, match="error status"):
-        handler.discover()
-
-    span_query_cls.return_value.query_group_list.assert_not_called()
-    heartbeat.assert_not_called()
-
-
-def test_circuit_breaker_uniform_overflow_halves_batch_and_recovers_all(handler: TopoHandler, mocker) -> None:
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 12)
-    mocker.patch.object(handler, "HEAVY_TRACE_MIN_SPANS", 2000)
-    mocker.patch.object(handler, "HEAVY_TRACE_MIN_RATIO", 0.25)
-
-    def query_raw(**kwargs: Any) -> dict[str, Any]:
-        trace_ids = next(
-            cond["value"]
-            for cond in kwargs["query_list"][0]["conditions"]["field_list"]
-            if cond["field_name"] == "trace_id"
-        )
-        if "result_table_options" in kwargs:
-            return make_scroll_response([], scroll_id="scroll-half")
-        rows = [make_flat_span(tid, f"{tid}-{i}") for tid in trace_ids for i in range(2)]
-        return make_scroll_response(rows, scroll_id="scroll-half")
-
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
-    stats = SpanFetchStats()
-    trace_ids = [f"trace-{i}" for i in range(6)]
-
-    spans = handler.list_span_by_trace_ids(trace_ids, window_end_us=WINDOW_END_US, stats=stats)
-
-    assert len(spans) == 12
-    assert {span["trace_id"] for span in spans} == set(trace_ids)
-    assert stats == SpanFetchStats(requests=5, partial_batches=0, skipped_trace_ids=0)
-
-
-def test_circuit_breaker_single_trace_overflow_marks_partial_and_skips(handler: TopoHandler, mocker) -> None:
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_DURATION_SECONDS", 60.0)
-    elapsed = 0.0
-    clock = mocker.patch("apm.core.discover.base.time")
-    clock.monotonic.side_effect = lambda: elapsed
-
-    def query_raw(**kwargs: Any) -> dict[str, Any]:
-        nonlocal elapsed
-        elapsed += 61.0
-        return make_scroll_response([make_flat_span("trace-only", "s-1")], scroll_id="scroll-slow")
-
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
-    stats = SpanFetchStats()
-
-    spans = handler.list_span_by_trace_ids(["trace-only"], window_end_us=WINDOW_END_US, stats=stats)
-
-    assert spans == []
-    assert stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=1)
-
-
-def test_discover_continues_next_page_after_partial_batch_failure(handler: TopoHandler, mocker) -> None:
-    clock = mocker.patch("apm.core.discover.base.datetime.datetime")
-    clock.now.return_value = real_datetime.fromtimestamp(10_000)
-    redis_client = fakeredis.FakeRedis(decode_responses=True)
-    mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis_client)
-    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
-    span_query_cls = mocker.patch("apm.core.discover.base.SpanQuery")
-    span_query_cls.QUERY_MAX_LIMIT = 10000
-    span_query_cls.return_value.query_group_list.return_value = []
-    mocker.patch("apm.core.discover.base.TopoNode.touch_heartbeat", return_value=True)
-    mocker.patch("apm.core.discover.base.ThreadPool").return_value.map_ignore_exception.side_effect = lambda fn, args: [
-        fn(*item) for item in args
-    ]
-
-    mocker.patch.object(handler, "list_trace_ids", return_value=[["trace-bad"], ["trace-ok"]])
+    left_half = page_tids[:50]
+    right_half = page_tids[50:]
+    mocker.patch.object(handler, "SPAN_PAGE_SIZE", 50)
+    mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 100)
+    queried_batches: list[tuple[list[str], int]] = []
     dispatched_batches: list[list[dict[str, Any]]] = []
 
     def fake_discover_spans(spans: list[dict[str, Any]], template: Any, is_fallback: bool = False) -> bool:
@@ -679,59 +752,170 @@ def test_discover_continues_next_page_after_partial_batch_failure(handler: TopoH
         return True
 
     mocker.patch.object(handler, "_discover_spans", side_effect=fake_discover_spans)
+
+    def query_scroll(**kwargs: Any) -> dict[str, Any]:
+        assert kwargs["start_time"] == "9400"
+        assert kwargs["end_time"] == "10000"
+        return make_scroll_response([{"trace_id": tid} for tid in page_tids], done=True)
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed
+        assert kwargs["start_time"] == "1"
+        assert kwargs["end_time"] == "10000"
+        trace_ids = extract_trace_ids(kwargs)
+        offset = kwargs["_from"]
+        limit = kwargs["limit"]
+        queried_batches.append((trace_ids, offset))
+
+        # 左半批每个 ID 1 条 Span（共 50 条 < 100 上限），右半批每个 ID 2 条 Span（共 100 条触发第二次二分）；
+        # 所有单 ID 在前缀中最多 2 条 < 20 条（20% 重 Trace 阈值），确保始终走二分降批而非重 Trace 剔除。
+        all_rows = [
+            make_flat_span(tid, f"{tid}-s{idx}") for tid in trace_ids for idx in range(1 if tid < "trace-050" else 2)
+        ]
+        page = all_rows[offset : offset + limit]
+        if trace_ids == right_half[:25]:
+            # 右半批二分后的左子批第 1 页满页耗时跨过 600s 截止线，续页前触发 round_budget，右子批不再查询。
+            elapsed = 605.0
+        else:
+            elapsed += 50.0
+        return make_raw_response(page)
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    with caplog.at_level(logging.INFO, logger="apm"):
+        assert handler.discover() is False
+
+    assert queried_batches == [
+        (page_tids, 0),
+        (page_tids, 50),
+        (left_half, 0),
+        (left_half, 50),
+        (right_half, 0),
+        (right_half, 50),
+        (right_half[:25], 0),
+    ]
+    assert len(dispatched_batches) == 1
+    assert {span["trace_id"] for span in dispatched_batches[0]} == set(left_half)
+    discover_env.span_query_cls.return_value.query_group_list.assert_called_once()
+    halved_logs = [record.getMessage() for record in caplog.records if "event=span_batch_halved" in record.getMessage()]
+    assert len(halved_logs) == 2
+    (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
+    assert "span_count=50" in summary
+    assert "partial_batches=1" in summary
+    assert "skipped_trace_ids=50" in summary
+    assert "budget_exhausted=True" in summary
+
+
+def test_discover_enumeration_error_propagates_without_fallback_or_heartbeat(
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker
+) -> None:
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=RuntimeError("uq 502 on enum"))
+
+    with pytest.raises(RuntimeError, match="uq 502 on enum"):
+        handler.discover()
+
+    discover_env.span_query_cls.return_value.query_group_list.assert_not_called()
+    discover_env.heartbeat.assert_not_called()
+
+
+def test_circuit_breaker_uniform_overflow_halves_batch_and_recovers_all(handler: TopoHandler, mocker) -> None:
+    mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 12)
+    mocker.patch.object(handler, "HEAVY_TRACE_MIN_RATIO", 0.25)
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        trace_ids = extract_trace_ids(kwargs)
+        rows = [make_flat_span(tid, f"{tid}-{i}") for tid in trace_ids for i in range(2)]
+        return make_raw_response(rows)
+
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    trace_ids = [f"trace-{i}" for i in range(6)]
+
+    spans = handler.list_span_by_trace_ids(trace_ids, end_time=WINDOW_END_S)
+
+    assert len(spans) == 12
+    assert {span["trace_id"] for span in spans} == set(trace_ids)
+    # 首批 12 条熔断后二分，左右各 6 条 < limit(2000) 均 1 次请求结束，合计 3 次请求。
+    assert handler._span_fetch_requests == 3
+    assert handler._partial_batches == 0
+    assert handler._skipped_trace_ids == 0
+    assert handler._budget_exhausted is False
+
+
+def test_circuit_breaker_single_trace_overflow_marks_partial_and_skips(
+    handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 10)
+    rows = [make_flat_span("trace-only", f"s-{idx}") for idx in range(10)]
+    mocker.patch(QUERY_RAW_TARGET, return_value=make_raw_response(rows))
+
+    with caplog.at_level(logging.WARNING, logger="apm"):
+        spans = handler.list_span_by_trace_ids(["trace-only"], end_time=WINDOW_END_S)
+
+    assert spans == []
+    assert handler._span_fetch_requests == 1
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 1
+    assert handler._budget_exhausted is False
+    (tripped_log,) = [
+        record.getMessage() for record in caplog.records if "event=span_batch_tripped" in record.getMessage()
+    ]
+    assert "reason=max_spans" in tripped_log
+    assert "skipped_trace_count=1 remaining_trace_count=0" in tripped_log
+
+
+def test_discover_continues_next_page_after_partial_batch_failure(
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker
+) -> None:
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace-bad"], ["trace-ok"])))
+    dispatched_batches: list[list[dict[str, Any]]] = []
+
+    def fake_discover_spans(spans: list[dict[str, Any]], template: Any, is_fallback: bool = False) -> bool:
+        if not is_fallback and spans:
+            dispatched_batches.append(spans)
+        return True
+
+    mocker.patch.object(handler, "_discover_spans", side_effect=fake_discover_spans)
     mocker.patch(
-        "apm.core.discover.base.api.unify_query.query_raw",
+        QUERY_RAW_TARGET,
         side_effect=[
             RuntimeError("uq timeout on page 1"),
-            make_scroll_response([make_flat_span("trace-ok", "span-ok")], scroll_id="scroll-ok"),
-            make_scroll_response([], scroll_id="scroll-ok"),
+            make_raw_response([make_flat_span("trace-ok", "span-ok")]),
         ],
     )
 
     assert handler.discover() is False
     assert len(dispatched_batches) == 1
     assert [span["span_id"] for span in dispatched_batches[0]] == ["span-ok"]
-    span_query_cls.return_value.query_group_list.assert_called_once()
+    discover_env.span_query_cls.return_value.query_group_list.assert_called_once()
 
 
 def test_discover_returns_false_when_enumeration_budget_exhausted_and_keeps_fallback_checkpoint(
-    handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker, caplog: pytest.LogCaptureFixture
 ) -> None:
-    dt_clock = mocker.patch("apm.core.discover.base.datetime.datetime")
-    dt_clock.now.return_value = real_datetime.fromtimestamp(10_000)
+    mocker.patch.object(handler, "TRACE_ID_SCAN_PAGE_SIZE", 1)
+    mocker.patch.object(handler, "PER_ROUND_TRACE_ID_MAX_SIZE", 1)
     elapsed = 0.0
     mono_clock = mocker.patch("apm.core.discover.base.time")
     mono_clock.monotonic.side_effect = lambda: elapsed
 
-    redis_client = fakeredis.FakeRedis(decode_responses=True)
-    mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis_client)
-    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
-    span_query_cls = mocker.patch("apm.core.discover.base.SpanQuery")
-    span_query_cls.QUERY_MAX_LIMIT = 10000
-    span_query_cls.return_value.query_group_list.return_value = []
-    mocker.patch("apm.core.discover.base.TopoNode.touch_heartbeat", return_value=True)
-    mocker.patch("apm.core.discover.base.ThreadPool").return_value.map_ignore_exception.side_effect = lambda fn, args: [
-        fn(*item) for item in args
-    ]
-
     enum_call = 0
 
-    def query_raw(**kwargs: Any) -> dict[str, Any]:
+    def query_scroll(**_kwargs: Any) -> dict[str, Any]:
         nonlocal elapsed, enum_call
-        if kwargs.get("is_search_after"):
-            enum_call += 1
-            if enum_call == 1:
-                return make_enum_response(["trace-a"], search_after=["trace-a"])
-            # 第 2 页枚举耗时 20 s 后跨过 600 s 截止线，返回含 trace-b 的非空页被丢弃。
-            elapsed += 20.0
-            return make_enum_response(["trace-b"], search_after=["trace-b"])
+        enum_call += 1
+        if enum_call == 1:
+            return make_scroll_response([{"trace_id": "trace-a"}], done=False)
+        # 第 2 页枚举耗时 20 s 后跨过 600 s 截止线，返回含 trace-b 的非空页被丢弃。
+        elapsed += 20.0
+        return make_scroll_response([{"trace_id": "trace-b"}], done=False)
 
-        if "result_table_options" in kwargs:
-            elapsed = 590.0
-            return make_scroll_response([], scroll_id="scroll-a")
-        return make_scroll_response([make_flat_span("trace-a", "span-a")], scroll_id="scroll-a")
+    def query_raw(**_kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed
+        elapsed = 590.0
+        return make_raw_response([make_flat_span("trace-a", "span-a")])
 
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
     cache = ApmCacheHandler()
     check_key = cache.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, handler.bk_biz_id, handler.app_name)
 
@@ -739,101 +923,136 @@ def test_discover_returns_false_when_enumeration_budget_exhausted_and_keeps_fall
         assert handler.discover() is False
 
     # 兜底检查点仍按原契约推进，任务返回 False（status=partial）且日志标记 budget_exhausted=True。
-    assert redis_client.get(check_key) == "10000"
+    assert discover_env.redis_client.get(check_key) == "10000"
     (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
+    assert "budget_exhausted=True" in summary
+
+
+def test_last_slice_buffered_tail_batch_at_round_deadline_marks_budget_exhausted(
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    handler.TRACE_ID_SCAN_SLICES = 5
+    elapsed = 0.0
+    mono_clock = mocker.patch("apm.core.discover.base.time")
+    mono_clock.monotonic.side_effect = lambda: elapsed
+
+    first_batch_ids = [f"last-{i:03d}" for i in range(100)]
+    scroll_calls = 0
+
+    def query_scroll(**_kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed, scroll_calls
+        scroll_calls += 1
+        # 前 4 个切片均为空页立即结束。
+        if scroll_calls <= 4:
+            return make_scroll_response([], done=True)
+        # 末片第 1 页下发满 100 个 ID（sample_sent=True）。
+        if scroll_calls == 5:
+            return make_scroll_response([{"trace_id": tid} for tid in first_batch_ids], done=False)
+        # 末片第 2 页仅新增 1 个 ID，不足 100 被暂存到 batch。
+        if scroll_calls == 6:
+            return make_scroll_response([{"trace_id": "last-tail"}], done=False)
+        # 末片第 3 页返回空页 done=True，且耗时恰好抵达整轮 round_deadline。
+        elapsed = float(handler.ROUND_BUDGET_SECONDS)
+        return make_scroll_response([], done=True)
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        trace_ids = extract_trace_ids(kwargs)
+        return make_raw_response([make_flat_span(tid, f"{tid}-s1") for tid in trace_ids])
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    mocked_raw = mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+
+    with caplog.at_level(logging.INFO, logger="apm"):
+        assert handler.discover() is False
+
+    # 缓存尾批因到达 round_deadline 未被下发，但必须标记 budget_exhausted=True 并返回部分失败。
+    mocked_raw.assert_called_once()
+    (summary,) = [record.getMessage() for record in caplog.records if "event=summary" in record.getMessage()]
+    assert "trace_count=100" in summary
+    assert "trace_scan_hits=101" in summary
     assert "budget_exhausted=True" in summary
 
 
 def test_list_trace_ids_checks_round_deadline_before_first_request(handler: TopoHandler, mocker) -> None:
     clock = mocker.patch("apm.core.discover.base.time")
     clock.monotonic.return_value = 601.0
-    query_raw = mocker.patch("apm.core.discover.base.api.unify_query.query_raw")
+    query_scroll = mocker.patch(QUERY_RAW_SCROLL_TARGET)
     stats = TracePageStats()
 
-    pages = list(handler.list_trace_ids(stats, window_end_us=WINDOW_END_US, round_deadline=600.0))
+    pages = list(handler.list_trace_ids(stats, end_time=WINDOW_END_S, round_deadline=600.0))
 
     assert pages == []
-    query_raw.assert_not_called()
-    assert stats == TracePageStats(requests=0, query_duration_s=0.0, budget_exhausted=True)
+    query_scroll.assert_not_called()
+    assert stats == TracePageStats(budget_exhausted=True)
 
 
-def test_scroll_span_batch_checks_batch_deadline_before_continuation_request(handler: TopoHandler, mocker) -> None:
-    mocker.patch.object(handler, "SPAN_BATCH_MAX_DURATION_SECONDS", 60.0)
-    elapsed = 0.0
+def test_fetch_span_batch_checks_round_deadline_before_continuation_page(handler: TopoHandler, mocker) -> None:
+    mocker.patch.object(handler, "SPAN_PAGE_SIZE", 1)
+    elapsed = 596.0
     clock = mocker.patch("apm.core.discover.base.time")
     clock.monotonic.side_effect = lambda: elapsed
 
     def query_raw(**kwargs: Any) -> dict[str, Any]:
         nonlocal elapsed
-        elapsed += 31.0
-        if "result_table_options" in kwargs:
-            return make_scroll_response([], scroll_id="scroll-slow-restore")
-        return make_scroll_response([make_flat_span("trace-only", "s-1")], scroll_id="scroll-slow-restore")
+        elapsed += 5.0
+        return make_raw_response([make_flat_span("trace-only", "s-1")])
 
-    original_restore = handler._compile_raw_query
+    mocked_query = mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
-    def slow_restore_compile(query_builder: Any) -> tuple[Any, list[dict[str, Any]]]:
-        data_source, query_list = original_restore(query_builder)
-        raw_process = data_source.process_unify_query_log
+    # 第 1 页满页返回且越过 600.0 s 截止线，续页前必须拦截为 round_budget 并标记预算耗尽。
+    spans = handler.list_span_by_trace_ids(["trace-only"], end_time=WINDOW_END_S, round_deadline=600.0)
 
-        def slow_process(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            nonlocal elapsed
-            elapsed += 31.0
-            return raw_process(records)
-
-        data_source.process_unify_query_log = slow_process
-        return data_source, query_list
-
-    mocker.patch("apm.core.discover.base.api.unify_query.query_raw", side_effect=query_raw)
-    mocker.patch.object(handler, "_compile_raw_query", side_effect=slow_restore_compile)
-    stats = SpanFetchStats()
-
-    # 第 1 页请求 31 s + 字段还原 31 s = 62 s >= 60 s，必须在发起第 2 页前熔断，不发出空尾页请求。
-    spans = handler.list_span_by_trace_ids(["trace-only"], window_end_us=WINDOW_END_US, stats=stats)
-
+    mocked_query.assert_called_once()
     assert spans == []
-    assert stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=1)
+    assert handler._span_fetch_requests == 1
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 1
+    assert handler._budget_exhausted is True
 
 
-@pytest.mark.parametrize(
-    "initial_time,compile_seconds,round_deadline,expected_reason",
-    [(599.0, 2.0, 600.0, "round_budget"), (0.0, 61.0, None, "max_duration")],
-)
-def test_scroll_span_batch_checks_deadlines_before_first_request(
-    handler: TopoHandler,
-    mocker,
-    initial_time: float,
-    compile_seconds: float,
-    round_deadline: float | None,
-    expected_reason: str,
+@pytest.mark.parametrize("page_mode", ["short", "empty"])
+def test_fetch_span_batch_completed_short_or_empty_page_at_round_deadline_completes_cleanly(
+    handler: TopoHandler, mocker, page_mode: str
 ) -> None:
-    elapsed: float = initial_time
+    mocker.patch.object(handler, "SPAN_PAGE_SIZE", 2 if page_mode == "short" else 1)
+    elapsed = 596.0
     clock = mocker.patch("apm.core.discover.base.time")
     clock.monotonic.side_effect = lambda: elapsed
-    original_compile = handler._compile_raw_query
 
-    def slow_compile(query_builder: Any) -> tuple[Any, list[dict[str, Any]]]:
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
         nonlocal elapsed
-        result = original_compile(query_builder)
-        elapsed += compile_seconds
-        return result
+        if kwargs["_from"] == 0:
+            if page_mode == "short":
+                elapsed = 601.0
+            return make_raw_response([make_flat_span("trace-only", "s-1")])
+        elapsed = 601.0
+        return make_raw_response([])
 
-    mocker.patch.object(handler, "_compile_raw_query", side_effect=slow_compile)
-    query_raw = mocker.patch("apm.core.discover.base.api.unify_query.query_raw")
-    stats = SpanFetchStats()
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
-    result = handler._scroll_span_batch(
-        ["trace-a"],
-        retention_start_us=WINDOW_END_US - 86_400_000_000,
-        window_end_us=WINDOW_END_US,
-        keep_columns=["trace_id", "span_id"],
-        stats=stats,
-        round_deadline=round_deadline,
-    )
+    recovered = handler.list_span_by_trace_ids(["trace-only"], end_time=WINDOW_END_S, round_deadline=600.0)
+    assert [span["span_id"] for span in recovered] == ["s-1"]
+    assert handler._budget_exhausted is False
+
+
+@pytest.mark.parametrize("current_time", [600.0, 601.0])
+def test_list_span_by_trace_ids_checks_round_deadline_before_first_request(
+    handler: TopoHandler,
+    mocker,
+    current_time: float,
+) -> None:
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.monotonic.return_value = current_time
+    query_raw = mocker.patch(QUERY_RAW_TARGET)
+
+    spans = handler.list_span_by_trace_ids(["trace-a"], end_time=WINDOW_END_S, round_deadline=600.0)
 
     query_raw.assert_not_called()
-    assert stats.requests == 0
-    assert result.trip_reason == expected_reason
+    assert spans == []
+    assert handler._span_fetch_requests == 0
+    assert handler._partial_batches == 1
+    assert handler._skipped_trace_ids == 1
+    assert handler._budget_exhausted is True
 
 
 @pytest.mark.parametrize(

@@ -2128,3 +2128,46 @@ class TestBkApmTraceDataSource:
         records = data_source.process_unify_query_log([{"trace_id": "trace-1"}])
 
         assert records == [{"trace_id": "trace-1"}]
+
+    def test_query_log_pads_missing_object_roots_and_converts_time_range(self, mock_get_es_data):
+        select = ["trace_id", "span_id", "resource", "status", "attributes.http.method"]
+        data_source = BkApmTraceDataSource(
+            bk_biz_id=2,
+            table="2_bkapm.trace_demo",
+            time_field="end_time",
+            select=select,
+            order_by=["end_time desc"],
+        )
+        mock_get_es_data.return_value = {
+            "hits": {
+                "total": {"value": 1, "relation": "eq"},
+                "hits": [
+                    {
+                        "_source": {
+                            "trace_id": "trace-1",
+                            "span_id": "span-1",
+                            "resource": {"service.name": "collector"},
+                            "status": {"code": 0},
+                            "end_time": 1614334810000,
+                        }
+                    }
+                ],
+            }
+        }
+
+        records, total = data_source.query_log(start_time=1614334800, end_time=1614334860, limit=1)
+
+        must_filters = mock_get_es_data.call_args[1]["query_body"]["query"]["bool"]["filter"]["bool"]["must"]
+        assert {"range": {"end_time": {"gte": 1614334800000}}} in must_filters
+        assert {"range": {"end_time": {"lt": 1614334860000}}} in must_filters
+        assert total == 1
+        assert records == [
+            {
+                "trace_id": "trace-1",
+                "span_id": "span-1",
+                "resource": {"service.name": "collector"},
+                "status": {"code": 0},
+                "end_time": 1614334810000,
+                "attributes": {},
+            }
+        ]

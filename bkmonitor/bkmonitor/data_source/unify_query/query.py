@@ -68,6 +68,7 @@ class UnifyQuery:
         promql_multi_expression: bool = False,
     ):
         self.is_partial = False
+        self.is_scroll_done: bool = True
         self.functions = [] if functions is None else functions
         self.query_output_config = query_output_config
         # 不传业务指标时传 0，为 None 时查询所有业务
@@ -701,7 +702,11 @@ class UnifyQuery:
         time_alignment: bool = True,
         is_es_batch: bool = False,
         exact_total: bool = False,
+        is_scroll: bool = False,
+        clear_cache: bool = False,
     ) -> tuple[list[dict], int | None]:
+        if is_scroll and exact_total:
+            raise ValueError("scroll query does not support exact_total")
         params: dict[str, Any] = self.get_unify_query_params(start_time, end_time, time_alignment, order_by)
         if not params["query_list"]:
             return [], 0 if not exact_total else None
@@ -715,6 +720,8 @@ class UnifyQuery:
         params["timezone"] = timezone.get_current_timezone_name()
         if is_es_batch:
             params["is_es_batch"] = True
+        if is_scroll and clear_cache:
+            params["clear_cache"] = True
 
         metric_merge = params.get("metric_merge")
         if exact_total:
@@ -722,14 +729,16 @@ class UnifyQuery:
             params["query_list"][0]["exact_total"] = True
             params.pop("metric_merge", None)
 
+        api_name: str = "query_raw_with_scroll" if is_scroll else "query_raw"
+        query_api = api.unify_query.query_raw_with_scroll if is_scroll else api.unify_query.query_raw
         params_json: str = json.dumps(params)
         logger.info("UNIFY_QUERY: %s", params_json)
         with tracer.start_as_current_span("unify_query") as span:
             span.set_attribute("bk.system", "unify_query")
-            span.set_attribute("bk.unify_query.api", "query_raw")
+            span.set_attribute("bk.unify_query.api", api_name)
             span.set_attribute("bk.unify_query.statement", params_json)
             try:
-                data = api.unify_query.query_raw(**params)
+                data = query_api(**params)
             except BKAPIError as e:
                 if not exact_total:
                     raise
@@ -753,6 +762,8 @@ class UnifyQuery:
                 data = api.unify_query.query_raw(**params)
             records: list[dict[str, Any]] = self.process_unify_query_log(params, data)
             records = self.process_log_by_datasource(records)
+        if is_scroll:
+            self.is_scroll_done = bool(data.get("done"))
         total = None
         if data.get("total_exact") is True and type(data.get("total")) is int and data["total"] >= 0:
             total = data["total"]
@@ -1069,8 +1080,11 @@ class UnifyQuery:
         is_es_batch: bool = False,
         *args,
         exact_total: bool = False,
+        is_scroll: bool = False,
+        clear_cache: bool = False,
         **kwargs,
     ) -> tuple[list[dict[str, Any]], int | None]:
+        self.is_scroll_done = True
         if not self.data_sources:
             return [], 0
 
@@ -1091,6 +1105,8 @@ class UnifyQuery:
                         time_alignment=kwargs.get("time_alignment", True),
                         is_es_batch=is_es_batch,
                         exact_total=exact_total,
+                        is_scroll=is_scroll,
+                        clear_cache=clear_cache,
                     )
             except Exception as e:
                 exc = e

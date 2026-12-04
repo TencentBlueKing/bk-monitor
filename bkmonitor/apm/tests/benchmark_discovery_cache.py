@@ -10,7 +10,7 @@ import ast
 import copy
 import hashlib
 import importlib
-import itertools
+import inspect
 import json
 import logging
 import os
@@ -125,7 +125,7 @@ def baseline_method(revision, cls, name):
         next(node for node in definition.body if isinstance(node, ast.FunctionDef) and node.name == name)
     )
     tree = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
-    namespace = {**vars(module), "itertools": itertools, "divide_biscuit": divide_biscuit}
+    namespace = {**vars(module), "divide_biscuit": divide_biscuit}
     exec(compile(tree, f"baseline:{relative}:{name}", "exec"), namespace)
     return namespace[name]
 
@@ -137,17 +137,18 @@ def original_implementation(revision):
         for name in ("discover", "_discover_spans", "_discover_handle", "calculate_round_count")
     }
     original_refresh = baseline_method(revision, CachedDiscoverMixin, "handle_cache_refresh_after_create")
+    has_remain_data = "remain_data" in inspect.signature(original_refresh).parameters
 
     def refresh(self, *args, **kwargs):
-        # The new call sites pass the shared mapping; the old method did not use it.
-        kwargs.pop("remain_data", None)
+        # Older revisions did not accept the shared mapping parameter.
+        if not has_remain_data:
+            kwargs.pop("remain_data", None)
         return original_refresh(self, *args, **kwargs)
 
     with ExitStack() as stack:
         stack.enter_context(
             mock.patch.object(TopoHandler, "_get_trace_task_splits", return_value=(10000, 1, "table"), create=True)
         )
-        stack.enter_context(mock.patch.object(TopoHandler, "PER_ROUND_TRACE_ID_MAX_SIZE", 100, create=True))
         for name, method in methods.items():
             stack.enter_context(mock.patch.object(TopoHandler, name, method, create=True))
         stack.enter_context(mock.patch.object(CachedDiscoverMixin, "handle_cache_refresh_after_create", refresh))
