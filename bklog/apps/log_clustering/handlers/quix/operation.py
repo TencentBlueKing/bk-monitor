@@ -40,6 +40,7 @@ from apps.log_clustering.exceptions import (
     QuixClusteringParamsInvalidException,
 )
 from apps.log_clustering.handlers.quix.adapter import build_binding, build_store_targets
+from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
@@ -100,11 +101,13 @@ class QuixClusteringOperationRunner:
             "confirm_model_parameters",
         ],
         # Databus 恢复原存储绑定后即可停 Worker，允许放弃尚未处理的聚类积压。
+        # 告警与订阅在原存储恢复后清理，关闭失败时不会出现告警已删但仍在聚类。
         ClusteringOperationTypeEnum.DISABLE.value: [
             "disable_clustering",
             "clear_local_clustering",
             "detach",
             "wait_detached",
+            "clear_alert_subscriptions",
             "stop_completed",
         ],
         # 复用原任务、Topic、消费组和运行态模型，继续原消费位置
@@ -536,6 +539,10 @@ class QuixClusteringOperationRunner:
             return True
         status = TransferApi.get_log_clustering_status(self._metadata_params())
         return not status.get("errors") and bool(status.get("detached"))
+
+    def _step_clear_alert_subscriptions(self) -> bool:
+        ClusteringAlertCleaner(self.runtime.index_set_id).run()
+        return True
 
     def _step_stop_completed(self) -> bool:
         if not self.runtime.bkfara_task_id:
