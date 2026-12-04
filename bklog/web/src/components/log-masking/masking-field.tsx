@@ -28,6 +28,7 @@ import { Component, Emit, Prop, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { Dialog, Tag, Input, Switcher, Table, TableColumn, Button, Popover, Sideslider } from 'bk-magic-vue';
+import { get } from 'lodash-es';
 import VueDraggable from 'vuedraggable';
 
 import $http from '../../api';
@@ -824,12 +825,13 @@ export default class MaskingField extends tsc<IProps> {
         const { newObject } = getFlatObjValues(item);
         return newObject;
       });
-      this.fieldOriginValueList = (flatJsonParseList as any).reduce((pre, cur) => {
+      this.fieldOriginValueList = (flatJsonParseList as any).reduce((pre, cur, sampleIndex) => {
         for (const [fieldKey, fieldVal] of Object.entries(cur)) {
           if (!pre[fieldKey]) {
             pre[fieldKey] = [];
           }
-          pre[fieldKey].push(fieldVal ?? '');
+          // 保留采样下标，避免缺字段时后续原值前移。
+          pre[fieldKey][sampleIndex] = fieldVal ?? '';
         }
         return pre;
       }, {});
@@ -1027,7 +1029,7 @@ export default class MaskingField extends tsc<IProps> {
         this.previewLoadingField = fieldItem.field_name;
         const previewList = await this.getConfigPreview([fieldItem]);
         const fieldPreview = previewList[fieldItem.field_name];
-        const preview = this.getFieldPreview(fieldItem.field_name, fieldPreview);
+        const preview = this.getFieldPreview(fieldItem, fieldPreview);
         this.tableValueChange(fieldItem, (fItem: IFieldItem) => {
           fItem.preview = preview;
         });
@@ -1055,7 +1057,7 @@ export default class MaskingField extends tsc<IProps> {
     for (const cItem of list) {
       for (const field of cItem.fieldList) {
         const fieldPreview = previewVal[field.field_name];
-        const preview = this.getFieldPreview(field.field_name, fieldPreview);
+        const preview = this.getFieldPreview(field, fieldPreview);
         field.preview = preview;
       }
     }
@@ -1063,29 +1065,33 @@ export default class MaskingField extends tsc<IProps> {
 
   /**
    * @desc: 获取字段预览
-   * @param {String} fieldName 字段名
+   * @param {IFieldItem} fieldItem 当前字段数据
    * @param {Array} previewResult 接口返回的预览值
    * @returns {Array}
    */
-  getFieldPreview(fieldName = '', previewResult = []) {
-    if (!previewResult.length) {
+  getFieldPreview(fieldItem: IFieldItem, previewResult = []) {
+    const { field_name: fieldName, field_type: fieldType } = fieldItem;
+    if (!previewResult.length || !this.jsonParseList.length || !fieldName) {
       return [];
     }
-    if (!(this.jsonParseList.length && fieldName)) {
-      return [];
-    }
-    if (!this.fieldOriginValueList[fieldName]) {
-      return [];
-    }
+    const originValues =
+      fieldType === 'flattened'
+        ? this.jsonParseList.map(log => get(log, fieldName))
+        : this.fieldOriginValueList[fieldName];
     const previewList: Record<string, any>[] = [];
-    const filterResult = previewResult.filter(item => item !== null);
-    this.fieldOriginValueList[fieldName].forEach((item, index) => {
-      const maskingValue = filterResult[index] ?? '';
-      const origin = typeof item === 'object' ? JSON.stringify(item) : String(item);
-      previewList[index] = {
+    originValues?.forEach((item, sampleIndex) => {
+      if (item === undefined) {
+        return;
+      }
+      const maskingValue = previewResult[sampleIndex] ?? '';
+      const origin = item !== null && typeof item === 'object' ? JSON.stringify(item) : String(item ?? '');
+      if (origin === '' && maskingValue === '') {
+        return;
+      }
+      previewList.push({
         origin,
         afterMasking: maskingValue,
-      };
+      });
     });
     return previewList;
   }
@@ -1258,7 +1264,10 @@ export default class MaskingField extends tsc<IProps> {
     // 新增规则直接回填采样和字段
     this.addRuleFieldValue = {
       field: fieldItem.field_name,
-      fieldLog: this.fieldOriginValueList[fieldItem.field_name]?.find((item: any) => Boolean(String(item))) ?? '',
+      fieldLog:
+        this.fieldOriginValueList[fieldItem.field_name]?.find(
+          (item: any) => item !== undefined && Boolean(String(item)),
+        ) ?? '',
     };
     this.currentOperateField = fieldItem; // 当前添加更多规则的字段
     this.defaultSelectRuleList = fieldItem.rules.map(item => item.rule_id);

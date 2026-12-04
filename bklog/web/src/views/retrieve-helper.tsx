@@ -248,7 +248,7 @@ class RetrieveHelper extends RetrieveBase {
 
   isMatchedGroup(group, fieldValue, isGradeMatchValue) {
     if (isGradeMatchValue) {
-      return group.fieldValue?.includes(fieldValue) ?? false;
+      return group.fieldValue?.includes(String(fieldValue)) ?? false;
     }
 
     const regExp = this.getRegExp(group.regExp);
@@ -329,7 +329,7 @@ class RetrieveHelper extends RetrieveBase {
 
     const fieldValue = parseTableRowData(field, options.field, options.fieldType);
 
-    if (options.type === 'custom' && fieldValue) {
+    if (options.type === 'custom' && fieldValue !== null && fieldValue !== undefined) {
       const target = this.convertToMatchableString(fieldValue);
 
       if (!target) {

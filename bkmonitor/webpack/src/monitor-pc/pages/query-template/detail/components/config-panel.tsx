@@ -35,21 +35,19 @@ import VariablesManage from '../../variables/variables-manage/variables-manage';
 import './config-panel.scss';
 
 interface ConfigPanelProps {
+  spaceNames: Record<number, string>;
   templateInfo: any;
 }
 @Component
 export default class ConfigPanel extends tsc<ConfigPanelProps> {
   @Prop({ type: Object, default: () => ({}) }) templateInfo: any;
+  @Prop({ type: Object, required: true }) spaceNames: Record<number, string>;
 
   getSpaceScopeName() {
     if (!this.templateInfo?.space_scope?.length) {
       return this.$t('全业务可见');
     }
-    const bizIdMap = this.$store.getters.bizIdMap;
-    return this.templateInfo?.space_scope
-      ?.map(bizId => bizIdMap.get(bizId)?.name)
-      ?.filter(Boolean)
-      ?.join(',');
+    return this.templateInfo.space_scope.map(id => this.spaceNames[id] || id).join(',');
   }
 
   render() {

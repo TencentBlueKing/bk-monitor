@@ -1,0 +1,814 @@
+paths:
+  /mcp/list_metric_collector_plugins/:
+    get:
+      operationId: list_metric_collector_plugins
+      description: 'List metric collector plugins visible to a business (public plugins + business plugins) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件与本业务插件），作为发现入口。'
+      tags:
+      - metric_collector_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: search_key
+        schema:
+          type: string
+        required: false
+        description: Filter by plugin_id, display name, or user substring. 按插件 ID、展示名或负责人模糊筛选。
+      - in: query
+        name: plugin_type
+        schema:
+          type: string
+          enum:
+          - Exporter
+          - Script
+          - JMX
+          - DataDog
+          - Pushgateway
+          - Built-In
+          - Process
+          - SNMP
+          - K8S
+        required: false
+        description: Filter by plugin type. 按插件类型筛选。
+      - in: query
+        name: labels
+        schema:
+          type: string
+        required: false
+        description: Comma-separated secondary category labels. 逗号分隔的二级分类标签。
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - release
+          - debug
+          default: release
+        required: false
+        description: Plugin stage filter, defaults to release. 插件发布状态，默认 release。
+      - in: query
+        name: page
+        schema:
+          type: integer
+          default: 1
+          minimum: 1
+        required: false
+        description: Page number, starting at 1. 页码，从 1 开始。
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          default: 20
+          minimum: 1
+          maximum: 100
+        required: false
+        description: Page size, up to 100. 每页条数，最大 100。
+      responses:
+        '200':
+          description: Standard response envelope containing paginated collector plugins.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/metric_collector_mcp/list_plugins/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_metric_collector_plugin/:
+    get:
+      operationId: get_metric_collector_plugin
+      description: 'Get full plugin definition including config_json parameter schema, metric_json, label and remote collection support. Always call this before create_metric_collector to construct valid params. 获取指标采集插件详情及 config_json 参数模板，新建采集配置前必须先读取。'
+      tags:
+      - metric_collector_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: plugin_id
+        schema:
+          type: string
+          maxLength: 64
+        required: true
+        description: Plugin ID from list_metric_collector_plugins. 采集插件 ID。
+      responses:
+        '200':
+          description: Standard response envelope containing plugin details and parameter schema.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/metric_collector_mcp/get_plugin/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/list_metric_collectors/:
+    post:
+      operationId: list_metric_collectors
+      description: 'List metric collection configurations in a business with pagination and filters (excluding Log/SNMP_Trap). Defaults to cached DB status; set refresh_status=true only when needed. 分页查询业务下的指标采集配置列表与状态摘要。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                search:
+                  type: string
+                  description: Fuzzy filter matching config ID, name, or plugin_id. 按配置 ID、名称或插件 ID 模糊筛选。
+                collect_type:
+                  type: string
+                  enum:
+                  - Exporter
+                  - Script
+                  - JMX
+                  - DataDog
+                  - Pushgateway
+                  - Built-In
+                  - Process
+                  - SNMP
+                  - K8S
+                  description: Filter by collection type. 按采集方式筛选。
+                plugin_id:
+                  type: string
+                  description: Filter by plugin_id substring. 按插件 ID 模糊筛选。
+                status:
+                  type: string
+                  description: Filter by operation result/status. 按运行状态筛选。
+                order:
+                  type: string
+                  default: -update_time
+                  description: Sort field (id, name, collect_type, plugin_id, create_time, update_time; prefix with - for descending). 排序字段，默认 -update_time。
+                refresh_status:
+                  type: boolean
+                  default: false
+                  description: Refresh live NodeMan statistics; defaults to false. 是否实时刷新节点管理状态，默认 false。
+                page:
+                  type: integer
+                  default: 1
+                  minimum: 1
+                  description: Page number, starting at 1. 页码，从 1 开始。
+                page_size:
+                  type: integer
+                  default: 20
+                  minimum: 1
+                  maximum: 100
+                  description: Page size, up to 100. 每页条数，最大 100。
+      responses:
+        '200':
+          description: Standard response envelope containing paginated metric collectors.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/list_collectors/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_metric_collector/:
+    get:
+      operationId: get_metric_collector
+      description: 'Get full configuration of a metric collector including params, target_nodes, target_object_type, target_node_type, deployment_id and plugin info. Read this before update_metric_collector. 获取单个指标采集配置的完整参数、目标与部署版本信息。'
+      tags:
+      - metric_collector_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: id
+        schema:
+          type: integer
+          minimum: 1
+        required: true
+        description: Collection configuration ID from list_metric_collectors. 采集配置 ID。
+      - in: query
+        name: resolve_target
+        schema:
+          type: boolean
+          default: false
+        required: false
+        description: Resolve target node details via CMDB; defaults to false. 是否解析 CMDB 目标详情，默认 false。
+      - in: query
+        name: with_agent_status
+        schema:
+          type: boolean
+          default: false
+        required: false
+        description: Query agent status when resolve_target=true; defaults to false. 是否同时查询 Agent 状态，默认 false。
+      responses:
+        '200':
+          description: Standard response envelope containing collector detail.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/metric_collector_mcp/get_collector/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_metric_collector_status/:
+    get:
+      operationId: get_metric_collector_status
+      description: 'Query live NodeMan deployment and instance status for a metric collector, including instance_id and task_id for failed targets. 实时查询指标采集配置的下发状态与各实例明细。'
+      tags:
+      - metric_collector_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: id
+        schema:
+          type: integer
+          minimum: 1
+        required: true
+        description: Collection configuration ID. 采集配置 ID。
+      - in: query
+        name: diff
+        schema:
+          type: boolean
+          default: false
+        required: false
+        description: Return only changed targets when true; defaults to false. 是否仅返回差异目标，默认 false。
+      responses:
+        '200':
+          description: Standard response envelope containing deployment status details.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/metric_collector_mcp/get_collector_status/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_metric_collector_log/:
+    get:
+      operationId: get_metric_collector_log
+      description: 'Get step-by-step NodeMan deployment log for a single host/instance of a metric collector. Use instance_id and task_id from get_metric_collector_status. 查询单个主机/实例的采集下发详细日志，用于排障。'
+      tags:
+      - metric_collector_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: id
+        schema:
+          type: integer
+          minimum: 1
+        required: true
+        description: Collection configuration ID. 采集配置 ID。
+      - in: query
+        name: instance_id
+        schema:
+          type: string
+        required: true
+        description: Target instance ID from get_metric_collector_status. 目标实例 ID。
+      - in: query
+        name: task_id
+        schema:
+          type: integer
+          minimum: 1
+        required: true
+        description: NodeMan task ID from get_metric_collector_status. 节点管理任务 ID。
+      responses:
+        '200':
+          description: Standard response envelope containing deployment step logs.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/metric_collector_mcp/get_collector_log/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/create_metric_collector/:
+    post:
+      operationId: create_metric_collector
+      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json with get_metric_collector_plugin first. Does not support Log or SNMP_Trap. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取插件参数模板。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - name
+              - collect_type
+              - plugin_id
+              - target_object_type
+              - target_node_type
+              - target_nodes
+              - params
+              - label
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Collection configuration display name. 采集配置名称。
+                collect_type:
+                  type: string
+                  enum:
+                  - Exporter
+                  - Script
+                  - JMX
+                  - DataDog
+                  - Pushgateway
+                  - Built-In
+                  - Process
+                  - SNMP
+                  - K8S
+                  description: Collection type matching the selected plugin. 采集方式，必须与所选插件类型一致。
+                plugin_id:
+                  type: string
+                  maxLength: 64
+                  description: Plugin ID from list_metric_collector_plugins. 采集插件 ID。
+                target_object_type:
+                  type: string
+                  enum:
+                  - HOST
+                  - SERVICE
+                  - CLUSTER
+                  description: Target object type. 采集对象类型。
+                target_node_type:
+                  type: string
+                  enum:
+                  - TOPO
+                  - INSTANCE
+                  - SERVICE_TEMPLATE
+                  - SET_TEMPLATE
+                  - CLUSTER
+                  - DYNAMIC_GROUP
+                  description: Target selector node type. 采集目标类型。
+                target_nodes:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                  description: Target nodes matching target_object_type and target_node_type (e.g. bk_host_id or bk_inst_id+bk_obj_id or bcs_cluster_id). 采集目标节点列表。
+                params:
+                  type: object
+                  additionalProperties: true
+                  description: Collector and plugin parameters matching get_metric_collector_plugin config_json. 采集参数（含 collector 与 plugin 块）。
+                label:
+                  type: string
+                  maxLength: 64
+                  description: Secondary category label (usually from plugin detail). 二级分类标签。
+                remote_collecting_host:
+                  type: object
+                  nullable: true
+                  additionalProperties: true
+                  description: Optional remote collecting host config when plugin supports remote collection. 可选远程采集主机配置。
+                metric_relabel_configs:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                  description: Optional Prometheus metric_relabel_configs rules. 可选指标 relabel 规则列表。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing created collector id and deployment info.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/create_collector/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/update_metric_collector/:
+    post:
+      operationId: update_metric_collector
+      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - id
+              - name
+              - collect_type
+              - plugin_id
+              - target_object_type
+              - target_node_type
+              - target_nodes
+              - params
+              - label
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                id:
+                  type: integer
+                  minimum: 1
+                  description: Existing collection configuration ID from list_metric_collectors. 已有采集配置 ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Collection configuration display name. 采集配置名称。
+                collect_type:
+                  type: string
+                  enum:
+                  - Exporter
+                  - Script
+                  - JMX
+                  - DataDog
+                  - Pushgateway
+                  - Built-In
+                  - Process
+                  - SNMP
+                  - K8S
+                  description: Existing collection type (cannot be changed). 原采集方式（不可修改）。
+                plugin_id:
+                  type: string
+                  maxLength: 64
+                  description: Existing plugin ID (cannot be changed). 原插件 ID（不可修改）。
+                target_object_type:
+                  type: string
+                  enum:
+                  - HOST
+                  - SERVICE
+                  - CLUSTER
+                  description: Target object type. 采集对象类型。
+                target_node_type:
+                  type: string
+                  enum:
+                  - TOPO
+                  - INSTANCE
+                  - SERVICE_TEMPLATE
+                  - SET_TEMPLATE
+                  - CLUSTER
+                  - DYNAMIC_GROUP
+                  description: Target selector node type. 采集目标类型。
+                target_nodes:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                  description: Target nodes list. 采集目标节点列表。
+                params:
+                  type: object
+                  additionalProperties: true
+                  description: Full collector and plugin params object. 完整采集参数对象。
+                label:
+                  type: string
+                  maxLength: 64
+                  description: Secondary category label. 二级分类标签。
+                operation:
+                  type: string
+                  enum:
+                  - EDIT
+                  - ADD_DEL
+                  default: EDIT
+                  description: Operation type (EDIT for config edit, ADD_DEL for target add/remove). 操作类型，默认 EDIT。
+                deployment_id:
+                  type: integer
+                  minimum: 1
+                  description: Optional current deployment_id for concurrency/version reference. 可选当前部署版本 ID。
+                remote_collecting_host:
+                  type: object
+                  nullable: true
+                  additionalProperties: true
+                  description: Optional remote collecting host config. 可选远程采集主机配置。
+                metric_relabel_configs:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                  description: Optional Prometheus metric_relabel_configs rules. 可选指标 relabel 规则列表。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing updated deployment info.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/update_collector/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/toggle_metric_collector/:
+    post:
+      operationId: toggle_metric_collector
+      description: 'Enable or disable a metric collection configuration; requires confirm=true. 启用或停用指标采集配置（需 confirm=true）。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - id
+              - action
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                id:
+                  type: integer
+                  minimum: 1
+                  description: Collection configuration ID. 采集配置 ID。
+                action:
+                  type: string
+                  enum:
+                  - enable
+                  - disable
+                  description: Action to perform ("enable" or "disable"). 启停操作：enable 或 disable。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope confirming toggle action.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/toggle_collector/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/retry_metric_collector/:
+    post:
+      operationId: retry_metric_collector
+      description: 'Retry failed deployment instances of a metric collector; pass instance_id for one target or omit it to batch retry all failed instances. Requires confirm=true. 重试采集配置下发失败的实例（传 instance_id 重试单机，不传则批量重试全部失败实例，需 confirm=true）。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                id:
+                  type: integer
+                  minimum: 1
+                  description: Collection configuration ID. 采集配置 ID。
+                instance_id:
+                  type: string
+                  description: Optional failed instance ID from get_metric_collector_status; omit to retry all failed instances. 可选失败实例 ID；不传则批量重试所有失败实例。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope confirming retry action.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/retry_collector/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/clone_metric_collector/:
+    post:
+      operationId: clone_metric_collector
+      description: 'Clone an existing metric collection configuration in the business; requires confirm=true. 克隆业务内已有指标采集配置（需 confirm=true）。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                id:
+                  type: integer
+                  minimum: 1
+                  description: Source collection configuration ID to clone. 源采集配置 ID。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing cloned collector info.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/clone_collector/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/delete_metric_collector/:
+    post:
+      operationId: delete_metric_collector
+      description: 'Uninstall subscription and delete a metric collection configuration; requires confirm=true. 卸载并删除指标采集配置（需 confirm=true）。'
+      tags:
+      - metric_collector_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                id:
+                  type: integer
+                  minimum: 1
+                  description: Collection configuration ID to delete. 要删除的采集配置 ID。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope confirming deletion.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/metric_collector_mcp/delete_collector/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true

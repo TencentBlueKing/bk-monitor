@@ -482,6 +482,7 @@ class EtlConfigChoices(ChoicesEnum):
 NODE_ATTR_PREFIX_BLACKLIST = [
     "ml.",
     "xpack.",
+    "transform.",
 ]
 
 BKDATA_ES_TYPE_MAP = {
@@ -832,6 +833,9 @@ RETRIEVE_CHAIN = [
 BATCH_SYNC_CLUSTER_COUNT = 500
 
 MIN_FLATTENED_SUPPORT_VERSION = "7.3"
+# ES 8.16+ 支持索引级 index.mapping.ignore_above；8191 为 UTF-8 4 字节编码下的安全字符上限（32766 // 4）。
+MIN_INDEX_IGNORE_ABOVE_SUPPORT_VERSION = "8.16"
+DEFAULT_ES_INDEX_IGNORE_ABOVE = 8191
 
 # ---- 场景化检索 labels 常量 ----
 

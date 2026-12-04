@@ -112,11 +112,14 @@ class MetricAggregateOption(BaseModel):
     lookback_minutes: int = Field(default=10, gt=0)
     output_prefix: str = ""
     normalize_callee_method: bool = False
+    callee_method_index: str = ""
 
     @model_validator(mode="after")
     def check_window(self) -> Self:
         if self.lookback_minutes % self.window_minutes or self.lookback_minutes < self.interval_minutes:
             raise ValueError("回看长度须覆盖调度间隔，并包含整数个窗口")
+        if self.normalize_callee_method and (not self.callee_method_index or "/" in self.callee_method_index):
+            raise ValueError("归一化需要通过 callee_method_index 指定一个索引名")
         return self
 
     def layout(self, source: MetricIngestOption) -> dict:
@@ -131,6 +134,7 @@ class MetricAggregateOption(BaseModel):
             "window_minutes": self.window_minutes,
             "output_prefix": self.output_prefix,
             "normalize_callee_method": self.normalize_callee_method,
+            **({"callee_method_index": self.callee_method_index} if self.normalize_callee_method else {}),
         }
 
 

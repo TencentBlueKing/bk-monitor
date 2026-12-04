@@ -77,11 +77,16 @@ export default defineComponent({
       type: Function,
       default: null,
     },
+    handleIndexSetChange: {
+      type: Function,
+      default: null,
+    },
   },
   setup(props) {
     const store = useStore();
     provide('handleChartDataZoom', props.handleChartDataZoom);
     provide('handleRelatedTraceClick', props.handleRelatedTraceClick);
+    provide('handleIndexSetChange', props.handleIndexSetChange);
     const {
       isSearchContextStickyTop,
       isSearchResultStickyTop,

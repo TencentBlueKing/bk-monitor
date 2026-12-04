@@ -8,11 +8,16 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 import logging
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlencode
+
+from django.conf import settings
 
 from bkmonitor.data_source import UnifyQuery, load_data_source
 from bkmonitor.documents import AlertDocument
+from bkmonitor.utils import time_tools
 from bkmonitor.utils.elasticsearch.handler import QueryStringGenerator
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from constants.elasticsearch import QueryStringLogicOperators, QueryStringOperators
@@ -97,7 +102,7 @@ def get_alert_dimensions(alert: AlertDocument) -> dict[str, Any]:
     :param alert: 告警文档对象
     :return: 过滤后的有效维度字典
     """
-    alert_data: dict[str, Any] = alert.origin_alarm.get("data", {})
+    alert_data: dict[str, Any] = (alert.origin_alarm or {}).get("data", {})
     # 获取原始告警中维度信息
     dimensions: dict[str, str | int] = alert_data.get("dimensions", {})
     # 获取告警策略配置的维度字段列表
@@ -297,6 +302,35 @@ def build_log_search_condition(
         "addition": addition,
         "keyword": keyword,
     }
+
+
+def get_log_search_time_range(first_anomaly_time: int) -> tuple[int, int]:
+    """日志检索默认从首次异常前五分钟开始，覆盖一小时，单位为秒。"""
+    start_time: int = int(first_anomaly_time) - 5 * 60
+    return start_time, start_time + 60 * 60
+
+
+def build_log_search_url(
+    *,
+    bk_biz_id: int,
+    index_set_id: int | str,
+    start_time: int,
+    end_time: int,
+    keyword: str,
+    addition: list[dict[str, Any]],
+    search_mode: Literal["ui", "sql"] | None = None,
+) -> str:
+    """构造日志平台检索链接，起止时间为 Unix 秒。省略模式时由日志平台解析 keyword 和 addition。"""
+    params: dict[str, str | int] = {
+        "bizId": bk_biz_id,
+        "addition": json.dumps(addition),
+        "start_time": time_tools.utc2biz_str(start_time),
+        "end_time": time_tools.utc2biz_str(end_time),
+        "keyword": keyword,
+    }
+    if search_mode:
+        params["search_mode"] = search_mode
+    return f"{settings.BKLOGSEARCH_HOST}#/retrieve/{index_set_id}?{urlencode(params)}"
 
 
 def merge_dimensions_into_conditions(

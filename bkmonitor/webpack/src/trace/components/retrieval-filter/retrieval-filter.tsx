@@ -668,6 +668,7 @@ export default defineComponent({
             loadDelay={this.loadDelay}
             residentSettingOnlyId={this.residentSettingOnlyId}
             residentSettingTransferDisable={this.residentSettingTransferDisable}
+            residentSettingTransferDisabledReason={this.residentSettingTransferDisabledReason}
             value={this.residentSettingValue}
             onChange={this.handleCommonWhereChange}
           />

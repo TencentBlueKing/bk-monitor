@@ -29,6 +29,7 @@ import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import BkUserSelector from '@blueking/bk-user-selector/vue2';
 
+import { resolveUserWebApiRoot } from '../../views/retrieve-core/user-api-root';
 import './index.scss';
 
 export default defineComponent({
@@ -77,9 +78,20 @@ export default defineComponent({
     const isError = ref(false); // 是否显示错误状态
 
     const tenantId = computed(() => store.state.userMeta.bk_tenant_id);
+    const enableMultiTenantMode = computed(() => !!tenantId.value);
 
-    // 开发环境放自己的本地测试地址即可
-    const apiBaseUrl = window.BK_LOGIN_URL;
+    const apiBaseUrl = computed(() => {
+      if (!enableMultiTenantMode.value) {
+        return window.BK_LOGIN_URL;
+      }
+
+      return resolveUserWebApiRoot({
+        nodeEnv: process.env.NODE_ENV,
+        bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
+        bkPaasApiHost: window.BK_PAAS_API_HOST,
+        pageProtocol: window.location.protocol,
+      });
+    });
 
     watch(
       () => props.value,
@@ -111,10 +123,10 @@ export default defineComponent({
         <bk-user-selector
           style={props.customStyle}
           class={isError.value ? 'is-error' : ''}
-          api-base-url={apiBaseUrl}
+          api-base-url={apiBaseUrl.value}
           disabled={props.disabled}
           empty-text={t('无匹配人员')}
-          enableMultiTenantMode={!!tenantId.value}
+          enableMultiTenantMode={enableMultiTenantMode.value}
           modelValue={localValue.value}
           multiple={props.multiple}
           placeholder={props.placeholder}

@@ -64,7 +64,7 @@ export default defineComponent({
                   plugin: () => (
                     <a
                       class='collection-plugin-version-link'
-                      href={`${window.bk_nodeman_host || ''}#/plugin-manager/list`}
+                      href={window.bk_nodeman_plugin_url || undefined}
                       rel='noopener'
                       target='_blank'
                       title={this.t('前往节点管理处理')}

@@ -14,6 +14,7 @@ from .data_link_configs import (  # noqa
     LogDataBusConfig,
     GraphRelationBindingConfig,
     SurrealDBBindingConfig,
+    FlowConfig,
     LogClusteringSinkConfig,
 )
 
@@ -40,5 +41,6 @@ __all__ = [
     "DorisStorageBindingConfig",
     "GraphRelationBindingConfig",
     "SurrealDBBindingConfig",
+    "FlowConfig",
     "LogClusteringSinkConfig",
 ]

@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.12
+  version: 0.0.18
   # 版本标题
-  title: "开放纯用户态 API"
+  title: "新增指标、索引集与 APM 应用检索 MCP 工具"
   # 版本描述
-  comment: "新增支持个人令牌的纯用户态 API 目录，保留既有 MCP Server 与应用接口"
+  comment: "新增 find_metrics（附 PromQL 模板）、find_index_sets、find_apm_applications，分别加入指标、日志与 Trace 查询 Server"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -57,12 +57,12 @@ stages:
     # 显式维护工具清单；新增资源须评审后加入对应 Server，不按文件名自动暴露。
     # 不配置 target_app_codes，不为其他业务应用新增主动授权。
     mcp_servers:
-      - &public_mcp_server
+      - &mcp_server_defaults
         name: "metadata-query"
         title: "蓝鲸观测-元数据查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--元数据查询服务"
         labels: ["BKM"]
-        is_public: true
+        is_public: {% if settings.APIGW_STAGE == "prod" %}true{% else %}false{% endif %}
         status: 1
         protocol_type: "streamable_http"
         oauth2_public_client_enabled: true
@@ -72,27 +72,29 @@ stages:
         resource_names:
           - list_bcs_clusters
           - search_spaces
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "metrics-query"
         title: "蓝鲸观测-指标查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--指标查询服务"
         resource_names:
           - list_time_series_groups
           - list_time_series_metrics
+          - find_metrics
           - execute_range_query
           - execute_sql_query
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "log-query"
         title: "蓝鲸观测-日志查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--日志查询服务"
         resource_names:
           - list_index_sets
+          - find_index_sets
           - get_index_set_fields
           - search_logs
           - search_index_set_context
           - analyze_field
           - search_log_clustering_pattern
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "log-scene-search"
         title: "蓝鲸观测-日志场景化检索 MCP"
         description: "蓝鲸观测-日志场景化检索 MCP"
@@ -102,7 +104,7 @@ stages:
           - list_scene_dimension_values
           - get_scene_log_fields
           - search_logs
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "event-query"
         title: "蓝鲸观测-事件查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--事件查询服务"
@@ -110,7 +112,7 @@ stages:
           - list_events
           - get_event_view_config
           - search_event_log
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "alarm"
         title: "蓝鲸观测-告警查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--告警查询服务"
@@ -127,7 +129,7 @@ stages:
           - get_alert_host_target
           - get_alert_traces
           - get_alert_log_relations
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "alarm-handling"
         title: "蓝鲸观测-告警处置MCP"
         description: "蓝鲸观测-告警处置MCP"
@@ -151,26 +153,27 @@ stages:
           - search_alarm_assign_groups
           - save_alarm_assign_group
           - delete_alarm_assign_group
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "dashboard-query"
         title: "蓝鲸观测-仪表盘配置查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--仪表盘配置查询服务"
         resource_names:
           - get_dashboard_tree_list
           - get_dashboard_detail_by_uid
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "dashboard-edit"
         title: "蓝鲸观测-仪表盘编辑MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--仪表盘编辑服务"
         resource_names:
           - create_dashboard
           - update_dashboard
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "tracing"
         title: "蓝鲸观测-Trace查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--APM Tracing查询"
         resource_names:
           - list_apm_applications
+          - find_apm_applications
           - list_apm_services
           - get_apm_filter_fields
           - search_spans
@@ -181,7 +184,7 @@ stages:
           - llm_mcp_search_flows
           - llm_mcp_search_spans
           - llm_mcp_calculate_by_range
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "profiling-query"
         title: "蓝鲸观测-Profiling数据查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--Profiling查询服务"
@@ -191,14 +194,34 @@ stages:
           - get_profile_label
           - query_graph_profile
           - export_profile_pprof
-      - <<: *public_mcp_server
+          - get_active_profiling_config
+          - list_active_profiling_plans
+          - search_active_profiling_executions
+          - search_active_profiling_host_executions
+          - get_active_profiling_execution
+          - query_active_profiling_result
+          - export_active_profiling_result
+      - <<: *mcp_server_defaults
+        name: "profiling-collect"
+        title: "蓝鲸观测-Profiling主动采集MCP"
+        description: "蓝鲸观测MCP（Streamable HTTP）--Profiling主动采集服务，会在目标主机上执行采集"
+        resource_names:
+          - preview_active_profiling_processes
+          - start_active_profiling
+          - create_active_profiling_plan
+          - update_active_profiling_plan
+          - switch_active_profiling_plan
+          - delete_active_profiling_plan
+          - cancel_active_profiling
+          - update_active_profiling_execution_name
+      - <<: *mcp_server_defaults
         name: "relation-query"
         title: "蓝鲸观测-关联关系查询MCP"
         description: "蓝鲸观测MCP（Streamable HTTP）--关联关系查询服务"
         resource_names:
           - find_relations
           - find_relations_range
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "log-collector"
         title: "蓝鲸观测-日志采集 MCP"
         description: "蓝鲸观测-日志采集 MCP"
@@ -221,7 +244,7 @@ stages:
           - update_custom_report
           - update_third_party_es
           - update_bkdata_index_set
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "log-extract"
         title: "蓝鲸观测-日志提取 MCP"
         description: "蓝鲸观测-日志提取 MCP"
@@ -234,7 +257,7 @@ stages:
           - create_log_extract_task
           - get_log_extract_task
           - get_log_extract_download_url
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
         name: "recording-rule"
         title: "蓝鲸观测-预计算配置MCP"
         description: "蓝鲸观测-预计算配置MCP"
@@ -246,7 +269,56 @@ stages:
           - get_recording_rule
           - apply_recording_rule
           - list_recording_rules
-      - <<: *public_mcp_server
+      - <<: *mcp_server_defaults
+        name: "uptime-check-query"
+        title: "蓝鲸观测-拨测查询MCP"
+        description: "蓝鲸观测MCP（Streamable HTTP）--拨测节点、任务与分组只读查询服务"
+        category_names: ["Monitoring"]
+        resource_names:
+          - list_uptime_check_nodes
+          - list_uptime_check_tasks
+          - get_uptime_check_task
+          - get_uptime_check_task_metrics
+          - get_uptime_check_task_status
+          - list_uptime_check_groups
+      - <<: *mcp_server_defaults
+        name: "uptime-check-edit"
+        title: "蓝鲸观测-拨测配置MCP"
+        description: "蓝鲸观测MCP（Streamable HTTP）--拨测连通性试探与任务配置管理服务"
+        category_names: ["Monitoring"]
+        resource_names:
+          - run_uptime_check_test
+          - add_uptime_check_task
+          - update_uptime_check_task
+          - apply_uptime_check_task
+          - toggle_uptime_check_task
+          - clone_uptime_check_task
+          - remove_uptime_check_task
+      - <<: *mcp_server_defaults
+        name: "metric-collector-query"
+        title: "蓝鲸观测-指标采集查询MCP"
+        description: "蓝鲸观测MCP（Streamable HTTP）--指标采集插件与采集配置只读查询服务"
+        category_names: ["Monitoring"]
+        resource_names:
+          - list_metric_collector_plugins
+          - get_metric_collector_plugin
+          - list_metric_collectors
+          - get_metric_collector
+          - get_metric_collector_status
+          - get_metric_collector_log
+      - <<: *mcp_server_defaults
+        name: "metric-collector-edit"
+        title: "蓝鲸观测-指标采集配置MCP"
+        description: "蓝鲸观测MCP（Streamable HTTP）--指标采集配置创建、修改与下发管理服务"
+        category_names: ["Monitoring"]
+        resource_names:
+          - create_metric_collector
+          - update_metric_collector
+          - toggle_metric_collector
+          - retry_metric_collector
+          - clone_metric_collector
+          - delete_metric_collector
+      - <<: *mcp_server_defaults
         name: "unified"
         title: "蓝鲸观测-统一聚合MCP"
         description: "蓝鲸观测-统一聚合MCP，通过工具检索按需调用指标、日志、告警等观测能力"

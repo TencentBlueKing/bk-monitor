@@ -168,7 +168,6 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
    */
   'key_info.http_result': (data, ctx) => {
     const statusCode = data['attributes.http.response.status_code'];
-    // const outcome = String(data['attributes.outcome.type'] ?? '');
     const isSuccess = Number(statusCode) >= 200 && Number(statusCode) < 400;
     const tone = isSuccess ? RumCardToneEnum.SUCCESS : RumCardToneEnum.DANGER;
     const statusDesc = `HTTP ${text(statusCode)} · ${isSuccess ? 'OK' : t('失败')} · ${
@@ -184,7 +183,6 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
         },
       ];
     }
-    // const outcomeMeta = RUM_OUTCOME_TYPE_MAP[outcome];
     return [
       {
         label: t('HTTP 状态'),
@@ -192,12 +190,6 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
         tone,
         footer: [{ text: statusDesc.replace(`HTTP ${text(statusCode)} · `, '') }],
       },
-      // {
-      //   label: t('业务结果'),
-      //   value: outcomeMeta ? ctx.formatField('attributes.outcome.type', outcome) || outcomeMeta.label : t('未采集'),
-      //   tone: outcomeMeta ? OUTCOME_TYPE_TONE_MAP[outcome] : RumCardToneEnum.WARNING,
-      //   footer: [{ text: t('业务码、状态与消息均未上报') }],
-      // },
     ];
   },
 
@@ -232,12 +224,15 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
   /** 交付类型：缓存 / 网络，副文案给出缓存命中情况 */
   'key_info.delivery': data => {
     const deliveryType = String(data['attributes.resource.delivery_type'] ?? '');
+    /** true 命中，不返回该字段 未命中，null 无法确认*/
     const cacheHit = data['attributes.resource.cache.hit'];
     return [
       {
         label: t('交付类型'),
         value: capitalize(deliveryType) || EMPTY_TEXT,
-        footer: [{ text: `${t('缓存命中')}：${cacheHit ? t('命中') : t('未命中')}` }],
+        footer: [
+          { text: `${t('缓存命中')}：${cacheHit ? t('命中') : cacheHit === null ? t('无法确认') : t('未命中')}` },
+        ],
       },
     ];
   },
@@ -263,7 +258,7 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
     {
       label: t('交互类型'),
       value: capitalize(String(data['attributes.action.type'] ?? '')) || EMPTY_TEXT,
-      footer: [{ text: 'event.type' }],
+      footer: [{ text: 'action.type' }],
     },
   ],
 
@@ -286,7 +281,7 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
   /** 关联交互：Action ID 命中时展示回查到的目标元素名，点击切换到链路上下文 */
   'long_task.key_info.action': (data, ctx) => {
     const actionName = String(ctx.related.actionName ?? '');
-    const hasAction = !!data['attributes.action.id'];
+    const hasAction = (data['attributes.action.ids'] as string[])?.length > 0;
     const clickable = hasAction && !!actionName;
     return [
       {
@@ -315,7 +310,7 @@ const CARD_DESCRIPTORS: Record<string, IRumCardDescriptor> = {
 
   /** 主要归因：Performance Entry 名称 */
   'key_info.attribution': data => {
-    const name = String(data['attributes.long_task.name'] ?? '');
+    const name = String(data['attributes.long_task.entry_type'] ?? '');
     return [
       {
         label: t('主要归因'),

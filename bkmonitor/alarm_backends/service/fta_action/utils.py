@@ -21,8 +21,9 @@ from django.utils.translation import gettext as _
 
 from alarm_backends.core.cache.cmdb.host import HostManager
 from alarm_backends.core.cache.cmdb.module import ModuleManager
-from alarm_backends.core.cache.key import ALERT_DETECT_RESULT
+from alarm_backends.core.cache.key import ALERT_DETECT_RESULT, ALERT_SNAPSHOT_KEY
 from alarm_backends.core.context import ActionContext
+from alarm_backends.core.alert.alert import Alert, AlertKey
 from alarm_backends.core.context.utils import (
     get_business_roles,
     get_notice_display_mapping,
@@ -49,6 +50,9 @@ from constants.action import (
 )
 
 logger = logging.getLogger("fta_action.run")
+
+# 处理记录文档只取告警的目标和维度，告警里的两份策略快照可能很大。
+DOCUMENT_ALERT_FIELDS = {"excludes": ["extra_info.strategy", "event.extra_info.strategy"]}
 
 
 class PushActionProcessor:
@@ -372,12 +376,18 @@ def get_target_info_from_ctx(action_instance: ActionInstance, alerts: list[Alert
         return action_instance.outputs["target_info"]
 
     action_ctx = ActionContext(action_instance, alerts=alerts, use_alert_snap=True)
+    if not action_ctx.related_alerts:
+        # 目标信息只读代表告警；汇总记录不能把整个收敛组的告警快照一次读进内存。
+        action_ctx.alerts = _first_alert(action_ctx.alert_keys)
     target = action_ctx.target
+    strategy = (
+        action_instance.document_strategy if hasattr(action_instance, "document_strategy") else action_instance.strategy
+    )
     target_info = {
         "bk_biz_name": target.business.bk_biz_name,
         "bk_target_display": action_ctx.alarm.target_display,
         "dimensions": [d.to_dict() for d in action_ctx.alarm.new_dimensions.values()],
-        "strategy_name": action_instance.strategy.get("name") or "--",
+        "strategy_name": strategy.get("name") or "--",
         "operate_target_string": action_ctx.action_instance.operate_target_string,
     }
     try:
@@ -398,6 +408,22 @@ def get_target_info_from_ctx(action_instance: ActionInstance, alerts: list[Alert
     )
     logger.debug("get_target_info_from_ctx, target_info %s, action_id %s", target_info, action_instance.id)
     return target_info
+
+
+def _first_alert(alert_keys: list[AlertKey]) -> list[AlertDocument]:
+    """与 ActionContext.alerts 的首条一致：先取首个仍有 Redis 快照的告警，否则取 ES 命中的首条。"""
+    if not alert_keys:
+        return []
+    pipeline = ALERT_SNAPSHOT_KEY.client.pipeline(transaction=False)
+    for key in alert_keys:
+        pipeline.exists(key.get_snapshot_key())
+    for key, exists in zip(alert_keys, pipeline.execute()):
+        if exists:
+            alerts = Alert.mget([key])
+            if alerts:
+                return [AlertDocument(**alerts[0].data)]
+            break
+    return AlertDocument.mget(ids=[key.alert_id for key in alert_keys], fields=DOCUMENT_ALERT_FIELDS)[:1]
 
 
 def need_poll(action_instance: ActionInstance):

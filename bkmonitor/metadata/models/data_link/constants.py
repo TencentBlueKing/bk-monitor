@@ -19,6 +19,7 @@ class DataLinkNameScene(Enum):
     METRIC_DORIS_AGGREGATE = "mda"
     DATA_ID = "did"  # 已有 DataId 注册
     STANDARD_V2_TIME_SERIES = "ts"  # 标准 V2 时序
+    UPTIMECHECK = "up"  # 共享拨测
     STANDARD_PLUGIN = "std"  # 标准插件
     EXPORTER_PLUGIN = "exp"  # Exporter 插件
     GRAPH = "gr"  # 图谱 DataLink
@@ -40,6 +41,7 @@ class DataLinkKind(Enum):
     GRAPHRELATIONBINDING = "GraphRelationBinding"
     ESSTORAGEBINDING = "ElasticSearchBinding"
     DORISBINDING = "DorisBinding"
+    FLOW = "Flow"
     DATABUS = "Databus"
     KAFKACHANNEL = "KafkaChannel"
     CONDITIONALSINK = "ConditionalSink"
@@ -61,6 +63,7 @@ class DataLinkKind(Enum):
         (ESSTORAGEBINDING, "elasticsearchbindings"),
         (DORISBINDING, "dorisbindings"),
         (DATABUS, "databuses"),
+        (FLOW, "flows"),
         (CONDITIONALSINK, "conditionalsinks"),
         (BASEREPORTSINK, "basereportsinks"),
         (SINK, "sinks"),

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { type PropType, computed, defineComponent, nextTick, shallowRef, watch } from 'vue';
+import { type PropType, computed, defineComponent, nextTick, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { type TableProps, PrimaryTable } from '@blueking/tdesign-ui';
 import { Alert, Button, Dialog, Message } from 'bkui-vue';
@@ -60,7 +60,11 @@ import { TraceCellSkeleton } from '@/pages/trace-explore/components/trace-explor
 
 import type { SelectionRange } from '../../types';
 import type { CollectionQueryState } from '../../types/collection';
-import type { CollectionExecutionColumn, CollectionResultSelection } from '../../types/collection-history';
+import type {
+  CollectionColumnFilterOptions,
+  CollectionExecutionColumn,
+  CollectionResultSelection,
+} from '../../types/collection-history';
 import type { CollectionHostResult, CollectionResultsState } from '../../types/collection-results';
 
 import './collection-history.scss';
@@ -81,6 +85,14 @@ const defaultResultFields = ['ip', 'processes', 'collection_type', 'started_at',
 const resultColumnsStorageKey = 'trace_profiling_collection_result_columns';
 const executionResultColumnsStorageKey = 'trace_profiling_collection_execution_result_columns';
 
+// 列表存在过渡态行时静默刷新的间隔，静默刷新不展示 loading
+const SILENT_REFRESH_INTERVAL = 5000;
+// 同一列表连续静默刷新的上限：采集时长最长 300s（60 轮），结束后还会进入 parsing，
+// 取 90 轮（450s）覆盖整段过渡态，避免采集未结束就停止轮询
+const SILENT_REFRESH_LIMIT = 90;
+// 需要轮询刷新的过渡态：采集中、解析中；到终态后停止
+const pendingResultStatuses = ['running', 'parsing'];
+
 export default defineComponent({
   name: 'CollectionResults',
   props: {
@@ -94,6 +106,11 @@ export default defineComponent({
     resolveRange: { type: Function as PropType<() => SelectionRange>, default: undefined },
     timezone: { type: String, required: true },
     readonly: Boolean,
+    // 表格列筛选候选项由采集配置 meta 下发
+    filterOptions: {
+      type: Object as PropType<CollectionColumnFilterOptions>,
+      default: (): CollectionColumnFilterOptions => ({}),
+    },
   },
   emits: {
     change: (_value: Partial<CollectionQueryState>) => true,
@@ -174,6 +191,7 @@ export default defineComponent({
         value.task_name ||
         value.process_names.length ||
         value.process_pids.length ||
+        value.collection_type.length ||
         value.status.length
       );
     });
@@ -211,7 +229,7 @@ export default defineComponent({
         if (name) historyTaskName.value = name;
       }
     );
-    // 已生效筛选的摘要：结果列表只有状态列筛选，其余条件来自面板
+    // 已生效筛选的摘要：采集类型与状态来自表格列筛选，其余条件来自面板
     const filterSummary = computed(() => {
       const conditions: string[] = [];
       const append = (label: string, values: string[]) => {
@@ -224,6 +242,10 @@ export default defineComponent({
       append(t('任务'), taskName ? [taskName] : []);
       // 进程名与 PID 共用面板里的「进程」入口，摘要也合并到一项
       append(t('进程'), [...value.process_names, ...value.process_pids]);
+      append(
+        t('采集类型'),
+        value.collection_type.map(type => collectionTypeLabels[type] || type)
+      );
       append(
         t('状态'),
         value.status.map(status => t((resultStatusLabels as Record<string, string>)[status] || status))
@@ -270,6 +292,46 @@ export default defineComponent({
       if (h.records.value.length) h.loadMore();
       else h.refresh();
     }
+    // 列表存在采集中/解析中的行时静默轮询刷新，不展示 loading；
+    // 同一列表刷新 SILENT_REFRESH_LIMIT 次仍处于过渡态则视为超时并停止
+    const hasPendingResult = computed(() => h.records.value.some(row => pendingResultStatuses.includes(row.status)));
+    let silentRefreshCount = 0;
+    let silentRefreshStopped = false;
+    let silentRefreshTimer: null | ReturnType<typeof setTimeout> = null;
+    function stopSilentRefresh() {
+      if (!silentRefreshTimer) return;
+      clearTimeout(silentRefreshTimer);
+      silentRefreshTimer = null;
+    }
+    function scheduleSilentRefresh() {
+      if (silentRefreshStopped) return;
+      stopSilentRefresh();
+      // 主动加载中、查询失败、提交操作中、无过渡态行或已达刷新上限时不再轮询
+      if (h.loading.value || h.error.value || h.busy.value || !hasPendingResult.value) return;
+      if (silentRefreshCount >= SILENT_REFRESH_LIMIT) return;
+      silentRefreshTimer = setTimeout(async () => {
+        silentRefreshTimer = null;
+        if (silentRefreshStopped) return;
+        silentRefreshCount += 1;
+        await h.silentRefresh();
+        if (silentRefreshStopped) return;
+        // 过渡态行消失时 watch 会结束轮询，这里负责继续下一轮
+        scheduleSilentRefresh();
+      }, SILENT_REFRESH_INTERVAL);
+    }
+    watch(
+      [h.loading, h.error, h.busy, hasPendingResult],
+      () => {
+        // 重新查询会先清空列表，此时重新计时；加载更多不重置，避免同一列表超时后又被续期
+        if (!h.records.value.length || !hasPendingResult.value) silentRefreshCount = 0;
+        scheduleSilentRefresh();
+      },
+      { immediate: true }
+    );
+    onScopeDispose(() => {
+      silentRefreshStopped = true;
+      stopSilentRefresh();
+    });
     watch([h.loading, h.hasMore], () => {
       nextTick(() => loadVisiblePage());
     });
@@ -384,6 +446,13 @@ export default defineComponent({
         .filter(key => key !== 'parsing')
         .map(value => ({ value, label: this.t(resultStatusLabels[value]) })),
     };
+    // 采集类型列筛选项来自采集配置 meta，label 复用展示名
+    const labelFilter = (values: string[], labels: Record<string, string>) => ({
+      type: 'multiple' as const,
+      resetValue: [],
+      showConfirmAndReset: true,
+      list: values.map(value => ({ value, label: labels[value] || value })),
+    });
     // 状态列 hover 提示：已取消取后端下发的 message，其余只按 error_type 命中枚举取文案
     const failureMessage = (row: CollectionHostResult): string => {
       if (row.status === 'cancelled') return row.message || '';
@@ -409,6 +478,14 @@ export default defineComponent({
             cell: (_, { row }) => renderHostCell(column, row as CollectionHostResult),
             // 后端下发的状态列同样提供列筛选，与固定列保持一致
             ...(column.type === 'status' ? { sorter: true, filter: statusFilter } : {}),
+            ...(column.field === 'collection_type'
+              ? {
+                  filter: labelFilter(
+                    this.filterOptions.collection_type || [],
+                    collectionTypeLabels as Record<string, string>
+                  ),
+                }
+              : {}),
             ...(column.type === 'text' ? { ellipsis: true } : {}),
           })),
           { colKey: operationField, title: this.t('操作'), width: 176, fixed: 'right', cell: 'operations' },
@@ -420,6 +497,10 @@ export default defineComponent({
             colKey: 'collection_type',
             title: this.t('采集类型'),
             minWidth: 150,
+            filter: labelFilter(
+              this.filterOptions.collection_type || [],
+              collectionTypeLabels as Record<string, string>
+            ),
             cell: (_, { row }) => collectionTypeLabels[row.collection_type] || '--',
           },
           {
@@ -482,10 +563,13 @@ export default defineComponent({
                   }
                 : column
             )}
+            filterValue={{
+              collection_type: this.state.filters.collection_type,
+              status: this.state.filters.status,
+            }}
             data={showSkeleton ? skeletonRows : this.tableRows}
             // 常关内置筛选结果行：筛选结果统一由 firstFullRow 渲染，空态仍由 empty 插槽接管
             filterRow={() => null}
-            filterValue={{ status: this.state.filters.status }}
             headerAffixedTop={resultsTableAffixed}
             horizontalScrollAffixedBottom={resultsTableAffixed}
             hover={!showSkeleton}
@@ -496,7 +580,13 @@ export default defineComponent({
             onBkUiSettingsChange={value => this.changeColumns(value.columns)}
             onColumnResizeChange={context => this.changeColumnWidths(context.columnsWidth)}
             onFilterChange={value =>
-              this.patch({ filters: { ...this.displayFilters, status: (value.status || []) as string[] } })
+              this.patch({
+                filters: {
+                  ...this.displayFilters,
+                  collection_type: (value.collection_type || []) as string[],
+                  status: (value.status || []) as string[],
+                },
+              })
             }
           >
             {{

@@ -9,6 +9,10 @@ def qualified(ref):
     return ".".join(quote_identifier(ref[key]) for key in ("database", "table"))
 
 
+def _string_literal(value):
+    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
 def window_date(ms):
     # FE 调度连接的时区可不同于查询连接；按业务日 (UTC+8) 从 epoch 计算。
     return f"TIMESTAMPADD(SECOND, ({ms}) DIV 1000 + 28800, CAST('1970-01-01' AS DATETIME))"
@@ -29,15 +33,17 @@ def render_sum_without(config):
         col = quote_identifier(label)
         value = f"COALESCE({col}, '')"
         if label == "callee_method" and params.get("normalize_callee_method"):
+            index = _string_literal(params["callee_method_index"])
             value = (
-                f"CASE WHEN {col} REGEXP '^/idx_schedule/_doc/[^/]+$' THEN '/idx_schedule/_doc/:id' ELSE {value} END"
+                f"CASE WHEN {col} REGEXP '^/[^/]+/_doc/[^/]+$' AND SPLIT_PART({col}, '/', 2) = {index} "
+                f"THEN CONCAT('/', {index}, '/_doc/:id') ELSE {value} END"
             )
         projection.append(f"{value} AS {col}")
     group_columns = ", ".join(["window_end", "source_metric", *map(quote_identifier, labels)])
     key_columns = ", ".join(["thedate", "dtEventTimeStamp", "metric_name", *map(quote_identifier, labels)])
-    prefix = params["output_prefix"].replace("\\", "\\\\").replace("'", "''")
+    prefix = _string_literal(params["output_prefix"])
     columns = ", ".join(["metric_name AS source_metric", *projection, "metric_value"])
-    output = ", ".join([f"CONCAT('{prefix}', source_metric)", *map(quote_identifier, labels)])
+    output = ", ".join([f"CONCAT({prefix}, source_metric)", *map(quote_identifier, labels)])
     sql = f"""INSERT INTO {qualified(target)} ({key_columns}, metric_value, source_sample_count, refreshed_at, dtEventTime)
 WITH bounds AS (
     SELECT (UNIX_TIMESTAMP() DIV {window_ms // 1000}) * {window_ms} AS end_ms

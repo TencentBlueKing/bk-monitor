@@ -9,7 +9,7 @@
 ```python
 from core.drf_resource import resource
 
-def configure_raw(tenant, data_id, biz_id, cluster_id, operator, *, table_id=None, create=False, tasks=4, days=7):
+def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, table_id=None, create=False, tasks=4, days=7):
     table_id = table_id or f"timeseries_raw_apm_rpc_{data_id}.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
     storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"flush_timeout": 30})
@@ -17,7 +17,7 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, *, table_id=Non
         resource.metadata.create_result_table(
             **identity, bk_data_id=data_id, bk_biz_id=biz_id, table_name_zh="APM RPC 明细",
             schema_type="free", is_custom_table=True, is_time_field_only=True,
-            default_storage="doris", default_storage_config=storage, data_label="apm_rpc", is_sync_db=False,
+            default_storage="doris", default_storage_config=storage, data_label=data_label, is_sync_db=False,
         )
     labels = """
         app_name scope_name service_name city region canary version sdk_name env_name namespace
@@ -36,7 +36,7 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, *, table_id=Non
                 "rpc_client_handled_seconds_sum", "rpc_client_handled_seconds_count",
             ],
             "dimensions": dimensions, "task_num": tasks,
-            # 共享 DataID 时可按已展开的列筛选，例如 {"app_name": "my-app"}。
+            # 共享 DataID 时可在此按已展开的列筛选。
             "dimension_filters": {},
         },
         "time_field": {"name": "dtEventTimeStamp", "type": "date", "unit": "millisecond"},
@@ -46,10 +46,10 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, *, table_id=Non
     return table_id
 
 # 首次配置，替换为实际值。重复修改时省略 create=True。
-# raw = configure_raw("system", 1605502, biz_id, cluster_id, operator, create=True)
-# configure_raw("system", 1605502, biz_id, cluster_id, operator, tasks=8)
-# resource.metadata.modify_result_table(bk_tenant_id="system", table_id=raw, operator=operator, is_enable=False)
-# resource.metadata.modify_result_table(bk_tenant_id="system", table_id=raw, operator=operator, is_enable=True)
+# raw = configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, create=True)
+# configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, tasks=8)
+# resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=raw, operator=operator, is_enable=False)
+# resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=raw, operator=operator, is_enable=True)
 ```
 
 ## 汇总 RT
@@ -57,8 +57,8 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, *, table_id=Non
 ```python
 from core.drf_resource import resource
 
-def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_table_id, *,
-                        table_id=None, create=False, lookback=10, days=30, normalize_callee_method=False):
+def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_table_id, data_label, *,
+                        table_id=None, create=False, lookback=10, days=30, callee_method_index=""):
     table_id = table_id or f"timeseries_agg_apm_rpc_{data_id}_swip1m.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
     storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"buckets": 16})
@@ -66,14 +66,15 @@ def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_ta
         resource.metadata.create_result_table(
             **identity, bk_data_id=data_id, bk_biz_id=biz_id, table_name_zh="APM RPC 分钟汇总",
             schema_type="free", is_custom_table=True, is_time_field_only=True,
-            default_storage="doris", default_storage_config=storage, data_label="apm_rpc_swip1m", is_sync_db=False,
+            default_storage="doris", default_storage_config=storage, data_label=data_label, is_sync_db=False,
         )
     option = {
         "metric_aggregate": {
             "source_table_id": source_table_id, "template_key": "sum_without",
             "without": ["callee_ip", "caller_ip", "instance"],
             "window_minutes": 1, "interval_minutes": 1, "lookback_minutes": lookback,
-            "output_prefix": "sum_without_ip_", "normalize_callee_method": normalize_callee_method,
+            "output_prefix": "sum_without_ip_", "normalize_callee_method": bool(callee_method_index),
+            "callee_method_index": callee_method_index,
         },
         "time_field": {"name": "dtEventTimeStamp", "type": "date", "unit": "millisecond"},
         "need_add_time": False,
@@ -82,15 +83,15 @@ def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_ta
     return table_id
 
 # raw 是前一示例返回的完整逻辑 table_id。
-# agg = configure_aggregate("system", 1605502, biz_id, cluster_id, operator, raw, create=True)
-# configure_aggregate("system", 1605502, biz_id, cluster_id, operator, raw, lookback=20)
-# resource.metadata.modify_result_table(bk_tenant_id="system", table_id=agg, operator=operator, is_enable=False)
-# resource.metadata.modify_result_table(bk_tenant_id="system", table_id=agg, operator=operator, is_enable=True)
+# agg = configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, raw, aggregate_label, create=True)
+# configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, raw, aggregate_label, lookback=20)
+# resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=agg, operator=operator, is_enable=False)
+# resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=agg, operator=operator, is_enable=True)
 ```
 
-`without` 使用明细的输出列名。每个窗口按 `(T-window, T]` 对区间值求和，空维度按空字符串分组。`le` 是字符串，可保留 `+Inf`。启用 `normalize_callee_method` 会将完整匹配 `/idx_schedule/_doc/<id>` 的方法归入 `/idx_schedule/_doc/:id`。汇总表默认 16 桶，副本沿用 Doris 默认值；单副本测试集群可在汇总表的 `doris_storage_config` 显式传 `replication_num=1`。
+`without` 使用明细的输出列名。每个窗口按 `(T-window, T]` 对区间值求和，空维度按空字符串分组。`le` 是字符串，可保留 `+Inf`。设置 `normalize_callee_method=True` 时，通过 `callee_method_index` 指定索引。完整匹配 `/<索引>/_doc/<id>` 的方法归入 `/<索引>/_doc/:id`，其他路径保留原值。汇总表默认 16 桶，副本沿用 Doris 默认值。单副本测试集群可在汇总表的 `doris_storage_config` 显式传 `replication_num=1`。
 
-`table_id` 和 `data_label` 由调用方选择。传入 `option` 时按 RT 的完整清洗配置提交。省略 `option` 可以只调整保留期或启停；传入空对象会停止该 RT 的任务。已配置的源 RT 和汇总 RT 各自维护启用状态。
+`table_id` 和 `data_label` 由调用方选择。传入 `option` 时按 RT 的完整清洗配置提交。省略 `option` 可以只调整保留期或启停。传入空对象会停止该 RT 的任务。已配置的源 RT 和汇总 RT 各自维护启用状态。
 
 ## 查看执行和换表情况
 

@@ -1,0 +1,12 @@
+.rum-array-col-trigger {
+  display: flex;
+  align-items: center;
+  width: 100%;
+
+  // 标签和折叠标识的点击冒泡到这里，外层空白区域不参与命中。
+  pointer-events: none;
+
+  &.is-active {
+    --collapse-array-underline-color: #3a84ff;
+  }
+}

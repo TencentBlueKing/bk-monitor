@@ -14,6 +14,7 @@ from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.data_link import DataBusConfig, DataIdConfig, DataLink, DorisJobConfig, MetricDorisPipeline
 from metadata.models.data_link.constants import DataLinkKind
+from metadata.models.data_link.metric_options import MetricAggregateOption, MetricIngestOption
 from metadata.models.data_link.utils import find_registered_bkdata_data_id_name
 from metadata.resources.resources import CreateResultTableResource, ModifyResultTableResource
 from metadata.service import doris_job
@@ -310,6 +311,14 @@ def test_create_dispatches_after_commit_and_isolates_same_table_id(
     assert response["option"]["metric_ingest"]["task_num"] == 4
 
 
+def test_normalization_requires_an_explicit_index():
+    raw = MetricIngestOption(metrics=["calls"], dimensions={"callee_method": "callee_method"})
+    option = MetricAggregateOption(source_table_id=RAW, callee_method_index="sample.v1")
+    assert "callee_method_index" not in option.layout(raw)
+    with pytest.raises(ValueError, match="callee_method_index"):
+        MetricAggregateOption(source_table_id=RAW, normalize_callee_method=True)
+
+
 def test_cutover_requires_successful_full_window():
     cursor = MagicMock()
     job = SimpleNamespace(remote_id=4, template_inputs={"params": {"window_minutes": 2, "lookback_minutes": 10}})
@@ -367,7 +376,9 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             pytest.fail(f"{name} 超时，phase={p.phase}")
 
         create(RAW)
-        modify(RAW, option={"metric_ingest": INGEST})
+        ingest = {**INGEST, "dimensions": {**INGEST["dimensions"], "callee_method": "callee_method"}}
+        aggregate = {**AGGREGATE, "normalize_callee_method": True, "callee_method_index": "sample.v1"}
+        modify(RAW, option={"metric_ingest": ingest})
         p = pipeline(RAW)
         raw_ref = physical_ref(binding_for(p.output))
         raw = qualified(raw_ref)
@@ -376,7 +387,7 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
         conn.select_db(raw_ref["database"])
         cur.execute(f"""CREATE TABLE {raw} (thedate INT, dtEventTimeStamp BIGINT, metric_name STRING,
             metric_value DOUBLE, target STRING, le STRING, caller_ip STRING, service_name STRING,
-            dimension_target STRING, dimension_11 STRING) DUPLICATE KEY(thedate,dtEventTimeStamp)
+            dimension_target STRING, dimension_11 STRING, callee_method STRING) DUPLICATE KEY(thedate,dtEventTimeStamp)
             PARTITION BY RANGE(thedate) () DISTRIBUTED BY HASH(dtEventTimeStamp) BUCKETS 1 PROPERTIES
             ("replication_num"="1","dynamic_partition.enable"="true","dynamic_partition.time_unit"="DAY",
              "dynamic_partition.time_zone"="Asia/Shanghai","dynamic_partition.start"="-7","dynamic_partition.end"="1",
@@ -386,18 +397,18 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             cur.execute("SELECT (UNIX_TIMESTAMP() DIV 60)*60000 AS t")
             end = int(cur.fetchone()["t"])
 
-            def insert(ts, val, ip):
+            def insert(ts, val, ip, index="sample.v1"):
                 day = datetime.fromtimestamp(ts / 1000, ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
                 cur.execute(
-                    f"INSERT INTO {raw} VALUES (%s,%s,'rpc_client_handled_total',%s,NULL,'+Inf',%s,'foo',NULL,'x')",
-                    (day, ts, val, ip),
+                    f"INSERT INTO {raw} VALUES (%s,%s,'rpc_client_handled_total',%s,NULL,'+Inf',%s,'foo',NULL,'x',%s)",
+                    (day, ts, val, ip, f"/{index}/_doc/{ip}"),
                 )
 
-            insert(end - 60000, 11, "ip1")
+            insert(end - 60000, 11, "ip1", index="sample-v1")
             insert(end - 59999, 3, "ip1")
             insert(end, 4, "ip2")
             create(AGG)
-            first = mod_and_track(AGGREGATE)
+            first = mod_and_track(aggregate)
             other = "independent_rollup.__default__"
             create(other)
             sibling = mod_and_track({**AGGREGATE, "without": ["target", "caller_ip"]}, other)
@@ -409,23 +420,24 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             old_id = old_job.remote_id
             old_table = qualified(physical_ref(binding_for(first.output)))
             cur.execute(
-                f"SELECT metric_value,source_sample_count,le,target,dtEventTime FROM {old_table} WHERE dtEventTimeStamp=%s",
+                f"SELECT metric_value,source_sample_count,callee_method,le,target,dtEventTime FROM {old_table} WHERE dtEventTimeStamp=%s",
                 (end,),
             )
             row = cur.fetchone()
             assert row == {
                 "metric_value": 7.0,
                 "source_sample_count": 2,
+                "callee_method": "/sample.v1/_doc/:id",
                 "le": "+Inf",
                 "target": "",
                 "dtEventTime": datetime.fromtimestamp(end / 1000, ZoneInfo("Asia/Shanghai")).strftime(
                     "%Y-%m-%d %H:%M:%S"
                 ),
             }
-            cur.execute(f"SELECT metric_value FROM {old_table} WHERE dtEventTimeStamp=%s", (end - 60000,))
-            assert cur.fetchone()["metric_value"] == 11
+            cur.execute(f"SELECT metric_value,callee_method FROM {old_table} WHERE dtEventTimeStamp=%s", (end - 60000,))
+            assert cur.fetchone() == {"metric_value": 11.0, "callee_method": "/sample-v1/_doc/ip1"}
             insert(end - 1000, 5, "ip3")
-            mod_and_track({**AGGREGATE, "lookback_minutes": 15})
+            mod_and_track({**aggregate, "lookback_minutes": 15})
             converge(AGG)
             old_job.refresh_from_db()
             assert old_id != old_job.remote_id and old_job.name == first.output.name
@@ -441,7 +453,7 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             else:
                 pytest.fail("迟到窗口未补齐")
 
-            second = mod_and_track({**AGGREGATE, "without": []})
+            second = mod_and_track({**aggregate, "without": []})
             assert second.output_id != first.output_id
             failed_prepare = mocker.patch(
                 "metadata.service.metric_doris_reconcile.create_aggregate_table",

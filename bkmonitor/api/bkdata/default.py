@@ -10,7 +10,9 @@ specific language governing permissions and limitations under the License.
 
 import abc
 import json
+from decimal import Decimal
 
+import ijson
 from django.conf import settings
 from rest_framework import serializers
 
@@ -264,6 +266,7 @@ class QueryProfileDataResource(QueryDataResource):
     Profile专用查询入口，可以独立切换查询地址
     """
 
+    action = "/v3/queryengine/profiling/query_sync/"
     base_url = settings.BKDATA_PROFILE_QUERY_API_BASE_URL or QueryDataResource.base_url
 
 
@@ -1273,6 +1276,27 @@ class ListDataLink(UseSaaSAuthInfoMixin, DataAccessAPIResource):
         bk_tenant_id = serializers.CharField(label="租户ID")
         namespace = serializers.CharField(required=False, label="命名空间", default="bkmonitor")
         kind = serializers.CharField(required=True, label="资源类型")
+
+
+class ListDatabusForRefresh(ListDataLink):
+    """同步仅使用 transform.kind；流式丢弃清洗规则和 TransferAdaptor 内嵌的表结构。"""
+
+    @staticmethod
+    def stream_json_decoder(stream):
+        def refresh_fields():
+            # BKBase 标准响应位于 data，兼容 APIResource 直接返回数组的情况。
+            transform_items = ("data.item.spec.transforms.item", "item.spec.transforms.item")
+            nested_fields = tuple(prefix + "." for prefix in transform_items)
+            kind_fields = {prefix + ".kind" for prefix in transform_items}
+            for prefix, event, value in ijson.parse(stream):
+                if prefix.startswith(nested_fields) and prefix not in kind_fields:
+                    continue
+                if event == "map_key" and prefix in transform_items and value != "kind":
+                    continue
+                yield prefix, event, float(value) if isinstance(value, Decimal) else value
+
+        (payload,) = ijson.items(refresh_fields(), "")
+        return payload
 
 
 class DeleteDataLink(DataAccessAPIResource):
