@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.17
+  version: 0.0.18
   # 版本标题
-  title: "修正主动 Profiling 采集 MCP 状态筛选"
+  title: "日志采集 MCP 支持存储集群发现与配置修改"
   # 版本描述
-  comment: "主动采集任务历史与已采数据的执行状态筛选改为数组，与后端一致"
+  comment: "新增业务可见存储集群查询和独立存储修改工具，同步更新结果表并保留已有清洗配置。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -232,6 +232,8 @@ stages:
           - get_log_collector_status
           - preview_log_etl
           - update_log_collector_clean_config
+          - update_log_collector_storage
+          - list_log_storage_clusters
           - list_log_index_set_groups
           - list_third_party_es_clusters
           - list_result_tables

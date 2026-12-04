@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 import copy
+from functools import partial
 
 from django.conf import settings
 from django.db import transaction
@@ -146,6 +147,7 @@ class TransferEtlHandler(EtlHandler):
         use_provided_clean_config=False,
         resave_v4_source=None,
         *args,
+        sync_result_table=False,
         **kwargs,
     ):
         # 未显式传入模板 ID 时沿用采集项当前关联，避免请求中的清洗参数与模板关联产生偏差。
@@ -166,6 +168,7 @@ class TransferEtlHandler(EtlHandler):
 
         index_set_obj = LogIndexSet.objects.filter(index_set_id=self.data.index_set_id).first()
         storage_switched = bool(index_set_obj and index_set_obj.storage_cluster_id != storage_cluster_id)
+        sync_result_table = bool(sync_result_table or storage_switched)
 
         # 存储集群信息
         cluster_info = StorageHandler(storage_cluster_id).get_cluster_info_by_id()
@@ -196,15 +199,19 @@ class TransferEtlHandler(EtlHandler):
         self.check_es_storage_capacity(cluster_info, storage_cluster_id)
         is_add = False if self.data.table_id else True
 
+        clustering_update = None
         if self.data.is_clustering:
             clustering_config = ClusteringConfig.objects.get(collector_config_id=self.data.collector_config_id)
 
-            update_clustering_clean.delay(
+            clustering_update = partial(
+                update_clustering_clean.delay,
                 collector_config_id=self.data.collector_config_id,
-                fields=fields,
+                fields=user_fields,
                 etl_config=etl_config,
-                etl_params=etl_params,
+                etl_params=copy.deepcopy(etl_params),
             )
+            if not sync_result_table:
+                clustering_update()
 
             if clustering_config.bkdata_data_id and clustering_config.bkdata_data_id != self.data.bk_data_id:
                 # 旧版聚类链路，由于入库链路不是独立的，需要更新 transfer 的结果表配置；新版则无需更新
@@ -247,6 +254,7 @@ class TransferEtlHandler(EtlHandler):
             total_shards_per_node=total_shards_per_node,
             labels=labels,
             resave_v4_source=resave_v4_source,
+            sync_result_table=sync_result_table,
         )
 
         if not view_roles:
@@ -322,6 +330,8 @@ class TransferEtlHandler(EtlHandler):
         )
         if clean_template_id_provided:
             self._update_clean_template(clean_template)
+        if sync_result_table and clustering_update:
+            transaction.on_commit(clustering_update)
 
         return {
             "collector_config_id": self.data.collector_config_id,
@@ -341,6 +351,7 @@ class TransferEtlHandler(EtlHandler):
         allocation_min_days=None,
         storage_replies=None,
         es_shards=None,
+        sync_result_table=False,
     ):
         from apps.log_databus.handlers.collector import CollectorHandler
 
@@ -385,4 +396,6 @@ class TransferEtlHandler(EtlHandler):
             "fields": etl_fields,
         }
 
+        if sync_result_table:
+            etl_params["sync_result_table"] = True
         return self.update_or_create(**etl_params)

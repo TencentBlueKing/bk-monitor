@@ -1,5 +1,6 @@
 """日志采集清洗配置修改 MCP 资源。"""
 
+from collections.abc import Mapping
 from typing import Any
 
 from rest_framework import serializers
@@ -8,7 +9,15 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from bkmonitor.utils.request import get_request_username
 from core.drf_resource import api
 from kernel_api.resource.mcp_response import MCPResource as Resource
-from kernel_api.resource.log_collection_common import StrictMCPSerializer, normalize_json_list, normalize_json_object
+from kernel_api.resource.log_collection_common import (
+    STORAGE_PARAM_FIELDS,
+    StrictMCPSerializer,
+    collector_clean_fields,
+    normalize_json_list,
+    normalize_json_object,
+    resolve_storage_cluster,
+    validate_storage_limits,
+)
 
 SUPPORTED_ETL_CONFIGS = (
     "bk_log_text",
@@ -16,6 +25,20 @@ SUPPORTED_ETL_CONFIGS = (
     "bk_log_delimiter",
     "bk_log_regexp",
 )
+SYSTEM_INTERNAL_NAMES = {
+    "__ext",
+    "__ext_json",
+    "__parse_failure",
+    "bk_host_id",
+    "cloudid",
+    "serverip",
+    "gseindex",
+    "iterationindex",
+    "dteventtimestamp",
+    "dteventtimestampnanos",
+    "utctime",
+    "_iteration_idx",
+}
 
 
 class StrictSerializer(StrictMCPSerializer):
@@ -92,7 +115,7 @@ def build_clean_config_readback(collector: dict[str, Any]) -> dict[str, Any]:
         "clean_config": {
             "etl_config": collector.get("etl_config") or "",
             "etl_params": normalize_json_object(collector.get("etl_params")),
-            "fields": normalize_json_list(collector.get("fields")),
+            "fields": collector_clean_fields(collector),
         },
         "storage": {
             "storage_cluster_id": collector.get("storage_cluster_id"),
@@ -149,6 +172,33 @@ class UpdateLogCollectorCleanConfigResource(Resource):
                 {"table_id": "table_id must match the collector result table; this tool cannot rename it."}
             )
 
+    def prepare_write(self, collector, bk_biz_id, request_data):
+        self.ensure_table_id_matches_collector(collector, request_data["table_id"])
+        if request_data["etl_config"] == "bk_log_text":
+            request_data["fields"] = []
+            return request_data
+
+        def signature(field):
+            return (field.get("field_name") or "").lower(), (field.get("alias_name") or "").lower()
+
+        builtin_pairs = {
+            signature(field)
+            for field in normalize_json_list(collector.get("fields"))
+            if isinstance(field, Mapping) and field.get("is_built_in")
+        }
+        fields = []
+        for field in request_data["fields"]:
+            name, alias = signature(field)
+            output_name = alias or name
+            if field.get("is_built_in") or (
+                output_name not in {"log", "time"}
+                and ((name, alias) in builtin_pairs or output_name in SYSTEM_INTERNAL_NAMES)
+            ):
+                continue
+            fields.append(field)
+        request_data["fields"] = fields
+        return request_data
+
     def perform_request(self, validated_request_data):
         request_data = dict(validated_request_data)
         request_data.pop("confirm")
@@ -165,13 +215,14 @@ class UpdateLogCollectorCleanConfigResource(Resource):
             bk_username=username,
         )
         self.ensure_collector_belongs_to_biz(collector, bk_biz_id)
-        self.ensure_table_id_matches_collector(collector, request_data["table_id"])
+        request_data = self.prepare_write(collector, bk_biz_id, request_data)
 
         write_result = (
             api.log_search.update_log_collector_clean_config(
                 collector_config_id=collector_config_id,
                 enforce_permission=True,
                 bk_username=username,
+                sync_result_table=True,
                 **request_data,
             )
             or {}
@@ -209,3 +260,113 @@ class UpdateLogCollectorCleanConfigResource(Resource):
                 "retry_after_seconds": 5,
             },
         }
+
+
+class UpdateLogCollectorStorageResource(UpdateLogCollectorCleanConfigResource):
+    """只修改存储，沿用同一采集项的清洗配置、权限校验和同步写后回读。"""
+
+    class RequestSerializer(StrictSerializer):
+        unsupported_api_name = "storage config MCP"
+        bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
+        collector_config_id = serializers.IntegerField(required=True, min_value=1, label="采集项ID")
+        storage_cluster_id = serializers.IntegerField(required=False, min_value=1, label="存储集群ID")
+        retention = serializers.IntegerField(required=False, min_value=1, label="保留天数")
+        allocation_min_days = serializers.IntegerField(required=False, min_value=0, label="冷热数据生效天数")
+        storage_replies = serializers.IntegerField(required=False, min_value=0, label="ES副本数量")
+        es_shards = serializers.IntegerField(required=False, min_value=1, label="ES分片数量")
+        confirm = serializers.BooleanField(required=True, label="确认执行高风险写操作")
+
+        def validate_confirm(self, value):
+            if not value:
+                raise serializers.ValidationError("Storage config write requires explicit confirm=true.")
+            return value
+
+        def validate(self, attrs):
+            if not any(key in attrs for key in (*STORAGE_PARAM_FIELDS, "allocation_min_days")):
+                raise serializers.ValidationError("At least one storage parameter must be provided.")
+            return attrs
+
+    def prepare_write(self, collector, bk_biz_id, request_data):
+        table_id = collector.get("table_id") or collector.get("collector_config_name_en")
+        if not table_id:
+            raise ValidationError({"collector_config_id": "Collector result table is not initialized yet."})
+        etl_config = collector.get("etl_config") or "bk_log_text"
+        if etl_config not in SUPPORTED_ETL_CONFIGS:
+            raise ValidationError(
+                {"etl_config": f"Collector uses unsupported clean type '{etl_config}'; update storage in UI."}
+            )
+
+        current_id = collector.get("storage_cluster_id")
+        try:
+            target_id = int(request_data.get("storage_cluster_id", current_id))
+        except (TypeError, ValueError):
+            target_id = 0
+        if target_id < 1:
+            raise ValidationError(
+                {
+                    "storage_cluster_id": "Collector has no valid storage_cluster_id; specify storage_cluster_id explicitly."
+                }
+            )
+        cluster = resolve_storage_cluster(bk_biz_id, target_id)
+        switched = str(current_id) != str(target_id)
+        setup = normalize_json_object(cluster.get("setup_config"))
+        hot_warm = cluster.get("enable_hot_warm", False)
+        retention = collector.get("retention") or setup.get("retention_days_default") or 7
+        shards = collector.get("storage_shards_nums") or setup.get("es_shards_default") or 1
+        replicas = collector.get("storage_replies")
+        if switched:
+            retention = setup.get("retention_days_default") or retention
+            shards = setup.get("es_shards_default") or shards
+            replicas = setup.get("number_of_replicas_default")
+        storage = {
+            "storage_cluster_id": target_id,
+            "retention": retention,
+            "es_shards": max(1, shards),
+            "storage_replies": replicas or 0,
+            "allocation_min_days": (collector.get("allocation_min_days") or 0) if hot_warm and not switched else 0,
+            **request_data,
+        }
+        if storage["allocation_min_days"] > 0 and not hot_warm:
+            raise ValidationError(
+                {
+                    "allocation_min_days": [
+                        "Selected storage cluster does not enable hot-warm tiering; allocation_min_days must be 0."
+                    ]
+                }
+            )
+        if storage["allocation_min_days"] > storage["retention"]:
+            raise ValidationError({"allocation_min_days": ["allocation_min_days cannot exceed retention."]})
+        validate_storage_limits(storage, setup)
+
+        def declared_values(data, serializer_fields):
+            return {key: value for key, value in data.items() if key in serializer_fields}
+
+        params = declared_values(normalize_json_object(collector.get("etl_params")), CleanEtlParamsSerializer().fields)
+        if (
+            etl_config == "bk_log_json"
+            and params.get("retain_extra_json")
+            and isinstance(params.get("ext_json_config"), Mapping)
+        ):
+            params["ext_json_config"] = declared_values(params["ext_json_config"], ExtJsonConfigSerializer().fields)
+        else:
+            params.pop("ext_json_config", None)
+        if "metadata_fields" in params:
+            if params["metadata_fields"] is None:
+                params.pop("metadata_fields", None)
+            else:
+                metadata_keys = CleanMetadataSerializer().fields
+                params["metadata_fields"] = [
+                    declared_values(item, metadata_keys)
+                    for item in normalize_json_list(params["metadata_fields"])
+                    if isinstance(item, Mapping)
+                ]
+        field_keys = CleanFieldSerializer().fields
+        fields = (
+            [
+                {**declared_values(item, field_keys), "is_delete": bool(item.get("is_delete"))}
+                for item in collector_clean_fields(collector)
+            ]
+            if etl_config != "bk_log_text"
+            else []
+        )
+        return {**storage, "table_id": table_id, "etl_config": etl_config, "etl_params": params, "fields": fields}

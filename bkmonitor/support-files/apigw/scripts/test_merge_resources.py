@@ -142,11 +142,11 @@ def test_alert_handling_mcp_contract():
 
 
 def test_log_collection_clean_config_mcp_contract():
-    """清洗修改必须保持单一高风险 Tool、完整存储参数和无模板边界。"""
+    """清洗写入必须传完整配置；存储写入只允许传存储参数。"""
     clean_config_mcp_file = _RESOURCES_DIR / "internal/user/log_collection_clean_config_mcp.yaml"
     paths = _load_paths(clean_config_mcp_file)
 
-    assert set(paths) == {"/mcp/update_log_collector_clean_config/"}
+    assert set(paths) == {"/mcp/update_log_collector_clean_config/", "/mcp/update_log_collector_storage/"}
     method_data = paths["/mcp/update_log_collector_clean_config/"]["post"]
     schema = method_data["requestBody"]["content"]["application/json"]["schema"]
     assert method_data["operationId"] == "update_log_collector_clean_config"
@@ -170,6 +170,38 @@ def test_log_collection_clean_config_mcp_contract():
     assert schema["additionalProperties"] is False
     assert "template_id" not in schema["properties"]
     assert "template_name" not in schema["properties"]
+
+    storage = paths["/mcp/update_log_collector_storage/"]["post"]
+    assert storage["operationId"] == "update_log_collector_storage"
+    assert storage["tags"] == ["log_collection_mcp"]
+    resource = storage["x-bk-apigateway-resource"]
+    assert resource["backend"]["method"] == "post"
+    assert resource["backend"]["path"] == "/api/v4/log_collection_clean_config/update_storage/"
+    assert resource["authConfig"]["oauth2PersonalClientEnabled"] is True
+    schema = storage["requestBody"]["content"]["application/json"]["schema"]
+    required = {"bk_biz_id", "collector_config_id", "confirm"}
+    optional = {"storage_cluster_id", "retention", "allocation_min_days", "storage_replies", "es_shards"}
+    assert set(schema["required"]) == required
+    assert set(schema["properties"]) == required | optional
+    assert "anyOf" not in schema
+    assert schema["properties"]["confirm"]["enum"] == [True]
+    assert schema["additionalProperties"] is False
+
+
+def test_log_storage_cluster_discovery_mcp_contract():
+    paths = _load_paths(_RESOURCES_DIR / "internal/user/log_collection_discovery_mcp.yaml")
+    method = paths["/mcp/list_log_storage_clusters/"]["get"]
+    assert method["operationId"] == "list_log_storage_clusters"
+    assert method["tags"] == ["log_collection_mcp"]
+    params = {param["name"]: param for param in method["parameters"]}
+    assert params["bk_biz_id"]["required"]
+    assert not params["cluster_type"]["required"]
+    assert params["cluster_type"]["schema"]["enum"] == ["all", "elasticsearch", "doris"]
+    assert params["cluster_type"]["schema"]["default"] == "all"
+    resource = method["x-bk-apigateway-resource"]
+    assert resource["backend"]["method"] == "get"
+    assert resource["backend"]["path"] == "/api/v4/log_collection/list_storage_clusters/"
+    assert resource["authConfig"]["oauth2PersonalClientEnabled"] is True
 
 
 def test_log_collection_mcp_contract():

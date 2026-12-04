@@ -67,12 +67,11 @@
 
 ## 和存储一起写
 
-清洗写入是整包替换，必须同时带存储：
+只修改存储用 `update_log_collector_storage`，无需提交清洗。选集群用 `list_log_storage_clusters`：实时检索优先 ES，用户明确要 Doris 或归档分析时才选 Doris。
 
-- `storage_cluster_id`：用户指定的集群，或本次创建后回读的 `storage.cluster_id`
-- `retention`：默认 3，用户改过则用用户值
-- `storage_replies`：默认 0
-- `es_shards`：默认 3
-- `allocation_min_days`：用户未提则 0
+修改清洗用 `update_log_collector_clean_config`，属于整包替换。用户没有要求改存储时，下列值均从 `get_log_collector` 回读，不要用创建默认值覆盖：
+
+- `storage_cluster_id`：`storage.cluster_id`
+- `retention`、`storage_replies`、`es_shards`、`allocation_min_days`：`storage` 中的同名字段
 - `table_id`：必须抄自 `get_log_collector` 的现有数据名，不能改名
 - `confirm: true`

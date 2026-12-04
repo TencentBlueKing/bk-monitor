@@ -323,8 +323,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 141
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 133
+    assert len(native) == 143
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 135
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -428,6 +428,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
             "get_log_collector",
             "get_log_index_set",
             "list_third_party_es_clusters",
+            "list_log_storage_clusters",
             "list_result_tables",
             "list_log_index_set_groups",
         ),
@@ -461,6 +462,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(
         (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",

@@ -60,7 +60,7 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 141
+    assert len(registry) == 143
     expected_category_counts = {
         "metrics": 4,
         "log": 9,
@@ -70,7 +70,7 @@ def test_registry_loads_all_repository_mcp_tools():
         "dashboard": 4,
         "relation": 2,
         "alert_handling": 18,
-        "log_collection": 17,
+        "log_collection": 19,
         "log_extract": 7,
         "metadata": 2,
         "recording_rule": 7,
@@ -81,6 +81,10 @@ def test_registry_loads_all_repository_mcp_tools():
         expected_category_counts
     )
     assert registry.get("search_logs").prerequisites == ("list_index_sets", "get_index_set_fields")
+    assert registry.get("list_log_storage_clusters").capabilities == ("discovery",)
+    storage = registry.get("update_log_collector_storage")
+    assert storage.requires_confirmation and storage.forwards_confirmation
+    assert storage.prerequisites == ("get_log_collector",)
     assert registry.get("calculate_by_range").iam_action == "using_apm_mcp"
     export = registry.get("export_profile_pprof")
     assert export.risk == "data_export"

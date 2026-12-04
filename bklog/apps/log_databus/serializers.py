@@ -1098,6 +1098,7 @@ class AliasSettingSerializer(serializers.Serializer):
 
 
 class CollectorEtlStorageSerializer(CollectorETLParamsFieldSerializer, PlatformIndexFieldsSerializer):
+    sync_result_table = serializers.BooleanField(label=_("是否同步更新结果表"), required=False)
     table_id = serializers.CharField(label=_("结果表ID"), required=True)
     etl_config = serializers.CharField(label=_("清洗类型"), required=True)
     storage_cluster_id = serializers.IntegerField(label=_("集群ID"), required=True)

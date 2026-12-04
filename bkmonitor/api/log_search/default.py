@@ -852,6 +852,7 @@ class UpdateLogCollectorCleanConfigResource(LogSearchAPIGWResource):
     method = "POST"
 
     class RequestSerializer(serializers.Serializer):
+        sync_result_table = serializers.BooleanField(required=False, label="是否同步更新结果表")
         collector_config_id = serializers.IntegerField(required=True, label="采集项ID")
         table_id = serializers.CharField(required=True, label="结果表ID")
         etl_config = serializers.CharField(required=True, label="清洗类型")
