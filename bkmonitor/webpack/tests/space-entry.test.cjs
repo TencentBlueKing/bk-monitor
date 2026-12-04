@@ -33,14 +33,17 @@ function setup({ url = '?bizId=17#/settings', recent, build, token, child, respo
     location, site_url: '/', i18n: { t: key => key }, __BK_WEWEB_DATA__: { token, $baseStore: child },
   });
   const requests = [], states = [], mounts = [], messages = [];
-  const root = { isConnected: true, replaceChildren(...nodes) { messages.push(nodes[0].textContent); } };
+  const root = { isConnected: true, replaceChildren(...children) { this.children = children; } };
   const vue2Root = { isConnected: true };
   const globals = {
     window, location, history: { replaceState(_state, _title, href) { location.href = href; } },
     localStorage: { getItem: () => recent, setItem() {} },
     process: { env: { defaultBizId: build } },
     document: { body: { querySelector: () => null }, getElementById: () => root,
-      createElement: () => ({ setAttribute() {} }) },
+      createElement: tagName => ({
+        tagName, children: [], setAttribute(name, value) { this[name] = value; },
+        append(...nodes) { this.children.push(...nodes); },
+      }) },
   };
   const getUrlParam = k => location.searchParams.get(k);
   const utils = load('monitor-common/utils/index.ts', globals, { './constant': { LOCAL_BIZ_STORE_KEY: 'recent' }, './utils': { getUrlParam } });
@@ -209,7 +212,17 @@ test('denial and no spaces use the no-business route, missing space and service 
   for (const [status, message] of [['not_found', '空间不存在'], ['error', '空间权限检查失败，请重试']]) {
     const h = setup({ url: '?space_uid=missing#/settings' });
     assert.equal(h.start(basic(-1, status)), false);
-    assert.deepEqual(h.messages, [message]);
+    const [icon, title, retry] = h.root.children[0].children[0].children;
+    assert.equal(icon['aria-hidden'], 'true');
+    assert.equal(title.role, 'alert');
+    assert.equal(title.textContent, message);
+    assert.equal(retry.tagName, 'button');
+    assert.equal(retry.type, 'button');
+    assert.equal(retry.textContent, '刷新页面');
+    let reloaded = false;
+    h.location.reload = () => { reloaded = true; };
+    retry.onclick();
+    assert.equal(reloaded, true);
     assert.equal(h.location.searchParams.get('space_uid'), 'missing');
   }
 });
@@ -228,7 +241,7 @@ test('standalone FTA keeps a denied explicit target on the entry error screen', 
     const h = setup({ url, response: basic(18, 'denied') });
     h.mount('fta-solutions');
     await flush();
-    assert.deepEqual(h.messages, ['无业务或没有权限']);
+    assert.equal(h.root.children[0].children[0].children[1].textContent, '无业务或没有权限');
     assert.deepEqual(h.mounts, []);
     assert.deepEqual(h.requests.map(request => request.name), ['basic']);
     assert.equal(h.location.search + h.location.hash, url);
