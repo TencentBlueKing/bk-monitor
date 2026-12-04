@@ -141,7 +141,7 @@ export function isAidevPermissionPending(data: Record<string, any>) {
   const uid = getUrlParam('space_uid');
   const id = targetBizId(getUrlParam('bizId'));
   if ((!uid && id == null) || isPublicEntry(location.hash)) return false;
-  if (data.SPACE_LIST_STATE === 'deferred') return data.SPACE_ACCESS === 'denied';
+  if (data.SPACE_LIST_STATE === 'deferred') return data.SPACE_ACCESS === 'denied' || data.SPACE_ACCESS === 'not_found';
   return !data.SPACE_LIST.some(item => (uid ? item.space_uid === uid : +item.bk_biz_id === id));
 }
 

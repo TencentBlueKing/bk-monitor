@@ -224,6 +224,69 @@ test('keyboard and visible continuation work across empty pages and independent 
   f.destroy();
 });
 
+test('a saved ID absent from both complete directories can request access without switching business', async () => {
+  const f = fixture({ value: ['17'], hasAuthApply: true, multiple: false, isAutoSelectCurrentSpace: true });
+  f.open();
+  f.take('allowed', { bk_biz_ids: '17' }).resolve(page());
+  f.take('allowed', { bk_biz_ids: undefined }).resolve(page());
+  f.take('alert', { bk_biz_ids: undefined }).resolve(page());
+  await tick();
+  assert.deepEqual(f.store.noAuthBizIds, []);
+  f.take('alert', { bk_biz_ids: '17' }).resolve(page());
+  await tick();
+  assert.equal(f.state.valueStr, '#17');
+  assert.deepEqual(f.store.noAuthBizIds, [17]);
+  assert.equal(f.state.canMakeCurrent(17), false);
+  f.state.handleSearchInput('#17');
+  f.take('allowed', { query: '#17' }).resolve(page());
+  f.take('alert', { query: '#17' }).resolve(page());
+  await tick();
+  assert.deepEqual(f.ids(), [17]);
+  f.state.handleSelectOption(f.state.pagination.data[0]);
+  assert.deepEqual(f.events, [['applyAuth', [17]]]);
+  assert.deepEqual(f.admissions, []);
+  assert.deepEqual(f.urls, []);
+  f.destroy();
+});
+
+for (const keyword of ['12', '#12']) {
+  test(`alarm-only business matching ${keyword} exactly precedes ordinary substring matches`, async () => {
+    const f = fixture({ hasAuthApply: true, multiple: false, isAutoSelectCurrentSpace: true });
+    f.open();
+    f.take('allowed').resolve(page());
+    f.take('alert').resolve(page());
+    await tick();
+    f.state.handleSearchInput(keyword);
+    f.take('allowed', { query: keyword }).resolve(page([{ ...row(123), space_name: 'prefix ' + keyword }]));
+    f.take('alert', { query: keyword }).resolve(page([alert(12)]));
+    await tick();
+    assert.deepEqual(f.ids(), [12, 123]);
+    assert.equal(f.state.highlightId, 12);
+    f.key('Enter');
+    assert.deepEqual(f.events, [['change', [12]]]);
+    assert.deepEqual(f.admissions, []);
+    f.destroy();
+  });
+}
+
+test('remote search keeps the exact result above a selected substring match and Enter selects it', async () => {
+  const f = fixture({ value: [123], multiple: false });
+  f.open();
+  f.take('allowed', { bk_biz_ids: '123' }).resolve(page([row(123)]));
+  f.take('allowed', { bk_biz_ids: undefined }).resolve(page([row(12), row(123)]));
+  await tick();
+  assert.deepEqual(f.ids(), [123, 12]);
+  assert.equal(f.state.highlightId, 123);
+  f.state.handleSearchInput('12');
+  f.take('allowed', { query: '12' }).resolve(page([row(12), row(123)]));
+  await tick();
+  assert.deepEqual(f.ids(), [12, 123]);
+  assert.equal(f.state.highlightId, 12);
+  f.key('Enter');
+  assert.deepEqual(f.events, [['change', [12]]]);
+  f.destroy();
+});
+
 test('single selection of a received-alert business cannot promote it to the main business', async () => {
   const f = fixture({
     hasAuthApply: true,
@@ -346,6 +409,38 @@ test('retry verifies a selected business on reopen even when the parent still su
   assert.equal(f.state.lookupError || f.state.pageError, false);
   assert.equal(f.state.valueStr, 'alert 7');
   assert.equal(f.state.canMakeCurrent(7), false);
+  f.destroy();
+});
+
+test('failed saved ID lookup retries to an access request, and a new grant is recognized on reopen', async () => {
+  const f = fixture({ value: [17], hasAuthApply: true });
+  f.open();
+  f.take('allowed', { bk_biz_ids: '17' }).resolve(page());
+  f.take('allowed', { bk_biz_ids: undefined }).resolve(page());
+  f.take('alert', { bk_biz_ids: undefined }).resolve(page());
+  await tick();
+  f.take('alert', { bk_biz_ids: '17' }).reject(new Error('unavailable'));
+  await tick();
+  assert.equal(f.state.lookupError, true);
+  assert.deepEqual(f.store.noAuthBizIds, []);
+  f.clickText('部分空间未能确认，请重试');
+  f.take('allowed', { bk_biz_ids: '17' }).resolve(page());
+  f.take('allowed', { bk_biz_ids: undefined }).resolve(page());
+  f.take('alert', { bk_biz_ids: undefined }).resolve(page());
+  await tick();
+  f.take('alert', { bk_biz_ids: '17' }).resolve(page());
+  await tick();
+  assert.equal(f.state.lookupError, false);
+  assert.deepEqual(f.store.noAuthBizIds, [17]);
+  f.close();
+  f.open();
+  f.take('allowed', { bk_biz_ids: '17' }).resolve(page([row(17)]));
+  f.take('allowed', { bk_biz_ids: undefined }).resolve(page());
+  f.take('alert', { bk_biz_ids: undefined }).resolve(page());
+  await tick();
+  assert.equal(f.state.canMakeCurrent(17), true);
+  assert.equal(f.state.valueStr, 'space 17');
+  assert.deepEqual(f.store.noAuthBizIds, []);
   f.destroy();
 });
 
