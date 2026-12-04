@@ -32,15 +32,16 @@ from collections import defaultdict
 
 from django.conf import settings
 from django.utils.functional import cached_property
+from opentelemetry import trace
 
 from bkm_space.api import SpaceApi
 from bkm_space.utils import bk_biz_id_to_space_uid, is_bk_saas_space
 from bkmonitor.iam import ResourceEnum
 from bkmonitor.iam.action import MINI_ACTION_IDS, ActionEnum, ActionMeta, canonicalize_action_id, get_action_by_id
 from bkmonitor.iam.backends.v3.codec import MonitorV3Codec
-from iam_engine.exceptions import CreatorGrantFailed, PermissionDenied, ProviderError
+from iam_engine.exceptions import CreatorGrantFailed, PermissionDenied, ProviderError, ProviderUnavailable
 from bkmonitor.iam.handlers.grants import PermissionWriteResult, PermissionWriteTargetResult
-from bkmonitor.iam.resource import to_resource_instance
+from bkmonitor.iam.resource import DirectorySpaceInstance, to_resource_instance
 from bkmonitor.iam.backends.v3.client import V3Client
 from iam_engine.provider.requests import (
     ApplyURLRequest,
@@ -72,6 +73,8 @@ from core.errors.iam import ActionNotExistError, PermissionDeniedError
 from core.errors.share import TokenValidatedError
 
 logger = logging.getLogger(__name__)
+
+tracer = trace.get_tracer(__name__)
 
 # ActionIdMap 保留旧 Token 类型到动作的映射，值使用 ActionEnum 以兼容既有配置。
 # 调用方可以传入 ActionEnum、ActionDef 或 action ID 字符串，因此匹配时统一按 action ID 比较。
@@ -897,30 +900,156 @@ class Permission:
         """
         获取有对应action权限的空间列表
         """
-        space_list, _ = self.filter_space_list_by_action_with_scope(action, using_cache)
-        return space_list
+        if not hasattr(SpaceApi, "read_space_records"):
+            # Older pluggable space providers implement the full directory contract.
+            spaces, _ = self.filter_space_list_by_action_with_scope(action, using_cache)
+            return spaces
+        try:
+            return self.list_authorized_space_records(action, using_cache)
+        except (ProviderError, InvalidAuthModeError):
+            logger.exception("[IAM Policy Query Error] failed to list authorized spaces")
+            return []
 
-    def filter_space_list_by_action_with_scope(self, action, using_cache=True) -> tuple[list[dict], bool]:
-        """获取有对应 action 权限的空间列表，并标识是否拥有全量空间权限。"""
-        space_list = SpaceApi.list_spaces_dict(bk_tenant_id=self.bk_tenant_id, using_cache=using_cache)
+    def is_space_allowed(self, action, space: dict, *, mode=None) -> bool:
+        """Point decision for a real space. Propagate an unavailable provider to the caller."""
+        if space["bk_tenant_id"] != self.bk_tenant_id:
+            return False
+        instance = DirectorySpaceInstance(
+            type="space",
+            id=str(space["bk_biz_id"]),
+            name=f"[{space['space_type_id']}] {space['space_name']}",
+            tenant_id=self.bk_tenant_id,
+        )
+        with tracer.start_as_current_span("iam.space_admission", record_exception=False) as span:
+            span.set_attribute("iam.space_count", 1)
+            return self._is_allowed_request(
+                SharedRequest(
+                    subject=FwSubject(id=self.username, type=SubjectType.USER, tenant_id=self.bk_tenant_id),
+                    action_id=_to_business_action_id(action),
+                    resources=(instance,),
+                ),
+                mode=mode,
+            )
+
+    def list_authorized_space_records(self, action, using_cache=True, *, first_available=False) -> list[dict]:
+        """Read directory records within the authorized scope; preserve provider errors for admission."""
+        records, _ = self.list_authorized_space_records_with_status(
+            action, using_cache, first_available=first_available
+        )
+        return records
+
+    def list_authorized_space_records_with_status(
+        self, action, using_cache=True, *, first_available=False
+    ) -> tuple[list[dict], bool]:
+        """Return confirmed records and whether the resolved authorization scope is complete."""
+
+        def read_directory():
+            with tracer.start_as_current_span("iam.list_spaces", record_exception=False) as span:
+                spaces = SpaceApi.list_spaces_dict(bk_tenant_id=self.bk_tenant_id, using_cache=using_cache)
+                span.set_attribute("iam.space_count", len(spaces))
+                return spaces
+
+        if self.skip_check:
+            if first_available:
+                return SpaceApi.read_space_records(self.bk_tenant_id, first_available=True), True
+            return read_directory(), True
+
+        mode = self.mode_provider.get_mode()
+        candidates = None
+        probe_failed = False
+        if mode is not AuthMode.V4:
+            # The cheapest eligible row also handles wildcard access without enumerating V3/union candidates.
+            if first_available:
+                first = SpaceApi.read_space_records(self.bk_tenant_id, first_available=True)
+                if not first:
+                    return [], True
+                try:
+                    if self.is_space_allowed(action, first[0], mode=mode):
+                        return first, True
+                except ProviderUnavailable:
+                    # An unavailable side of a union can still leave other confirmed grants.
+                    probe_failed = True
+            candidates = read_directory()
+        with tracer.start_as_current_span("iam.build_candidates", record_exception=False) as span:
+            ids = frozenset(str(s["bk_biz_id"]) for s in candidates) if candidates is not None else None
+            span.set_attribute("iam.space_count", len(ids) if ids is not None else 0)
+            span.set_attribute("iam.mode", mode.value)
+        with tracer.start_as_current_span("iam.filter_visible", record_exception=False) as span:
+            resolution = self.mode_router.list_authorized_scope(
+                mode,
+                action_id=_to_business_action_id(action),
+                resource_type="space",
+                subject={"type": "user", "id": self.username},
+                candidate_ids=ids,
+            )
+            scope = resolution.scope
+            span.set_attribute("iam.all_granted", scope.is_wildcard)
+            span.set_attribute("iam.visible_count", len(scope.ids))
+        if not scope.ok:
+            raise ProviderUnavailable(scope.reason)
+        complete = scope.is_wildcard or all(side.ok for side in resolution.provider_scopes)
+        if first_available:
+            spaces = SpaceApi.read_space_records(
+                self.bk_tenant_id, None if scope.is_wildcard else scope.ids, first_available=True
+            )
+            if not spaces and (probe_failed or any(not side.ok for side in resolution.provider_scopes)):
+                raise ProviderUnavailable("Incomplete space authorization scope")
+            return spaces, complete
+        if candidates is not None:
+            spaces = candidates if scope.is_wildcard else [s for s in candidates if str(s["bk_biz_id"]) in scope.ids]
+            return spaces, complete
+        if scope.is_wildcard:
+            return read_directory(), complete
+        return SpaceApi.read_space_records(self.bk_tenant_id, scope.ids), complete
+
+    def filter_space_list_by_action_with_scope(
+        self, action, using_cache=True, candidate_biz_ids: list[int] | None = None
+    ) -> tuple[list[dict], bool]:
+        """获取有对应 action 权限的空间列表，并标识是否拥有全量空间权限。
+
+        candidate_biz_ids 为 None：行为与原来完全一致，按全租户空间构造候选。
+        非 None：只针对这些业务精确查询并构造候选，避免"全量空间列表 → N 个候选"的
+        O(N) 开销。此时返回的 dict 仅含 bk_biz_id 字段，且第二个返回值只代表
+        "候选集合是否全部授权"，不再具备全租户语义 —— 调用方不得据此设置
+        tenant_wide 标记（该标记只对 bk_biz_ids 含 -1 的全业务请求有意义）。
+
+        注意：candidate_biz_ids 非 None 时走的是按 id 精确查询，不经过
+        `caches["space"]`，此时 using_cache 参数被忽略（缓存里只有整份列表，
+        按业务过滤仍需先反序列化整份，等于没有优化）。
+        """
+        # 三段埋点：取空间列表 / 构造候选 / IAM 过滤求交。
+        # 用途：权限计算是告警中心多个接口的主要耗时（实测单次 1.0~1.9s），
+        # 但这三段此前没有独立 span，无法判断成本落在哪一段。
+        with tracer.start_as_current_span("iam.list_spaces", record_exception=False):
+            if candidate_biz_ids is None:
+                space_list = SpaceApi.list_spaces_dict(bk_tenant_id=self.bk_tenant_id, using_cache=using_cache)
+            else:
+                space_list = SpaceApi.list_space_dicts_by_biz_ids(candidate_biz_ids, bk_tenant_id=self.bk_tenant_id)
         if self.skip_check:
             return space_list, True
 
         action_id_biz = _to_business_action_id(action)
         subject = FwSubject(id=self.username, type=SubjectType.USER, tenant_id=self.bk_tenant_id)
-        candidates = tuple(FwResource(type="space", id=str(s["bk_biz_id"])) for s in space_list)
+        with tracer.start_as_current_span("iam.build_candidates", record_exception=False) as span:
+            candidates = tuple(FwResource(type="space", id=str(s["bk_biz_id"])) for s in space_list)
+            span.set_attribute("iam.space_count", len(space_list))
+            if candidate_biz_ids is not None:
+                span.set_attribute("iam.narrowed", True)
 
-        try:
-            result = self.filter_visible_resources(subject, action_id_biz, candidates)
-        except ProviderError as e:
-            logger.exception("[IAM Policy Query Error]: %s", e)
-            return [], False
+        with tracer.start_as_current_span("iam.filter_visible", record_exception=False) as span:
+            try:
+                result = self.filter_visible_resources(subject, action_id_biz, candidates)
+            except ProviderError as e:
+                logger.exception("[IAM Policy Query Error]: %s", e)
+                return [], False
 
-        if result.all_granted:
-            return space_list, True
+            if result.all_granted:
+                span.set_attribute("iam.all_granted", True)
+                return space_list, True
 
-        visible_ids = set(result.visible_ids)
-        return [s for s in space_list if str(s["bk_biz_id"]) in visible_ids], False
+            visible_ids = set(result.visible_ids)
+            span.set_attribute("iam.visible_count", len(visible_ids))
+            return [s for s in space_list if str(s["bk_biz_id"]) in visible_ids], False
 
     # ================================================================
     # Resource 构造 — 保留（monitor_web/iam/ 回调使用）

@@ -394,7 +394,7 @@ export default defineComponent({
                         : '暂无可分析的应用服务'
                     )}
                     description={this.t('接入 Profiling 并上报数据后，即可分析服务的性能热点')}
-                    hint={this.t('也可以上传本地文件，无需接入应用即可开始分析')}
+                    hint={this.t('也可以上传本地文件，或主动采集主机进程的性能数据')}
                     icon='mc-flame'
                   >
                     {{
@@ -412,6 +412,13 @@ export default defineComponent({
                             }}
                           >
                             {this.t('分析本地文件')}
+                          </Button>
+                          <Button
+                            onClick={() => {
+                              this.tab = 'collection';
+                            }}
+                          >
+                            {this.t('主动采集')}
                           </Button>
                         </>
                       ),

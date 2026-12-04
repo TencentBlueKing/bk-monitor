@@ -165,7 +165,7 @@ class AlertDocument(BaseDocument):
         return cls(**hits[0].to_dict())
 
     @classmethod
-    def mget(cls, ids, fields: list = None) -> list["AlertDocument"]:
+    def mget(cls, ids, fields: list[str] | dict[str, list[str]] | None = None) -> list["AlertDocument"]:
         """
         获取多条告警
         """
@@ -259,6 +259,11 @@ class AlertDocument(BaseDocument):
             return {}
         matched_rule_info = self.extra_info["matched_rule_info"].to_dict()
         return matched_rule_info.get("group_info") or {}
+
+    @property
+    def is_dispatch_noise(self) -> bool:
+        match = getattr(self.extra_info, "matched_rule_info", None)
+        return getattr(getattr(match, "dispatch_result", None), "noise", False) is True
 
     @property
     def agg_dimensions(self):

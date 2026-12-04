@@ -148,6 +148,8 @@ export default defineComponent({
 - `isShowSearchBtn: boolean` 是否显示最右侧搜索按钮，默认 `true`。
 - `defaultShowResidentBtn: boolean` 进入时是否默认展开常驻设置，默认 `false`。
 - `defaultResidentSetting: string[]` 默认常驻设置显示字段集合。
+- `residentSettingTransferDisable: boolean` 是否禁用常驻筛选区的「设置筛选」入口，默认 `false`。
+- `residentSettingTransferDisabledReason: string` 悬停提示文案。当 `residentSettingTransferDisable` 为 `true` 且文案非空时显示，默认 `''`。
 - `placeholder: string` 输入占位文案，默认 `window.i18n.t('快捷键 / ，可直接输入')`。
 - `isSingleMode: boolean` 是否是单模式（隐藏模式切换），默认 `false`。
 - `whereFormatter: (where: any[]) => INormalWhere[]` 外部 → 内部格式化函数，默认原样返回。
@@ -325,6 +327,21 @@ interface IFilterField {
   - `favorite(isEdit)` 事件：`true` 覆盖当前收藏，`false` 另存为；
   - `setFavoriteCache(commonWhere)`：在“非默认常驻设置”收起时触发，用于帮助外部缓存与当前收藏关联的临时值；
   - `selectFavorite`：传入当前选中的收藏项（含 `where/commonWhere`），组件会按该收藏渲染。
+
+### 设置筛选的禁用提示
+
+在 UI 模式下展开常驻筛选后，RUM 检索可按当前 Span 类型控制「设置筛选」入口，并传入由 `useI18n()` 翻译的提示文案。
+
+```tsx
+<RetrievalFilter
+  defaultShowResidentBtn={true}
+  fields={fields}
+  isShowResident={true}
+  residentSettingOnlyId={residentSettingOnlyId}
+  residentSettingTransferDisable={activeSpanType !== ALL_SPAN_TYPE}
+  residentSettingTransferDisabledReason={t('当前类型使用预设筛选字段，切换到「全部」后可自定义筛选字段')}
+/>
+```
 
 ---
 

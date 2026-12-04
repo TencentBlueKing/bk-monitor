@@ -2,12 +2,14 @@ from rest_framework import serializers
 
 from bkmonitor.documents.incident import IncidentDocument, IncidentSnapshotDocument, IncidentOperationDocument
 from bkmonitor.documents.issue import IssueDocument, IssueActivityDocument
+from bkmonitor.iam import ActionEnum
 from bkmonitor.models.source_analysis import IssueSourceAnalysisExecution
 from core.drf_resource.exceptions import CustomException
-from .common import BusinessPage, business_scope, db_page, query
+from kernel_api.rpc.functions.admin.space import tenant_business_ids
+from .common import BusinessListPage, BusinessPage, business_scope, db_page, query
 
 
-class SearchWindow(BusinessPage):
+class SearchWindow(BusinessListPage):
     start_time = serializers.IntegerField(min_value=0, required=False)
     end_time = serializers.IntegerField(min_value=0, required=False)
 
@@ -49,8 +51,11 @@ def doc_page(search, p, fields, order):
 
 
 def scoped_docs(model, p):
-    business_scope(p)
-    return model.search(all_indices=True).filter("term", bk_biz_id=str(p["bk_biz_id"]))
+    search = model.search(all_indices=True)
+    if "bk_biz_id" in p:
+        business_scope(p)
+        return search.filter("term", bk_biz_id=str(p["bk_biz_id"]))
+    return search.filter("terms", bk_biz_id=[str(biz) for biz in tenant_business_ids(p["bk_tenant_id"])])
 
 
 def in_window(search, field, p):
@@ -139,7 +144,11 @@ def operations(p):
 
 @query("issue.list", "问题状态、负责人及影响范围", IssuePage)
 def issues(p):
-    rows = in_window(scoped_docs(IssueDocument, p), "last_alert_time", p)
+    return issue_page(scoped_docs(IssueDocument, p), p)
+
+
+def issue_page(rows, p):
+    rows = in_window(rows, "last_alert_time", p)
     if "issue_id" in p:
         rows = rows.filter("ids", values=[p["issue_id"]])
     if "status" in p:
@@ -175,6 +184,22 @@ def activities(p):
         ["id", "issue_id", "operator", "activity_type", "time", "content", "from_value", "to_value"],
         ["-time", "id"],
     )
+
+
+def user_issue_query(name, params, permission):
+    # 产品允许具有事件查看权限的用户在未获业务访问权限时查看本人负责的问题。
+    serializer = (IssuePage if name == "issue.list" else IssueTarget)(data=params)
+    serializer.is_valid(raise_exception=True)
+    p = serializer.validated_data
+    parents = scoped_docs(IssueDocument, p)
+    if not permission.is_allowed_by_biz(p["bk_biz_id"], ActionEnum.VIEW_BUSINESS):
+        parents = parents.filter("term", assignee=permission.username)
+    if name == "issue.activity_list":
+        if not parents.filter("ids", values=[p["issue_id"]]).count():
+            return None
+        return activities(p)["data"]
+    items, total = issue_page(parents, p)
+    return {"items": items, "page": p["page"], "page_size": p["page_size"], "total": total}
 
 
 @query("issue.analysis_list", "问题已执行的源码分析", IssueTarget, {"issue_id": "issue-1"})

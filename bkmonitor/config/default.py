@@ -1305,9 +1305,10 @@ if not BK_DOCS_SITE_URL.endswith("/"):
 DOC_HOST = "https://bk.tencent.com/docs/"
 
 # 版本差异变量
-if PLATFORM == "community" and not os.getenv("BK_DOCS_URL_PREFIX"):
+if PLATFORM == "community" and not os.getenv("BK_DOCS_SITE_URL"):
     BK_DOCS_SITE_URL = DOC_HOST
 
+ESB_DISABLED = os.getenv("BKPAAS_ESB_ENABLED", "").strip().lower() == "false"
 CMDB_USE_APIGW = os.getenv("BKAPP_CMDB_USE_APIGW", "false").lower() == "true"
 CMDB_API_BASE_URL = os.getenv("BKAPP_CMDB_API_BASE_URL", "")
 CMSI_API_BASE_URL = os.getenv("BKAPP_CMSI_API_BASE_URL", "")
@@ -1414,6 +1415,8 @@ MAIL_REPORT_URL = urljoin(BK_MONITOR_HOST, "#/email-subscriptions")
 BK_INCIDENT_APIGW_URL = os.getenv("BKAPP_INCIDENT_APIGW_URL", "")
 # BKFara 源码分析使用独立 APIGW；联调环境由 BKFara 提供具体地址。
 BKFARA_APIGW_BASE_URL = os.getenv("BKAPP_BKFARA_APIGW_BASE_URL") or os.getenv("BKFARA_APIGW_BASE_URL", "")
+# 降噪查询保持 TLS 校验；内部 CA 可通过部署环境传入受信任的证书文件。
+BKFARA_CA_BUNDLE = os.getenv("BKAPP_BKFARA_CA_BUNDLE") or os.getenv("BKFARA_CA_BUNDLE", "")
 # 源码分析流水线访问监控的环境；部署阶段（prod/stag）不能区分目标集群。
 # 默认沿用模板的 bkte，BKOP 部署需显式配置为 bkop。
 BKAI_MCP_ENV = os.getenv("BKAPP_BKAI_MCP_ENV") or os.getenv("BKAI_MCP_ENV") or "bkte"
@@ -1810,14 +1813,38 @@ BK_MONITOR_API_HOST = os.getenv("BKAPP_BK_MONITOR_API_HOST", "http://monitor.bkm
 # 网关管理员
 APIGW_MANAGERS = f"[{','.join(os.getenv('BKAPP_APIGW_MANAGERS', 'admin').split(','))}]"
 
+
+def _fta_clean_data_ids(enabled, all_sources):
+    if not enabled or all_sources:
+        return set()
+    try:
+        return {int(value) for value in os.getenv("FTA_CLEAN_DATA_IDS", "").split(",") if value.strip()}
+    except ValueError as exc:
+        raise ImproperlyConfigured("FTA_CLEAN_DATA_IDS must be a comma-separated list of integer DataIDs") from exc
+
+
+# 由 bk-monitor-worker 接管的标准告警源停止发布 Transfer 配置
+FTA_CLEAN_ENABLED = os.getenv("FTA_CLEAN_ENABLED", "false").lower() == "true"
+FTA_CLEAN_ALL = os.getenv("FTA_CLEAN_ALL", "false").lower() == "true"
+FTA_CLEAN_DATA_IDS = _fta_clean_data_ids(FTA_CLEAN_ENABLED, FTA_CLEAN_ALL)
+
 # 是否启用新版的数据链路，默认开启
 ENABLE_V2_VM_DATA_LINK = os.getenv("ENABLE_V2_VM_DATA_LINK", "true").lower() == "true"
 # 插件数据是否启用接入V4链路，默认开启
 ENABLE_PLUGIN_ACCESS_V4_DATA_LINK = os.getenv("ENABLE_PLUGIN_ACCESS_V4_DATA_LINK", "true").lower() == "true"
 # 是否让拨测默认接入独立 BKData 链路，默认开启
 ENABLE_UPTIMECHECK_BKDATA = os.getenv("ENABLE_UPTIMECHECK_BKDATA", "true").lower() == "true"
-# APM Tracing 是否启用 BKBase 数据链路（仅对新创建的 APM 应用生效，存量应用不自动切换）
-ENABLE_NEW_APM_APP_BKDATA_TRACING = os.getenv("ENABLE_NEW_APM_APP_BKDATA_TRACING", "false").lower() == "true"
+# APM Tracing 是否启用 BKBase 数据链路（仅对新创建的 APM 应用生效，存量应用不自动切换），默认开启
+ENABLE_NEW_APM_APP_BKDATA_TRACING = os.getenv("ENABLE_NEW_APM_APP_BKDATA_TRACING", "true").lower() == "true"
+# APM Trace 尾部采样是否使用 BKBase V4 资源接入，默认开启；设置环境变量为 false 并重启可回退 V3（不在全局配置中）。
+ENABLE_APM_TRACE_TAIL_SAMPLING_V4 = os.getenv("ENABLE_APM_TRACE_TAIL_SAMPLING_V4", "true").lower() == "true"
+# APM Trace V4 尾部采样依赖的 BKBase 资源，集中在一个全局配置里维护：
+# - kafka_channel：前置 RT 绑定的 inner KafkaChannel，格式为 tenant/namespace/name；
+# - stream_cluster：Flink 计算集群（如 StreamCluster/bkmonitor/stream-bkmonitor-cluster），为空时由 BKBase 选择默认集群。
+APM_TRACE_TAIL_SAMPLING_V4_RESOURCES = {
+    "kafka_channel": "default/bkbase/bkmonitor-bkbase-inner",
+    "stream_cluster": "StreamCluster/bkmonitor/stream-bkmonitor-cluster",
+}
 # 是否启用influxdb，默认关闭
 ENABLE_INFLUXDB_STORAGE = os.getenv("BKAPP_ENABLE_INFLUXDB_STORAGE", "false").lower() == "true"
 # 是否开启空间内置数据链路初始化
@@ -1975,9 +2002,6 @@ K8S_V2_BIZ_LIST = []
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []
 
-# Profiling 主动采集灰度列表，关闭灰度: [0] 或删除该配置
-ACTIVE_PROFILING_BIZ_LIST = []
-
 # Profiling 主动采集下发的 bkmonitorbeat 插件版本
 ACTIVE_PROFILING_PLUGIN_VERSION = "latest"
 
@@ -2070,6 +2094,9 @@ ENABLE_AIOPS_EVENT_CENTER_BIZ_LIST = []
 
 # 用户管理web api地址
 BK_USER_WEB_API_URL = os.getenv("BK_USER_WEB_API_URL") or f"{BK_COMPONENT_API_URL}/api/bk-user-web/prod/"
+BK_USER_WEB_API_URL_FRONTEND = (
+    os.getenv("BK_USER_WEB_API_URL") or f"{BK_COMPONENT_API_URL_FRONTEND.rstrip('/')}/api/bk-user-web/prod/"
+)
 
 # GSE消息槽
 GSE_SLOT_ID = int(os.getenv("GSE_SLOT_ID", 0))
@@ -2116,6 +2143,24 @@ def _parse_aiops_sas_threshold(name, default):
 AIOPS_SAS_FATAL_THRESHOLD = _parse_aiops_sas_threshold("BKAPP_AIOPS_SAS_FATAL_THRESHOLD", 0.8)
 AIOPS_SAS_WARNING_THRESHOLD = _parse_aiops_sas_threshold("BKAPP_AIOPS_SAS_WARNING_THRESHOLD", 0.5)
 # bkfara apigew地址
+# 严格模式仅按策略灰度，复用已有 KPI 请求入口。
+AIOPS_KPI_STRICT_SDK_STRATEGY_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_STRICT_SDK_STRATEGY_IDS", "").split(",")
+    if strategy_id.strip()
+}
+AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS", "").split(",")
+    if strategy_id.strip()
+}
+
+AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {
+    strategy_id.strip()
+    for strategy_id in os.getenv("BKAPP_AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS", "").split(",")
+    if strategy_id.strip()
+}
+
 BKFARA_AIOPS_SERVICE_USE_APIGW = bool(str(os.getenv("BKFARA_AIOPS_SERVICE_USE_APIGW", False)).lower() == "true")
 BKFARA_AIOPS_SERVICE_APIGW_HOST = os.getenv("BKFARA_AIOPS_SERVICE_APIGW_HOST", "")
 BKFARA_AIOPS_SERVICE_HOST_PREFIX = os.getenv("BKFARA_AIOPS_SERVICE_HOST_PREFIX", "")

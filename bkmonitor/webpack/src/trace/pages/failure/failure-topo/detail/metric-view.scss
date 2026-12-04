@@ -7,6 +7,10 @@
 
 .metric-view-exception{
   height: 100%;
+
+  .bk-exception-footer{
+    width: 100%;
+  }
 }
 
 .metric-wrap {
@@ -48,6 +52,10 @@
   &-header {
     padding: 9px 12px;
     border-bottom: 1px solid #000;
+
+    &--no-data{
+      height: 35px;
+    }
 
     .metric-slider-wrap {
       width: calc(100% - 100px);
@@ -93,6 +101,11 @@
           cursor: grab;
           transition: left 0.08s ease;
           container-type: inline-size;
+
+          // 拖拽期间禁用过渡，让滑块即时跟随鼠标，避免 transition 频繁打断产生闪动
+          &--dragging {
+            transition: none;
+          }
 
           &::after {
             content: '';

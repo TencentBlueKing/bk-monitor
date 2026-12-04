@@ -26,6 +26,12 @@
 
 // 反馈 弹窗 相关的词条
 export default {
+  '空间目录加载中，请稍后重试': 'The space directory is loading. Please try again shortly.',
+  '部分空间未能确认，请重试': 'Some spaces could not be verified. Please retry.',
+  '空间目录加载失败，请刷新页面重试': 'Failed to load the space directory. Refresh the page to retry.',
+  '所选空间已不可用，请重新选择': 'The selected space is no longer available. Select another space.',
+  空间不存在: 'Space not found',
+  '空间权限检查失败，请重试': 'Failed to check space access. Please retry.',
   '缺少故障 ID，请从故障列表重新打开详情。':
     'The incident ID is missing. Please reopen the details from the incident list.',
   '未找到故障 {id} 对应的监控文档，可能已被抑制或尚未同步。请返回列表查看分析记录。':
@@ -69,6 +75,7 @@ export default {
   批量停用策略成功: 'Bulk disable rule successful',
   取消收藏成功: 'Cancel collection successful',
   下发采集失败: 'Deploy collection failed',
+  采集失败: 'Collection failed',
   创建标签失败: 'Create label failed',
   告警确认失败: 'Confirrm alarm failed',
   插件编辑失败: 'Edit plugin failed',
@@ -250,6 +257,9 @@ export default {
   无告警: 'No alarms',
   无数据: 'No data',
   暂无权限: 'No permission',
+  // AIDev 嵌入 APM 权限等待页
+  '当前业务的访问权限正在同步中，请稍后再刷新': 'Permission for this business is syncing. Refresh again in a moment.',
+  '{seconds} 秒后可刷新': 'Refresh available in {seconds}s',
   暂无数据: 'No Data',
   没有数据: 'No Data',
   查无数据: 'No data',
@@ -623,4 +633,5 @@ export default {
   '数据可用性校验失败，已禁止跳转': 'Data availability verification failed, jump prohibited',
   '当前数据不可用，无法跳转': 'Current data is unavailable, unable to jump',
   数据可用性校验失败: 'Data availability verification failed',
+  '版本校验失败，请稍后重试': 'Version verification failed. Please try again later',
 };

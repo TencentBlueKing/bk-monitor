@@ -1,0 +1,24 @@
+.collection-inline-loading {
+  position: relative;
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  height: 20px;
+  font-size: 12px;
+  vertical-align: top;
+  color: #3a84ff;
+
+  .bk-loading-wrapper {
+    transform: scale(0.75);
+  }
+
+  // 视觉隐藏但保留文本节点，供 live region 播报加载状态
+  .collection-inline-loading-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+}

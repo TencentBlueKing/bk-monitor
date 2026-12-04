@@ -1,3 +1,20 @@
+import { Component, Inject, Prop, ProvideReactive } from 'vue-property-decorator';
+import { Component as tsc } from 'vue-tsx-support';
+
+import CustomTab from 'fta-solutions/pages/setting/set-meal/set-meal-add/components/custom-tab';
+import { templateSignalName } from 'fta-solutions/pages/setting/set-meal/set-meal-add/meal-content/meal-content-data';
+import SetMealAddStore from 'fta-solutions/store/modules/set-meal-add';
+import { getConvergeFunction } from 'monitor-api/modules/action';
+import { strategySnapshot } from 'monitor-api/modules/alert';
+import { listCalendar } from 'monitor-api/modules/calendar';
+import { listActionConfig, listUserGroup } from 'monitor-api/modules/model';
+import {
+  getMetricListV2,
+  getScenarioList,
+  getStrategyV2,
+  getTargetDetail,
+  strategyLabelList,
+} from 'monitor-api/modules/strategies';
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -23,23 +40,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { Component, Inject, Prop, ProvideReactive } from 'vue-property-decorator';
-import { Component as tsc } from 'vue-tsx-support';
-
-import CustomTab from 'fta-solutions/pages/setting/set-meal/set-meal-add/components/custom-tab';
-import { templateSignalName } from 'fta-solutions/pages/setting/set-meal/set-meal-add/meal-content/meal-content-data';
-import SetMealAddStore from 'fta-solutions/store/modules/set-meal-add';
-import { getConvergeFunction } from 'monitor-api/modules/action';
-import { strategySnapshot } from 'monitor-api/modules/alert';
-import { listCalendar } from 'monitor-api/modules/calendar';
-import { listActionConfig, listUserGroup } from 'monitor-api/modules/model';
-import {
-  getMetricListV2,
-  getScenarioList,
-  getStrategyV2,
-  getTargetDetail,
-  strategyLabelList,
-} from 'monitor-api/modules/strategies';
+import { resolveSelectedSpaces } from 'monitor-common/utils/space-selection';
 import { formatWithTimezone } from 'monitor-common/utils/timezone';
 import { deepClone, random, transformDataKey } from 'monitor-common/utils/utils';
 
@@ -71,7 +72,7 @@ import StrategyView from '../strategy-config-set/strategy-view/strategy-view';
 import DetectionRulesDisplay from './components/detection-rules-display';
 import MetricListItem from './components/metric-list-item';
 import StrategyTargetTable from './strategy-config-detail-table.vue';
-import { transformLogMetricId } from './utils';
+import { matchStrategyMetric, transformLogMetricId } from './utils';
 
 import type { ISpaceItem } from '../../../types';
 import type { IValue as IAlarmItem } from '../strategy-config-set-new/alarm-handling/alarm-handling';
@@ -603,6 +604,7 @@ export default class StrategyConfigDetailCommon extends tsc<object> {
         data_source_label,
         data_type_label,
         result_table_id,
+        data_label,
         unit,
         index_set_id,
         functions,
@@ -619,23 +621,21 @@ export default class StrategyConfigDetailCommon extends tsc<object> {
         custom_event_name,
         bkmonitor_strategy_id,
       }) => {
-        // strategy 存的 metric_id 可能与 get_metric_list 返回不一致（如 data_label 别名），
-        // 按 metric_id 查询有结果但精确匹配失败时，使用返回的第一条指标补齐 dimensions 等元信息
-        const curMetric = metricList?.find(set => set.metric_id === metric_id) ||
-          metricList?.[0] || {
-            data_source_label,
-            data_type_label,
-            metric_field,
-            metric_field_name: metric_field,
-            metric_id,
-            result_table_id,
-            unit,
-            index_set_id,
-            query_string,
-            custom_event_name,
-            bkmonitor_strategy_id,
-            dimensions: [],
-          };
+        const curMetric = matchStrategyMetric(metricList, { metric_id, metric_field, data_label }) || {
+          data_source_label,
+          data_type_label,
+          metric_field,
+          metric_field_name: metric_field,
+          metric_id,
+          result_table_id,
+          data_label,
+          unit,
+          index_set_id,
+          query_string,
+          custom_event_name,
+          bkmonitor_strategy_id,
+          dimensions: [],
+        };
 
         this.dataMode =
           agg_method === 'REAL_TIME' || (data_type_label === 'event' && data_source_label === 'bk_monitor')
@@ -795,9 +795,16 @@ export default class StrategyConfigDetailCommon extends tsc<object> {
    */
   getBaseInfo(data: Record<string, any>) {
     const bizItem = this.bizList.find(item => item.id === data.bk_biz_id);
+    if (!bizItem && data.bk_biz_id != null) {
+      void resolveSelectedSpaces([data.bk_biz_id])
+        .then(([space]) => {
+          if (space && this.detailData === data) this.baseInfo.bizName = space.text;
+        })
+        .catch(() => {});
+    }
     this.baseInfo = {
       name: data.name ?? '',
-      bizName: bizItem?.text ?? '',
+      bizName: bizItem?.text ?? String(data.bk_biz_id ?? ''),
       enabled: this.$tc(data.is_enabled ? '是' : '否'),
       labels: data.labels.map(item => item.replace(/\//g, ' : ')),
       scenario: this.findTreeItem(this.scenarioList, data.scenario)?.name ?? '',

@@ -36,12 +36,12 @@ import BizSelect from 'monitor-pc/components/biz-select/biz-select';
 import CommonNavBar from 'monitor-pc/pages/monitor-k8s/components/common-nav-bar';
 import NavTools from 'monitor-pc/pages/nav-tools';
 import AuthorityModal from 'monitor-ui/authority-modal/index';
-import {} from 'vue-router';
 
 import debounce from '../common/debounce-decorator';
 import { createRouteConfig } from '../router/router-config';
 import { SET_NAV_ROUTE_LIST } from '../store/modules/app';
 import authorityStore from '../store/modules/authority';
+import 'vue-router';
 
 import type { ISpaceItem } from '../typings';
 
@@ -54,7 +54,6 @@ export default class App extends tsc<object> {
   @Ref('menuSearchInput') menuSearchInputRef: any;
   private routeList = createRouteConfig();
   private menuToggle = false;
-  private bizId = window.cc_biz_id;
   private showBizList = false;
   private keyword = '';
   private showNav = false;
@@ -80,6 +79,9 @@ export default class App extends tsc<object> {
   }
   get routeId() {
     return this.$store.getters.navId;
+  }
+  get bizId() {
+    return this.$store.getters.bizId;
   }
   get menuList() {
     return this.routeList.find(item => item.id === this.navActive)?.children;
@@ -110,7 +112,6 @@ export default class App extends tsc<object> {
   }
   created() {
     this.needMenu && this.handleSetNeedMenu();
-    this.bizId = this.$store.getters.bizId;
     this.menuToggle = localStorage.getItem('navigationToggle') === 'true';
     Vue.prototype.$authorityStore = authorityStore;
   }
@@ -172,7 +173,7 @@ export default class App extends tsc<object> {
   handleToggle(v: boolean) {
     this.menuToggle = v;
   }
-  handleHeaderMenuClick(id: string, route: string) {
+  handleHeaderMenuClick(_id: string, route: string) {
     this.$route.name !== route && this.$router.push({ name: route });
   }
   async handleMenuItemClick(id: string) {
@@ -356,6 +357,8 @@ export default class App extends tsc<object> {
                   stickyList={this.spaceStickyList}
                   theme='dark'
                   value={+this.bizId}
+                  rememberDirectory
+                  remote
                   onChange={this.handleBizChange}
                   onOpenSpaceManager={this.handleOpenSpace}
                 />

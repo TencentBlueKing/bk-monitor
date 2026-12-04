@@ -1,3 +1,21 @@
+import {
+  type ComponentPublicInstance,
+  computed,
+  ref as deepRef,
+  defineComponent,
+  inject,
+  onMounted,
+  onUnmounted,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue';
+
+import { Message } from 'bkui-vue';
+import { listApplicationInfo } from 'monitor-api/modules/apm_meta';
+import { listTraceViewConfig, traceGenerateQueryString } from 'monitor-api/modules/apm_trace';
+import { updateFavorite } from 'monitor-api/modules/model';
+import { copyText, random } from 'monitor-common/utils';
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -23,24 +41,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import {
-  type ComponentPublicInstance,
-  computed,
-  ref as deepRef,
-  defineComponent,
-  inject,
-  onMounted,
-  onUnmounted,
-  shallowRef,
-  useTemplateRef,
-  watch,
-} from 'vue';
-
-import { Message } from 'bkui-vue';
-import { listApplicationInfo } from 'monitor-api/modules/apm_meta';
-import { listTraceViewConfig, traceGenerateQueryString } from 'monitor-api/modules/apm_trace';
-import { updateFavorite } from 'monitor-api/modules/model';
-import { copyText, random } from 'monitor-common/utils';
+import { resolveSelectedSpaces } from 'monitor-common/utils/space-selection';
 import pinyin from 'tiny-pinyin';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
@@ -182,20 +183,25 @@ export default defineComponent({
       }
       return (fieldList.value as any[])
         .filter(item => item?.is_searched)
-        .map(item => ({
-          ...item,
-          isEnableOptions: notSupportEnumKeys.value.includes(item.name)
+        .map(item => {
+          const type = getType(item);
+          const isEnableOptions = notSupportEnumKeys.value.includes(item.name)
             ? false
-            : !!item?.is_dimensions || item?.type === EFieldType.boolean,
-          type: getType(item),
-          methods:
-            item?.supported_operations?.map(s => ({
-              ...s,
-              alias: s.label,
-              value: s.operator,
-              wildcardValue: s?.wildcard_operator || '',
-            })) || [],
-        }));
+            : !!item?.is_dimensions || item?.type === EFieldType.boolean;
+          return {
+            ...item,
+            isEnableOptions,
+            /** 不支持聚合或无需拉取枚举值的 keyword 字段没有候选值，改用无需下拉的 tag 输入框；input 保留单值输入 */
+            type: !isEnableOptions && type === EFieldType.keyword ? EFieldType.keywordInput : type,
+            methods:
+              item?.supported_operations?.map(s => ({
+                ...s,
+                alias: s.label,
+                value: s.operator,
+                wildcardValue: s?.wildcard_operator || '',
+              })) || [],
+          };
+        });
     });
 
     /** 展示侧栏详情 */
@@ -203,49 +209,36 @@ export default defineComponent({
     /** 打开跨业务详情前缓存的业务上下文，关闭时还原 */
     let cachedBizContext: null | { bizId: number; spaceUid?: string } = null;
 
-    const switchBizContextIfNeeded = (bizId?: number) => {
-      if (bizId == null || Number.isNaN(+bizId)) return;
-      const targetBizId = +bizId;
-      const currentBizId = +(window.bk_biz_id || window.cc_biz_id);
-      if (targetBizId === currentBizId) return;
-
-      cachedBizContext = {
-        bizId: currentBizId,
-        spaceUid: window.space_uid,
-      };
-      window.bk_biz_id = targetBizId;
-      window.cc_biz_id = targetBizId;
-      const space = window.space_list?.find(item => +item.bk_biz_id === targetBizId);
-      if (space?.space_uid) {
-        window.space_uid = `${space.space_uid}`;
-      }
-    };
-
+    let contextRevision = 0;
     const restoreBizContextIfNeeded = () => {
+      ++contextRevision;
       if (!cachedBizContext) return;
       window.bk_biz_id = cachedBizContext.bizId;
       window.cc_biz_id = cachedBizContext.bizId;
-      if (cachedBizContext.spaceUid != null) {
-        window.space_uid = cachedBizContext.spaceUid;
-      } else {
-        const space = window.space_list?.find(item => +item.bk_biz_id === cachedBizContext.bizId);
-        if (space?.space_uid) {
-          window.space_uid = `${space.space_uid}`;
-        }
-      }
+      window.space_uid = cachedBizContext.spaceUid;
       cachedBizContext = null;
     };
 
     /** 宿主通过 bridgeProps.slideDetail 打开 Trace 详情侧边窗 */
     watch(
       () => bridgeProps?.slideDetail as null | { appName?: string; bizId?: number; traceId?: string },
-      val => {
-        if (!val?.traceId) {
-          showSlideDetail.value = null;
-          return;
+      async val => {
+        restoreBizContextIfNeeded();
+        showSlideDetail.value = null;
+        if (!val?.traceId) return;
+        const revision = contextRevision;
+        const currentBizId = Number(window.bk_biz_id || window.cc_biz_id);
+        if (val.bizId != null && Number(val.bizId) !== currentBizId) {
+          const [space] = await resolveSelectedSpaces([val.bizId], window.space_list || []).catch(() => []);
+          if (disposed || revision !== contextRevision) return;
+          if (!space?.space_uid) {
+            Message({ theme: 'error', message: t('空间权限检查失败，请重试') });
+            return;
+          }
+          cachedBizContext = { bizId: currentBizId, spaceUid: window.space_uid };
+          window.bk_biz_id = window.cc_biz_id = Number(val.bizId);
+          window.space_uid = space.space_uid;
         }
-        // 仅切换业务上下文；appName 经 slideDetail 传给侧栏，不改 store，避免触发表格/图表重新请求
-        switchBizContextIfNeeded(val.bizId);
         showSlideDetail.value = {
           type: 'trace',
           id: val.traceId,
@@ -531,7 +524,9 @@ export default defineComponent({
     function handleConditionChange(item: ConditionChangeEvent, isFromDimensionFilterPanel = false) {
       const { key, method: operator, value } = item;
       const isDuration = ['trace_duration', 'elapsed_time'].includes(key);
-      const matched = value.match(/^(-?\d+)-(-?\d+)$/);
+      const matched = value.match(/^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/);
+      /** 统计图表的区间条件（耗时 / 数值分布柱子都是 between） */
+      const isRangeCondition = (isDuration || operator === 'between') && matched;
       if (filterMode.value === EMode.ui) {
         const newWhere = mergeWhereList(
           where.value,
@@ -539,7 +534,7 @@ export default defineComponent({
             {
               key,
               operator,
-              value: isDuration && matched ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
+              value: isRangeCondition ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
             },
           ],
           isFromDimensionFilterPanel
@@ -552,9 +547,8 @@ export default defineComponent({
       if (operator === EMethod.eq) {
         endStr = `${key} : "${value || ''}"`;
       }
-      if (isDuration && matched) {
-        const [start, end] = value.split('-');
-        endStr = `${key} : [${start} TO ${end}]`;
+      if (isRangeCondition) {
+        endStr = `${key} : [${matched[1]} TO ${matched[2]}]`;
       }
       handleQueryStringChange(queryString.value ? `${queryString.value} AND ${endStr}` : `${endStr}`);
     }
@@ -682,6 +676,7 @@ export default defineComponent({
 
     onUnmounted(() => {
       disposed = true;
+      restoreBizContextIfNeeded();
       viewConfigRequest += 1;
       queryRequest += 1;
       axiosController.abort();

@@ -85,20 +85,24 @@ export function useRumViewConfig(enabled: MaybeRef<boolean> = true) {
 
   /** 检索条件区需要的字段结构 */
   const retrievalFields = computed<IFilterField[]>(() =>
-    searchableFields.value.map(field => ({
-      name: field.name,
-      alias: field.alias,
-      type: toFilterFieldType(field),
-      /** 字节量字段的单位统一归一成 B，供范围输入组件作为数值的基础单位 */
-      unit: field.field_unit === 'vital' ? '' : field.field_unit === 'bytes' ? 'B' : field.field_unit,
-      isEnableOptions: field.is_dimensions || field.type === 'boolean',
-      methods: (field.supported_operations || []).map(operation => ({
-        alias: operation.label,
-        value: operation.operator,
-        placeholder: operation.placeholder,
-        wildcardValue: operation.wildcard_operator || '',
-      })),
-    }))
+    searchableFields.value.map(field => {
+      const type = toFilterFieldType(field);
+      return {
+        name: field.name,
+        alias: field.alias,
+        /** 不支持聚合（is_agg=false）的字符串字段没有候选值可聚合，改用无需下拉的 tag 输入框 */
+        type: !field.is_dimensions && type === EFieldType.keyword ? EFieldType.keywordInput : type,
+        /** 字节量字段的单位统一归一成 B，供范围输入组件作为数值的基础单位 */
+        unit: field.field_unit === 'vital' ? '' : field.field_unit === 'bytes' ? 'B' : field.field_unit,
+        isEnableOptions: field.is_dimensions || field.type === 'boolean',
+        methods: (field.supported_operations || []).map(operation => ({
+          alias: operation.label,
+          value: operation.operator,
+          placeholder: operation.placeholder,
+          wildcardValue: operation.wildcard_operator || '',
+        })),
+      };
+    })
   );
 
   async function fetchViewConfig() {

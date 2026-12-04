@@ -1,0 +1,805 @@
+paths:
+  /mcp/list_uptime_check_nodes/:
+    get:
+      operationId: list_uptime_check_nodes
+      description: 'List available uptime check nodes (business private nodes and visible public nodes) in a business with pagination and filtering by name, country, city, carrieroperator, or is_common. Optionally include runtime bkmonitorbeat status/version. 列出业务可用拨测节点（含可见公共节点），支持按名称、国家、城市、运营商与是否公共节点筛选；按需加载采集器心跳与版本状态。'
+      tags:
+      - uptime_check_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: name
+        schema:
+          type: string
+        required: false
+        description: Filter by node name substring. 按节点名称模糊筛选。
+      - in: query
+        name: country
+        schema:
+          type: string
+        required: false
+        description: Filter by node country substring. 按节点国家/地区模糊筛选。
+      - in: query
+        name: city
+        schema:
+          type: string
+        required: false
+        description: Filter by node city/province substring. 按节点省份/城市模糊筛选。
+      - in: query
+        name: carrieroperator
+        schema:
+          type: string
+        required: false
+        description: Filter by ISP/carrieroperator substring. 按运营商模糊筛选。
+      - in: query
+        name: is_common
+        schema:
+          type: boolean
+        required: false
+        description: Filter by whether the node is a public node. 是否只看公共节点或私有节点。
+      - in: query
+        name: include_runtime
+        schema:
+          type: boolean
+          default: false
+        required: false
+        description: Include runtime bkmonitorbeat status and version; defaults to false. 是否补充实时心跳状态与采集器版本，默认 false。
+      - in: query
+        name: page
+        schema:
+          type: integer
+          default: 1
+          minimum: 1
+        required: false
+        description: Page number, starting at 1. 页码，从 1 开始。
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          default: 20
+          minimum: 1
+          maximum: 100
+        required: false
+        description: Page size, up to 100. 每页条数，最大 100。
+      responses:
+        '200':
+          description: Standard response envelope containing paginated uptime check nodes.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/uptime_check_mcp/list_nodes/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/list_uptime_check_tasks/:
+    post:
+      operationId: list_uptime_check_tasks
+      description: 'List uptime check tasks in a business with pagination and filters (name, protocol, status, node_id, group_id). Use as the discovery step before get_uptime_check_task, metrics queries, or task mutations. 分页查询业务下的拨测任务列表，支持按名称、协议、状态、节点和分组过滤。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                name:
+                  type: string
+                  description: Filter by task name substring. 按任务名称模糊筛选。
+                protocol:
+                  type: string
+                  enum:
+                  - HTTP
+                  - TCP
+                  - UDP
+                  - ICMP
+                  description: Filter by protocol. 按拨测协议筛选。
+                status:
+                  type: string
+                  enum:
+                  - new_draft
+                  - running
+                  - stoped
+                  - starting
+                  - stoping
+                  - start_failed
+                  - stop_failed
+                  description: Filter by task status. 按任务状态筛选。
+                node_id:
+                  type: integer
+                  minimum: 1
+                  description: Filter by bound uptime check node ID. 按关联拨测节点 ID 筛选。
+                group_id:
+                  type: integer
+                  minimum: 1
+                  description: Filter by bound uptime check group ID. 按关联拨测分组 ID 筛选。
+                ordering:
+                  type: string
+                  default: -id
+                  description: Sort expression, defaults to -id. 排序字段，默认 -id。
+                with_target:
+                  type: boolean
+                  default: true
+                  description: Include summarized target endpoints. 是否返回目标摘要。
+                with_config:
+                  type: boolean
+                  default: false
+                  description: Include redacted task configuration. 是否返回脱敏后的拨测配置。
+                page:
+                  type: integer
+                  default: 1
+                  minimum: 1
+                  description: Page number, starting at 1. 页码，从 1 开始。
+                page_size:
+                  type: integer
+                  default: 20
+                  minimum: 1
+                  maximum: 100
+                  description: Page size, up to 100. 每页条数，最大 100。
+      responses:
+        '200':
+          description: Standard response envelope containing paginated uptime check tasks.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/list_tasks/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_uptime_check_task/:
+    get:
+      operationId: get_uptime_check_task
+      description: 'Get redacted configuration, bound nodes, groups, labels, and status for a task. 获取单个拨测任务的脱敏配置、关联节点、分组与状态。'
+      tags:
+      - uptime_check_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: task_id
+        schema:
+          type: integer
+          minimum: 1
+        required: true
+        description: Uptime check task ID from list_uptime_check_tasks. 拨测任务 ID。
+      responses:
+        '200':
+          description: Standard response envelope containing task details.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/uptime_check_mcp/get_task/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_uptime_check_task_metrics/:
+    post:
+      operationId: get_uptime_check_task_metrics
+      description: 'Batch query recent availability, response duration and alert state for up to 100 uptime check tasks in one business. 批量查询拨测任务的可用率、响应耗时与告警状态（单次最多 100 个任务）。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - task_ids
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                task_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: integer
+                    minimum: 1
+                  description: Task IDs from list_uptime_check_tasks. 拨测任务 ID 列表。
+      responses:
+        '200':
+          description: Standard response envelope containing task metrics map.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/get_task_metrics/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/get_uptime_check_task_status/:
+    get:
+      operationId: get_uptime_check_task_status
+      description: 'Refresh and query deployment/running status of an uptime check task; returns redacted collector errors when status is start_failed. 刷新并查询拨测任务运行/下发状态，若启动失败则返回脱敏后的节点管理错误日志。'
+      tags:
+      - uptime_check_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: task_id
+        schema:
+          type: integer
+          minimum: 1
+        required: true
+        description: Uptime check task ID. 拨测任务 ID。
+      responses:
+        '200':
+          description: Standard response envelope containing task status and optional error_log.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/uptime_check_mcp/get_task_status/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/list_uptime_check_groups/:
+    get:
+      operationId: list_uptime_check_groups
+      description: 'List uptime check task groups in a business with pagination and optional name filter. 列出业务下的拨测任务组列表。'
+      tags:
+      - uptime_check_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID in BlueKing Monitor. 业务 ID。
+      - in: query
+        name: name
+        schema:
+          type: string
+        required: false
+        description: Filter by group name substring. 按任务组名称模糊筛选。
+      - in: query
+        name: page
+        schema:
+          type: integer
+          default: 1
+          minimum: 1
+        required: false
+        description: Page number, starting at 1. 页码，从 1 开始。
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          default: 20
+          minimum: 1
+          maximum: 100
+        required: false
+        description: Page size, up to 100. 每页条数，最大 100。
+      responses:
+        '200':
+          description: Standard response envelope containing paginated uptime check groups.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/uptime_check_mcp/list_groups/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+
+  /mcp/run_uptime_check_test/:
+    post:
+      operationId: run_uptime_check_test
+      description: 'Execute a one-shot connectivity probe via selected uptime check nodes without saving to database. Use before add_uptime_check_task or update_uptime_check_task to verify target reachability. 使用指定拨测节点执行一次性连通性试探，不落库，建议在新建或修改拨测任务前调用。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - protocol
+              - config
+              - node_id_list
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                protocol:
+                  type: string
+                  enum:
+                  - HTTP
+                  - TCP
+                  - UDP
+                  - ICMP
+                  description: Probe protocol. 拨测协议。
+                config:
+                  type: object
+                  additionalProperties: true
+                  description: Protocol-specific probe config (period, url_list/ip_list/node_list, port, timeout, etc.). 协议探测配置。
+                node_id_list:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: integer
+                    minimum: 1
+                  description: Uptime check node IDs from list_uptime_check_nodes. 拨测节点 ID 列表。
+      responses:
+        '200':
+          description: Standard response envelope containing probe result.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/run_test/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/add_uptime_check_task/:
+    post:
+      operationId: add_uptime_check_task
+      description: 'Create an uptime check task in draft status (new_draft); requires confirm=true. Call apply_uptime_check_task afterwards to deploy to collectors. 新建拨测任务（草稿态，需 confirm=true），创建后需再调用 apply_uptime_check_task 下发。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - name
+              - protocol
+              - config
+              - node_id_list
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Unique task name within the business. 业务内唯一任务名称。
+                protocol:
+                  type: string
+                  enum:
+                  - HTTP
+                  - TCP
+                  - UDP
+                  - ICMP
+                  description: Probe protocol. 拨测协议。
+                config:
+                  type: object
+                  additionalProperties: true
+                  description: Protocol configuration (period, timeout, url_list/ip_list/node_list, method, port, request, etc.). 拨测协议配置。
+                node_id_list:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: integer
+                    minimum: 1
+                  description: Visible uptime check node IDs from list_uptime_check_nodes. 拨测节点 ID 列表。
+                group_id_list:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 1
+                  description: Optional uptime check group IDs in this business. 可选关联任务组 ID 列表。
+                location:
+                  type: object
+                  additionalProperties: true
+                  description: Optional target location metadata. 可选目标地区信息。
+                labels:
+                  type: object
+                  additionalProperties: true
+                  description: Optional custom key-value labels. 可选自定义标签。
+                independent_dataid:
+                  type: boolean
+                  default: false
+                  description: Whether to use an independent data ID (forced true in multi-tenant mode). 是否使用独立 DataID。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing created uptime check task.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/add_task/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/update_uptime_check_task/:
+    post:
+      operationId: update_uptime_check_task
+      description: 'Update an existing uptime check task in the business; requires confirm=true. Omitted top-level fields retain current values. Call apply_uptime_check_task if deployment is needed. 修改已有拨测任务配置（需 confirm=true），未传顶层字段沿用原值。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - task_id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                task_id:
+                  type: integer
+                  minimum: 1
+                  description: Task ID from list_uptime_check_tasks. 拨测任务 ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Optional new task name. 可选新任务名称。
+                protocol:
+                  type: string
+                  enum:
+                  - HTTP
+                  - TCP
+                  - UDP
+                  - ICMP
+                  description: Optional new protocol. 可选新拨测协议。
+                config:
+                  type: object
+                  additionalProperties: true
+                  description: Optional full replacement for the protocol config. Omit to preserve stored config. 可选完整替换协议配置，不传则保留原配置，请勿用脱敏响应覆盖。
+                node_id_list:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: integer
+                    minimum: 1
+                  description: Optional replacement node IDs. 可选替换拨测节点 ID 列表。
+                group_id_list:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 1
+                  description: Optional replacement group IDs. 可选替换任务组 ID 列表。
+                location:
+                  type: object
+                  additionalProperties: true
+                  description: Optional replacement location object. 可选目标地区信息。
+                labels:
+                  type: object
+                  additionalProperties: true
+                  description: Optional replacement labels object. 可选标签对象。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing updated uptime check task.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/update_task/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/apply_uptime_check_task/:
+    post:
+      operationId: apply_uptime_check_task
+      description: 'Deploy a saved uptime check task to bkmonitorbeat collectors via NodeMan; requires confirm=true. Check status afterwards with get_uptime_check_task_status. 正式下发拨测任务到采集器（需 confirm=true），下发后用 get_uptime_check_task_status 回查终态。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - task_id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                task_id:
+                  type: integer
+                  minimum: 1
+                  description: Task ID to deploy. 要下发的拨测任务 ID。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing deploy result.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/apply_task/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/toggle_uptime_check_task/:
+    post:
+      operationId: toggle_uptime_check_task
+      description: 'Start or stop an uptime check task (status: running or stoped); requires confirm=true. 启用或停用拨测任务（需 confirm=true）。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - task_id
+              - status
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                task_id:
+                  type: integer
+                  minimum: 1
+                  description: Task ID to start or stop. 拨测任务 ID。
+                status:
+                  type: string
+                  enum:
+                  - running
+                  - stoped
+                  description: Target task status ("running" to start, "stoped" to stop). 目标状态：running（启用）或 stoped（停用）。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing updated task status.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/toggle_task/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/clone_uptime_check_task/:
+    post:
+      operationId: clone_uptime_check_task
+      description: 'Clone an existing uptime check task into a new draft task; requires confirm=true. Optionally specify a unique name. 克隆已有拨测任务生成新草稿任务（需 confirm=true）。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - task_id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                task_id:
+                  type: integer
+                  minimum: 1
+                  description: Source task ID to clone. 源拨测任务 ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Optional unique name for the cloned task; defaults to "<source>_copy". 可选克隆后任务名称。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope containing cloned task id and name.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/clone_task/
+          matchSubpath: false
+          timeout: 30
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+
+  /mcp/remove_uptime_check_task/:
+    post:
+      operationId: remove_uptime_check_task
+      description: 'Safely delete an uptime check task (stops running/starting task before deletion); requires confirm=true. 安全删除拨测任务（运行中任务会先自动停用，需 confirm=true）。'
+      tags:
+      - uptime_check_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - task_id
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Business ID in BlueKing Monitor. 业务 ID。
+                task_id:
+                  type: integer
+                  minimum: 1
+                  description: Task ID to delete. 要删除的拨测任务 ID。
+                confirm:
+                  type: boolean
+                  enum:
+                  - true
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      responses:
+        '200':
+          description: Standard response envelope confirming deletion.
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/uptime_check_mcp/remove_task/
+          matchSubpath: false
+          timeout: 60
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true

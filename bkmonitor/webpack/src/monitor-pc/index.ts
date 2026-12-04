@@ -26,7 +26,7 @@
  */
 
 import './public-path';
-import { initOpenTelemetry } from './open-telemetry';
+import { initRumWeb } from './rum-web';
 import 'monitor-common/polyfill';
 
 import i18n from './i18n/i18n';
@@ -40,8 +40,14 @@ import Api from 'monitor-api/api';
 import Axios from 'monitor-api/axios/axios';
 import { type VueInstance, setVue } from 'monitor-api/utils/index';
 import { immediateRegister } from 'monitor-common/service-worker/service-worker';
-import { getUrlParam, mergeSpaceList, parseBizId, setGlobalBizId } from 'monitor-common/utils';
-import { assignWindowField } from 'monitor-common/utils/assign-window';
+import { getUrlParam, parseBizId } from 'monitor-common/utils';
+import {
+  applyBasicSpaceContext,
+  assignWindowField,
+  getBasicSpaceContext,
+  hydrateSpaceDirectory,
+  initializeSpaceEntry,
+} from 'monitor-common/utils/space-entry';
 import { initIframeBroadcast } from 'monitor-common/utils/iframe-bridge';
 
 import './common/global-login';
@@ -59,7 +65,7 @@ import 'monitor-static/icons/monitor-icons.css';
 // todo: 子应用externals
 // import './common/externals';
 // 复用已创建的 Router，在首个上下文请求与 Vue 挂载前启动 RUM。
-const bkOTInstance = initOpenTelemetry(router, store, Axios.defaults.baseURL);
+const rumWeb = initRumWeb(router, store, Axios.defaults.baseURL);
 
 // app 标识
 window.source_app = 'monitor';
@@ -95,28 +101,17 @@ if (hasRouteHash) {
     location.pathname = window.site_url || '/';
   } else {
     const appLoadingNode: HTMLDivElement = document.body.querySelector('#__app_loading__');
-    Api.model
-      .enhancedContext({
-        space_uid: spaceUid || undefined,
-        bk_biz_id: !spaceUid ? +bizId || process.env.defaultBizId : undefined,
-        context_type: 'basic',
-      })
+    getBasicSpaceContext()
       .then(data => {
         if (appLoadingNode) {
           appLoadingNode.style.display = 'none';
         }
-        assignWindowField(data);
-        mergeSpaceList(window.space_list);
-        window.user_name = window.uin;
-        window.username = window.uin;
-        window.user_name = window.uin;
-        window.cc_biz_id = parseBizId(window.bk_biz_id);
+        applyBasicSpaceContext(data);
         // username 异步就绪后补充到 RUM 上报的 user.id
-        bkOTInstance?.setUser({ id: window.username });
+        rumWeb?.setUser({ id: window.username });
 
         updateTimezone(data.USER_TIME_ZONE);
-        window.bk_log_search_url = data.BKLOGSEARCH_HOST;
-        const bizId = setGlobalBizId();
+        const bizId = initializeSpaceEntry(data);
         if (bizId === false) return;
         userDisplayNameConfigure();
         // document.title = window.page_title;
@@ -138,15 +133,15 @@ if (hasRouteHash) {
           k8sV2EnableList: (!data.K8S_V2_BIZ_LIST?.length ? [] : data.K8S_V2_BIZ_LIST).slice(),
           defaultBizId: window.default_biz_id || '',
         });
-        new Vue({
+        const { $el: root } = new Vue({
           el: '#app',
           router,
           store,
           i18n,
-          render: h => h(App),
           beforeDestroy() {
-            void bkOTInstance?.shutdown();
+            void rumWeb?.shutdown();
           },
+          render: h => h(App),
         });
         Vue.prototype.$bus = new Vue();
         Vue.prototype.$platform = window.platform;
@@ -154,6 +149,11 @@ if (hasRouteHash) {
         Vue.prototype.$http = Axios;
         Vue.prototype.$ELEMENT = { size: '', zIndex: 3000 };
         Vue.prototype.$authorityStore = Authority;
+        hydrateSpaceDirectory(
+          bizList => store.commit('app/SET_APP_STATE', { bizList }),
+          window,
+          window.__POWERED_BY_BK_WEWEB__ ? () => root.isConnected : undefined
+        );
         Api.model
           .enhancedContext({
             space_uid: spaceUid || undefined,

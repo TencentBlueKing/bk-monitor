@@ -25,7 +25,7 @@ context_processor for common(setting)
 除setting外的其他context_processor内容，均采用组件的方式(string)
 """
 import datetime  # noqa
-from urllib.parse import urlparse  # noqa
+from urllib.parse import urlparse, urlsplit, urlunsplit  # noqa
 
 from blueapps.account.conf import ConfFixture  # noqa
 from django.conf import settings  # noqa
@@ -33,7 +33,17 @@ from django.utils import translation  # noqa
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.iam.mode import get_effective_mode
+from apps.utils.local import get_request_tenant_id
 from iam_engine.core.config import AuthMode
+
+
+def _normalize_doc_site_url(url):
+    """把文档站点根地址规范为以单个斜杠结尾，空值保持为空。"""
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    path = f"{parts.path.rstrip('/')}/"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
 def _get_guide_url(request, configured_url, doc_path):
@@ -61,6 +71,13 @@ def mysetting(request):
         bk_login_url_prefix = (
             urlparse(bk_login_url_prefix)._replace(scheme="https", netloc=bk_component_api_url_netloc).geturl()
         )
+    if settings.ESB_DISABLED and not settings.ENABLE_MULTI_TENANT_MODE:
+        user_selector_url = f"{settings.SITE_URL}api/v1/list_users/"
+    elif settings.USE_APIGW:
+        user_selector_url = f"{settings.PAAS_API_HOST}/api/bk-user-web/prod"
+    else:
+        user_selector_url = f"{bk_login_url_prefix}/api/c/compapi/v2/usermanage/fs_list_users/"
+
     return {
         "gettext": _,
         "_": _,
@@ -90,6 +107,7 @@ def mysetting(request):
         "BK_CC_HOST": settings.BK_CC_HOST,
         # 数据平台跳转URL
         "BKDATA_URL": settings.BKDATA_URL,
+        "BKBASE_V4_URL": settings.BKBASE_V4_URL,
         # 监控URL
         "MONITOR_URL": settings.MONITOR_URL,
         # 日志采集接入指引
@@ -102,7 +120,7 @@ def mysetting(request):
         "TITLE_MENU": settings.TITLE_MENU_CONFIG["en"]
         if translation.get_language() == "en"
         else settings.TITLE_MENU_CONFIG["zh"],
-        "BK_DOC_URL": settings.BK_DOC_URL,
+        "BK_DOC_URL": _normalize_doc_site_url(settings.BK_DOC_URL),
         "BK_LOG_ACCESS_GUIDE_URL": _get_guide_url(
             request,
             settings.BK_LOG_ACCESS_GUIDE_URL,
@@ -122,9 +140,10 @@ def mysetting(request):
         "DEMO_BIZ_ID": str(settings.DEMO_BIZ_ID),
         "ES_STORAGE_CAPACITY": str(settings.ES_STORAGE_CAPACITY),
         "TAM_AEGIS_KEY": settings.TAM_AEGIS_KEY,
-        "BK_LOGIN_URL": f"{settings.PAAS_API_HOST}/api/bk-user-web/prod"
-        if settings.USE_APIGW
-        else f"{bk_login_url_prefix}/api/c/compapi/v2/usermanage/fs_list_users/",
+        "ESB_DISABLED": settings.ESB_DISABLED,
+        "BK_USER_WEB_API_URL": settings.BK_USER_WEB_API_URL_FRONTEND,
+        "BK_USER_WEB_TENANT_ID": get_request_tenant_id() if settings.ESB_DISABLED else "",
+        "BK_LOGIN_URL": user_selector_url,
         "MENU_LOGO_URL": f"{settings.STATIC_URL}{settings.MENU_LOGO_URL}",
         "BK_DOC_DATA_URL": settings.BK_DOC_DATA_URL,
         "BK_ARCHIVE_DOC_URL": settings.BK_ARCHIVE_DOC_URL,

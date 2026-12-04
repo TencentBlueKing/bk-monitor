@@ -17,6 +17,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, cast
 
 import redis
@@ -41,7 +42,6 @@ from metadata.models.data_link.constants import (
     DataLinkResourceStatus,
 )
 from metadata.models.data_link.data_link_configs import COMPONENT_CLASS_MAP, ClusterConfig, ResultTableConfig
-from metadata.models.data_link.vm_query_cluster import VmQueryClusterConfig
 from metadata.models.space.constants import SpaceStatus, SpaceTypes
 from metadata.models.vm.utils import report_metadata_data_link_status_info
 from metadata.service.sync_metadata import sync_kafka_metadata, sync_vm_metadata
@@ -304,112 +304,6 @@ def watch_bkbase_meta_redis(redis_conn, key_pattern, runtime_limit=86400):
     logger.info("watch_bkbase_meta_redis: Task completed after reaching runtime limit.")
 
 
-def _parse_vm_query_clusters(configs: Any, *, bk_tenant_id: str, namespace: str) -> dict[str, dict[str, Any]]:
-    """完整校验 VM Query 列表，防止异常批次覆盖本地镜像或误标失效。"""
-    if not isinstance(configs, list):
-        raise ValueError("VmQueryCluster response must be a list")
-
-    parsed = {}
-    string_fields = {
-        "cluster_name": "clusterName",
-        "cluster_domain": "clusterDomain",
-        "k8s_cluster": "k8sCluster",
-        "k8s_namespace": "k8sNamespace",
-        "version": "version",
-    }
-    for resource in configs:
-        if (
-            not isinstance(resource, dict)
-            or resource.get("kind", VmQueryClusterConfig.kind) != VmQueryClusterConfig.kind
-        ):
-            raise ValueError("Invalid VmQueryCluster resource kind")
-        metadata = resource.get("metadata")
-        spec = resource.get("spec")
-        if not isinstance(metadata, dict) or not isinstance(spec, dict):
-            raise ValueError("VmQueryCluster metadata and spec must be objects")
-        name = metadata.get("name")
-        if not isinstance(name, str) or not name.strip() or name in parsed:
-            raise ValueError("VmQueryCluster resource name is missing or duplicated")
-        if metadata.get("namespace") != namespace:
-            raise ValueError(f"VmQueryCluster {name} namespace does not match the requested scope")
-        remote_tenant = metadata.get("tenant")
-        allowed_tenants = {bk_tenant_id} if settings.ENABLE_MULTI_TENANT_MODE else {bk_tenant_id, "default"}
-        if remote_tenant is not None and remote_tenant not in allowed_tenants:
-            raise ValueError(f"VmQueryCluster {name} tenant does not match the requested scope")
-
-        values = {}
-        for field, remote_field in string_fields.items():
-            value = spec.get(remote_field)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"VmQueryCluster {name} has invalid {remote_field}")
-            values[field] = value
-        storages = spec.get("monitorStorageClusters")
-        if not isinstance(storages, list) or any(not isinstance(item, str) or not item.strip() for item in storages):
-            raise ValueError(f"VmQueryCluster {name} has invalid monitorStorageClusters")
-        replicas = spec.get("numReplicas")
-        if type(replicas) is not int or replicas < 1:
-            raise ValueError(f"VmQueryCluster {name} has invalid numReplicas")
-        status = resource.get("status")
-        if status is not None and not isinstance(status, dict):
-            raise ValueError(f"VmQueryCluster {name} has invalid status")
-        phase = status.get("phase", "") if status is not None else ""
-        if not isinstance(phase, str):
-            raise ValueError(f"VmQueryCluster {name} has invalid status.phase")
-        values.update(
-            monitor_storage_clusters=copy.deepcopy(storages),
-            num_replicas=replicas,
-            status=phase,
-            origin_config=copy.deepcopy(resource),
-        )
-        # 同时检查字段长度等模型约束；此时不访问数据库，也不改写远端原始值。
-        instance = VmQueryClusterConfig(bk_tenant_id=bk_tenant_id, namespace=namespace, name=name, **values)
-        instance.full_clean(validate_unique=False, validate_constraints=False)
-        parsed[name] = values
-    return parsed
-
-
-def sync_bkbase_vm_query_clusters(bk_tenant_id: str, namespace: str = BKBASE_NAMESPACE_BK_MONITOR) -> bool:
-    """反向同步一个租户、命名空间的 VM Query 镜像；失败时整批保留。"""
-    try:
-        if not bk_tenant_id or not namespace:
-            raise ValueError("VmQueryCluster synchronization requires tenant and namespace")
-        configs = api.bkdata.list_data_link(
-            bk_tenant_id=bk_tenant_id,
-            namespace=namespace,
-            kind=DataLinkKind.get_choice_value(VmQueryClusterConfig.kind),
-        )
-        parsed = _parse_vm_query_clusters(configs, bk_tenant_id=bk_tenant_id, namespace=namespace)
-        synced_at = timezone.now()
-        with transaction.atomic(using=metadata_config.DATABASE_CONNECTION_NAME):
-            queryset = VmQueryClusterConfig.objects.filter(bk_tenant_id=bk_tenant_id, namespace=namespace)
-            for name, values in parsed.items():
-                VmQueryClusterConfig.objects.update_or_create(
-                    bk_tenant_id=bk_tenant_id,
-                    namespace=namespace,
-                    name=name,
-                    defaults={**values, "last_synced_at": synced_at},
-                )
-            queryset.exclude(name__in=parsed).update(
-                status=DataLinkResourceStatus.TERMINATED.value,
-                last_synced_at=synced_at,
-                last_modify_time=synced_at,
-            )
-        logger.info(
-            "sync_bkbase_vm_query_clusters: tenant->[%s], namespace->[%s], resource_count->[%s]",
-            bk_tenant_id,
-            namespace,
-            len(parsed),
-        )
-        return True
-    except Exception:  # pylint: disable=broad-except
-        logger.exception(
-            "sync_bkbase_vm_query_clusters: batch failed, tenant->[%s], namespace->[%s]",
-            bk_tenant_id,
-            namespace,
-        )
-        return False
-
-
 @share_lock(ttl=3600, identify="metadata_sync_all_bkbase_cluster_info")
 def sync_all_bkbase_cluster_info():
     """同步 bkbase 集群信息 VM / ES /Doris ...
@@ -425,7 +319,6 @@ def sync_all_bkbase_cluster_info():
 
     # 遍历所有存储类型配置
     for tenant in api.bk_login.list_tenant():
-        sync_bkbase_vm_query_clusters(bk_tenant_id=tenant["id"])
         for storage_config in BKBASE_V4_KIND_STORAGE_CONFIGS:
             clusters = api.bkdata.list_data_link(
                 bk_tenant_id=tenant["id"], namespace=storage_config["namespace"], kind=storage_config["kind"]
@@ -810,7 +703,6 @@ def sync_bkbase_rt_meta_info_all():
     logger.info("sync_bkbase_rt_meta_info_all: finished syncing bkbase rt meta info,cost->[%s]", cost_time)
 
 
-ComponentBatchKey = tuple[str, str, str]
 DataLinkStatusKey = tuple[str, str]
 ParsedComponentConfig = tuple[dict[str, Any], dict[str, Any]]
 STORAGE_BINDING_KIND_MAP = {
@@ -838,27 +730,6 @@ class DataLinkRefreshStats:
 
 def _normalize_data_link_tenant_id(bk_tenant_id: str | None) -> str:
     return bk_tenant_id or DEFAULT_TENANT_ID
-
-
-def _parse_list_data_link_statuses(configs: Any) -> dict[str, str] | None:
-    """解析 list_data_link 返回值；无法证明列表完整时返回 None。"""
-    if not isinstance(configs, list) or not configs:
-        return None
-
-    statuses: dict[str, str] = {}
-    for config in configs:
-        if not isinstance(config, dict):
-            return None
-        metadata = config.get("metadata")
-        status = config.get("status")
-        if not isinstance(metadata, dict) or not isinstance(status, dict):
-            return None
-        name = metadata.get("name")
-        phase = status.get("phase")
-        if not isinstance(name, str) or not name or not isinstance(phase, str) or not phase or name in statuses:
-            return None
-        statuses[name] = phase
-    return statuses
 
 
 def _get_annotation_value(annotations: dict[str, Any], key: str) -> Any:
@@ -1043,6 +914,28 @@ def _get_bkbase_components_config(
             if not extra_config["bkbase_table_id"]:
                 extra_config["bkbase_table_id"] = f"{spec['bizId']}_{name}"
             extra_config["data_type"] = spec["dataType"]
+        case DataLinkKind.FLOW.value if "nodes" in spec:
+            input_result_tables = []
+            output_table_ids = []
+            for node in spec["nodes"]:
+                if node["kind"] in {
+                    "StreamSourceNode",
+                    "StreamStaticSource",
+                    "BatchSourceNode",
+                    "BatchStaticSource",
+                    "RisingWaveSourceNode",
+                    "VmSourceNode",
+                }:
+                    if node["data"] not in input_result_tables:
+                        input_result_tables.append(node["data"])
+                elif output := node.get("output"):
+                    # SplitNode 声明多个输出，其他计算节点声明一个。
+                    output_table_ids.extend(output if isinstance(output, list) else [output])
+            extra_config.update(
+                alias=spec.get("alias") or "",
+                input_result_tables=input_result_tables,
+                output_table_ids=list(dict.fromkeys(output_table_ids)),
+            )
         case DataLinkKind.CHANNELBINDING.value:
             extra_config["bkbase_result_table_name"] = spec["data"]["name"]
             extra_config["channel_name"] = spec["channel"]["name"]
@@ -1093,6 +986,8 @@ def _get_bkbase_components_config(
 
 
 def _should_update_bkbase_component_field(kind: str, field: str, value: Any) -> bool:
+    if kind == DataLinkKind.FLOW.value:
+        return True
     if kind == DataLinkKind.DATABUS.value and field == "options":
         return True
     if value:
@@ -1104,8 +999,7 @@ def _parse_bkbase_component_configs(
     configs: Any, *, bk_tenant_id: str, namespace: str, kind: str
 ) -> dict[str, ParsedComponentConfig] | None:
     """完整解析可信的非空组件列表；任一配置不完整时拒绝整个批次。"""
-    remote_statuses = _parse_list_data_link_statuses(configs)
-    if remote_statuses is None:
+    if not isinstance(configs, list) or not configs:
         return None
 
     result_table_ids = None
@@ -1130,7 +1024,16 @@ def _parse_bkbase_component_configs(
                 config=config,
                 result_table_ids=result_table_ids,
             )
-            parsed_configs[base_config["name"]] = (base_config, extra_config)
+            name, phase = base_config["name"], extra_config["status"]
+            if (
+                not isinstance(name, str)
+                or not name
+                or not isinstance(phase, str)
+                or not phase
+                or name in parsed_configs
+            ):
+                return None
+            parsed_configs[name] = (base_config, extra_config)
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
     return parsed_configs
@@ -1670,31 +1573,31 @@ def _reconcile_data_link_components() -> tuple[
         key=lambda item: item[0] != DataLinkKind.RESULTTABLE.value,
     )
     for kind, component_class in component_items:
-        components_by_batch: dict[ComponentBatchKey, list[Any]] = defaultdict(list)
-        components = component_class.objects.all()
+        queryset = component_class.objects.all()
         if kind == DataLinkKind.DATAID.value:
-            # 其他 namespace 的 DataIdConfig 可用于独立 DataSource 登记，不作为 DataId 同步。
-            components = components.filter(namespace__in=DATA_LINK_DISCOVERY_NAMESPACES)
-        for component in components.iterator(chunk_size=1000):
-            batch_key = (
-                _normalize_data_link_tenant_id(component.bk_tenant_id),
-                component.namespace,
-                kind,
-            )
-            components_by_batch[batch_key].append(component)
+            queryset = queryset.filter(namespace__in=DATA_LINK_DISCOVERY_NAMESPACES)
+        # 保留历史空租户记录的归一化行为，每次只加载当前批次的模型。
+        tenants_by_batch = defaultdict(list)
+        for tenant, namespace in queryset.order_by().values_list("bk_tenant_id", "namespace").distinct():
+            tenants_by_batch[(_normalize_data_link_tenant_id(tenant), namespace)].append(tenant)
+        batch_keys = set(tenants_by_batch)
+        batch_keys.update((tenant, ns) for tenant in discovery_tenant_ids for ns in DATA_LINK_DISCOVERY_NAMESPACES)
 
-        batch_keys = set(components_by_batch)
-        batch_keys.update(
-            (bk_tenant_id, namespace, kind)
-            for bk_tenant_id in discovery_tenant_ids
-            for namespace in DATA_LINK_DISCOVERY_NAMESPACES
-        )
-
-        for bk_tenant_id, namespace, component_kind in sorted(batch_keys):
-            components = components_by_batch.get((bk_tenant_id, namespace, component_kind), [])
-            bkbase_kind = DataLinkKind.get_choice_value(component_kind)
+        for bk_tenant_id, namespace in sorted(batch_keys):
+            batch_start = time.monotonic()
+            tenants = tenants_by_batch.get((bk_tenant_id, namespace), [])
+            tenant_filter = Q(bk_tenant_id__in=tenants)
+            if None in tenants:
+                tenant_filter |= Q(bk_tenant_id__isnull=True)
+            components = list(queryset.filter(tenant_filter, namespace=namespace).iterator(chunk_size=1000))
+            bkbase_kind = DataLinkKind.get_choice_value(kind)
             try:
-                configs = api.bkdata.list_data_link(
+                list_components = (
+                    api.bkdata.list_databus_for_refresh
+                    if kind == DataLinkKind.DATABUS.value
+                    else api.bkdata.list_data_link
+                )
+                configs = list_components(
                     bk_tenant_id=bk_tenant_id,
                     namespace=namespace,
                     kind=bkbase_kind,
@@ -1705,7 +1608,7 @@ def _reconcile_data_link_components() -> tuple[
                     "kind->[%s], error->[%s]",
                     bk_tenant_id,
                     namespace,
-                    component_kind,
+                    kind,
                     error,
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
@@ -1717,7 +1620,7 @@ def _reconcile_data_link_components() -> tuple[
                     configs,
                     bk_tenant_id=bk_tenant_id,
                     namespace=namespace,
-                    kind=component_kind,
+                    kind=kind,
                 )
             except Exception as error:  # pylint: disable=broad-except
                 logger.exception(
@@ -1725,7 +1628,7 @@ def _reconcile_data_link_components() -> tuple[
                     "kind->[%s], error->[%s]",
                     bk_tenant_id,
                     namespace,
-                    component_kind,
+                    kind,
                     error,
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
@@ -1738,29 +1641,31 @@ def _reconcile_data_link_components() -> tuple[
                     "tenant->[%s], namespace->[%s], kind->[%s], skip batch",
                     bk_tenant_id,
                     namespace,
-                    component_kind,
+                    kind,
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
                 stats.untrusted_batch_count += 1
                 continue
 
-            if component_kind in STORAGE_BINDING_KIND_MAP:
+            if kind in STORAGE_BINDING_KIND_MAP:
                 reference_issues = _check_storage_binding_references(
                     configs,
                     bk_tenant_id=bk_tenant_id,
                     namespace=namespace,
-                    binding_kind=component_kind,
+                    binding_kind=kind,
                 )
                 for issue in reference_issues:
                     logger.warning(
                         "bulk_refresh_data_link_status: storage binding reference check failed, issue->[%s]", issue
                     )
 
+            del configs
             components_by_name = {component.name: component for component in components}
             now = timezone.now()
             created_components = []
             changed_components = []
             update_fields = set()
+            ids_by_status = defaultdict(list)
             terminated_count = 0
 
             for name, (base_config, extra_config) in parsed_configs.items():
@@ -1769,41 +1674,41 @@ def _reconcile_data_link_components() -> tuple[
                     created_components.append(component_class(**base_config, **extra_config))
                     continue
 
-                is_updated = False
+                changed_fields = []
                 for field, value in extra_config.items():
-                    if (
-                        _should_update_bkbase_component_field(component_kind, field, value)
-                        and getattr(component, field) != value
-                    ):
+                    if _should_update_bkbase_component_field(kind, field, value) and getattr(component, field) != value:
                         setattr(component, field, value)
-                        update_fields.add(field)
-                        is_updated = True
-                if is_updated:
+                        changed_fields.append(field)
+                if changed_fields == ["status"]:
+                    ids_by_status[component.status].append(component.pk)
+                elif changed_fields:
                     component.last_modify_time = now
                     changed_components.append(component)
+                    update_fields.update(changed_fields)
                     update_fields.add("last_modify_time")
 
-            remote_names = set(parsed_configs)
             for component in components:
-                if component.name in remote_names or component.status == DataLinkResourceStatus.TERMINATED.value:
+                if component.name in parsed_configs or component.status == DataLinkResourceStatus.TERMINATED.value:
                     continue
                 component.status = DataLinkResourceStatus.TERMINATED.value
                 component.last_modify_time = now
-                changed_components.append(component)
-                update_fields.update({"status", "last_modify_time"})
+                ids_by_status[component.status].append(component.pk)
                 terminated_count += 1
 
             try:
                 with transaction.atomic(using=metadata_config.DATABASE_CONNECTION_NAME):
                     if created_components:
                         component_class.objects.bulk_create(created_components, batch_size=1000)
-                    if changed_components:
+                    for status, ids in ids_by_status.items():
+                        for start in range(0, len(ids), 1000):
+                            component_class.objects.filter(pk__in=ids[start : start + 1000]).update(
+                                status=status, last_modify_time=now
+                            )
+                    for start in range(0, len(changed_components), 1000):
                         component_class.objects.bulk_update(
-                            changed_components,
-                            sorted(update_fields),
-                            batch_size=1000,
+                            changed_components[start : start + 1000], sorted(update_fields)
                         )
-                    if component_kind == DataLinkKind.DORISBINDING.value:
+                    if kind == DataLinkKind.DORISBINDING.value:
                         _sync_doris_physical_tables(bk_tenant_id, namespace, parsed_configs)
             except Exception as error:  # pylint: disable=broad-except
                 logger.exception(
@@ -1811,7 +1716,7 @@ def _reconcile_data_link_components() -> tuple[
                     "kind->[%s], error->[%s]",
                     bk_tenant_id,
                     namespace,
-                    component_kind,
+                    kind,
                     error,
                 )
                 _mark_component_links_untrusted(components, untrusted_links)
@@ -1819,18 +1724,33 @@ def _reconcile_data_link_components() -> tuple[
                 continue
 
             stats.created_count += len(created_components)
-            stats.updated_count += len(changed_components) - terminated_count
+            updated_count = len(changed_components) + sum(map(len, ids_by_status.values())) - terminated_count
+            stats.updated_count += updated_count
             stats.terminated_count += terminated_count
-            for component in [*components, *created_components]:
-                if component.data_link_name and kind != DataLinkKind.DATAID.value:
+            logger.info(
+                "bulk_refresh_data_link_status: tenant=%s namespace=%s kind=%s remote=%d created=%d updated=%d "
+                "terminated=%d elapsed=%.2fs",
+                bk_tenant_id,
+                namespace,
+                kind,
+                len(parsed_configs),
+                len(created_components),
+                updated_count,
+                terminated_count,
+                time.monotonic() - batch_start,
+            )
+            metric_statuses = {}
+            for component in chain(components, created_components):
+                if not component.data_link_name:
+                    continue
+                if kind != DataLinkKind.DATAID.value:
                     link_key = (bk_tenant_id, component.data_link_name)
                     statuses_by_link[link_key].append(component.status)
                     biz_id_by_link.setdefault(link_key, component.bk_biz_id)
+                metric_statuses[(component.data_link_name, component.bk_biz_id)] = component.status
+            for (link_name, biz_id), status in metric_statuses.items():
                 report_metadata_data_link_status_info(
-                    data_link_name=component.data_link_name,
-                    biz_id=str(component.bk_biz_id),
-                    kind=component.kind,
-                    status=component.status,
+                    data_link_name=link_name, biz_id=str(biz_id), kind=kind, status=status
                 )
 
     return statuses_by_link, untrusted_links, biz_id_by_link, stats
@@ -1844,7 +1764,9 @@ def _refresh_bkbase_result_table_statuses(
     """根据可信的本地组件状态汇总刷新 BkBaseResultTable.status。"""
     bkbase_records = {
         (_normalize_data_link_tenant_id(record.bk_tenant_id), record.data_link_name): record
-        for record in BkBaseResultTable.objects.all()
+        for record in BkBaseResultTable.objects.only("bk_tenant_id", "data_link_name", "status").iterator(
+            chunk_size=1000
+        )
     }
     changed_records = []
     now = timezone.now()

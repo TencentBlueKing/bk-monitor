@@ -1,4 +1,5 @@
 import datetime
+from copy import deepcopy
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import SimpleTestCase, TestCase
@@ -9,15 +10,20 @@ from apps.log_clustering.constants import (
     ClusteringOperationTypeEnum,
     ClusteringRuntimePhaseEnum,
 )
-from apps.exceptions import ApiRequestError
+from apps.exceptions import ApiRequestError, ValidationError
 from apps.log_clustering.exceptions import QuixClusteringConfigInvalidException
 from apps.log_clustering.handlers.quix.adapter import build_clustering_config
+from apps.log_clustering.handlers.quix.handler import QuixClusteringHandler
 from apps.log_clustering.handlers.quix.operation import (
     POLL_INTERVAL_SECONDS,
     WAIT_TIMEOUT_SECONDS,
     QuixClusteringOperationRunner,
 )
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
+from apps.log_databus.constants import STORAGE_CLUSTER_TYPE
+from apps.log_databus.exceptions import ClusteringSourceTimeMismatch
+from apps.log_databus.handlers.collector_scenario import CollectorScenario
+from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_search.models import LogIndexSet
 
 INDEX_SET_ID = 42
@@ -42,6 +48,197 @@ ADOPTED_STATUS = {
     "errors": [],
 }
 STORAGE_CLUSTER_ID = 3
+
+
+def legacy_time_table():
+    builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+    primary_time = dict(builtin["time_field"], default_value=None, is_disabled=False)
+    old_time = dict(deepcopy(primary_time), field_name="time", tag="timestamp", default_value="")
+    return {
+        "field_list": [*builtin["fields"], primary_time, old_time],
+        "option": builtin["option"],
+    }
+
+
+class TestTransferAdaptorCleanMapping(TestCase):
+    def setUp(self):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+        self.time_field = builtin["time_field"]
+        self.fields = [*builtin["fields"], self.time_field]
+        self.source = {
+            "result_table": {"field_list": self.fields, "option": builtin["option"]},
+            "es_version": "7.10",
+            "es_storage_config": {"unique_field_list": ["serverIp"], "timezone": 0, "json_field_list": []},
+        }
+        self.collector = Mock(collector_scenario_id="row", etl_config="bk_log_text")
+        self.collector.get_bk_biz_id.return_value = 2
+
+    def build_option(self, collector, source):
+        from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        table = source["result_table"]
+        etl = EtlStorage.get_instance(collector.etl_config)
+        form = etl.parse_result_table_config(deepcopy(table))
+        fields = [
+            f
+            for f in form["fields"]
+            if not f["is_built_in"] and f.get("option", {}).get("metadata_type") != MetadataTypeEnum.PATH.value
+        ]
+        if table["option"].get("separator_configs"):
+            form["etl_params"]["path_regexp"] = table["option"]["separator_configs"][0]["separator_regexp"]
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", collector.etl_config)
+        return etl._build_save_config(
+            fields, form["etl_params"], builtin, "7.10", True, STORAGE_CLUSTER_TYPE, table, source
+        )["option"]["log_v4_data_link"]
+
+    def test_clean_reads_historical_source_keys(self):
+        ip = next(field for field in self.fields if field["field_name"] == "serverIp")
+        ip["alias_name"] = "legacy_ip"
+        next(field for field in self.fields if field["field_name"] == "iterationIndex")["alias_name"] = ""
+        self.time_field["alias_name"] = "legacy_time"
+        self.fields.append(dict(ip, field_name="log", alias_name="legacy_text"))
+        option = self.build_option(self.collector, self.source)
+        assignments = {
+            (rule["input_id"], rule["output_id"]): rule["operator"]["key_index"]
+            for rule in option["clean_rules"]
+            if rule["operator"]["type"] == "assign"
+        }
+        self.assertEqual(assignments["json_data", "serverIp"], "legacy_ip")
+        self.assertEqual(assignments["iter_item", "iterationIndex"], "iterationIndex")
+        self.assertEqual(assignments["json_data", "dtEventTimeStamp"], "legacy_time")
+        self.assertEqual(assignments["iter_item", "log"], "legacy_text")
+        self.assertEqual(option["es_storage_config"]["unique_field_list"], ["serverIp"])
+
+    def test_clean_reads_active_parser_input_independently_of_retained_log(self):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        for config, params, operator, sample in (
+            ("bk_log_json", {}, "json_de", '{"level":"warning"}'),
+            ("bk_log_regexp", {"separator_regexp": "(?P<level>.+)"}, "regex", "warning"),
+            ("bk_log_delimiter", {"separator": "|"}, "split_str", "warning|message"),
+        ):
+            self.collector.etl_config = config
+            builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", config)
+            table = EtlStorage.get_instance(config).get_result_table_config(
+                [], dict(params, retain_original_text=True), builtin, es_version="7.10"
+            )
+            for source_key in ("payload", "body.raw", "data"):
+                with self.subTest(config=config, source_key=source_key):
+                    table["option"]["separator_node_source"] = source_key
+                    rules = self.build_option(self.collector, dict(self.source, result_table=table))["clean_rules"]
+                    parser = next(rule for rule in rules if rule["output_id"] == "bk_separator_object")
+                    self.assertEqual(parser["operator"]["type"], operator)
+                    read = next(rule for rule in rules if rule["output_id"] == parser["input_id"])
+                    self.assertEqual((read["input_id"], read["operator"]["type"]), ("iter_item", "get"))
+                    self.assertEqual(read["operator"]["key_index"], [{"type": "key", "value": source_key}])
+                    item = {"data": "original log", source_key: sample}
+                    self.assertEqual(item[read["operator"]["key_index"][0]["value"]], sample)
+                    raw = next(rule for rule in rules if rule["output_id"] == "log")
+                    self.assertEqual(raw["operator"]["key_index"], "data")
+            for invalid in (None, "", ["payload"]):
+                with self.subTest(config=config, invalid=invalid):
+                    table["option"]["separator_node_source"] = invalid
+                    with self.assertRaises(ValidationError):
+                        self.build_option(self.collector, dict(self.source, result_table=table))
+
+    def test_clean_restores_path_capture_rules_from_active_table(self):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        regex = r"/srv/(?P<service_name>[^/]+)/(?P<instance>[^/]+)\.log$"
+        for config, params in (
+            ("bk_log_text", {}),
+            ("bk_log_json", {}),
+            ("bk_log_regexp", {"separator_regexp": "(?P<level>.+)"}),
+            ("bk_log_delimiter", {"separator": "|"}),
+        ):
+            with self.subTest(config=config):
+                etl = EtlStorage.get_instance(config)
+                builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", config)
+                table = etl.get_result_table_config([], params, builtin, es_version="7.10")
+                etl.add_metadata_path_configs(regex, table)
+                self.collector.etl_config = config
+                rules = self.build_option(self.collector, dict(self.source, result_table=table))["clean_rules"]
+                path_rules = [rule for rule in rules if rule["output_id"] == etl.path_separator_node_name]
+                self.assertEqual(len(path_rules), 1)
+                self.assertEqual(path_rules[0]["operator"], {"type": "regex", "regex": regex})
+                self.assertTrue(
+                    any(
+                        rule["input_id"] == "json_data"
+                        and rule["output_id"] == path_rules[0]["input_id"]
+                        and rule["operator"].get("key_index") == [{"type": "key", "value": "filename"}]
+                        for rule in rules
+                    )
+                )
+                for name in ("service_name", "instance"):
+                    outputs = [rule for rule in rules if rule["output_id"] == name]
+                    self.assertEqual(len(outputs), 1)
+                    self.assertEqual(outputs[0]["input_id"], etl.path_separator_node_name)
+                    self.assertEqual(outputs[0]["operator"]["type"], "assign")
+                    self.assertEqual(outputs[0]["operator"]["key_index"], name)
+
+    def test_conversion_rejects_unrepresented_path_separator(self):
+        from apps.log_databus.handlers.etl_storage import EtlStorage
+
+        table = self.source["result_table"]
+        EtlStorage.get_instance("bk_log_text").add_metadata_path_configs(r"/(?P<service_name>[^/]+)/", table)
+        separators = table["option"]["separator_configs"]
+        separators.append(dict(separators[0], separator_node_source="another_path"))
+        with self.assertRaises(ValidationError):
+            self.build_option(self.collector, self.source)
+
+    def test_default_time_unit_matches_metadata(self):
+        baseline = self.build_option(self.collector, self.source)
+        self.time_field["option"]["timestamp_unit"] = "s"
+        self.assertEqual(self.build_option(self.collector, self.source), baseline)
+        self.time_field["option"]["timestamp_unit"] = "ms"
+        with self.assertRaises(ValidationError):
+            self.build_option(self.collector, self.source)
+
+    def test_explicit_legacy_time_uses_the_same_collection_time_after_resave(self):
+        table = legacy_time_table()
+        rules = self.build_option(self.collector, {"result_table": table})["clean_rules"]
+        time_rules = {rule["output_id"]: rule for rule in rules if rule["output_id"] in {"time", "dtEventTimeStamp"}}
+        for name in ("time", "dtEventTimeStamp"):
+            rule = time_rules[name]
+            self.assertEqual(rule["input_id"], "json_data")
+            self.assertEqual(rule["operator"]["key_index"], "utctime")
+            self.assertEqual(
+                rule["operator"]["in_place_time_parsing"],
+                {
+                    "from": {"format": "%Y-%m-%d %H:%M:%S", "zone": 0},
+                    "interval_format": None,
+                    "to": "millis",
+                    "now_if_parse_failed": True,
+                },
+            )
+
+    def test_explicit_legacy_time_rejects_changed_input_or_parsing(self):
+        for key, value in (
+            ("alias_name", "other_timestamp"),
+            ("time_zone", 8),
+            ("time_format", "epoch_millis"),
+            ("timestamp_unit", "ms"),
+            ("real_path", "bk_separator_object.event_time"),
+        ):
+            with self.subTest(key=key):
+                table = legacy_time_table()
+                old_time = table["field_list"][-1]
+                field_config = old_time if key == "alias_name" else old_time["option"]
+                field_config[key] = value
+                with self.assertRaisesRegex(ClusteringSourceTimeMismatch, "清洗字段 time"):
+                    self.build_option(self.collector, {"result_table": table})
+
+    def test_metadata_default_time_without_extraction_options_can_be_resaved(self):
+        table = legacy_time_table()
+        old_time = table["field_list"][-1]
+        old_time.update(alias_name="", option={"es_type": "date", "es_format": "epoch_millis"})
+        self.assertTrue(self.build_option(self.collector, {"result_table": table})["clean_rules"])
 
 
 def create_enable_operation():
@@ -111,6 +308,198 @@ class TestQuixEnableRunner(TestCase):
 
     def run_operation(self):
         return QuixClusteringOperationRunner(self.operation.operation_id).run()
+
+    def test_source_not_ready_waits_before_creating_task(self):
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "ready": False}
+        self.assertIsNotNone(self.run_operation())
+        self.bkfara.create_task.assert_not_called()
+        self.transfer.operate_log_clustering.assert_not_called()
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.step, "prepare_source")
+
+    def test_source_metadata_error_keeps_retrying(self):
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+        self.transfer.get_log_clustering_status.side_effect = TimeoutError("metadata timed out")
+
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS * 2)
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.RUNNING.value)
+        self.assertIsNotNone(self.operation.next_retry_at)
+        self.bkfara.create_task.assert_not_called()
+
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    def test_source_time_mismatch_fails_immediately_and_is_visible_in_access_status(self, handler_get, collector_get):
+        table = legacy_time_table()
+        table["field_list"][-1]["alias_name"] = "other_timestamp"
+        collector_get.return_value.etl_config = "bk_log_text"
+        handler = handler_get.return_value
+        handler.get_fields_dict.return_value = {}
+
+        def build_clean_config(*, is_update, params):
+            builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", params["etl_config"])
+            EtlStorage.get_instance(params["etl_config"])._build_save_config(
+                params["fields"],
+                params["etl_params"],
+                builtin,
+                "7.10",
+                True,
+                STORAGE_CLUSTER_TYPE,
+                table,
+                params["resave_v4_source"],
+            )
+
+        handler.create_or_update_clean_config.side_effect = build_clean_config
+        self.transfer.get_log_clustering_status.return_value = {
+            "consumer": "transfer",
+            "ready": True,
+            "result_table": table,
+        }
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+
+        self.assertIsNone(self.run_operation())
+        self.bkfara.create_task.assert_not_called()
+        self.operation.refresh_from_db()
+        self.assertIsNone(self.operation.next_retry_at)
+        self.assertEqual(self.operation.retry_count, 1)
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.FAILED.value)
+        index_set = LogIndexSet.objects.get(index_set_id=INDEX_SET_ID)
+        access = QuixClusteringHandler(index_set).get_access_status()
+        self.assertEqual(access["flow_create"], {"status": "FAILED", "message": self.operation.last_error})
+        self.assertIn("清洗字段 time 的取值或时间配置已变化", access["flow_create"]["message"])
+        self.assertEqual(access["flow_run"]["status"], "PENDING")
+
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    def test_prepare_transfer_adaptor_uses_existing_text_etl(self, handler_get, collector_get):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+        collector_get.return_value.collector_scenario_id = "row"
+        collector_get.return_value.etl_config = "bk_log_text"
+        collector_get.return_value.get_bk_biz_id.return_value = 2
+        store = {"unique_field_list": ["gseIndex"], "timezone": 0, "json_field_list": []}
+        fields = [*builtin["fields"], builtin["time_field"]]
+        self.transfer.get_log_clustering_status.return_value = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": False,
+            "es_version": "7.10",
+            "source_revision": "snapshot",
+            "es_storage_config": store,
+            "result_table": {"field_list": fields, "option": builtin["option"]},
+        }
+        collector_get.return_value.pk = 17
+        handler_get.return_value.get_fields_dict.return_value = {}
+        runner = QuixClusteringOperationRunner(self.operation.operation_id)
+        self.assertFalse(runner._step_prepare_source())
+        handler = handler_get.return_value
+        save = handler.create_or_update_clean_config
+        self.assertTrue(save.call_args.kwargs["is_update"])
+        self.assertEqual(save.call_args.kwargs["params"]["resave_v4_source"]["es_storage_config"], store)
+        self.assertFalse(runner._step_prepare_source())
+        save.assert_called_once()
+        self.bkfara.create_task.assert_not_called()
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "ready": True, "prepared": True}
+        self.assertTrue(runner._step_prepare_source())
+        save.assert_called_once()
+
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    def test_transfer_switch_precedes_task_creation(self, handler_get, collector_get):
+        from apps.log_databus.handlers.collector_scenario import CollectorScenario
+
+        collector_get.return_value.pk = 10
+        collector_get.return_value.etl_config = "bk_log_text"
+        handler_get.return_value.get_fields_dict.return_value = {}
+        builtin = CollectorScenario.get_instance("row").get_built_in_config("7.10", "bk_log_text")
+        transfer = {
+            "consumer": "transfer",
+            "ready": True,
+            "prepared": False,
+            "source_revision": "transfer-snapshot",
+            "result_table": {"field_list": [*builtin["fields"], builtin["time_field"]], "option": builtin["option"]},
+        }
+        self.transfer.get_log_clustering_status.return_value = transfer
+        self.operation.request_snapshot["prepare_source"] = True
+        self.operation.save()
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        save = handler_get.return_value.create_or_update_clean_config
+        self.assertEqual(save.call_args.kwargs["params"]["resave_v4_source"], transfer)
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.transfer.get_log_clustering_status.return_value = {"consumer": "v4", "ready": False}
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.bkfara.create_task.assert_not_called()
+        pending_cleanup = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": True,
+            "transfer_cleanup_pending": True,
+            "source_revision": "ready-snapshot",
+            "option": {},
+        }
+        self.transfer.get_log_clustering_status.return_value = pending_cleanup
+        self.transfer.operate_log_clustering.return_value = {"prepared": False}
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.bkfara.create_task.assert_not_called()
+        self.transfer.get_log_clustering_status.side_effect = [pending_cleanup, ADOPTED_STATUS]
+        self.transfer.operate_log_clustering.return_value = {"prepared": True}
+        self.run_operation()
+        self.bkfara.create_task.assert_called_once()
+        save.assert_called_once()
+
+    @patch("apps.log_clustering.tasks.quix.run_quix_clustering_operation.delay")
+    @patch("apps.log_clustering.handlers.quix.operation.CollectorConfig.objects.get")
+    @patch("apps.log_databus.handlers.collector.CollectorHandler.get_instance")
+    @patch("apps.log_clustering.handlers.quix.operation.BaseIndexSetHandler.sync_router")
+    def test_retry_resumes_adopted_clean_and_publishes_routes(
+        self, sync_router, collector_handler, collector_get, delay
+    ):
+        self.create_clustering_config()
+        self.operation.request_snapshot.update(prepare_source=True, source_clean_saved=True)
+        self.operation.status = ClusteringOperationStatusEnum.FAILED.value
+        self.operation.step = "prepare_source"
+        self.operation.save()
+        collector_get.return_value.pk = self.operation.index_set_id
+        readback = {
+            "consumer": "v4",
+            "ready": True,
+            "prepared": True,
+            "transfer_cleanup_pending": True,
+            "source_revision": "adopted-clean",
+            "option": {},
+        }
+        self.transfer.get_log_clustering_status.side_effect = [readback, {"ready": False}, ADOPTED_STATUS]
+        self.transfer.operate_log_clustering.return_value = {"prepared": True}
+
+        index_set = LogIndexSet.objects.get(index_set_id=INDEX_SET_ID)
+        with self.captureOnCommitCallbacks(execute=True):
+            QuixClusteringHandler(index_set).retry(self.operation.operation_id)
+        delay.assert_called_once_with(self.operation.operation_id)
+        self.assertEqual(self.run_operation(), POLL_INTERVAL_SECONDS)
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.step, "register_query_routes")
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
+        collector_handler.assert_not_called()
+        self.transfer.operate_log_clustering.assert_called_once()
+        self.assertEqual(self.transfer.operate_log_clustering.call_args.args[0]["action"], "prepare_source")
+        self.bkfara.create_task.assert_called_once()
+        self.transfer.set_log_clustering_config.assert_called_once()
+
+        self.assertIsNone(self.run_operation())
+        self.operation.refresh_from_db()
+        self.assertEqual(self.operation.status, ClusteringOperationStatusEnum.SUCCESS.value)
+        self.assertEqual(LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID).phase, "running")
+        self.assertTrue(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).access_finished)
+        labels = [call.args[0]["data_label"] for call in self.transfer.bulk_create_or_update_log_router.call_args_list]
+        self.assertEqual(labels, ["bklog_index_set_42_clustered", "bklog_index_set_42_pattern"])
+        self.bkfara.create_task.assert_called_once()
+        self.transfer.set_log_clustering_config.assert_called_once()
+        sync_router.assert_called_once()
 
     def test_append_mode_is_forwarded_from_saved_config_on_retry(self):
         runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)

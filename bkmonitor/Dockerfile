@@ -63,15 +63,16 @@ RUN --mount=type=bind,source=bkmonitor/pyproject.toml,target=/run/monitor-pyproj
 # build frontend
 FROM node:24.22.2-bookworm-slim AS node-builder
 
-# pnpm
-RUN npm install -g pnpm@10
-
-WORKDIR /app
+WORKDIR /app/webpack
+COPY bkmonitor/webpack/package.json .
+RUN npm install -g "$(node -p "require('./package.json').packageManager")" && pnpm --version
 
 # build frontend
 COPY bkmonitor/webpack /app/webpack
-RUN cd /app/webpack/ && npm run prod \
-    && mkdir -p /app/dist && mv apm monitor fta weixin trace external /app/dist/
+RUN pnpm install --frozen-lockfile
+ARG BUILD_CONCURRENCY=1
+RUN NODE_OPTIONS=--max-old-space-size=4096 PNPM_CONFIG_WORKSPACE_CONCURRENCY=${BUILD_CONCURRENCY} pnpm run build
+RUN mkdir -p /app/dist && mv apm monitor fta weixin trace external /app/dist/
 
 # final image
 FROM python-base
@@ -84,6 +85,12 @@ RUN groupadd -r ${username}  \
 
 # move code and python packages
 COPY --from=python-builder --chown=${username}:${username} /app/venv /app/venv
+
+# Bundle tokenizer files so LLM token estimation never downloads them while serving requests.
+ENV TIKTOKEN_CACHE_DIR=/app/tiktoken_cache
+RUN /app/venv/bin/python -c "import tiktoken; [tiktoken.get_encoding(name) for name in ('cl100k_base', 'o200k_base')]" \
+    && chmod -R a+rX ${TIKTOKEN_CACHE_DIR}
+
 COPY --from=node-builder --chown=${username}:${username} /app/dist/ /app/code/static/
 COPY --chown=${username}:${username} bkmonitor/ /app/code/
 COPY --chown=${username}:${username} ai_agent/ /app/code/ai_agent/

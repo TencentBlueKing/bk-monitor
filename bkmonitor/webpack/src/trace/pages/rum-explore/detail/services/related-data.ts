@@ -94,6 +94,9 @@ export async function getActionRelated(
   detail: IRumRecordDetail
 ): Promise<IRumActionRelated | null> {
   const actionId = String(detail.origin_data?.attributes?.['action.id'] || '');
+  const sessionId = String(detail.origin_data?.attributes?.['session.id'] || '');
+  const viewId = String(detail.origin_data?.attributes?.['view.id'] || '');
+
   const rows = await fetchStatistics(
     context,
     mode,
@@ -102,7 +105,9 @@ export async function getActionRelated(
       cal_type: 'count',
       field: 'attributes.span_type',
       filters: [
-        { key: 'attributes.action.id', operator: 'equal', value: [actionId] },
+        { key: 'attributes.action.ids', operator: 'exists', value: [actionId] },
+        { key: 'attributes.session.id', operator: 'equal', value: [sessionId] },
+        { key: 'attributes.view.id', operator: 'equal', value: [viewId] },
         { key: 'attributes.span_type', operator: 'equal', value: ['resource', 'error', 'long_task'] },
       ],
       group_by: ['attributes.span_type'],
@@ -184,9 +189,12 @@ export async function getErrorRelated(
 export async function getLongTaskRelated(
   context: IRumDetailContext,
   mode: RumModeType,
-  actionId: string
+  actionIds: string[],
+  detail: IRumRecordDetail
 ): Promise<IRumLongTaskRelated | null> {
-  if (!actionId) return { actionName: '', actionType: '' };
+  const sessionId = String(detail.origin_data?.attributes?.['session.id'] || '');
+  const viewId = String(detail.origin_data?.attributes?.['view.id'] || '');
+  if (!actionIds.length) return { actionName: '', actionType: '' };
   const res = await rumRecords(
     {
       app_name: context.app_name,
@@ -195,7 +203,16 @@ export async function getLongTaskRelated(
       end_time: context.end_time + 4 * 3600,
       filters: [
         { key: 'attributes.span_type', operator: 'equal', value: ['action'] },
-        { key: 'attributes.action.id', operator: 'equal', value: [actionId] },
+        { key: 'attributes.session.id', operator: 'equal', value: [sessionId] },
+        { key: 'attributes.view.id', operator: 'equal', value: [viewId] },
+        {
+          key: 'attributes.action.id',
+          operator: 'equal',
+          value: actionIds,
+          options: {
+            group_relation: 'OR',
+          },
+        },
       ],
       offset: 0,
       limit: 1,
