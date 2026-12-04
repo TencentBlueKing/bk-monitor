@@ -148,3 +148,16 @@ def test_reapply_bkgse_uptimecheck_does_not_select_v4(legacy_uptimecheck, mocker
 
     access.assert_not_called()
     refresh.assert_called_once()
+
+
+def test_failed_uptimecheck_apply_preserves_transfer(legacy_uptimecheck, mocker):
+    source, rt = legacy_uptimecheck
+    source.created_from = DataIdCreatedFromSystem.BKDATA.value
+    source.save(update_fields=["created_from"])
+    mocker.patch("metadata.models.data_source.api.bkdata.apply_data_link", return_value=0)
+    apply = mocker.patch.object(models.DataLink, "apply_data_link_with_retry", side_effect=RuntimeError("apply failed"))
+
+    rt.apply_datalink(delay=False)
+
+    apply.assert_called_once()
+    models.DataSource.delete_consul_config.assert_not_called()
