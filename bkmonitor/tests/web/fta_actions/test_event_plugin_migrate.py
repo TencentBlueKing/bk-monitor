@@ -690,6 +690,10 @@ class TestEventPluginMigrate(TestCase):
         ingest_config = HttpPullPluginInstSerializer(instance).data["ingest_config"]
         self.assertEqual(ingest_config["method"], "POST")
         self.assertEqual(ingest_config["url"], "https://example.com/events")
+        self.assertEqual(
+            json.loads(ingest_config["body"]["content"]),
+            {"begin_time__gte": "{{begin_time}}", "begin_time__lte": "{{end_time}}"},
+        )
 
     def test_register_global_event_plugin_skips_existing_definition(self):
         register_event_plugin()
