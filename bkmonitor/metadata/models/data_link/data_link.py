@@ -3553,9 +3553,13 @@ class DataLink(models.Model):
     @staticmethod
     def _is_remote_component_not_found(error: Exception) -> bool:
         if isinstance(error, BKAPIError):
-            code = str(error.data.get("code", "")).lower()
-            message = str(error.data.get("message", "")).lower()
-            return code in {"404", "not_found", "resource_not_found"} or "not found" in message
+            error_data = error.data if isinstance(error.data, dict) else {}
+            code = str(error_data.get("code", "")).lower()
+            message = str(error_data.get("message", "")).lower()
+            detail = str(error_data.get("data", "")).lower()
+            return code in {"404", "1558025", "not_found", "resource_not_found"} or any(
+                marker in text for text in (message, detail) for marker in ("not found", "资源不存在")
+            )
         return False
 
     def _cleanup_absent_components(

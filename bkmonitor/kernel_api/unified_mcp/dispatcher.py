@@ -84,9 +84,16 @@ from kernel_api.resource.log_collection import (
     GetLogIndexSetResource,
     ListLogCollectorsResource,
 )
-from kernel_api.resource.log_collection_clean_config import UpdateLogCollectorCleanConfigResource
+from kernel_api.resource.log_collection_clean_config import (
+    UpdateLogCollectorCleanConfigResource,
+    UpdateLogCollectorStorageResource,
+)
 from kernel_api.resource.log_collection_create import FastCreateLogCollectorResource
-from kernel_api.resource.log_collection_discovery import ListResultTablesResource, ListThirdPartyESClustersResource
+from kernel_api.resource.log_collection_discovery import (
+    ListLogStorageClustersResource,
+    ListResultTablesResource,
+    ListThirdPartyESClustersResource,
+)
 from kernel_api.resource.log_collection_etl_preview import PreviewLogEtlResource
 from kernel_api.resource.log_collection_special_create import (
     CreateBkDataResource,
@@ -391,6 +398,8 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "get_log_collector": _resource_executor(GetLogCollectorResource),
     "get_log_index_set": _resource_executor(GetLogIndexSetResource),
     "update_log_collector_clean_config": _resource_executor(UpdateLogCollectorCleanConfigResource),
+    "update_log_collector_storage": _resource_executor(UpdateLogCollectorStorageResource),
+    "list_log_storage_clusters": _resource_executor(ListLogStorageClustersResource),
     "fast_create_log_collector": _resource_executor(FastCreateLogCollectorResource),
     "list_third_party_es_clusters": _resource_executor(ListThirdPartyESClustersResource),
     "list_result_tables": _resource_executor(ListResultTablesResource),

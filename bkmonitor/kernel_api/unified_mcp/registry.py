@@ -302,6 +302,7 @@ for _name in (
     "list_log_collectors",
     "get_log_collector",
     "get_log_index_set",
+    "list_log_storage_clusters",
     "list_third_party_es_clusters",
     "list_result_tables",
     "list_log_index_set_groups",
@@ -342,6 +343,7 @@ for _name in ("create_dashboard", "update_dashboard"):
 # 日志采集写工具复用 Unified 旧路径已补回的采集管理权限。
 for _name in (
     "update_log_collector_clean_config",
+    "update_log_collector_storage",
     "fast_create_log_collector",
     "create_custom_report",
     "create_bkdata_index_set",
@@ -558,6 +560,8 @@ CAPABILITIES.update(
         "get_log_collector": ("detail",),
         "get_log_index_set": ("detail",),
         "update_log_collector_clean_config": ("mutation",),
+        "update_log_collector_storage": ("mutation",),
+        "list_log_storage_clusters": ("discovery",),
         "fast_create_log_collector": ("mutation",),
         "list_third_party_es_clusters": ("discovery",),
         "list_result_tables": ("discovery",),
@@ -599,6 +603,7 @@ ADDITIONAL_IAM_ACTIONS = {
             "get_log_collector",
             "get_log_index_set",
             "list_log_index_set_groups",
+            "list_log_storage_clusters",
             "list_third_party_es_clusters",
             "list_result_tables",
         )
@@ -614,6 +619,7 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("manage_collection_v2",)
         for name in (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",
@@ -725,6 +731,8 @@ TITLES.update(
         "get_log_collector": "获取日志采集项",
         "get_log_index_set": "获取日志索引集",
         "update_log_collector_clean_config": "更新日志清洗配置",
+        "update_log_collector_storage": "修改日志采集存储配置",
+        "list_log_storage_clusters": "列出日志存储集群",
         "fast_create_log_collector": "快速创建日志采集项",
         "list_third_party_es_clusters": "列出第三方 ES 集群",
         "list_result_tables": "列出结果表",
@@ -861,6 +869,8 @@ PREREQUISITES.update(
         "get_log_collector": ("list_log_collectors",),
         "get_log_index_set": ("list_log_collectors",),
         "update_log_collector_clean_config": ("get_log_collector",),
+        "update_log_collector_storage": ("get_log_collector",),
+        "fast_create_log_collector": ("list_log_storage_clusters",),
         "create_bkdata_index_set": ("list_result_tables",),
         "create_third_party_es": ("list_third_party_es_clusters", "list_result_tables"),
         "update_custom_report": ("get_log_collector",),
