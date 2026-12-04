@@ -36,10 +36,6 @@ const { createMonitorConfig } = require('./scripts/create-monitor');
 
 const devPort = 8001;
 
-function isE2eDevSettings() {
-  return ['1', 'true', 'yes'].includes(String(process.env.BKLOG_E2E_DEV || '').toLowerCase());
-}
-
 function loadDevSettings() {
   const settingsPath = path.resolve(__dirname, './local.settings.js');
   if (!fs.existsSync(settingsPath)) {
@@ -122,17 +118,9 @@ const logPluginConfig = {
       }
     </script>`,
 };
-if (isE2eDevSettings()) {
-  const e2eSettingsPath = path.resolve(__dirname, './local.settings.e2e.js');
-  if (!fs.existsSync(e2eSettingsPath)) {
-    throw new Error('BKLOG_E2E_DEV is set but local.settings.e2e.js is missing');
-  }
-  devConfig = Object.assign({}, devConfig, require(e2eSettingsPath));
-} else {
-  const localConfig = loadDevSettings();
-  if (localConfig) {
-    devConfig = Object.assign({}, devConfig, localConfig);
-  }
+const localConfig = loadDevSettings();
+if (localConfig) {
+  devConfig = Object.assign({}, devConfig, localConfig);
 }
 module.exports = (baseConfig, { app, mobile, production, fta, log: _log, email = false }) => {
   const isMonitorRetrieveBuild = ['apm', 'trace'].includes(process.env.MONITOR_APP) && production; // 判断是否监控检索构建
