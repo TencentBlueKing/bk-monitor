@@ -155,18 +155,14 @@
     watch: {
       '$route.query.spaceUid'(newSpaceUid, oldSpaceUid) {
         if (newSpaceUid !== oldSpaceUid) {
-          // 检查当前是否在 tgpa-task 相关路由
-          const isTgpaTaskRoute = this.checkIfTgpaTaskRoute();
+          const navId = this.$route.meta?.navId;
+          const shouldRedirect =
+            (navId === 'tgpa-task' && !this.checkTgpaTaskFeatureToggle()) ||
+            (navId === 'log-desensitize' && !this.$store.getters.isShowMaskingTemplate);
 
-          if (isTgpaTaskRoute) {
-            // 检查权限
-            const hasPermission = this.checkTgpaTaskFeatureToggle();
-
-            if (!hasPermission) {
-              // 没有权限，跳转到管理页面第一个菜单项
-              this.redirectToFirstMenuItem();
-              return;
-            }
+          if (shouldRedirect) {
+            this.redirectToFirstMenuItem();
+            return;
           }
 
           // 检查当前是否在 log_manage_v2 需要隐藏的路由
@@ -309,10 +305,6 @@
         const bizId = this.$store.state.bkBizId;
         const spaceUid = this.$store.state.spaceUid;
         return isFeatureToggleOn('tgpa_task', [String(bizId), String(spaceUid)], { defaultEnabled: true });
-      },
-      // 检查当前路由是否为 tgpa-task 相关路由
-      checkIfTgpaTaskRoute() {
-        return this.$route.meta?.navId === 'tgpa-task';
       },
       // 检查当前路由是否为 log_manage_v2 启用后需要隐藏的路由
       checkIfV2HiddenRoute() {
