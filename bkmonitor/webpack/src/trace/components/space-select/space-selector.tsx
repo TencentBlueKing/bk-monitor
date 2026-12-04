@@ -120,6 +120,7 @@ export default defineComponent({
     let selectionSession = 0;
     /** 键盘高亮项 id */
     const highlightId = shallowRef<null | number | string>(null);
+    let highlightMovedByKeyboard = false;
     /** 避免 keydown 与 enter 各触发一次导致多选勾选被抵消 */
     let lastEnterAt = 0;
     /** 下拉打开时在 window 捕获阶段监听键盘，绕过 Input 默认 stopPropagation */
@@ -268,8 +269,19 @@ export default defineComponent({
         remote.allowed.failed ||
         remote.alerts.failed;
       initLocalSpaceList();
-      if (first || !pagination.data.some(row => isSameSpaceId(row.id, highlightId.value))) {
-        resetHighlight(first && !searchValue.value.trim() && !searchTypeId.value);
+      const keyword = searchValue.value.trim().toLowerCase();
+      const best = pagination.data[0];
+      const current = pagination.data.find(row => isSameSpaceId(row.id, highlightId.value));
+      // 续页可能带来更精确的结果。只更新默认高亮，保留用户已用方向键选中的行。
+      const betterMatch =
+        keyword &&
+        !highlightMovedByKeyboard &&
+        current &&
+        best !== current &&
+        (getSpaceSearchRank(best, keyword) ?? 1) < (getSpaceSearchRank(current, keyword) ?? 1);
+      if (first || !current || betterMatch) {
+        highlightMovedByKeyboard = false;
+        resetHighlight(first && !keyword && !searchTypeId.value);
       }
     }
 
@@ -1014,32 +1026,23 @@ export default defineComponent({
     async function moveHighlight(step: number) {
       const items = pagination.data;
       if (!items.length) return;
-      const index = items.findIndex(item => isSameSpaceId(item.id, highlightId.value));
-      if (index < 0) {
-        highlightId.value = items[step > 0 ? 0 : items.length - 1].id;
-        scrollHighlightIntoView();
-        return;
-      }
-      let next = index + step;
-      if (next < 0) {
-        next = 0;
-      } else if (next >= items.length) {
-        const beforeCount = items.length;
+      const previous = highlightId.value;
+      let index = items.findIndex(item => isSameSpaceId(item.id, previous));
+      if (step > 0 && index === items.length - 1) {
         if (remote && (remote.allowed.hasMore || remote.alerts.hasMore)) {
           const generation = pageGeneration;
-          const previous = highlightId.value;
           await loadPage(false);
           if (generation !== pageGeneration || !isOpen.value || !isSameSpaceId(highlightId.value, previous)) return;
+          index = pagination.data.findIndex(item => isSameSpaceId(item.id, previous));
         } else setPaginationData(false);
-        if (pagination.data.length > beforeCount) {
-          next = Math.min(index + step, pagination.data.length - 1);
-          highlightId.value = pagination.data[next].id;
-          scrollHighlightIntoView();
-          return;
-        }
-        next = items.length - 1;
       }
-      highlightId.value = pagination.data[next].id;
+      const last = pagination.data.length - 1;
+      const next = index < 0 && step < 0 ? last : Math.max(0, Math.min(index + step, last));
+      const id = pagination.data[next].id;
+      if (!isSameSpaceId(previous, id)) {
+        highlightMovedByKeyboard = true;
+        highlightId.value = id;
+      }
       scrollHighlightIntoView();
     }
 

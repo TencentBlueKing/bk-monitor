@@ -269,6 +269,63 @@ for (const keyword of ['12', '#12']) {
   });
 }
 
+async function searchWithAlertContinuation(ids) {
+  const f = fixture({ hasAuthApply: true, multiple: false });
+  f.open();
+  f.take('allowed').resolve(page());
+  f.take('alert').resolve(page());
+  await tick();
+  f.state.handleSearchInput('12');
+  f.take('allowed', { query: '12' }).resolve(page(ids.map(row)));
+  f.take('alert', { query: '12' }).resolve(page([], 'more'));
+  await tick();
+  return f;
+}
+
+for (const trigger of ['load more', 'ArrowDown']) {
+  test(trigger + ' selects the exact match when it first appears on a later page', async () => {
+    const f = await searchWithAlertContinuation([123]);
+    assert.equal(f.state.highlightId, 123);
+    if (trigger === 'ArrowDown') f.key('ArrowDown');
+    else f.clickText('加载更多...');
+    f.take('alert', { cursor: 'more' }).resolve(page([alert(12)]));
+    await tick();
+    assert.deepEqual(f.ids(), [12, 123]);
+    assert.equal(f.state.highlightId, 12);
+    f.key('Enter');
+    assert.deepEqual(f.events, [['change', [12]]]);
+    f.destroy();
+  });
+}
+
+test('loading more preserves a keyboard choice that returned to the first row', async () => {
+  const f = await searchWithAlertContinuation([123, 124]);
+  f.key('ArrowDown');
+  f.key('ArrowUp');
+  const next = f.clickText('加载更多...');
+  f.take('alert', { cursor: 'more' }).resolve(page([alert(12)]));
+  await next;
+  assert.deepEqual(f.ids(), [12, 123, 124]);
+  assert.equal(f.state.highlightId, 123);
+  f.key('Enter');
+  assert.deepEqual(f.events, [['change', [123]]]);
+  f.destroy();
+});
+
+test('ArrowDown moves from the chosen ID in the reordered list after loading more', async () => {
+  const f = await searchWithAlertContinuation([123, 124]);
+  f.key('ArrowDown');
+  assert.equal(f.state.highlightId, 124);
+  f.key('ArrowDown');
+  f.take('alert', { cursor: 'more' }).resolve(page([alert(12), alert(125)]));
+  await tick();
+  assert.deepEqual(f.ids(), [12, 123, 124, 125]);
+  assert.equal(f.state.highlightId, 125);
+  f.key('Enter');
+  assert.deepEqual(f.events, [['change', [125]]]);
+  f.destroy();
+});
+
 test('remote search keeps the exact result above a selected substring match and Enter selects it', async () => {
   const f = fixture({ value: [123], multiple: false });
   f.open();
