@@ -48,9 +48,9 @@ import {
   isAidevPermissionPending,
 } from 'monitor-common/utils/space-entry';
 import { userDisplayNameConfigure } from 'monitor-pc/common/user-display-name';
+import AidevPermissionPending from 'monitor-pc/components/aidev-permission-pending/aidev-permission-pending';
 import { dispatchApmK8sCacheFlush } from 'monitor-pc/pages/monitor-k8s/monitor-k8s-apm';
 
-import AidevPermissionPending from './components/aidev-permission-pending/aidev-permission-pending';
 import App from './pages/app';
 import router from './router/router';
 import Authority from './store/modules/authority';
