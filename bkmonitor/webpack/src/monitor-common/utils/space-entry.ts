@@ -42,6 +42,8 @@ import { getUrlParam } from './utils';
 
 import type { ISpaceItem } from '../typings';
 
+import 'monitor-static/styles/space-entry-state.scss';
+
 type DirectoryUpdate = (spaces: ISpaceItem[]) => void;
 type SpaceAccess = 'allowed' | 'denied' | 'error' | 'not_found';
 
@@ -243,12 +245,23 @@ function loadSpaceDirectory(): Promise<ISpaceItem[]> {
 }
 
 function showEntryProblem(message: string) {
-  const root = document.getElementById('app');
+  const screen = document.createElement('div');
+  screen.className = 'space-entry-problem';
+  const card = document.createElement('div');
+  card.className = 'space-entry-problem__card';
+  const icon = document.createElement('span');
+  icon.className = 'space-entry-problem__icon icon-monitor icon-hint';
+  icon.setAttribute('aria-hidden', 'true');
   const label = document.createElement('p');
+  label.className = 'space-entry-problem__title';
   label.setAttribute('role', 'alert');
   label.textContent = String(window.i18n.t(message));
   const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'space-entry-problem__retry';
   retry.textContent = String(window.i18n.t('刷新页面'));
   retry.onclick = () => location.reload();
-  root.replaceChildren(label, retry);
+  card.append(icon, label, retry);
+  screen.append(card);
+  document.getElementById('app').replaceChildren(screen);
 }
