@@ -13,13 +13,17 @@ import os
 from unittest import mock
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
+from django.db import connections
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from bkmonitor.event_plugin.serializers import HttpPullPluginInstSerializer
 from bkmonitor.models import EventPluginInstance, EventPluginV2
 from core.drf_resource.exceptions import CustomException
 from core.errors.event_plugin import PluginIDExistError
+from fta_web.event_plugin.handler import PackageHandler
 from fta_web.event_plugin.resources import (
     CreateEventPluginInstanceResource,
     CreateEventPluginResource,
@@ -39,7 +43,7 @@ mock.patch(
     return_value=[],
 ).start()
 
-from fta_web.handlers import install_global_event_plugin, register_event_plugin
+from fta_web.handlers import install_global_event_plugin, register_event_plugin, register_global_event_plugin
 
 
 PUBLIC_CLOUD_ALARM_LEVEL_EXPR = "get_field({Warn: '2', Serious: '1', Remind: '3'}, alarmLevel || '') || '1'"
@@ -670,6 +674,65 @@ class TestEventPluginMigrate(TestCase):
             get_public_cloud_alarm_level_exprs(public_cloud_inst.clean_configs),
             [PUBLIC_CLOUD_ALARM_LEVEL_EXPR] * 3,
         )
+
+    def test_register_global_event_plugin_preserves_package_params(self):
+        register_global_event_plugin(None)
+        plugin = EventPluginV2.objects.get(plugin_id="rest_pull", version="1.0.0")
+        self.assertEqual(
+            [param["field"] for param in plugin.config_params], ["method", "url", "begin_time", "end_time"]
+        )
+
+        result = CreateEventPluginInstanceResource().request(
+            bk_biz_id=2,
+            plugin_id=plugin.plugin_id,
+            version=plugin.version,
+            config_params={"method": "POST", "url": "https://example.com/events"},
+        )
+        instance = EventPluginInstance.objects.get(id=result["id"])
+        ingest_config = HttpPullPluginInstSerializer(instance).data["ingest_config"]
+        self.assertEqual(ingest_config["method"], "POST")
+        self.assertEqual(ingest_config["url"], "https://example.com/events")
+
+    def test_register_global_event_plugin_fills_missing_params_only_once(self):
+        register_event_plugin()
+        rest = EventPluginV2.objects.get(plugin_id="rest_pull", version="1.0.0")
+        prom = EventPluginV2.objects.get(plugin_id="prom_alerts", version="1.0.0")
+        rest_params = {param["field"]: param for param in rest.config_params}
+        prom_params = {param["field"]: param for param in prom.config_params}
+        custom_method = {**rest_params["method"], "value": "PUT"}
+        EventPluginV2.objects.filter(pk=rest.pk).update(config_params=[custom_method, rest_params["begin_time"]])
+        EventPluginV2.objects.filter(pk=prom.pk).update(
+            config_params=[param for param in prom.config_params if param["field"] != "description"]
+        )
+
+        with mock.patch.object(default_storage, "save") as save_package:
+            register_global_event_plugin(None)
+            rest.refresh_from_db()
+            prom.refresh_from_db()
+            self.assertEqual(
+                {param["field"]: param for param in rest.config_params}, rest_params | {"method": custom_method}
+            )
+            self.assertEqual({param["field"]: param for param in prom.config_params}, prom_params)
+            connection = connections[EventPluginV2.objects.db]
+            with CaptureQueriesContext(connection) as queries:
+                register_global_event_plugin(None)
+            self.assertFalse(any(query["sql"].startswith(("INSERT", "UPDATE", "DELETE")) for query in queries))
+            save_package.assert_not_called()
+
+    def test_register_global_event_plugin_skips_different_package(self):
+        register_event_plugin()
+        plugin = EventPluginV2.objects.get(plugin_id="rest_pull", version="1.0.0")
+        package_path = os.path.join(PackageHandler.get_media_root(), plugin.package_dir, "plugin.yaml")
+        with default_storage.open(package_path) as manifest:
+            content = manifest.read()
+        default_storage.delete(package_path)
+        default_storage.save(package_path, ContentFile(content + b"\n# imported package metadata\n"))
+        EventPluginV2.objects.filter(pk=plugin.pk).update(config_params=[])
+
+        register_global_event_plugin(None)
+
+        plugin.refresh_from_db()
+        self.assertEqual(plugin.config_params, [])
 
     def test_register_prom_pull_event_plugin(self):
         # test install plugin

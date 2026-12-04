@@ -10,11 +10,13 @@ specific language governing permissions and limitations under the License.
 
 import os
 
+import yaml
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils.translation import gettext as _
 
 from bkmonitor.documents.tasks import rollover_indices
+from bkmonitor.event_plugin.serializers import ConfigParamSerializer
 from bkmonitor.models import EventPluginInstance, EventPluginV2
 from constants.action import GLOBAL_BIZ_ID
 from fta_web.event_plugin.handler import PackageHandler
@@ -296,31 +298,39 @@ def migrate_legacy_issues(sender, **kwargs):
 
 
 def register_global_event_plugin(sender, **kwargs):
-    """
-    注册内置的告警源插件
-    :param sender:
-    :param kwargs:
-    :return:
-    """
-    builtin_params = [
-        {
-            "field": "begin_time",
-            "name": _("开始时间"),
-            "value": "{{begin_time}}",
-            "is_required": True,
-            "is_hidden": True,
-            "default_value": "{{begin_time}}",
-        },
-        {
-            "field": "end_time",
-            "name": _("结束时间"),
-            "value": "{{end_time}}",
-            "is_required": True,
-            "is_hidden": True,
-            "default_value": "{{end_time}}",
-        },
-    ]
-    register_event_plugin(builtin_params)
+    """注册内置告警源插件，使用包内声明的参数。"""
+    register_event_plugin()
+
+
+def _fill_builtin_event_plugin_params(plugin, file_path):
+    if plugin.bk_biz_id != GLOBAL_BIZ_ID or not plugin.package_dir:
+        return
+
+    with open(file_path, "rb") as package:
+        manifest = PackageHandler.read_tar_manifest(package)
+    plugin_info = yaml.safe_load(manifest)
+    if (plugin_info["plugin_id"], plugin_info.get("version") or "1.0.0") != (plugin.plugin_id, plugin.version):
+        return
+
+    installed_fields = {param["field"] for param in plugin.config_params}
+    missing_params = [param for param in plugin_info.get("config_params", []) if param["field"] not in installed_fields]
+    if not missing_params:
+        return
+
+    # 公共插件也可手动导入，只有存储中的定义与随包定义一致时才补齐。
+    installed_package = PackageHandler(plugin.package_dir)
+    if installed_package.read_file(PackageHandler.FileName.PLUGIN_INFO, ignore_error=True) != manifest:
+        return
+
+    serializer = ConfigParamSerializer(data=missing_params, many=True)
+    serializer.is_valid(raise_exception=True)
+    # 更新前校验原值，避免覆盖同时写入的插件配置。
+    EventPluginV2.objects.filter(
+        pk=plugin.pk,
+        bk_biz_id=GLOBAL_BIZ_ID,
+        package_dir=plugin.package_dir,
+        config_params=plugin.config_params,
+    ).update(config_params=[*plugin.config_params, *serializer.validated_data])
 
 
 def register_event_plugin(config_params=None, all_alarm_types=None):
@@ -328,18 +338,6 @@ def register_event_plugin(config_params=None, all_alarm_types=None):
 
     plugins = {}
     document_root = os.path.join(settings.PROJECT_ROOT, "support-files/fta/event_plugins")
-
-    def is_exist_plugin(plugin_id: str, version: str) -> bool:
-        """
-        通过文件名对应插件ID与插件版本来判断当前的插件是否存在
-        :param plugin_id: 插件ID
-        :param version: 插件版本
-        :return: True: 不存在 False: 存在
-        """
-        if EventPluginV2.objects.filter(plugin_id=plugin_id, version=version).exists():
-            print(f"[event plugin initial]  plugin({file_path}) already existed")
-            return True
-        return False
 
     for plugin_file in os.listdir(document_root):
         try:
@@ -355,7 +353,10 @@ def register_event_plugin(config_params=None, all_alarm_types=None):
             plugin_id = plugin_version_info[0]
             version = plugin_version_info[1] if len(plugin_version_info) == 2 else "1.0.0"  # 命名没有默认1.0.0
 
-            if is_exist_plugin(plugin_id=plugin_id, version=version):
+            existing_plugin = EventPluginV2.objects.filter(plugin_id=plugin_id, version=version).first()
+            if existing_plugin is not None:
+                if config_params is None:
+                    _fill_builtin_event_plugin_params(existing_plugin, file_path)
                 continue
             print(f"[event plugin initial] package to import: {file_path}")
             with open(file_path, "rb") as tar_obj:
