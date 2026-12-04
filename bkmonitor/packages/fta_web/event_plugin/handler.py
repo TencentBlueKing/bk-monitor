@@ -97,16 +97,6 @@ class PackageHandler:
         return "event_plugin"
 
     @classmethod
-    def read_tar_manifest(cls, tar_file) -> str:
-        """只读包内的插件定义，不解压到存储。"""
-        filename = cls.FileName.PLUGIN_INFO
-        with tarfile.open(fileobj=tar_file, mode="r:gz") as tar:
-            for member in tar:
-                if member.isfile() and member.name in (filename, f"./{filename}"):
-                    return tar.extractfile(member).read().decode("utf-8")
-        raise PluginParseError({"msg": _("%s 文件读取失败") % filename})
-
-    @classmethod
     def from_tar_file(cls, tar_file):
         """
         从压缩包提取出来，逐一校验成员路径，防止路径穿越攻击。
