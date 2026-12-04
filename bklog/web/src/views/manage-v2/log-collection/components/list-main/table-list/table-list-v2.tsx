@@ -632,9 +632,7 @@ export default defineComponent({
       if (type === 'custom_report') {
         const excludeKey = status !== 'terminated' ? 'start' : 'stop';
         return MENU_LIST.filter(
-          item =>
-            ['clean', 'data_processing', maskingKey, 'stop', 'start', 'delete'].includes(item.key) &&
-            item.key !== excludeKey,
+          item => ['clean', maskingKey, 'stop', 'start', 'delete'].includes(item.key) && item.key !== excludeKey,
         );
       }
 
