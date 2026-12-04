@@ -7,7 +7,6 @@
   "license": "ISC",
   "scripts": {
     "dev": "nodemon --exec \"cross-env MONITOR_APP=log bkmonitor-cli dev --log\"",
-    "dev:e2e": "nodemon --exec \"cross-env MONITOR_APP=log BKLOG_E2E_DEV=1 bkmonitor-cli dev --log\"",
     "dev:apm": "nodemon --exec \"cross-env MONITOR_APP=apm bkmonitor-cli dev --log\"",
     "dev:trace": "nodemon --exec \"cross-env MONITOR_APP=trace  bkmonitor-cli dev --log\"",
     "build": "cross-env MONITOR_APP=log bkmonitor-cli build --log",
@@ -154,8 +153,6 @@
   "nodemonConfig": {
     "watch": [
       "local.settings.js",
-      "local.settings.e2e.js",
-      "local.settings.e2e.proxy.js",
       "webpack.config.js"
     ],
     "extentions": []
