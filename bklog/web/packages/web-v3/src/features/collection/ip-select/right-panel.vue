@@ -95,7 +95,7 @@
       },
       collapseColor: {
         type: String,
-        default: '#63656E',
+        default: 'var(--bk-text-body)',
       },
       titleBgColor: {
         type: String,
@@ -164,7 +164,7 @@
 <style lang="scss" scoped>
   .right-panel {
     &.need-border {
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-radius: 2px;
     }
 
@@ -174,13 +174,13 @@
       height: 40px;
       padding: 0 16px;
       font-weight: bold;
-      color: #63656e;
+      color: var(--bk-text-body);
       cursor: pointer;
       background: #fafbfd;
 
       &.is-collapse {
         height: 41px;
-        border-bottom: 1px solid #dcdee5;
+        border-bottom: 1px solid var(--bk-border-strong);
       }
 
       .title-icon {
@@ -193,11 +193,11 @@
       }
 
       .title-desc {
-        color: #979ba5;
+        color: var(--bk-text-caption);
 
         &-num {
           margin: 0 3px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
     }
@@ -208,7 +208,7 @@
 
         .bk-table-header {
           th {
-            background: #fff;
+            background: var(--bklog-surface);
           }
         }
 

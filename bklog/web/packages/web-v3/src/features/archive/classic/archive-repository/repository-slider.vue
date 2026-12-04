@@ -631,7 +631,7 @@ import { ServicesInstance } from '@/platform/services';
         .es-source {
           margin-left: 10px;
           font-size: 14px;
-          color: #63656e;
+          color: var(--bk-text-body);
         }
       }
 
@@ -647,7 +647,7 @@ import { ServicesInstance } from '@/platform/services';
         padding: 12px;
         margin-right: 12px;
         font-size: 14px;
-        color: #63656e;
+        color: var(--bk-text-body);
         cursor: pointer;
         background: #f5f7fa;
         border: 1px solid #f5f7fa;
@@ -658,7 +658,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         &.is-active {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           background: #e1ecff;
           border: 1px solid #a3c5fd;
         }
@@ -677,8 +677,8 @@ import { ServicesInstance } from '@/platform/services';
       font-size: 14px;
       font-weight: 600;
       line-height: 20px;
-      color: #63656e;
-      border-bottom: 1px solid #dcdee5;
+      color: var(--bk-text-body);
+      border-bottom: 1px solid var(--bk-border-strong);
     }
 
     .repository-alert {
@@ -708,7 +708,7 @@ import { ServicesInstance } from '@/platform/services';
       display: flex;
       align-items: center;
       justify-content: space-between;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
       cursor: not-allowed;
 
       .text {
@@ -718,7 +718,7 @@ import { ServicesInstance } from '@/platform/services';
       .apply-text {
         display: none;
         flex-shrink: 0;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 

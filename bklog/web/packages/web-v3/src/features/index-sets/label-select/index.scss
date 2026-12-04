@@ -101,7 +101,7 @@
   .add-new-label {
     width: 100%;
     height: 100%;
-    color: #63656e;
+    color: var(--bk-text-body);
     cursor: pointer;
 
     @include flex-center();
@@ -114,7 +114,7 @@
   .operate-button {
     margin-left: 6px;
     font-size: 16px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
 
     span {
       cursor: pointer;
@@ -126,7 +126,7 @@
     }
 
     > :last-child {
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
   }
 }
@@ -157,6 +157,6 @@
   }
 
   .icon-plus-line {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 }

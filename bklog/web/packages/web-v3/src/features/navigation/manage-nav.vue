@@ -248,12 +248,14 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
     box-sizing: border-box;
     height: var(--bklog-navigation-header-height);
     padding-inline: var(--bklog-space-16);
+    gap: var(--bklog-space-8);
     line-height: var(--bklog-space-24);
     background-color: var(--bklog-surface);
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.1);
+    border-bottom: var(--bklog-border-width, 1px) solid var(--bk-border-weak);
+    box-shadow: var(--bklog-card-shadow);
 
     .main-title {
-      padding-inline: calc(var(--bklog-space-8) + var(--bklog-space-2));
+      padding-inline: 0;
       font-size: var(--bklog-font-large);
       color: var(--bklog-standard-control-text-hover);
     }
@@ -303,13 +305,13 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
       padding: 0 9px;
       margin-left: 12px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #f0f1f5;
       border-radius: 2px;
 
       .icon-position {
         font-size: 14px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
     }
   }

@@ -20,14 +20,14 @@
 
             .bklog-icon {
                 font-size: 16px;
-                color: #C4C6CC;
+                color: var(--bk-text-disabled);
             }
 
             &.is-active {
                 background-color: #2F4261;
 
                 .bklog-icon {
-                    color: #fff;
+                    color: var(--bk-text-reverse);
                 }
             }
 
@@ -50,12 +50,12 @@
 
                 .bk-icon {
                     z-index: var(--bklog-z-base);
-                    color: #979BA5;
+                    color: var(--bk-text-caption);
                 }
 
                 .bk-select-name {
                     background: #111214;
-                    color: #C4C6CC;
+                    color: var(--bk-text-disabled);
                 }
 
                 &.is-focus {
@@ -106,7 +106,7 @@
                     background: #111214 !important;
 
                     &::placeholder {
-                        color: #4D4F56 !important;
+                        color: var(--bk-text-body) !important;
                     }
                 }
             }
@@ -121,7 +121,7 @@
             .prefix-text {
                 width: 40px;
                 height: 32px;
-                color: #C4C6CC;
+                color: var(--bk-text-disabled);
                 background: #212429;
                 border-radius: 6px 0 0 6px;
                 border: 1px solid #464E5C;
@@ -156,10 +156,10 @@
                 border: 1px solid #464E5C;
 
                 .jump-btn {
-                    color: #C4C6CC;
+                    color: var(--bk-text-disabled);
 
                     &.is-disabled {
-                        color: #4D4F56;
+                        color: var(--bk-text-body);
                     }
                 }
             }

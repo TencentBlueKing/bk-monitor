@@ -6,7 +6,7 @@
   display: flex;
   flex-direction: column;
   position: relative;
-  background-color: #fff;
+  background-color: var(--bklog-surface);
   padding: 0;
   gap: 16px;
 
@@ -32,7 +32,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background-color: #fff;
+    background-color: var(--bklog-surface);
     border: 1px solid #E4E9F2;
     width: 32px;
     height: 32px;
@@ -63,7 +63,7 @@
       .title {
         font-size: 14px;
         font-weight: 600;
-        color: #313238;
+        color: var(--bk-text-strong);
         margin: 0;
         line-height: 22px;
         margin-right: 8px;
@@ -86,7 +86,7 @@
           transform: translateY(-50%);
           width: 1px;
           height: 14px;
-          background-color: #C4C6CC;
+          background-color: var(--bk-border-form);
         }
       }
     }
@@ -159,7 +159,7 @@
 
     .tip {
       font-size: 14px;
-      color: #4D4F56;
+      color: var(--bk-text-body);
       text-align: center;
       margin-bottom: 16px;
     }
@@ -180,7 +180,7 @@
 
     .collecting-title {
       font-size: 14px;
-      color: #4D4F56;
+      color: var(--bk-text-body);
       text-align: center;
     }
   }
@@ -251,12 +251,12 @@
         .bklog-icon {
           font-size: 16px;
           margin-right: 6px;
-          color: #979BA5;
+          color: var(--bk-text-caption);
         }
 
         .node-name {
           font-size: 12px;
-          color: #63656E;
+          color: var(--bk-text-body);
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -264,11 +264,11 @@
 
         &.is-active {
           .node-name {
-            color: #FFFFFF;
+            color: var(--bk-text-reverse);
           }
 
           .bklog-icon {
-            color: #FFFFFF;
+            color: var(--bk-text-reverse);
           }
         }
       }
@@ -286,7 +286,7 @@
 
       .toolbar-wrapper {
         flex-shrink: 0;
-        background: #fff;
+        background: var(--bklog-surface);
       }
 
       .log-content-scroll {
@@ -316,7 +316,7 @@
           justify-content: center;
           padding: 12px 0 16px;
           font-size: 12px;
-          color: #979BA5;
+          color: var(--bk-text-caption);
         }
       }
 
@@ -338,7 +338,7 @@
         z-index: var(--bklog-z-page);
 
         .bklog-icon {
-          color: #fff;
+          color: var(--bk-text-reverse);
           font-size: 16px;
         }
 

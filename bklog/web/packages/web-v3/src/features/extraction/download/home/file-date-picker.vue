@@ -157,7 +157,7 @@
   .king-date-picker {
     width: 300px;
     margin-right: 20px;
-    background-color: #fff;
+    background-color: var(--bklog-surface);
 
     .king-date-trigger {
       .icon-wrapper {
@@ -176,7 +176,7 @@
         transition: border-color 0.3s;
 
         &.is-focus {
-          border-color: #3a84ff;
+          border-color: var(--bklog-brand-primary);
           transition: border-color 0.3s;
         }
       }

@@ -626,8 +626,8 @@ import { ServicesInstance } from '@/platform/services';
     width: 730px;
     margin-bottom: 20px;
     font-size: 14px;
-    background: #fff;
-    border: 1px solid #dcdee5;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-strong);
     border-radius: 2px;
 
     .config-title {
@@ -648,13 +648,13 @@ import { ServicesInstance } from '@/platform/services';
 
     .config-container {
       padding: 16px 24px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #fafbfd;
 
       .config-cluster-box {
         padding: 8px 12px 16px;
         font-size: 12px;
-        background: #fff;
+        background: var(--bklog-surface);
         border: 1px solid #eaebf0;
         border-radius: 2px;
 
@@ -672,21 +672,21 @@ import { ServicesInstance } from '@/platform/services';
 
           .disable {
             /* stylelint-disable-next-line declaration-no-important */
-            color: #63656e !important;
+            color: var(--bk-text-body) !important;
 
             /* stylelint-disable-next-line declaration-no-important */
             cursor: no-drop !important;
           }
 
           .preview {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
             cursor: pointer;
           }
         }
       }
 
       .tips-btn {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -741,7 +741,7 @@ import { ServicesInstance } from '@/platform/services';
 
         .select-label {
           margin-top: 4px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
 
           .manually {
             margin-right: 15px;
@@ -802,17 +802,17 @@ import { ServicesInstance } from '@/platform/services';
               width: 1px;
               height: 16px;
               content: ' ';
-              background-color: #dcdee5;
+              background-color: var(--bk-border-strong);
             }
           }
         }
 
         .container-btn {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
           cursor: pointer;
 
           &.disable {
-            color: #c4c6cc;
+            color: var(--bk-text-disabled);
             cursor: not-allowed;
           }
 
@@ -824,16 +824,16 @@ import { ServicesInstance } from '@/platform/services';
 
       .filter-content {
         margin-top: 24px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
 
         > span {
           margin-bottom: 0;
-          color: #63656e;
+          color: var(--bk-text-body);
         }
       }
 
       .bk-select {
-        background: #fff;
+        background: var(--bklog-surface);
       }
 
       .filter-select {
@@ -846,7 +846,7 @@ import { ServicesInstance } from '@/platform/services';
       }
 
       .bk-label {
-        color: #63656e;
+        color: var(--bk-text-body);
       }
     }
   }
@@ -868,12 +868,12 @@ import { ServicesInstance } from '@/platform/services';
 
     .conflict-message {
       margin: 0 16px 0 9px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .collection-item {
       margin-left: 24px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 </style>

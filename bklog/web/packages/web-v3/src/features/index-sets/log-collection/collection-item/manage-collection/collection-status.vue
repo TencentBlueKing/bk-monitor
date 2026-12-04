@@ -309,7 +309,7 @@ import { ServicesInstance } from '@/platform/services';
         ],
         collapseColor: {
           type: String,
-          default: '#63656E',
+          default: 'var(--bk-text-body)',
         },
         showSetting: true,
         reloadTable: false,

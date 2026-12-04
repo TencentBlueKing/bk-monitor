@@ -302,7 +302,7 @@ export default defineComponent({
             overflow: isTextarea ? (props.showScrollbar ? 'auto' : 'hidden') : 'hidden',
           },
           '.cm-placeholder': {
-            color: 'var(--bklog-text-placeholder, var(--td-text-color-placeholder))',
+            color: 'var(--bk-text-disabled)',
             fontFamily: 'inherit',
             fontSize: 'var(--bklog-font-body)',
           },

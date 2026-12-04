@@ -100,10 +100,10 @@
 
     :deep(.bk-date-picker-editor) {
       line-height: 30px;
-      background: #fff;
+      background: var(--bklog-surface);
 
       &.is-focus {
-        border-color: #3a84ff;
+        border-color: var(--bklog-brand-primary);
       }
     }
   }

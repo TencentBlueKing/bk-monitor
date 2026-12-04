@@ -672,7 +672,7 @@ export default defineComponent({
         {/* 过滤器开关区域 */}
         <div class='switch-box'>
           <TSwitch
-            size='large'
+            size='medium'
             value={filterSwitcher.value}
             onChange={(value) => {
               if (typeof value === 'boolean')
@@ -728,7 +728,7 @@ export default defineComponent({
                   </TButton>
                 </div>
                 <div class='input-style'>
-                  <TLoading loading={logOriginalLoading.value} indicator={renderCodeSampleSkeleton} style='width: 100%; --bklog-sample-background: #313238'>
+                  <TLoading loading={logOriginalLoading.value} indicator={renderCodeSampleSkeleton} style='width: 100%; --bklog-sample-background: var(--bk-text-strong)'>
                     <TTextarea
                       class='separator-box-bottom'
                       placeholder={t('请输入日志样例')}

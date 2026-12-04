@@ -189,6 +189,20 @@ const BkTable = defineComponent({
         const multiple = attr(propsOf, 'filterMultiple', 'filter-multiple') !== false;
         const renderHeader = attr(propsOf, 'renderHeader', 'render-header') as ((...args: unknown[]) => unknown) | undefined;
         const fixed = attr(propsOf, 'fixed') as string | undefined;
+        // type=setting is a header control, not a data column. Leaving it unfixed
+        // after a right-fixed operation column makes that operation column scroll.
+        if (type === 'setting') {
+          const children = node.children as { default?: () => unknown } | null;
+          const slot = children && !Array.isArray(children) ? children.default : undefined;
+          return [{
+            colKey: `setting_${index}`,
+            title: () => (typeof slot === 'function' ? slot() : ''),
+            width: width || 42,
+            fixed: 'right',
+            className: 'bklog-table-setting-column',
+            cell: () => '',
+          }];
+        }
         if (type === 'selection') {
           const selectable = attr(propsOf, 'selectable') as ((row: unknown, index: number) => boolean) | undefined;
           return [{
@@ -233,6 +247,7 @@ const BkTable = defineComponent({
       const pagination = props.pagination && typeof props.pagination === 'object'
         ? props.pagination as { current?: number; count?: number; limit?: number; limitList?: number[] }
         : undefined;
+      const paginationTotal = Number(pagination?.count) || 0;
       const content = () => h(Table, {
         ...attrs,
         class: normalizeClass(['bklog-legacy-table', attrs.class, { 'is-borderless': props.outerBorder === false }]),
@@ -245,11 +260,11 @@ const BkTable = defineComponent({
         size: props.size === 'mini' ? 'small' : props.size,
         hover: true,
         filterValue: attrs.filterValue ?? filterValue.value,
-        pagination: pagination
+        pagination: pagination && paginationTotal > 0
           ? {
               current: pagination.current || 1,
               pageSize: pagination.limit || 10,
-              total: pagination.count || 0,
+              total: paginationTotal,
               pageSizeOptions: props.limitList || pagination.limitList || [10, 20, 50, 100],
             }
           : undefined,
@@ -1101,21 +1116,32 @@ const BkPopconfirm = defineComponent({
   },
   emits: ['confirm', 'cancel'],
   setup(props, { attrs, slots, emit }) {
-    return () =>
-      h(
-        Popconfirm,
-        {
-          ...attrs,
-          content: props.title || props.content,
-          confirmBtn: props.confirmText,
-          cancelBtn: props.cancelText,
-          placement: props.placement,
-          trigger: props.trigger,
-          onConfirm: () => emit('confirm'),
-          onCancel: () => emit('cancel'),
-        },
-        slots,
-      );
+    const renderContent = () => {
+      if (!props.title && !props.content) {
+        return undefined;
+      }
+      return h('div', { class: 'bklog-popconfirm-copy' }, [
+        props.title ? h('div', { class: 'bklog-popconfirm-title' }, props.title) : null,
+        props.content ? h('div', { class: 'bklog-popconfirm-desc' }, props.content) : null,
+      ]);
+    };
+
+    return () => {
+      const popconfirmProps: Record<string, unknown> = {
+        ...attrs,
+        theme: (attrs.theme as string) || 'warning',
+        confirmBtn: props.confirmText,
+        cancelBtn: props.cancelText,
+        placement: props.placement,
+        trigger: props.trigger,
+        onConfirm: () => emit('confirm'),
+        onCancel: () => emit('cancel'),
+      };
+      if (!slots.content) {
+        popconfirmProps.content = renderContent();
+      }
+      return h(Popconfirm, popconfirmProps, slots);
+    };
   },
 });
 

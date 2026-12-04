@@ -2,7 +2,7 @@
   padding: 14px 20px 10px;
   font-size: 15px;
   line-height: 40px;
-  color: #63656e;
+  color: var(--bk-text-body);
 
   .title {
     display: flex;
@@ -19,12 +19,12 @@
       font-size: 16px;
       font-weight: 500;
       line-height: 20px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
   }
 
   .content {
-    border-top: 1px solid #dcdee5;
+    border-top: 1px solid var(--bk-border-strong);
 
     .match {
       color: #2dcb56;

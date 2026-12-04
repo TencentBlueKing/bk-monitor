@@ -1018,7 +1018,7 @@ export default defineComponent({
           {(row.alias_name || row.alias_name_show) && !row.is_built_in && (
             <span class={{ 'participle-icon': true, 'participle-icon-color': getFieldEditDisabled(row) }}>
               <i
-                style='color: #3a84ff;'
+                style='color: var(--bklog-brand-primary);'
                 class='bk-icon bklog-icon bklog-yingshe'
               />
             </span>

@@ -9,8 +9,8 @@
   .article {
     padding: 22px 24px;
     margin-bottom: 20px;
-    background-color: #fff;
-    border: 1px solid #dcdee5;
+    background-color: var(--bklog-surface);
+    border: 1px solid var(--bk-border-strong);
     border-radius: 3px;
 
     .title {
@@ -18,7 +18,7 @@
       font-size: 14px;
       font-weight: bold;
       line-height: 20px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .king-form {
@@ -38,7 +38,7 @@
     .custom-form {
       display: flex;
       font-size: 14px;
-      color: #63656e;
+      color: var(--bk-text-body);
 
       .custom-label {
         position: relative;
@@ -70,7 +70,7 @@
 
       .host-list {
         font-size: 12px;
-        border: 1px solid #dcdee5;
+        border: 1px solid var(--bk-border-strong);
         border-bottom: none;
 
         .host-item {
@@ -79,8 +79,8 @@
           width: 100%;
           padding: 5px 0;
           line-height: 32px;
-          background-color: #fff;
-          border-bottom: 1px solid #dcdee5;
+          background-color: var(--bklog-surface);
+          border-bottom: 1px solid var(--bk-border-strong);
 
           &.header {
             background-color: #fafbfd;

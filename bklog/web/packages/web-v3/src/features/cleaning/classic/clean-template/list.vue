@@ -359,11 +359,11 @@ import { ServicesInstance } from '@/platform/services';
       overflow: visible;
 
       .text-disabled {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
 
       .text-active {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 

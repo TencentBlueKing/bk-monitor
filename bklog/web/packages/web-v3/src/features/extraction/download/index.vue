@@ -67,7 +67,7 @@ export default {
   .log-extract-container {
     padding: 0 24px 20px;
     font-size: 14px;
-    color: #313238;
+    color: var(--bk-text-strong);
 
     .top-title-container {
       height: 60px;
@@ -87,12 +87,12 @@ export default {
 
         .icon-arrows-left-shape {
           padding: 2px 8px 2px 2px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
           cursor: pointer;
           transition: color 0.2s;
 
           &:hover {
-            color: #3a84ff;
+            color: var(--bklog-brand-primary);
             transition: color 0.2s;
           }
         }
@@ -104,7 +104,7 @@ export default {
       padding-bottom: 60px;
       overflow: auto;
 
-      @include scroller($backgroundColor: #c4c6cc, $width: 4px);
+      @include scroller($backgroundColor: var(--bk-border-weak), $width: 4px);
     }
   }
 </style>

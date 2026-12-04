@@ -516,8 +516,8 @@
     width: 100%;
     height: 585px;
     overflow: hidden;
-    background: #fff;
-    border: 1px solid #dcdee5;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-strong);
     border-radius: 2px;
 
     .label-tree {
@@ -525,8 +525,8 @@
       z-index: var(--bklog-z-nav);
       min-width: 290px;
       padding: 14px 24px;
-      background: #fff;
-      border-right: 1px solid #dcdee5;
+      background: var(--bklog-surface);
+      border-right: 1px solid var(--bk-border-strong);
 
       .tree-search {
         width: 100%;
@@ -545,7 +545,7 @@
 
       .item-slot {
         align-items: center;
-        color: #63656e;
+        color: var(--bk-text-body);
 
         @include flex-justify(space-between);
 
@@ -563,7 +563,7 @@
           margin: 0 6px;
           font-size: 12px;
           line-height: 12px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
           text-align: center;
           background: #f0f1f5;
           border-radius: 2px;
@@ -577,7 +577,7 @@
 
         &.is-selected {
           .item-number {
-            color: #fff;
+            color: var(--bk-text-reverse);
             background: #a3c5fd;
           }
         }
@@ -597,12 +597,12 @@
       .select-title {
         margin-bottom: 12px;
         font-size: 14px;
-        color: #313238;
+        color: var(--bk-text-strong);
       }
 
       .select-container {
         padding-bottom: 22px;
-        border-bottom: 1px solid #dcdee5;
+        border-bottom: 1px solid var(--bk-border-strong);
 
         & + .no-choice-container {
           margin-top: 22px;
@@ -629,7 +629,7 @@
         opacity: 0.6;
 
         .operator {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
       }
 
@@ -669,7 +669,7 @@
     }
 
     .right-border-light {
-      border-right-color: #3a84ff;
+      border-right-color: var(--bklog-brand-primary);
     }
 
     .match-empty {
@@ -685,7 +685,7 @@
 
       span {
         font-size: 12px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
 
       .icon-empty {

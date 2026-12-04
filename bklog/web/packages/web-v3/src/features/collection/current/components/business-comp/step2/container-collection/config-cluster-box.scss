@@ -14,12 +14,12 @@
             flex: 1;
             .title {
                font-weight: 700;
-               color: #313238;
+               color: var(--bk-text-strong);
                margin-right: 12px; 
             }
         }
         .preview {
-            color: #3A84FF;
+            color: var(--bklog-brand-primary);
             cursor: pointer;
             .icon-eye {
                 margin-right: 6px;
@@ -33,7 +33,7 @@
         font-size: 12px;
         border-radius: 2px;
         .config-item-title {
-            color: #4D4F56;
+            color: var(--bk-text-body);
             margin-bottom: 8px;
             .icon-delete {
                 color: #ea3636;
@@ -123,7 +123,7 @@
 
         .select-label {
           margin-top: 4px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
 
           .manually {
             margin-right: 15px;
@@ -166,7 +166,7 @@
             line-height: 28px;
             background: #F0F5FF;
             border-radius: 2px; 
-            color: #3A84FF;
+            color: var(--bklog-brand-primary);
             border: none;
             padding: 0 12px;
             align-items: center;
@@ -180,28 +180,31 @@
                 margin-right: 4px;
             }
             &.hover {
-                background: #3A84FF;
-                color: #fff;
+                background: var(--bklog-brand-primary);
+                color: var(--bk-text-reverse);
             }   
         } 
     }
     
 }
 .tippy-box[data-theme~='cluster-menu-list-popover'] {
+    overflow: hidden;
+    border-radius: var(--bklog-standard-control-radius);
+
     .tippy-content {
       padding: 0;
     }
     .menu-popover-dropdown-list {
-        background: #fff;
+        background: var(--bklog-surface);
         padding: 4px 0;
         .menu-dropdown-list-item {
-            color: #4D4F56;
+            color: var(--bk-text-body);
             cursor: pointer;
             padding: 2px 12px;
             font-size: 12px;
             &:hover {
                 background: #F0F5FF;
-                color: #3A84FF;
+                color: var(--bklog-brand-primary);
             }
         }
     }

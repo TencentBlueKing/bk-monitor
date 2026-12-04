@@ -12,6 +12,10 @@
     // The row skeleton replaces a table's default central indicator only here.
     .t-table__loading { visibility: hidden; }
     .t-table__content { min-height: var(--bklog-table-skeleton-min-height); }
+    .t-table__empty,
+    .t-table__empty-row {
+      visibility: hidden;
+    }
   }
 }
 

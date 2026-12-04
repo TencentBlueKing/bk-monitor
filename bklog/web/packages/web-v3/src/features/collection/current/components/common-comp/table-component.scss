@@ -2,27 +2,30 @@
   width: 100%;
   height: 100%;
   position: relative;
-  .table-set {
+    .table-set {
     position: absolute;
+    top: 0;
     right: 8px;
     z-index: var(--bklog-z-float);
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 37px;
     width: 30px;
-    line-height: 37px;
+    height: var(--bklog-table-header-medium);
     .column-config-trigger {
       display: flex;
       align-items: center;
+      justify-content: center;
       cursor: pointer;
-      color:#979ba5;
+      color:var(--bk-text-caption);
       font-size: 14px;
-      padding: 4px 8px;
-      border-radius: 2px;
+      line-height: 1;
+      padding: 0;
+      border-radius: var(--bklog-standard-control-radius);
       transition: all 0.2s;
       .bk-icon {
         font-size: 14px;
+        line-height: 1;
       }
     }
   }
@@ -32,14 +35,14 @@
     top: 80px;
     z-index: var(--bklog-z-local);
     height: 400px;
-    background:#fff;
+    background:var(--bklog-surface);
   }
   .new-table-component-main {
     width: 100%;
     height: 100%;
     font-family: "PingFang SC","Microsoft Yahei",monospace;
     .table-skeleton-box {
-      background: #fff;
+      background: var(--bklog-surface);
       width: 100%;
       height: calc(100% - 40px);
       position: absolute;
@@ -50,22 +53,25 @@
     .table-empty-content {
       width: 100%;
       height: 100%;
-      background: #fff;
+      background: var(--bklog-surface);
     }
     .sort-icon {
       display: inline-block;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
       font-size: 10px;
       height: 11px;
       line-height: 10px;
     }
     .filter-icon {
-      color: #acadb7;
+      color: var(--bk-text-disabled);
       transition: color 0.2s;
       font-size: 13px;
       &.is-filtered {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
+    }
+    .t-table .t-table__filter-icon-wrap .filter-icon {
+      color: var(--bk-text-disabled);
     }
     .t-table__sort-icon--active {
       .sort-icon {
@@ -93,7 +99,7 @@
         font-size: var(--bklog-font-body, 12px);
         line-height: 22px;
         color: var(--bklog-text-strong, #4D4F56);
-        padding: 8px 8px 8px 10px;
+        padding: 8px 10px 8px 12px;
       }
     }
     .t-table__filter-pop .t-table__list-filter-input--sticky .t-table__filter-pop-content .t-table__filter-pop-content-inner .t-radio-group {
@@ -102,27 +108,27 @@
     .t-table__first-full-row {
       display: none;
     }
-    .t-table__cell--fixed-left-last::after {
-      border-right: 2px solid rgba(163, 160, 160, 0.12);
-    }
-    .t-table__cell--fixed-right-first::after {
-      border-left: 2px solid rgba(163, 160, 160, 0.12);
+    .t-table:not(.t-table__content--scrollable-to-left) .t-table__cell--fixed-left-last::after {
+      display: none;
     }
     .t-table__pagination {
       display: flex;
+      border-top: var(--bklog-border-width, 1px) solid var(--bk-border-strong);
       .t-pagination__total {
-        width: 100px;
+        width: auto;
         flex: none;
+        margin-right: var(--bklog-space-8);
+        font-size: var(--bklog-font-body);
       }
       .t-input--focused {
         box-shadow: none;
       }
       .t-pagination__select {
         flex: 1;
-        margin-left: 10px;
+        margin-left: 0;
         .t-input {
           border: none;
-          background: #f6f6f7;
+          background: var(--bk-bg-strong);
           &:focus {
             box-shadow: none;
           }
@@ -136,10 +142,11 @@
         border: none;
         color: var(--bklog-text-strong, #4D4F56);
         font-size: var(--bklog-font-body, 12px);
+        border-radius: var(--bklog-standard-control-radius);
       }
       .t-pagination__number.t-is-current {
         background-color: var(--bklog-brand-tint, #E1ECFF) !important;
-        border-radius: var(--bklog-radius-control, 2px) !important;
+        border-radius: var(--bklog-standard-control-radius) !important;
         color: var(--bklog-brand-primary, #3a84ff);
         font-weight: 600;
       }

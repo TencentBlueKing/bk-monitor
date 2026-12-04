@@ -31,7 +31,7 @@
     display: flex;
     align-items: center;
     font-size: 12px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     margin-bottom: 8px;
 
     &.required::after {
@@ -68,7 +68,7 @@
 
       .refresh-link-text {
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
 
         &:hover {
@@ -81,7 +81,7 @@
       display: inline-flex;
       align-items: center;
       margin-left: auto;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
 
       i {
@@ -100,9 +100,9 @@
 
   .re-debug-btn {
     margin-top: 12px;
-    border: 1px solid #3a84ff;
-    color: #3a84ff;
-    background: #fff;
+    border: 1px solid var(--bklog-brand-primary);
+    color: var(--bklog-brand-primary);
+    background: var(--bklog-surface);
     font-size: 12px;
     padding: 0 16px;
     height: 32px;
@@ -116,8 +116,8 @@
 
     &:disabled {
       background: #fafbfd;
-      border-color: #dcdee5;
-      color: #c4c6cc;
+      border-color: var(--bk-border-strong);
+      color: var(--bk-text-disabled);
       cursor: not-allowed;
     }
   }
@@ -136,7 +136,7 @@
 
       .stat-label {
         font-size: 14px;
-        color: #4d4f56;
+        color: var(--bk-text-body);
         margin-bottom: 8px;
       }
 
@@ -161,20 +161,20 @@
     margin-top: 16px;
     border: 1px solid #fdb88d;
     background: #fff4e6;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     border-radius: 2px;
   }
 
   // 字段表格
   .preview-fields-table {
     margin-top: 16px;
-    border: 1px solid #DCDEE5;
+    border: 1px solid var(--bk-border-strong);
 
     .serial-cell {
       padding-left: 10px;
 
       .cell-index {
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 
@@ -257,7 +257,7 @@
       line-height: 32px;
       padding: 0 10px;
       position: relative;
-      background: #fff;
+      background: var(--bklog-surface);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -265,7 +265,7 @@
 
       .select-angle {
         position: absolute;
-        color: #979BA5;
+        color: var(--bk-text-caption);
         font-size: 20px;
         right: 4px;
         top: 11px;
@@ -320,7 +320,7 @@
     // 禁用列：序号、解析状态、值、异常图标
     .preview-disabled-column {
       background: #fafbfd;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     // 只针对数据行的 td，不影响表头 th
@@ -385,7 +385,7 @@
     .menu-item {
       display: flex;
       align-items: center;
-      color: #63656e;
+      color: var(--bk-text-body);
       margin: 8px 0;
 
       .menu-item-label {

@@ -29,7 +29,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { defineComponent, ref, nextTick } from 'vue';
+import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { uniqueId } from 'lodash-es';
 
 import ValidateUserSelector from '@/shared/ui/user-selector/index';
@@ -87,6 +87,25 @@ export default defineComponent({
   setup(props, { emit }) {
     const store = useApplicationStore();
     const { t } = useLocale();
+
+    const rootRef = ref<HTMLElement | null>(null);
+    const isFooterInline = ref(true);
+    let resizeObserver: ResizeObserver | null = null;
+    const footerGap = 32;
+    const footerHeight = 48;
+    const syncFooter = () => {
+      const root = rootRef.value;
+      if (!root) {
+        return;
+      }
+      const form = root.querySelector('.extract-config-form') as HTMLElement | null;
+      if (!form) {
+        return;
+      }
+      const manage = root.querySelector('.directory-manage') as HTMLElement | null;
+      const paddingTop = manage ? Number.parseFloat(getComputedStyle(manage).paddingTop) || 0 : 0;
+      isFooterInline.value = form.scrollHeight + paddingTop + footerGap + footerHeight <= root.clientHeight;
+    };
 
     const isChangeOperatorLoading = ref(false); // 修改执行人加载状态
     const showSelectDialog = ref(false); // 是否显示选择对话框
@@ -219,161 +238,159 @@ export default defineComponent({
       emit('handleUpdatedTable', submitData);
     };
 
-    // 渲染授权目录列表
-    const renderVisibleDirList = () => {
-      return manageStrategyData.value.visible_dir.map((item: ListItem, index: number) => (
-        <div
-          key={item.id}
-          class='add-minus-component visible-dir flex-box'
-        >
-          <ValidateInput
-            style='width: 256px; margin-right: 4px'
-            validator={validateVisibleDir}
-            value={item.value}
-            onChange={(val: string) => {
-              manageStrategyData.value.visible_dir[index].value = val;
-              isValidatedComputed();
-            }}
-          />
-          <span
-            class='bk-icon icon-plus-circle'
-            onClick={handleAddVisibleDir}
-          />
-          <span
-            style={{ display: manageStrategyData.value.visible_dir.length > 1 ? 'inline' : 'none' }}
-            class='bk-icon icon-minus-circle'
-            onClick={() => {
-              manageStrategyData.value.visible_dir.splice(index, 1);
-              isValidatedComputed();
-            }}
-          />
-        </div>
-      ));
-    };
+    onMounted(() => {
+      resizeObserver = new ResizeObserver(() => {
+        syncFooter();
+      });
+      if (rootRef.value) {
+        resizeObserver.observe(rootRef.value);
+        const form = rootRef.value.querySelector('.extract-config-form');
+        if (form) {
+          resizeObserver.observe(form);
+        }
+      }
+      nextTick(() => {
+        syncFooter();
+      });
+    });
+    onBeforeUnmount(() => {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+    });
 
-    // 渲染文件后缀列表
-    const renderFileTypeList = () => {
-      return manageStrategyData.value.file_type.map((item: ListItem, index: number) => (
-        <div
-          key={item.id}
-          class='add-minus-component file-type flex-box'
-        >
-          <ValidateInput
-            style='width: 256px; margin-right: 4px'
-            validator={validateFileExtension}
-            value={item.value}
-            onChange={(val: string) => {
-              manageStrategyData.value.file_type[index].value = val;
-              isValidatedComputed();
-            }}
-          />
-          <span
-            class='bk-icon icon-plus-circle'
-            onClick={handleAddFileType}
-          />
-          <span
-            style={{ display: manageStrategyData.value.file_type.length > 1 ? 'inline' : 'none' }}
-            class='bk-icon icon-minus-circle'
-            onClick={() => {
-              manageStrategyData.value.file_type.splice(index, 1);
-              isValidatedComputed();
-            }}
-          />
-        </div>
-      ));
-    };
+    const renderLabel = (text: string) => (
+      <span class='extract-form-label'>
+        {text}
+        <span class='required'>*</span>
+      </span>
+    );
 
-    // 主渲染函数
+    const renderAddMinusRow = (
+      item: ListItem,
+      index: number,
+      listKey: 'visible_dir' | 'file_type',
+      validator: (val: string) => boolean,
+      onAdd: () => void,
+      extraClass: string,
+      placeholder = '',
+    ) => (
+      <div
+        key={item.id}
+        class={['add-minus-component', extraClass, 'flex-box']}
+      >
+        <ValidateInput
+          placeholder={placeholder}
+          validator={validator}
+          value={item.value}
+          onChange={(val: string) => {
+            manageStrategyData.value[listKey][index].value = val;
+            isValidatedComputed();
+          }}
+        />
+        <span
+          class='bk-icon icon-plus-circle'
+          onClick={onAdd}
+        />
+        <span
+          style={{ display: manageStrategyData.value[listKey].length > 1 ? 'inline' : 'none' }}
+          class='bk-icon icon-minus-circle'
+          onClick={() => {
+            manageStrategyData.value[listKey].splice(index, 1);
+            isValidatedComputed();
+          }}
+        />
+      </div>
+    );
+
     return () => (
       <div
-        class='directory-manage-container'
+        ref={rootRef}
+        class={['directory-manage-container', { 'is-footer-inline': isFooterInline.value }]}
         data-test-id='addNewExtractAuthManage_div_addNewExtractBox'
       >
         <div class='directory-manage'>
-          {/* 名称 */}
-          <div class='row-container'>
-            <div class='title'>
-              {t('名称')}
-              <span class='required'> * </span>
-              <span
-                class='bklog-icon bklog-info-fill'
-                v-log-tooltip={{ width: 200, content: t('不同类别的授权用户，通过用户组名区分，单业务下唯一') }}
-              />
-            </div>
-            <div class='content'>
+          <bk-form
+            class='bklog-form--drawer-stack extract-config-form'
+            form-type='vertical'
+          >
+            <bk-form-item
+              v-slots={{
+                label: () => renderLabel(t('名称')),
+              }}
+            >
               <ValidateInput
-                style='width: 400px'
+                placeholder={t('不同类别的授权用户，通过用户组名区分，单业务下唯一')}
                 value={manageStrategyData.value.strategy_name}
                 onChange={(val: string) => {
                   manageStrategyData.value.strategy_name = val;
                   isValidatedComputed();
                 }}
               />
-            </div>
-          </div>
+            </bk-form-item>
 
-          {/* 用户列表 */}
-          <div class='row-container'>
-            <div class='title'>
-              {t('用户列表')}
-              <span class='required'> * </span>
-              <span
-                class='bklog-icon bklog-info-fill'
-                v-log-tooltip={{
-                  width: 200,
-                  content: props.allowCreate
-                    ? t('多个QQ号粘贴请使用英文分号 " ; " 分隔 ，手动输入QQ号请键入 Enter 保存')
-                    : t('多个用户名粘贴请使用英文分号 " ; " 分隔 ，手动输入用户名请键入 Enter 保存'),
-                }}
-              />
-            </div>
-            <div class='content'>
+            <bk-form-item
+              v-slots={{
+                label: () => renderLabel(t('用户列表')),
+              }}
+            >
               <ValidateUserSelector
+                customStyle='width: 100%'
                 value={manageStrategyData.value.user_list}
                 onChange={(val: string[]) => {
                   manageStrategyData.value.user_list = val;
                   isValidatedComputed();
                 }}
               />
-            </div>
-          </div>
+              <p class='extract-form-help'>
+                {props.allowCreate
+                  ? t('多个QQ号粘贴请使用英文分号 " ; " 分隔 ，手动输入QQ号请键入 Enter 保存')
+                  : t('多个用户名粘贴请使用英文分号 " ; " 分隔 ，手动输入用户名请键入 Enter 保存')}
+              </p>
+            </bk-form-item>
 
-          {/* 授权目录 */}
-          <div class='row-container'>
-            <div class='title'>
-              {t('授权目录')}
-              <span class='required'> * </span>
-              <span
-                class='bklog-icon bklog-info-fill'
-                v-log-tooltip={{ width: 200, content: t('目录以 / 结尾，windows 服务器以 /cygdrive/ 开头') }}
-              />
-            </div>
-            <div class='content'>{renderVisibleDirList()}</div>
-          </div>
+            <bk-form-item
+              v-slots={{
+                label: () => renderLabel(t('授权目录')),
+              }}
+            >
+              {manageStrategyData.value.visible_dir.map((item: ListItem, index: number) =>
+                renderAddMinusRow(
+                  item,
+                  index,
+                  'visible_dir',
+                  validateVisibleDir,
+                  handleAddVisibleDir,
+                  'visible-dir',
+                  t('目录以 / 结尾，windows 服务器以 /cygdrive/ 开头'),
+                ),
+              )}
+            </bk-form-item>
 
-          {/* 文件后缀 */}
-          <div class='row-container'>
-            <div class='title'>
-              {t('文件后缀')}
-              <span class='required'> * </span>
-              <span
-                class='bklog-icon bklog-info-fill'
-                v-log-tooltip={t('请输入不带点号(.)的后缀名，匹配任意文件可填写星号(*)')}
-              />
-            </div>
-            <div class='content'>{renderFileTypeList()}</div>
-          </div>
+            <bk-form-item
+              v-slots={{
+                label: () => renderLabel(t('文件后缀')),
+              }}
+            >
+              {manageStrategyData.value.file_type.map((item: ListItem, index: number) =>
+                renderAddMinusRow(
+                  item,
+                  index,
+                  'file_type',
+                  validateFileExtension,
+                  handleAddFileType,
+                  'file-type',
+                  t('请输入不带点号(.)的后缀名，匹配任意文件可填写星号(*)'),
+                ),
+              )}
+            </bk-form-item>
 
-          {/* 授权目标 */}
-          <div class='row-container'>
-            <div class='title'>
-              {t('授权目标')}
-              <span class='required'> * </span>
-            </div>
-            <div class='content'>
+            <bk-form-item
+              v-slots={{
+                label: () => renderLabel(t('授权目标')),
+              }}
+            >
               <div class='flex-box'>
                 <TButton
-                  size='small'
                   theme='default'
                   onClick={() => {
                     showSelectDialog.value = true;
@@ -396,57 +413,44 @@ export default defineComponent({
                 onHandleConfirm={handleConfirmSelect}
                 onHandleValueChange={handleValueChange}
               />
-            </div>
-          </div>
+            </bk-form-item>
 
-          {/* 执行人 */}
-          <div class='row-container'>
-            <div class='title'>
-              {t('执行人')}
-              <span class='required'> * </span>
-              <span
-                class='bklog-icon bklog-info-fill'
-                v-log-tooltip={{
-                  width: 200,
-                  content: t('全局设置，下载过程中需使用job传输，将以执行人身份进行，请确保执行人拥有业务权限'),
-                }}
-              />
-            </div>
-            <div class='content'>
+            <bk-form-item
+              v-slots={{
+                label: () => renderLabel(t('执行人')),
+              }}
+            >
               <div class='flex-box'>
-                {/* <bk-input
-                  style='width: 256px; margin-right: 10px'
-                  class={!manageStrategyData.value.operator && 'is-input-error'}
-                  value={manageStrategyData.value.operator}
-                  readonly
-                /> */}
                 <bk-user-display-name
-                  class='execute-people'
+                  class={['execute-people', !manageStrategyData.value.operator && 'is-empty']}
                   user-id={manageStrategyData.value?.operator}
                 ></bk-user-display-name>
                 <TButton
+                  theme='default'
                   loading={isChangeOperatorLoading.value}
-                  size='small'
                   onClick={changeOperator}
                 >
                   {t('改为我')}
                 </TButton>
               </div>
-            </div>
-          </div>
+              <p class='extract-form-help'>
+                {t('全局设置，下载过程中需使用job传输，将以执行人身份进行，请确保执行人拥有业务权限')}
+              </p>
+            </bk-form-item>
+          </bk-form>
         </div>
 
-        {/* 确认/取消按钮 */}
         <div class='button-container'>
           <TButton
-            style='margin-right: 24px'
             disabled={!isValidated.value}
             theme='primary'
             onClick={handleConfirm}
           >
             {t('确认')}
           </TButton>
-          <TButton theme="default" onClick={handleCancel}>{t('取消')}</TButton>
+          <TButton theme='default' onClick={handleCancel}>
+            {t('取消')}
+          </TButton>
         </div>
       </div>
     );

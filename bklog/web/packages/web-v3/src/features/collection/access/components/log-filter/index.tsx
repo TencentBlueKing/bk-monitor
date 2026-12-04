@@ -53,10 +53,10 @@ import type { Form } from '@/platform/compat/tdesign/magic-controls';
 import './index.scss';
 
 const inputLogStyle = {
-  backgroundColor: '#313238',
+  backgroundColor: 'var(--bk-text-strong)',
   height: '82px',
   lineHeight: '24px',
-  color: '#C4C6CC',
+  color: 'var(--bk-text-disabled)',
   borderRadius: '2px',
 };
 

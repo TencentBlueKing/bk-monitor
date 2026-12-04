@@ -10,7 +10,7 @@
     width: 100%;
     height: 48px;
     padding: 0 16px;
-    color: #313238;
+    color: var(--bk-text-strong);
     font-size: 16px;
     line-height: 48px;
     display: flex;
@@ -76,7 +76,7 @@
 
     .link {
       cursor: pointer;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
 
       .link-tag {
         font-size: 10px;
@@ -90,7 +90,7 @@
 
     .disabled {
       cursor: not-allowed;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
     }
 
     .mr-6 {
@@ -109,12 +109,12 @@
       cursor: pointer;
 
       &:hover {
-        background: #fff;
+        background: var(--bklog-surface);
       }
 
       &.is-hover {
         background: #e1ecff;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
@@ -136,6 +136,13 @@
     }
 
     .log-collection-table {
+      --td-font-family: Arial, Helvetica, 'Helvetica Neue', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+
+      .new-table-component-main,
+      .t-table {
+        font-family: Arial, Helvetica, 'Helvetica Neue', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      }
+
       .table-status {
         display: inline-block;
         padding-left: 18px;
@@ -153,7 +160,7 @@
         &::after {
           width: 6px;
           height: 6px;
-          background: #979ba5;
+          background: var(--bk-text-caption);
           left: 3px;
         }
 
@@ -219,6 +226,9 @@
 }
 
 .tippy-box[data-theme~='table-menu-popover'] {
+  overflow: hidden;
+  border-radius: var(--bklog-standard-control-radius);
+
   .tippy-content {
     padding: 0;
   }
@@ -228,14 +238,14 @@
 
     .menu-item {
       display: block;
-      color: #4d4f56;
+      color: var(--bk-text-body);
       font-size: 12px;
       padding: 6px 14px;
       cursor: pointer;
 
       &.disabled {
         cursor: not-allowed;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
 
       &:hover {
@@ -248,7 +258,7 @@
 // 列配置下拉菜单样式
 .column-config-dropdown {
   width: 400px;
-  background: #fff;
+  background: var(--bklog-surface);
   border-radius: 4px;
   box-shadow: rgb(220, 222, 229) 0px 0px 6px 0px;
   padding: 0 6px;
@@ -256,7 +266,7 @@
   .column-config-title {
     padding: 24px 16px 0;
     font-size: 14px;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .column-config-list {
@@ -354,7 +364,7 @@
       color: #acadb7;
 
       &.is-active {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
   }
@@ -371,13 +381,13 @@
 
     .index-set-inline-edit {
       margin-left: 6px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       cursor: pointer;
       opacity: 0;
       transition: color .15s ease, opacity .15s ease;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 

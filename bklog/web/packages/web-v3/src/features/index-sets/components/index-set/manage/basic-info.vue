@@ -579,7 +579,7 @@ import { ServicesInstance } from '@/platform/services';
       min-width: 120px;
       height: 40px;
       padding-right: 20px;
-      color: #63656e;
+      color: var(--bk-text-body);
       text-align: right;
     }
 
@@ -588,7 +588,7 @@ import { ServicesInstance } from '@/platform/services';
       height: 40px;
       margin-right: 10px;
       overflow: hidden;
-      color: #313238;
+      color: var(--bk-text-strong);
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -628,7 +628,7 @@ import { ServicesInstance } from '@/platform/services';
     align-items: center;
     justify-content: space-between;
     margin-bottom: 16px;
-    border-bottom: 1px solid #dcdee5;
+    border-bottom: 1px solid var(--bk-border-strong);
     position: relative;
 
     .main-title {

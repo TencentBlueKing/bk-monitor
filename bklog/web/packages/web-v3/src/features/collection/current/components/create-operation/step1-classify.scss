@@ -2,7 +2,7 @@
   margin: 16px;
   height: calc(100% - 32px);
   background: var(--td-bg-color-container, #ffffff);
-  box-shadow: 0 2px 4px 0 #1919290d;
+  box-shadow: var(--bklog-card-shadow);
   border-radius: var(--bklog-panel-radius, 6px);
   padding: 16px 24px;
   .classify-btns {
@@ -16,7 +16,7 @@
       .classify-title {
         font-weight: 700;
         font-size: 14px;
-        color: #313238;
+        color: var(--bk-text-strong);
         margin-bottom: 12px;
       }
       .classify-list {

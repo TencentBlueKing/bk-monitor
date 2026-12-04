@@ -4,7 +4,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  color: #4d4f56;
+  color: var(--bk-text-body);
   background: #f5f7fa;
 
   .create-task-body {
@@ -32,7 +32,7 @@
     font-size: 14px;
     font-weight: 700;
     line-height: 22px;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .row-container {
@@ -90,7 +90,7 @@
       font-size: 12px;
 
       .primary {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       .error {
@@ -110,7 +110,7 @@
     margin-top: 4px;
     font-size: 12px;
     line-height: 20px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
 
     .bk-icon {
       flex-shrink: 0;
@@ -132,7 +132,7 @@
       padding: 0 8px;
       white-space: nowrap;
       background: #fafbfd;
-      border: 1px solid #c4c6cc;
+      border: 1px solid var(--bk-border-form);
       border-radius: 2px;
 
       .filter-range-input {
@@ -161,7 +161,7 @@
 
       .group-text {
         padding: 0 8px;
-        color: #4d4f56;
+        color: var(--bk-text-body);
       }
     }
   }
@@ -173,7 +173,7 @@
     align-items: center;
     height: 48px;
     padding: 8px 16px;
-    background: #fff;
+    background: var(--bklog-surface);
     border-top: 1px solid #eaebf0;
     box-shadow: 0 -1px 2px #0000000f;
 
@@ -207,7 +207,7 @@
     overflow: auto;
     font-size: 12px;
     line-height: 20px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
   }
 
   .bk-dialog-footer {
@@ -224,13 +224,13 @@
     font-size: 24px;
     font-weight: 400;
     line-height: 24px;
-    color: #c4c6cc;
+    color: var(--bk-text-disabled);
   }
 
   .extract-preview-risk {
     padding: 0;
     margin-bottom: 24px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     background: #fdf4e8;
     border-color: #f9d090;
 
@@ -272,7 +272,7 @@
   .extract-preview-row {
     display: flex;
     min-height: 44px;
-    border-top: 1px solid #dcdee5;
+    border-top: 1px solid var(--bk-border-strong);
 
     dt {
       display: flex;
@@ -304,7 +304,7 @@
     max-width: 100%;
     padding: 4px 24px 4px 4px;
     line-height: 20px;
-    color: #313238;
+    color: var(--bk-text-strong);
     background: #f0f1f5;
     border-radius: 2px;
   }
@@ -314,14 +314,14 @@
     white-space: nowrap;
 
     span {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 
   .extract-preview-count {
     margin: 0 2px;
     font-weight: 700;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
   }
 
   .extract-preview-footer {

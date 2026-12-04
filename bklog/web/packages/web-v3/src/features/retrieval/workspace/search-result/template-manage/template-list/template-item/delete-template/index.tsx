@@ -24,15 +24,15 @@
  * IN THE SOFTWARE.
  */
 
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, PropType, ref } from 'vue';
 import useLocale from '@/shared/composables/use-locale';
+import BklogConfirmPopover from '@/shared/ui/confirm-popover';
 
 
 import { type TemplateItem } from '../../../index';
-import './index.scss';
 
 export default defineComponent({
   emits: ["success","cancel"],
@@ -75,41 +75,24 @@ export default defineComponent({
     };
 
     return () => (
-      <div class='delete-template-main'>
-        <div class='title-main'>{t('确认删除该模板？')}</div>
-        <div class='name-display'>
-          <span class='title'>{t('模板名称')}</span>：<span>{props.data.template_name}</span>
-        </div>
-        <div>
-          <i18n
-            style='color:var(--bk-text-body)'
-            path='删除后，使用该模板的 {0} 个 {1} 将与模板 {2}，相关配置转成 {3}'
-          >
-            <span style='color:var(--bklog-brand-primary);font-weight: 500'>{props.data.related_index_set_list.length}</span>
-            <span style='font-weight: 500'>{t('索引集')}</span>
-            <span style='font-weight: 500'>{t('解绑')}</span>
-            <span style='font-weight: 500'>{t('自定义')}</span>
-          </i18n>
-        </div>
-        <div class='operate-btns'>
-          <TButton
-            theme='primary'
-            class='confirm-btn'
-            size='small'
-            loading={confirmLoading.value}
-            onClick={handleConfirm}
-          >
-            {t('删除')}
-          </TButton>
-          <TButton theme="default"
-            size='small'
-            class='cancel-btn'
-            onClick={handleCancel}
-          >
-            {t('取消')}
-          </TButton>
-        </div>
-      </div>
+      <BklogConfirmPopover
+        theme='danger'
+        title={t('确认删除该模板？')}
+        nameLabel={`${t('模板名称')}：`}
+        name={props.data.template_name}
+        confirmText={t('删除')}
+        cancelText={t('取消')}
+        confirmLoading={confirmLoading.value}
+        onConfirm={handleConfirm}
+        onCancel={handleCancel}
+      >
+        <i18n path='删除后，使用该模板的 {0} 个 {1} 将与模板 {2}，相关配置转成 {3}'>
+          <span style='color:var(--bklog-brand-primary);font-weight: 500'>{props.data.related_index_set_list.length}</span>
+          <span style='font-weight: 500'>{t('索引集')}</span>
+          <span style='font-weight: 500'>{t('解绑')}</span>
+          <span style='font-weight: 500'>{t('自定义')}</span>
+        </i18n>
+      </BklogConfirmPopover>
     );
   },
 });

@@ -31,7 +31,7 @@
     font-size: 16px;
     font-weight: 500;
     line-height: 24px;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .delete-confirm-popover-row {
@@ -48,7 +48,7 @@
     .row-value {
       min-width: 0;
       font-weight: 600;
-      color: #313238;
+      color: var(--bk-text-strong);
       word-break: break-all;
     }
   }

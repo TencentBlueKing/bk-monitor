@@ -402,9 +402,9 @@ import { ServicesInstance } from '@/platform/services';
     min-width: 1260px;
     padding: 20px 24px;
     margin-top: 20px;
-    color: #63656e;
-    background-color: #fff;
-    border: 1px solid #dcdee5;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+    border: 1px solid var(--bk-border-strong);
 
     .row-container {
       display: flex;
@@ -424,7 +424,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         .bklog-info-fill {
-          color: #979ba5;
+          color: var(--bk-text-caption);
           cursor: pointer;
         }
       }
@@ -446,7 +446,7 @@ import { ServicesInstance } from '@/platform/services';
             line-height: 16px;
 
             .primary {
-              color: #3a84ff;
+              color: var(--bklog-brand-primary);
             }
 
             .error {

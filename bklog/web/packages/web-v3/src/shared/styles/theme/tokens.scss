@@ -13,6 +13,7 @@
   --bklog-space-16: 16px;
   --bklog-space-20: 20px;
   --bklog-space-24: 24px;
+  --bklog-space-32: 32px;
   --bklog-font-body: #{base.$font-size-base};
   --bklog-font-special: 13px;
   --bklog-font-action: #{base.$font-size-medium};
@@ -90,6 +91,7 @@
   --bklog-notification-shadow: 0 2px 4px #1919290f;
   --bklog-card-shadow: 0 1px 2px 0 #19192905;
   --bklog-card-hover-shadow: 0 2px 4px 0 rgba(25, 25, 41, 0.06);
+  --bklog-footer-bar-shadow: 0 -2px 12px 0 rgba(25, 25, 41, 0.06);
   --bklog-image-caption-background: linear-gradient(to top, #0000004d, transparent);
   --bklog-shadow-small: 0 2px 6px 0 #0000001a;
   --bklog-shadow-popup: 0 3px 9px 0 #0000001a;
@@ -159,6 +161,7 @@
   --bklog-text-primary: var(--bk-text-strong);
   --bklog-text-secondary: var(--bk-text-body);
   --bklog-text-placeholder: var(--bk-text-caption);
+  --bklog-text-icon: var(--bk-text-icon);
   --bklog-text-disabled: var(--bk-text-disabled);
   --bklog-border-control: var(--bk-border-form);
   --bklog-surface: var(--bk-bg-white);
