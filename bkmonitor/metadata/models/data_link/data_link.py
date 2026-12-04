@@ -54,6 +54,7 @@ from metadata.models.data_link.data_link_configs import (
     DataBusConfig,
     DorisStorageBindingConfig,
     ESStorageBindingConfig,
+    FlowConfig,
     LogClusteringSinkConfig,
     ResultTableConfig,
     SurrealDBBindingConfig,
@@ -451,6 +452,7 @@ class DataLink(models.Model):
     SYSTEM_PROC_PERF = "system_proc_perf"  # 系统进程性能链路
     SYSTEM_PROC_PORT = "system_proc_port"  # 系统进程端口链路
     BASE_EVENT_V1 = "base_event_v1"  # 基础事件链路
+    BK_APM_TAIL_SAMPLING = "bk_apm_tail_sampling"
     BK_LOG = "bk_log"  # 日志链路
     CUSTOM_FORMAT_VM = "custom_format_vm"
     CUSTOM_FORMAT_ES = "custom_format_es"
@@ -468,6 +470,7 @@ class DataLink(models.Model):
         (SYSTEM_PROC_PERF, "系统进程性能链路"),
         (SYSTEM_PROC_PORT, "系统进程端口链路"),
         (BK_LOG, "日志链路"),
+        (BK_APM_TAIL_SAMPLING, "APM 尾部采样链路"),
         (CUSTOM_FORMAT_VM, "自定义格式 VM 链路"),
         (CUSTOM_FORMAT_ES, "自定义格式 Elasticsearch 链路"),
         (CUSTOM_FORMAT_DORIS, "自定义格式 Doris 链路"),
@@ -502,6 +505,13 @@ class DataLink(models.Model):
         SYSTEM_PROC_PERF: [ResultTableConfig, VMStorageBindingConfig, BasereportSinkConfig, DataBusConfig],
         SYSTEM_PROC_PORT: [ResultTableConfig, VMStorageBindingConfig, BasereportSinkConfig, DataBusConfig],
         # 删除链路时逆序处理：Databus 先于引用它的聚类 Sink，聚类 Sink 先于其 raw_sink 指向的存储绑定
+        BK_APM_TAIL_SAMPLING: [
+            ResultTableConfig,
+            ChannelBindingConfig,
+            DataBusConfig,
+            FlowConfig,
+            ESStorageBindingConfig,
+        ],
         BK_LOG: [
             ResultTableConfig,
             ESStorageBindingConfig,
@@ -625,6 +635,9 @@ class DataLink(models.Model):
 
     def _get_compose_method(self):
         """获取当前 strategy 对应的配置组装方法。"""
+
+        if self.data_link_strategy == self.BK_APM_TAIL_SAMPLING:
+            raise NotImplementedError("尾部采样链路由 APM 下发，metadata 仅登记组件归属。")
 
         switcher = {
             DataLink.BK_STANDARD_V2_TIME_SERIES: self.compose_standard_time_series_configs,

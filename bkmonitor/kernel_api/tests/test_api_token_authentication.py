@@ -29,13 +29,13 @@ def test_privileged_token_uses_tenant_admin(mocker, token_type):
     request = SimpleNamespace(META={"HTTP_AUTHORIZATION": "Bearer token"}, biz_id=2)
     user = SimpleNamespace(tenant_id=TENANT_ID)
     mocker.patch.object(ApiAuthToken.objects, "get", return_value=record)
-    get_admin = mocker.patch("kernel_api.middlewares.authentication.get_admin_username", return_value=TENANT_ADMIN)
+    get_admin = mocker.patch("kernel_api.middlewares.authentication.get_backend_username", return_value=TENANT_ADMIN)
     authenticate = mocker.patch("kernel_api.middlewares.authentication.auth.authenticate", return_value=user)
     login = mocker.patch("kernel_api.middlewares.authentication.auth.login")
 
     assert AuthenticationMiddleware(lambda _: None)._handle_api_token_auth(request, Mock()) is None
     assert request.skip_check is True
-    get_admin.assert_called_once_with(TENANT_ID)
+    get_admin.assert_called_once_with(bk_tenant_id=TENANT_ID)
     authenticate.assert_called_once_with(username=TENANT_ADMIN, bk_tenant_id=TENANT_ID)
     login.assert_called_once_with(request, user)
 
@@ -59,9 +59,45 @@ def test_entity_token_uses_creator_or_tenant_admin(mocker, create_user, expected
     request = SimpleNamespace(META={"HTTP_AUTHORIZATION": "Bearer token"}, biz_id=2)
     user = SimpleNamespace(tenant_id=TENANT_ID)
     mocker.patch.object(ApiAuthToken.objects, "get", return_value=record)
-    mocker.patch("kernel_api.middlewares.authentication.get_admin_username", return_value=TENANT_ADMIN)
+    mocker.patch("kernel_api.middlewares.authentication.get_backend_username", return_value=TENANT_ADMIN)
     authenticate = mocker.patch("kernel_api.middlewares.authentication.auth.authenticate", return_value=user)
     mocker.patch("kernel_api.middlewares.authentication.auth.login")
 
     assert AuthenticationMiddleware(lambda _: None)._handle_api_token_auth(request, Mock()) is None
     authenticate.assert_called_once_with(username=expected, bk_tenant_id=TENANT_ID)
+
+
+@pytest.mark.parametrize(
+    ("login", "username", "expected"),
+    [
+        (None, "", "legacy"),
+        ("", "", "legacy"),
+        ("  ", "", "legacy"),
+        ("service-login", "", "resolved-user"),
+        ("service-login", "caller", "caller"),
+        (None, "admin", "legacy"),
+        ("service-login", "admin", "legacy"),
+    ],
+)
+def test_gateway_app_identity(settings, mocker, rf, login, username, expected):
+    from bkmonitor.utils.user import _single_tenant_admin_username, get_admin_username
+
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    settings.BK_ADMIN_USERNAME = login
+    settings.COMMON_USERNAME = "legacy"
+    get_admin_username.cache_clear()
+    _single_tenant_admin_username.cache_clear()
+    lookup = mocker.patch("bkmonitor.utils.user._lookup_admin_username", return_value="resolved-user")
+    request = rf.post("/apm_api/v1/application/create_application_simple/")
+    middleware = AuthenticationMiddleware(lambda _: None)
+    mocker.patch.object(middleware, "use_apigw_auth", return_value=True)
+    mocker.patch.object(middleware, "get_apigw_public_keys")
+    jwt = mocker.patch("kernel_api.middlewares.authentication.BkJWTClient").return_value
+    jwt.validate.return_value = (True, "")
+    jwt.app = {"app_code": "service", "verified": True}
+    jwt.user = {"username": username}
+    mocker.patch("kernel_api.middlewares.authentication.is_match_api_token", return_value=True)
+    authenticate = mocker.patch("kernel_api.middlewares.authentication.auth.authenticate")
+    assert middleware.process_view(request, lambda: None) is None
+    assert authenticate.call_args.kwargs["username"] == expected
+    assert lookup.call_count == int(expected == "resolved-user")

@@ -72,7 +72,7 @@ def test_only_target_stage_is_rendered_with_existing_backend(stage):
 def test_server_names_and_access_modes_follow_target_stage(stage, is_public):
     servers = _definition(stage)["stages"][0]["mcp_servers"]
     names = [server["name"] for server in servers]
-    assert len(names) == len(set(names)) == 16
+    assert len(names) == len(set(names)) == 21
     assert set(names) == {
         "metadata-query",
         "metrics-query",
@@ -85,10 +85,15 @@ def test_server_names_and_access_modes_follow_target_stage(stage, is_public):
         "dashboard-edit",
         "tracing",
         "profiling-query",
+        "profiling-collect",
         "relation-query",
         "log-collector",
         "log-extract",
         "recording-rule",
+        "uptime-check-query",
+        "uptime-check-edit",
+        "metric-collector-query",
+        "metric-collector-edit",
         "unified",
     }
     for server in servers:
@@ -140,11 +145,21 @@ def test_query_and_write_groups_remain_separate():
     assert servers["alarm-handling"] == _source_operations("alert_handling_mcp.yaml")
     assert servers["alarm"].isdisjoint(servers["alarm-handling"])
     assert servers["tracing"].isdisjoint(servers["profiling-query"])
-    assert servers["tracing"] | servers["profiling-query"] == _source_operations("apm_mcp.yaml")
+    assert servers["profiling-query"].isdisjoint(servers["profiling-collect"])
+    # 主动采集的查询工具并入 Profiling 查询，会在主机上执行作业或下发配置的工具单独成 Server
+    assert servers["tracing"] | servers["profiling-query"] | servers["profiling-collect"] == _source_operations(
+        "apm_mcp.yaml"
+    )
     assert servers["dashboard-query"].isdisjoint(servers["dashboard-edit"])
     assert servers["dashboard-query"] | servers["dashboard-edit"] == _source_operations("dashboard_mcp.yaml")
     assert servers["log-query"] & servers["log-scene-search"] == {"search_logs"}
     assert servers["log-query"] | servers["log-scene-search"] == _source_operations("log_mcp.yaml")
+    assert servers["uptime-check-query"].isdisjoint(servers["uptime-check-edit"])
+    assert servers["uptime-check-query"] | servers["uptime-check-edit"] == _source_operations("uptime_check_mcp.yaml")
+    assert servers["metric-collector-query"].isdisjoint(servers["metric-collector-edit"])
+    assert servers["metric-collector-query"] | servers["metric-collector-edit"] == _source_operations(
+        "metric_collector_mcp.yaml"
+    )
 
 
 def test_disabled_sync_makes_no_changes():
@@ -231,7 +246,7 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
         command = McpCommand()
         definitions = command.get_definition(define=[], file=str(_DEFINITION), namespace="stages")
     assert stages == definitions
-    assert len(definitions[0]["mcp_servers"]) == 16
+    assert len(definitions[0]["mcp_servers"]) == 21
     manager = Mock()
     manager.sync_stage_mcp_servers.return_value = {
         "data": [{"id": 1, "name": f"bk-monitor-{stage}-alarm", "action": "update"}]

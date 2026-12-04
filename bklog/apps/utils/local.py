@@ -25,6 +25,7 @@ the project delivered to anyone in the future.
 import sys  # noqa
 import uuid  # noqa
 
+from contextlib import contextmanager
 from functools import lru_cache
 
 from apps.api import BKLoginApi  # noqa
@@ -47,6 +48,21 @@ def activate_request(request, request_id=None):
     request.request_id = request_id
     _local.request = request
     return request
+
+
+@contextmanager
+def temporary_request(request):
+    """临时绑定请求，退出时保留调用方的原始 request 和 request_id。"""
+    missing = object()
+    previous = get_local_param("request", missing)
+    activate_request(request)
+    try:
+        yield
+    finally:
+        if previous is missing:
+            del_local_param("request")
+        else:
+            set_local_param("request", previous)
 
 
 def get_request(peaceful=False):
@@ -77,9 +93,12 @@ def get_request_username(default="admin", *, use_backend=False):
     """
     from apps.utils.function import ignored
 
+    task_username = get_local_param("request.username", default="")
+    if task_username:
+        return task_username
     username = ""
     with ignored(Exception):
-        username = get_request().user.username or get_local_param("request.username", default="")
+        username = get_request().user.username or ""
     if username:
         return username
     if "celery" in sys.argv:

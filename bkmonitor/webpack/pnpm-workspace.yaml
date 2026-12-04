@@ -36,7 +36,7 @@ publicHoistPattern:
   - '!@vue/compiler-sfc'
 
 minimumReleaseAgeExclude:
-  - '@blueking/rum-web@0.1.1'
+  - '@blueking/rum-web@0.1.5'
 
 allowBuilds:
   '@biomejs/biome': true

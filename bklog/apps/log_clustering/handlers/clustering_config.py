@@ -108,15 +108,15 @@ class ClusteringConfigHandler:
 
     @staticmethod
     def _use_quix_clustering(log_index_set: LogIndexSet) -> bool:
-        return (
-            log_index_set.scenario_id == Scenario.LOG
-            and FeatureToggleObject.switch(
-                MINI_CLUSTERING_CONFIG, biz_id=space_uid_to_bk_biz_id(log_index_set.space_uid)
-            )
-            and CollectorConfig.objects.filter(
-                collector_config_id=log_index_set.collector_config_id, enable_v4=True
-            ).exists()
-        )
+        if log_index_set.scenario_id != Scenario.LOG or not FeatureToggleObject.switch(
+            MINI_CLUSTERING_CONFIG, biz_id=space_uid_to_bk_biz_id(log_index_set.space_uid)
+        ):
+            return False
+        if not CollectorConfig.objects.filter(pk=log_index_set.collector_config_id).exists():
+            return False
+        if LogClusteringRuntime.objects.filter(index_set_id=log_index_set.index_set_id).exists():
+            return True
+        return not ClusteringConfig.objects.filter(index_set_id=log_index_set.index_set_id).exists()
 
     def create(self, index_set_id, params):
         log_index_set = LogIndexSet.objects.get(index_set_id=index_set_id)

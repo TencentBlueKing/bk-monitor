@@ -31,6 +31,7 @@ from apps.log_databus.constants import (
     ETL_DELIMITER_END,
     ETL_DELIMITER_IGNORE,
 )
+from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.etl import EtlHandler
 from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_databus.models import CollectorConfig
@@ -743,6 +744,99 @@ class TestEtl(TestCase):
                 )
 
                 self.assertEqual(result["params"]["labels"], labels)
+
+    @patch("apps.log_databus.tasks.collector.modify_result_table.delay")
+    @patch("apps.api.TransferApi.modify_result_table")
+    @patch("apps.api.TransferApi.get_result_table")
+    @FakeRedis("apps.utils.cache.cache")
+    def test_worker_saves_page_payload_synchronously_and_propagates_errors(self, read, modify, enqueue):
+        collector = CollectorConfig.objects.create(**COLLECTOR_CONFIG)
+        table_name = "test_table"
+        collector.table_id = CollectorHandler.build_result_table_id(collector.get_bk_biz_id(), table_name)
+        collector.enable_v4 = True
+        storage = EtlStorage.get_instance("bk_log_text")
+        kwargs = dict(
+            table_id=table_name,
+            storage_cluster_id=STORAGE_CLUSTER_ID,
+            retention=1,
+            allocation_min_days=0,
+            storage_replies=0,
+            fields=[],
+            etl_params={},
+        )
+        read.return_value = {"table_id": collector.table_id}
+        storage.update_or_create_result_table(collector, **kwargs)
+        table = copy.deepcopy(enqueue.call_args.args[0])
+        read.return_value = table
+        enqueue.reset_mock()
+        storage.update_or_create_result_table(collector, **kwargs)
+        page_payload = copy.deepcopy(enqueue.call_args.args[0])
+        synchronous_payload = {
+            **page_payload,
+            "clustering_source": {"data_id": collector.bk_data_id, "revision": "snapshot"},
+        }
+        source = {
+            "source_revision": "snapshot",
+            "result_table": table,
+            "es_storage_config": table["option"]["log_v4_data_link"]["es_storage_config"],
+        }
+        collector.enable_v4 = False
+        storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
+        modify.assert_called_once_with(synchronous_payload)
+        enqueue.assert_called_once()
+        # 真 Transfer 没有 V4 Binding，以现有表单和字段配置生成同一份 ES 写入参数。
+        del source["es_storage_config"]
+        modify.reset_mock()
+        collector.enable_v4 = False
+        storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
+        modify.assert_called_once_with(synchronous_payload)
+        modify.side_effect = RuntimeError("metadata unavailable")
+        with self.assertRaisesRegex(RuntimeError, "metadata unavailable"):
+            storage.update_or_create_result_table(collector, resave_v4_source=source, **kwargs)
+        enqueue.assert_called_once()
+
+    @patch("apps.log_databus.tasks.collector.modify_result_table.delay")
+    @patch("apps.api.TransferApi.get_result_table")
+    def test_v4_save_restores_collection_time_after_clearing_custom_time(self, read, enqueue):
+        collector = CollectorConfig.objects.create(**COLLECTOR_CONFIG, enable_v4=True)
+        table_name = "test_table"
+        collector.table_id = CollectorHandler.build_result_table_id(collector.get_bk_biz_id(), table_name)
+        storage = EtlStorage.get_instance(ETL_CONFIG_JSON)
+        read.return_value = {"table_id": collector.table_id}
+        time_field = {
+            "field_name": "event_time",
+            "field_type": "string",
+            "is_delete": False,
+            "is_analyzed": False,
+            "is_dimension": True,
+            "is_time": True,
+            "option": {"time_zone": 0, "time_format": "yyyy-MM-dd HH:mm:ss"},
+        }
+        save_params = {
+            "table_id": table_name,
+            "storage_cluster_id": STORAGE_CLUSTER_ID,
+            "retention": 1,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+            "es_version": "7.10",
+        }
+        storage.update_or_create_result_table(collector, fields=[time_field], etl_params={}, **save_params)
+        read.return_value = copy.deepcopy(enqueue.call_args.args[0])
+        self.assertEqual(read.return_value["time_alias_name"], "event_time")
+
+        storage.update_or_create_result_table(
+            collector, fields=[{**time_field, "is_time": False}], etl_params={}, **save_params
+        )
+
+        saved = enqueue.call_args.args[0]
+        self.assertEqual(saved["time_alias_name"], "utctime")
+        rules = saved["option"]["log_v4_data_link"]["clean_rules"]
+        time_inputs = {
+            rule["output_id"]: (rule["input_id"], rule["operator"]["key_index"])
+            for rule in rules
+            if rule["output_id"] in {"dtEventTimeStamp", "time"}
+        }
+        self.assertEqual(time_inputs, {"dtEventTimeStamp": ("json_data", "utctime"), "time": ("json_data", "utctime")})
 
     def test_etl_time(self):
         formsts = FieldDateFormatEnum.get_choices_list_dict()

@@ -21,10 +21,10 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { caseDocsDir, casesDir, launchFile, mockSource } from '../e2e-source.mjs';
-
-const MOCK_ROOT = mockSource();
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const MOCK_ROOT = path.resolve(HERE, '../mock');
 const DEFAULT_CONFIG = path.join(MOCK_ROOT, 'config.json');
 const PLACEHOLDER = '{{baseUrl}}';
 
@@ -50,17 +50,16 @@ export function originOf(url) {
 
 export async function loadMockConfig(configPath = DEFAULT_CONFIG) {
   const file = path.isAbsolute(configPath) ? configPath : path.resolve(MOCK_ROOT, configPath);
-  const launch = launchFile().config || {};
-  const raw = existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) : {};
+  if (!existsSync(file)) {
+    return { baseUrl: '', baseUrlEnv: 'BKLOG_MOCK_BASE_URL', file };
+  }
+  const raw = JSON.parse(await readFile(file, 'utf8'));
   return {
     baseUrl: normalizeBaseUrl(raw.baseUrl),
     baseUrlEnv: raw.baseUrlEnv || 'BKLOG_MOCK_BASE_URL',
-    defaultScene: launch.defaultScene || raw.defaultScene || 'retrieve-16176',
-    task: launch.task || raw.task || null,
-    scenes: { ...(raw.scenes || {}), ...(launch.scenes || {}) },
-    casesDir: casesDir(),
-    caseDocsDir: caseDocsDir(),
-    mockSource: MOCK_ROOT,
+    defaultScene: raw.defaultScene || process.env.BKLOG_MOCK_SCENE || 'retrieve-default',
+    task: raw.task || null,
+    scenes: raw.scenes || {},
     file,
   };
 }

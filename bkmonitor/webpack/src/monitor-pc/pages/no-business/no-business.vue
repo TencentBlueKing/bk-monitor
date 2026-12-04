@@ -103,7 +103,7 @@
         </p>
       </div>
       <div
-        v-if="hasDemoBiz"
+        v-if="demoBizId != null"
         class="card"
       >
         <img
@@ -133,6 +133,7 @@ import { Component, Vue } from 'vue-property-decorator';
 
 import { fetchBusinessInfo } from 'monitor-api/modules/commons';
 import { getUrlParam } from 'monitor-common/utils';
+import { querySpaceDirectory } from 'monitor-common/utils/space-directory';
 interface IGetAccess {
   businessName: string; // 业务ID对应的业务名（URL带ID时找到对应业务）
   operator: string[]; // 业务ID对应的运维人员ID（没有接入权限中心时URL带ID找到运维人员）
@@ -147,9 +148,10 @@ interface INewBusiness {
 export default class NoBusiness extends Vue {
   newBusiness: INewBusiness = { url: '' }; // 新业务接入链接
   getAccess: IGetAccess = { url: '', businessName: '', operator: [] };
-  demoBusiness: INewBusiness = { url: '' }; // 业务DEMO链接
+  demoBizId: number | null = null;
 
   async created() {
+    this.loadDemoBiz();
     const data = await fetchBusinessInfo({ space_uid: getUrlParam('space_uid') || undefined }).catch(() => false);
     this.newBusiness.url = data.new_biz_apply;
     this.getAccess = {
@@ -158,8 +160,9 @@ export default class NoBusiness extends Vue {
       businessName: data.bk_biz_name || '',
     };
   }
-  get hasDemoBiz() {
-    return this.$store.getters.bizList.some(item => item.is_demo);
+  async loadDemoBiz() {
+    const page = await querySpaceDirectory({ includeDemo: true, pageSize: 1 }).catch(() => null);
+    this.demoBizId = page?.items.find(space => space.is_demo)?.bk_biz_id ?? null;
   }
   get handleOperator() {
     let str = '';
@@ -176,9 +179,8 @@ export default class NoBusiness extends Vue {
     window.open(this.newBusiness.url);
   }
   handleDemoBusiness() {
-    const demo = this.$store.getters.bizList.find(item => item.is_demo);
-    if (demo?.id) {
-      window.open(`${location.origin}${location.pathname}?bizId=${demo.id}#/`);
+    if (this.demoBizId != null) {
+      window.open(`${location.origin}${location.pathname}?bizId=${this.demoBizId}#/`);
     }
   }
   handleGetAccess() {
@@ -224,7 +226,7 @@ export default class NoBusiness extends Vue {
       }
 
       &:hover {
-        box-shadow: 0 3px 6px 0 rgba(0, 0, 0, 0.1);
+        box-shadow: 0 3px 6px 0 rgb(0 0 0 / 10%);
         transition: box-shadow 0.3s;
       }
 

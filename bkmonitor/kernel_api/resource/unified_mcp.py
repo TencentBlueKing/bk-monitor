@@ -15,7 +15,7 @@ from bkmonitor.utils.request import get_request
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.unified_mcp.dispatcher import dispatch_tool
 from kernel_api.unified_mcp.registry import CATEGORIES, get_tool_registry
-from kernel_api.unified_mcp.permissions import execute_native_tool, permission_state
+from kernel_api.unified_mcp.permissions import execute_native_tool, normalize_biz_id_arg, permission_state
 from metadata.resources import ListBCSClusterInfoByBizResource, ListSpacesResource
 
 CAPABILITIES = ("discovery", "query", "analysis", "detail", "relation", "mutation", "export")
@@ -482,7 +482,9 @@ class ExecuteToolResource(Resource):
             # 历史 checked 标记不能作为新权限凭据。
             data = execute_native_tool(tool, tool_args, request)
         else:
-            # Step 2: 在权限和 Resource 调用前执行完整 JSON Schema 校验。
+            # Step 2: 在权限和 Resource 调用前执行完整 JSON Schema 校验；
+            # 与原生权限路径一致，先把整数 bk_biz_id 转为 Schema 要求的字符串。
+            normalize_biz_id_arg(tool_args)
             errors = sorted(
                 Draft7Validator(tool.input_schema).iter_errors(tool_args),
                 key=lambda error: ".".join(str(part) for part in error.absolute_path),

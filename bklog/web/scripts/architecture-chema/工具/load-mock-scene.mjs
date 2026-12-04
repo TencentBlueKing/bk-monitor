@@ -24,7 +24,6 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mockSource } from '../e2e-source.mjs';
 import {
   PLACEHOLDER,
   buildEntryUrl,
@@ -36,7 +35,7 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCH = path.resolve(HERE, '..');
 const WEB = path.resolve(ARCH, '../..');
-const MOCK_ROOT = mockSource();
+const MOCK_ROOT = path.join(ARCH, 'mock');
 const require = createRequire(import.meta.url);
 
 const API_PREFIXES = [
@@ -63,7 +62,7 @@ const EMPTY_OK = { result: true, data: {}, code: 0, message: '' };
 
 export function loadE2eSettings(webRoot = WEB) {
   const settings = require(path.join(webRoot, 'local.settings.e2e.js'));
-  const host = settings.host || 'appdev.woa.com';
+  const host = settings.host || process.env.BKLOG_E2E_HOST || '127.0.0.1';
   const port = Number(settings.port || 8011);
   return {
     host,
@@ -113,7 +112,7 @@ export function serializeMockBody(body) {
   return JSON.stringify(body);
 }
 
-export async function loadMockScene({ scene = 'retrieve-16176', baseUrl = '' } = {}) {
+export async function loadMockScene({ scene = process.env.BKLOG_MOCK_SCENE || 'retrieve-default', baseUrl = '' } = {}) {
   const config = await loadMockConfig();
   const resolvedBaseUrl = normalizeBaseUrl(baseUrl) || resolveE2eMockBaseUrl({ config });
   const sceneDir = path.isAbsolute(scene) ? scene : path.join(MOCK_ROOT, scene);

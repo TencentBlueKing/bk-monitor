@@ -2,6 +2,9 @@
 
 from itertools import islice
 
+from django.db.models import CharField, Q
+from django.db.models.functions import Cast
+
 from apps.exceptions import ValidationError
 from apps.iam.handlers.actions import ActionEnum
 from apps.iam.handlers.permission import Permission
@@ -13,7 +16,8 @@ from apps.utils.thread import generate_request
 from apps.log_admin_resource.handlers.iam_decision import _evaluate_one
 from apps.log_admin_resource.handlers.inspection import request_tenant_spaces, require_request_tenant_id
 from apps.log_databus.models import CollectorConfig
-from apps.log_search.models import LogIndexSet
+from apps.log_search.constants import IndexSetDataType
+from apps.log_search.models import LogIndexSet, LogIndexSetData
 
 NAME = "bklog.user_query"
 OPERATIONS = ("bklog.collector.list", "bklog.collector.detail", "bklog.index_set.list", "bklog.index_set.detail")
@@ -97,6 +101,71 @@ def read_index_logs(name, query, space, permission, username, tenant):
     return {"allowed": True, "result": {key: data[key] for key in fields if key in data}}
 
 
+DATAID_RELATED = "bklog.datasource.related"
+RELATED_QUERY_SCHEMA = {
+    "type": "object",
+    "required": ["bk_data_id", "table_ids", "page", "page_size"],
+    "properties": {
+        "bk_data_id": {"type": "integer", "minimum": 1},
+        "table_ids": {"type": "array", "maxItems": 100, "items": {"type": "string"}},
+        "page": {"type": "integer", "minimum": 1},
+        "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+    },
+    "additionalProperties": False,
+}
+
+
+def dataid_related(query, space, permission):
+    validate_params(query, RELATED_QUERY_SCHEMA)
+    tables, data_id = query["table_ids"], query["bk_data_id"]
+    cols = CollectorConfig.objects.filter(bk_biz_id=space.bk_biz_id).filter(
+        Q(bk_data_id=data_id) | Q(table_id__in=tables)
+    )
+    cols = visible_rows(
+        permission,
+        ActionEnum.VIEW_COLLECTION,
+        ResourceEnum.COLLECTION,
+        cols,
+        "collector_config_id",
+        "collector_config_name",
+        space.bk_biz_id,
+    )
+    direct = LogIndexSetData.objects.filter(
+        type=IndexSetDataType.RESULT_TABLE.value, apply_status=LogIndexSetData.Status.NORMAL, result_table_id__in=tables
+    ).values("index_set_id")
+    indices = LogIndexSet.objects.filter(space_uid=space.space_uid, scenario_id="log")
+    matched = indices.filter(Q(index_set_id__in=direct) | Q(collector_config_id__in=cols.values("collector_config_id")))
+    # 组对外是独立的检索实例，只基于本业务命中的成员寻找候选，再对结果逐实例鉴权。
+
+    member_ids = matched.annotate(member=Cast("index_set_id", CharField())).values("member")
+    groups = LogIndexSetData.objects.filter(
+        type=IndexSetDataType.INDEX_SET.value,
+        apply_status=LogIndexSetData.Status.NORMAL,
+        result_table_id__in=member_ids,
+    ).values("index_set_id")
+    indices = indices.filter(Q(index_set_id__in=matched.values("index_set_id")) | Q(index_set_id__in=groups))
+    indices = visible_rows(
+        permission,
+        ActionEnum.SEARCH_LOG,
+        ResourceEnum.INDICES,
+        indices,
+        "index_set_id",
+        "index_set_name",
+        space.bk_biz_id,
+    )
+    number, size = query["page"], query["page_size"]
+    start = (number - 1) * size
+
+    def batch(rows, key, fields):
+        items = list(rows.order_by(key).values(*fields)[start : start + size + 1])
+        return {"items": items[:size], "page": number, "page_size": size, "has_more": len(items) > size}
+
+    return {
+        "collectors": batch(cols, "collector_config_id", ("collector_config_id", "collector_config_name", "is_active")),
+        "index_sets": batch(indices, "index_set_id", ("index_set_id", "index_set_name", "is_active", "is_group")),
+    }
+
+
 CONFIG_QUERY_SCHEMA = {
     "type": "object",
     "properties": {
@@ -114,7 +183,7 @@ def read_user_query(params):
     tenant = require_request_tenant_id()
     name = params["operation"]
     query = params.get("query", {})
-    if name in LOG_QUERIES and not params.get("bk_biz_id"):
+    if (name in LOG_QUERIES or name == DATAID_RELATED) and not params.get("bk_biz_id"):
         raise ValidationError("必须指定具体 bk_biz_id")
     spaces = request_tenant_spaces()
     if params.get("bk_biz_id") is None and not params.get("space_uid"):
@@ -136,6 +205,8 @@ def read_user_query(params):
         raise ValidationError("日志 IAM 暂不可用")
     if not decision["allowed"]:
         return denied
+    if name == DATAID_RELATED:
+        return {"allowed": True, "result": dataid_related(query, space, permission)}
     if name in LOG_QUERIES:
         return read_index_logs(name, query, space, permission, params["username"], tenant)
     if name not in OPERATIONS:
@@ -184,7 +255,7 @@ FUNCTIONS = {
             "type": "object",
             "required": ["operation", "username", "query"],
             "properties": {
-                "operation": {"enum": list(OPERATIONS) + list(LOG_QUERIES), "type": "string"},
+                "operation": {"enum": list(OPERATIONS) + list(LOG_QUERIES) + [DATAID_RELATED], "type": "string"},
                 "username": {"type": "string", "minLength": 1},
                 "bk_biz_id": {"type": "integer"},
                 "space_uid": {"type": "string"},

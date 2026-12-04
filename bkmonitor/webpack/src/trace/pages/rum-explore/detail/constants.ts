@@ -188,8 +188,8 @@ export const RATING_FALLBACK_META = {
 export const VITAL_METRIC_META: Record<string, { label: string; unit: string }> = {
   lcp: { label: window.i18n.t('最大内容绘制（Largest Contentful Paint，LCP）') as string, unit: 'ms' },
   fcp: { label: window.i18n.t('首次内容绘制（First Contentful Paint，FCP）') as string, unit: 'ms' },
-  inp: { label: window.i18n.t('下次绘制交互（Interaction to Next Paint，INP）') as string, unit: 'ms' },
-  ttfb: { label: window.i18n.t('首字节时间（Time to First Byte，TTFB）') as string, unit: 'ms' },
+  inp: { label: window.i18n.t('交互到下一次绘制（Interaction to Next Paint，INP）') as string, unit: 'ms' },
+  ttfb: { label: window.i18n.t('首字节响应（Time to First Byte，TTFB）') as string, unit: 'ms' },
   /** cls 为 0~1 的无量纲分数，unit 为空表示不拼时间单位 */
   cls: { label: window.i18n.t('累积布局偏移（Cumulative Layout Shift，CLS）') as string, unit: '' },
 };

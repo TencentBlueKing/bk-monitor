@@ -119,6 +119,7 @@ from fta_web.alert.utils import (
     get_previous_week_range_unix,
     slice_time_interval,
 )
+from fta_web.alert_v2.related_links import get_alert_related_links
 from fta_web.models.alert import (
     SEARCH_TYPE_CHOICES,
     AlertFeedback,
@@ -669,7 +670,9 @@ class AlertDetailResource(Resource):
         if "dispatch_evaluation" not in extra_info:
             # 旧告警可从快照确认曾命中；没有快照无法区分未匹配、未执行或读取缺失。
             historical_match = extra_info.get("matched_rule_info") or {}
-            status = "matched" if historical_match.get("rule_snaps") or historical_match.get("group_info") else "unknown"
+            status = (
+                "matched" if historical_match.get("rule_snaps") or historical_match.get("group_info") else "unknown"
+            )
             if getattr(alert, "shield_end_close", False):
                 status = "not_executed"
             extra_info["dispatch_evaluation"] = {"status": status, "evaluated_at": None}
@@ -682,6 +685,7 @@ class AlertDetailResource(Resource):
 
         topo_info = result["extend_info"].get("topo_info", "")
         result["relation_info"] = self.build_relation_info(topo_info, relation_info)
+        result["related_links"] = get_alert_related_links(alert)
         self.add_project_name(result)
         self.add_graph_extra_info(alert, result)
         return result

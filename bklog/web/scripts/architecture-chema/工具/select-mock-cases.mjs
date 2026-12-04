@@ -20,15 +20,15 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { parseCaseYaml } from '../../../node_modules/@aafe/agent-runtime/src/testing/e2e/yaml.js';
 
-import { casesDir } from '../e2e-source.mjs';
-
-const CASES_DIR = casesDir();
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CASES_DIR = path.resolve(HERE, '../cases');
 
 export const DEFAULT_TASK = {
-  id: 'retrieve-16176-e2e',
+  id: 'retrieve-default-e2e',
   modules: ['APP', 'QUERY', 'SCENE', 'RESULT', 'FIELDS'],
   priority: ['P0'],
   includeDetail: false,
@@ -75,7 +75,7 @@ export function applySceneEntry(entryPath, scene) {
   const [rawPath, rawQuery = ''] = raw.split('?');
   const sceneQuery = new URLSearchParams(entry.query || {});
   if (raw.includes('/retrieve')) {
-    const pathName = entry.path || '/retrieve/16176';
+    const pathName = entry.path || '/retrieve';
     const search = sceneQuery.toString();
     return search ? `${pathName}?${search}` : pathName;
   }

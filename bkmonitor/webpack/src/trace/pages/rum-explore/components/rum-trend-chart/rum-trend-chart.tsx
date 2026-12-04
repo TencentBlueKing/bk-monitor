@@ -57,6 +57,10 @@ export default defineComponent({
       type: Object as PropType<IRumCommonParams>,
       required: true,
     },
+    expanded: {
+      type: Boolean,
+      default: true,
+    },
     /** 是否展示复位按钮，由页面维护，图表重建后仍保留 */
     showRestore: {
       type: Boolean,
@@ -64,6 +68,7 @@ export default defineComponent({
     },
   },
   emits: {
+    collapseChange: (_expanded: boolean) => true,
     dataZoomChange: (_value: TimeRangeType) => true,
     restore: () => true,
   },
@@ -158,11 +163,13 @@ export default defineComponent({
       series.map(item => ({
         ...item,
         name: item.alias || item.name,
+        areaStyle: {
+          opacity: 0.3,
+        },
         ...(item.color
           ? {
               color: item.color,
               itemStyle: { color: item.color },
-              areaStyle: {},
               lineStyle: { ...(item.lineStyle || {}), color: item.color },
             }
           : {}),
@@ -198,6 +205,7 @@ export default defineComponent({
           series: this.customSeries,
         }}
         defaultHeight={173}
+        expanded={this.expanded}
         loading={this.totalLoading}
         panel={this.panel}
         params={this.params}
@@ -207,6 +215,7 @@ export default defineComponent({
         timezone={this.store.timezone}
         title={this.t('总趋势')}
         total={this.total}
+        onCollapseChange={value => this.$emit('collapseChange', value)}
         onDataZoomChange={this.handleDataZoomChange}
         onRestore={this.handleRestore}
       />

@@ -53,6 +53,8 @@ from bkmonitor.utils.common_utils import count_md5, get_local_ip
 from bkmonitor.utils.consul import BKConsul
 from bkmonitor.utils.local import local
 from bkmonitor.utils.thread_backend import InheritParentThread
+from bkmonitor.strategy.strict_kpi import strict_kpi_access_delay
+from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from constants.strategy import MULTI_METRIC_DATA_SOURCES
 from core.drf_resource import api
@@ -430,15 +432,19 @@ class AccessDataProcess(BaseAccessDataProcess):
             return
 
         # 数据查询
+        strategy_tenant_id = DEFAULT_TENANT_ID
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            # 同组策略共用一次查询。旧缓存或混部期间租户不一致时，省略可选执行账号。
+            strategy_tenants = {item.strategy.config.get("bk_tenant_id") for item in self.items}
+            strategy_tenant_id = strategy_tenants.pop() if len(strategy_tenants) == 1 else None
         local.strategy_id = ",".join([str(item.strategy.id) for item in self.items])
+        local.strategy_tenant_id = strategy_tenant_id
         try:
             points = self.query_data(now_timestamp)
-            if getattr(local, "strategy_id", None):
-                delattr(local, "strategy_id")
-        except Exception as e:
-            if getattr(local, "strategy_id", None):
-                delattr(local, "strategy_id")
-            raise e
+        finally:
+            for field in ("strategy_id", "strategy_tenant_id"):
+                if hasattr(local, field):
+                    delattr(local, field)
 
         # 当点数大于阈值时，将数据拆分为多个批量任务
         point_total = len(points)
@@ -599,7 +605,10 @@ class AccessDataProcess(BaseAccessDataProcess):
                 until_timestamp = 0
 
         time_delay = settings.ACCESS_DATA_TIME_DELAY
-        if first_item.time_delay:
+        strict_delay = strict_kpi_access_delay(first_item.item_config)
+        if strict_delay is not None:
+            time_delay += strict_delay
+        elif first_item.time_delay:
             time_delay += first_item.time_delay
         elif (DataSourceLabel.BK_LOG_SEARCH, DataTypeLabel.LOG) in first_item.data_source_types:
             time_delay += 60

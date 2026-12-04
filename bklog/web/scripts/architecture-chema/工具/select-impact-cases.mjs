@@ -137,7 +137,7 @@ function modulesFromFile(file) {
 export function sceneOf(entryPath) {
   const entry = String(entryPath || '');
   if (entry.includes('/manage') || entry.startsWith('/template-manage')) return 'manage-log-collection';
-  if (entry.includes('/retrieve')) return 'retrieve-16176';
+  if (entry.includes('/retrieve')) return process.env.BKLOG_MOCK_SCENE || 'retrieve-default';
   return '';
 }
 

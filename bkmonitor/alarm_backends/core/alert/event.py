@@ -28,6 +28,9 @@ class Event:
     # 事件默认级别：轻微
     DEFAULT_SEVERITY = 3
 
+    # ES keyword 单个 term 的 UTF-8 字节上限，超过会导致整条事件写入失败
+    METRIC_MAX_BYTES = 32766
+
     FIELDS = (
         "id",
         "event_id",
@@ -105,8 +108,14 @@ class Event:
         if not metric:
             return []
         if isinstance(metric, str):
-            return [metric]
-        return metric
+            metric = [metric]
+        if not isinstance(metric, list | tuple):
+            return metric
+        # 超长 PromQL 等字符串按 UTF-8 字节截断，不切断多字节字符
+        return [
+            m.encode("utf-8")[: self.METRIC_MAX_BYTES].decode("utf-8", "ignore") if isinstance(m, str) else m
+            for m in metric
+        ]
 
     def _clean_data_type(self):
         data_type = self.data.get("data_type", "").lower()

@@ -19,11 +19,12 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_GLOBAL_SMOKE_DIR = '/data/workspace/GLOBAL_SMOKE/bklog-web';
+const DEFAULT_GLOBAL_SMOKE_DIR = path.join(os.tmpdir(), 'bklog-e2e-global-smoke');
 
 function readLaunchFile() {
   const file = process.env.BKLOG_E2E_LAUNCH_CONFIG
@@ -42,7 +43,21 @@ export function globalSmokeRoot() {
   return path.resolve(process.env.BKLOG_GLOBAL_SMOKE_DIR || config.globalSmokeDir || DEFAULT_GLOBAL_SMOKE_DIR);
 }
 
+function reservedCasesDir() {
+  if (!process.env.AAFE_E2E_MOCK_DIR) return '';
+  const localCases = path.resolve(HERE, '../../tests/ui-ai/cases');
+  if (!existsSync(localCases)) return '';
+  try {
+    const hasYaml = readdirSync(localCases).some((name) => name.endsWith('.yaml') || name.endsWith('.yml'));
+    return hasYaml ? localCases : '';
+  } catch {
+    return '';
+  }
+}
+
 export function casesDir() {
+  const reserved = reservedCasesDir();
+  if (reserved) return reserved;
   const { config } = readLaunchFile();
   return path.resolve(
     process.env.BKLOG_E2E_CASES_DIR || config.casesDir || path.join(globalSmokeRoot(), 'cases'),
@@ -66,7 +81,14 @@ function mockDirHasScenes(dir) {
       return false;
     }
   }
-  return existsSync(path.join(dir, 'config.json')) || existsSync(path.join(dir, 'retrieve-16176', 'manifest.json'));
+  if (existsSync(path.join(dir, 'config.json'))) return true;
+  try {
+    return readdirSync(dir, { withFileTypes: true }).some(
+      (entry) => entry.isDirectory() && existsSync(path.join(dir, entry.name, 'manifest.json')),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function mockSource() {

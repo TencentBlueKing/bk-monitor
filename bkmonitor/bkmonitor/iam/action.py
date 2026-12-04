@@ -193,6 +193,16 @@ class ActionEnum:
         version=1,
     )
 
+    USING_PROFILING_COLLECT_MCP = ActionMeta(
+        id="using_profiling_collect_mcp",
+        name=_("使用Profiling主动采集MCP"),
+        name_en="Using Profiling Collection MCP",
+        type="manage",
+        related_resource_types=[SPACE_RESOURCE],
+        related_actions=[USING_APM_MCP.id],
+        version=1,
+    )
+
     USING_OPERATION_MCP = ActionMeta(
         id="using_operation_mcp",
         name=_("使用运营数据MCP"),
@@ -200,6 +210,46 @@ class ActionEnum:
         type="view",
         related_resource_types=[SPACE_RESOURCE],
         related_actions=[VIEW_BUSINESS.id],
+        version=1,
+    )
+
+    USING_UPTIME_CHECK_MCP = ActionMeta(
+        id="using_uptime_check_mcp",
+        name=_("使用拨测查询MCP"),
+        name_en="Using Uptime Check Query MCP",
+        type="view",
+        related_resource_types=[SPACE_RESOURCE],
+        related_actions=[VIEW_BUSINESS.id],
+        version=1,
+    )
+
+    USING_UPTIME_CHECK_EDIT_MCP = ActionMeta(
+        id="using_uptime_check_edit_mcp",
+        name=_("使用拨测管理MCP"),
+        name_en="Using Uptime Check Edit MCP",
+        type="manage",
+        related_resource_types=[SPACE_RESOURCE],
+        related_actions=[USING_UPTIME_CHECK_MCP.id],
+        version=1,
+    )
+
+    USING_METRIC_COLLECTION_MCP = ActionMeta(
+        id="using_metric_collection_mcp",
+        name=_("使用指标采集查询MCP"),
+        name_en="Using Metric Collection Query MCP",
+        type="view",
+        related_resource_types=[SPACE_RESOURCE],
+        related_actions=[VIEW_BUSINESS.id],
+        version=1,
+    )
+
+    USING_METRIC_COLLECTION_EDIT_MCP = ActionMeta(
+        id="using_metric_collection_edit_mcp",
+        name=_("使用指标采集管理MCP"),
+        name_en="Using Metric Collection Edit MCP",
+        type="manage",
+        related_resource_types=[SPACE_RESOURCE],
+        related_actions=[USING_METRIC_COLLECTION_MCP.id],
         version=1,
     )
 

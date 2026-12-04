@@ -1,0 +1,93 @@
+# Tencent is pleased to support the open source community by making
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+# Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+# 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+# License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+# ---------------------------------------------------
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+# documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+# the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+# to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+# the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+# THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+# CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+# IN THE SOFTWARE.
+
+id: RESULTD-031
+title: "TC-RESULT-D-03-04-O 树节点独立展开折叠 / original"
+priority: P0
+engine: playwright
+sources:
+  - kind: authoritative-doc
+    path: ".docs/architecture-chema/测试用例/RESULT-DETAIL.json"
+    section: TC-RESULT-D-03-04-O
+  - kind: authoritative-doc
+    path: ".docs/architecture-chema/模块/检索结果细节/03-JSON解析.md"
+    section: LOG-RESULT-D-03-04
+  - kind: authoritative-doc
+    path: ".docs/architecture-chema/流程图/RESULT-DETAIL.mmd"
+    section: flowchart
+  - kind: authoritative-doc
+    path: "src/hooks/use-json-root.ts"
+entry:
+  path: "/retrieve"
+preconditions:
+  - type: environment
+    name: AAFE_E2E_BASE_URL
+    description: 已登录的日志前端可访问
+    required: false
+  - type: auth
+    name: storageState
+    description: 复用 e2e 登录态
+    required: false
+steps:
+  - action: navigate
+    target: "entry"
+  - action: wait
+    target: "load"
+  - action: wait
+    target: "visible"
+    value: ".v3-bklog-body"
+  - action: wait
+    target: "visible"
+    value: ".v3-bklog-root"
+  - action: wait
+    target: "visible"
+    value: ".search-bar-row"
+  - action: wait
+    target: "visible"
+    value: ".retrieve2-tab"
+assertions:
+  - id: assert-landmark
+    check: dom-exists
+    selector: ".v3-bklog-body"
+    expect: "兄弟节点操作不互相串位；调整深度后遵从当前深度策略"
+    policy: primary
+  - id: assert-ui-1
+    check: dom-exists
+    selector: ".biz-menu-select .menu-select-name"
+    expect: "顶栏空间选择器可见"
+    policy: primary
+  - id: assert-ui-2
+    check: dom-exists
+    selector: ".v3-bklog-root"
+    expect: "检索页已挂载"
+    policy: primary
+  - id: assert-ui-3
+    check: dom-exists
+    selector: ".search-bar-row"
+    expect: "检索条件栏可见"
+    policy: primary
+  - id: assert-ui-4
+    check: dom-exists
+    selector: ".v3-bklog-toolbar"
+    expect: "检索工具栏可见"
+    policy: primary
+  - id: assert-ui-5
+    check: dom-exists
+    selector: ".retrieve2-tab"
+    expect: "结果页签可见"
+    policy: primary

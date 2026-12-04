@@ -36,14 +36,16 @@ import {
   toAbsoluteUrl,
 } from './mock-base-url.mjs';
 import { listYamlCases } from './select-mock-cases.mjs';
-import { casesDir, mockSource } from '../e2e-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCH = path.resolve(HERE, '..');
 const WEB = path.resolve(ARCH, '../..');
 const DEFAULT_SCENE = 'manage-log-collection';
 const DEFAULT_STORAGE = path.join(WEB, '.aafe/e2e/auth/mcp-local.json');
-const DEFAULT_QUERY = { bizId: '5000140', spaceUid: 'bkcc__5000140' };
+const DEFAULT_QUERY = {
+  bizId: process.env.BKLOG_CAPTURE_BIZ_ID || '',
+  spaceUid: process.env.BKLOG_CAPTURE_SPACE_UID || '',
+};
 const API_PREFIXES = [
   '/api/',
   '/search/',
@@ -308,6 +310,9 @@ async function main() {
   if (!baseUrl && !args.url) {
     throw new Error('baseUrl missing: set --base-url, BKLOG_MOCK_BASE_URL, or mock/config.json');
   }
+  if (!args.url && (!DEFAULT_QUERY.bizId || !DEFAULT_QUERY.spaceUid)) {
+    throw new Error('target URL missing: pass --url or set BKLOG_CAPTURE_BIZ_ID and BKLOG_CAPTURE_SPACE_UID');
+  }
   const pageUrl =
     args.url ||
     toAbsoluteUrl(
@@ -320,7 +325,7 @@ async function main() {
     ? path.isAbsolute(args.outDir)
       ? args.outDir
       : path.resolve(WEB, args.outDir)
-    : path.join(mockSource(), DEFAULT_SCENE);
+    : path.join(ARCH, 'mock', DEFAULT_SCENE);
   const responsesDir = path.join(outDir, 'responses');
   const harPath = path.join(outDir, 'network.har');
   const storageState = path.isAbsolute(args.storageState)
@@ -329,7 +334,7 @@ async function main() {
 
   const allCases = await listYamlCases();
   const plans = collectEntryPlans(allCases);
-  if (!plans.length) throw new Error(`no manage cases found under ${casesDir()}`);
+  if (!plans.length) throw new Error('no manage cases found under .docs/architecture-chema/cases');
 
   const token = process.env.BKLOG_CAPTURE_TOKEN || '';
   const contextOptions = {
@@ -447,7 +452,7 @@ async function main() {
         api: '/api/v1/meta/mine/',
       },
       coverage: {
-        caseDir: casesDir(),
+        caseDir: '.docs/architecture-chema/cases',
         cases: plans.reduce((sum, item) => sum + item.caseIds.length, 0),
         entries: pageVisits.length,
         pages: pageVisits,

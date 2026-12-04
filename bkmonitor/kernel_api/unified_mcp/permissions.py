@@ -234,15 +234,18 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
     if target_kind in {"alert", "strategy"}:
         _validate_alert_target(spec, bk_biz_id, context)
     elif target_kind == "time_series_table" and spec.get("target_arg") in context:
-        from kernel_api.resource.metrics import ensure_sql_reads_declared_table, ensure_time_series_table_belongs_to_biz
+        from kernel_api.resource.metrics import ensure_time_series_table_belongs_to_biz
 
-        ensure_time_series_table_belongs_to_biz(
-            bk_biz_id,
-            context[spec["target_arg"]],
-            allow_platform=tool.name != "execute_sql_query",
+        ensure_time_series_table_belongs_to_biz(bk_biz_id, context[spec["target_arg"]])
+    elif target_kind == "bkbase_result_table" and spec.get("target_arg") in context:
+        from kernel_api.resource.metrics import (
+            ensure_bkbase_result_table_belongs_to_biz,
+            ensure_sql_reads_declared_table,
         )
-        if tool.name == "execute_sql_query" and "sql" in context:
+
+        if "sql" in context:
             ensure_sql_reads_declared_table(context["sql"], context[spec["target_arg"]])
+        ensure_bkbase_result_table_belongs_to_biz(bk_biz_id, context[spec["target_arg"]])
     elif target_kind == "event_table" and spec.get("target_arg") in context:
         if "data_source_label" in context and "data_type_label" in context:
             from kernel_api.unified_mcp.dispatcher import _ensure_event_table_belongs_to_biz
@@ -263,6 +266,10 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
                 if table in {str(item.get("id")) for item in events if isinstance(item, dict)}:
                     return
             raise PermissionDenied("The event table does not belong to the requested business.")
+    elif target_kind in {"active_profiling_plan", "active_profiling_execution", "active_profiling_hosts"}:
+        from kernel_api.resource.apm import ensure_active_profiling_target_belongs_to_biz
+
+        ensure_active_profiling_target_belongs_to_biz(target_kind, bk_biz_id, context)
 
 
 def _principal(request, bk_biz_id=None):
@@ -658,6 +665,16 @@ def execute_native_tool(tool: ToolDefinition, tool_args: dict, request):
         raise
 
 
+def normalize_biz_id_arg(args):
+    """Unified 公共 Schema 中 bk_biz_id 为字符串，standalone 工具的网关 Schema 与多数客户端传整数；
+    执行前把整数转为字符串，原生权限与旧 MCP 权限两条执行路径共用。
+    只转换整数：bool、None、浮点数与容器原样保留，由 JSON Schema 直接给出准确的类型错误。"""
+    value = args.get("bk_biz_id")
+    if isinstance(value, int) and not isinstance(value, bool):
+        args["bk_biz_id"] = str(value)
+    return args
+
+
 def _execute_native_tool(tool, tool_args, request):
     """校验请求契约、权限和资源范围后调用共享 dispatcher。"""
     if not tool.native_permission:
@@ -676,8 +693,7 @@ def _execute_native_tool(tool, tool_args, request):
     args = dict(tool_args)
     if INTERNAL_FIELDS.intersection(args):
         raise ValidationError("MCP identity and permission fields are server-owned.")
-    if "bk_biz_id" in args and not isinstance(args["bk_biz_id"], bool):
-        args["bk_biz_id"] = str(args["bk_biz_id"])
+    normalize_biz_id_arg(args)
     # standalone 历史告警 Schema 需要 bk_biz_ids；这里只接受与 bk_biz_id 相同的单业务，
     # 随后仍由共享 dispatcher 重新派生，调用方不能扩大业务范围。
     if "bk_biz_ids" in tool.backend_derived_fields and "bk_biz_ids" in args:

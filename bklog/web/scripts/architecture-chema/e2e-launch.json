@@ -1,11 +1,11 @@
 {
-  "globalSmokeDir": "/data/workspace/GLOBAL_SMOKE/bklog-web",
-  "casesDir": "/data/workspace/GLOBAL_SMOKE/bklog-web/cases",
-  "caseDocsDir": "/data/workspace/GLOBAL_SMOKE/bklog-web/测试用例",
-  "mockSource": "/data/workspace/GLOBAL_SMOKE/bklog-web/mock",
-  "defaultScene": "retrieve-16176",
+  "globalSmokeDir": "",
+  "casesDir": "",
+  "caseDocsDir": "",
+  "mockSource": "",
+  "defaultScene": "retrieve-default",
   "task": {
-    "id": "retrieve-16176-e2e",
+    "id": "retrieve-default-e2e",
     "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
     "priority": ["P0"],
     "includeDetail": false,
@@ -13,14 +13,24 @@
     "excludeIds": ["APP-002"]
   },
   "scenes": {
-    "retrieve-16176": {
+    "retrieve-default": {
       "task": {
-        "id": "retrieve-16176-e2e",
+        "id": "retrieve-default-e2e",
         "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
         "priority": ["P0"],
         "includeDetail": false,
         "entryIncludes": "/retrieve",
         "excludeIds": ["APP-002"]
+      }
+    },
+    "collect-bkdata-select-dialog": {
+      "task": {
+        "id": "collect-bkdata-select-dialog",
+        "modules": ["BKDATA"],
+        "priority": [],
+        "includeDetail": true,
+        "entryIncludes": ["/manage/log-collection"],
+        "scene": "collect-bkdata-select-dialog"
       }
     },
     "manage-log-collection": {

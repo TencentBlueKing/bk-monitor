@@ -36,14 +36,16 @@ import {
   rewriteOriginText,
   toAbsoluteUrl,
 } from './mock-base-url.mjs';
-import { mockSource } from '../e2e-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCH = path.resolve(HERE, '..');
 const WEB = path.resolve(ARCH, '../..');
 const DEFAULT_ENTRY = {
-  path: '/retrieve/16176',
-  query: { spaceUid: 'bkcc__5000140', bizId: '5000140' },
+  path: process.env.BKLOG_CAPTURE_INDEX_SET_ID ? `/retrieve/${process.env.BKLOG_CAPTURE_INDEX_SET_ID}` : '',
+  query: {
+    ...(process.env.BKLOG_CAPTURE_SPACE_UID ? { spaceUid: process.env.BKLOG_CAPTURE_SPACE_UID } : {}),
+    ...(process.env.BKLOG_CAPTURE_BIZ_ID ? { bizId: process.env.BKLOG_CAPTURE_BIZ_ID } : {}),
+  },
 };
 const DEFAULT_STORAGE = path.join(WEB, '.aafe/e2e/auth/mcp-local.json');
 const API_PREFIXES = [
@@ -134,7 +136,7 @@ function sceneId(entry) {
 
 function resolveOutDir(cliOut, entry) {
   if (cliOut) return path.isAbsolute(cliOut) ? cliOut : path.resolve(WEB, cliOut);
-  return path.join(mockSource(), sceneId(entry));
+  return path.join(ARCH, 'mock', sceneId(entry));
 }
 
 function isApiRequest(url, resourceType) {
@@ -270,6 +272,9 @@ async function main() {
   const baseUrl = resolveBaseUrl({ cliBaseUrl: args.baseUrl, config: mockConfig });
   if (!baseUrl && !args.url) {
     throw new Error('baseUrl missing: set --base-url, BKLOG_MOCK_BASE_URL, or mock/config.json');
+  }
+  if (!args.url && !DEFAULT_ENTRY.path) {
+    throw new Error('target URL missing: pass --url or set BKLOG_CAPTURE_INDEX_SET_ID / BKLOG_CAPTURE_SPACE_UID / BKLOG_CAPTURE_BIZ_ID');
   }
   const pageUrl = args.url || toAbsoluteUrl(buildEntryUrl(DEFAULT_ENTRY, baseUrl, 'relative'), baseUrl);
   const entry = parseEntry(pageUrl);

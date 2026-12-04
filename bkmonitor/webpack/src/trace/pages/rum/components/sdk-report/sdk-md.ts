@@ -32,7 +32,7 @@ export const OT_MD = `# @blueking/rum-web
 ### npm
 
 \`\`\`bash
-npm install --save-exact @blueking/rum-web@0.1.1
+npm install --save-exact @blueking/rum-web@0.1.5
 \`\`\`
 
 \`\`\`javascript
@@ -52,7 +52,7 @@ const rum = new BkRumWeb({
 使用 script 标签接入时，可直接通过全局构造函数初始化。
 
 \`\`\`html
-<script src="https://unpkg.com/@blueking/rum-web@0.1.1/dist/bk-rum-web.global.js"></script>
+<script src="https://unpkg.com/@blueking/rum-web@0.1.5/dist/bk-rum-web.global.js"></script>
 <script>
   const rum = new window.BkRumWeb({
     application: { name: 'your-app', environment: 'production', version: '1.0.0' },
