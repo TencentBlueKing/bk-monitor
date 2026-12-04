@@ -33,6 +33,7 @@ def get_quix_config() -> dict:
     读取 MINI_CLUSTERING_CONFIG 开关 feature_config 中的 bkbase_quix 配置，结构：
     {
         "profile": "...",               # BKFara 部署方登记的聚类任务 Profile 名称
+        "runtime_cluster": {...},         # 已分配到普通集群的任务首次开启聚类时使用
         "max_message_bytes": 1048576,     # 可选
         "result_modes": {"42": "append"}, # 可选，按索引集选择独立表；仅首次开启读取
     }
