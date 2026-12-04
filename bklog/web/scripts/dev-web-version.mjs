@@ -27,7 +27,7 @@ import { assembleWebIndex } from './assemble-web-index.mjs';
 
 const require = createRequire(import.meta.url);
 const { createProxyMiddleware } = require('http-proxy-middleware');
-const { loadLocalEnv } = require('../dev-env.js');
+const { loadLocalEnv, devHost } = require('../dev-env.js');
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(scriptDir, '..');
@@ -187,7 +187,7 @@ createServer((req, res) => {
   });
   res.end(readFileSync(file));
 }).listen(port, '0.0.0.0', () => {
-  const base = `http://appdev.woa.com:${port}`;
+  const base = `http://${devHost()}:${port}`;
   console.log(`[dev-web-version] serving ${distRoot}`);
   console.log(`[dev-web-version] env via /api/v1/meta/index_html_environment/ → ${localSettings.devProxyUrl || '(no proxy)'}`);
   console.log(`[dev-web-version] ${base}/?RUN_WEB_VERSION=V3`);

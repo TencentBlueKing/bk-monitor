@@ -58,6 +58,24 @@ function csrfFromCookie(cookie: string) {
   }
 }
 
+function extractCookieValue(cookie: string, name: string) {
+  const matched = cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`, 'i'));
+  return matched?.[1]?.trim() || '';
+}
+
+export function mergeDevProxyCookie(baseCookie: string, reqCookie?: string) {
+  const requestLanguage = reqCookie ? extractCookieValue(reqCookie, 'blueking_language') : '';
+  const baseLanguage = extractCookieValue(baseCookie, 'blueking_language');
+  const language = requestLanguage || baseLanguage || 'zh-cn';
+  const sourceCookie = baseCookie || reqCookie || '';
+  const filteredParts = sourceCookie
+    .split(';')
+    .map(part => part.trim())
+    .filter(part => part && !/^blueking_language=/i.test(part));
+  filteredParts.push(`blueking_language=${language}`);
+  return filteredParts.join('; ');
+}
+
 function loadLocalSettings() {
   if (!existsSync(settingsFile)) {
     console.warn('[web-v3] 未找到 packages/web-v2/local.settings.js，将按 .env.local 与 .cookie 代理 /api。');
@@ -161,10 +179,19 @@ function captureDevCookie() {
 }
 
 function configureDevProxy(proxyServer: { on: (event: string, listener: (...args: any[]) => void) => void }) {
-  proxyServer.on('proxyReq', (proxyReq: { setHeader: (name: string, value: string) => void }) => {
-    if (liveCookie) proxyReq.setHeader('Cookie', liveCookie);
-    if (liveCsrfToken) proxyReq.setHeader('X-CSRFToken', liveCsrfToken);
-  });
+  proxyServer.on(
+    'proxyReq',
+    (
+      proxyReq: { setHeader: (name: string, value: string) => void },
+      req?: { headers?: { cookie?: string | string[] } },
+    ) => {
+      const incomingCookie = Array.isArray(req?.headers?.cookie) ? req.headers.cookie.join('; ') : req?.headers?.cookie;
+      if (liveCookie || incomingCookie) {
+        proxyReq.setHeader('Cookie', mergeDevProxyCookie(liveCookie, incomingCookie));
+      }
+      if (liveCsrfToken) proxyReq.setHeader('X-CSRFToken', liveCsrfToken);
+    },
+  );
   proxyServer.on('proxyRes', (proxyRes: { statusCode?: number; headers: Record<string, string | string[] | undefined> }) => {
     const location = proxyRes.headers.location;
     const target = Array.isArray(location) ? location[0] : location || '';

@@ -26,7 +26,10 @@
 import { getPlatformConfig, setShortcutIcon, setDocumentTitle } from '@blueking/platform-config';
 import { Action, Mutation, getModule, Module, VuexModule } from 'vuex-module-decorators';
 
+import { join } from '@/global/utils/path';
 import store from '@/store';
+
+import { isPlatformConfigRecord, pickDocumentTitleI18n, pickShortcutIcon } from './platform-config-guard';
 
 interface II18nData {
   name: string;
@@ -63,16 +66,20 @@ class PlatformConfigStore extends VuexModule {
     let configPromise: any;
     const bkRepoUrl = window.BK_SHARED_RES_URL;
     if (bkRepoUrl) {
-      const repoUrl = bkRepoUrl.endsWith('/') ? bkRepoUrl : `${bkRepoUrl}/`;
-      configPromise = getPlatformConfig(`${repoUrl}/bk_log_search/base.js`, initialConfig);
-    } else {
-      configPromise = getPlatformConfig(initialConfig);
+      configPromise = getPlatformConfig(join(bkRepoUrl, 'bk_log_search/base.js'), initialConfig);
+      const configData = await configPromise;
+      const favicon = pickShortcutIcon(configData);
+      if (favicon) {
+        setShortcutIcon(favicon);
+      }
+      const titleI18n = pickDocumentTitleI18n(configData);
+      if (titleI18n) {
+        setDocumentTitle(titleI18n);
+      }
+      if (isPlatformConfigRecord(configData)) {
+        this.updatePlatformConfig(configData as IPlatformConfig);
+      }
     }
-
-    const configData = await configPromise;
-    setShortcutIcon(configData.favicon);
-    setDocumentTitle(configData.i18n);
-    this.updatePlatformConfig(configData);
   }
 }
 

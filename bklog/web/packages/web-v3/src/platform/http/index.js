@@ -67,9 +67,9 @@ export const axiosInstance = axios.create({
  */
 axiosInstance.interceptors.request.use(
   config => {
-    if (!/^(https|http)?:\/\//.test(config.url)) {
-      // const prefix = config.url.indexOf('?') === -1 ? '?' : '&';
-      // config.url = config.url;
+    const isRelativeUrl = !/^(https?:)?\/\//.test(config.url || '');
+    if (isRelativeUrl && !config.headers['X-Bk-Language-Code']) {
+      config.headers['X-Bk-Language-Code'] = i18n.getLocale();
     }
     // 平台级索引集的所有检索子接口都需要请求空间，统一通过 header 传递
     if (useApplicationStore().spaceUid) {

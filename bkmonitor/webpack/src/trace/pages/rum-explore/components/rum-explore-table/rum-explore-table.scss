@@ -69,6 +69,12 @@
 
   .explore-col.is-align-right {
     justify-content: flex-end;
+
+    /* 表头排序触发器占位 23px（图标 12px + 间距），数值预留同等留白后与标题文字末尾共线 */
+    &.is-align-with-title {
+      box-sizing: border-box;
+      padding-right: 23px;
+    }
   }
 
   /* 提高复合列覆盖的优先级，让多行布局独立于通用列样式的加载顺序。 */

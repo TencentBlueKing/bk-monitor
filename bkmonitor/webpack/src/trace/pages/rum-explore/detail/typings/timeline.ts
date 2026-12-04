@@ -71,13 +71,18 @@ export interface IRumTimelineRecord {
 
 /** timeline 接口返回结构 */
 export interface IRumTimelineResponse {
-  /** 耗时（微秒） */
+  /** 耗时（毫秒） */
   duration: number;
-  /** 结束时间（微秒），未结束时为 null */
+  /**
+   * 结束时间（毫秒）：status 为 active / expired 时返回的是观测截止时间，
+   * 仅 status 为 ended 时才是会话/View 的真实结束时间；无数据时为 null
+   */
   end_time: null | number;
   records: IRumTimelineRecord[];
-  /** 开始时间（微秒），缺失时为 null */
+  /** 开始时间（毫秒），缺失时为 null */
   start_time: null | number;
+  /** 会话/View 状态：active 进行中，expired 观测窗口已截止，ended 已结束 */
+  status: 'active' | 'ended' | 'expired';
   tree: IRumTimelineNode[];
 }
 

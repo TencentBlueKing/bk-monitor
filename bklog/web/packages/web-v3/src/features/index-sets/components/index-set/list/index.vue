@@ -149,7 +149,7 @@
       >
         <template #default="props">
           <index-set-label-select
-            :label.sync="props.row.tags"
+            v-model:label="props.row.tags"
             :row-data="props.row"
             :select-label-list="selectLabelList"
             @refresh-label-list="initLabelSelectList"

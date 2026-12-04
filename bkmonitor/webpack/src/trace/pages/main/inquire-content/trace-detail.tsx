@@ -58,6 +58,7 @@ import { formatDuration } from '../../../components/trace-view/utils/date';
 import FlameGraphV2 from '../../../plugins/charts/flame-graph-v2/flame-graph';
 import TopoSpanList from '../../../plugins/charts/span-list/topo-span-list';
 import { useSpanDetailQueryStore } from '../../../store/modules/span-detail-query';
+import { getAppLink } from '../../../utils/app-link';
 import { toUnixMilliseconds } from '../../../utils/date';
 import TraceLlmObservation from './llm-observation';
 import { useLlmObservation } from './llm-observation/hooks/use-llm-observation';
@@ -981,7 +982,7 @@ export default defineComponent({
 
     // 跳转应用配置
     const handleConfigQuickJump = () => {
-      const url = location.href.replace(location.hash, `#/apm/application/config/${props.appName}`);
+      const url = getAppLink(`#/apm/application/config/${props.appName}`);
       window.open(url, '_blank');
     };
     watch(panelPreference.panel, panel => {

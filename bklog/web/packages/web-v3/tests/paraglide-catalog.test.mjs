@@ -66,3 +66,36 @@ test('V3 package installation excludes the old translation engine, including SDK
   }
   assert.doesNotMatch(readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8'), /vue-i18n|@intlify\//);
 });
+
+test('internal HTTP transports send X-Bk-Language-Code and dev proxy merges blueking_language cookie', async () => {
+  const httpSource = readFileSync(new URL('../src/platform/http/index.js', import.meta.url), 'utf8');
+  const requestSource = readFileSync(new URL('../src/platform/request/index.ts', import.meta.url), 'utf8');
+  const viteBaseSource = readFileSync(new URL('../vite.base.config.ts', import.meta.url), 'utf8');
+
+  assert.match(httpSource, /config\.headers\['X-Bk-Language-Code'\]\s*=\s*i18n\.getLocale\(\)/);
+  assert.match(requestSource, /headers\['X-Bk-Language-Code'\]\s*=\s*i18n\.getLocale\(\)/);
+  assert.match(viteBaseSource, /export function mergeDevProxyCookie\(/);
+  assert.match(viteBaseSource, /proxyReq\.setHeader\('Cookie', mergeDevProxyCookie\(liveCookie, incomingCookie\)\)/);
+
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const { mergeDevProxyCookie } = await import('../vite.base.config.ts');
+    assert.equal(mergeDevProxyCookie('session=synthetic_a', ''), 'session=synthetic_a; blueking_language=zh-cn');
+    assert.equal(
+      mergeDevProxyCookie('session=synthetic_a', 'blueking_language=en; theme=light'),
+      'session=synthetic_a; blueking_language=en',
+    );
+    assert.equal(
+      mergeDevProxyCookie('session=synthetic_a; blueking_language=en', ''),
+      'session=synthetic_a; blueking_language=en',
+    );
+    assert.equal(
+      mergeDevProxyCookie('session=synthetic_a; blueking_language=en', 'blueking_language=zh-cn'),
+      'session=synthetic_a; blueking_language=zh-cn',
+    );
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
+});

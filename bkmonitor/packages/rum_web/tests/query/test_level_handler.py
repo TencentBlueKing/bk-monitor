@@ -311,6 +311,44 @@ class TestSpanLevelHandlerMethods:
         datapoints = result["series"][0]["datapoints"]
         assert len(datapoints) == 9, "高基数 double 应生成 9 个区间，而非单个 [0, 1) 区间"
 
+    @pytest.mark.parametrize("distinct_count", [None, 1])
+    @pytest.mark.parametrize("field_name", ["attributes.resource.size", "elapsed_time"])
+    def test_field_statistics_graph_range_field_always_uses_intervals(self, handler, field_name, distinct_count):
+        field = {"field_name": field_name, "field_type": "long", "values": [100, 100, distinct_count, 15]}
+        with (
+            patch.object(handler.query, "query_field_topk") as mock_topk,
+            patch.object(handler.query, "query_field_aggregated_value", return_value=1),
+        ):
+            result = handler.field_statistics_graph(start_time=1000, end_time=2000, field=field)
+
+        mock_topk.assert_not_called()
+        assert result["series"][0]["datapoints"] == [[1, "100-101"]]
+
+    def test_field_statistics_graph_byte_buckets_cover_large_maximum(self, handler):
+        max_value = 8 * 1024**5 + 1
+        field = {"field_name": "attributes.resource.size", "field_type": "long", "values": [0, max_value, None, 15]}
+
+        with patch.object(handler, "_calculate_interval_buckets", return_value=[]) as calculate_buckets:
+            handler.field_statistics_graph(start_time=1000, end_time=2000, field=field)
+
+        intervals = calculate_buckets.call_args.args[-1]
+        assert intervals[-1][1] > max_value
+
+    def test_field_statistics_info_range_field_merges_caller_exclusions(self, handler):
+        field = {"field_name": "attributes.view.custom_timings.checkout_ready", "field_type": "double"}
+        exclude_property = ["avg"]
+        bounds = {"min": 10.125, "max": 10.1269}
+        with patch.object(
+            handler.query, "query_field_aggregated_value", side_effect=lambda *args: bounds[args[3]]
+        ) as aggregate:
+            result = handler.field_statistics_info(
+                start_time=1000, end_time=2000, field=field, extra_config={"exclude_property": exclude_property}
+            )
+
+        assert result == {"value_analysis": bounds}
+        assert sorted(call.args[3] for call in aggregate.call_args_list) == ["max", "min"]
+        assert exclude_property == ["avg"]
+
     def test_calculate_double_intervals_precision(self, handler):
         """double 区间计算应生成约 interval_num 个小数区间，精度不丢失"""
 

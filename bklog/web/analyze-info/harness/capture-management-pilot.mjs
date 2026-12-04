@@ -38,7 +38,7 @@ import {runManagementMenuPilot} from './management-menu-pilot.mjs';
 const require = createRequire(new URL('../../packages/web-v3/package.json', import.meta.url));
 const {chromium} = require('@playwright/test');
 const target = process.argv[2];
-if (!target || new URL(target).hostname !== 'appdev.woa.com') throw new Error('DEV_HOST_REQUIRED');
+if (!target || new URL(target).hostname !== (process.env.BKLOG_DEV_HOST || 'localhost')) throw new Error('DEV_HOST_REQUIRED');
 const scenario = JSON.parse(readFileSync(localArtifactUrl(process.env.BKLOG_NAV_CLUSTER_PREVIEW === '1' ? 'scenarios/management-nav-cluster-read.json' : 'scenarios/management-menu-cancel.json'), 'utf8'));
 const graph = JSON.parse(readFileSync(localArtifactUrl('source/entry-graph.json'), 'utf8'));
 const rules = bindTargetContracts(JSON.parse(readFileSync(new URL('../spec/read-policy.json', import.meta.url), 'utf8')).rules, target);

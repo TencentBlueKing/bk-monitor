@@ -93,5 +93,7 @@ declare global {
   interface WorkerGlobalScope {
     scheduler?: Scheduler;
   }
+
+  const __BKLOG_DEV_UNLOCK_MANAGE_MENUS__: boolean;
 }
 

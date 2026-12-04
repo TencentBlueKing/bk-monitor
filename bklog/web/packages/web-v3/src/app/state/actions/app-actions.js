@@ -6,6 +6,8 @@
 import { ServicesInstance } from '@/platform/services';
 
 import { storeCacheService } from '@/platform/persistence/index';
+import i18n from '@/platform/i18n/i18n';
+import { unlockDevManageMenuTree } from '@/features/management/manage/dev-unlock-manage-menus';
 
 import { formatTimeZoneString } from '@/shared/global/utils/time';
 import { isSceneRetrieve } from '../helper.ts';
@@ -108,6 +110,7 @@ export function requestMenuListAction(application, spaceUid) {
       const menuList = replaceMenuId(rawMenu);
 
       mergeMenuWithDefaultConfig(menuList, routeMap, deepUpdateMenu);
+      unlockDevManageMenuTree(menuList, (key) => i18n.t(key));
 
       application.updateState({ topMenu: menuList });
       application.updateState({ menuProject: rawMenu });

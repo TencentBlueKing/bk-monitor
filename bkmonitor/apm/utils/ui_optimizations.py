@@ -34,22 +34,29 @@ class HistogramNiceNumberGenerator:
         max_value: int,
         num_buckets: int,
         min_bucket_size: int = 1,
+        *,
+        bucket_sizes: tuple[int, ...] | None = None,
     ) -> tuple[int, int, int, int]:
         """重新计算左边界，右边界，桶大小和桶数量"""
 
         if min_value == max_value:
             return min_value, max_value + min_bucket_size, min_bucket_size, 1
 
+        histogram_bucket_sizes = bucket_sizes or cls._HISTOGRAM_BUCKET_SIZES
         target_size = (max_value - min_value) / num_buckets
-        bucket_size_index = bisect.bisect_left(cls._HISTOGRAM_BUCKET_SIZES, target_size)
-        bucket_size_index = bucket_size_index if bucket_size_index != len(cls._HISTOGRAM_BUCKET_SIZES) else -1
-        histogram_bucket_size = cls._HISTOGRAM_BUCKET_SIZES[bucket_size_index]
+        bucket_size_index = bisect.bisect_left(histogram_bucket_sizes, target_size)
+        bucket_size_index = bucket_size_index if bucket_size_index != len(histogram_bucket_sizes) else -1
+        histogram_bucket_size = histogram_bucket_sizes[bucket_size_index]
 
         bucket_size = int(max(histogram_bucket_size, min_bucket_size))
-        left_x = math.floor(min_value / bucket_size) * bucket_size
-        right_x = math.ceil(max_value / bucket_size) * bucket_size
-        if right_x == max_value:
-            right_x += bucket_size
+        if isinstance(min_value, int) and isinstance(max_value, int):
+            left_x = (min_value // bucket_size) * bucket_size
+            right_x = (max_value // bucket_size + 1) * bucket_size
+        else:
+            left_x = math.floor(min_value / bucket_size) * bucket_size
+            right_x = math.ceil(max_value / bucket_size) * bucket_size
+            if right_x == max_value:
+                right_x += bucket_size
         num_buckets = int((right_x - left_x) // bucket_size)
 
         return left_x, right_x, bucket_size, num_buckets

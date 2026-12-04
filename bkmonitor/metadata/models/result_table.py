@@ -1657,9 +1657,15 @@ class ResultTable(models.Model):
             # 目前rt的option存在清洗和查询两类option，清洗的option需要清理，查询的option需要保留。
             # 目前在option配置的时候并没有标记option的类型，因此只能通过名单的方式进行管理
             # TODO: 后续需要优化option的配置方式，增加option的类型标记
+            preserved_options = set(ResultTableOption.QUERY_OPTION_NAME_LIST) - set(option)
+            # 聚类接管状态由 metadata 管理。普通清洗保存期间也必须保留。
+            preserved_options.add(ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP)
+            option = {
+                key: value for key, value in option.items() if key != ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+            }
             result_table_option_ids = (
                 ResultTableOption.objects.filter(table_id=self.table_id, bk_tenant_id=self.bk_tenant_id)
-                .exclude(name__in=list(set(ResultTableOption.QUERY_OPTION_NAME_LIST) - set(option.keys())))
+                .exclude(name__in=preserved_options)
                 .values_list("id", flat=True)
             )
             self.raw_delete(result_table_option_ids)
@@ -3285,6 +3291,7 @@ class ResultTableOption(OptionBase):
     OPTION_ENABLE_V4_EVENT_GROUP_DATA_LINK = "enable_v4_event_group_data_link"
     OPTION_ENABLE_V4_LOG_DATA_LINK = "enable_log_v4_data_link"
     OPTION_V4_LOG_DATA_LINK = "log_v4_data_link"
+    OPTION_TRANSFER_TAKEOVER_GROUP = "log_clustering_transfer_takeover_group"
     OPTION_ENABLE_PLUGIN_V4_DATA_LINK = "enable_plugin_v4_data_link"
     OPTION_ENABLE_DATA_LINK_COMPONENT_REUSE = "enable_data_link_component_reuse"
     OPTION_GRAPH_RELATION_V4_DATA_LINK = "graph_relation_v4_data_link"

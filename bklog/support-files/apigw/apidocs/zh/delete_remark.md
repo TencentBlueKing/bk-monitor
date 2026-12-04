@@ -8,22 +8,26 @@
 
 以下两种鉴权方式二选一，不得混用。鉴权信息通过请求头 `X-Bkapi-Authorization` 传递，取值为对应字段构成的 JSON 字符串。
 
+两种方式都应通过 `X-Bk-Tenant-Id` 传入凭据所代表的用户所属租户 ID。全租户应用必须显式传入。已通过应用认证的单租户应用省略时，网关会用应用租户补齐，补齐后的值也必须与用户租户一致。
+
 | 鉴权方式 | 参数名称 | 参数类型 | 必须 | 参数说明 |
 | --- | --- | --- | --- | --- |
-| 应用凭据 + 用户登录态 | app_code | string | 是 | 蓝鲸应用 ID |
-| 应用凭据 + 用户登录态 | app_secret | string | 是 | 蓝鲸应用秘钥 |
+| 应用凭据 + 用户登录态 | bk_app_code | string | 是 | 蓝鲸应用 ID |
+| 应用凭据 + 用户登录态 | bk_app_secret | string | 是 | 蓝鲸应用秘钥 |
 | 应用凭据 + 用户登录态 | bk_token | string | 是 | 蓝鲸用户登录态 Token，用于校验用户身份 |
 | Access Token | access_token | string | 是 | 同时包含应用和用户身份的 Access Token，必须单独使用 |
 
 应用凭据 + 用户登录态方式：
 
 ```http
+X-Bk-Tenant-Id: your-user-tenant-id
 X-Bkapi-Authorization: {"bk_app_code":"your app code","bk_app_secret":"your app secret","bk_token":"your user token"}
 ```
 
 Access Token 方式：
 
 ```http
+X-Bk-Tenant-Id: your-user-tenant-id
 X-Bkapi-Authorization: {"access_token":"your access token"}
 ```
 
@@ -53,6 +57,7 @@ import requests
 
 url = "https://example.com/pattern/1001/delete_remark/"
 headers = {
+    "X-Bk-Tenant-Id": "your-user-tenant-id",
     "X-Bkapi-Authorization": json.dumps({
         "bk_app_code": "your app code",
         "bk_app_secret": "your app secret",

@@ -112,7 +112,7 @@ export default defineComponent({
     const hasFilter = computed(() => {
       return !!(
         queryParams.value.keyword ||
-        queryParams.value.status ||
+        queryParams.value.status !== undefined ||
         queryParams.value.scene ||
         queryParams.value.created_by
       );

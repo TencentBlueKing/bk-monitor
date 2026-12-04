@@ -645,7 +645,12 @@ class APMServiceTarget(DefaultTarget):
         ]
 
     def list_related_apm_targets(self) -> list[dict[str, Any]]:
-        app_name, service_name = APMTargetType.parse_target(self._alert.event.target)
+        try:
+            app_name, service_name = APMTargetType.parse_target(self._alert.event.target or "")
+        except ValueError:
+            return []
+        if not app_name or not service_name:
+            return []
         return [{"app_name": app_name, "service_name": service_name}]
 
     def list_related_host_targets(self) -> list[dict[str, Any]]:

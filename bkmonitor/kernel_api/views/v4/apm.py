@@ -7,16 +7,31 @@ from apm_web.metric.views import MetricViewSet
 from apm_web.profile.views import ProfileQueryViewSet
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from kernel_api.resource.apm import (
+    ExportActiveProfilingResultResource,
     ExportProfilePprofResource,
+    CancelActiveProfilingResource,
+    CreateActiveProfilingPlanResource,
+    DeleteActiveProfilingPlanResource,
+    GetActiveProfilingConfigResource,
+    GetActiveProfilingExecutionResource,
     GetApmSearchFiltersResource,
     GetProfileApplicationServiceResource,
     GetProfileLabelResource,
     GetProfileTypeResource,
+    ListActiveProfilingPlansResource,
     ListApmApplicationResource,
     ListApmSpanResource,
+    PreviewActiveProfilingProcessesResource,
+    QueryActiveProfilingResultResource,
     QueryApmSpanDetailResource,
     QueryApmTraceDetailResource,
     QueryGraphProfileResource,
+    SearchActiveProfilingExecutionsResource,
+    SearchActiveProfilingHostExecutionsResource,
+    StartActiveProfilingResource,
+    SwitchActiveProfilingPlanResource,
+    UpdateActiveProfilingExecutionNameResource,
+    UpdateActiveProfilingPlanResource,
 )
 
 
@@ -77,4 +92,24 @@ class ApmMcpViewSet(ResourceViewSet):
         ResourceRoute("POST", GetProfileLabelResource, endpoint="get_profile_label"),
         ResourceRoute("POST", QueryGraphProfileResource, endpoint="query_graph_profile"),
         ResourceRoute("POST", ExportProfilePprofResource, endpoint="export_profile_pprof"),
+        # ---- Profiling 主动采集子工作流：端点名与 MCP 工具名一致 ----
+        ResourceRoute("POST", GetActiveProfilingConfigResource, endpoint="get_active_profiling_config"),
+        ResourceRoute("POST", ListActiveProfilingPlansResource, endpoint="list_active_profiling_plans"),
+        ResourceRoute("POST", SearchActiveProfilingExecutionsResource, endpoint="search_active_profiling_executions"),
+        ResourceRoute(
+            "POST", SearchActiveProfilingHostExecutionsResource, endpoint="search_active_profiling_host_executions"
+        ),
+        ResourceRoute("POST", GetActiveProfilingExecutionResource, endpoint="get_active_profiling_execution"),
+        ResourceRoute("POST", QueryActiveProfilingResultResource, endpoint="query_active_profiling_result"),
+        ResourceRoute("POST", ExportActiveProfilingResultResource, endpoint="export_active_profiling_result"),
+        ResourceRoute("POST", PreviewActiveProfilingProcessesResource, endpoint="preview_active_profiling_processes"),
+        ResourceRoute("POST", StartActiveProfilingResource, endpoint="start_active_profiling"),
+        ResourceRoute("POST", CreateActiveProfilingPlanResource, endpoint="create_active_profiling_plan"),
+        ResourceRoute("POST", UpdateActiveProfilingPlanResource, endpoint="update_active_profiling_plan"),
+        ResourceRoute("POST", SwitchActiveProfilingPlanResource, endpoint="switch_active_profiling_plan"),
+        ResourceRoute("POST", DeleteActiveProfilingPlanResource, endpoint="delete_active_profiling_plan"),
+        ResourceRoute("POST", CancelActiveProfilingResource, endpoint="cancel_active_profiling"),
+        ResourceRoute(
+            "POST", UpdateActiveProfilingExecutionNameResource, endpoint="update_active_profiling_execution_name"
+        ),
     ]

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from rest_framework.exceptions import ValidationError
 
+from constants.alert import APMTargetType, EventTargetType
 from fta_web.alert import resources as alert_resources
 from fta_web.alert.handlers.base import BaseQueryHandler
 from fta_web.alert.resources import (
@@ -14,6 +15,7 @@ from fta_web.alert.resources import (
     AlertTopNResource,
     SearchAlertResource,
 )
+from fta_web.alert_v2.target import APMServiceTarget
 
 
 class TestAlertTopNResource:
@@ -141,17 +143,29 @@ class TestAlertTopNResource:
 
 class TestAlertDetailResource:
     @pytest.mark.parametrize(
-        ("relation_info", "expected_relation_info", "expected_relation_data"),
+        ("relation_info", "expected_relation_info", "expected_relation_data", "target_type", "link_types"),
         [
-            ("recent", "topo recent", None),
-            ('{"logText": "error"}', None, {"logText": "error", "_alert_topo_info": "topo"}),
+            ("recent", "topo recent", None, EventTargetType.HOST, []),
+            (
+                '{"logText": "error"}',
+                None,
+                {"logText": "error", "_alert_topo_info": "topo"},
+                APMTargetType.SERVICE,
+                ["apm_trace"],
+            ),
         ],
     )
     def test_perform_request_allows_empty_graph_panel(
-        self, monkeypatch, relation_info, expected_relation_info, expected_relation_data
+        self, monkeypatch, relation_info, expected_relation_info, expected_relation_data, target_type, link_types
     ):
         alert_id = "17742505258462064"
-        fake_alert = SimpleNamespace(event=SimpleNamespace(bk_biz_id=8), strategy=None)
+        fake_alert = SimpleNamespace(
+            event=SimpleNamespace(bk_biz_id=8, target_type=target_type, target="shop:checkout", time=1700000600),
+            strategy=None,
+            origin_alarm={},
+            duration=60,
+        )
+        monkeypatch.setattr(APMServiceTarget, "list_related_log_targets", lambda _self: [])
         related_info_calls = []
 
         def fake_alert_related_info(**kwargs):
@@ -183,6 +197,7 @@ class TestAlertDetailResource:
 
         assert result["graph_panel"] is None
         assert result["plugin_display_name"] == "Test Plugin"
+        assert [link["type"] for link in result["related_links"]] == link_types
         assert result["extra_info"]["dispatch_evaluation"] == {"status": "unknown", "evaluated_at": None}
         assert related_info_calls == [{"alerts": [fake_alert]}]
         if expected_relation_data is None:

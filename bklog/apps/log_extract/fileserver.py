@@ -115,6 +115,8 @@ class FileServer(object):
             "return_ip_result": True,
         }
         if is_platform:
+            # 平台任务由应用使用运营租户查询，避免从 Web 请求提取用户登录态。
+            params["no_request"] = True
             params["bk_scope_type"] = "tenant_set"
             params["bk_scope_id"] = settings.ALL_TENANT_SET_ID
             result = JobApi.get_job_instance_status(
@@ -157,6 +159,7 @@ class FileServer(object):
             "target_server": {},
         }
         if settings.ENABLE_MULTI_TENANT_MODE:
+            kwargs["no_request"] = True
             kwargs["bk_scope_type"] = "tenant_set"
             kwargs["bk_scope_id"] = settings.ALL_TENANT_SET_ID
         else:

@@ -647,3 +647,270 @@ def test_runtime_cluster_default_tenant_does_not_reapply_databus(clustering_data
     assert set_config()["applied_scope"] == "sink_only"
     bkbase["apply_log_datalink"].assert_not_called()
     bkbase["apply_data_link"].assert_called_once()
+
+
+def test_source_preparation_rejects_changed_snapshot(clustering_datalink, mocker):
+    from metadata.resources.log_clustering import prepare_clustering_source
+
+    mocker.patch(
+        "metadata.resources.log_clustering.clustering_source",
+        return_value={"consumer": "v4", "ready": True, "source_revision": "changed"},
+    )
+    apply = mocker.patch("metadata.resources.log_clustering.apply_log_datalink")
+    with pytest.raises(ValidationError, match="changed"):
+        prepare_clustering_source("system", LOG_TABLE_ID, 123, "previous", {})
+    apply.assert_not_called()
+
+
+def test_source_preparation_preserves_unrelated_result_table_options(clustering_datalink, mocker):
+    from metadata.resources.log_clustering import prepare_clustering_source
+
+    store = {"unique_field_list": ["log"], "timezone": 0, "json_field_list": []}
+    option = {
+        "clean_rules": [{"input_id": "__raw_data", "output_id": "log", "operator": {"type": "assign"}}],
+        "es_storage_config": store,
+    }
+    mocker.patch(
+        "metadata.resources.log_clustering.clustering_source",
+        return_value={"consumer": "v4", "ready": True, "source_revision": "current", "option": option},
+    )
+    apply = mocker.patch("metadata.resources.log_clustering.apply_log_datalink")
+    models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID, name="log_v4_data_link").delete()
+    models.ResultTableOption.create_option(LOG_TABLE_ID, "retain_original_text", True, "test", "system")
+    prepare_clustering_source("system", LOG_TABLE_ID, 123, "current", option)
+    actual = models.ResultTableOption.batch_result_table_option([LOG_TABLE_ID], "system")[LOG_TABLE_ID]
+    assert actual["log_v4_data_link"] == option
+    assert actual["retain_original_text"] is True
+    assert actual["enable_log_v4_data_link"] is True
+    apply.assert_not_called()
+
+
+def test_real_transfer_returns_current_table_for_resave(clustering_datalink, bkbase):
+    models.BkBaseResultTable.objects.filter(monitor_table_id=LOG_TABLE_ID).delete()
+    models.DataBusConfig.objects.filter(data_link_name=LOG_DATA_LINK_NAME).delete()
+    source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
+    params = {"bk_tenant_id": "system", "table_id": LOG_TABLE_ID, "source_data_id": source.bk_data_id}
+    assert GetLogClusteringStatusResource().request(params) == {"consumer": "transfer"}
+    get = GetLogClusteringStatusResource()
+    inspect = {**params, "inspect_rules": True}
+    first = get.request(inspect)
+    assert first["consumer"] == "transfer" and first["ready"] and not first["prepared"]
+    assert first["result_table"]["table_id"] == LOG_TABLE_ID
+    models.ResultTableOption.create_option(LOG_TABLE_ID, "separator_regexp", "updated", "test", "system")
+    updated = get.request(inspect)
+    assert updated["result_table"]["option"]["separator_regexp"] == "updated"
+    assert updated["source_revision"] != first["source_revision"]
+    other = models.DataSourceResultTable.objects.create(
+        bk_data_id=source.bk_data_id, table_id="other.table", bk_tenant_id="system"
+    )
+    with pytest.raises(ValidationError, match="not dedicated"):
+        get.request(inspect)
+    other.delete()
+    bkbase["remote_databus"] = {"kind": "Databus"}
+    with pytest.raises(ValidationError, match="incomplete"):
+        GetLogClusteringStatusResource().request(params)
+    bkbase["apply_log_datalink"].assert_not_called()
+
+
+def test_resave_rejects_a_concurrent_es_storage_change(clustering_datalink, bkbase, mocker):
+    from metadata.resources.resources import ModifyResultTableResource
+
+    models.BkBaseResultTable.objects.filter(monitor_table_id=LOG_TABLE_ID).delete()
+    models.DataBusConfig.objects.filter(data_link_name=LOG_DATA_LINK_NAME).delete()
+    source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
+    params = {
+        "bk_tenant_id": "system",
+        "table_id": LOG_TABLE_ID,
+        "source_data_id": source.bk_data_id,
+        "inspect_rules": True,
+    }
+    get = GetLogClusteringStatusResource()
+    before = get.request(params)
+    models.ESStorage.objects.filter(table_id=LOG_TABLE_ID).update(storage_cluster_id=PATTERN_CLUSTER_ID)
+    after = get.request(params)
+    assert before["source_revision"] != after["source_revision"]
+
+    save = ModifyResultTableResource()
+    request = {
+        "bk_tenant_id": "system",
+        "table_id": LOG_TABLE_ID,
+        "operator": "test",
+        "clustering_source": {"data_id": source.bk_data_id, "revision": before["source_revision"]},
+    }
+    modify = mocker.patch.object(models.ResultTable, "modify")
+    with pytest.raises(ValidationError, match="storage changed"):
+        save.request(request)
+    modify.assert_not_called()
+
+    mocker.patch(
+        "metadata.resources.log_clustering.data_link_utils.compose_transfer_consumer_group", return_value="legacy-group"
+    )
+    mocker.patch.object(save, "_notify_bkdata_if_needed")
+    mocker.patch.object(save, "_push_result_table_routes")
+    request["clustering_source"]["revision"] = after["source_revision"]
+    save.request(request)
+    modify.assert_called_once()
+    assert (
+        models.ResultTableOption.objects.get(
+            table_id=LOG_TABLE_ID, name=models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+        ).get_value()
+        == "legacy-group"
+    )
+
+
+def test_probe_resolves_databus_source_before_worker(clustering_datalink, bkbase):
+    source = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
+    clustering_datalink.bk_data_id = source.bk_data_id
+    clustering_datalink.table_ids = [LOG_TABLE_ID]
+    clustering_datalink.save()
+    params = {"bk_tenant_id": "system", "table_id": LOG_TABLE_ID, "source_data_id": source.bk_data_id}
+    ref = {"kind": "DataId", "name": "log_source", "namespace": "bklog"}
+    bkbase["remote_databus"] = {"spec": {"sources": [ref]}}
+    bkbase[("DataId", "log_source")] = {"spec": {"predefined": {"dataId": source.bk_data_id}}}
+    assert GetLogClusteringStatusResource().request(params) == {"consumer": "v4"}
+    bkbase[("DataId", "log_source")]["spec"]["predefined"]["dataId"] += 1
+    with pytest.raises(ValidationError, match="different DataID"):
+        GetLogClusteringStatusResource().request(params)
+
+
+@pytest.mark.parametrize("parser", [{"type": "split_str", "delimiter": "|"}, {"type": "regex", "regex": "(.*)"}])
+def test_adaptor_is_prepared_then_read_back_as_clean(clustering_datalink, bkbase, mocker, parser):
+    ds = models.DataSourceResultTable.objects.get(table_id=LOG_TABLE_ID)
+    models.DataSource.objects.filter(bk_data_id=ds.bk_data_id).update(created_from="bkdata")
+    clustering_datalink.bk_data_id = ds.bk_data_id
+    clustering_datalink.table_ids = [LOG_TABLE_ID]
+    clustering_datalink.save()
+    scope = {"bk_tenant_id": "system", "table_id": LOG_TABLE_ID}
+    models.ResultTableField.objects.create(
+        **scope, field_name="log", field_type="string", alias_name="data", is_config_by_user=False
+    )
+    models.ResultTableOption.objects.filter(**scope).delete()
+    models.ResultTableOption.create_option(LOG_TABLE_ID, "es_unique_field_list", ["log"], "test", "system")
+    binding = models.ESStorageBindingConfig.objects.create(
+        **scope,
+        bk_biz_id=2,
+        namespace="bklog",
+        data_link_name=LOG_DATA_LINK_NAME,
+        name="source_es",
+        es_cluster_name="es_clustering_demo",
+    )
+    fields = models.ResultTableField.batch_get_fields([LOG_TABLE_ID], True, "system")[LOG_TABLE_ID]
+    transforms = [
+        {
+            "kind": "TransferAdaptor",
+            "result_table_list": [
+                {"result_table": LOG_TABLE_ID, "field_list": fields, "option": {"es_unique_field_list": ["log"]}}
+            ],
+        }
+    ]
+    bkbase["remote_databus"] = {
+        "status": {"phase": "Ok"},
+        "spec": {
+            "sources": [{"kind": "DataId", "namespace": "bklog", "name": "source"}],
+            "sinks": [binding.reference],
+            "consumerGroup": "raw_consumer_group",
+            "transforms": transforms,
+        },
+    }
+    bkbase[("DataId", "source")] = {"spec": {"predefined": {"dataId": ds.bk_data_id}}}
+    bkbase[("ElasticSearchBinding", "source_es")] = {
+        "metadata": {"name": "source_es"},
+        "status": {"phase": "Ok"},
+        "spec": {
+            "storage": {"name": "es_clustering_demo"},
+            "unique_field_list": ["log"],
+            "write_alias": {"TimeBased": {"format": "write_%Y%m%d_" + LOG_TABLE_ID.replace(".", "_"), "timezone": 0}},
+        },
+    }
+    params = {**scope, "source_data_id": ds.bk_data_id}
+    get = GetLogClusteringStatusResource()
+    snapshot = get.request({**params, "inspect_rules": True})
+    assert snapshot["ready"] and not snapshot["prepared"]
+    assert snapshot["result_table"]["field_list"][0]["field_name"] == "log"
+    rules = [
+        {"input_id": "__raw_data", "output_id": "parsed", "operator": parser},
+        {"input_id": "parsed", "output_id": "log", "operator": {"type": "assign"}},
+        {
+            "input_id": "__raw_data",
+            "output_id": "utctime",
+            "operator": {"type": "get", "key_index": [{"type": "key", "value": "utctime"}]},
+        },
+    ]
+
+    request = {
+        **params,
+        "action": "prepare_source",
+        "source_revision": snapshot["source_revision"],
+        "source_option": {"clean_rules": rules, "es_storage_config": snapshot["es_storage_config"]},
+    }
+    # TransferAdaptor 由 BKLog 重存结果表转换；专用补登记入口只接受已生效的 Clean。
+    with pytest.raises(ValidationError, match="Clean rules changed"):
+        OperateLogClusteringResource().request(request)
+    transforms[:] = [{"kind": "Clean", "rules": rules, "context_map": {"use_default_value": "__parse_failure"}}]
+    clean = get.request({**params, "inspect_rules": True})
+    request.update(source_revision=clean["source_revision"], source_option=clean["option"])
+    OperateLogClusteringResource().request(request)
+    assert get.request({**params, "inspect_rules": True})["prepared"]
+    OperateLogClusteringResource().request(request)
+    bkbase["apply_log_datalink"].assert_not_called()
+
+    # 补登记也应接受已配置同等规则的 Clean，保留 metadata 原有的规则表示。
+    adopted_rules = copy.deepcopy(rules)
+    adopted_rules[0]["operator"]["error_strategy"] = "drop"
+    adopted_rules[1]["operator"].update(time_fallback=None, desc=None)
+    adopted_rules[2]["operator"].update(default=None, missing_strategy=None)
+    transforms[0]["rules"] = adopted_rules
+    models.ResultTableOption.objects.filter(**scope, name="enable_log_v4_data_link").delete()
+    clean = get.request({**params, "inspect_rules": True})
+    assert clean["ready"] and not clean["prepared"]
+    request.update(source_revision=clean["source_revision"], source_option=clean["option"])
+    OperateLogClusteringResource().request(request)
+    assert get.request({**params, "inspect_rules": True})["prepared"]
+
+    # Transfer 接管必须在 Databus、原文 Binding 和旧消费组都确认后才清理。
+    marker = models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+    models.ResultTableOption.create_option(LOG_TABLE_ID, marker, "raw_consumer_group", "test", "system")
+    delete = mocker.patch.object(models.DataSource, "delete_consul_config")
+    remote = bkbase["remote_databus"]
+    remote["status"]["phase"] = "Pending"
+    assert get.request({**params, "inspect_rules": True}) == {"consumer": "v4", "ready": False}
+    with pytest.raises(ValidationError, match="changed"):
+        OperateLogClusteringResource().request(request)
+    delete.assert_not_called()
+    remote["status"]["phase"] = "Ok"
+    remote["spec"]["consumerGroup"] = "other_group"
+    with pytest.raises(ValidationError, match="consumer group differs"):
+        OperateLogClusteringResource().request(request)
+    delete.assert_not_called()
+    remote["spec"]["consumerGroup"] = "raw_consumer_group"
+    current = get.request({**params, "inspect_rules": True})
+    assert current["prepared"] and current["transfer_cleanup_pending"]
+    assert (
+        models.ResultTableOption.objects.get(table_id=LOG_TABLE_ID, name="log_v4_data_link").get_value()["clean_rules"]
+        == rules
+    )
+    request.update(source_revision=current["source_revision"], source_option=current["option"])
+    for index, key, value in (
+        (0, "error_strategy", "null"),
+        (1, "time_fallback", {"field": "event_time"}),
+        (1, "default_value", None),
+        (2, "missing_strategy", "drop"),
+        (2, "missing_strategy", "default"),
+    ):
+        operator = adopted_rules[index]["operator"]
+        original = operator.copy()
+        operator[key] = value
+        with pytest.raises(ValidationError, match="Clean rules differ"):
+            OperateLogClusteringResource().request(request)
+        delete.assert_not_called()
+        adopted_rules[index]["operator"] = original
+    delete.side_effect = RuntimeError("Consul unavailable")
+    with pytest.raises(RuntimeError, match="Consul unavailable"):
+        OperateLogClusteringResource().request(request)
+    assert get.request({**params, "inspect_rules": True})["transfer_cleanup_pending"]
+    delete.side_effect = None
+    delete.reset_mock()
+    assert OperateLogClusteringResource().request(request) == {"prepared": True}
+    assert OperateLogClusteringResource().request(request) == {"prepared": True}
+    delete.assert_called_once()
+    assert not models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID, name=marker).exists()
