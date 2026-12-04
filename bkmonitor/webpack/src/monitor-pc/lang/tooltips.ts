@@ -344,4 +344,5 @@ export default {
   更多日志: 'More logs',
   大小写敏感: 'Case sensitive',
   '负责人拥有该应用的所有权限。': 'The owner has all permissions for this application.',
+  将本次执行的配置回填到新建采集: 'Fill in the configuration of this execution to the new collection',
 };
