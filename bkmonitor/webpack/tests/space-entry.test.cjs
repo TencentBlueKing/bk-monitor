@@ -261,6 +261,47 @@ test('standalone FTA keeps a denied explicit target on the entry error screen', 
   }
 });
 
+test('standalone AIDev APM waits for a missing explicit target on either backend', async () => {
+  for (const target of ['bizId=17', 'space_uid=space__17']) {
+    for (const response of [basic(-1, 'not_found'), { SPACE_LIST: [space(18)] }]) {
+      const url = '/apm/?from=aidev&needMenu=false&' + target + '#/service';
+      const h = setup({ url, response });
+      h.mount('apm');
+      await flush();
+      assert.deepEqual(h.mounts, [pendingModule.default]);
+      assert.deepEqual(h.requests.map(r => r.name), ['basic']);
+      assert.equal(h.location.pathname + h.location.search + h.location.hash, url);
+    }
+  }
+});
+
+test('authorized AIDev APM mounts on either backend and an ordinary APM link shows a missing-space error', async () => {
+  for (const response of [basic(17), { BK_BIZ_ID: 17, SPACE_LIST: [space(17)] }]) {
+    const h = setup({ url: '?from=aidev&bizId=17#/service', response });
+    h.mount('apm');
+    await flush();
+    assert.deepEqual(h.mounts, ['app']);
+  }
+  const h = setup({ url: '?bizId=17#/service?from=aidev', response: basic(-1, 'not_found') });
+  h.mount('apm');
+  await flush();
+  assert.deepEqual(h.mounts, []);
+  assert.equal(h.root.children[0].children[0].children[1].textContent, '空间不存在');
+  assert.deepEqual(h.requests.map(r => r.name), ['basic']);
+});
+
+test('AIDev only waits on private entries with a concrete target', () => {
+  for (const [url, token] of [
+    ['?from=aidev#/service'], ['?from=aidev&bizId=0#/service'], ['?from=aidev&bizId=-1#/service'],
+    ['?from=aidev&bizId=17#/share/example'], ['?from=aidev&bizId=17#/trace/alarm-center/detail/example'],
+    ['?from=aidev&bizId=17#/service', 'sample'],
+  ]) {
+    const h = setup({ url, token });
+    h.window.source_app = 'apm';
+    assert.equal(h.entry.isAidevPermissionPending(basic(-1, 'not_found')), false);
+  }
+});
+
 for (const [shell, route] of [['monitor-pc', '/apm/service'], ['apm', '/service']]) {
   const uid = 'bksaas__demo-stag';
   for (const [target, requestedId, spaceUid] of [['bizId=2', 2], ['space_uid=' + uid, undefined, uid],
@@ -294,7 +335,9 @@ for (const [shell, route] of [['monitor-pc', '/apm/service'], ['apm', '/service'
   }
 
   test(shell + ' keeps AIDev entry errors distinguishable from pending permission', async () => {
-    for (const [access, message] of [['not_found', '空间不存在'], ['error', '空间权限检查失败，请重试']]) {
+    const errors = [['error', '空间权限检查失败，请重试']];
+    if (shell === 'monitor-pc') errors.push(['not_found', '空间不存在']);
+    for (const [access, message] of errors) {
       const h = setup({ url: '?space_uid=missing&from=aidev#' + route, response: basic(-1, access) });
       h.mount(shell);
       await flush();
@@ -614,7 +657,7 @@ function createHashRouter(h) {
 for (const [path, childQuery] of [
   ['/share?filter=critical', ''],
   ['/trace/alarm-center?filter=critical', ''],
-  ['/trace/alarm-center', '?from=now-7d&to=now&filterMode=ui&currentPage=2'],
+  ['/trace/alarm-center', '?from=now-7d&to=now&filterMode=ui&currentPage=2&bizIds=%5B19%5D'],
 ]) {
   test('Back restores the complete public URL after denied navigation from ' + path + childQuery, async () => {
     const h = setup({ url: '?bizId=17#/event-center', response: basic(17, 'denied') });
@@ -822,6 +865,7 @@ for (const vue3 of [false, true]) {
           localCurrentSpace: 17, localValue: [18], isOpen: false, needCurSpace: true, $emit: emit,
           $store: { commit: (_mutation, id) => updated.push(id) }, $route: route };
         const code = `let selectionSession = 0, popInstance, controller;
+          function isSameSpaceId(a, b) ${methods.isSameSpaceId}
           function open() ${methods.handleMousedown}
           async function close() ${methods.handlePopoverHidden}
           function unmount() ${methods.destroyed}
