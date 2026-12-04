@@ -175,7 +175,7 @@ export function buildViewVM(
     loadingType: loadingTypeText === loadingTypeValue && loadingTypeAlias ? loadingTypeAlias : loadingTypeText,
     loadingTypeValue: loadingTypeAlias ? (loadingTypeValue as RumViewLoadingType) : '',
     vitalMetrics: buildVitalMetricsVM(getSectionData(record, SectionKeyEnum.WEB_VITALS)),
-    waterfall: waterfallData?.phases?.length
+    waterfall: waterfallData?.groups?.some(group => group.phases?.length)
       ? buildWaterfall(waterfallData, getAttributes(record).span_type)
       : undefined,
     requestCount: countSubtree(children, recordMap, item =>
