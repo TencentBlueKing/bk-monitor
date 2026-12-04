@@ -24,6 +24,8 @@ bkmonitor/ai_agent
 **/.mypy_cache
 **/.ruff_cache
 **/node_modules
+**/.pnpm-store
+bkmonitor/webpack/apm-vue3-for-vue2/dist
 **/.env
 **/.env.*
 **/.gtm.yaml
