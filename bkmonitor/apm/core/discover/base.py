@@ -419,8 +419,8 @@ class TopoHandler:
 
     def is_valid(self) -> bool:
         """Topo Instance validator"""
-        if not self.datasource:
-            logger.warning(f"[TopoHandler]validated fail {self} not init datasource, skip")
+        if not self.datasource or not self.datasource.result_table_id:
+            logger.warning(f"[TopoHandler] validated fail {self} not init datasource, skip")
             return False
 
         return True

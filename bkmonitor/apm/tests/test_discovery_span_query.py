@@ -834,3 +834,17 @@ def test_scroll_span_batch_checks_deadlines_before_first_request(
     query_raw.assert_not_called()
     assert stats.requests == 0
     assert result.trip_reason == expected_reason
+
+
+@pytest.mark.parametrize(
+    "datasource,expected",
+    [
+        (None, False),
+        (SimpleNamespace(result_table_id=""), False),
+        (SimpleNamespace(result_table_id=EXCLUSIVE_TABLE), True),
+        (SimpleNamespace(result_table_id=SHARED_TABLE), True),
+    ],
+)
+def test_is_valid_requires_initialized_result_table_id(handler: TopoHandler, datasource: Any, expected: bool) -> None:
+    handler.datasource = datasource
+    assert handler.is_valid() is expected
