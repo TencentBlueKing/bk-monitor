@@ -202,14 +202,16 @@ def test_es56_partial_404_with_new_table_preserves_healthy_tables(rotation):
     new_table.is_mapping_same = Mock(return_value=True)
 
     index_aliases = client.indices.get_alias.return_value
-    # 模拟 ES 5.6 多模式 get_alias：新表无写别名导致整次请求返回 HTTP 404，但响应体保留了健康表的已命中条目
+    # 模拟 ES 5.6.16 多模式 get_alias：顶层同时包含 error/status 与健康表的已命中条目
     partial_write_body = {
+        "error": "alias [write_*_sample_new_table] missing",
+        "status": 404,
         index: {
             "aliases": {
                 "write_20010102_sample_logs": {},
                 "write_20010103_sample_logs": {},
             }
-        }
+        },
     }
     client.indices.get_alias.side_effect = [
         index_aliases,
@@ -353,7 +355,17 @@ def test_cluster_lock_skip_mode_skips_only_rotation_and_keeps_cleanup_and_sleep(
     assert [call.args[0] for call in sleep.call_args_list] == [3, 3]
 
 
-@pytest.mark.parametrize("divergence_case", ["none", "index_missing", "live_alias_missing", "post_index_changed"])
+@pytest.mark.parametrize(
+    "divergence_case",
+    [
+        "none",
+        "index_missing",
+        "live_alias_missing",
+        "read_alias_options_changed",
+        "write_alias_options_changed",
+        "post_index_changed",
+    ],
+)
 def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotation, mocker, divergence_case):
     storage, client, index = rotation
     storage.es_client = client
@@ -377,6 +389,29 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
             batch_aliases,
             {index: batch_aliases[index]},
             elasticsearch5.NotFoundError(404, "alias missing", {}),
+        ]
+    elif divergence_case == "read_alias_options_changed":
+        storage.current_index_info = Mock(return_value=base_latest)
+        mutated_attached = {
+            "aliases": {
+                **batch_aliases[index]["aliases"],
+                "sample_logs_20010102_read": {"filter": {"term": {"env": "prod"}}},
+            }
+        }
+        client.indices.get_alias.side_effect = [
+            batch_aliases,
+            batch_aliases,
+            {index: mutated_attached},
+            {index: {"aliases": {"write_20010102_sample_logs": {}}}},
+            {index: {"aliases": {"write_20010103_sample_logs": {}}}},
+        ]
+    elif divergence_case == "write_alias_options_changed":
+        storage.current_index_info = Mock(return_value=base_latest)
+        client.indices.get_alias.side_effect = [
+            batch_aliases,
+            batch_aliases,
+            {index: batch_aliases[index]},
+            {index: {"aliases": {"write_20010102_sample_logs": {"routing": "1"}}}},
         ]
     else:
         storage.current_index_info = (
@@ -424,7 +459,185 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
         divergence_arg = warn_log.call_args.args[-1]
         if divergence_case == "index_missing":
             assert divergence_arg == "live_index_missing"
-        elif divergence_case == "live_alias_missing":
+        elif divergence_case in ("live_alias_missing", "write_alias_options_changed"):
             assert divergence_arg.startswith("write_alias_mismatch:")
+        elif divergence_case == "read_alias_options_changed":
+            assert divergence_arg.startswith("read_alias_mismatch:")
         else:
             assert divergence_arg.startswith("post_latest_index_changed:")
+
+
+def test_iter_rotation_batches_refreshes_stale_snapshot_for_remaining_tables(rotation, mocker):
+    from metadata.task import es_rotation
+
+    first, client, first_index = rotation
+    second = _make_storage(table_id="sample.second")
+    second.get_client = Mock(return_value=client)
+    second.refresh_from_db = Mock()
+    second.is_mapping_same = Mock(return_value=True)
+    second_index = "v2_sample_second_20010102_0"
+
+    both_stats = {
+        "_shards": {"failed": 0},
+        "indices": {
+            first_index: {"primaries": {"store": {"size_in_bytes": 1024}}},
+            second_index: {"primaries": {"store": {"size_in_bytes": 1024}}},
+        },
+    }
+    second_aliases_initial = {
+        "write_20010102_sample_second": {},
+        "sample_second_20010102_read": {},
+        "write_20010103_sample_second": {},
+        "sample_second_20010103_read": {},
+    }
+    initial_aliases = {
+        first_index: client.indices.get_alias.return_value[first_index],
+        second_index: {"aliases": second_aliases_initial},
+    }
+    refreshed_aliases = {
+        second_index: {"aliases": {"sample_second_20010102_read": {}, "sample_second_20010103_read": {}}}
+    }
+    client.indices.stats.side_effect = [
+        both_stats,
+        {"_shards": {"failed": 0}, "indices": {second_index: {"primaries": {"store": {"size_in_bytes": 1024}}}}},
+    ]
+    client.indices.get_alias.side_effect = [
+        initial_aliases,
+        initial_aliases,
+        refreshed_aliases,
+        refreshed_aliases,
+    ]
+    client.indices.get_mapping.return_value = {
+        first_index: {"mappings": {"properties": {"log": {"type": "text"}}}},
+        second_index: {"mappings": {"properties": {"log": {"type": "text"}}}},
+    }
+
+    clock = {"now": 100.0}
+    mocker.patch.object(es_rotation.time, "monotonic", side_effect=lambda: clock["now"])
+
+    batch_iter = iter_rotation_batches([first, second], max_age_seconds=15.0)
+    row1, snap1 = next(batch_iter)
+    assert check_rotation_batch(row1, snap1, max_age_seconds=15.0).can_skip is True
+
+    # 处理第一张表耗时超过快照有效期，第二张表的写别名在此期间被移除 -> 应对剩余表自动重读
+    clock["now"] = 120.0
+    assert check_rotation_batch(second, snap1, max_age_seconds=15.0).reason == "snapshot_stale"
+
+    row2, snap2 = next(batch_iter)
+    assert snap2 is not snap1
+    result2 = check_rotation_batch(row2, snap2, max_age_seconds=15.0)
+    assert result2.can_skip is False
+    assert result2.reason == "write_alias_mismatch"
+    assert client.indices.stats.call_count == 2
+
+
+def test_cluster_lock_rereads_batch_mode_at_batch_boundary(rotation, mocker):
+    first, _, _ = rotation
+    _stub_lifecycle_methods(first)
+    second = _make_storage(table_id="sample.second")
+    second.get_client = first.get_client
+    second.refresh_from_db = Mock()
+    second.is_mapping_same = Mock(return_value=True)
+    _stub_lifecycle_methods(second)
+
+    mocker.patch.object(tasks, "ROTATION_BATCH_SIZE", 1)
+    mocker.patch.object(tasks, "get_rotation_batch_mode", side_effect=[BATCH_MODE_SKIP, BATCH_MODE_OFF])
+    mocker.patch.object(tasks.settings, "ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS", 0)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[first, second])
+    mocker.patch.object(
+        tasks.models.ResultTable.objects, "filter"
+    ).return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(tasks.metrics, "report_all")
+
+    tasks._manage_es_storage_with_cluster_lock([1, 2], cluster_id=1)
+
+    first.index_exist.assert_not_called()
+    second.index_exist.assert_called_once_with()
+    second.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
+
+
+def test_get_rotation_batch_mode_falls_back_to_off_on_settings_error(rotation, mocker):
+    from metadata.task import es_rotation
+
+    storage, _, _ = rotation
+    _stub_lifecycle_methods(storage)
+
+    class BrokenSettings:
+        def __getattr__(self, name):
+            if name.startswith("ES_INDEX_ROTATION_BATCH_"):
+                raise RuntimeError("redis unavailable")
+            raise AttributeError(name)
+
+    mocker.patch.object(es_rotation, "settings", BrokenSettings())
+    assert get_rotation_batch_mode(1) == BATCH_MODE_OFF
+
+    mocker.patch.object(tasks.settings, "ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS", 0)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[storage])
+    mocker.patch.object(
+        tasks.models.ResultTable.objects, "filter"
+    ).return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(tasks.metrics, "report_all")
+
+    tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
+
+    storage.index_exist.assert_called_once_with()
+    storage.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
+
+
+def test_cluster_lock_migrated_table_runs_original_flow_even_when_task_cluster_skips(rotation, mocker):
+    migrated, client, _ = rotation
+    migrated.storage_cluster_id = 2
+    _stub_lifecycle_methods(migrated)
+
+    mocker.patch("metadata.task.es_rotation.settings.ES_INDEX_ROTATION_BATCH_SHADOW_CLUSTER_IDS", [])
+    mocker.patch("metadata.task.es_rotation.settings.ES_INDEX_ROTATION_BATCH_SKIP_CLUSTER_IDS", [1])
+    mocker.patch.object(tasks.settings, "ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS", 0)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[migrated])
+    mocker.patch.object(
+        tasks.models.ResultTable.objects, "filter"
+    ).return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(tasks.metrics, "report_all")
+
+    tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
+
+    client.indices.stats.assert_not_called()
+    migrated.index_exist.assert_called_once_with()
+    migrated.update_index_and_aliases.assert_called_once_with(ahead_time=1440)
+
+
+def test_cluster_lock_shadow_mode_counts_verify_errors_separately(rotation, mocker):
+    storage, client, index = rotation
+    storage.es_client = client
+    _stub_lifecycle_methods(storage)
+
+    base_latest = {
+        "index_version": "v2",
+        "datetime_object": datetime.datetime(2001, 1, 2, 0, 0, tzinfo=datetime.UTC),
+        "index": 0,
+        "size": 1024,
+    }
+    storage.current_index_info = Mock(return_value=base_latest)
+    batch_aliases = client.indices.get_alias.return_value
+    client.indices.get_alias.side_effect = [
+        batch_aliases,
+        batch_aliases,
+        {index: batch_aliases[index]},
+        TimeoutError("es read timeout"),
+    ]
+
+    mocker.patch("metadata.task.es_rotation.settings.ES_INDEX_ROTATION_BATCH_SHADOW_CLUSTER_IDS", [1])
+    mocker.patch("metadata.task.es_rotation.settings.ES_INDEX_ROTATION_BATCH_SKIP_CLUSTER_IDS", [])
+    mocker.patch.object(tasks.settings, "ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS", 0)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[storage])
+    mocker.patch.object(
+        tasks.models.ResultTable.objects, "filter"
+    ).return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(tasks.metrics, "report_all")
+    info_log = mocker.patch.object(tasks.logger, "info")
+
+    tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
+
+    summary_calls = [call for call in info_log.call_args_list if "verify_errors->[%s]" in call.args[0]]
+    assert len(summary_calls) == 1
+    # cluster_id, batch_modes, total, would_skip, skipped, verified, divergences, verify_errors
+    assert summary_calls[0].args[1:] == (1, "shadow", 1, 1, 0, 0, 0, 1)

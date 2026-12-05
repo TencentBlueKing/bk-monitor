@@ -14,6 +14,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from itertools import chain
 from typing import Any
 
 from django.conf import settings
@@ -29,6 +30,7 @@ from alarm_backends.core.cache.key import (
 )
 from alarm_backends.core.lock.service_lock import service_lock
 from alarm_backends.service.scheduler.app import app
+from bkmonitor.utils.common_utils import chunks
 from bkmonitor.utils.tenant import get_tenant_default_biz_id
 from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
@@ -64,6 +66,10 @@ from metadata.task.es_rotation import (
     BATCH_MODE_OFF,
     BATCH_MODE_SHADOW,
     BATCH_MODE_SKIP,
+    ROTATION_BATCH_SIZE,
+    SHADOW_STATUS_DIVERGENCE,
+    SHADOW_STATUS_ERROR,
+    SHADOW_STATUS_OK,
     check_rotation_batch,
     check_shadow_live_divergence,
     check_shadow_post_divergence,
@@ -342,82 +348,108 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
     logger.info("manage_es_storage:cluster_id->[%s],start to manage_es_storage", cluster_id)
     start_time = time.time()
 
-    es_storages = models.ESStorage.objects.filter(id__in=storage_record_ids)
-    batch_mode = get_rotation_batch_mode(cluster_id)
-    batch_stats = {"total": 0, "would_skip": 0, "skipped": 0, "divergences": 0}
-    storage_iter = (
-        ((es_storage, None) for es_storage in es_storages)
-        if batch_mode == BATCH_MODE_OFF
-        else iter_rotation_batches(es_storages)
-    )
+    es_storages = list(models.ESStorage.objects.filter(id__in=storage_record_ids))
+    batch_stats = {
+        "total": 0,
+        "would_skip": 0,
+        "skipped": 0,
+        "verified": 0,
+        "divergences": 0,
+        "verify_errors": 0,
+    }
+    used_batch_modes = set()
 
-    # 不再使用白名单，默认全量使用新方式轮转
-    for es_storage, snapshot in storage_iter:
-        logger.info(
-            "manage_es_storage:cluster_id->[%s],table_id->[%s],start to rotate index",
-            cluster_id,
-            es_storage.table_id,
-        )
-        try:
-            if batch_mode == BATCH_MODE_OFF:
-                _manage_es_storage(es_storage)
-            else:
-                batch_stats["total"] += 1
-                check = check_rotation_batch(es_storage, snapshot)
-                if check.can_skip:
-                    batch_stats["would_skip"] += 1
+    # 按批次边界重读开关，确保清空灰度名单后运行中任务的后续批次可切回原流程；
+    # 排队期间已迁移到其他集群的表按实际存储集群兜底走原流程。
+    for batch in chunks(es_storages, ROTATION_BATCH_SIZE):
+        batch_mode = get_rotation_batch_mode(cluster_id)
+        if batch_mode == BATCH_MODE_OFF:
+            storage_iter = ((es_storage, None, BATCH_MODE_OFF) for es_storage in batch)
+        else:
+            used_batch_modes.add(batch_mode)
+            eligible = [s for s in batch if cluster_id is None or s.storage_cluster_id == cluster_id]
+            migrated = [s for s in batch if cluster_id is not None and s.storage_cluster_id != cluster_id]
+            storage_iter = chain(
+                ((s, snap, batch_mode) for s, snap in iter_rotation_batches(eligible)),
+                ((s, None, BATCH_MODE_OFF) for s in migrated),
+            )
 
-                if batch_mode == BATCH_MODE_SKIP:
-                    if check.can_skip:
-                        batch_stats["skipped"] += 1
-                        logger.info(
-                            "manage_es_storage:table_id->[%s] batch check confirms rotation is current "
-                            "for index->[%s], skip rotation",
-                            es_storage.table_id,
-                            check.latest_index,
-                        )
-                    _manage_es_storage(es_storage, skip_rotation=check.can_skip)
-                elif batch_mode == BATCH_MODE_SHADOW:
-                    shadow_divergence = check_shadow_live_divergence(es_storage, check) if check.can_skip else None
-                    _manage_es_storage(es_storage)
-                    if check.can_skip and shadow_divergence is None:
-                        shadow_divergence = check_shadow_post_divergence(es_storage, check)
-                    if shadow_divergence is not None:
-                        batch_stats["divergences"] += 1
-                        logger.warning(
-                            "manage_es_storage:shadow divergence detected,cluster_id->[%s],table_id->[%s],"
-                            "batch_index->[%s],target_dates->[%s],divergence->[%s]",
-                            cluster_id,
-                            es_storage.table_id,
-                            check.latest_index,
-                            check.target_dates,
-                            shadow_divergence,
-                        )
-            time.sleep(settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS)  # 等待一段时间，降低负载
+        for es_storage, snapshot, item_mode in storage_iter:
             logger.info(
-                "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index finished",
+                "manage_es_storage:cluster_id->[%s],table_id->[%s],start to rotate index",
                 cluster_id,
                 es_storage.table_id,
             )
-        except Exception as e:
-            logger.error(
-                "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index failed, error->[%s]",
-                cluster_id,
-                es_storage.table_id,
-                e,
-            )
-            continue
+            try:
+                if item_mode == BATCH_MODE_OFF:
+                    _manage_es_storage(es_storage)
+                else:
+                    batch_stats["total"] += 1
+                    check = check_rotation_batch(es_storage, snapshot)
+                    if check.can_skip:
+                        batch_stats["would_skip"] += 1
 
-    if batch_mode != BATCH_MODE_OFF:
+                    if item_mode == BATCH_MODE_SKIP:
+                        if check.can_skip:
+                            batch_stats["skipped"] += 1
+                            logger.info(
+                                "manage_es_storage:table_id->[%s] batch check confirms rotation is current "
+                                "for index->[%s], skip rotation",
+                                es_storage.table_id,
+                                check.latest_index,
+                            )
+                        _manage_es_storage(es_storage, skip_rotation=check.can_skip)
+                    elif item_mode == BATCH_MODE_SHADOW:
+                        pre_verify = check_shadow_live_divergence(es_storage, check) if check.can_skip else None
+                        _manage_es_storage(es_storage)
+                        if check.can_skip and pre_verify is not None:
+                            verify_result = (
+                                check_shadow_post_divergence(es_storage, check)
+                                if pre_verify.status == SHADOW_STATUS_OK
+                                else pre_verify
+                            )
+                            if verify_result.status == SHADOW_STATUS_OK:
+                                batch_stats["verified"] += 1
+                            elif verify_result.status == SHADOW_STATUS_DIVERGENCE:
+                                batch_stats["divergences"] += 1
+                                logger.warning(
+                                    "manage_es_storage:shadow divergence detected,cluster_id->[%s],table_id->[%s],"
+                                    "batch_index->[%s],target_dates->[%s],divergence->[%s]",
+                                    cluster_id,
+                                    es_storage.table_id,
+                                    check.latest_index,
+                                    check.target_dates,
+                                    verify_result.detail,
+                                )
+                            elif verify_result.status == SHADOW_STATUS_ERROR:
+                                batch_stats["verify_errors"] += 1
+                time.sleep(settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS)  # 等待一段时间，降低负载
+                logger.info(
+                    "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index finished",
+                    cluster_id,
+                    es_storage.table_id,
+                )
+            except Exception as e:
+                logger.error(
+                    "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index failed, error->[%s]",
+                    cluster_id,
+                    es_storage.table_id,
+                    e,
+                )
+                continue
+
+    if used_batch_modes:
         logger.info(
-            "manage_es_storage:cluster_id->[%s],batch_mode->[%s],total->[%s],"
-            "would_skip->[%s],skipped->[%s],divergences->[%s]",
+            "manage_es_storage:cluster_id->[%s],batch_modes->[%s],total->[%s],"
+            "would_skip->[%s],skipped->[%s],verified->[%s],divergences->[%s],verify_errors->[%s]",
             cluster_id,
-            batch_mode,
+            ",".join(sorted(used_batch_modes)),
             batch_stats["total"],
             batch_stats["would_skip"],
             batch_stats["skipped"],
+            batch_stats["verified"],
             batch_stats["divergences"],
+            batch_stats["verify_errors"],
         )
 
     cost_time = time.time() - start_time

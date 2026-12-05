@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import datetime
 import logging
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -25,10 +26,15 @@ from bkmonitor.utils.time_tools import datetime_str_to_datetime
 logger = logging.getLogger("metadata")
 
 ROTATION_BATCH_SIZE = 12
+SNAPSHOT_MAX_AGE_SECONDS = 15.0
 
 BATCH_MODE_OFF = "off"
 BATCH_MODE_SHADOW = "shadow"
 BATCH_MODE_SKIP = "skip"
+
+SHADOW_STATUS_OK = "ok"
+SHADOW_STATUS_DIVERGENCE = "divergence"
+SHADOW_STATUS_ERROR = "error"
 
 ES_NOT_FOUND = (elasticsearch.NotFoundError, elasticsearch5.NotFoundError, elasticsearch6.NotFoundError)
 
@@ -38,6 +44,7 @@ class RotationBatchSnapshot(NamedTuple):
     index_aliases: dict
     write_bindings: dict
     index_mappings: dict
+    fetched_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,12 @@ class RotationCheckResult:
     reason: str
     latest_index: str = ""
     target_dates: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ShadowVerifyResult:
+    status: str
+    detail: str = ""
 
 
 def _cluster_in_setting(cluster_id: int | None, configured) -> bool:
@@ -59,38 +72,56 @@ def _cluster_in_setting(cluster_id: int | None, configured) -> bool:
 
 
 def get_rotation_batch_mode(cluster_id: int | None) -> str:
-    """按集群返回批量只读判断模式：skip（生效跳过）/ shadow（旁路对账）/ off（原流程）。"""
-    if _cluster_in_setting(cluster_id, getattr(settings, "ES_INDEX_ROTATION_BATCH_SKIP_CLUSTER_IDS", [])):
-        return BATCH_MODE_SKIP
-    if _cluster_in_setting(cluster_id, getattr(settings, "ES_INDEX_ROTATION_BATCH_SHADOW_CLUSTER_IDS", [])):
-        return BATCH_MODE_SHADOW
-    return BATCH_MODE_OFF
+    """按集群返回批量只读判断模式：skip（生效跳过）/ shadow（旁路对账）/ off（原流程）。配置读取异常时兜底 off。"""
+    try:
+        if _cluster_in_setting(cluster_id, getattr(settings, "ES_INDEX_ROTATION_BATCH_SKIP_CLUSTER_IDS", [])):
+            return BATCH_MODE_SKIP
+        if _cluster_in_setting(cluster_id, getattr(settings, "ES_INDEX_ROTATION_BATCH_SHADOW_CLUSTER_IDS", [])):
+            return BATCH_MODE_SHADOW
+        return BATCH_MODE_OFF
+    except Exception:
+        logger.exception("Cannot resolve ES rotation batch mode for cluster %s, fallback to off", cluster_id)
+        return BATCH_MODE_OFF
 
 
 def _extract_es_alias_payload(info) -> dict:
-    """兼容 ES 5.6 多模式 get_alias 部分命中时返回 404 且响应体保留已命中条目的场景。"""
-    if not isinstance(info, dict) or "error" in info:
+    """兼容 ES 5.6 多模式 get_alias 部分命中返回 404 时，同一响应体同时包含顶层 error/status 与有效索引条目的场景。"""
+    if not isinstance(info, dict):
         return {}
     return {
         index: details
         for index, details in info.items()
-        if isinstance(index, str) and isinstance(details, dict) and isinstance(details.get("aliases"), dict)
+        if isinstance(index, str)
+        and index not in ("error", "status")
+        and isinstance(details, dict)
+        and isinstance(details.get("aliases"), dict)
     }
 
 
-def iter_rotation_batches(storages):
-    """按租户与存储集群分批执行只读查询，返回 (storage, snapshot)。"""
+def _safe_read_rotation_batch(batch) -> RotationBatchSnapshot | None:
+    try:
+        return _read_rotation_batch(batch)
+    except Exception:
+        logger.exception("Cannot read ES rotation batch for cluster %s", batch[0].storage_cluster_id)
+        return None
+
+
+def iter_rotation_batches(storages, max_age_seconds: float = SNAPSHOT_MAX_AGE_SECONDS):
+    """按租户与存储集群分批执行只读查询，返回 (storage, snapshot)；批次内快照超过有效期自动对剩余表重读。"""
     groups = defaultdict(list)
     for storage in storages:
         groups[storage.bk_tenant_id, storage.storage_cluster_id].append(storage)
     for group in groups.values():
         for batch in chunks(group, ROTATION_BATCH_SIZE):
-            try:
-                snapshot = _read_rotation_batch(batch)
-            except Exception:
-                logger.exception("Cannot read ES rotation batch for cluster %s", batch[0].storage_cluster_id)
-                snapshot = None
-            for storage in batch:
+            snapshot = _safe_read_rotation_batch(batch)
+            for idx, storage in enumerate(batch):
+                if (
+                    idx > 0
+                    and snapshot is not None
+                    and max_age_seconds > 0
+                    and time.monotonic() - snapshot.fetched_at > max_age_seconds
+                ):
+                    snapshot = _safe_read_rotation_batch(batch[idx:])
                 yield storage, snapshot
 
 
@@ -136,6 +167,7 @@ def _latest_index_info(storage, matches: dict, version: str) -> dict:
 
 def _read_rotation_batch(batch) -> RotationBatchSnapshot | None:
     """对同一批次结果表执行 4 次只读 ES 请求：stats、物理索引别名、写别名反查、最新索引 mapping。"""
+    fetched_at = time.monotonic()
     client = batch[0].get_client()
     patterns = [pattern for s in batch for pattern in (s.search_format_v2(), s.search_format_v1())]
     index_pattern = ",".join(patterns)
@@ -196,6 +228,7 @@ def _read_rotation_batch(batch) -> RotationBatchSnapshot | None:
         index_aliases=index_aliases,
         write_bindings=write_bindings,
         index_mappings=index_mappings,
+        fetched_at=fetched_at,
     )
 
 
@@ -227,10 +260,14 @@ def _target_alias_dates(storage, now: datetime.datetime) -> tuple[str, ...]:
     return tuple(sorted(dates))
 
 
-def check_rotation_batch(storage, snapshot: RotationBatchSnapshot | None) -> RotationCheckResult:
-    """纯只读判断结果表是否无需轮转：仅在信息齐全、无需建索引且目标读写别名完全匹配时返回 can_skip=True。"""
+def check_rotation_batch(
+    storage, snapshot: RotationBatchSnapshot | None, max_age_seconds: float = SNAPSHOT_MAX_AGE_SECONDS
+) -> RotationCheckResult:
+    """纯只读判断结果表是否无需轮转：仅在快照新鲜、信息齐全、无需建索引且目标读写别名完全匹配时返回 can_skip=True。"""
     if snapshot is None:
         return RotationCheckResult(can_skip=False, reason="batch_snapshot_unavailable")
+    if max_age_seconds > 0 and snapshot.fetched_at > 0 and time.monotonic() - snapshot.fetched_at > max_age_seconds:
+        return RotationCheckResult(can_skip=False, reason="snapshot_stale")
     try:
         route = storage.bk_tenant_id, storage.storage_cluster_id, storage.table_id
         storage.refresh_from_db()
@@ -282,22 +319,24 @@ def check_rotation_batch(storage, snapshot: RotationBatchSnapshot | None) -> Rot
         return RotationCheckResult(can_skip=False, reason="check_error")
 
 
-def check_shadow_live_divergence(storage, check: RotationCheckResult) -> str | None:
-    """旁路对账（原流程执行前）：当批量判跳过时，用实时只读查询核对是否其实需要建索引或修正别名。"""
+def check_shadow_live_divergence(storage, check: RotationCheckResult) -> ShadowVerifyResult:
+    """旁路对账（原流程执行前）：当批量判跳过时，用实时只读查询核对索引、轮转规则及读写别名（含 options）。"""
     if not check.can_skip:
-        return None
+        return ShadowVerifyResult(status=SHADOW_STATUS_OK)
     try:
         latest = storage.current_index_info()
         live_index = storage.make_index_name(latest["datetime_object"], latest["index"], latest["index_version"])
         now = storage.now
         if latest["datetime_object"] > now:
-            return f"live_ahead_of_now:{live_index}"
+            return ShadowVerifyResult(status=SHADOW_STATUS_DIVERGENCE, detail=f"live_ahead_of_now:{live_index}")
         if live_index != check.latest_index:
-            return f"latest_index_mismatch:{check.latest_index}->{live_index}"
+            return ShadowVerifyResult(
+                status=SHADOW_STATUS_DIVERGENCE, detail=f"latest_index_mismatch:{check.latest_index}->{live_index}"
+            )
 
         reason = _rotation_reason(storage, latest, live_index, now, mapping=None)
         if reason is not None:
-            return f"rotation_needed:{reason}"
+            return ShadowVerifyResult(status=SHADOW_STATUS_DIVERGENCE, detail=f"rotation_needed:{reason}")
 
         try:
             live_attached = storage.es_client.indices.get_alias(index=live_index).get(live_index, {}).get("aliases", {})
@@ -311,13 +350,24 @@ def check_shadow_live_divergence(storage, check: RotationCheckResult) -> str | N
                 live_write = storage.es_client.indices.get_alias(name=write_alias)
             except ES_NOT_FOUND:
                 live_write = {}
-            if set(live_write.keys()) != {live_index}:
-                return f"write_alias_mismatch:{write_alias}:{sorted(live_write.keys())}"
-            if read_alias not in live_attached:
-                return f"read_alias_mismatch:{read_alias}"
-        return None
+            live_write_bindings = {
+                idx: details.get("aliases", {}).get(write_alias)
+                for idx, details in live_write.items()
+                if isinstance(details, dict)
+            }
+            if live_write_bindings != {live_index: {}}:
+                return ShadowVerifyResult(
+                    status=SHADOW_STATUS_DIVERGENCE,
+                    detail=f"write_alias_mismatch:{write_alias}:{live_write_bindings}",
+                )
+            if live_attached.get(read_alias) != {}:
+                return ShadowVerifyResult(
+                    status=SHADOW_STATUS_DIVERGENCE,
+                    detail=f"read_alias_mismatch:{read_alias}:{live_attached.get(read_alias)}",
+                )
+        return ShadowVerifyResult(status=SHADOW_STATUS_OK)
     except ES_NOT_FOUND:
-        return "live_index_missing"
+        return ShadowVerifyResult(status=SHADOW_STATUS_DIVERGENCE, detail="live_index_missing")
     except Exception as error:
         logger.warning(
             "es_rotation shadow pre-check failed: cluster_id->[%s], table_id->[%s], error->[%s]",
@@ -325,19 +375,22 @@ def check_shadow_live_divergence(storage, check: RotationCheckResult) -> str | N
             storage.table_id,
             error,
         )
-        return None
+        return ShadowVerifyResult(status=SHADOW_STATUS_ERROR, detail=f"pre_check_error:{error}")
 
 
-def check_shadow_post_divergence(storage, check: RotationCheckResult) -> str | None:
+def check_shadow_post_divergence(storage, check: RotationCheckResult) -> ShadowVerifyResult:
     """旁路对账（原流程执行后）：核对原流程是否实际切换/新建了最新索引。"""
     if not check.can_skip:
-        return None
+        return ShadowVerifyResult(status=SHADOW_STATUS_OK)
     try:
         latest = storage.current_index_info()
         post_index = storage.make_index_name(latest["datetime_object"], latest["index"], latest["index_version"])
         if post_index != check.latest_index:
-            return f"post_latest_index_changed:{check.latest_index}->{post_index}"
-        return None
+            return ShadowVerifyResult(
+                status=SHADOW_STATUS_DIVERGENCE,
+                detail=f"post_latest_index_changed:{check.latest_index}->{post_index}",
+            )
+        return ShadowVerifyResult(status=SHADOW_STATUS_OK)
     except Exception as error:
         logger.warning(
             "es_rotation shadow post-check failed: cluster_id->[%s], table_id->[%s], error->[%s]",
@@ -345,4 +398,4 @@ def check_shadow_post_divergence(storage, check: RotationCheckResult) -> str | N
             storage.table_id,
             error,
         )
-        return None
+        return ShadowVerifyResult(status=SHADOW_STATUS_ERROR, detail=f"post_check_error:{error}")
