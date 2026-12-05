@@ -60,6 +60,12 @@ from metadata.models.vm.record import AccessVMRecord
 from metadata.models.vm.utils import (
     create_bkbase_data_link,
 )
+from metadata.task.es_rotation import (
+    ROTATION_BATCH_SIZE,
+    iter_rotation_batches,
+    rotation_is_current,
+    table_index_aliases,
+)
 from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.utils import consul_tools
 
@@ -334,16 +340,18 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
 
     es_storages = models.ESStorage.objects.filter(id__in=storage_record_ids)
 
-    # 不再使用白名单，默认全量使用新方式轮转
-    for es_storage in es_storages:
+    for es_storage, snapshot in iter_rotation_batches(es_storages):
         logger.info(
             "manage_es_storage:cluster_id->[%s],table_id->[%s],start to rotate index",
             cluster_id,
             es_storage.table_id,
         )
         try:
-            _manage_es_storage(es_storage)
-            time.sleep(settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS)  # 等待一段时间，降低负载
+            rotation_skipped = _manage_es_storage(es_storage, snapshot)
+            sleep_interval = settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS
+            if sleep_interval > 0:
+                # 跳过轮转的表仍会执行 mapping/清理/快照/冷热维护，按批次比例平滑节流，避免大集群瞬时冲击 ES。
+                time.sleep(sleep_interval / ROTATION_BATCH_SIZE if rotation_skipped else sleep_interval)
             logger.info(
                 "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index finished",
                 cluster_id,
@@ -468,21 +476,8 @@ def _clean_disable_es_storage(es_storage):
     metrics.report_all()
 
 
-def _manage_es_storage(es_storage: models.ESStorage):
-    """
-    NOTE: 针对结果表校验使用的es集群状态，不要统一校验
-    """
-    # 遍历所有的ES存储并创建index, 并执行完整的es生命周期操作
-
-    #     if es_storage.is_red():
-    #         logger.error(
-    #             "es cluster health is red, skip index lifecycle; name: %s, id: %s, domain: %s",
-    #             es_storage.storage_cluster.cluster_name,
-    #             es_storage.storage_cluster.cluster_id,
-    #             es_storage.storage_cluster.domain_name,
-    #         )
-    #         return
-
+def _manage_es_storage(es_storage: models.ESStorage, snapshot=None) -> bool:
+    """执行单表生命周期，返回是否跳过了索引和别名轮转。"""
     # 统计&上报 任务状态指标
     metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
         task_name="_manage_es_storage", status=TASK_STARTED, process_target=es_storage.table_id
@@ -504,7 +499,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
                 es_storage.table_id,
             )
             es_storage.clean_history_es_index()
-            return
+            return False
 
         # 先预创建各个时间段的index，
         # 1. 同时判断各个预创建好的index是否字段与数据库的一致
@@ -516,32 +511,42 @@ def _manage_es_storage(es_storage: models.ESStorage):
             logger.error(
                 "manage_es_storage:table_id->[%s] need to create index,but index_settings invalid", es_storage.table_id
             )
-            return
+            return False
         if not es_storage.mapping_settings or es_storage.mapping_settings == "{}":
             logger.error(
                 "manage_es_storage:table_id->[%s] need to create index,but mapping_settings invalid",
                 es_storage.table_id,
             )
-            return
+            return False
 
-        if not es_storage.index_exist():
-            #   如果该table_id的index在es中不存在，说明要走初始化流程
-            logger.info(
-                "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
-            )
-            es_storage.create_index_and_aliases(es_storage.slice_gap)
-        else:
-            # 否则走更新流程
-            logger.info("manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id)
-            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+        rotation_skipped = snapshot is not None and rotation_is_current(es_storage, snapshot)
+        if not rotation_skipped:
+            if not es_storage.index_exist():
+                #   如果该table_id的index在es中不存在，说明要走初始化流程
+                logger.info(
+                    "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
+                )
+                es_storage.create_index_and_aliases(es_storage.slice_gap)
+            else:
+                # 否则走更新流程
+                logger.info(
+                    "manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id
+                )
+                es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
         es_storage.create_snapshot()
 
+        # 仅在未发生轮转/别名写入时复用批次受管索引别名，避免变更后读到旧快照。
+        reusable_aliases = table_index_aliases(es_storage, snapshot) if rotation_skipped else None
+
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2()
+        if reusable_aliases is not None:
+            es_storage.clean_index_v2(alias_list=reusable_aliases)
+        else:
+            es_storage.clean_index_v2()
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
@@ -553,7 +558,10 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 重新分配索引数据
         logger.info("manage_es_storage:table_id->[%s] try to reallocate index", es_storage.table_id)
-        es_storage.reallocate_index()
+        if reusable_aliases is not None:
+            es_storage.reallocate_index(alias_list=reusable_aliases)
+        else:
+            es_storage.reallocate_index()
 
         logger.info(f"manage_es_storage:es_storage->[{es_storage.table_id}] cron task success")
     except RetryError as e:
@@ -561,10 +569,12 @@ def _manage_es_storage(es_storage: models.ESStorage):
             f"manage_es_storage:es_storage index lifecycle failed,table_id->{es_storage.table_id},error->{e.__cause__}"
         )
         logger.exception(e)
+        rotation_skipped = False
     except Exception as e:  # pylint: disable=broad-except
         # 记录异常集群的信息
         logger.error(f"manage_es_storage:es_storage index lifecycle failed,table_id->{es_storage.table_id}")
         logger.exception(e)
+        rotation_skipped = False
 
     cost_time = time.time() - start_time
 
@@ -576,6 +586,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
         task_name="_manage_es_storage", process_target=es_storage.table_id
     ).observe(cost_time)
     metrics.report_all()  # 上报全部指标,包括索引轮转原因、轮转状态
+    return rotation_skipped
 
 
 # TODO: 多租户改造
