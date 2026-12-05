@@ -3073,9 +3073,7 @@ class DataLink(models.Model):
             attached=True,
         ).first()
         if clustering_sink is not None:
-            if not clustering_sink.runtime_cluster:
-                raise ValueError(f"log clustering sink({clustering_sink.name}) missing runtime_cluster")
-            return dict(clustering_sink.runtime_cluster)
+            return dict(clustering_sink.runtime_cluster) if clustering_sink.runtime_cluster else None
 
         from metadata.models import ResultTableOption
 

@@ -143,7 +143,7 @@ def test_compose_config_omits_recovery_resource(default_biz):
     assert "recovery_resource" not in spec["clustering"]
 
 
-@pytest.mark.parametrize("empty_field", ["binding", "kafka_resource", "pattern_store", "runtime_cluster"])
+@pytest.mark.parametrize("empty_field", ["binding", "kafka_resource", "pattern_store"])
 def test_compose_config_rejects_incomplete_sink(empty_field, default_biz):
     with pytest.raises(ValueError, match=empty_field):
         build_sink(**{empty_field: {}}).compose_config(RAW_SINK)
@@ -370,12 +370,18 @@ CLUSTERING_SINK_REF = {"kind": "LogClusteringSink", "name": "bkm_lcs_50010_abcde
 )
 def test_merge_with_remote_databus_keeps_generated_sinks(remote_sinks, generated_sinks):
     metadata = {"name": LOG_DATA_LINK_NAME, "namespace": "bklog", "labels": {"bk_biz_id": "2"}}
-    remote = {"kind": "Databus", "metadata": metadata, "spec": {"sinks": remote_sinks, "preferCluster": {"name": "c"}}}
+    assignment = {"Cluster": "DatabusCluster/bklog/assigned"}
+    remote = {
+        "kind": "Databus",
+        "metadata": {**metadata, "annotations": assignment},
+        "spec": {"sinks": remote_sinks, "preferCluster": {"name": "c"}},
+    }
     generated = {"kind": "Databus", "metadata": dict(metadata), "spec": {"sinks": generated_sinks}}
 
     merged = DataLink.merge_component_config(remote, generated)
 
     assert merged["spec"] == {"sinks": generated_sinks, "preferCluster": {"name": "c"}}
+    assert merged["metadata"]["annotations"] == assignment
 
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=False)
@@ -474,6 +480,12 @@ def test_attached_clustering_runtime_overrides_table_option(log_datalink):
     )
     sink = create_clustering_sink()
     assert datalink._get_databus_prefer_cluster() == RUNTIME_CLUSTER
+
+    sink.runtime_cluster = {}
+    sink.save()
+    assert datalink._get_databus_prefer_cluster() is None
+    assert "runtime_cluster" not in sink.compose_config(RAW_SINK)["spec"]["clustering"]
+
     sink.attached = False
     sink.save()
     assert datalink._get_databus_prefer_cluster()["name"] == "ordinary-runtime"
