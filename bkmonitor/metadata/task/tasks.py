@@ -363,7 +363,36 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
                 _manage_es_storage(es_storage)
             else:
                 batch_stats["total"] += 1
-                _manage_es_storage(es_storage, snapshot=snapshot, batch_mode=batch_mode, batch_stats=batch_stats)
+                check = check_rotation_batch(es_storage, snapshot)
+                if check.can_skip:
+                    batch_stats["would_skip"] += 1
+
+                if batch_mode == BATCH_MODE_SKIP:
+                    if check.can_skip:
+                        batch_stats["skipped"] += 1
+                        logger.info(
+                            "manage_es_storage:table_id->[%s] batch check confirms rotation is current "
+                            "for index->[%s], skip rotation",
+                            es_storage.table_id,
+                            check.latest_index,
+                        )
+                    _manage_es_storage(es_storage, skip_rotation=check.can_skip)
+                elif batch_mode == BATCH_MODE_SHADOW:
+                    shadow_divergence = check_shadow_live_divergence(es_storage, check) if check.can_skip else None
+                    _manage_es_storage(es_storage)
+                    if check.can_skip and shadow_divergence is None:
+                        shadow_divergence = check_shadow_post_divergence(es_storage, check)
+                    if shadow_divergence is not None:
+                        batch_stats["divergences"] += 1
+                        logger.warning(
+                            "manage_es_storage:shadow divergence detected,cluster_id->[%s],table_id->[%s],"
+                            "batch_index->[%s],target_dates->[%s],divergence->[%s]",
+                            cluster_id,
+                            es_storage.table_id,
+                            check.latest_index,
+                            check.target_dates,
+                            shadow_divergence,
+                        )
             time.sleep(settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS)  # 等待一段时间，降低负载
             logger.info(
                 "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index finished",
@@ -501,12 +530,7 @@ def _clean_disable_es_storage(es_storage):
     metrics.report_all()
 
 
-def _manage_es_storage(
-    es_storage: models.ESStorage,
-    snapshot=None,
-    batch_mode: str = BATCH_MODE_OFF,
-    batch_stats: dict | None = None,
-):
+def _manage_es_storage(es_storage: models.ESStorage, skip_rotation: bool = False):
     """
     NOTE: 针对结果表校验使用的es集群状态，不要统一校验
     """
@@ -562,59 +586,19 @@ def _manage_es_storage(
             )
             return
 
-        check = (
-            check_rotation_batch(es_storage, snapshot) if batch_mode in (BATCH_MODE_SHADOW, BATCH_MODE_SKIP) else None
-        )
-        if check is not None and check.can_skip and batch_stats is not None:
-            batch_stats["would_skip"] += 1
-
-        if batch_mode == BATCH_MODE_SKIP and check is not None and check.can_skip:
-            if batch_stats is not None:
-                batch_stats["skipped"] += 1
-            logger.info(
-                "manage_es_storage:table_id->[%s] batch check confirms rotation is current for index->[%s], "
-                "skip rotation",
-                es_storage.table_id,
-                check.latest_index,
-            )
-        else:
-            shadow_divergence = None
+        if not skip_rotation:
             if not es_storage.index_exist():
-                if batch_mode == BATCH_MODE_SHADOW and check is not None and check.can_skip:
-                    shadow_divergence = "index_missing"
                 #   如果该table_id的index在es中不存在，说明要走初始化流程
                 logger.info(
                     "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
                 )
                 es_storage.create_index_and_aliases(es_storage.slice_gap)
             else:
-                if batch_mode == BATCH_MODE_SHADOW and check is not None and check.can_skip:
-                    shadow_divergence = check_shadow_live_divergence(es_storage, check)
                 # 否则走更新流程
                 logger.info(
                     "manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id
                 )
                 es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
-                if (
-                    batch_mode == BATCH_MODE_SHADOW
-                    and check is not None
-                    and check.can_skip
-                    and shadow_divergence is None
-                ):
-                    shadow_divergence = check_shadow_post_divergence(es_storage, check)
-
-            if shadow_divergence is not None:
-                if batch_stats is not None:
-                    batch_stats["divergences"] += 1
-                logger.warning(
-                    "manage_es_storage:shadow divergence detected,cluster_id->[%s],table_id->[%s],"
-                    "batch_index->[%s],target_dates->[%s],divergence->[%s]",
-                    es_storage.storage_cluster_id,
-                    es_storage.table_id,
-                    check.latest_index,
-                    check.target_dates,
-                    shadow_divergence,
-                )
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)

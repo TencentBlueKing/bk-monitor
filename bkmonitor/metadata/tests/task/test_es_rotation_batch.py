@@ -111,6 +111,7 @@ def test_get_rotation_batch_mode(mocker, cluster_id, shadow_ids, skip_ids, expec
         ("batch_failed", False, "batch_snapshot_unavailable"),
         ("prefix", False, "index_missing"),
         ("route", False, "route_changed"),
+        ("invalid_settings", False, "invalid_settings"),
         ("v1_index", True, "current"),
     ],
 )
@@ -159,6 +160,8 @@ def test_check_rotation_batch_decisions(rotation, change, expected_skip, expecte
         stats["indices"]["v2_sample_logs_longer_20010102_0"] = stats["indices"].pop(index)
     elif change == "route":
         storage.refresh_from_db.side_effect = lambda: setattr(storage, "storage_cluster_id", 2)
+    elif change == "invalid_settings":
+        storage.index_settings = "{}"
     elif change == "v1_index":
         v1 = "sample_logs_20010102_0"
         stats["indices"][v1] = stats["indices"].pop(index)
@@ -365,6 +368,7 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
     batch_aliases = client.indices.get_alias.return_value
     if divergence_case == "index_missing":
         storage.index_exist.return_value = False
+        storage.current_index_info = Mock(side_effect=elasticsearch5.NotFoundError(404, "index not found", {}))
     elif divergence_case == "live_alias_missing":
         storage.current_index_info = Mock(return_value=base_latest)
         # 批读 2 次正常，旁路实时校验时写别名缺失触发分歧
@@ -419,7 +423,7 @@ def test_cluster_lock_shadow_mode_runs_original_flow_and_logs_divergences(rotati
         warn_log.assert_called_once()
         divergence_arg = warn_log.call_args.args[-1]
         if divergence_case == "index_missing":
-            assert divergence_arg == "index_missing"
+            assert divergence_arg == "live_index_missing"
         elif divergence_case == "live_alias_missing":
             assert divergence_arg.startswith("write_alias_mismatch:")
         else:

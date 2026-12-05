@@ -237,6 +237,11 @@ def check_rotation_batch(storage, snapshot: RotationBatchSnapshot | None) -> Rot
         if route != (storage.bk_tenant_id, storage.storage_cluster_id, storage.table_id):
             return RotationCheckResult(can_skip=False, reason="route_changed")
 
+        if not storage.index_settings or storage.index_settings == "{}":
+            return RotationCheckResult(can_skip=False, reason="invalid_settings")
+        if not storage.mapping_settings or storage.mapping_settings == "{}":
+            return RotationCheckResult(can_skip=False, reason="invalid_settings")
+
         version, matches = _match_version_indices(storage, snapshot.index_stats)
         if not matches:
             return RotationCheckResult(can_skip=False, reason="index_missing")
