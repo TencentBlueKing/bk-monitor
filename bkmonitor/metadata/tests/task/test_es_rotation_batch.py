@@ -120,6 +120,19 @@ def test_batch_decision_preserves_maintenance(rotation, mocker, needs_rotation):
         operation.assert_called_once_with()
 
 
+@pytest.mark.parametrize("empty_setting", ["index_settings", "mapping_settings"])
+def test_invalid_settings_keep_rotation_delay(rotation, mocker, empty_setting):
+    from metadata.task import tasks
+
+    storage, _, _ = rotation
+    storage.index_settings = storage.mapping_settings = '{"enabled": true}'
+    setattr(storage, empty_setting, "{}")
+    query = mocker.patch.object(tasks.models.ResultTable.objects, "filter")
+    query.return_value.exclude.return_value.exists.return_value = False
+
+    assert tasks._manage_es_storage(storage) is False
+
+
 def test_concurrent_create_rechecks_physical_name(rotation):
     from elasticsearch import RequestError
 

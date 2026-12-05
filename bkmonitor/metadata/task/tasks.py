@@ -469,7 +469,7 @@ def _clean_disable_es_storage(es_storage):
     metrics.report_all()
 
 
-def _manage_es_storage(es_storage: models.ESStorage, snapshot=None):
+def _manage_es_storage(es_storage: models.ESStorage, snapshot=None) -> bool:
     """执行单表生命周期，返回是否跳过了索引和别名轮转。"""
     # 统计&上报 任务状态指标
     metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
@@ -492,7 +492,7 @@ def _manage_es_storage(es_storage: models.ESStorage, snapshot=None):
                 es_storage.table_id,
             )
             es_storage.clean_history_es_index()
-            return
+            return False
 
         # 先预创建各个时间段的index，
         # 1. 同时判断各个预创建好的index是否字段与数据库的一致
@@ -504,13 +504,13 @@ def _manage_es_storage(es_storage: models.ESStorage, snapshot=None):
             logger.error(
                 "manage_es_storage:table_id->[%s] need to create index,but index_settings invalid", es_storage.table_id
             )
-            return
+            return False
         if not es_storage.mapping_settings or es_storage.mapping_settings == "{}":
             logger.error(
                 "manage_es_storage:table_id->[%s] need to create index,but mapping_settings invalid",
                 es_storage.table_id,
             )
-            return
+            return False
 
         rotation_skipped = snapshot is not None and rotation_is_current(es_storage, snapshot)
         if not rotation_skipped:

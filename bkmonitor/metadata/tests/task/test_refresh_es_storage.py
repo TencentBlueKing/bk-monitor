@@ -198,7 +198,7 @@ def test_manage_non_default_es_storage_only_cleans_history(mocker):
     ]
     forbidden_mocks = [mocker.patch.object(es_storage, method) for method in forbidden_methods]
 
-    _manage_es_storage(es_storage)
+    assert _manage_es_storage(es_storage) is False
 
     history_clean.assert_called_once_with()
     for method_mock in forbidden_mocks:
