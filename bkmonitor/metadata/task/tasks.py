@@ -60,6 +60,16 @@ from metadata.models.vm.record import AccessVMRecord
 from metadata.models.vm.utils import (
     create_bkbase_data_link,
 )
+from metadata.task.es_rotation import (
+    BATCH_MODE_OFF,
+    BATCH_MODE_SHADOW,
+    BATCH_MODE_SKIP,
+    check_rotation_batch,
+    check_shadow_live_divergence,
+    check_shadow_post_divergence,
+    get_rotation_batch_mode,
+    iter_rotation_batches,
+)
 from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.utils import consul_tools
 
@@ -333,16 +343,27 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
     start_time = time.time()
 
     es_storages = models.ESStorage.objects.filter(id__in=storage_record_ids)
+    batch_mode = get_rotation_batch_mode(cluster_id)
+    batch_stats = {"total": 0, "would_skip": 0, "skipped": 0, "divergences": 0}
+    storage_iter = (
+        ((es_storage, None) for es_storage in es_storages)
+        if batch_mode == BATCH_MODE_OFF
+        else iter_rotation_batches(es_storages)
+    )
 
     # 不再使用白名单，默认全量使用新方式轮转
-    for es_storage in es_storages:
+    for es_storage, snapshot in storage_iter:
         logger.info(
             "manage_es_storage:cluster_id->[%s],table_id->[%s],start to rotate index",
             cluster_id,
             es_storage.table_id,
         )
         try:
-            _manage_es_storage(es_storage)
+            if batch_mode == BATCH_MODE_OFF:
+                _manage_es_storage(es_storage)
+            else:
+                batch_stats["total"] += 1
+                _manage_es_storage(es_storage, snapshot=snapshot, batch_mode=batch_mode, batch_stats=batch_stats)
             time.sleep(settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS)  # 等待一段时间，降低负载
             logger.info(
                 "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index finished",
@@ -357,6 +378,18 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
                 e,
             )
             continue
+
+    if batch_mode != BATCH_MODE_OFF:
+        logger.info(
+            "manage_es_storage:cluster_id->[%s],batch_mode->[%s],total->[%s],"
+            "would_skip->[%s],skipped->[%s],divergences->[%s]",
+            cluster_id,
+            batch_mode,
+            batch_stats["total"],
+            batch_stats["would_skip"],
+            batch_stats["skipped"],
+            batch_stats["divergences"],
+        )
 
     cost_time = time.time() - start_time
 
@@ -468,7 +501,12 @@ def _clean_disable_es_storage(es_storage):
     metrics.report_all()
 
 
-def _manage_es_storage(es_storage: models.ESStorage):
+def _manage_es_storage(
+    es_storage: models.ESStorage,
+    snapshot=None,
+    batch_mode: str = BATCH_MODE_OFF,
+    batch_stats: dict | None = None,
+):
     """
     NOTE: 针对结果表校验使用的es集群状态，不要统一校验
     """
@@ -524,16 +562,59 @@ def _manage_es_storage(es_storage: models.ESStorage):
             )
             return
 
-        if not es_storage.index_exist():
-            #   如果该table_id的index在es中不存在，说明要走初始化流程
+        check = (
+            check_rotation_batch(es_storage, snapshot) if batch_mode in (BATCH_MODE_SHADOW, BATCH_MODE_SKIP) else None
+        )
+        if check is not None and check.can_skip and batch_stats is not None:
+            batch_stats["would_skip"] += 1
+
+        if batch_mode == BATCH_MODE_SKIP and check is not None and check.can_skip:
+            if batch_stats is not None:
+                batch_stats["skipped"] += 1
             logger.info(
-                "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
+                "manage_es_storage:table_id->[%s] batch check confirms rotation is current for index->[%s], "
+                "skip rotation",
+                es_storage.table_id,
+                check.latest_index,
             )
-            es_storage.create_index_and_aliases(es_storage.slice_gap)
         else:
-            # 否则走更新流程
-            logger.info("manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id)
-            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+            shadow_divergence = None
+            if not es_storage.index_exist():
+                if batch_mode == BATCH_MODE_SHADOW and check is not None and check.can_skip:
+                    shadow_divergence = "index_missing"
+                #   如果该table_id的index在es中不存在，说明要走初始化流程
+                logger.info(
+                    "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
+                )
+                es_storage.create_index_and_aliases(es_storage.slice_gap)
+            else:
+                if batch_mode == BATCH_MODE_SHADOW and check is not None and check.can_skip:
+                    shadow_divergence = check_shadow_live_divergence(es_storage, check)
+                # 否则走更新流程
+                logger.info(
+                    "manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id
+                )
+                es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+                if (
+                    batch_mode == BATCH_MODE_SHADOW
+                    and check is not None
+                    and check.can_skip
+                    and shadow_divergence is None
+                ):
+                    shadow_divergence = check_shadow_post_divergence(es_storage, check)
+
+            if shadow_divergence is not None:
+                if batch_stats is not None:
+                    batch_stats["divergences"] += 1
+                logger.warning(
+                    "manage_es_storage:shadow divergence detected,cluster_id->[%s],table_id->[%s],"
+                    "batch_index->[%s],target_dates->[%s],divergence->[%s]",
+                    es_storage.storage_cluster_id,
+                    es_storage.table_id,
+                    check.latest_index,
+                    check.target_dates,
+                    shadow_divergence,
+                )
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
