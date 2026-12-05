@@ -43,7 +43,9 @@ from django.utils.translation import gettext as _
 from pytz import timezone
 from tenacity import (
     RetryError,
+    Retrying,
     retry,
+    retry_if_not_exception_type,
     retry_if_result,
     stop_after_attempt,
     wait_exponential,
@@ -94,6 +96,39 @@ else:
     ResultTableField = None
     ResultTable = None
     EventGroup = None
+
+
+ES_NOT_FOUND = (elasticsearch.NotFoundError, elasticsearch5.NotFoundError, elasticsearch6.NotFoundError)
+
+
+ES_REQUEST_ERROR = (elasticsearch.RequestError, elasticsearch5.RequestError, elasticsearch6.RequestError)
+
+
+def _delete_es_index(client, index):
+    try:
+        client.indices.delete(index=index)
+    except ES_NOT_FOUND as error:
+        if error.error != "index_not_found_exception" or client.indices.exists(index=index):
+            raise
+
+
+def _delete_es_aliases(client, index, names):
+    try:
+        client.indices.delete_alias(index=index, name=",".join(names))
+    except ES_NOT_FOUND as error:
+        if error.error not in ("aliases_not_found_exception", "index_not_found_exception"):
+            raise
+        try:
+            current = client.indices.get_alias(index=index)[index]["aliases"]
+        except ES_NOT_FOUND as lookup_error:
+            if lookup_error.error != "index_not_found_exception":
+                raise
+            return
+        remaining = [name for name in names if name in current]
+        if remaining == names:
+            raise
+        if remaining:
+            client.indices.delete_alias(index=index, name=",".join(remaining))
 
 
 class ClusterInfo(models.Model):
@@ -3201,6 +3236,10 @@ class ESStorage(models.Model, StorageResultTable):
         }
         """
         indices, index_version = self.get_index_stats(request_timeout=request_timeout)
+        return self.latest_index_info(indices, index_version)
+
+    def latest_index_info(self, indices, index_version):
+        """从当前表已匹配的索引统计中选择最新分片。"""
         # 如果index_re为空，说明没找到任何可用的index
         if index_version == "":
             logger.info("index->[%s] has no index now, will raise a fake not found error", self.index_name)
@@ -3729,14 +3768,8 @@ class ESStorage(models.Model, StorageResultTable):
                     continue
 
                 try:
-                    # 打印当前索引绑定的别名信息
-                    index_binding_aliases_info = self.es_client.indices.get_alias(index=last_index_name)
-                    logger.info(
-                        "create_or_update_aliases: table_id->[%s] ,index->[%s],has alias info->[%s]",
-                        self.table_id,
-                        last_index_name,
-                        index_binding_aliases_info,
-                    )
+                    # 别名可能在首次查询后由另一执行者创建。复用写后的查询，只修复重复写绑定。
+                    bound_indices = self.es_client.indices.get_alias(name=round_alias_name)
                 except Exception as e:  # pylint: disable=broad-except
                     logger.error(
                         "create_or_update_aliases: table_id->[%s] ,index->[%s],get alias info failed, error->[%r]",
@@ -3745,6 +3778,26 @@ class ESStorage(models.Model, StorageResultTable):
                         e,
                     )
                     continue
+
+                if last_index_name in bound_indices and len(bound_indices) > 1:
+                    try:
+                        latest = self.current_index_info()
+                        if (
+                            self.make_index_name(latest["datetime_object"], latest["index"], latest["index_version"])
+                            == last_index_name
+                        ):
+                            repairs = [
+                                {"remove": {"index": old_index, "alias": round_alias_name}}
+                                for old_index in bound_indices
+                                if old_index != last_index_name
+                            ]
+                            repairs.append({"add": {"index": last_index_name, "alias": round_alias_name}})
+                            self._update_aliases_with_retry(repairs, last_index_name, force_rotate=force_rotate)
+                    except Exception:
+                        logger.exception("Failed to reconcile concurrent write alias update for %s", round_alias_name)
+                        if strict:
+                            raise
+                        continue
 
                 logger.info(
                     "create_or_update_aliases: table_id->[%s] now has index->[%s] and alias->[%s | %s]",
@@ -3927,9 +3980,11 @@ class ESStorage(models.Model, StorageResultTable):
                 self.table_id,
                 last_index_name,
             )
-            self.es_client.indices.delete(index=last_index_name)
-            # 重新获取最新的index，这里没做防护，默认存在超前的index，就一定存在不超前的可用index
-            current_index_info = self.current_index_info()
+            _delete_es_index(self.es_client, last_index_name)
+            try:
+                current_index_info = self.current_index_info()
+            except ES_NOT_FOUND:
+                return self.create_index_v2()
             last_index_name = self.make_index_name(
                 current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
             )
@@ -3963,7 +4018,7 @@ class ESStorage(models.Model, StorageResultTable):
                 self.es_client.count(index=last_index_name).get("count", 0) == 0
             ):
                 new_index = current_index_info["index"]
-                self.es_client.indices.delete(index=last_index_name)
+                _delete_es_index(self.es_client, last_index_name)
                 logger.info(
                     "update_index_v2: table_id->[%s] has index->[%s] which has bounded alias but not data, "
                     "will be deleted for new index create.",
@@ -4026,22 +4081,24 @@ class ESStorage(models.Model, StorageResultTable):
         """
         try:
             current_index_info = self.current_index_info()
-            last_index_name = self.make_index_name(
-                current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
-            )
-            index_size_in_byte = current_index_info["size"]
-
-            logger.info(
-                "_should_create_index:table_id->[%s],current index info:last_index->[%s],index_size_in_byte->[%s]",
-                self.table_id,
-                last_index_name,
-                index_size_in_byte,
-            )
         except Exception as e:
             logger.error(
                 "_should_create_index: table_id->[%s] get current index info failed, error->[%s]", self.table_id, e
             )
             return False
+
+        reason = self.index_rotation_reason(current_index_info, force_rotate)
+        if reason:
+            metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
+                table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, reason=reason
+            ).inc()
+        return bool(reason)
+
+    def index_rotation_reason(self, current_index_info, force_rotate=False):
+        last_index_name = self.make_index_name(
+            current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
+        )
+        index_size_in_byte = current_index_info["size"]
 
         # 1.如果index大小大于分割大小，需要创建新的index
         if index_size_in_byte / 1024.0 / 1024.0 / 1024.0 > self.slice_size:
@@ -4053,10 +4110,7 @@ class ESStorage(models.Model, StorageResultTable):
                 index_size_in_byte,
                 self.slice_size,
             )
-            metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
-                table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, reason="INDEX_OVER_SLICE_SIZE"
-            ).inc()
-            return True
+            return "INDEX_OVER_SLICE_SIZE"
 
         # 2. mapping 不一样了，也需要创建新的index
         if not self.is_mapping_same(last_index_name):
@@ -4065,12 +4119,7 @@ class ESStorage(models.Model, StorageResultTable):
                 self.table_id,
                 last_index_name,
             )
-            metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
-                table_id=self.table_id,
-                storage_cluster_id=self.storage_cluster_id,
-                reason="INDEX_MAPPING_SETTINGS_DIFFERENT",
-            ).inc()
-            return True
+            return "INDEX_MAPPING_SETTINGS_DIFFERENT"
 
         # 3. 达到保存期限进行分裂
         expired_time_point = self.now - datetime.timedelta(days=self.retention)
@@ -4080,10 +4129,7 @@ class ESStorage(models.Model, StorageResultTable):
                 self.table_id,
                 last_index_name,
             )
-            metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
-                table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, reason="INDEX_EXPIRED"
-            ).inc()
-            return True
+            return "INDEX_EXPIRED"
 
         # 4. 若配置了归档时间，且当前索引在归档日期之前，需要创建新的index
         if self.archive_index_days > 0:
@@ -4094,10 +4140,7 @@ class ESStorage(models.Model, StorageResultTable):
                     self.table_id,
                     last_index_name,
                 )
-                metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
-                    table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, reason="INDEX_NEED_ARCHIVE"
-                ).inc()
-                return True
+                return "INDEX_NEED_ARCHIVE"
 
         # 5. 暖数据等待天数大于0且当前索引未过期，需要创建新的index
         # arrive warm_phase_days date to split index
@@ -4111,20 +4154,14 @@ class ESStorage(models.Model, StorageResultTable):
                     self.table_id,
                     last_index_name,
                 )
-                metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
-                    table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, reason="INDEX_NEED_WARM_PHASE"
-                ).inc()
-                return True
+                return "INDEX_NEED_WARM_PHASE"
 
         # 6. 根据参数决定是否强制轮转
         if force_rotate:
             logger.info("_should_create_index:table_id->[%s],enable force rotate", self.table_id)
-            metrics.LOG_INDEX_ROTATE_REASON_TOTAL.labels(
-                table_id=self.table_id, storage_cluster_id=self.storage_cluster_id, reason="FORCE_ROTATE"
-            ).inc()
-            return True
+            return "FORCE_ROTATE"
 
-        return False
+        return None
 
     def backfill_aliases(self, days: int | None = None, dry_run: bool = True) -> dict:
         """为唯一物理索引补充昨天起往前、存储时长内尚未过期的每日读写别名。
@@ -4171,14 +4208,41 @@ class ESStorage(models.Model, StorageResultTable):
             "dry_run": dry_run,
         }
 
-    @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=1, min=1, max=10))
-    def _update_aliases_with_retry(self, actions, new_index_name, force_rotate: bool = False):
-        """
-        针对 别名-索引 的更新操作，添加重试机制，等待时间间隔呈指数增长 1 -> 2 -> 4 -> 8
-        若new_index_name未就绪，不进行任何操作！
-        @param actions 操作请求
-        @param new_index_name 新索引名称
-        """
+    def _pending_alias_actions(self, actions):
+        """写入失败后，从 ES 当前绑定重新计算原计划中尚未完成的操作。"""
+        bindings = {}
+        pending = []
+        for action in actions:
+            operation, target = next(iter(action.items()))
+            alias, index = target["alias"], target["index"]
+            if alias not in bindings:
+                try:
+                    bindings[alias] = self.es_client.indices.get_alias(name=alias)
+                except ES_NOT_FOUND:
+                    bindings[alias] = {}
+            indices = bindings[alias]
+            if operation == "remove":
+                if index in indices:
+                    pending.append(action)
+            elif index not in indices or indices[index]["aliases"][alias] != {}:
+                pending.append(action)
+        return pending
+
+    def _update_aliases_with_retry(self, actions, new_index_name, force_rotate=False):
+        pending = actions
+        for attempt in Retrying(stop=stop_after_attempt(4), wait=wait_exponential(min=1, max=10), reraise=True):
+            with attempt:
+                self._apply_alias_actions(pending, new_index_name, force_rotate)
+            if attempt.retry_state.outcome.failed:
+                error = attempt.retry_state.outcome.exception()
+                remaining = self._pending_alias_actions(actions)
+                if not remaining:
+                    return
+                if remaining == pending and getattr(error, "status_code", None) in (400, 401, 403, 404, 409):
+                    raise error
+                pending = remaining
+
+    def _apply_alias_actions(self, actions, new_index_name, force_rotate=False):
         logger.info(
             "update_aliases_with_retry: table_id->[%s] try to do actions->[%s],new_index->[%s]",
             self.table_id,
@@ -4223,15 +4287,11 @@ class ESStorage(models.Model, StorageResultTable):
             logger.error("update_aliases_with_retry: table_id->[%s] update aliases error [%s]", self.table_id, e)
             raise e
 
-    @retry(stop=stop_after_attempt(3), wait=wait_fixed(3))
+    @retry(stop=stop_after_attempt(3), wait=wait_fixed(3), retry=retry_if_not_exception_type(ES_REQUEST_ERROR))
     def _create_index_with_retry(self, new_index_name):
-        # 判断index是否已经存在，如果存在则不创建
-        if self.es_client.indices.exists(index=new_index_name):
-            logger.info(
-                "create_index_with_retry: table_id->[%s] index->[%s] has already exists, will not create",
-                self.table_id,
-                new_index_name,
-            )
+        # 重试前也按物理索引名确认，避免上次请求超时但 ES 已完成创建。
+        existing = self.es_client.indices.get_settings(index=new_index_name, name="index.uuid", ignore_unavailable=True)
+        if new_index_name in existing:
             return
         try:
             response = self.es_client.indices.create(
@@ -4244,6 +4304,12 @@ class ESStorage(models.Model, StorageResultTable):
                 response,
             )
             return response
+        except ES_REQUEST_ERROR as error:
+            if error.error in ("resource_already_exists_exception", "index_already_exists_exception"):
+                existing = self.es_client.indices.get_settings(index=new_index_name, name="index.uuid")
+                if new_index_name in existing:
+                    return
+            raise
         except Exception as e:  # pylint: disable=broad-except
             logger.error(
                 "create_index_with_retry: table_id -> [%s] failed to create index: %s with error: %s",
@@ -4425,7 +4491,7 @@ class ESStorage(models.Model, StorageResultTable):
                         self.table_id,
                         alias_info["expired_alias"],
                     )
-                    self.es_client.indices.delete_alias(index=index_name, name=",".join(alias_info["expired_alias"]))
+                    _delete_es_aliases(self.es_client, index_name, alias_info["expired_alias"])
                     logger.warning(
                         "clean_index_v2::table_id->[%s] delete_alias_list->[%s] is deleted.",
                         self.table_id,
@@ -4448,7 +4514,7 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 continue
             try:
-                self.es_client.indices.delete(index=index_name)
+                _delete_es_index(self.es_client, index_name)
                 logger.info("clean_index_v2:table_id->[%s] index->[%s] is deleted.", self.table_id, index_name)
             except (
                 elasticsearch5.ElasticsearchException,
@@ -4608,7 +4674,7 @@ class ESStorage(models.Model, StorageResultTable):
                     has_active_indices = True
                     if alias_info["expired_alias"]:
                         try:
-                            es_client.indices.delete_alias(index=index_name, name=",".join(alias_info["expired_alias"]))
+                            _delete_es_aliases(es_client, index_name, alias_info["expired_alias"])
                             logger.info(
                                 "clean_history_es_index:table_id->[%s] expired aliases for index->[%s] "
                                 "in cluster_id->[%s] ,deleted: [%s]",
@@ -4638,7 +4704,7 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 # 如果索引没有未过期的别名，直接删除索引
                 try:
-                    es_client.indices.delete(index=index_name)
+                    _delete_es_index(es_client, index_name)
                     logger.info(
                         "clean_history_es_index:table_id->[%s] index->[%s] in cluster_id->[%s],is deleted.",
                         self.table_id,
@@ -4654,6 +4720,7 @@ class ESStorage(models.Model, StorageResultTable):
                         cluster_id,
                         str(e),
                     )
+                    has_active_indices = True
                     continue
 
             # 如果当前集群中没有任何属于该采集项的未过期索引，则更新 StorageClusterRecord 为 is_deleted=True
@@ -5480,7 +5547,16 @@ class ESStorage(models.Model, StorageResultTable):
             bk_tenant_id=self.bk_tenant_id,
             repository_name=target_snapshot_repository_name,
         ).delete()
-        self.es_client.snapshot.delete(target_snapshot_repository_name, snapshot_name)
+        try:
+            self.es_client.snapshot.delete(target_snapshot_repository_name, snapshot_name)
+        except ES_NOT_FOUND as error:
+            if error.error != "snapshot_missing_exception":
+                raise
+            current = self.es_client.snapshot.get(
+                repository=target_snapshot_repository_name, snapshot=snapshot_name, ignore_unavailable=True
+            )
+            if current["snapshots"]:
+                raise
         logger.info("table_id -> [%s] has delete snapshot -> [%s]", self.table_id, snapshot_name)
 
     def delete_all_snapshot(self, target_snapshot_repository_name):

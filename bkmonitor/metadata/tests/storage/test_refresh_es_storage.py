@@ -257,8 +257,7 @@ def test_update_aliases_rejects_unacknowledged_response(es_storage, mock_es_clie
     mock_es_client.indices.update_aliases.return_value = {"acknowledged": False}
 
     with pytest.raises(RuntimeError, match="未被集群确认"):
-        ESStorage._update_aliases_with_retry.__wrapped__(
-            es_storage,
+        es_storage._apply_alias_actions(
             actions=[{"add": {"index": EXPECTED_FUTURE_INDEX, "alias": EXPECTED_CURRENT_ALIAS}}],
             new_index_name=EXPECTED_FUTURE_INDEX,
         )
@@ -284,6 +283,8 @@ def test_update_index_v2(es_storage, mock_es_client):
         }
     }
     es_storage.es_client = mock_es_client
+    es_storage.refresh_from_db = mock.Mock()  # 测试使用未落库的 ESStorage
+    es_storage.slice_size = 64
     es_storage.update_index_v2()
     es_storage.es_client.indices.delete.assert_any_call(index=EXPECTED_FUTURE_INDEX)
 

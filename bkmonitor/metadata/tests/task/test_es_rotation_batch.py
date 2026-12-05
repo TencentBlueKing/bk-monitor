@@ -1,0 +1,178 @@
+import datetime
+from unittest.mock import Mock, PropertyMock, patch
+
+import pytest
+
+from metadata.models import ESStorage
+from metadata.task.es_rotation import iter_rotation_batches, rotation_is_current
+
+
+@pytest.fixture
+def rotation():
+    storage = ESStorage(
+        table_id="sample.logs",
+        bk_tenant_id="example",
+        storage_cluster_id=1,
+        slice_gap=1440,
+        slice_size=1,
+        retention=3,
+        time_zone=0,
+        date_format="%Y%m%d",
+    )
+    now = datetime.datetime(2001, 1, 2, 23, tzinfo=datetime.UTC)
+    index = "v2_sample_logs_20010102_0"
+    client = Mock()
+    storage.get_client = Mock(return_value=client)
+    storage.refresh_from_db = Mock()
+    storage.is_mapping_same = Mock(return_value=True)
+    stats = {"primaries": {"store": {"size_in_bytes": 1024}}}
+    client.indices.stats.return_value = {"_shards": {"failed": 0}, "indices": {index: stats}}
+    aliases = {}
+    for date in ("20010102", "20010103"):
+        aliases[f"write_{date}_sample_logs"] = {}
+        aliases[f"sample_logs_{date}_read"] = {}
+    client.indices.get_alias.return_value = {
+        index: {"aliases": aliases},
+        "v2_sample_logs_20010101_0": {"aliases": {"sample_logs_20010102_read": {}}},
+    }
+    with patch.object(ESStorage, "now", new_callable=PropertyMock, return_value=now):
+        yield storage, client, index
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "size", "missing_read", "wrong_write", "mapping", "expired", "partial", "failed", "prefix", "route"],
+)
+def test_rotation_decision(rotation, change):
+    storage, client, index = rotation
+    stats = client.indices.stats.return_value
+    aliases = client.indices.get_alias.return_value
+    if change == "size":
+        stats["indices"][index]["primaries"]["store"]["size_in_bytes"] = 1024**3 + 1
+    elif change == "missing_read":
+        del aliases[index]["aliases"]["sample_logs_20010103_read"]
+    elif change == "wrong_write":
+        aliases["other"] = {"aliases": {"write_20010103_sample_logs": {}}}
+    elif change == "mapping":
+        storage.is_mapping_same.return_value = False
+    elif change == "expired":
+        storage.retention = 0
+    elif change == "partial":
+        stats["_shards"]["failed"] = 1
+    elif change == "failed":
+        client.indices.get_alias.side_effect = TimeoutError
+    elif change == "prefix":
+        stats["indices"]["v2_sample_logs_longer_20010102_0"] = stats["indices"].pop(index)
+    elif change == "route":
+        storage.refresh_from_db.side_effect = lambda: setattr(storage, "storage_cluster_id", 2)
+
+    [(row, snapshot)] = iter_rotation_batches([storage])
+    assert (snapshot is not None and rotation_is_current(row, snapshot)) == (change == "none")
+
+
+def test_queries_are_shared_only_within_cluster_and_tenant(rotation):
+    storage, client, _ = rotation
+    others = []
+    for tenant, cluster in [("example", 1), (None, 1), ("example", 2)]:
+        other = ESStorage(table_id="sample.second", bk_tenant_id=tenant, storage_cluster_id=cluster)
+        other.get_client = Mock()
+        others.append(other)
+        other.get_client.return_value.indices.stats.return_value = {"_shards": {"failed": 0}}
+        other.get_client.return_value.indices.get_alias.return_value = {}
+    list(iter_rotation_batches([storage, *others]))
+    assert [s.get_client.call_count for s in [storage, *others]] == [1, 0, 1, 1]
+    client.indices.stats.assert_called_once()
+    assert storage.search_format_v2() in client.indices.stats.call_args.kwargs["index"]
+    assert others[0].search_format_v2() in client.indices.stats.call_args.kwargs["index"]
+    client.indices.get_alias.assert_called_once()
+
+
+@pytest.mark.parametrize("needs_rotation", [True, False])
+def test_batch_decision_preserves_maintenance(rotation, mocker, needs_rotation):
+    from metadata.task import tasks
+
+    storage, client, index = rotation
+    storage.mapping_settings = storage.index_settings = '{"enabled": true}'
+    if needs_rotation:
+        client.indices.get_alias.return_value[index]["aliases"].pop("write_20010103_sample_logs")
+    mocker.patch.object(
+        tasks.models.ResultTable.objects, "filter"
+    ).return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(tasks.metrics, "report_all")
+    storage.index_exist = Mock(return_value=True)
+    storage.update_index_and_aliases = Mock()
+    maintenance = [
+        mocker.patch.object(storage, name)
+        for name in (
+            "create_snapshot",
+            "clean_index_v2",
+            "clean_history_es_index",
+            "clean_snapshot",
+            "reallocate_index",
+        )
+    ]
+    [(row, snapshot)] = iter_rotation_batches([storage])
+
+    assert tasks._manage_es_storage(row, snapshot) == (not needs_rotation)
+    assert storage.index_exist.call_count == int(needs_rotation)
+    assert storage.update_index_and_aliases.call_count == int(needs_rotation)
+    for operation in maintenance:
+        operation.assert_called_once_with()
+
+
+def test_concurrent_create_rechecks_physical_name(rotation):
+    from elasticsearch import RequestError
+
+    storage, client, index = rotation
+    storage.es_client = client
+    client.indices.get_settings.side_effect = [{}, {index: {}}]
+    client.indices.create.side_effect = RequestError(400, "resource_already_exists_exception", {})
+    with patch.object(ESStorage, "index_body", new_callable=PropertyMock, return_value={}):
+        storage._create_index_with_retry(index)
+    assert client.indices.get_settings.call_count == 2
+    client.indices.create.assert_called_once()
+
+
+@pytest.mark.parametrize("already_attached", [False, True])
+def test_alias_retry_submits_only_remaining_actions(rotation, already_attached):
+    from elasticsearch import NotFoundError
+
+    storage, client, index = rotation
+    storage.es_client = client
+    storage.is_index_ready = Mock(return_value=True)
+    alias = "write_20010102_sample_logs"
+    add = {"add": {"alias": alias, "index": index}}
+    remove = {"remove": {"alias": alias, "index": "old"}}
+    client.indices.update_aliases.side_effect = [
+        NotFoundError(404, "index_not_found_exception", {}),
+        {"acknowledged": True},
+    ]
+    if already_attached:
+        client.indices.get_alias.return_value = {index: {"aliases": {alias: {}}}}
+    else:
+        client.indices.get_alias.side_effect = NotFoundError(404, "alias missing", {})
+    storage._update_aliases_with_retry([add, remove], index)
+    client.indices.get_alias.assert_called_once_with(name=alias)
+    writes = [call.kwargs["body"]["actions"] for call in client.indices.update_aliases.call_args_list]
+    assert writes == ([[add, remove]] if already_attached else [[add, remove], [add]])
+
+
+def test_cleanup_rechecks_missing_indices_and_aliases(rotation):
+    from elasticsearch import NotFoundError
+
+    from metadata.models.storage import _delete_es_aliases, _delete_es_index
+
+    _, client, index = rotation
+    client.indices.delete.side_effect = NotFoundError(404, "index_not_found_exception", {})
+    client.indices.exists.return_value = False
+    _delete_es_index(client, index)
+    client.indices.exists.assert_called_once_with(index=index)
+    client.indices.delete.assert_called_once()
+    client.indices.delete_alias.side_effect = [NotFoundError(404, "aliases_not_found_exception", {}), {}]
+    client.indices.get_alias.return_value = {index: {"aliases": {"still_expired": {}}}}
+    _delete_es_aliases(client, index, ["gone", "still_expired"])
+    client.indices.get_alias.assert_called_once_with(index=index)
+    assert [call.kwargs["name"] for call in client.indices.delete_alias.call_args_list] == [
+        "gone,still_expired",
+        "still_expired",
+    ]
