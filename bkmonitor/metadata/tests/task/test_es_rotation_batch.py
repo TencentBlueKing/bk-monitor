@@ -318,35 +318,45 @@ def test_batch_missing_aliases_returns_empty_bindings_without_error_log(rotation
     assert rotation_is_current(row, snapshot) is False
 
 
-@pytest.mark.parametrize("is_latest", [True, False])
-def test_create_or_update_aliases_reconciles_duplicate_write_alias(rotation, is_latest):
+@pytest.mark.parametrize("case", ["latest_wins", "newer_ready", "newer_not_ready_strict"])
+def test_create_or_update_aliases_reconciles_duplicate_write_alias(rotation, case):
     storage, client, index = rotation
     storage.es_client = client
-    storage.is_index_ready = Mock(return_value=True)
     stale_index = "v2_sample_logs_20010101_0"
     newer_index = "v2_sample_logs_20010102_1"
     write_alias = "write_20010102_sample_logs"
+    read_alias = "sample_logs_20010102_read"
     current = {"datetime_object": storage.now, "index": 0, "index_version": "v2", "size": 1024}
-    latest = current if is_latest else {**current, "index": 1}
+    latest = current if case == "latest_wins" else {**current, "index": 1}
     storage.current_index_info = Mock(side_effect=[current, latest])
+    storage.is_index_ready = Mock(side_effect=[True, case != "newer_not_ready_strict"])
     client.indices.get_alias.side_effect = [
         {},
         {stale_index: {"aliases": {write_alias: {}}}, index: {"aliases": {write_alias: {}}}},
     ]
     storage._update_aliases_with_retry = Mock()
 
-    assert storage.create_or_update_aliases(ahead_time=0) is True
+    if case == "newer_not_ready_strict":
+        with pytest.raises(RuntimeError):
+            storage.create_or_update_aliases(ahead_time=0, strict=True)
+        storage._update_aliases_with_retry.assert_called_once()
+        return
 
-    if is_latest:
-        assert storage._update_aliases_with_retry.call_count == 2
-        repair_actions = storage._update_aliases_with_retry.call_args_list[1].args[0]
+    assert storage.create_or_update_aliases(ahead_time=0) is True
+    assert storage._update_aliases_with_retry.call_count == 2
+    repair_actions = storage._update_aliases_with_retry.call_args_list[1].args[0]
+    if case == "latest_wins":
         assert repair_actions == [
             {"remove": {"index": stale_index, "alias": write_alias}},
             {"add": {"index": index, "alias": write_alias}},
         ]
     else:
-        assert storage.make_index_name(latest["datetime_object"], latest["index"], "v2") == newer_index
-        storage._update_aliases_with_retry.assert_called_once()
+        assert repair_actions == [
+            {"remove": {"index": stale_index, "alias": write_alias}},
+            {"remove": {"index": index, "alias": write_alias}},
+            {"add": {"index": newer_index, "alias": write_alias}},
+            {"add": {"index": newer_index, "alias": read_alias}},
+        ]
 
 
 def test_update_index_v2_creates_index_when_all_ahead_indices_deleted(rotation):
@@ -464,14 +474,109 @@ def test_clean_index_v2_and_reallocate_reuse_batch_aliases_and_sync_deletions(ro
     assert orphan_expired in reusable
     assert custom_alias_index in reusable
 
+    storage.es_client.indices.get_alias.return_value = {orphan_expired: {"aliases": {}}}
+
     assert row.clean_index_v2(alias_list=reusable) is True
-    # 孤儿过期索引被删除，自定义别名保护的索引保留，过期的历史读别名被清理
+    # 整索引删除候选会实时复读一次确认无新增别名；孤儿过期索引被删除，自定义保护索引保留，过期历史读别名被清理
+    storage.es_client.indices.get_alias.assert_called_once_with(index=orphan_expired, ignore_unavailable=True)
     storage.es_client.indices.delete.assert_called_once_with(index=orphan_expired)
     storage.es_client.indices.delete_alias.assert_called_once_with(index=warm_index, name="sample_logs_20001220_read")
     assert orphan_expired not in reusable
     assert "sample_logs_20001220_read" not in reusable[warm_index]["aliases"]
 
     row.reallocate_index(alias_list=reusable)
-    # 清理与冷热维护全程零额外 get_alias，且 reallocate_index 不会再看到已删索引
-    storage.es_client.indices.get_alias.assert_not_called()
+    # reallocate_index 零额外 get_alias，且不会再看到已删索引
+    assert storage.es_client.indices.get_alias.call_count == 1
     assert mock_ilo.call_args.kwargs["index_names"] == [warm_index]
+
+
+def test_clean_index_v2_skips_recheck_without_delete_candidates(rotation, mocker):
+    from metadata.models import storage as storage_module
+
+    storage, client, index = rotation
+    storage.es_client = Mock()
+    warm_index = "v2_sample_logs_20010101_0"
+    client.indices.get_alias.return_value = {
+        index: client.indices.get_alias.return_value[index],
+        warm_index: {"aliases": {"sample_logs_20001220_read": {}, "sample_logs_20010101_read": {}}},
+    }
+    mocker.patch.object(storage_module.EsSnapshot.objects, "filter").return_value.exists.return_value = False
+    mocker.patch.object(storage_module.EsSnapshotIndice.objects, "filter").return_value.values_list.return_value = []
+
+    [(row, snapshot)] = iter_rotation_batches([storage])
+    reusable = table_index_aliases(row, snapshot)
+
+    assert row.clean_index_v2(alias_list=reusable) is True
+    storage.es_client.indices.get_alias.assert_not_called()
+    storage.es_client.indices.delete.assert_not_called()
+    storage.es_client.indices.delete_alias.assert_called_once_with(index=warm_index, name="sample_logs_20001220_read")
+
+
+def test_clean_index_v2_recheck_aborts_delete_when_alias_added_after_prefetch(rotation, mocker):
+    from metadata.models import storage as storage_module
+
+    storage, client, index = rotation
+    storage.es_client = Mock()
+    orphan_expired = "v2_sample_logs_20001220_0"
+    client.indices.get_alias.return_value = {
+        index: client.indices.get_alias.return_value[index],
+        orphan_expired: {"aliases": {}},
+    }
+    storage.es_client.indices.get_alias.return_value = {
+        orphan_expired: {"aliases": {"custom_keep_alias": {}, "sample_logs_20001220_read": {}}}
+    }
+    mocker.patch.object(storage_module.EsSnapshot.objects, "filter").return_value.exists.return_value = False
+    mocker.patch.object(storage_module.EsSnapshotIndice.objects, "filter").return_value.values_list.return_value = []
+    mocker.patch.object(storage_module.settings, "ES_RETAIN_INVALID_ALIAS", True)
+
+    [(row, snapshot)] = iter_rotation_batches([storage])
+    reusable = table_index_aliases(row, snapshot)
+
+    assert row.clean_index_v2(alias_list=reusable) is True
+    storage.es_client.indices.get_alias.assert_called_once_with(index=orphan_expired, ignore_unavailable=True)
+    storage.es_client.indices.delete.assert_not_called()
+    storage.es_client.indices.delete_alias.assert_called_once_with(
+        index=orphan_expired, name="sample_logs_20001220_read"
+    )
+    assert reusable[orphan_expired]["aliases"] == {"custom_keep_alias": {}}
+
+
+def test_es56_partial_404_preserves_matched_write_aliases(rotation):
+    import elasticsearch5
+
+    from metadata.models.storage import _extract_es_alias_payload
+
+    storage, client, index = rotation
+    missing = ESStorage(
+        table_id="sample.missing",
+        bk_tenant_id="example",
+        storage_cluster_id=1,
+        slice_gap=1440,
+        slice_size=1,
+        retention=3,
+        time_zone=0,
+        date_format="%Y%m%d",
+    )
+    missing.get_client = Mock(return_value=client)
+    missing.refresh_from_db = Mock()
+    missing.is_mapping_same = Mock(return_value=True)
+
+    index_aliases = client.indices.get_alias.return_value
+    partial_write_body = {
+        index: {
+            "aliases": {
+                "write_20010102_sample_logs": {},
+                "write_20010103_sample_logs": {},
+            }
+        }
+    }
+    client.indices.get_alias.side_effect = [
+        index_aliases,
+        elasticsearch5.NotFoundError(404, "alias missing", partial_write_body),
+    ]
+
+    [(healthy_row, healthy_snapshot), (missing_row, missing_snapshot)] = iter_rotation_batches([storage, missing])
+
+    assert rotation_is_current(healthy_row, healthy_snapshot) is True
+    assert rotation_is_current(missing_row, missing_snapshot) is False
+    assert _extract_es_alias_payload({"error": {"type": "alias_not_found_exception"}, "status": 404}) == {}

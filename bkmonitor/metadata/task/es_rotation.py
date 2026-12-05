@@ -14,7 +14,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from bkmonitor.utils.common_utils import chunks
-from metadata.models.storage import ES_NOT_FOUND
+from metadata.models.storage import ES_NOT_FOUND, _extract_es_alias_payload
 
 logger = logging.getLogger("metadata")
 
@@ -69,15 +69,15 @@ def _read_rotation_batch(batch):
     # 供读别名校验及 clean_index_v2 / reallocate_index 复用。
     try:
         index_aliases = client.indices.get_alias(index=index_pattern)
-    except ES_NOT_FOUND:
-        index_aliases = {}
+    except ES_NOT_FOUND as error:
+        index_aliases = _extract_es_alias_payload(error.info)
 
     # 仅按写别名反查全集群绑定，用于识别写别名指向该批受管索引之外的异常情况。
     write_names = [f"write_*_{s.index_name}" for s in batch]
     try:
         raw_write_aliases = client.indices.get_alias(name=",".join(write_names))
-    except ES_NOT_FOUND:
-        raw_write_aliases = {}
+    except ES_NOT_FOUND as error:
+        raw_write_aliases = _extract_es_alias_payload(error.info)
     write_bindings = defaultdict(dict)
     for index, details in raw_write_aliases.items():
         for alias, options in details["aliases"].items():

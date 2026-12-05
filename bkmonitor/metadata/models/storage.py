@@ -58,6 +58,7 @@ from bkmonitor.dataflow.task.cmdblevel import CMDBPrepareAggregateTask
 from bkmonitor.dataflow.task.downsample import StatisticTask
 from bkmonitor.dataflow.task.filtertime import FilterUnknownTimeTask
 from bkmonitor.utils.common_utils import (
+    chunks,
     gen_bk_data_rt_id_without_biz_id,
     to_bk_data_rt_id,
 )
@@ -107,6 +108,17 @@ ES_REQUEST_ERROR = (elasticsearch.RequestError, elasticsearch5.RequestError, ela
 
 class _ESIndexNotReadyError(elasticsearch5.NotFoundError):
     """索引尚未就绪，尚未发起别名写请求。"""
+
+
+def _extract_es_alias_payload(info):
+    """兼容 ES 5.6 多模式 get_alias 部分命中时返回 404 且响应体保留已命中条目的场景。"""
+    if not isinstance(info, dict) or "error" in info:
+        return {}
+    return {
+        index: details
+        for index, details in info.items()
+        if isinstance(index, str) and isinstance(details, dict) and isinstance(details.get("aliases"), dict)
+    }
 
 
 def _is_retryable_alias_read_error(error):
@@ -3794,17 +3806,40 @@ class ESStorage(models.Model, StorageResultTable):
                 if last_index_name in bound_indices and len(bound_indices) > 1:
                     try:
                         latest = self.current_index_info()
-                        if (
-                            self.make_index_name(latest["datetime_object"], latest["index"], latest["index_version"])
-                            == last_index_name
-                        ):
+                        target_index = self.make_index_name(
+                            latest["datetime_object"], latest["index"], latest["index_version"]
+                        )
+                        target_ready = target_index == last_index_name
+                        if not target_ready:
+                            try:
+                                target_ready = self.is_index_ready(target_index) or force_rotate
+                            except RetryError:
+                                target_ready = force_rotate
+                        if target_ready:
                             repairs = [
                                 {"remove": {"index": old_index, "alias": round_alias_name}}
                                 for old_index in bound_indices
-                                if old_index != last_index_name
+                                if old_index != target_index
                             ]
-                            repairs.append({"add": {"index": last_index_name, "alias": round_alias_name}})
-                            self._update_aliases_with_retry(repairs, last_index_name, force_rotate=force_rotate)
+                            repairs.append({"add": {"index": target_index, "alias": round_alias_name}})
+                            if target_index != last_index_name:
+                                repairs.append({"add": {"index": target_index, "alias": round_read_alias_name}})
+                            self._update_aliases_with_retry(repairs, target_index, force_rotate=force_rotate)
+                        elif strict:
+                            raise RuntimeError(
+                                _("结果表[{}]的写别名[{}]存在多个并发绑定，无法收敛到最新索引[{}]").format(
+                                    self.table_id, round_alias_name, target_index
+                                )
+                            )
+                        else:
+                            logger.warning(
+                                "create_or_update_aliases: table_id->[%s] write alias->[%s] has duplicate bindings %s "
+                                "and latest index->[%s] is not ready",
+                                self.table_id,
+                                round_alias_name,
+                                list(bound_indices),
+                                target_index,
+                            )
                     except Exception:
                         logger.exception("Failed to reconcile concurrent write alias update for %s", round_alias_name)
                         if strict:
@@ -4461,6 +4496,7 @@ class ESStorage(models.Model, StorageResultTable):
                 long_term_storage_indices = []
 
         # 获取所有的写入别名；批读未变更时直接复用预读副本，避免每表重复前导通配符查询。
+        prefetched = alias_list is not None
         if alias_list is None:
             alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
 
@@ -4483,6 +4519,7 @@ class ESStorage(models.Model, StorageResultTable):
             ).values_list("index_name", flat=True)
         )
 
+        delete_candidates = []
         for index_name, alias_info in filter_result.items():
             # 回溯的索引不经过正常删除的逻辑删除
             if index_name.startswith(self.restore_index_prefix):
@@ -4543,26 +4580,57 @@ class ESStorage(models.Model, StorageResultTable):
                     index_name,
                 )
                 continue
-            try:
-                _delete_es_index(self.es_client, index_name)
-                alias_list.pop(index_name, None)
-                logger.info("clean_index_v2:table_id->[%s] index->[%s] is deleted.", self.table_id, index_name)
-            except (
-                elasticsearch5.ElasticsearchException,
-                elasticsearch.ElasticsearchException,
-                elasticsearch6.ElasticsearchException,
-            ):
-                logger.warning(
-                    "clean_index_v2::table_id->[%s] index->[%s] delete failed, index maybe doing snapshot",
-                    self.table_id,
-                    index_name,
-                )
-                continue
-            logger.warning("clean_index_v2: table_id->[%s] index->[%s] is deleted now.", self.table_id, index_name)
+            delete_candidates.append(index_name)
+
+        if delete_candidates:
+            if prefetched:
+                # 仅对拟整索引删除的候选按物理名实时复读别名，避免预读后新增的读写或自定义保护别名被误删。
+                for candidate_batch in chunks(delete_candidates, 12):
+                    try:
+                        fresh_aliases = self.es_client.indices.get_alias(
+                            index=",".join(candidate_batch), ignore_unavailable=True
+                        )
+                    except ES_NOT_FOUND as error:
+                        fresh_aliases = _extract_es_alias_payload(error.info)
+                    fresh_groups = self.group_expired_alias(fresh_aliases, self.retention)
+                    for index_name in candidate_batch:
+                        if index_name not in fresh_groups:
+                            alias_list.pop(index_name, None)
+                            continue
+                        fresh_info = fresh_groups[index_name]
+                        if fresh_info["not_expired_alias"]:
+                            alias_list[index_name] = {"aliases": dict(fresh_aliases[index_name].get("aliases", {}))}
+                            if fresh_info["expired_alias"]:
+                                _delete_es_aliases(self.es_client, index_name, fresh_info["expired_alias"])
+                                for deleted_alias in fresh_info["expired_alias"]:
+                                    alias_list[index_name]["aliases"].pop(deleted_alias, None)
+                            continue
+                        self._delete_expired_index(index_name, alias_list)
+            else:
+                for index_name in delete_candidates:
+                    self._delete_expired_index(index_name, alias_list)
 
         logger.info("clean_index_v2: table_id->[%s] is process done.", self.table_id)
 
         return True
+
+    def _delete_expired_index(self, index_name: str, alias_list: dict):
+        try:
+            _delete_es_index(self.es_client, index_name)
+            alias_list.pop(index_name, None)
+            logger.info("clean_index_v2:table_id->[%s] index->[%s] is deleted.", self.table_id, index_name)
+        except (
+            elasticsearch5.ElasticsearchException,
+            elasticsearch.ElasticsearchException,
+            elasticsearch6.ElasticsearchException,
+        ):
+            logger.warning(
+                "clean_index_v2::table_id->[%s] index->[%s] delete failed, index maybe doing snapshot",
+                self.table_id,
+                index_name,
+            )
+            return
+        logger.warning("clean_index_v2: table_id->[%s] index->[%s] is deleted now.", self.table_id, index_name)
 
     def clean_history_es_index(self):
         """
