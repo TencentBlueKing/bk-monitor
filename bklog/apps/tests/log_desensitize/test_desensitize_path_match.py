@@ -1,0 +1,588 @@
+# -*- coding: utf-8 -*-
+"""
+Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
+Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+BK-LOG 蓝鲸日志平台 is licensed under the MIT License.
+License for BK-LOG 蓝鲸日志平台:
+--------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+We undertake not to change the open source license (MIT license) applicable to the current version of
+the project delivered to anyone in the future.
+"""
+from django.test import SimpleTestCase, TestCase
+
+from apps.log_desensitize.constants import DesensitizeOperator
+from apps.log_desensitize.handlers.desensitize import DesensitizeHandler, DesensitizeRuleHandler
+from apps.log_desensitize.models import DesensitizeRule
+from apps.log_desensitize.path_match import (
+    MAX_JSON_CONTAINER_BYTES,
+    collect_field_texts,
+    is_field_path_matched,
+)
+
+IP_PATTERN = r"\d{1,3}(?:\.\d{1,3}){3}"
+SPACE_UID = "bkcc__2"
+OTHER_SPACE_UID = "bkcc__99"
+CLIENT_JSON = '{"ip":"10.20.30.40","port":12345}'
+
+NESTED_LOG = {
+    "log": "client ip 10.20.30.40",
+    "__ext_json": {"trace_id": "t-001", "http": {"client": {"ip": "10.20.30.40", "port": 12345}}},
+}
+FLAT_LOG = {
+    "log": "client ip 10.20.30.40",
+    "__ext_json.http.client.ip": "10.20.30.40",
+    "__ext_json.http.client.port": 12345,
+}
+
+
+def build_rule_config(rule_id, field_name, sort_index=0):
+    """
+    构造一条绑定规则 ID 的字段脱敏配置
+    """
+    return {
+        "field_name": field_name,
+        "rule_id": rule_id,
+        "operator": DesensitizeOperator.TEXT_REPLACE.value,
+        "params": {"template_string": "[IP]"},
+        "match_pattern": IP_PATTERN,
+        "sort_index": sort_index,
+    }
+
+
+class TestFieldPathUtils(SimpleTestCase):
+    """字段路径文本收集与路径匹配判定"""
+
+    def test_collect_nested_log_field_texts(self):
+        texts = collect_field_texts(NESTED_LOG)
+        self.assertEqual(
+            set(texts),
+            {
+                "log",
+                "__ext_json",
+                "__ext_json.http",
+                "__ext_json.http.client",
+                "__ext_json.http.client.ip",
+                "__ext_json.http.client.port",
+                "__ext_json.trace_id",
+            },
+        )
+        self.assertEqual(texts["log"], "client ip 10.20.30.40")
+        self.assertEqual(texts["__ext_json.trace_id"], "t-001")
+        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
+        self.assertEqual(texts["__ext_json.http.client.port"], "12345")
+        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
+        self.assertEqual(texts["__ext_json.http"], "10.20.30.40 12345")
+        self.assertEqual(texts["__ext_json"], "t-001 10.20.30.40 12345")
+
+    def test_collect_empty_object_node_is_kept(self):
+        self.assertEqual(collect_field_texts({"a": {}, "b": "x"}), {"b": "x", "a": "{}"})
+
+    def test_collect_dotted_key_log(self):
+        texts = collect_field_texts(FLAT_LOG)
+        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
+        self.assertEqual(texts["__ext_json.http.client.port"], "12345")
+        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
+        self.assertEqual(texts["__ext_json"], "10.20.30.40 12345")
+        self.assertEqual(texts["log"], "client ip 10.20.30.40")
+
+    def test_collect_json_string_value_keeps_original(self):
+        texts = collect_field_texts({"__ext_json.http.client": CLIENT_JSON, "log": "ok"})
+        self.assertEqual(texts["__ext_json.http.client"], CLIENT_JSON)
+        self.assertEqual(texts["__ext_json"], CLIENT_JSON)
+        self.assertEqual(texts["log"], "ok")
+
+    def test_collect_json_string_container_expands_parent_paths(self):
+        log = {"__ext_json": '{"http":{"client":' + CLIENT_JSON + '}}'}
+        texts = collect_field_texts(log)
+        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
+        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
+        self.assertEqual(texts["__ext_json.http.client.port"], "12345")
+        self.assertEqual(texts["__ext_json.http"], "10.20.30.40 12345")
+
+    def test_collect_json_string_parse_failure_keeps_original(self):
+        texts = collect_field_texts({"__ext_json": '{"broken":'})
+        self.assertEqual(texts, {"__ext_json": '{"broken":'})
+
+    def test_collect_json_string_over_size_limit_keeps_original(self):
+        oversized = '{"ip":"' + "x" * MAX_JSON_CONTAINER_BYTES + '"}'
+        texts = collect_field_texts({"__ext_json": oversized})
+        self.assertEqual(texts, {"__ext_json": oversized})
+
+    def test_dotted_field_name_does_not_create_unrequested_parent(self):
+        log = {"top.bottom": "secret-123"}
+        self.assertEqual(collect_field_texts(log, {"top.bottom"}), {"top.bottom": "secret-123"})
+        self.assertEqual(collect_field_texts(log), {"top.bottom": "secret-123", "top": "secret-123"})
+
+    def test_nested_object_with_leaf_does_not_add_parent(self):
+        log = {"top": {"bottom": "secret-123"}}
+        self.assertEqual(collect_field_texts(log, {"top.bottom"}), {"top.bottom": "secret-123"})
+
+    def test_existing_parent_key_is_never_overwritten(self):
+        log = {"top": "abc", "top.bottom": "secret-123"}
+        self.assertEqual(
+            collect_field_texts(log, {"top", "top.bottom"}),
+            {"top": "abc", "top.bottom": "secret-123"},
+        )
+
+    def test_dotted_key_with_dict_value_expands_to_leaf(self):
+        log = {"top.bottom": {"x": 1}}
+        self.assertEqual(collect_field_texts(log, {"top.bottom.x"}), {"top.bottom.x": "1"})
+
+    def test_dotted_key_with_json_string_value_creates_no_parent(self):
+        log = {"top.bottom": '{"x":1}'}
+        self.assertEqual(collect_field_texts(log, {"top.bottom"}), {"top.bottom": '{"x":1}'})
+
+    def test_requested_parent_path_is_still_generated(self):
+        texts = collect_field_texts(NESTED_LOG, {"__ext_json.http.client"})
+        self.assertEqual(texts["__ext_json.http.client"], "10.20.30.40 12345")
+        self.assertEqual(texts["__ext_json.http.client.ip"], "10.20.30.40")
+
+    def test_parent_path_text_is_leaf_aggregate(self):
+        texts = collect_field_texts({"a": {"b": "10.20.30.40", "c": 12345}})
+        self.assertEqual(texts["a"], "10.20.30.40 12345")
+        self.assertEqual(texts["a.b"], "10.20.30.40")
+        self.assertEqual(texts["a.c"], "12345")
+
+    def test_collect_null_list_and_empty_log(self):
+        self.assertEqual(collect_field_texts({}), {})
+        texts = collect_field_texts({"a": {"b": None}, "c": [1, 2]})
+        self.assertEqual(texts["a.b"], "")
+        self.assertEqual(texts["a"], "")
+        self.assertEqual(texts["c"], "[1, 2]")
+
+    def test_is_field_path_matched_exact(self):
+        self.assertIs(is_field_path_matched("serverIp", ["serverIp"]), True)
+        self.assertIs(is_field_path_matched("__ext_json.http.client", ["__ext_json.http.client"]), True)
+
+    def test_is_field_path_matched_rejects_ancestor_direction(self):
+        self.assertIs(is_field_path_matched("__ext_json.http.client", ["__ext_json"]), False)
+        self.assertIs(is_field_path_matched("__ext_json.http.client.ip", ["__ext_json.http.client"]), False)
+
+    def test_is_field_path_matched_rejects_descendant_direction(self):
+        self.assertIs(is_field_path_matched("__ext_json", ["__ext_json.http.client"]), False)
+        self.assertIs(is_field_path_matched("a.b", ["a.b.c"]), False)
+
+    def test_is_field_path_matched_rejects_bare_leaf(self):
+        self.assertIs(is_field_path_matched("__ext_json.http.client.ip", ["ip"]), False)
+        self.assertIs(is_field_path_matched("a.b", ["b"]), False)
+        self.assertIs(is_field_path_matched("serverIp", ["serverIp"]), True)
+
+    def test_is_field_path_matched_rejects_unrelated(self):
+        self.assertIs(is_field_path_matched("__ext_json.http.client.port", ["ip"]), False)
+        self.assertIs(is_field_path_matched("a.b", ["a.c"]), False)
+        self.assertIs(is_field_path_matched("a.b", ["c.d"]), False)
+        self.assertIs(is_field_path_matched("a.b", ["c"]), False)
+
+    def test_is_field_path_matched_empty_candidates(self):
+        self.assertIs(is_field_path_matched("a.b", None), False)
+        self.assertIs(is_field_path_matched("a.b", []), False)
+        self.assertIs(is_field_path_matched("a.b", ["", None]), False)
+
+    def test_requested_parent_text_is_stable_across_wanted_fields(self):
+        parent = "__ext_json.http.client"
+        for wanted in (
+            None,
+            {parent},
+            {parent, "__ext_json"},
+            {parent, "__ext_json.http"},
+        ):
+            texts = collect_field_texts(NESTED_LOG, wanted)
+            self.assertEqual(texts[parent], "10.20.30.40 12345")
+        self.assertEqual(
+            set(collect_field_texts(NESTED_LOG, {parent})),
+            {
+                "log",
+                "__ext_json.trace_id",
+                "__ext_json.http.client.ip",
+                "__ext_json.http.client.port",
+                parent,
+            },
+        )
+
+    def test_deep_empty_object_keeps_leaf_free_ancestors(self):
+        self.assertEqual(
+            collect_field_texts({"a": {"b": {}}}),
+            {"a.b": "{}", "a": '{"b": {}}'},
+        )
+
+    def test_mixed_nested_and_flat_log_keeps_top_level_keys(self):
+        log = {"a": "scalar", "a.b": "flat", "c": {"d": 1}}
+        texts = collect_field_texts(log, {"a", "a.b", "c", "c.d"})
+        self.assertEqual(texts["a"], "scalar")
+        self.assertEqual(texts["a.b"], "flat")
+        self.assertEqual(texts["c.d"], "1")
+        self.assertEqual(texts["c"], "1")
+
+    def test_dotted_field_name_rejects_ancestor_rule(self):
+        self.assertIs(is_field_path_matched("top.bottom", ["top"]), False)
+        self.assertIs(is_field_path_matched("a.b.c", ["a"]), False)
+        self.assertIs(is_field_path_matched("__ext_json.http.client", ["__ext_json"]), False)
+
+    def test_dotted_field_name_matches_only_exact_rule(self):
+        self.assertIs(is_field_path_matched("top.bottom", ["top.bottom"]), True)
+        self.assertIs(is_field_path_matched("top.bottom", ["bottom"]), False)
+        self.assertIs(is_field_path_matched("top.bottom", ["other"]), False)
+
+
+class TestMatchRuleWithRealRecords(TestCase):
+    """规则推荐链路用例"""
+
+    def setUp(self):
+        DesensitizeRule.origin_objects.all().delete()
+
+    def tearDown(self):
+        DesensitizeRule.origin_objects.all().delete()
+
+    def _create_rule(
+        self,
+        rule_name,
+        match_fields,
+        match_pattern=IP_PATTERN,
+        space_uid=SPACE_UID,
+        is_public=False,
+        is_active=True,
+    ):
+        return DesensitizeRule.objects.create(
+            rule_name=rule_name,
+            operator=DesensitizeOperator.TEXT_REPLACE.value,
+            params={"template_string": "[IP]"},
+            match_pattern=match_pattern,
+            match_fields=match_fields,
+            space_uid=space_uid,
+            is_public=is_public,
+            is_active=is_active,
+        )
+
+    def test_object_parent_field_gets_recommendation(self):
+        rule = self._create_rule("parent-ip", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client", "__ext_json.trace_id", "log"],
+        )
+        self.assertEqual(set(result), {"__ext_json.http.client", "__ext_json.trace_id", "log"})
+        self.assertEqual(len(result["__ext_json.http.client"]), 1)
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+        self.assertEqual(result["__ext_json.trace_id"], [])
+        self.assertEqual(result["log"], [])
+
+    def test_bare_leaf_match_fields_gets_no_recommendation(self):
+        self._create_rule("leaf-ip", ["ip"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client.ip"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client.ip": []})
+
+    def test_exact_match_regression(self):
+        rule = self._create_rule("exact", ["serverIp"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"serverIp": "10.20.30.40"}],
+            fields=["serverIp"],
+        )
+        self.assertEqual(len(result["serverIp"]), 1)
+        self.assertEqual(result["serverIp"][0]["rule_id"], rule.id)
+
+    def test_pattern_only_rule(self):
+        rule = self._create_rule("pattern-only", [], match_pattern=IP_PATTERN)
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client.ip", "not_exists"],
+        )
+        self.assertEqual(result["__ext_json.http.client.ip"][0]["rule_id"], rule.id)
+        self.assertEqual(result["not_exists"], [])
+
+    def test_pattern_only_rule_matches_empty_text_field(self):
+        rule = self._create_rule("pattern-only-empty", [], match_pattern=r".*")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"serverIp": None}, {"serverIp": ""}],
+            fields=["serverIp"],
+        )
+        self.assertEqual(set(result), {"serverIp"})
+        self.assertEqual(len(result["serverIp"]), 1)
+        self.assertEqual(result["serverIp"][0]["rule_id"], rule.id)
+
+    def test_field_and_pattern_rule_skips_empty_text_field(self):
+        self._create_rule("field-and-pattern-empty", ["serverIp"], match_pattern=r".*")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"serverIp": None}, {"serverIp": ""}],
+            fields=["serverIp"],
+        )
+        self.assertEqual(result, {"serverIp": []})
+
+    def test_pattern_only_rule_matches_when_any_log_has_value(self):
+        rule = self._create_rule("pattern-only-mixed", [], match_pattern=r".*")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"serverIp": None}, {"serverIp": "10.20.30.40"}],
+            fields=["serverIp"],
+        )
+        self.assertEqual(len(result["serverIp"]), 1)
+        self.assertEqual(result["serverIp"][0]["rule_id"], rule.id)
+
+    def test_field_only_rule_without_pattern(self):
+        rule = self._create_rule("field-only", ["__ext_json.http.client"], match_pattern="")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+
+    def test_invalid_regex_rule_is_skipped(self):
+        self._create_rule("bad-regex", ["__ext_json.http.client"], match_pattern="([")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": []})
+
+    def test_rule_deduplicated_across_multiple_logs(self):
+        rule = self._create_rule("dedup", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG, NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(len(result["__ext_json.http.client"]), 1)
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+
+    def test_public_rule_applies_to_other_space(self):
+        rule = self._create_rule("public-ip", ["__ext_json.http.client"], space_uid="", is_public=True)
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=OTHER_SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+
+    def test_rule_of_other_space_is_ignored(self):
+        self._create_rule("other-space", ["__ext_json.http.client"], space_uid=OTHER_SPACE_UID)
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": []})
+
+    def test_inactive_rule_is_ignored(self):
+        self._create_rule("inactive", ["__ext_json.http.client"], is_active=False)
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": []})
+
+    def test_empty_rule_library_keeps_all_fields(self):
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["a", "b.c"],
+        )
+        self.assertEqual(result, {"a": [], "b.c": []})
+
+    def test_empty_logs_returns_empty_lists(self):
+        self._create_rule("empty-logs", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": []})
+
+    def test_empty_fields_returns_empty_dict(self):
+        self._create_rule("empty-fields", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=[],
+        )
+        self.assertEqual(result, {})
+
+    def test_duplicate_fields_do_not_duplicate_rules(self):
+        rule = self._create_rule("duplicate-fields", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client", "__ext_json.http.client"],
+        )
+        self.assertEqual(set(result), {"__ext_json.http.client"})
+        self.assertEqual(len(result["__ext_json.http.client"]), 1)
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+
+    def test_response_shape_unchanged(self):
+        rule = self._create_rule("shape", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(set(result), {"__ext_json.http.client"})
+        item = result["__ext_json.http.client"][0]
+        self.assertEqual(
+            set(item),
+            {"rule_id", "rule_name", "operator", "params", "match_pattern", "match_fields"},
+        )
+        self.assertEqual(item["rule_id"], rule.id)
+        self.assertEqual(item["rule_name"], "shape")
+        self.assertEqual(item["operator"], DesensitizeOperator.TEXT_REPLACE.value)
+        self.assertEqual(item["params"], {"template_string": "[IP]"})
+        self.assertEqual(item["match_pattern"], IP_PATTERN)
+        self.assertEqual(item["match_fields"], ["__ext_json.http.client"])
+
+    def test_dotted_key_log_parent_field_gets_recommendation(self):
+        rule = self._create_rule("flat-parent", ["__ext_json.http.client"])
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[FLAT_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(result["__ext_json.http.client"][0]["rule_id"], rule.id)
+
+    def test_match_modes_after_precompute(self):
+        self._create_rule("both", ["__ext_json.http.client"], match_pattern=IP_PATTERN)
+        self._create_rule("field-only", ["__ext_json.http.client"], match_pattern="")
+        self._create_rule("pattern-only", [], match_pattern=IP_PATTERN)
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG, NESTED_LOG],
+            fields=["__ext_json.http.client"],
+        )
+        self.assertEqual(len(result["__ext_json.http.client"]), 3)
+        self.assertEqual(
+            {item["rule_id"] for item in result["__ext_json.http.client"]},
+            {rule.id for rule in DesensitizeRule.objects.filter(is_active=True)},
+        )
+
+    def test_two_stage_contract_recommendation_vs_execution(self):
+        rule = self._create_rule("phone-rule", ["phone"])
+        field_name = "__ext_json.http.client"
+        recommendation = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[NESTED_LOG],
+            fields=[field_name],
+        )
+        self.assertEqual(recommendation, {field_name: []})
+        config = build_rule_config(rule.id, field_name)
+        handler = DesensitizeHandler([config])
+        self.assertEqual(set(handler.field_rule_mapping), {field_name})
+        result = handler.transform_dict({"__ext_json.http.client.ip": "10.20.30.40"})
+        self.assertEqual(result, {"__ext_json.http.client.ip": "[IP]"})
+
+    def test_dotted_field_is_not_recommended_by_ancestor_rule(self):
+        self._create_rule("ancestor-rule", ["top"], match_pattern="")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"top.bottom": "secret-123"}],
+            fields=["top.bottom"],
+        )
+        self.assertEqual(result, {"top.bottom": []})
+
+    def test_dotted_field_matches_exact_rule(self):
+        rule = self._create_rule("exact-rule", ["top.bottom"], match_pattern="")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"top.bottom": "secret-123"}],
+            fields=["top.bottom"],
+        )
+        self.assertEqual(len(result["top.bottom"]), 1)
+        self.assertEqual(result["top.bottom"][0]["rule_id"], rule.id)
+
+    def test_mixed_logs_reject_ancestor_direction(self):
+        self._create_rule("mixed-rule", ["top"], match_pattern="")
+        result = DesensitizeRuleHandler.match_rule(
+            space_uid=SPACE_UID,
+            logs=[{"top.bottom": "secret-123"}, {"top": {"bottom": "secret-123"}}],
+            fields=["top.bottom"],
+        )
+        self.assertEqual(result, {"top.bottom": []})
+
+
+class TestSavedConfigEffectiveness(TestCase):
+    """已保存配置的执行与预览用例"""
+
+    def setUp(self):
+        DesensitizeRule.origin_objects.all().delete()
+
+    def tearDown(self):
+        DesensitizeRule.origin_objects.all().delete()
+
+    def _create_rule(self, is_active=True):
+        return DesensitizeRule.objects.create(
+            rule_name="phone-rule",
+            operator=DesensitizeOperator.TEXT_REPLACE.value,
+            params={"template_string": "[IP]"},
+            match_pattern=IP_PATTERN,
+            match_fields=["phone"],
+            space_uid=SPACE_UID,
+            is_public=False,
+            is_active=is_active,
+        )
+
+    def test_bound_rule_config_kept_when_match_fields_differ(self):
+        """已保存配置的执行阶段不受规则 match_fields 限制"""
+        rule = self._create_rule()
+        handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json.http.client")])
+        self.assertEqual(set(handler.field_rule_mapping), {"__ext_json.http.client"})
+        self.assertEqual(len(handler.field_rule_mapping["__ext_json.http.client"]), 1)
+
+    def test_inactive_rule_config_is_dropped(self):
+        rule = self._create_rule(is_active=False)
+        handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json.http.client")])
+        self.assertEqual(handler.field_rule_mapping, {})
+        self.assertEqual(handler.rules, [])
+
+    def test_missing_rule_config_is_dropped(self):
+        handler = DesensitizeHandler([build_rule_config(999999, "__ext_json.http.client")])
+        self.assertEqual(handler.field_rule_mapping, {})
+        self.assertEqual(handler.rules, [])
+
+    def test_config_without_rule_id_unaffected(self):
+        handler = DesensitizeHandler([build_rule_config(0, "serverIp")])
+        self.assertEqual(set(handler.field_rule_mapping), {"serverIp"})
+        self.assertEqual(handler.transform_dict({"serverIp": "10.20.30.40"}), {"serverIp": "[IP]"})
+
+    def test_sort_index_order_preserved(self):
+        configs = [
+            build_rule_config(0, "serverIp", sort_index=2),
+            build_rule_config(0, "serverIp", sort_index=0),
+        ]
+        handler = DesensitizeHandler(configs)
+        self.assertEqual(
+            [config["sort_index"] for config in handler.field_rule_mapping["serverIp"]],
+            [0, 2],
+        )
+
+    def test_transform_dict_parent_rule_applies_to_child_path(self):
+        rule = self._create_rule()
+        handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json.http.client")])
+        result = handler.transform_dict({"__ext_json.http.client.ip": "10.20.30.40"})
+        self.assertEqual(result, {"__ext_json.http.client.ip": "[IP]"})
+
+    def test_preview_masks_object_parent_with_bound_rule(self):
+        """预览链路同样按已保存配置执行，不校验 match_fields"""
+        rule = self._create_rule()
+        result = DesensitizeRuleHandler.preview(
+            logs=[{"__ext_json": {"http": {"client": {"ip": "10.20.30.40"}}}}],
+            field_configs=[{"field_name": "__ext_json.http.client", "rules": [{"rule_id": rule.id}]}],
+            text_fields=[],
+        )
+        self.assertEqual(result, {"__ext_json.http.client": ['{"ip": "[IP]"}']})
