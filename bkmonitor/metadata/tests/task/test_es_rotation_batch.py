@@ -170,6 +170,51 @@ def test_alias_retry_submits_only_remaining_actions(rotation, already_attached):
     assert writes == ([[add, remove]] if already_attached else [[add, remove], [add]])
 
 
+def test_alias_read_timeout_rechecks_before_writing(rotation):
+    from elasticsearch import ConnectionTimeout, NotFoundError
+
+    storage, client, index = rotation
+    storage.es_client = client
+    storage.is_index_ready = Mock(return_value=True)
+    alias = "sample_alias"
+    add = {"add": {"index": index, "alias": alias}}
+    remove = {"remove": {"index": "old_index", "alias": alias}}
+    client.indices.update_aliases.side_effect = [NotFoundError(404, "index_not_found_exception", {}), {}]
+    client.indices.get_alias.side_effect = [
+        ConnectionTimeout("TIMEOUT", "read timed out"),
+        NotFoundError(404, "missing"),
+    ]
+
+    storage._update_aliases_with_retry([remove, add], index)
+
+    assert [call[0] for call in client.indices.method_calls] == [
+        "update_aliases",
+        "get_alias",
+        "get_alias",
+        "update_aliases",
+    ]
+    assert client.indices.update_aliases.call_args.kwargs["body"]["actions"] == [add]
+
+
+@pytest.mark.parametrize(("status", "expected_reads"), [(503, 3), (403, 1)])
+def test_failed_alias_read_never_replays_writes(rotation, status, expected_reads):
+    from elasticsearch import TransportError
+
+    storage, client, index = rotation
+    storage.es_client = client
+    storage.is_index_ready = Mock(return_value=True)
+    client.indices.update_aliases.side_effect = TransportError(503, "write unavailable")
+    read_error = TransportError(status, "read failed")
+    client.indices.get_alias.side_effect = read_error
+
+    with pytest.raises(TransportError) as error:
+        storage._update_aliases_with_retry([{"add": {"index": index, "alias": "sample_alias"}}], index)
+
+    assert error.value is read_error
+    assert client.indices.get_alias.call_count == expected_reads
+    client.indices.update_aliases.assert_called_once()
+
+
 def test_cleanup_rechecks_missing_indices_and_aliases(rotation):
     from elasticsearch import NotFoundError
 

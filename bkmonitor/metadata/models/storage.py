@@ -45,6 +45,7 @@ from tenacity import (
     RetryError,
     Retrying,
     retry,
+    retry_if_exception,
     retry_if_not_exception_type,
     retry_if_result,
     stop_after_attempt,
@@ -102,6 +103,13 @@ ES_NOT_FOUND = (elasticsearch.NotFoundError, elasticsearch5.NotFoundError, elast
 
 
 ES_REQUEST_ERROR = (elasticsearch.RequestError, elasticsearch5.RequestError, elasticsearch6.RequestError)
+
+
+def _is_retryable_alias_read_error(error):
+    return isinstance(
+        error,
+        TimeoutError | elasticsearch.ConnectionError | elasticsearch5.ConnectionError | elasticsearch6.ConnectionError,
+    ) or getattr(error, "status_code", None) in (408, 429, 500, 502, 503, 504)
 
 
 def _delete_es_index(client, index):
@@ -4208,6 +4216,12 @@ class ESStorage(models.Model, StorageResultTable):
             "dry_run": dry_run,
         }
 
+    @retry(
+        retry=retry_if_exception(_is_retryable_alias_read_error),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(min=1, max=2),
+        reraise=True,
+    )
     def _pending_alias_actions(self, actions):
         """写入失败后，从 ES 当前绑定重新计算原计划中尚未完成的操作。"""
         bindings = {}
