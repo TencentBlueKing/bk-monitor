@@ -4106,7 +4106,7 @@ class ESStorage(models.Model, StorageResultTable):
             ).inc()
         return bool(reason)
 
-    def index_rotation_reason(self, current_index_info, force_rotate=False):
+    def index_rotation_reason(self, current_index_info, force_rotate=False, mapping=None):
         last_index_name = self.make_index_name(
             current_index_info["datetime_object"], current_index_info["index"], current_index_info["index_version"]
         )
@@ -4125,7 +4125,12 @@ class ESStorage(models.Model, StorageResultTable):
             return "INDEX_OVER_SLICE_SIZE"
 
         # 2. mapping 不一样了，也需要创建新的index
-        if not self.is_mapping_same(last_index_name):
+        mapping_same = (
+            self.is_mapping_same(last_index_name)
+            if mapping is None
+            else self.is_mapping_same(last_index_name, mapping=mapping)
+        )
+        if not mapping_same:
             logger.info(
                 "_should_create_index: table_id->[%s] index->[%s] mapping is not the same, will create the new",
                 self.table_id,
@@ -4415,14 +4420,15 @@ class ESStorage(models.Model, StorageResultTable):
             return old_write_result.group("datetime")
         return ""
 
-    def clean_index_v2(self):
+    def clean_index_v2(self, alias_list=None):
         """
         清理过期的写入别名及index的操作，如果发现某个index已经没有写入别名，那么将会清理该index
         :return: int(清理的index个数) | raise Exception
         """
         # 没有快照任务可以直接删除
         # 有快照任务需要判断是否可以删除
-        if not self.can_delete():
+        can_delete = self.can_delete() if alias_list is None else self.can_delete(alias_list=alias_list)
+        if not can_delete:
             logger.info("clean_index_v2:table_id->[%s] clean index is not allowed, skip", self.table_id)
             return
 
@@ -4454,8 +4460,9 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 long_term_storage_indices = []
 
-        # 获取所有的写入别名
-        alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+        # 获取所有的写入别名；批读未变更时直接复用预读副本，避免每表重复前导通配符查询。
+        if alias_list is None:
+            alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
 
         # 获取当前日期的字符串
         now_datetime_str = self.now.strftime(self.date_format)
@@ -4512,6 +4519,9 @@ class ESStorage(models.Model, StorageResultTable):
                         alias_info["expired_alias"],
                     )
                     _delete_es_aliases(self.es_client, index_name, alias_info["expired_alias"])
+                    if index_name in alias_list:
+                        for deleted_alias in alias_info["expired_alias"]:
+                            alias_list[index_name].get("aliases", {}).pop(deleted_alias, None)
                     logger.warning(
                         "clean_index_v2::table_id->[%s] delete_alias_list->[%s] is deleted.",
                         self.table_id,
@@ -4535,6 +4545,7 @@ class ESStorage(models.Model, StorageResultTable):
                 continue
             try:
                 _delete_es_index(self.es_client, index_name)
+                alias_list.pop(index_name, None)
                 logger.info("clean_index_v2:table_id->[%s] index->[%s] is deleted.", self.table_id, index_name)
             except (
                 elasticsearch5.ElasticsearchException,
@@ -4763,7 +4774,7 @@ class ESStorage(models.Model, StorageResultTable):
         logger.info("clean_history_es_index:table_id->[%s] cleaning process is complete.", self.table_id)
         return True
 
-    def is_mapping_same(self, index_name):
+    def is_mapping_same(self, index_name, mapping=None):
         """
         判断一个index的mapping和数据库当前记录的配置是否一致
         :param index_name: 当前的时间字符串
@@ -4779,7 +4790,11 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 判断最后一个index的配置是否和数据库的一致，如果不是，表示需要重建
         try:
-            es_mappings = self.es_client.indices.get_mapping(index=index_name)[index_name]["mappings"]
+            es_mappings = (
+                mapping
+                if mapping is not None
+                else self.es_client.indices.get_mapping(index=index_name)[index_name]["mappings"]
+            )
             current_mapping = {}
             if es_mappings.get(self.table_id):
                 current_mapping = es_mappings[self.table_id]["properties"]
@@ -5055,7 +5070,7 @@ class ESStorage(models.Model, StorageResultTable):
 
         return filter_result
 
-    def reallocate_index(self):
+    def reallocate_index(self, alias_list=None):
         """
         重新分配索引所在的节点
         """
@@ -5069,7 +5084,8 @@ class ESStorage(models.Model, StorageResultTable):
         allocation_type = warm_phase_settings["allocation_type"]
 
         # 获取索引对应的别名
-        alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+        if alias_list is None:
+            alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
 
         filter_result = self.group_expired_alias(alias_list, self.warm_phase_days, need_delay_delete_alias=False)
 
@@ -5256,7 +5272,7 @@ class ESStorage(models.Model, StorageResultTable):
     def restore_index_prefix(self):
         return "restore_"
 
-    def can_delete(self) -> bool:
+    def can_delete(self, alias_list=None) -> bool:
         """
         判断是否可以删除 当存在快照配置当时候需要判断是否可以删除
         - 不快照的结果表 直接删除
@@ -5270,7 +5286,8 @@ class ESStorage(models.Model, StorageResultTable):
             return True
 
         current_snapshot_info = self.current_snapshot_info()
-        if self.expired_index():
+        expired = self.expired_index() if alias_list is None else self.expired_index(alias_list=alias_list)
+        if expired:
             if not current_snapshot_info["datetime"]:
                 return False
             if current_snapshot_info["datetime"].day != datetime.datetime.utcnow().day:
@@ -5282,8 +5299,9 @@ class ESStorage(models.Model, StorageResultTable):
     def make_snapshot_name(self, datetime, index):
         return f"{index}_snapshot_{datetime.strftime(self.snapshot_date_format)}"
 
-    def expired_index(self):
-        alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
+    def expired_index(self, alias_list=None):
+        if alias_list is None:
+            alias_list = self.es_client.indices.get_alias(index=f"*{self.index_name}_*_*")
         expired_index_info = self.group_expired_alias(alias_list, self.retention)
         ret = []
 

@@ -60,7 +60,12 @@ from metadata.models.vm.record import AccessVMRecord
 from metadata.models.vm.utils import (
     create_bkbase_data_link,
 )
-from metadata.task.es_rotation import ROTATION_BATCH_SIZE, iter_rotation_batches, rotation_is_current
+from metadata.task.es_rotation import (
+    ROTATION_BATCH_SIZE,
+    iter_rotation_batches,
+    rotation_is_current,
+    table_index_aliases,
+)
 from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.utils import consul_tools
 
@@ -533,9 +538,15 @@ def _manage_es_storage(es_storage: models.ESStorage, snapshot=None) -> bool:
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
         es_storage.create_snapshot()
 
+        # 仅在未发生轮转/别名写入时复用批次受管索引别名，避免变更后读到旧快照。
+        reusable_aliases = table_index_aliases(es_storage, snapshot) if rotation_skipped else None
+
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2()
+        if reusable_aliases is not None:
+            es_storage.clean_index_v2(alias_list=reusable_aliases)
+        else:
+            es_storage.clean_index_v2()
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
@@ -547,7 +558,10 @@ def _manage_es_storage(es_storage: models.ESStorage, snapshot=None) -> bool:
 
         # 重新分配索引数据
         logger.info("manage_es_storage:table_id->[%s] try to reallocate index", es_storage.table_id)
-        es_storage.reallocate_index()
+        if reusable_aliases is not None:
+            es_storage.reallocate_index(alias_list=reusable_aliases)
+        else:
+            es_storage.reallocate_index()
 
         logger.info(f"manage_es_storage:es_storage->[{es_storage.table_id}] cron task success")
     except RetryError as e:

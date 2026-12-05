@@ -4,7 +4,12 @@ from unittest.mock import Mock, PropertyMock, patch
 import pytest
 
 from metadata.models import ESStorage
-from metadata.task.es_rotation import ROTATION_BATCH_SIZE, iter_rotation_batches, rotation_is_current
+from metadata.task.es_rotation import (
+    ROTATION_BATCH_SIZE,
+    iter_rotation_batches,
+    rotation_is_current,
+    table_index_aliases,
+)
 
 
 @pytest.fixture
@@ -35,6 +40,7 @@ def rotation():
         index: {"aliases": aliases},
         "v2_sample_logs_20010101_0": {"aliases": {"sample_logs_20010102_read": {}}},
     }
+    client.indices.get_mapping.return_value = {index: {"mappings": {"properties": {"log": {"type": "text"}}}}}
     with patch.object(ESStorage, "now", new_callable=PropertyMock, return_value=now):
         yield storage, client, index
 
@@ -71,7 +77,7 @@ def test_rotation_decision(rotation, change):
 
 
 def test_queries_are_shared_only_within_cluster_and_tenant(rotation):
-    storage, client, _ = rotation
+    storage, client, index = rotation
     others = []
     for tenant, cluster in [("example", 1), (None, 1), ("example", 2)]:
         other = ESStorage(table_id="sample.second", bk_tenant_id=tenant, storage_cluster_id=cluster)
@@ -79,12 +85,17 @@ def test_queries_are_shared_only_within_cluster_and_tenant(rotation):
         others.append(other)
         other.get_client.return_value.indices.stats.return_value = {"_shards": {"failed": 0}}
         other.get_client.return_value.indices.get_alias.return_value = {}
+        other.get_client.return_value.indices.get_mapping.return_value = {}
     list(iter_rotation_batches([storage, *others]))
     assert [s.get_client.call_count for s in [storage, *others]] == [1, 0, 1, 1]
     client.indices.stats.assert_called_once()
     assert storage.search_format_v2() in client.indices.stats.call_args.kwargs["index"]
     assert others[0].search_format_v2() in client.indices.stats.call_args.kwargs["index"]
-    client.indices.get_alias.assert_called_once()
+    assert client.indices.get_alias.call_count == 2
+    assert storage.search_format_v2() in client.indices.get_alias.call_args_list[0].kwargs["index"]
+    assert f"write_*_{storage.index_name}" in client.indices.get_alias.call_args_list[1].kwargs["name"]
+    assert f"write_*_{others[0].index_name}" in client.indices.get_alias.call_args_list[1].kwargs["name"]
+    client.indices.get_mapping.assert_called_once_with(index=index, ignore_unavailable=True)
 
 
 @pytest.mark.parametrize("needs_rotation", [True, False])
@@ -101,8 +112,8 @@ def test_batch_decision_preserves_maintenance(rotation, mocker, needs_rotation):
     mocker.patch.object(tasks.metrics, "report_all")
     storage.index_exist = Mock(return_value=True)
     storage.update_index_and_aliases = Mock()
-    maintenance = [
-        mocker.patch.object(storage, name)
+    maintenance = {
+        name: mocker.patch.object(storage, name)
         for name in (
             "create_snapshot",
             "clean_index_v2",
@@ -110,14 +121,20 @@ def test_batch_decision_preserves_maintenance(rotation, mocker, needs_rotation):
             "clean_snapshot",
             "reallocate_index",
         )
-    ]
+    }
     [(row, snapshot)] = iter_rotation_batches([storage])
 
     assert tasks._manage_es_storage(row, snapshot) == (not needs_rotation)
     assert storage.index_exist.call_count == int(needs_rotation)
     assert storage.update_index_and_aliases.call_count == int(needs_rotation)
-    for operation in maintenance:
-        operation.assert_called_once_with()
+    for name in ("create_snapshot", "clean_history_es_index", "clean_snapshot"):
+        maintenance[name].assert_called_once_with()
+    expected_aliases = table_index_aliases(row, snapshot)
+    for name in ("clean_index_v2", "reallocate_index"):
+        if needs_rotation:
+            maintenance[name].assert_called_once_with()
+        else:
+            maintenance[name].assert_called_once_with(alias_list=expected_aliases)
 
 
 @pytest.mark.parametrize("empty_setting", ["index_settings", "mapping_settings"])
@@ -296,7 +313,8 @@ def test_batch_missing_aliases_returns_empty_bindings_without_error_log(rotation
 
     log_exception.assert_not_called()
     assert snapshot is not None
-    assert snapshot[1] == {}
+    assert snapshot.index_aliases == {}
+    assert snapshot.write_bindings == {}
     assert rotation_is_current(row, snapshot) is False
 
 
@@ -372,3 +390,88 @@ def test_delete_snapshot_rechecks_missing_snapshot(rotation, mocker, still_prese
         storage.delete_snapshot.__wrapped__(storage, "snap_1", "repo_1")
 
     client.snapshot.get.assert_called_once_with(repository="repo_1", snapshot="snap_1", ignore_unavailable=True)
+
+
+@pytest.mark.parametrize("mapping_matches", [True, False])
+def test_batch_reuses_mapping_without_per_table_get_mapping(rotation, mapping_matches):
+    storage, client, index = rotation
+    del storage.is_mapping_same
+    storage.es_client = Mock()
+    db_properties = (
+        {"log": {"type": "text"}} if mapping_matches else {"log": {"type": "text"}, "extra": {"type": "long"}}
+    )
+    with (
+        patch.object(ESStorage, "es_version", new_callable=PropertyMock, return_value=7),
+        patch.object(
+            ESStorage,
+            "index_body",
+            new_callable=PropertyMock,
+            return_value={"mappings": {"properties": db_properties}},
+        ),
+    ):
+        [(row, snapshot)] = iter_rotation_batches([storage])
+        assert rotation_is_current(row, snapshot) is mapping_matches
+
+    client.indices.get_mapping.assert_called_once_with(index=index, ignore_unavailable=True)
+    storage.es_client.indices.get_mapping.assert_not_called()
+
+
+def test_batch_mapping_failure_falls_back_to_per_table_mapping(rotation):
+    storage, client, index = rotation
+    client.indices.get_mapping.side_effect = TimeoutError("mapping timeout")
+
+    [(row, snapshot)] = iter_rotation_batches([storage])
+
+    assert snapshot is not None
+    assert snapshot.index_mappings == {}
+    assert rotation_is_current(row, snapshot) is True
+    storage.is_mapping_same.assert_called_once_with(index)
+
+
+def test_clean_index_v2_and_reallocate_reuse_batch_aliases_and_sync_deletions(rotation, mocker):
+    from metadata.models import storage as storage_module
+
+    storage, client, index = rotation
+    storage.es_client = Mock()
+    storage.warm_phase_days = 1
+    storage.warm_phase_settings = {
+        "allocation_attr_name": "box_type",
+        "allocation_attr_value": "warm",
+        "allocation_type": "include",
+    }
+    orphan_expired = "v2_sample_logs_20001220_0"
+    custom_alias_index = "v2_sample_logs_20001221_0"
+    warm_index = "v2_sample_logs_20010101_0"
+    other_table_index = "v2_sample_logs_longer_20001220_0"
+
+    client.indices.get_alias.return_value = {
+        index: client.indices.get_alias.return_value[index],
+        orphan_expired: {"aliases": {}},
+        custom_alias_index: {"aliases": {"custom_keep_alias": {}}},
+        warm_index: {"aliases": {"sample_logs_20001220_read": {}, "sample_logs_20010101_read": {}}},
+        other_table_index: {"aliases": {}},
+    }
+    mocker.patch.object(storage_module.EsSnapshot.objects, "filter").return_value.exists.return_value = False
+    mocker.patch.object(storage_module.EsSnapshotIndice.objects, "filter").return_value.values_list.return_value = []
+    mocker.patch.object(storage_module.settings, "ES_RETAIN_INVALID_ALIAS", True)
+    mock_ilo = mocker.patch.object(storage_module, "IndexList")
+    mock_ilo.return_value.indices = []
+
+    [(row, snapshot)] = iter_rotation_batches([storage])
+    reusable = table_index_aliases(row, snapshot)
+
+    assert other_table_index not in reusable
+    assert orphan_expired in reusable
+    assert custom_alias_index in reusable
+
+    assert row.clean_index_v2(alias_list=reusable) is True
+    # 孤儿过期索引被删除，自定义别名保护的索引保留，过期的历史读别名被清理
+    storage.es_client.indices.delete.assert_called_once_with(index=orphan_expired)
+    storage.es_client.indices.delete_alias.assert_called_once_with(index=warm_index, name="sample_logs_20001220_read")
+    assert orphan_expired not in reusable
+    assert "sample_logs_20001220_read" not in reusable[warm_index]["aliases"]
+
+    row.reallocate_index(alias_list=reusable)
+    # 清理与冷热维护全程零额外 get_alias，且 reallocate_index 不会再看到已删索引
+    storage.es_client.indices.get_alias.assert_not_called()
+    assert mock_ilo.call_args.kwargs["index_names"] == [warm_index]
