@@ -753,7 +753,10 @@ STANDARD_CONFIGS = OrderedDict(
         ("APM_PROFILING_ENABLED", slz.BooleanField(label=_("APM Profiling 开启功能"), default=False)),
         ("APM_EBPF_ENABLED", slz.BooleanField(label=_("APM 前端是否开启EBPF功能"), default=False)),
         ("APM_TRPC_ENABLED", slz.BooleanField(label=_("APM 是否针对TRPC有特殊配置"), default=False)),
-        ("APM_TRPC_APPS", slz.DictField(label=_("APM TRPC 应用标记"), default={})),
+        (
+            "APM_TRPC_APPS",
+            slz.DictField(label=_("APM TRPC 应用标记（应用列表包含 * 时表示整业务）"), default={}),
+        ),
         ("APM_APP_STORAGE_ROUTES", slz.ListField(label=_("APM 应用存储路由"), default=[])),
         (
             "APM_RESOURCE_FILTER_METRICS_ENABLED_APPS",
