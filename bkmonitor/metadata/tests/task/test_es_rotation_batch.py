@@ -4,7 +4,7 @@ from unittest.mock import Mock, PropertyMock, patch
 import pytest
 
 from metadata.models import ESStorage
-from metadata.task.es_rotation import iter_rotation_batches, rotation_is_current
+from metadata.task.es_rotation import ROTATION_BATCH_SIZE, iter_rotation_batches, rotation_is_current
 
 
 @pytest.fixture
@@ -234,3 +234,141 @@ def test_cleanup_rechecks_missing_indices_and_aliases(rotation):
         "gone,still_expired",
         "still_expired",
     ]
+
+
+def test_alias_retry_retries_when_index_not_ready(rotation, mocker):
+    import elasticsearch5
+
+    storage, client, index = rotation
+    storage.es_client = client
+    mocker.patch("tenacity.nap.time.sleep")
+    storage.is_index_ready = Mock(side_effect=[False, True])
+    action = {"add": {"index": index, "alias": "write_20010102_sample_logs"}}
+    client.indices.update_aliases.return_value = {"acknowledged": True}
+
+    storage._update_aliases_with_retry([action], index)
+
+    assert storage.is_index_ready.call_count == 2
+    client.indices.get_alias.assert_not_called()
+    client.indices.update_aliases.assert_called_once()
+
+    client.reset_mock()
+    storage.is_index_ready = Mock(return_value=False)
+    with pytest.raises(elasticsearch5.NotFoundError):
+        storage._update_aliases_with_retry([action], index)
+
+    assert storage.is_index_ready.call_count == 4
+    client.indices.get_alias.assert_not_called()
+    client.indices.update_aliases.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("sleep_interval", "expected_sleeps"),
+    [(3, [3 / ROTATION_BATCH_SIZE, 3]), (0, [])],
+)
+def test_cluster_lock_throttles_skipped_and_rotated_tables(rotation, mocker, sleep_interval, expected_sleeps):
+    from metadata.task import tasks
+
+    storage, _, _ = rotation
+    second = ESStorage(table_id="sample.second", bk_tenant_id="example", storage_cluster_id=1)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[storage, second])
+    mocker.patch.object(tasks, "iter_rotation_batches", return_value=[(storage, ({}, {})), (second, ({}, {}))])
+    mocker.patch.object(tasks, "_manage_es_storage", side_effect=[True, False])
+    mocker.patch.object(tasks.metrics, "report_all")
+    mocker.patch.object(tasks.settings, "ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS", sleep_interval)
+    sleep = mocker.patch.object(tasks.time, "sleep")
+
+    tasks._manage_es_storage_with_cluster_lock([1, 2], cluster_id=1)
+
+    assert [call.args[0] for call in sleep.call_args_list] == expected_sleeps
+
+
+def test_batch_missing_aliases_returns_empty_bindings_without_error_log(rotation, mocker):
+    from elasticsearch import NotFoundError
+
+    from metadata.task import es_rotation
+
+    storage, client, _ = rotation
+    client.indices.get_alias.side_effect = NotFoundError(404, "alias missing", {})
+    log_exception = mocker.patch.object(es_rotation.logger, "exception")
+
+    [(row, snapshot)] = iter_rotation_batches([storage])
+
+    log_exception.assert_not_called()
+    assert snapshot is not None
+    assert snapshot[1] == {}
+    assert rotation_is_current(row, snapshot) is False
+
+
+@pytest.mark.parametrize("is_latest", [True, False])
+def test_create_or_update_aliases_reconciles_duplicate_write_alias(rotation, is_latest):
+    storage, client, index = rotation
+    storage.es_client = client
+    storage.is_index_ready = Mock(return_value=True)
+    stale_index = "v2_sample_logs_20010101_0"
+    newer_index = "v2_sample_logs_20010102_1"
+    write_alias = "write_20010102_sample_logs"
+    current = {"datetime_object": storage.now, "index": 0, "index_version": "v2", "size": 1024}
+    latest = current if is_latest else {**current, "index": 1}
+    storage.current_index_info = Mock(side_effect=[current, latest])
+    client.indices.get_alias.side_effect = [
+        {},
+        {stale_index: {"aliases": {write_alias: {}}}, index: {"aliases": {write_alias: {}}}},
+    ]
+    storage._update_aliases_with_retry = Mock()
+
+    assert storage.create_or_update_aliases(ahead_time=0) is True
+
+    if is_latest:
+        assert storage._update_aliases_with_retry.call_count == 2
+        repair_actions = storage._update_aliases_with_retry.call_args_list[1].args[0]
+        assert repair_actions == [
+            {"remove": {"index": stale_index, "alias": write_alias}},
+            {"add": {"index": index, "alias": write_alias}},
+        ]
+    else:
+        assert storage.make_index_name(latest["datetime_object"], latest["index"], "v2") == newer_index
+        storage._update_aliases_with_retry.assert_called_once()
+
+
+def test_update_index_v2_creates_index_when_all_ahead_indices_deleted(rotation):
+    import elasticsearch5
+
+    storage, client, _ = rotation
+    storage.es_client = client
+    storage.is_index_enable = Mock(return_value=True)
+    storage.create_index_v2 = Mock(return_value=True)
+    ahead_dt = storage.now + datetime.timedelta(days=1)
+    ahead_index = storage.make_index_name(ahead_dt, 0, "v2")
+    storage.current_index_info = Mock(
+        side_effect=[
+            {"datetime_object": ahead_dt, "index": 0, "index_version": "v2", "size": 0},
+            elasticsearch5.NotFoundError(404, "index not found", {}),
+        ]
+    )
+
+    assert storage.update_index_v2() is True
+
+    client.indices.delete.assert_called_once_with(index=ahead_index)
+    storage.create_index_v2.assert_called_once_with()
+
+
+@pytest.mark.parametrize("still_present", [False, True])
+def test_delete_snapshot_rechecks_missing_snapshot(rotation, mocker, still_present):
+    from elasticsearch import NotFoundError
+
+    from metadata.models import storage as storage_module
+
+    storage, client, _ = rotation
+    storage.es_client = client
+    mocker.patch.object(storage_module.EsSnapshotIndice.objects, "filter")
+    client.snapshot.delete.side_effect = NotFoundError(404, "snapshot_missing_exception", {})
+    client.snapshot.get.return_value = {"snapshots": [{"snapshot": "snap_1"}] if still_present else []}
+
+    if still_present:
+        with pytest.raises(NotFoundError):
+            storage.delete_snapshot.__wrapped__(storage, "snap_1", "repo_1")
+    else:
+        storage.delete_snapshot.__wrapped__(storage, "snap_1", "repo_1")
+
+    client.snapshot.get.assert_called_once_with(repository="repo_1", snapshot="snap_1", ignore_unavailable=True)

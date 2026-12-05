@@ -60,7 +60,7 @@ from metadata.models.vm.record import AccessVMRecord
 from metadata.models.vm.utils import (
     create_bkbase_data_link,
 )
-from metadata.task.es_rotation import iter_rotation_batches, rotation_is_current
+from metadata.task.es_rotation import ROTATION_BATCH_SIZE, iter_rotation_batches, rotation_is_current
 from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.utils import consul_tools
 
@@ -343,8 +343,10 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
         )
         try:
             rotation_skipped = _manage_es_storage(es_storage, snapshot)
-            if not rotation_skipped:
-                time.sleep(settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS)
+            sleep_interval = settings.ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS
+            if sleep_interval > 0:
+                # 跳过轮转的表仍会执行 mapping/清理/快照/冷热维护，按批次比例平滑节流，避免大集群瞬时冲击 ES。
+                time.sleep(sleep_interval / ROTATION_BATCH_SIZE if rotation_skipped else sleep_interval)
             logger.info(
                 "manage_es_storage:cluster_id->[%s],table_id->[%s],rotate index finished",
                 cluster_id,

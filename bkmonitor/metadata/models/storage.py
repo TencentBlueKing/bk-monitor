@@ -105,6 +105,10 @@ ES_NOT_FOUND = (elasticsearch.NotFoundError, elasticsearch5.NotFoundError, elast
 ES_REQUEST_ERROR = (elasticsearch.RequestError, elasticsearch5.RequestError, elasticsearch6.RequestError)
 
 
+class _ESIndexNotReadyError(elasticsearch5.NotFoundError):
+    """索引尚未就绪，尚未发起别名写请求。"""
+
+
 def _is_retryable_alias_read_error(error):
     return isinstance(
         error,
@@ -4249,6 +4253,8 @@ class ESStorage(models.Model, StorageResultTable):
                 self._apply_alias_actions(pending, new_index_name, force_rotate)
             if attempt.retry_state.outcome.failed:
                 error = attempt.retry_state.outcome.exception()
+                if isinstance(error, _ESIndexNotReadyError):
+                    continue
                 remaining = self._pending_alias_actions(actions)
                 if not remaining:
                     return
@@ -4286,7 +4292,7 @@ class ESStorage(models.Model, StorageResultTable):
                 actions,
                 new_index_name,
             )
-            raise elasticsearch5.NotFoundError(404, f"index {new_index_name} not found", None)
+            raise _ESIndexNotReadyError(404, f"index {new_index_name} not found", None)
 
         try:
             response = self.es_client.indices.update_aliases(

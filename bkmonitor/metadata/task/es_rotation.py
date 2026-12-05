@@ -13,8 +13,11 @@ import logging
 from collections import defaultdict
 
 from bkmonitor.utils.common_utils import chunks
+from metadata.models.storage import ES_NOT_FOUND
 
 logger = logging.getLogger("metadata")
+
+ROTATION_BATCH_SIZE = 12
 
 
 def iter_rotation_batches(storages):
@@ -23,7 +26,7 @@ def iter_rotation_batches(storages):
         groups[storage.bk_tenant_id, storage.storage_cluster_id].append(storage)
     for group in groups.values():
         # 两种索引命名共用一次 GET，为较长的表名预留请求行空间。
-        for batch in chunks(group, 12):
+        for batch in chunks(group, ROTATION_BATCH_SIZE):
             try:
                 snapshot = _read_rotation_batch(batch)
             except Exception:
@@ -46,7 +49,10 @@ def _read_rotation_batch(batch):
 
     # 按别名查所有绑定，包括指向该批受管索引以外的旧写绑定。
     names = [pattern for s in batch for pattern in (f"write_*_{s.index_name}", f"{s.index_name}_*_read")]
-    raw_aliases = client.indices.get_alias(name=",".join(names))
+    try:
+        raw_aliases = client.indices.get_alias(name=",".join(names))
+    except ES_NOT_FOUND:
+        raw_aliases = {}
     bindings = defaultdict(dict)
     for index, details in raw_aliases.items():
         for alias, options in details["aliases"].items():
