@@ -296,31 +296,8 @@ def migrate_legacy_issues(sender, **kwargs):
 
 
 def register_global_event_plugin(sender, **kwargs):
-    """
-    注册内置的告警源插件
-    :param sender:
-    :param kwargs:
-    :return:
-    """
-    builtin_params = [
-        {
-            "field": "begin_time",
-            "name": _("开始时间"),
-            "value": "{{begin_time}}",
-            "is_required": True,
-            "is_hidden": True,
-            "default_value": "{{begin_time}}",
-        },
-        {
-            "field": "end_time",
-            "name": _("结束时间"),
-            "value": "{{end_time}}",
-            "is_required": True,
-            "is_hidden": True,
-            "default_value": "{{end_time}}",
-        },
-    ]
-    register_event_plugin(builtin_params)
+    """注册内置告警源插件，使用包内声明的参数。"""
+    register_event_plugin()
 
 
 def register_event_plugin(config_params=None, all_alarm_types=None):

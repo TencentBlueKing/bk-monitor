@@ -77,7 +77,7 @@ class UpgradeRuleMatch:
 class AssignRuleMatch:
     """分派规则适配"""
 
-    def __init__(self, assign_rule, assign_rule_snap=None, alert: AlertDocument = None):
+    def __init__(self, assign_rule, assign_rule_snap=None, alert: AlertDocument = None, *, condition_cache=None):
         """
         :param assign_rule:  规则ID
         :param assign_rule_snap:
@@ -86,15 +86,21 @@ class AssignRuleMatch:
         self.assign_rule = assign_rule
         self.assign_rule_snap = dict(assign_rule_snap or {})
         self.alert = alert
+        self.condition_cache = condition_cache
         self.matched_types = set()
         self.apply_attributes = False
 
     @cached_property
     def dimension_check(self):
-        """
-        根据配置的条件信息获取
-        :return:
-        """
+        if self.condition_cache is None:
+            return self.build_dimension_check()
+        # 后台批次缓存持有原规则；草稿和动态分组预览按本次输入编译。
+        key = id(self.assign_rule)
+        if key not in self.condition_cache:
+            self.condition_cache[key] = self.build_dimension_check()
+        return self.condition_cache[key]
+
+    def build_dimension_check(self):
         or_cond = []
         and_cond = []
         for condition in self.assign_rule["conditions"]:
@@ -104,7 +110,7 @@ class AssignRuleMatch:
             and_cond.append(condition)
         if and_cond:
             or_cond.append(and_cond)
-        return load_condition_instance(or_cond, False)
+        return load_condition_instance(or_cond, False, cache_eq_values=self.condition_cache is not None)
 
     def assign_group(self):
         return {
@@ -382,6 +388,8 @@ class AlertAssignMatchManager(AlertMatchContext):
     告警分派管理
     """
 
+    required_action_types = ORDINARY_ACTION_TYPES
+
     def __init__(
         self,
         alert: AlertDocument,
@@ -429,6 +437,9 @@ class AlertAssignMatchManager(AlertMatchContext):
         for rules in self.group_rules:
             if rules:
                 yield rules[0].get("priority"), rules
+
+    def make_rule_match(self, rule):
+        return AssignRuleMatch(rule, self.rule_snaps.get(str(rule.get("id"))), self.alert)
 
     def resolve_conditions(self, rule):
         if not any(condition["field"] == "dynamic_group" for condition in rule["conditions"]):
@@ -478,7 +489,7 @@ class AlertAssignMatchManager(AlertMatchContext):
             for rule in rules:
                 if not rule.get("is_enabled"):
                     continue
-                match = AssignRuleMatch(rule, self.rule_snaps.get(str(rule.get("id"))), self.alert)
+                match = self.make_rule_match(rule)
                 possible = match.actions.keys() - resolved
                 if resolved & ORDINARY_ACTION_TYPES:
                     possible.discard(noise)
@@ -537,7 +548,9 @@ class AlertAssignMatchManager(AlertMatchContext):
 
             resolved.update(winners)
             attributes_resolved |= any(hit.apply_attributes for hit in hits)
-            yield matched_rules, noise in resolved or ORDINARY_ACTION_TYPES <= resolved
+            required = ORDINARY_ACTION_TYPES if explain else self.required_action_types
+            # 仅 AI 命中时，低层旧规则仍可调整级别、标签或默认通知。
+            yield matched_rules, noise in resolved or (attributes_resolved and required <= resolved)
 
     def get_itsm_actions(self):
         """

@@ -155,19 +155,19 @@ export const STATUS_CODE_META: Record<string, { bgColor: string; color: string; 
 export const RATING_META: Record<string, { alias: string; badgeBgColor: string; barColor: string; color: string }> = {
   [RumRatingEnum.GOOD]: {
     alias: window.i18n.t('良好'),
-    color: '#21A380',
+    color: '#1D8F70',
     barColor: '#21A380',
     badgeBgColor: '#E5F6F0',
   },
   [RumRatingEnum.NEEDS_IMPROVEMENT]: {
     alias: window.i18n.t('需改进'),
-    color: '#E38B02',
+    color: '#E58D05',
     barColor: '#F8B64F',
     badgeBgColor: '#FDF4E8',
   },
   [RumRatingEnum.POOR]: {
     alias: window.i18n.t('差'),
-    color: '#EA3636',
+    color: '#DB2C2C',
     barColor: '#EA3636',
     badgeBgColor: '#FDE7E7',
   },
@@ -213,22 +213,31 @@ export const OUTCOME_TYPE_TONE_MAP = {
 };
 
 /**
- * 瀑布图各阶段的色值。
- * 阶段集合由后端 phases[].key 决定，未登记的阶段按声明顺序取 WATERFALL_FALLBACK_COLORS 轮转。
+ * 瀑布图阶段色块的取色板，取自 Figma「新风格」两张色板（node 553-24828），共 20 个色值。
+ * 阶段集合由后端 groups[].phases[].key 决定，渲染时按阶段 key 从此色板中取色。
  */
-export const WATERFALL_PHASE_COLOR: Record<string, string> = {
-  prepare: '#51CFFD',
-  dns: '#85CDFF',
-  connect: '#7BC8A4',
-  tls: '#A3B8F0',
-  first_byte: '#FFC455',
-  download: '#FF7A55',
-  dom_processing: '#FFB980',
-  resource_load: '#8D98B3',
-  page_stable: '#C1CDE5',
-};
-
-export const WATERFALL_FALLBACK_COLORS = ['#51CFFD', '#FFC455', '#FF7A55', '#7BC8A4', '#A3B8F0', '#8D98B3'];
+export const WATERFALL_BLOCK_COLORS = [
+  '#3370EB',
+  '#56CCBC',
+  '#FAC20A',
+  '#FF7763',
+  '#FB99ED',
+  '#51CFFD',
+  '#A1E0E7',
+  '#986CFB',
+  '#FF9F43',
+  '#62BD88',
+  '#FF4757',
+  '#4B4ADE',
+  '#2DA6FF',
+  '#E3DAA3',
+  '#89D7C7',
+  '#D0B0DB',
+  '#FFA985',
+  '#77C5D9',
+  '#EAB543',
+  '#E2739E',
+];
 
 /**
  * 瀑布图中被合并成一条说明线的连续阶段。
