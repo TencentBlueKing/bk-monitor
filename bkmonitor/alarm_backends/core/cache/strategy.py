@@ -27,6 +27,7 @@ from bkm_space.utils import BKMS_SPACE_ID_PREFIX, is_disabled_bkms_space
 from django.conf import settings
 
 from alarm_backends.constants import CONST_ONE_DAY
+from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, access_group_key
 from alarm_backends.core.cache.action_config import ActionConfigCacheManager
 from alarm_backends.core.cache.base import CacheManager
 from alarm_backends.core.cache.cmdb import (
@@ -529,7 +530,7 @@ class StrategyCacheManager(CacheManager):
             if not any([is_series, is_custom_event, is_fta_event]):
                 item["query_md5"] = ""
             else:
-                item["query_md5"] = cls.get_query_md5(strategy["bk_biz_id"], item)
+                item["query_md5"] = access_group_key(cls.get_query_md5(strategy["bk_biz_id"], item), strategy.get("id"))
 
             return True
 
@@ -1072,7 +1073,11 @@ class StrategyCacheManager(CacheManager):
             """
             item = x["items"][0]
             if item["query_md5"]:
-                return f"query_md5:{item['query_md5']}"
+                query_key = item["query_md5"]
+                # Access isolation must not change cross-strategy target suppression.
+                if query_key.startswith(GROUP_PREFIX):
+                    query_key = query_key.split(":", 2)[2]
+                return f"query_md5:{query_key}"
 
             query_config = item["query_configs"][0]
             return f"system_event:{query_config['metric_id']}:{cls.get_query_md5(x['bk_biz_id'], item)}"
@@ -1241,7 +1246,9 @@ class StrategyCacheManager(CacheManager):
                 is_custom_event = data_source_label == DataSourceLabel.CUSTOM and data_type_label == DataTypeLabel.EVENT
                 is_fta_event = data_source_label == DataSourceLabel.BK_FTA and data_type_label == DataTypeLabel.EVENT
                 if any([is_series, is_custom_event, is_fta_event]):
-                    query_md5 = cls.get_query_md5(strategy["bk_biz_id"], item)
+                    query_md5 = item.get("query_md5") or access_group_key(
+                        cls.get_query_md5(strategy["bk_biz_id"], item), strategy["id"]
+                    )
             # 添加待删除的策略ID和查询MD5到集合中
             to_be_deleted_strategy_ids.add((strategy_id, query_md5))
 

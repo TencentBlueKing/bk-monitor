@@ -37,7 +37,11 @@ def run_detect(strategy_id, inline_trigger_enabled=None):
     else:
         # 当前策略待检测数据过多
         if processor.is_busy:
-            task = run_detect_with_sdk if single_timestamp_enabled(strategy_id) else run_detect
+            task = (
+                run_detect_with_sdk
+                if single_timestamp_enabled(strategy_id) and processor.strategy.use_api_sdk
+                else run_detect
+            )
             task.apply_async(args=(strategy_id,))
             logger.info(f"detect processor is busy with strategy({strategy_id})")
 

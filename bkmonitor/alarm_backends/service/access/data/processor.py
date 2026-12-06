@@ -215,39 +215,35 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
         data_list_key = data_list_key or key.DATA_LIST_KEY
         client = output_client or data_list_key.client
         output_key = data_list_key.get_key(strategy_id=item.strategy.strategy_id, item_id=item.id)
-        queue_length = client.llen(output_key)
-        # 超过最大检测长度10倍(50w)说明detect模块处理能力不足,数据将被丢弃。
-        if queue_length > settings.SQL_MAX_LIMIT * 10:
-            msg = (
-                f"Critical: strategy({item.strategy.strategy_id}), item({item.id})"
-                f"The number of ({output_key}) records to be detected has "
-                f"exceeded {queue_length}/{settings.SQL_MAX_LIMIT * 10}. "
-                f"Please check if the detect process is running normally."
-            )
-            raise Exception(msg)
-
+        agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
+        ttl = max(data_list_key.ttl, agg_interval * 5)
         record_count = len(record_list)
-        pipeline = client.pipeline(transaction=False)
         if data_list_key is key.DATA_LIST_KEY and timestamp_batch.enabled(item.strategy.id):
             if self.sub_task_id is not None or item.query.is_partial:
-                raise ValueError("A sliced/partial access query cannot publish complete ACD timestamps")
-            previous = client.lindex(output_key, -1)
-            if previous:
-                timestamp_batch.unpack(json.loads(previous))
-            record_count = 0
-            for batch in timestamp_batch.pack(item, record_list, self.record_list):
-                pipeline.lpush(output_key, json.dumps(batch))
-                record_count += len(batch["records"])
+                raise ValueError("A sliced/partial access query cannot publish complete timestamps")
+            batches = timestamp_batch.pack(item, record_list, self.record_list)
+            capacity_key = key.DATA_BATCH_CAPACITY_KEY.get_key(strategy_id=item.strategy.id, item_id=item.id)
+            stats = timestamp_batch.enqueue(client, output_key, capacity_key, batches, ttl)
+            record_count = sum(len(batch["records"]) for batch in batches)
+            logger.info("[detect batch] strategy(%s) queued messages/points/bytes=%s", item.strategy.id, stats)
         else:
+            queue_length = client.llen(output_key)
+            if queue_length > settings.SQL_MAX_LIMIT * 10:
+                msg = (
+                    f"Critical: strategy({item.strategy.strategy_id}), item({item.id})"
+                    f"The number of ({output_key}) records to be detected has "
+                    f"exceeded {queue_length}/{settings.SQL_MAX_LIMIT * 10}. "
+                    f"Please check if the detect process is running normally."
+                )
+                raise Exception(msg)
+            pipeline = client.pipeline(transaction=False)
             _offset = 0
             while _offset < len(record_list):
                 chunk_records = record_list[_offset : _offset + 10000]
                 pipeline.lpush(output_key, *[json.dumps(record.data) for record in chunk_records])
                 _offset += 10000
-        # 避免监控周期大于默认key过期时间，引起数据丢失
-        agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
-        pipeline.expire(output_key, max([data_list_key.ttl, agg_interval * 5]))
-        pipeline.execute()
+            pipeline.expire(output_key, ttl)
+            pipeline.execute()
         metrics.ACCESS_PROCESS_PUSH_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="data").inc(record_count)
 
         # 非批量任务，记录日志
@@ -371,7 +367,7 @@ class AccessDataProcess(BaseAccessDataProcess):
                 continue
             strategy = Strategy(strategy_id)
             for item in strategy.items:
-                if item.id in item_ids:
+                if item.id in item_ids and timestamp_batch.matches_access_group(strategy_id, self.strategy_group_key):
                     data.append(item)
         data.sort(key=lambda _i: _i.strategy.id)
         return data
@@ -461,7 +457,7 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         single_timestamp = timestamp_batch.access_enabled(self.items)
         if single_timestamp and any(item.query.is_partial for item in self.items):
-            raise ValueError("Partial query cannot establish complete ACD partition groups")
+            raise ValueError("Partial query cannot establish complete detection groups")
 
         # 当点数大于阈值时，将数据拆分为多个批量任务
         point_total = len(points)
@@ -1268,7 +1264,7 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         # 判断是否可以合并处理（access-detect 合并）
         # 当策略的所有检测算法均为静态阈值时，直接在 access 模块执行检测
-        self.access_detect_merged = self._can_merge_access_detect()
+        self.access_detect_merged = not single_timestamp and self._can_merge_access_detect()
         if self.access_detect_merged:
             # 直接在 access 中执行检测并推送异常数据
             self._detect_and_push_abnormal(records=prepared_records)

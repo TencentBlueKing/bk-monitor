@@ -63,13 +63,14 @@ class DetectProcess(BaseAbnormalPushProcessor):
         client = key.DATA_LIST_KEY.client
 
         if timestamp_batch.enabled(self.strategy_id):
+            timestamp_batch.access_enabled([item])
             payload = client.lindex(data_channel, -1)
             if payload is None:
                 return
-            records = timestamp_batch.unpack(json.loads(payload))
+            records = timestamp_batch.decode(payload)
             self.inputs[item.id] = [DataPoint(record, item) for record in records]
-            client.ltrim(data_channel, 0, -2)
-            self.is_busy = bool(client.llen(data_channel))
+            capacity_key = key.DATA_BATCH_CAPACITY_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
+            self.is_busy = bool(timestamp_batch.remove(client, data_channel, capacity_key, payload, records))
             metrics.DETECT_PROCESS_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="pull").inc(len(records))
             logger.info(
                 "[detect] strategy(%s) item(%s) timestamp(%s) records(%s)",
@@ -102,7 +103,7 @@ class DetectProcess(BaseAbnormalPushProcessor):
         last_unexpected_record = None
         if records:
             if any(timestamp_batch.is_packed(r) for r in (records[0], records[-1])):
-                raise ValueError("Drain ACD timestamp messages before disabling single-timestamp mode")
+                raise ValueError("Drain timestamp messages before disabling single-timestamp mode")
             client.ltrim(data_channel, 0, -offset - 1)
             # 队列左进右出，lrange 取出时需要做一次倒序才能保证先进先出
             for record in reversed(records):

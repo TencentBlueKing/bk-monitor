@@ -32,7 +32,7 @@ class TestItem(DetectMixin):
 
 @pytest.fixture
 def item(settings):
-    settings.AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
     result = TestItem()
     result.id = 201
     result.bk_tenant_id = "system"
@@ -56,6 +56,7 @@ def item(settings):
     ]
     result.algorithm_connectors = {2: "and"}
     result.strategy = SimpleNamespace(
+        use_api_sdk=True,
         id=101,
         strategy_id=101,
         scenario="os",
@@ -186,7 +187,7 @@ def test_filter_duplicates_retains_seen_peers_for_selected_only(item, settings):
         patch.object(access, "calculate_record_id", side_effect=lambda r, i: (r["partition_id"], 600)),
     ):
         for selected in (True, False):
-            settings.AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
+            settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
             proc = producer(item, [])
             proc.batch_timestamp = 1
             proc.filter_duplicates(points)
@@ -234,7 +235,7 @@ def test_bad_envelope_stays_in_queue(item, queue, payload):
 
 def test_nonselected_keeps_old_queue_behavior_and_rollback_requires_drain(item, queue, settings):
     client, target = queue
-    settings.AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = []
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = []
     proc = producer(item, [accessed(record(timestamp=t)) for t in (600, 660)])
     proc._push(item, proc.record_list)
     detect = consumer(item)
@@ -249,7 +250,7 @@ def test_nonselected_keeps_old_queue_behavior_and_rollback_requires_drain(item, 
 
 @pytest.mark.parametrize("selected", [True, False])
 def test_next_task_uses_existing_aiops_queue_only_for_selected(item, settings, selected):
-    settings.AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
     with (
         patch.object(tasks, "DetectProcess", return_value=Mock(is_busy=True)),
         patch.object(tasks.run_detect_with_sdk, "apply_async") as sdk,
@@ -264,7 +265,7 @@ def test_empty_allowlist_and_mixed_access_groups(item, settings):
     assert batch.access_enabled([item])
     with pytest.raises(ValueError, match="share"):
         batch.access_enabled([item, SimpleNamespace(strategy=SimpleNamespace(id=102))])
-    settings.AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = []
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = []
     assert not batch.access_enabled([object()])
 
 
@@ -306,7 +307,7 @@ def test_original_algorithm_threshold_and_partition_requests_are_unchanged(item,
 
 @pytest.mark.parametrize("selected,partial", [(True, False), (True, True), (False, False)])
 def test_access_never_slices_selected_timestamp_before_pack(item, settings, selected, partial):
-    settings.AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
     settings.ACCESS_DATA_BATCH_PROCESS_THRESHOLD = 1
     item.query.is_partial = partial
     proc = producer(item, [])
@@ -358,7 +359,7 @@ def test_allowlist_is_default_off_and_limited_to_eight(settings):
     from bkmonitor.define.global_config import ADVANCED_OPTIONS
     from rest_framework.exceptions import ValidationError
 
-    field = ADVANCED_OPTIONS["AIOPS_ACD_SINGLE_TIMESTAMP_STRATEGY_IDS"]
+    field = ADVANCED_OPTIONS["DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS"]
     assert field.default == []
     assert field.run_validation(list(range(1, 9))) == list(range(1, 9))
     with pytest.raises(ValidationError):
@@ -370,8 +371,338 @@ def test_unsupported_strategy_cannot_enter_timestamp_mode(item, change):
     if change == "items":
         item.strategy.items = [item, item]
     elif change == "algorithm":
-        item.algorithms = [item.algorithms[1]]
+        item.algorithms = [{"type": "IntelligentDetect"}]
     else:
         item.query_configs[0]["intelligent_detect"]["use_sdk"] = False
-    with pytest.raises(ValueError, match="one SDK ACD item"):
+    with pytest.raises(ValueError, match="requires"):
         batch.access_enabled([item])
+
+
+def capacity_key(item):
+    return key.DATA_BATCH_CAPACITY_KEY.get_key(strategy_id=item.strategy.id, item_id=item.id)
+
+
+@pytest.mark.parametrize("limit", ["points", "bytes", "messages"])
+def test_queue_capacity_rejects_entire_enqueue_and_recovers_after_consumption(item, queue, settings, limit):
+    client, target = queue
+    first = producer(item, [accessed(record())])
+    first._push(item, first.record_list)
+    stats_key = capacity_key(item)
+    before = client.hgetall(stats_key)
+    if limit == "points":
+        settings.DETECT_BATCH_QUEUE_MAX_POINTS = 2
+    elif limit == "bytes":
+        settings.DETECT_BATCH_QUEUE_MAX_BYTES = int(client.hget(stats_key, "bytes")) * 2
+    else:
+        settings.DETECT_BATCH_QUEUE_MAX_MESSAGES = 2
+    following = producer(item, [accessed(record(timestamp=t)) for t in (660, 720)])
+    with pytest.raises(ValueError, match="capacity"):
+        following._push(item, following.record_list)
+    assert client.hgetall(stats_key) == before
+    assert client.llen(target) == 1
+    consumer(item).pull_data(item)
+    assert not client.exists(stats_key)
+    following._push(item, following.record_list)
+    assert client.llen(target) == 2
+    assert int(client.hget(stats_key, "points")) == 2
+
+
+@pytest.mark.parametrize("limit", ["points", "bytes"])
+def test_oversized_complete_group_is_rejected_without_partial_enqueue(item, queue, settings, limit):
+    client, target = queue
+    rows = [accessed(record(partition=str(p))) for p in range(3)]
+    if limit == "points":
+        settings.DETECT_BATCH_MAX_POINTS = 2
+    else:
+        settings.DETECT_BATCH_MAX_BYTES = 10
+    with pytest.raises(ValueError, match="capacity"):
+        producer(item, rows)._push(item, rows)
+    assert client.llen(target) == 0 and not client.exists(capacity_key(item))
+
+
+def test_capacity_failure_does_not_advance_checkpoint_or_duplicate_state(item, queue, settings):
+    settings.DETECT_BATCH_MAX_POINTS = 1
+    rows = [accessed(record(partition=str(p))) for p in range(2)]
+    for row in rows:
+        row.items = [item]
+    proc = producer(item, rows)
+    proc.dup_obj = Mock()
+    with (
+        patch.object(proc, "_limit_records_by_time_points", return_value=(rows, 600, set())),
+        patch.object(proc, "_update_checkpoint") as checkpoint,
+    ):
+        with pytest.raises(ValueError, match="capacity"):
+            proc.push()
+    checkpoint.assert_not_called()
+    proc.dup_obj.refresh_cache.assert_not_called()
+    assert queue[0].llen(queue[1]) == 0
+
+
+def test_capacity_counts_points_and_utf8_bytes_and_uses_queue_ttl(item, queue):
+    client, target = queue
+    rows = [accessed(record(task="合成", partition=str(p), timestamp=t)) for t in (600, 660) for p in range(2)]
+    producer(item, rows)._push(item, rows)
+    stats_key = capacity_key(item)
+    expected_bytes = sum(len(v.encode() if isinstance(v, str) else v) for v in client.lrange(target, 0, -1))
+    assert [int(client.hget(stats_key, field)) for field in ("messages", "points", "bytes")] == [2, 4, expected_bytes]
+    assert abs(client.ttl(stats_key) - client.ttl(target)) <= 1
+    oldest = client.lindex(target, -1)
+    oldest_size = len(oldest.encode() if isinstance(oldest, str) else oldest)
+    consumer(item).pull_data(item)
+    assert [int(client.hget(stats_key, field)) for field in ("messages", "points", "bytes")] == [
+        1,
+        2,
+        expected_bytes - oldest_size,
+    ]
+
+
+def test_missing_capacity_counters_fail_closed_without_consuming(item, queue):
+    client, target = queue
+    rows = [accessed(record())]
+    producer(item, rows)._push(item, rows)
+    client.delete(capacity_key(item))
+    with pytest.raises(ValueError, match="accounting"):
+        consumer(item).pull_data(item)
+    with pytest.raises(ValueError, match="accounting"):
+        producer(item, rows)._push(item, rows)
+    assert client.llen(target) == 1
+
+
+def test_capacity_rebuilt_when_empty_queue_has_orphan_counter(item, queue):
+    client, target = queue
+    client.hset(capacity_key(item), mapping={"messages": 99, "points": 99, "bytes": 99})
+    rows = [accessed(record())]
+    producer(item, rows)._push(item, rows)
+    assert int(client.hget(capacity_key(item), "points")) == 1
+    assert int(client.hget(capacity_key(item), "messages")) == 1
+    assert client.llen(target) == 1
+
+
+def test_concurrent_enqueues_cannot_exceed_capacity(item, queue, settings):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, target = queue
+    settings.DETECT_BATCH_QUEUE_MAX_POINTS = 1
+    packet = {batch.BATCH_FIELD: 600, "records": [record()]}
+
+    def enqueue(_):
+        try:
+            batch.enqueue(client, target, capacity_key(item), [packet], 60)
+            return True
+        except ValueError:
+            return False
+
+    with ThreadPoolExecutor(4) as pool:
+        outcomes = list(pool.map(enqueue, range(4)))
+    assert sum(outcomes) == 1
+    assert client.llen(target) == 1
+    assert int(client.hget(capacity_key(item), "points")) == 1
+
+
+@pytest.mark.parametrize("sdk", [False, True])
+def test_continuation_preserves_original_worker_class(item, settings, sdk):
+    item.strategy.use_api_sdk = sdk
+    with (
+        patch.object(
+            tasks, "DetectProcess", return_value=SimpleNamespace(is_busy=True, strategy=item.strategy, process=Mock())
+        ),
+        patch.object(tasks.run_detect_with_sdk, "apply_async") as aiops,
+        patch.object(tasks.run_detect, "apply_async") as normal,
+    ):
+        tasks.run_detect("101")
+    assert aiops.call_count == int(sdk)
+    assert normal.call_count == int(not sdk)
+
+
+def test_point_algorithm_can_use_generic_batches_without_changing_results(item, queue):
+    item.algorithms = [item.algorithms[1]]
+    item.query_configs[0]["intelligent_detect"]["use_sdk"] = False
+    assert batch.access_enabled([item])
+    rows = [record(partition="0", value=9), record(partition="1", value=10)]
+    with patch.object(item, "_update_monitor_d_checkpoint"):
+        original = item.detect([DataPoint(copy.deepcopy(r), item) for r in rows])
+        proc = producer(item, [accessed(r) for r in rows])
+        proc._push(item, proc.record_list)
+        detect = consumer(item)
+        detect.pull_data(item)
+        detect.handle_data(item)
+    assert len(original) == len(detect.outputs[item.id]) == 1
+    assert original[0]["data"]["record_id"] == detect.outputs[item.id][0]["data"]["record_id"]
+
+
+def test_shared_query_gets_distinct_access_and_checkpoint_identities(item, settings):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager
+    from alarm_backends.core.control.checkpoint import Checkpoint
+
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101, 102]
+    strategies = []
+    for sid in (101, 102, 103, 104):
+        strategy = {
+            "id": sid,
+            "bk_biz_id": 1,
+            "update_time": 600,
+            "create_time": 600,
+            "items": [
+                {
+                    "id": sid + 100,
+                    "target": [[]],
+                    "expression": "a",
+                    "algorithms": [],
+                    "query_configs": [
+                        {
+                            "data_source_label": "prometheus",
+                            "data_type_label": "time_series",
+                            "promql": "synthetic_metric",
+                            "agg_interval": 60,
+                        }
+                    ],
+                }
+            ],
+        }
+        assert StrategyCacheManager.handle_strategy(strategy)
+        strategies.append(strategy)
+    groups = [s["items"][0]["query_md5"] for s in strategies]
+    assert len(set(groups)) == 3 and groups[2] == groups[3]
+    assert groups[2] == StrategyCacheManager.get_query_md5(1, strategies[2]["items"][0])
+    assert len({Checkpoint(g)._key for g in groups}) == 3
+
+
+def test_stale_shared_access_group_keeps_unselected_strategy_running(item, settings):
+    legacy = copy.copy(item)
+    legacy.id = 202
+    legacy.strategy = SimpleNamespace(id=102, items=[legacy])
+    group = {"101": [201], "102": [202]}
+    with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value=group),
+        patch.object(access, "Strategy", side_effect=lambda sid: item.strategy if sid == 101 else legacy.strategy),
+    ):
+        assert AccessDataProcess("legacy-query").items == [legacy]
+        assert AccessDataProcess(batch.access_group_key("legacy-query", 101)).items == [item]
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = []
+    assert batch.access_group_key("legacy-query", 101) == "legacy-query"
+    assert not batch.matches_access_group(101, "single_timestamp:101:legacy-query")
+
+
+def test_batch_limits_reject_invalid_configuration():
+    from bkmonitor.define.global_config import ADVANCED_OPTIONS
+    from rest_framework.exceptions import ValidationError
+
+    for name in (
+        "DETECT_BATCH_MAX_POINTS",
+        "DETECT_BATCH_MAX_BYTES",
+        "DETECT_BATCH_QUEUE_MAX_POINTS",
+        "DETECT_BATCH_QUEUE_MAX_BYTES",
+        "DETECT_BATCH_QUEUE_MAX_MESSAGES",
+    ):
+        with pytest.raises(ValidationError):
+            ADVANCED_OPTIONS[name].run_validation(0)
+
+
+def test_capacity_script_resolves_strategy_router_before_eval(item):
+    from alarm_backends.core.storage.redis_cluster import RedisProxy
+
+    proxy = RedisProxy("queue")
+    client = Mock()
+    client.eval.return_value = [1, 1, 1, 10]
+    target = key.DATA_LIST_KEY.get_key(strategy_id=item.strategy.id, item_id=item.id)
+    with (
+        patch.object(proxy, "get_client", return_value=client) as get_client,
+        patch("alarm_backends.core.storage.redis_cluster.get_node_by_strategy_id", return_value="node") as route,
+    ):
+        batch._run_script(proxy, batch.ENQUEUE, target, capacity_key(item), 60)
+    route.assert_called_once_with(item.strategy.id)
+    get_client.assert_called_once_with("node")
+    client.eval.assert_called_once_with(batch.ENQUEUE, 2, target, capacity_key(item), 60)
+
+
+def test_consumer_limit_reduction_preserves_queued_complete_timestamp(item, queue, settings):
+    rows = [accessed(record(partition=str(p))) for p in range(2)]
+    producer(item, rows)._push(item, rows)
+    settings.DETECT_BATCH_MAX_POINTS = 1
+    with pytest.raises(ValueError, match="capacity"):
+        consumer(item).pull_data(item)
+    assert queue[0].llen(queue[1]) == 1
+    assert int(queue[0].hget(capacity_key(item), "points")) == 2
+
+
+def test_access_isolation_preserves_cross_strategy_target_suppression():
+    from alarm_backends.core.cache.strategy import StrategyCacheManager
+
+    strategies = [
+        {
+            "id": sid,
+            "bk_biz_id": 1,
+            "items": [
+                {
+                    "query_md5": group,
+                    "target": [[{"field": "synthetic"}]],
+                    "query_configs": [{"data_source_label": "prometheus", "data_type_label": "time_series"}],
+                }
+            ],
+        }
+        for sid, group in ((101, "single_timestamp:101:shared"), (102, "shared"))
+    ]
+    with (
+        patch("alarm_backends.core.cache.strategy.api.cmdb.get_mainline_object_topo", return_value=[]),
+        patch("alarm_backends.core.cache.strategy.TargetShieldProcessor") as shield,
+    ):
+        StrategyCacheManager.add_target_shield_condition(strategies)
+    shield.assert_called_once_with(strategies, [])
+    assert shield.return_value.insert_target.call_count == 2
+
+
+def test_consumer_rejects_unsupported_algorithm_after_configuration_change(item, queue):
+    rows = [accessed(record())]
+    producer(item, rows)._push(item, rows)
+    item.algorithms = [{"type": "IntelligentDetect"}]
+    with pytest.raises(ValueError, match="supported algorithm"):
+        consumer(item).pull_data(item)
+    assert queue[0].llen(queue[1]) == 1
+
+
+def test_refresh_publishes_isolated_groups_and_rejoins_after_drain(item, queue, settings):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    strategies = []
+    for sid in (101, 102):
+        strategies.append(
+            {
+                "id": sid,
+                "bk_biz_id": 1,
+                "update_time": 600,
+                "create_time": 600,
+                "items": [
+                    {
+                        "id": sid + 100,
+                        "target": [[]],
+                        "expression": "a",
+                        "algorithms": [],
+                        "query_configs": [
+                            {
+                                "data_source_label": "prometheus",
+                                "data_type_label": "time_series",
+                                "promql": "synthetic_metric",
+                                "agg_interval": 60,
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+    with patch.object(Manager, "cache", client), patch.object(Manager, "add_source_identity"):
+        for strategy in strategies:
+            assert Manager.handle_strategy(strategy)
+        Manager.refresh_strategy(strategies)
+        selected, legacy = [s["items"][0]["query_md5"] for s in strategies]
+        assert Manager.get_strategy_group_detail(selected)["101"] == [201]
+        assert "102" not in Manager.get_strategy_group_detail(selected)
+        assert Manager.get_strategy_group_detail(legacy)["102"] == [202]
+        assert "101" not in Manager.get_strategy_group_detail(legacy)
+        settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = []
+        for strategy in strategies:
+            assert Manager.handle_strategy(strategy)
+        Manager.refresh_strategy(strategies)
+        assert Manager.get_strategy_group_detail(selected) == {}
+        assert Manager.get_strategy_group_detail(legacy)["101"] == [201]
+        assert Manager.get_strategy_group_detail(legacy)["102"] == [202]

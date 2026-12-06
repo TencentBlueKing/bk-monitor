@@ -215,6 +215,17 @@ DATA_LIST_KEY = register_key_with_config(
     }
 )
 
+DATA_BATCH_CAPACITY_KEY = register_key_with_config(
+    {
+        "label": "[access]检测批次队列容量",
+        "key_type": "hash",
+        "key_tpl": "access.data.batch_capacity.{strategy_id}.{item_id}",
+        "field_tpl": "{field}",
+        "ttl": 30 * CONST_MINUTES,
+        "backend": "queue",
+    }
+)
+
 DATA_SIGNAL_KEY = register_key_with_config(
     {
         "label": "[access]待检测数据信号队列",
