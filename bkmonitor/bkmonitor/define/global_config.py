@@ -499,15 +499,6 @@ ADVANCED_OPTIONS = OrderedDict(
             slz.IntegerField(label="access数据批量处理触发阈值(0为不触发)", default=0),
         ),
         ("ACCESS_DATA_BATCH_PROCESS_SIZE", slz.IntegerField(label="access数据批量处理单次处理量", default=50000)),
-        (
-            "AIOPS_ACD_GROUP_TASK_STRATEGY_IDS",
-            slz.ListField(
-                label="ACD完整分组短任务策略白名单（启用前排空旧任务）",
-                default=[],
-                child=slz.IntegerField(min_value=1),
-                max_length=8,
-            ),
-        ),
         ("BASE64_ENCODE_TRIGGER_CHARS", slz.ListField(label="需要base64编码的特殊字符", default=[])),
         ("AIDEV_KNOWLEDGE_BASE_IDS", slz.ListField(label="aidev的知识库ID", default=[])),
         ("AIDEV_AGENT_AI_GENERATING_KEYWORD", slz.CharField(label="AIAgent内容生成关键字", default="生成中")),

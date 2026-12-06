@@ -63,7 +63,7 @@ def load_detector_cls(_type) -> type["BasicAlgorithmsCollection"]:
 
 
 class DetectMixin:
-    def detect(self, data_points, *, acd_predictions=None, checkpoint_writer=None):
+    def detect(self, data_points):
         if not data_points:
             return []
         # 回看改写可能让同一 record_id 的多个取值进入同一批，只检测最后一条，异常输出与检测缓存保持一致。
@@ -95,11 +95,6 @@ class DetectMixin:
                 extra_config["algorithm_level"] = level
 
                 detector = detector_cls(algorithm_config, algorithm_unit, extra_config=extra_config)
-
-                if acd_predictions is not None and algorithm_type == "AbnormalCluster":
-                    # Only the bounded-task caller supplies already verified receipts.
-                    # Keep the existing adapter and AND/OR composition unchanged.
-                    detector.PREDICT_FUNC = acd_predictions
 
                 # 判断算法是否需要查询历史数据
                 if hasattr(detector, "history_point_fetcher"):
@@ -159,10 +154,7 @@ class DetectMixin:
                         )
                         anomaly_records.append(ap)
 
-            if checkpoint_writer is not None:
-                checkpoint_writer(data_points, anomaly_records, level)
-            else:
-                self._update_monitor_d_checkpoint(data_points, anomaly_records, level)
+            self._update_monitor_d_checkpoint(data_points, anomaly_records, level)
 
             for ar in anomaly_records:
                 collection = detected_result_dict.setdefault(ar.data_point.record_id, {})
@@ -188,7 +180,7 @@ class DetectMixin:
         info_collection["anomaly"].update({str(level): anomaly_info})
         return info_collection
 
-    def _update_monitor_d_checkpoint(self, records, anomaly_records, level, *, strict=False):
+    def _update_monitor_d_checkpoint(self, records, anomaly_records, level):
         redis_pipeline = None
         last_checkpoints = {}
         anomaly_record_ids = {i.data_point.record_id for i in anomaly_records}
@@ -230,8 +222,6 @@ class DetectMixin:
             except Exception as e:
                 msg = f"set check result cache error:{e}"
                 logger.exception(msg)
-                if strict:
-                    raise
 
         if redis_pipeline:
             check_result.expire_key_to_dimension()
