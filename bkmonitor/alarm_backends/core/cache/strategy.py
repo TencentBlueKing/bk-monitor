@@ -27,7 +27,7 @@ from bkm_space.utils import BKMS_SPACE_ID_PREFIX, is_disabled_bkms_space
 from django.conf import settings
 
 from alarm_backends.constants import CONST_ONE_DAY
-from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, access_group_key
+from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, access_group_key, inherit_access_state
 from alarm_backends.core.cache.action_config import ActionConfigCacheManager
 from alarm_backends.core.cache.base import CacheManager
 from alarm_backends.core.cache.cmdb import (
@@ -958,6 +958,26 @@ class StrategyCacheManager(CacheManager):
         """
         cls.add_source_identity(strategies)
 
+        existing_groups = {
+            k.decode() if isinstance(k, bytes) else k for k in cls.cache.hkeys(cls.STRATEGY_GROUP_CACHE_KEY)
+        }
+        for strategy in strategies:
+            for item in strategy["items"]:
+                group = item.get("query_md5", "")
+                base_group = group.split(":", 2)[2] if group.startswith(GROUP_PREFIX) else group
+                isolated_group = f"{GROUP_PREFIX}{strategy['id']}:{base_group}"
+                if isolated_group in existing_groups:
+                    # Disabling batch format must not merge independent checkpoints/dedupe sets.
+                    item["query_md5"] = isolated_group
+                elif group.startswith(GROUP_PREFIX) and base_group in existing_groups:
+                    members = cls.get_strategy_group_detail(base_group)
+                    source_ids = [int(sid) for sid in members if str(sid).isdigit()]
+                    if source_ids:
+                        interval = min(int(q.get("agg_interval") or 60) for q in item.get("query_configs") or [{}])
+                        lookback = item.get("access_lookback_periods")
+                        lookback = settings.NUM_OF_COUNT_FREQ_ACCESS if lookback is None else int(lookback)
+                        inherit_access_state(base_group, group, min(source_ids), strategy["id"], interval, lookback)
+
         # 初始化策略分组缓存结构
         strategy_groups = defaultdict(lambda: defaultdict(list))
 
@@ -1001,7 +1021,7 @@ class StrategyCacheManager(CacheManager):
         refresh_all = old_groups is None
         if refresh_all:
             # 全量更新，获取旧的分组信息
-            old_groups = cls.cache.hkeys(cls.STRATEGY_GROUP_CACHE_KEY)
+            old_groups = existing_groups
 
         # 删除不在新策略中的旧分组
         for query_md5 in old_groups:

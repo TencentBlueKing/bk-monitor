@@ -28,9 +28,9 @@ def access_group_key(query_key, strategy_id):
 
 
 def matches_access_group(strategy_id, group_key):
-    if enabled(strategy_id):
+    if group_key.startswith(GROUP_PREFIX):
         return group_key.startswith(f"{GROUP_PREFIX}{strategy_id}:")
-    return not group_key.startswith(GROUP_PREFIX)
+    return not enabled(strategy_id)
 
 
 def access_enabled(items):
@@ -92,7 +92,7 @@ def decode(raw):
 
 
 # Keep counters and queue mutations atomic; LLEN now counts timestamps, not points.
-ENQUEUE = """
+CAPACITY_READ = """
 local n = redis.call('LLEN', KEYS[1])
 local points, bytes = 0, 0
 if n > 0 then
@@ -102,6 +102,12 @@ if n > 0 then
     end
     points, bytes = tonumber(stats[2]), tonumber(stats[3])
 end
+"""
+
+CAPACITY = CAPACITY_READ + "return {n, points, bytes}"
+ENQUEUE = (
+    CAPACITY_READ
+    + """
 local added = #ARGV - 6
 local total_points = points + tonumber(ARGV[5])
 local total_bytes = bytes + tonumber(ARGV[6])
@@ -114,6 +120,7 @@ redis.call('EXPIRE', KEYS[1], ARGV[1])
 redis.call('EXPIRE', KEYS[2], ARGV[1])
 return {1, n + added, total_points, total_bytes}
 """
+)
 
 REMOVE = """
 local n = redis.call('LLEN', KEYS[1])
@@ -135,13 +142,81 @@ return n - 1
 """
 
 
-def _run_script(client, script, queue_key, capacity_key, *args):
+def _routed_client(client, strategy_id):
     from alarm_backends.core.storage.redis_cluster import RedisProxy, get_node_by_strategy_id
 
+    return client.get_client(get_node_by_strategy_id(strategy_id)) if isinstance(client, RedisProxy) else client
+
+
+def _run_script(client, script, queue_key, capacity_key, *args):
     # RedisProxy routes by the first argument; EVAL's first argument is Lua, not a key.
-    if isinstance(client, RedisProxy):
-        client = client.get_client(get_node_by_strategy_id(queue_key.strategy_id))
-    return client.eval(script, 2, queue_key, capacity_key, *args)
+    return _routed_client(client, queue_key.strategy_id).eval(script, 2, queue_key, capacity_key, *args)
+
+
+def capacity_boundary(item, records, client=None):
+    """Choose an oldest prefix; enqueue still atomically rechecks the budget before writing."""
+    from alarm_backends.core.cache import key
+
+    queue_key = key.DATA_LIST_KEY.get_key(strategy_id=item.strategy.id, item_id=item.id)
+    capacity_key = key.DATA_BATCH_CAPACITY_KEY.get_key(strategy_id=item.strategy.id, item_id=item.id)
+    client = client or key.DATA_LIST_KEY.client
+    stats = _run_script(client, CAPACITY, queue_key, capacity_key)
+    if stats[0] < 0:
+        raise ValueError("Detection batch queue capacity accounting is missing")
+    messages, points, size = stats
+    changed = [record for record in records if not record.is_duplicate]
+    for batch in pack(item, changed, records):
+        raw = json.dumps(batch)
+        decode(raw)
+        messages += 1
+        points += len(batch["records"])
+        size += len(raw.encode())
+        if (
+            messages > settings.DETECT_BATCH_QUEUE_MAX_MESSAGES
+            or points > settings.DETECT_BATCH_QUEUE_MAX_POINTS
+            or size > settings.DETECT_BATCH_QUEUE_MAX_BYTES
+        ):
+            boundary = batch[BATCH_FIELD]
+            if not any(record.time < boundary for record in records):
+                raise ValueError("Detection batch queue has no capacity for the oldest timestamp")
+            return boundary
+    return None
+
+
+def inherit_access_state(source_group, target_group, source_strategy_id, target_strategy_id, interval=60, lookback=1):
+    """Copy existing progress before publishing a new collection group; source writers must be drained."""
+    from alarm_backends.core.cache import key
+
+    checkpoints = key.STRATEGY_CHECKPOINT_KEY.client
+    source_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source_group)
+    target_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target_group)
+    if checkpoints.get(target_checkpoint) is not None:
+        return
+    checkpoint = checkpoints.get(source_checkpoint)
+    if checkpoint is None:
+        return
+    source = _routed_client(key.ACCESS_DUPLICATE_KEY.client, source_strategy_id)
+    target = _routed_client(key.ACCESS_DUPLICATE_KEY.client, target_strategy_id)
+    # Probe only the aligned lookback window, never SCAN a shared Redis database.
+    last_time = int(checkpoint)
+    for timestamp in range(last_time - lookback * interval, last_time + 1, interval):
+        source_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source_group, dt_event_time=timestamp)
+        ttl = source.ttl(source_key)
+        if ttl == -2 or ttl == 0:
+            continue
+        members = list(source.smembers(source_key))
+        if not members:
+            continue
+        target_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target_group, dt_event_time=timestamp)
+        pipeline = target.pipeline(transaction=False)
+        for offset in range(0, len(members), 10000):
+            pipeline.sadd(target_key, *members[offset : offset + 10000])
+        pipeline.expire(target_key, ttl if ttl > 0 else key.ACCESS_DUPLICATE_KEY.ttl)
+        pipeline.execute()
+    if checkpoints.get(source_checkpoint) != checkpoint:
+        raise ValueError("Drain source access tasks before moving collection state")
+    # Publish progress last, and never replace a newer target cursor on a refresh/retry.
+    checkpoints.set(target_checkpoint, checkpoint, ex=key.STRATEGY_CHECKPOINT_KEY.ttl, nx=True)
 
 
 def enqueue(client, queue_key, capacity_key, batches, ttl):

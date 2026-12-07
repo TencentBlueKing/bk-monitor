@@ -580,7 +580,8 @@ def test_stale_shared_access_group_keeps_unselected_strategy_running(item, setti
         assert AccessDataProcess(batch.access_group_key("legacy-query", 101)).items == [item]
     settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = []
     assert batch.access_group_key("legacy-query", 101) == "legacy-query"
-    assert not batch.matches_access_group(101, "single_timestamp:101:legacy-query")
+    assert batch.matches_access_group(101, "single_timestamp:101:legacy-query")
+    assert not batch.matches_access_group(102, "single_timestamp:101:legacy-query")
 
 
 def test_batch_limits_reject_invalid_configuration():
@@ -660,7 +661,7 @@ def test_consumer_rejects_unsupported_algorithm_after_configuration_change(item,
     assert queue[0].llen(queue[1]) == 1
 
 
-def test_refresh_publishes_isolated_groups_and_rejoins_after_drain(item, queue, settings):
+def test_refresh_preserves_isolated_state_after_batch_format_is_disabled(item, queue, settings):
     from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
 
     client, _ = queue
@@ -703,6 +704,246 @@ def test_refresh_publishes_isolated_groups_and_rejoins_after_drain(item, queue, 
         for strategy in strategies:
             assert Manager.handle_strategy(strategy)
         Manager.refresh_strategy(strategies)
-        assert Manager.get_strategy_group_detail(selected) == {}
-        assert Manager.get_strategy_group_detail(legacy)["101"] == [201]
+        assert Manager.get_strategy_group_detail(selected)["101"] == [201]
+        assert "101" not in Manager.get_strategy_group_detail(legacy)
         assert Manager.get_strategy_group_detail(legacy)["102"] == [202]
+
+
+@pytest.mark.parametrize("lookback", [9, 15, 30, 100])
+def test_seen_lookback_times_do_not_exclude_new_complete_groups(item, queue, settings, lookback):
+    settings.ACCESS_DATA_MAX_TIME_POINTS = 10
+    item.data_type_labels = {"time_series"}
+    old = [accessed(record(timestamp=600 + t * 60), duplicate=True) for t in range(lookback + 1)]
+    latest = old[-1].time + 60
+    rows = old + [
+        accessed(record(timestamp=latest, partition="seen"), duplicate=True),
+        accessed(record(timestamp=latest, partition="late")),
+    ]
+    for row in rows:
+        row.items = [item]
+    proc = producer(item, rows)
+    proc.dup_obj = Mock()
+    with (
+        patch.object(proc, "_push_noise_data"),
+        patch.object(proc, "_update_checkpoint", return_value=latest) as checkpoint,
+    ):
+        proc.push()
+    payload = json.loads(queue[0].lindex(queue[1], -1))
+    assert payload[batch.BATCH_FIELD] == latest
+    assert {r["dimensions"]["partition_id"] for r in payload["records"]} == {"seen", "late"}
+    assert queue[0].llen(queue[1]) == 1
+    assert {r.time for r in proc.record_list} == {latest}
+    checkpoint.assert_called_once()
+
+
+def test_late_timestamp_cannot_move_selected_checkpoint_backwards(item):
+    proc = producer(item, [accessed(record(timestamp=600))])
+    checkpoint = Mock()
+    checkpoint.get.return_value = 1200
+    with patch.object(access, "Checkpoint", return_value=checkpoint):
+        assert proc._update_checkpoint(600) == 1200
+    checkpoint.set.assert_called_once_with(1200)
+
+
+@pytest.mark.parametrize("limit", ["points", "bytes", "messages"])
+def test_capacity_prefix_commits_only_accepted_times_and_resumes(item, queue, settings, limit):
+    from alarm_backends.service.access.data.duplicate import Duplicate
+
+    client, target = queue
+    item.data_type_labels = {"time_series"}
+    rows = [accessed(record(timestamp=t, partition=str(p))) for t in (600, 660, 720) for p in range(2)]
+    for row in rows:
+        row.items = [item]
+    sample = json.dumps({batch.BATCH_FIELD: 600, "records": [r.data for r in rows[:2]]})
+    if limit == "points":
+        settings.DETECT_BATCH_QUEUE_MAX_POINTS = 4
+    elif limit == "bytes":
+        settings.DETECT_BATCH_QUEUE_MAX_BYTES = len(sample.encode()) * 2
+    else:
+        settings.DETECT_BATCH_QUEUE_MAX_MESSAGES = 2
+    proc = producer(item, rows)
+    with patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client):
+        proc.dup_obj = Duplicate(proc.strategy_group_key, strategy_id=item.strategy.id)
+        for row in rows:
+            proc.dup_obj.add_record_by_id(row.data["record_id"], row.time)
+        with (
+            patch.object(proc, "_push_noise_data"),
+            patch.object(proc, "_update_checkpoint", return_value=660) as checkpoint,
+        ):
+            proc.push()
+        checkpoint.assert_called_once_with(660)
+        assert [json.loads(v)[batch.BATCH_FIELD] for v in client.lrange(target, 0, -1)] == [660, 600]
+        future = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=proc.strategy_group_key, dt_event_time=720)
+        assert not client.exists(future)
+        assert {r.time for r in proc.record_list} == {600, 660}
+        consumer(item).pull_data(item)
+        consumer(item).pull_data(item)
+        following = producer(item, rows[4:])
+        following.dup_obj = Duplicate(following.strategy_group_key, strategy_id=item.strategy.id)
+        for row in rows[4:]:
+            following.dup_obj.add_record_by_id(row.data["record_id"], row.time)
+        with (
+            patch.object(following, "_push_noise_data"),
+            patch.object(following, "_update_checkpoint", return_value=720),
+        ):
+            following.push()
+        assert json.loads(client.lindex(target, -1))[batch.BATCH_FIELD] == 720
+        assert client.scard(future) == 2
+
+
+def test_filled_queue_does_not_commit_any_new_progress(item, queue, settings):
+    settings.DETECT_BATCH_QUEUE_MAX_MESSAGES = 1
+    rows = [accessed(record())]
+    producer(item, rows)._push(item, rows)
+    new = accessed(record(timestamp=660))
+    new.items = [item]
+    proc = producer(item, [new])
+    proc.dup_obj = Mock()
+    with patch.object(proc, "_update_checkpoint") as checkpoint:
+        with pytest.raises(ValueError, match="no capacity"):
+            proc.push()
+    checkpoint.assert_not_called()
+    proc.dup_obj.refresh_cache.assert_not_called()
+    assert queue[0].llen(queue[1]) == 1
+
+
+def test_state_handoff_copies_dedupe_before_cursor_and_never_rewinds_target(queue):
+    client, _ = queue
+    source, target = "original", "single_timestamp:101:original"
+    old_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source)
+    new_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target)
+    old_seen = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source, dt_event_time=600)
+    new_seen = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target, dt_event_time=600)
+    client.set(old_cursor, 600, ex=3600)
+    client.sadd(old_seen, "synthetic-a", "synthetic-b")
+    client.expire(old_seen, 120)
+    with (
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        batch.inherit_access_state(source, target, 102, 101)
+        assert int(client.get(new_cursor)) == 600
+        assert client.smembers(new_seen) == client.smembers(old_seen)
+        assert 0 < client.ttl(new_seen) <= 120
+        client.set(new_cursor, 660, ex=3600)
+        client.delete(old_seen)
+        batch.inherit_access_state(source, target, 102, 101)
+        assert int(client.get(new_cursor)) == 660 and client.scard(new_seen) == 2
+        assert int(client.get(old_cursor)) == 600
+
+
+def test_failed_state_copy_never_publishes_target_checkpoint(queue):
+    client, _ = queue
+    source, target = "original", "single_timestamp:101:original"
+    old_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source)
+    new_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target)
+    old_seen = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source, dt_event_time=600)
+    client.set(old_cursor, 600, ex=3600)
+    client.sadd(old_seen, "synthetic")
+    client.expire(old_seen, 120)
+    with (
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        with patch.object(client, "pipeline", side_effect=ConnectionError):
+            with pytest.raises(ConnectionError):
+                batch.inherit_access_state(source, target, 101, 101)
+        assert client.get(new_cursor) is None
+        batch.inherit_access_state(source, target, 101, 101)
+        assert int(client.get(new_cursor)) == 600
+
+
+def test_refresh_inherits_state_from_original_shared_group_before_publication(queue):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201], "102": [202], "bk_biz_id": 1}))
+    strategies = [{"id": 102, "bk_biz_id": 1, "items": [{"id": 202, "query_md5": "single_timestamp:102:shared"}]}]
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch("alarm_backends.core.cache.strategy.inherit_access_state") as inherit,
+    ):
+        inherit.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            Manager.refresh_strategy(strategies)
+        assert client.hget(Manager.STRATEGY_GROUP_CACHE_KEY, "single_timestamp:102:shared") is None
+        inherit.side_effect = None
+        Manager.refresh_strategy(strategies)
+        inherit.assert_called_with("shared", "single_timestamp:102:shared", 101, 102, 60, 1)
+        assert Manager.get_strategy_group_detail("single_timestamp:102:shared")["102"] == [202]
+
+
+def test_cold_start_with_thirty_timestamps_drains_through_capacity_prefixes(item, queue, settings):
+    from alarm_backends.service.access.data.duplicate import Duplicate
+
+    client, target = queue
+    settings.DETECT_BATCH_QUEUE_MAX_MESSAGES = 2
+    item.data_type_labels = {"time_series"}
+    times = list(range(600, 2400, 60))
+    pending = [accessed(record(timestamp=t, partition=str(p))) for t in times for p in range(3)]
+    for row in pending:
+        row.items = [item]
+    checkpoints, delivered = [], []
+    with patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client):
+        while pending:
+            proc = producer(item, pending)
+            proc.dup_obj = Duplicate(proc.strategy_group_key, strategy_id=item.strategy.id)
+            for row in pending:
+                proc.dup_obj.add_record_by_id(row.data["record_id"], row.time)
+            with (
+                patch.object(proc, "_push_noise_data"),
+                patch.object(
+                    proc,
+                    "_update_checkpoint",
+                    side_effect=lambda t: checkpoints.append(t or max(r.time for r in proc.record_list))
+                    or checkpoints[-1],
+                ),
+            ):
+                proc.push()
+            assert client.llen(target) == 2
+            for _ in range(2):
+                raw = client.lindex(target, -1)
+                payload = json.loads(raw)
+                assert len(payload["records"]) == 3
+                delivered.append(payload[batch.BATCH_FIELD])
+                consumer(item).pull_data(item)
+            pending = [row for row in pending if row.time > checkpoints[-1]]
+    assert delivered == times
+    assert checkpoints == times[1::2]
+    assert client.llen(target) == 0 and not client.exists(capacity_key(item))
+
+
+def test_source_progress_change_aborts_handoff_until_source_is_quiescent(queue):
+    client, _ = queue
+    source, target = "original", "single_timestamp:101:original"
+    old_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source)
+    new_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target)
+    old_seen = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source, dt_event_time=600)
+    client.set(old_cursor, 600, ex=3600)
+    client.sadd(old_seen, "synthetic")
+    client.expire(old_seen, 120)
+    original_pipeline = client.pipeline
+
+    def racing_pipeline(*args, **kwargs):
+        pipeline = original_pipeline(*args, **kwargs)
+        execute = pipeline.execute
+
+        def advance():
+            result = execute()
+            client.set(old_cursor, 660, ex=3600)
+            return result
+
+        pipeline.execute = advance
+        return pipeline
+
+    with (
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        with patch.object(client, "pipeline", side_effect=racing_pipeline):
+            with pytest.raises(ValueError, match="Drain source"):
+                batch.inherit_access_state(source, target, 101, 101)
+        assert client.get(new_cursor) is None
+        batch.inherit_access_state(source, target, 101, 101)
+        assert int(client.get(new_cursor)) == 660

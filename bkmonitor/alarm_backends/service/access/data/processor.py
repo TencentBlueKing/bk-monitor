@@ -930,7 +930,7 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         # 当 access-detect 合并处理时（所有算法都是静态阈值），不限制时间点数量
         # 原因：静态阈值检测不依赖历史数据，可以一次性处理所有时间点
-        if self._can_merge_access_detect():
+        if self._can_merge_access_detect() and not timestamp_batch.access_enabled(self.items):
             logger.info(
                 f"strategy_group_key({self.strategy_group_key}) access-detect merge enabled, "
                 f"skip time points limitation"
@@ -1174,7 +1174,11 @@ class AccessDataProcess(BaseAccessDataProcess):
             if last_time_point:
                 # 触发了时间点限制，使用最后处理的时间点作为 checkpoint
                 # 这样下次会从这个时间点继续处理，逐步补齐历史数据
-                last_checkpoint = last_time_point
+                last_checkpoint = (
+                    max(checkpoint_timestamp, last_time_point)
+                    if timestamp_batch.access_enabled(self.items)
+                    else last_time_point
+                )
             else:
                 # 未触发限制，正常计算 checkpoint
                 # 使用生成器表达式优化内存，避免创建临时列表
@@ -1210,7 +1214,18 @@ class AccessDataProcess(BaseAccessDataProcess):
             raise ValueError("Drain legacy access subtasks before enabling single-timestamp mode")
         # 限制处理的时间点数量（在处理阶段限制，不影响查询）
         # 这样可以控制推送到下游 detect 模块的数据量
-        limited_records, last_time_point, discarded_times = self._limit_records_by_time_points(self.record_list)
+        records_to_limit = self.record_list
+        if single_timestamp:
+            changed_times = {record.time for record in self.record_list if not record.is_duplicate}
+            records_to_limit = [record for record in self.record_list if record.time in changed_times]
+        limited_records, last_time_point, discarded_times = self._limit_records_by_time_points(records_to_limit)
+        if single_timestamp:
+            PriorityChecker.check_records(limited_records)
+            boundary = timestamp_batch.capacity_boundary(self.items[0], limited_records, output_client)
+            if boundary is not None:
+                discarded_times = (discarded_times or set()) | {r.time for r in limited_records if r.time >= boundary}
+                limited_records = [record for record in limited_records if record.time < boundary]
+                last_time_point = max(record.time for record in limited_records)
 
         # 清理被时间点限制丢弃的数据的去重缓存
         # 确保只有被处理的数据才会被标记为"已见过"
@@ -1251,7 +1266,8 @@ class AccessDataProcess(BaseAccessDataProcess):
         # 两个正式分支与 v2 Shadow 共用同一份去重和优先级结果。
         # Shadow 只读该结果；任何构建或入队失败都必须 fail-open。
         prepared_records: list[DataRecord] = [record for record in self.record_list if not record.is_duplicate]
-        PriorityChecker.check_records(self.record_list if single_timestamp else prepared_records)
+        if not single_timestamp:
+            PriorityChecker.check_records(prepared_records)
         if self.alarmd_v2_execution_id:
             try:
                 from alarm_backends.core.alarmd.v2_access import submit_access_shadow
