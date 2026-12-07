@@ -55,7 +55,7 @@ def compose_es_hosts(host: str, port: int) -> list[str]:
     return [f"{host}:{port}"]
 
 
-def get_client_by_datasource_info(datasource_info: dict[str, Any]):
+def get_client_by_datasource_info(datasource_info: dict[str, Any], *, max_retries: int | None = None):
     is_ssl_verify: bool = datasource_info.get("is_ssl_verify") or False
     connection_info = {
         "hosts": compose_es_hosts(datasource_info["domain_name"], datasource_info["port"]),
@@ -72,6 +72,8 @@ def get_client_by_datasource_info(datasource_info: dict[str, Any]):
     schema = datasource_info.get("schema") or ""
     if schema == "https":
         connection_info["scheme"] = schema
+    if max_retries is not None:
+        connection_info["max_retries"] = max_retries
 
     # 根据版本加载客户端
     elastic_client = Elasticsearch
@@ -92,7 +94,7 @@ def get_client_by_datasource_info(datasource_info: dict[str, Any]):
     return es_client
 
 
-def get_client(bk_tenant_id: str, cluster_id: int):
+def get_client(bk_tenant_id: str, cluster_id: int, *, max_retries: int | None = None):
     from metadata.models import ClusterInfo
 
     cluster_info = ClusterInfo.objects.get(bk_tenant_id=bk_tenant_id, cluster_id=cluster_id)
@@ -104,7 +106,9 @@ def get_client(bk_tenant_id: str, cluster_id: int):
         "is_ssl_verify": cluster_info.is_ssl_verify,
         "auth_info": {"password": cluster_info.password, "username": cluster_info.username},
     }
-    return get_client_by_datasource_info(datasource_info)
+    if max_retries is None:
+        return get_client_by_datasource_info(datasource_info)
+    return get_client_by_datasource_info(datasource_info, max_retries=max_retries)
 
 
 def get_cluster_disk_size(es_client, kind="total", bytes="b"):

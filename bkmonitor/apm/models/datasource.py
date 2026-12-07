@@ -1155,10 +1155,14 @@ class TraceDataSource(ApmDataSourceConfigBase):
 
     @cached_property
     def index_name(self) -> str:
+        return self.get_index_name()
+
+    def get_index_name(self, es_client=None) -> str:
         try:
             # 获取索引名称列表
             es_index_name = self.result_table_id.replace(".", "_")
-            routes_str = self.es_client.transport.perform_request(
+            client = self.es_client if es_client is None else es_client
+            routes_str = client.transport.perform_request(
                 "GET",
                 f"/_cat/indices/{es_index_name}_*_*?h=index",
             )
