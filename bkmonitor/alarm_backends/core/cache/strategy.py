@@ -14,6 +14,7 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from datetime import datetime
 from itertools import chain, groupby
 from operator import itemgetter
@@ -27,7 +28,14 @@ from bkm_space.utils import BKMS_SPACE_ID_PREFIX, is_disabled_bkms_space
 from django.conf import settings
 
 from alarm_backends.constants import CONST_ONE_DAY
-from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, access_group_key, inherit_access_state
+from alarm_backends.service.detect.timestamp_batch import (
+    DUPLICATE_ROUTE_FIELD,
+    GROUP_PREFIX,
+    access_group_key,
+    duplicate_route_id,
+    inherit_access_state,
+    require_access_lock,
+)
 from alarm_backends.core.cache.action_config import ActionConfigCacheManager
 from alarm_backends.core.cache.base import CacheManager
 from alarm_backends.core.cache.cmdb import (
@@ -956,10 +964,19 @@ class StrategyCacheManager(CacheManager):
         :param strategies: 新的策略列表，每个策略包含其详细信息
         :param old_groups: 旧的策略分组信息，如果为None，则进行全量更新。否则进行增量更新，删除不在新策略中的旧分组
         """
-        cls.add_source_identity(strategies)
+        with ExitStack() as handoff_locks:
+            cls._refresh_strategy(strategies, old_groups, handoff_locks)
 
+    @classmethod
+    def _refresh_strategy(cls, strategies, old_groups, handoff_locks):
+        from alarm_backends.core.cache import key
+        from alarm_backends.core.lock.service_lock import service_lock
+
+        cls.add_source_identity(strategies)
+        source_locks, duplicate_routes = {}, {}
         existing_groups = {
-            k.decode() if isinstance(k, bytes) else k for k in cls.cache.hkeys(cls.STRATEGY_GROUP_CACHE_KEY)
+            k.decode() if isinstance(k, bytes) else k: json.loads(value)
+            for k, value in cls.cache.hgetall(cls.STRATEGY_GROUP_CACHE_KEY).items()
         }
         for strategy in strategies:
             for item in strategy["items"]:
@@ -970,13 +987,30 @@ class StrategyCacheManager(CacheManager):
                     # Disabling batch format must not merge independent checkpoints/dedupe sets.
                     item["query_md5"] = isolated_group
                 elif group.startswith(GROUP_PREFIX) and base_group in existing_groups:
+                    if base_group not in source_locks:
+                        source_locks[base_group] = handoff_locks.enter_context(
+                            service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=base_group)
+                        )
                     members = cls.get_strategy_group_detail(base_group)
-                    source_ids = [int(sid) for sid in members if str(sid).isdigit()]
-                    if source_ids:
+                    source_id = duplicate_route_id(members)
+                    if source_id is not None:
+                        duplicate_routes[base_group] = source_id
+                        # Another refresh may have published this target while we waited for the lock.
+                        if cls.get_strategy_group_detail(group):
+                            continue
                         interval = min(int(q.get("agg_interval") or 60) for q in item.get("query_configs") or [{}])
                         lookback = item.get("access_lookback_periods")
                         lookback = settings.NUM_OF_COUNT_FREQ_ACCESS if lookback is None else int(lookback)
-                        inherit_access_state(base_group, group, min(source_ids), strategy["id"], interval, lookback)
+                        inherit_access_state(
+                            base_group,
+                            group,
+                            source_id,
+                            strategy["id"],
+                            interval,
+                            lookback,
+                            source_lock=source_locks[base_group],
+                            replace_unpublished=True,
+                        )
 
         # 初始化策略分组缓存结构
         strategy_groups = defaultdict(lambda: defaultdict(list))
@@ -1031,11 +1065,17 @@ class StrategyCacheManager(CacheManager):
                 pipeline.hdel(cls.STRATEGY_GROUP_CACHE_KEY, query_md5)
         # 更新新的分组信息到缓存中
         for query_md5 in strategy_groups:
+            previous = existing_groups.get(query_md5, {})
+            route = duplicate_routes.get(query_md5, previous.get(DUPLICATE_ROUTE_FIELD))
+            if route is not None:
+                strategy_groups[query_md5][DUPLICATE_ROUTE_FIELD] = route
             pipeline.hset(cls.STRATEGY_GROUP_CACHE_KEY, query_md5, json.dumps(strategy_groups[query_md5]))
         # 设置缓存过期时间
         pipeline.expire(cls.STRATEGY_GROUP_CACHE_KEY, cls.CACHE_TIMEOUT)
 
-        # 执行pipeline中的所有操作
+        # Keep source writers excluded until the destination group becomes visible.
+        for lock in source_locks.values():
+            require_access_lock(lock)
         pipeline.execute()
 
     @classmethod

@@ -127,6 +127,7 @@ class AccessBeater(MonitorBeater):
                     break
 
             bk_biz_id = strategy_group.pop("bk_biz_id", None)
+            strategy_group.pop("duplicate_strategy_id", None)
             strategy_ids = strategy_group.keys()
             if bk_biz_id is not None:
                 # 只要判定业务对应目标归属即可，因为策略组关联的策略归属同一业务

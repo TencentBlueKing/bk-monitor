@@ -10,11 +10,13 @@ specific language governing permissions and limitations under the License.
 
 import json
 from collections import defaultdict
+from contextlib import nullcontext
 
 from django.conf import settings
 
 BATCH_FIELD = "__detect_timestamp__"
 GROUP_PREFIX = "single_timestamp:"
+DUPLICATE_ROUTE_FIELD = "duplicate_strategy_id"
 # Only adapters whose temporal requirements have regression coverage may opt in.
 ALGORITHM_REQUIREMENTS = {"Threshold": "point", "AbnormalCluster": "complete_peers"}
 
@@ -31,6 +33,12 @@ def matches_access_group(strategy_id, group_key):
     if group_key.startswith(GROUP_PREFIX):
         return group_key.startswith(f"{GROUP_PREFIX}{strategy_id}:")
     return not enabled(strategy_id)
+
+
+def duplicate_route_id(members):
+    if DUPLICATE_ROUTE_FIELD in members:
+        return int(members[DUPLICATE_ROUTE_FIELD])
+    return min((int(sid) for sid in members if str(sid).isdigit()), default=None)
 
 
 def access_enabled(items):
@@ -183,40 +191,69 @@ def capacity_boundary(item, records, client=None):
     return None
 
 
-def inherit_access_state(source_group, target_group, source_strategy_id, target_strategy_id, interval=60, lookback=1):
-    """Copy existing progress before publishing a new collection group; source writers must be drained."""
-    from alarm_backends.core.cache import key
+def require_access_lock(lock):
+    from core.errors.alarm_backends import LockError
 
-    checkpoints = key.STRATEGY_CHECKPOINT_KEY.client
-    source_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source_group)
-    target_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target_group)
-    if checkpoints.get(target_checkpoint) is not None:
-        return
-    checkpoint = checkpoints.get(source_checkpoint)
-    if checkpoint is None:
-        return
-    source = _routed_client(key.ACCESS_DUPLICATE_KEY.client, source_strategy_id)
-    target = _routed_client(key.ACCESS_DUPLICATE_KEY.client, target_strategy_id)
-    # Probe only the aligned lookback window, never SCAN a shared Redis database.
-    last_time = int(checkpoint)
-    for timestamp in range(last_time - lookback * interval, last_time + 1, interval):
-        source_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source_group, dt_event_time=timestamp)
-        ttl = source.ttl(source_key)
-        if ttl == -2 or ttl == 0:
-            continue
-        members = list(source.smembers(source_key))
-        if not members:
-            continue
-        target_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target_group, dt_event_time=timestamp)
-        pipeline = target.pipeline(transaction=False)
-        for offset in range(0, len(members), 10000):
-            pipeline.sadd(target_key, *members[offset : offset + 10000])
-        pipeline.expire(target_key, ttl if ttl > 0 else key.ACCESS_DUPLICATE_KEY.ttl)
-        pipeline.execute()
-    if checkpoints.get(source_checkpoint) != checkpoint:
-        raise ValueError("Drain source access tasks before moving collection state")
-    # Publish progress last, and never replace a newer target cursor on a refresh/retry.
-    checkpoints.set(target_checkpoint, checkpoint, ex=key.STRATEGY_CHECKPOINT_KEY.ttl, nx=True)
+    if not lock.refresh():
+        raise LockError(msg="Access state handoff lost its source lock")
+
+
+def inherit_access_state(
+    source_group,
+    target_group,
+    source_strategy_id,
+    target_strategy_id,
+    interval=60,
+    lookback=1,
+    *,
+    source_lock=None,
+    replace_unpublished=False,
+):
+    """Copy under the access writer's lock; cache refresh holds it through group publication."""
+    from alarm_backends.core.cache import key
+    from alarm_backends.core.lock.service_lock import service_lock
+
+    guard = (
+        nullcontext(source_lock)
+        if source_lock is not None
+        else service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source_group)
+    )
+    with guard as lock:
+        require_access_lock(lock)
+        checkpoints = key.STRATEGY_CHECKPOINT_KEY.client
+        source_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source_group)
+        target_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target_group)
+        if not replace_unpublished and checkpoints.get(target_checkpoint) is not None:
+            return
+        checkpoint = checkpoints.get(source_checkpoint)
+        if checkpoint is None:
+            if replace_unpublished and checkpoints.get(target_checkpoint) is not None:
+                raise ValueError("Source checkpoint expired before collection group publication")
+            return
+        source = _routed_client(key.ACCESS_DUPLICATE_KEY.client, source_strategy_id)
+        target = _routed_client(key.ACCESS_DUPLICATE_KEY.client, target_strategy_id)
+        # Probe only the aligned lookback window, never SCAN a shared Redis database.
+        last_time = int(checkpoint)
+        for timestamp in range(last_time - lookback * interval, last_time + 1, interval):
+            require_access_lock(lock)
+            source_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source_group, dt_event_time=timestamp)
+            ttl = source.ttl(source_key)
+            if ttl == -2 or ttl == 0:
+                continue
+            members = list(source.smembers(source_key))
+            if not members:
+                continue
+            target_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target_group, dt_event_time=timestamp)
+            pipeline = target.pipeline(transaction=False)
+            for offset in range(0, len(members), 10000):
+                pipeline.sadd(target_key, *members[offset : offset + 10000])
+            pipeline.expire(target_key, ttl if ttl > 0 else key.ACCESS_DUPLICATE_KEY.ttl)
+            pipeline.execute()
+        if checkpoints.get(source_checkpoint) != checkpoint:
+            raise ValueError("Drain source access tasks before moving collection state")
+        require_access_lock(lock)
+        # An unpublished target has no consumers; a failed cache publication must refresh its snapshot.
+        checkpoints.set(target_checkpoint, checkpoint, ex=key.STRATEGY_CHECKPOINT_KEY.ttl, nx=not replace_unpublished)
 
 
 def enqueue(client, queue_key, capacity_key, batches, ttl):

@@ -16,6 +16,8 @@ from unittest.mock import Mock, patch
 
 import fakeredis
 import pytest
+import redis
+from fakeredis import FakeServer
 
 from alarm_backends.core.cache import key
 from alarm_backends.core.control.mixins.detect import DetectMixin
@@ -102,13 +104,16 @@ def response(request, anomaly=False):
 
 @pytest.fixture
 def queue(item):
-    client = fakeredis.FakeRedis(decode_responses=True)
+    # The global Redis mock hides constructor arguments from fakeredis signature inspection.
+    with patch("redis.Redis", redis.client.Redis):
+        client = fakeredis.FakeRedis(server=FakeServer(), decode_responses=True)
     client.flushall()
     target = key.DATA_LIST_KEY.get_key(strategy_id=101, item_id=201)
     with (
         patch.object(key.DATA_LIST_KEY, "_cache", client),
         patch.object(key.DATA_SIGNAL_KEY, "_cache", client),
         patch.object(key.ACCESS_RUN_TIMESTAMP_KEY, "_cache", client),
+        patch("alarm_backends.core.lock.Cache", return_value=client),
     ):
         yield client, target
 
@@ -870,7 +875,8 @@ def test_refresh_inherits_state_from_original_shared_group_before_publication(qu
         assert client.hget(Manager.STRATEGY_GROUP_CACHE_KEY, "single_timestamp:102:shared") is None
         inherit.side_effect = None
         Manager.refresh_strategy(strategies)
-        inherit.assert_called_with("shared", "single_timestamp:102:shared", 101, 102, 60, 1)
+        assert inherit.call_args.args == ("shared", "single_timestamp:102:shared", 101, 102, 60, 1)
+        assert inherit.call_args.kwargs["replace_unpublished"] is True
         assert Manager.get_strategy_group_detail("single_timestamp:102:shared")["102"] == [202]
 
 
@@ -947,3 +953,208 @@ def test_source_progress_change_aborts_handoff_until_source_is_quiescent(queue):
         assert client.get(new_cursor) is None
         batch.inherit_access_state(source, target, 101, 101)
         assert int(client.get(new_cursor)) == 660
+
+
+def test_active_access_writer_blocks_handoff_and_publication(queue):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+    from alarm_backends.core.lock.service_lock import service_lock
+    from core.errors.alarm_backends import LockError
+
+    client, _ = queue
+    source, target = "shared", "single_timestamp:101:shared"
+    old_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source)
+    new_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target)
+    client.set(old_cursor, 600)
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, source, json.dumps({"101": [201], "102": [202]}))
+    strategies = [{"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": target}]}]
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        with service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source):
+            # The writer has changed dedupe but has not committed its cursor yet.
+            client.sadd(key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source, dt_event_time=660), "late")
+            with pytest.raises(LockError):
+                Manager.refresh_strategy(strategies)
+            assert client.get(new_cursor) is None
+            assert not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)
+            client.set(old_cursor, 660)
+        Manager.refresh_strategy(strategies)
+        assert int(client.get(new_cursor)) == 660
+        assert client.smembers(key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target, dt_event_time=660)) == {
+            "late"
+        }
+
+
+def test_failed_group_publication_recopies_latest_source_before_retry(queue):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    source, target = "shared", "single_timestamp:101:shared"
+    source_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source)
+    target_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target)
+    lock_key = key.SERVICE_LOCK_ACCESS.get_key(strategy_group_key=source)
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, source, json.dumps({"101": [201], "102": [202]}))
+    client.set(source_cursor, 600)
+    strategies = [
+        {"id": sid, "bk_biz_id": 1, "items": [{"id": sid + 100, "query_md5": group}]}
+        for sid, group in [(101, target), (102, source)]
+    ]
+    original_pipeline = client.pipeline
+    fail = True
+
+    def publishing_pipeline(*args, **kwargs):
+        pipeline = original_pipeline(*args, **kwargs)
+        execute = pipeline.execute
+
+        def publish():
+            is_publication = any(cmd[0][0] == "HSET" for cmd in pipeline.command_stack)
+            if is_publication and not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target):
+                assert client.get(lock_key) is not None
+                if fail:
+                    raise ConnectionError("synthetic cache publication failure")
+            return execute()
+
+        pipeline.execute = publish
+        return pipeline
+
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+        patch.object(client, "pipeline", side_effect=publishing_pipeline),
+    ):
+        with pytest.raises(ConnectionError):
+            Manager.refresh_strategy(strategies)
+        assert int(client.get(target_cursor)) == 600
+        assert not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)
+        assert client.get(lock_key) is None
+        client.set(source_cursor, 660)
+        client.sadd(key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source, dt_event_time=660), "new-peer")
+        fail = False
+        Manager.refresh_strategy(strategies)
+        assert int(client.get(target_cursor)) == 660
+        assert client.smembers(key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target, dt_event_time=660)) == {
+            "new-peer"
+        }
+        assert client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)
+        assert Manager.get_strategy_group_detail(source)[batch.DUPLICATE_ROUTE_FIELD] == 101
+        client.set(target_cursor, 720)
+        Manager.refresh_strategy(strategies)
+        assert int(client.get(target_cursor)) == 720
+        assert Manager.get_strategy_group_detail(source)[batch.DUPLICATE_ROUTE_FIELD] == 101
+
+
+def test_handoff_lost_lock_never_publishes_cursor(queue):
+    from core.errors.alarm_backends import LockError
+
+    client, _ = queue
+    source, target = "shared", "single_timestamp:101:shared"
+    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source), 600)
+    lock = Mock()
+    lock.refresh.side_effect = [True, True, True, False]
+    with (
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        with pytest.raises(LockError, match="lost its source lock"):
+            batch.inherit_access_state(source, target, 101, 101, source_lock=lock)
+    assert client.get(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target)) is None
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_unselected_access_keeps_original_duplicate_route_after_split(item, queue, published):
+    from alarm_backends.core.storage.redis_cluster import RedisProxy
+
+    client, _ = queue
+    item.strategy.id = 102
+    group = {"101": [301], "102": [item.id]}
+    if published:
+        group = {"102": [item.id], batch.DUPLICATE_ROUTE_FIELD: 101}
+    seen = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key="shared", dt_event_time=600)
+    client.sadd(seen, "synthetic-seen")
+    proxy = RedisProxy("queue")
+    other_node = Mock()
+    other_node.smembers.return_value = set()
+    with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value=group),
+        patch.object(
+            access, "Strategy", side_effect=lambda sid: item.strategy if sid == 102 else SimpleNamespace(items=[])
+        ),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", proxy),
+        patch("alarm_backends.core.storage.redis_cluster.get_node_by_strategy_id", side_effect=lambda sid: sid),
+        patch.object(proxy, "get_client", side_effect=lambda node: client if node == 101 else other_node),
+    ):
+        proc = AccessDataProcess("shared")
+        proc.filter_duplicates([])
+        assert proc.items == [item]
+        assert proc.dup_obj.strategy_id == 101
+        assert proc.dup_obj.get_record_ids(600) == {"synthetic-seen"}
+        other_node.smembers.assert_not_called()
+
+
+def test_access_scheduler_ignores_duplicate_route_metadata():
+    from alarm_backends.service.access.handler import AccessBeater
+
+    beater = AccessBeater(name="access_beater", targets=[102], service=None)
+    beater.max_access_data_period = 50
+    with (
+        patch.object(
+            access.StrategyCacheManager,
+            "get_all_groups",
+            return_value={"shared": json.dumps({"102": [202], batch.DUPLICATE_ROUTE_FIELD: 101})},
+        ),
+        patch.object(
+            access.StrategyCacheManager,
+            "get_strategy_by_id",
+            return_value={"items": [{"query_configs": [{"agg_interval": 60}]}]},
+        ) as get_strategy,
+    ):
+        beater.refresh_agg_strategy_group_interval()
+    get_strategy.assert_called_once_with("102")
+    assert beater.interval_map[50] == {"shared"}
+
+
+def test_two_targets_share_one_source_lock_until_cache_publication(queue):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201], "102": [202]}))
+    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key="shared"), 600)
+    strategies = [
+        {"id": sid, "bk_biz_id": 1, "items": [{"id": sid + 100, "query_md5": f"single_timestamp:{sid}:shared"}]}
+        for sid in (101, 102)
+    ]
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        Manager.refresh_strategy(strategies)
+        for sid in (101, 102):
+            group = f"single_timestamp:{sid}:shared"
+            assert Manager.get_strategy_group_detail(group)[str(sid)] == [sid + 100]
+            assert int(client.get(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=group))) == 600
+    assert not client.exists(key.SERVICE_LOCK_ACCESS.get_key(strategy_group_key="shared"))
+
+
+def test_expired_source_does_not_publish_stale_unpublished_target(queue):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    target = "single_timestamp:101:shared"
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201]}))
+    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target), 600)
+    strategies = [{"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": target}]}]
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+    ):
+        with pytest.raises(ValueError, match="Source checkpoint expired"):
+            Manager.refresh_strategy(strategies)
+    assert not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)

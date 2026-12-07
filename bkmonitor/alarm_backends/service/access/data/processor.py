@@ -360,6 +360,11 @@ class AccessDataProcess(BaseAccessDataProcess):
         """加载策略项列表"""
         data = []
         records = StrategyCacheManager.get_strategy_group_detail(self.strategy_group_key)
+        # Preserve the shared group's original Redis route when selected members are skipped.
+        if timestamp_batch.DUPLICATE_ROUTE_FIELD in records or any(
+            str(sid).isdigit() and timestamp_batch.enabled(sid) for sid in records
+        ):
+            self.duplicate_strategy_id = timestamp_batch.duplicate_route_id(records)
         for strategy_id, item_ids in list(records.items()):
             try:
                 strategy_id = int(strategy_id)
@@ -757,7 +762,11 @@ class AccessDataProcess(BaseAccessDataProcess):
         first_item = self.items[0]
         max_agg_interval = max(query_config["agg_interval"] for query_config in first_item.query_configs)
         records = []
-        dup_obj = Duplicate(self.strategy_group_key, strategy_id=first_item.strategy.id, ttl=max_agg_interval * 10)
+        dup_obj = Duplicate(
+            self.strategy_group_key,
+            strategy_id=getattr(self, "duplicate_strategy_id", None) or first_item.strategy.id,
+            ttl=max_agg_interval * 10,
+        )
         duplicate_counts = none_point_counts = 0
 
         # 预加载去重缓存
