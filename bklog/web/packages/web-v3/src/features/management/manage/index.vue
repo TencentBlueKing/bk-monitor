@@ -113,7 +113,6 @@ import SubNav from '@/features/navigation/manage-nav';
 import AuthContainerPage from '@/shared/ui/common/auth-container-page.vue';
 
 import { isFeatureToggleOn } from '@/app/state/helper';
-import { isDevUnlockManageMenusEnabled } from './dev-unlock-manage-menus';
 import '@/shared/styles/theme/management-lists.scss';
 
 // V3 版本移除计算平台、第三方ES、自定义上报三个侧边栏模块入口，不做渲染
@@ -186,23 +185,21 @@ export default {
   watch: {
     '$route.query.spaceUid'(newSpaceUid, oldSpaceUid) {
       if (newSpaceUid !== oldSpaceUid) {
-        if (!isDevUnlockManageMenusEnabled()) {
-          const navId = this.$route.meta?.navId;
-          const shouldRedirect =
-            (navId === 'tgpa-task' && !this.checkTgpaTaskFeatureToggle()) ||
-            (navId === 'log-desensitize' && !useApplicationStore().isShowMaskingTemplate);
+        const navId = this.$route.meta?.navId;
+        const shouldRedirect =
+          (navId === 'tgpa-task' && !this.checkTgpaTaskFeatureToggle()) ||
+          (navId === 'log-desensitize' && !useApplicationStore().isShowMaskingTemplate);
 
-          if (shouldRedirect) {
-            this.redirectToFirstMenuItem();
-            return;
-          }
+        if (shouldRedirect) {
+          this.redirectToFirstMenuItem();
+          return;
+        }
 
-          // 检查当前是否在 log_manage_v2 需要隐藏的路由
-          const isV2HiddenRoute = this.checkIfV2HiddenRoute();
-          if (isV2HiddenRoute && this.checkLogManageV2()) {
-            this.redirectToFirstMenuItem();
-            return;
-          }
+        // 检查当前是否在 log_manage_v2 需要隐藏的路由
+        const isV2HiddenRoute = this.checkIfV2HiddenRoute();
+        if (isV2HiddenRoute && this.checkLogManageV2()) {
+          this.redirectToFirstMenuItem();
+          return;
         }
 
         // 获取最外层路径
@@ -350,9 +347,6 @@ export default {
       // V3 版本移除计算平台、第三方ES、自定义上报三个模块入口，不做渲染
       if (V3_REMOVED_MANAGE_MENUS.includes(menuId)) {
         return false;
-      }
-      if (isDevUnlockManageMenusEnabled()) {
-        return true;
       }
       // 如果是 tgpa-task 菜单项，需要检查功能开关
       if (menuId === 'tgpa-task') {

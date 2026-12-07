@@ -6,7 +6,6 @@
   "description": "BKLog Vue 3 前端。默认启动 packages/web-v3。Vue 2 封版在 packages/web-v2。",
   "scripts": {
     "dev": "pnpm --dir packages/web-v3 --ignore-workspace dev",
-    "dev:unlock-menus": "BKLOG_DEV_UNLOCK_MANAGE_MENUS=1 pnpm --dir packages/web-v3 --ignore-workspace dev",
     "build": "node scripts/build-web.mjs",
     "build:dual": "node scripts/build-web.mjs",
     "dev:web-version": "node scripts/dev-web-version.mjs",
@@ -22,6 +21,9 @@
     "build:apm": "pnpm --dir packages/web-v3 --ignore-workspace build:apm",
     "build:trace": "pnpm --dir packages/web-v3 --ignore-workspace build:trace",
     "check:source": "pnpm --dir packages/web-v3 --ignore-workspace check:source",
+    "check:theme": "pnpm --dir packages/web-v3 --ignore-workspace check:theme",
+    "check:design-tokens": "pnpm --dir packages/web-v3 --ignore-workspace check:design-tokens",
+    "check:design-tokens:diff": "pnpm --dir packages/web-v3 --ignore-workspace check:design-tokens:diff",
     "package:apm": "pnpm --dir packages/web-v3 --ignore-workspace package:apm",
     "package:trace": "pnpm --dir packages/web-v3 --ignore-workspace package:trace",
     "i18n:compile": "pnpm --dir packages/web-v3 --ignore-workspace i18n:compile",
@@ -98,6 +100,7 @@
     "vuedraggable-vue3": "npm:vuedraggable@4.1.0"
   },
   "devDependencies": {
+    "@aafe/agent-runtime": "^0.2.35",
     "@babel/plugin-proposal-decorators": "^7.29.7",
     "@babel/plugin-transform-class-properties": "^7.29.7",
     "@inlang/paraglide-js": "2.29.3",
