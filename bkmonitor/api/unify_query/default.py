@@ -83,6 +83,7 @@ class UnifyQueryAPIResource(Resource):
     method = ""
     path = ""
     v1beta3_path = ""
+    use_backend_username = False
 
     def perform_request(self, params):
         request = get_request(peaceful=True)
@@ -146,18 +147,23 @@ class UnifyQueryAPIResource(Resource):
         if bk_tenant_id:
             headers["X-Bk-Tenant-Id"] = bk_tenant_id
 
-        # 记录查询来源
+        # 查询来源与执行账号独立。后台取数由内部 Resource 选择，不能由请求参数开启。
         headers["Bk-Query-Source"] = "backend"
+        account_tenant_id = None
         if username:
             headers["Bk-Query-Source"] = f"username:{username}"
         elif getattr(local, "strategy_id", None):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
-            # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
-            if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
-                query_username = get_query_username(resource_tenant_id)
-                if query_username:
-                    headers[QUERY_USERNAME_HEADER] = query_username
-                    requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+            account_tenant_id = getattr(local, "strategy_tenant_id", None)
+        elif self.use_backend_username:
+            account_tenant_id = resource_tenant_id
+
+        if resource_tenant_id and resource_tenant_id == account_tenant_id:
+            query_username = get_query_username(resource_tenant_id)
+            if query_username:
+                headers[QUERY_USERNAME_HEADER] = query_username
+                requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
         elif self.method in ["GET", "HEAD", "DELETE"]:
@@ -341,6 +347,12 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         def validate(self, attrs):
             logger.info(f"PROMQL_QUERY: {json.dumps(attrs)}")
             return attrs
+
+
+class BackendQueryDataByPromqlResource(QueryDataByPromqlResource):
+    """后台任务按查询资源所属租户执行 PromQL。"""
+
+    use_backend_username = True
 
 
 class CheckQueryTsResource(UnifyQueryAPIResource):

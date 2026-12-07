@@ -54,7 +54,7 @@ class ServiceDiscover(Discover):
         )
 
         try:
-            response: dict[str, Any] = api.unify_query.query_data_by_promql(query_params)
+            response: dict[str, Any] = api.unify_query.backend_query_data_by_promql(query_params)
         except Exception as e:  # pylint: disable=broad-except
             logger.error(
                 f"[MetricServiceDiscover] ({self.bk_biz_id}:{self.app_name}) query dimensions failed: "
