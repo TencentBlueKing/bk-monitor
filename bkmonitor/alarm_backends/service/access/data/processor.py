@@ -218,7 +218,7 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
         agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
         ttl = max(data_list_key.ttl, agg_interval * 5)
         record_count = len(record_list)
-        if data_list_key is key.DATA_LIST_KEY and timestamp_batch.enabled(item.strategy.id):
+        if data_list_key is key.DATA_LIST_KEY and timestamp_batch.item_enabled(item):
             if self.sub_task_id is not None or item.query.is_partial:
                 raise ValueError("A sliced/partial access query cannot publish complete timestamps")
             batches = timestamp_batch.pack(item, record_list, self.record_list)
@@ -372,7 +372,9 @@ class AccessDataProcess(BaseAccessDataProcess):
                 continue
             strategy = Strategy(strategy_id)
             for item in strategy.items:
-                if item.id in item_ids and timestamp_batch.matches_access_group(strategy_id, self.strategy_group_key):
+                if item.id in item_ids and timestamp_batch.matches_access_group(
+                    strategy_id, self.strategy_group_key, item.item_config.get("query_md5")
+                ):
                     data.append(item)
         data.sort(key=lambda _i: _i.strategy.id)
         return data

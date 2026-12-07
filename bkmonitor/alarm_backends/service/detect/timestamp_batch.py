@@ -29,10 +29,19 @@ def access_group_key(query_key, strategy_id):
     return f"{GROUP_PREFIX}{strategy_id}:{query_key}" if enabled(strategy_id) else query_key
 
 
-def matches_access_group(strategy_id, group_key):
+def matches_access_group(strategy_id, group_key, item_group=None):
+    if item_group:
+        return item_group == group_key
     if group_key.startswith(GROUP_PREFIX):
         return group_key.startswith(f"{GROUP_PREFIX}{strategy_id}:")
-    return not enabled(strategy_id)
+    return True
+
+
+def item_enabled(item):
+    # The allowlist expresses intent; published collection identity commits the format switch.
+    return enabled(item.strategy.id) and item.item_config.get("query_md5", "").startswith(
+        f"{GROUP_PREFIX}{item.strategy.id}:"
+    )
 
 
 def duplicate_route_id(members):
@@ -44,7 +53,7 @@ def duplicate_route_id(members):
 def access_enabled(items):
     if not settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS:
         return False
-    selected = [item for item in items if enabled(item.strategy.id)]
+    selected = [item for item in items if item_enabled(item)]
     if not selected:
         return False
     if len(selected) != len(items) or len({str(item.strategy.id) for item in selected}) != 1:
@@ -224,12 +233,12 @@ def inherit_access_state(
         source_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source_group)
         target_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target_group)
         if not replace_unpublished and checkpoints.get(target_checkpoint) is not None:
-            return
+            return True
         checkpoint = checkpoints.get(source_checkpoint)
         if checkpoint is None:
-            if replace_unpublished and checkpoints.get(target_checkpoint) is not None:
-                raise ValueError("Source checkpoint expired before collection group publication")
-            return
+            if replace_unpublished:
+                checkpoints.delete(target_checkpoint)
+            return False
         source = _routed_client(key.ACCESS_DUPLICATE_KEY.client, source_strategy_id)
         target = _routed_client(key.ACCESS_DUPLICATE_KEY.client, target_strategy_id)
         # Probe only the aligned lookback window, never SCAN a shared Redis database.
@@ -254,6 +263,7 @@ def inherit_access_state(
         require_access_lock(lock)
         # An unpublished target has no consumers; a failed cache publication must refresh its snapshot.
         checkpoints.set(target_checkpoint, checkpoint, ex=key.STRATEGY_CHECKPOINT_KEY.ttl, nx=not replace_unpublished)
+        return True
 
 
 def enqueue(client, queue_key, capacity_key, batches, ttl):

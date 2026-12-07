@@ -62,7 +62,7 @@ class DetectProcess(BaseAbnormalPushProcessor):
         data_channel = key.DATA_LIST_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
         client = key.DATA_LIST_KEY.client
 
-        if timestamp_batch.enabled(self.strategy_id):
+        if timestamp_batch.item_enabled(item):
             timestamp_batch.access_enabled([item])
             payload = client.lindex(data_channel, -1)
             if payload is None:
@@ -230,6 +230,8 @@ class DetectProcess(BaseAbnormalPushProcessor):
     def process(self):
         with service_lock(key.SERVICE_LOCK_DETECT, strategy_id=self.strategy_id):
             if timestamp_batch.enabled(self.strategy_id):
+                # A task may have been constructed before cache publication while waiting for this lock.
+                self.strategy = Strategy(self.strategy_id)
                 timestamp_batch.access_enabled(self.strategy.items)
             start_at = time.time()
             logger.info(f"[detect][latency] strategy({self.strategy_id}) processing start")

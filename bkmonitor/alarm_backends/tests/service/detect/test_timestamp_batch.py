@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import copy
 import json
 from collections import defaultdict
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -45,7 +46,7 @@ def item(settings):
         is_partial=False, metrics=[{"field": "value"}], dimensions=["cluster", "logical_tag", "partition_id"]
     )
     result.metric_ids = set()
-    result.item_config = {}
+    result.item_config = {"query_md5": "single_timestamp:101:synthetic"}
     result.no_data_config = {"is_enabled": False}
     result.query_configs = [{"intelligent_detect": {"use_sdk": True}, "agg_interval": 60}]
     result.algorithms = [
@@ -257,7 +258,7 @@ def test_nonselected_keeps_old_queue_behavior_and_rollback_requires_drain(item, 
 def test_next_task_uses_existing_aiops_queue_only_for_selected(item, settings, selected):
     settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101] if selected else []
     with (
-        patch.object(tasks, "DetectProcess", return_value=Mock(is_busy=True)),
+        patch.object(tasks, "DetectProcess", return_value=Mock(is_busy=True, strategy=item.strategy)),
         patch.object(tasks.run_detect_with_sdk, "apply_async") as sdk,
         patch.object(tasks.run_detect, "apply_async") as legacy,
     ):
@@ -576,6 +577,8 @@ def test_stale_shared_access_group_keeps_unselected_strategy_running(item, setti
     legacy = copy.copy(item)
     legacy.id = 202
     legacy.strategy = SimpleNamespace(id=102, items=[legacy])
+    legacy.item_config = {"query_md5": "legacy-query"}
+    item.item_config = {"query_md5": "single_timestamp:101:legacy-query"}
     group = {"101": [201], "102": [202]}
     with (
         patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value=group),
@@ -858,10 +861,11 @@ def test_failed_state_copy_never_publishes_target_checkpoint(queue):
         assert int(client.get(new_cursor)) == 600
 
 
-def test_refresh_inherits_state_from_original_shared_group_before_publication(queue):
+def test_refresh_inherits_state_from_original_shared_group_before_publication(queue, settings):
     from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
 
     client, _ = queue
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [102]
     client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201], "102": [202], "bk_biz_id": 1}))
     strategies = [{"id": 102, "bk_biz_id": 1, "items": [{"id": 202, "query_md5": "single_timestamp:102:shared"}]}]
     with (
@@ -870,8 +874,8 @@ def test_refresh_inherits_state_from_original_shared_group_before_publication(qu
         patch("alarm_backends.core.cache.strategy.inherit_access_state") as inherit,
     ):
         inherit.side_effect = ConnectionError
-        with pytest.raises(ConnectionError):
-            Manager.refresh_strategy(strategies)
+        Manager.refresh_strategy(strategies)
+        assert strategies[0]["items"][0]["query_md5"] == "shared"
         assert client.hget(Manager.STRATEGY_GROUP_CACHE_KEY, "single_timestamp:102:shared") is None
         inherit.side_effect = None
         Manager.refresh_strategy(strategies)
@@ -958,7 +962,6 @@ def test_source_progress_change_aborts_handoff_until_source_is_quiescent(queue):
 def test_active_access_writer_blocks_handoff_and_publication(queue):
     from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
     from alarm_backends.core.lock.service_lock import service_lock
-    from core.errors.alarm_backends import LockError
 
     client, _ = queue
     source, target = "shared", "single_timestamp:101:shared"
@@ -976,8 +979,8 @@ def test_active_access_writer_blocks_handoff_and_publication(queue):
         with service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source):
             # The writer has changed dedupe but has not committed its cursor yet.
             client.sadd(key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source, dt_event_time=660), "late")
-            with pytest.raises(LockError):
-                Manager.refresh_strategy(strategies)
+            Manager.refresh_strategy(strategies)
+            assert strategies[0]["items"][0]["query_md5"] == source
             assert client.get(new_cursor) is None
             assert not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)
             client.set(old_cursor, 660)
@@ -1010,7 +1013,9 @@ def test_failed_group_publication_recopies_latest_source_before_retry(queue):
         execute = pipeline.execute
 
         def publish():
-            is_publication = any(cmd[0][0] == "HSET" for cmd in pipeline.command_stack)
+            is_publication = any(
+                cmd[0][0] == "HSET" and len(cmd[0]) > 2 and cmd[0][2] == target for cmd in pipeline.command_stack
+            )
             if is_publication and not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target):
                 assert client.get(lock_key) is not None
                 if fail:
@@ -1027,8 +1032,7 @@ def test_failed_group_publication_recopies_latest_source_before_retry(queue):
         patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
         patch.object(client, "pipeline", side_effect=publishing_pipeline),
     ):
-        with pytest.raises(ConnectionError):
-            Manager.refresh_strategy(strategies)
+        Manager.refresh_strategy(strategies)
         assert int(client.get(target_cursor)) == 600
         assert not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)
         assert client.get(lock_key) is None
@@ -1071,6 +1075,7 @@ def test_unselected_access_keeps_original_duplicate_route_after_split(item, queu
 
     client, _ = queue
     item.strategy.id = 102
+    item.item_config = {"query_md5": "shared"}
     group = {"101": [301], "102": [item.id]}
     if published:
         group = {"102": [item.id], batch.DUPLICATE_ROUTE_FIELD: 101}
@@ -1142,19 +1147,126 @@ def test_two_targets_share_one_source_lock_until_cache_publication(queue):
     assert not client.exists(key.SERVICE_LOCK_ACCESS.get_key(strategy_group_key="shared"))
 
 
-def test_expired_source_does_not_publish_stale_unpublished_target(queue):
+@pytest.mark.parametrize("stale_target", [False, True])
+def test_expired_source_does_not_publish_stale_unpublished_target(queue, stale_target):
     from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
 
     client, _ = queue
     target = "single_timestamp:101:shared"
     client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201]}))
-    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target), 600)
+    if stale_target:
+        client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target), 600)
     strategies = [{"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": target}]}]
     with (
         patch.object(Manager, "cache", client),
         patch.object(Manager, "add_source_identity"),
         patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
     ):
-        with pytest.raises(ValueError, match="Source checkpoint expired"):
-            Manager.refresh_strategy(strategies)
+        Manager.refresh_strategy(strategies)
+        assert Manager.get_strategy_group_detail("shared")["101"] == [201]
+        assert strategies[0]["items"][0]["query_md5"] == "shared"
+    assert not client.exists(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target))
     assert not client.hexists(Manager.STRATEGY_GROUP_CACHE_KEY, target)
+
+
+@pytest.mark.parametrize("failure", ["access_busy", "lease_lost", "source_missing", "legacy_queue", "detect_busy"])
+def test_deferred_group_preserves_legacy_path_without_blocking_other_groups(queue, settings, failure):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+    from alarm_backends.core.lock import RedisLock
+    from alarm_backends.core.lock.service_lock import service_lock
+
+    client, data_queue = queue
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101, 103]
+    source, destination = "shared", "single_timestamp:101:shared"
+    source_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source)
+    target_cursor = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=destination)
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, source, json.dumps({"101": [201], "102": [202]}))
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "independent", json.dumps({"103": [203]}))
+    client.set(source_cursor, 600)
+    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key="independent"), 600)
+    strategies = [
+        {"id": sid, "name": "updated", "bk_biz_id": 1, "items": [{"id": sid + 100, "query_md5": group}]}
+        for sid, group in [(101, destination), (102, source), (103, "single_timestamp:103:independent"), (104, "other")]
+    ]
+    original = copy.deepcopy(strategies[0])
+    original["items"][0]["query_md5"] = source
+    client.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101), json.dumps(original))
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+    ):
+        with ExitStack() as blockers:
+            if failure == "access_busy":
+                blockers.enter_context(service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source))
+            elif failure == "detect_busy":
+                blockers.enter_context(service_lock(key.SERVICE_LOCK_DETECT, strategy_id=101))
+            elif failure == "lease_lost":
+                refresh = RedisLock.refresh
+                lock_name = key.SERVICE_LOCK_ACCESS.get_key(strategy_group_key=source)
+                blockers.enter_context(
+                    patch.object(RedisLock, "refresh", lambda lock: False if lock.name == lock_name else refresh(lock))
+                )
+            elif failure == "source_missing":
+                client.delete(source_cursor)
+                client.set(target_cursor, 540)
+            else:
+                client.lpush(data_queue, json.dumps(record()))
+            Manager.refresh_strategy(strategies)
+            assert Manager.get_strategy_group_detail(source)["101"] == [201]
+            assert not Manager.get_strategy_group_detail(destination)
+            assert json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101))) == original
+            assert Manager.get_strategy_group_detail("single_timestamp:103:independent")["103"] == [203]
+            assert json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=104)))["name"] == "updated"
+            if failure == "source_missing":
+                assert client.get(target_cursor) is None
+        # Once the prerequisite recovers, the same requested configuration can be retried.
+        client.delete(data_queue)
+        client.set(source_cursor, 660)
+        Manager.refresh_strategy(strategies)
+        assert Manager.get_strategy_group_detail(destination)["101"] == [201]
+        assert Manager.get_strategy_group_detail(source)["102"] == [202]
+        assert int(client.get(target_cursor)) == 660
+
+
+def test_pending_allowlist_uses_legacy_access_and_detection_until_publication(item, queue):
+    item.item_config["query_md5"] = "synthetic"
+    with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"101": [201]}),
+        patch.object(access, "Strategy", return_value=item.strategy),
+    ):
+        proc = AccessDataProcess("synthetic")
+        assert proc.items == [item]
+    assert not batch.access_enabled([item])
+    rows = [accessed(record(timestamp=t)) for t in (600, 660)]
+    producer(item, rows)._push(item, rows)
+    assert queue[0].llen(queue[1]) == 2
+    detect = consumer(item)
+    detect.pull_data(item)
+    assert {point.timestamp for point in detect.inputs[item.id]} == {600, 660}
+    assert queue[0].llen(queue[1]) == 0
+
+
+def test_detect_reloads_published_format_after_obtaining_its_lock(item, queue):
+    old = copy.deepcopy(item.strategy)
+    old.items[0].item_config["query_md5"] = "synthetic"
+    with patch("alarm_backends.service.detect.process.Strategy", return_value=old):
+        detector = DetectProcess("101", inline_trigger_enabled=False)
+    rows = [accessed(record())]
+    producer(item, rows)._push(item, rows)
+
+    def published(strategy_id):
+        assert queue[0].exists(key.SERVICE_LOCK_DETECT.get_key(strategy_id=strategy_id))
+        return item.strategy
+
+    with (
+        patch("alarm_backends.service.detect.process.Strategy", side_effect=published),
+        patch.object(detector, "handle_data"),
+        patch.object(detector, "double_check"),
+        patch.object(detector, "push_data"),
+        patch.object(detector, "run_inline_trigger"),
+    ):
+        detector.process()
+    assert len(detector.inputs[item.id]) == 1
+    assert queue[0].llen(queue[1]) == 0

@@ -12,7 +12,7 @@ import logging
 
 from alarm_backends.core.cache import key
 from alarm_backends.service.detect.process import DetectProcess
-from alarm_backends.service.detect.timestamp_batch import enabled as single_timestamp_enabled
+from alarm_backends.service.detect.timestamp_batch import access_enabled as single_timestamp_enabled
 from alarm_backends.service.scheduler.app import app
 from core.errors.alarm_backends import LockError
 from core.prometheus import metrics
@@ -39,7 +39,7 @@ def run_detect(strategy_id, inline_trigger_enabled=None):
         if processor.is_busy:
             task = (
                 run_detect_with_sdk
-                if single_timestamp_enabled(strategy_id) and processor.strategy.use_api_sdk
+                if single_timestamp_enabled(processor.strategy.items) and processor.strategy.use_api_sdk
                 else run_detect
             )
             task.apply_async(args=(strategy_id,))
