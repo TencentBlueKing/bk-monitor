@@ -22,7 +22,7 @@ from rest_framework.exceptions import ValidationError
 from tenacity import RetryError
 
 from bkmonitor.utils.serializers import TenantIdField
-from core.drf_resource import Resource
+from core.drf_resource import Resource, api
 from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 from metadata.models.constants import DataIdCreatedFromSystem
@@ -348,6 +348,23 @@ def resave_clustering_source(result_table, request, changes):
         model.modify(**changes)
 
 
+def source_databus_placement(tenant: str, remote: dict[str, Any]) -> str:
+    preferred = remote["spec"].get("preferCluster")
+    if preferred:
+        namespace, name = preferred["namespace"], preferred["name"]
+    else:
+        assigned = remote.get("metadata", {}).get("annotations", {}).get("Cluster")
+        if not assigned:
+            return "unassigned"
+        _, namespace, name = assigned.rsplit("/", 2)
+
+    # 存量聚类集群登记在这个专用命名空间，资源类型仍是 clean。
+    if namespace == "log_clustering":
+        return "clustering"
+    cluster = api.bkdata.get_data_link(bk_tenant_id=tenant, kind="databusclusters", namespace=namespace, name=name)
+    return "clustering" if cluster["spec"]["clusterType"] == "logclustering" else "ordinary"
+
+
 def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     """确认当前源消费者，并返回构造 Clean 所需的清洗字段；不返回 shipper 或连接配置。"""
     scope = {"bk_tenant_id": tenant, "table_id": table_id}
@@ -397,7 +414,7 @@ def clustering_source(tenant, table_id, data_id, inspect_rules=True):
     if str(data["spec"].get("predefined", {}).get("dataId")) != str(data_id):
         raise ValidationError("source databus consumes a different DataID")
     if not inspect_rules:
-        return {"consumer": "v4"}
+        return {"consumer": "v4", "databus_placement": source_databus_placement(tenant, remote)}
     # 已有 Databus 时，确认当前消费权已完成切换。
     if not models.DataSource.objects.filter(
         bk_tenant_id=tenant, bk_data_id=data_id, created_from=DataIdCreatedFromSystem.BKDATA.value
@@ -561,7 +578,7 @@ class SetLogClusteringConfigResource(Resource):
         # 由调用方按 BKBase LogClusteringSink 协议组装，metadata 原样保存和下发。
         binding = serializers.DictField(label="聚类绑定配置")
         kafka_cluster_id = serializers.IntegerField(label="源日志 Kafka 集群 ID", min_value=1)
-        runtime_cluster = LogClusteringResourceRefSerializer(label="专用 Databus 集群")
+        runtime_cluster = LogClusteringResourceRefSerializer(label="专用 Databus 集群", required=False)
         recovery_resource = LogClusteringResourceRefSerializer(label="结果关联存储资源", required=False)
         result_mode = serializers.ChoiceField(choices=RESULT_MODES, required=False)
         pattern_store = LogClusteringStoreSerializer(label="Pattern 表")
@@ -572,7 +589,9 @@ class SetLogClusteringConfigResource(Resource):
                 raise ValidationError({"binding": "index_id is required"})
             if attrs.get("result_mode") == "append" and not attrs.get("result_store"):
                 raise ValidationError({"result_store": "required when result_mode is append"})
-            references = [("runtime_cluster", attrs["runtime_cluster"], "DatabusCluster")]
+            references = []
+            if "runtime_cluster" in attrs:
+                references.append(("runtime_cluster", attrs["runtime_cluster"], "DatabusCluster"))
             if "recovery_resource" in attrs:
                 references.append(("recovery_resource", attrs["recovery_resource"], "ElasticSearch"))
             for field, ref, kind in references:
@@ -592,9 +611,10 @@ class SetLogClusteringConfigResource(Resource):
         config_fields = {
             "binding": validated_request_data["binding"],
             "kafka_resource": kafka_resource,
-            "runtime_cluster": validated_request_data["runtime_cluster"],
             "recovery_resource": validated_request_data.get("recovery_resource", {}),
         }
+        if "runtime_cluster" in validated_request_data:
+            config_fields["runtime_cluster"] = validated_request_data["runtime_cluster"]
 
         databus = get_log_clustering_databus(datalink)
         dsrt = models.DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, table_id=table_id).last()
@@ -641,10 +661,13 @@ class SetLogClusteringConfigResource(Resource):
         if (
             raw_sink
             and is_databus_referencing_sink(remote_databus, sink)
-            and all(
-                (remote_databus["spec"].get("preferCluster") or {}).get(key, bk_tenant_id)
-                == sink.runtime_cluster.get(key, bk_tenant_id)
-                for key in ("kind", "namespace", "name", "tenant")
+            and (
+                not sink.runtime_cluster
+                or all(
+                    (remote_databus["spec"].get("preferCluster") or {}).get(key, bk_tenant_id)
+                    == sink.runtime_cluster.get(key, bk_tenant_id)
+                    for key in ("kind", "namespace", "name", "tenant")
+                )
             )
         ):
             apply_log_clustering_sink_only(datalink, sink, raw_sink)
