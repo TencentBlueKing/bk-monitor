@@ -23,8 +23,12 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { Message } from 'bkui-vue';
+import { copyText } from 'monitor-common/utils/utils';
+
 import { RUM_DETAIL_SPAN_TYPES, RumModeEnum, SESSION_ID_FIELD, SPAN_TYPE_FIELD } from '../../../../constants';
 import { hasFieldValue } from '../../column-builder/column-layout';
+import CellIcon from '../cell-icon/cell-icon';
 
 import type { ValueContext } from '../../../../typings';
 import type { TippyContent } from 'vue-tippy';
@@ -51,6 +55,8 @@ export function canOpenSpanDetail({ row, rowId }: ValueContext) {
  * @returns 悬浮层所需的提示内容和主题
  */
 export function getSpanNameTooltip({ field, row }: ValueContext, text: string, t: (key: string) => string) {
+  const spanId = row.span_id || '';
+
   return {
     theme: 'rum-span-name-popover max-width-40vw text-wrap padding-0',
     content: (
@@ -61,7 +67,25 @@ export function getSpanNameTooltip({ field, row }: ValueContext, text: string, t
         </div>
         <div class='span-name-popover-item'>
           <span class='span-name-popover-item-label'>Span ID:</span>
-          <span class='span-name-popover-item-value'>{row.span_id || '--'}</span>
+          <span class='span-name-popover-item-value'>{spanId || '--'}</span>
+          {spanId && (
+            <button
+              class='span-name-popover-copy'
+              aria-label={t('复制')}
+              title={t('复制')}
+              type='button'
+              onClick={(event: MouseEvent) => {
+                event.stopPropagation();
+                const copied = copyText(spanId, undefined);
+                Message({
+                  theme: copied ? 'success' : 'error',
+                  message: t(copied ? '复制成功' : '复制失败，请手动复制'),
+                });
+              }}
+            >
+              <CellIcon icon='icon-mc-copy' />
+            </button>
+          )}
         </div>
       </div>
     ) as unknown as TippyContent,
