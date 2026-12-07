@@ -1055,22 +1055,12 @@ export default defineComponent({
                           error={tableCtx.error.value}
                           onRetry={tableCtx.retry}
                         />
-                        {this.configLoading ? null : (
-                          <RumTrendChart
-                            v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
-                            commonParams={queryCtx.commonParams.value}
-                            expanded={displayPreferences.trendExpanded.value}
-                            showRestore={this.showTrendRestore}
-                            onCollapseChange={displayPreferences.changeTrendExpanded}
-                            onDataZoomChange={this.handleTrendDataZoomChange}
-                            onRestore={this.handleTrendRestore}
-                          />
-                        )}
                         <RumExploreView
                           ref='rumExploreViewRef'
                           v-slots={{
-                            affixedTop: this.isSpanMode
-                              ? () => (
+                            beforeTable: () => (
+                              <>
+                                {this.isSpanMode && (
                                   <RumSpanTypeFilter
                                     v-slots={{ extra: ellipsisModeNode }}
                                     list={spanTypeCtx.chipList.value}
@@ -1078,8 +1068,20 @@ export default defineComponent({
                                     value={spanTypeCtx.activeSpanType.value}
                                     onChange={this.handleSpanTypeChange}
                                   />
-                                )
-                              : undefined,
+                                )}
+                                {!this.configLoading && (
+                                  <RumTrendChart
+                                    v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
+                                    commonParams={queryCtx.commonParams.value}
+                                    expanded={displayPreferences.trendExpanded.value}
+                                    showRestore={this.showTrendRestore}
+                                    onCollapseChange={displayPreferences.changeTrendExpanded}
+                                    onDataZoomChange={this.handleTrendDataZoomChange}
+                                    onRestore={this.handleTrendRestore}
+                                  />
+                                )}
+                              </>
+                            ),
                             default: () =>
                               this.configLoading ? (
                                 <RumExploreSkeleton kind='table' />
@@ -1087,8 +1089,7 @@ export default defineComponent({
                                 <RumExploreTable
                                   headerAffixedTop={{
                                     container: () => this.rumExploreViewRef?.$el,
-                                    // span 模式下表格上方有 RumSpanTypeFilter 吸顶区域（高度 56px：padding 12 + chip 32 + padding 12）
-                                    offsetTop: this.isSpanMode ? 56 : 0,
+                                    offsetTop: 0,
                                   }}
                                   activeColKey={eventsDrawerCtx.show.value ? eventsDrawerCtx.colKey.value : ''}
                                   activeRowKey={activeRowCtx.activeRowKey.value}
@@ -1105,6 +1106,7 @@ export default defineComponent({
                                   horizontalScrollAffixedBottom={{ container: () => this.rumExploreViewRef?.$el }}
                                   loading={tableCtx.loading.value}
                                   mode={this.store.mode}
+                                  refreshKey={spanTypeCtx.activeSpanType.value}
                                   scrollLoading={tableCtx.scrollLoading.value}
                                   showSettings={!this.isSpanSpecialPerspective}
                                   sort={tableCtx.sortParams.value}
