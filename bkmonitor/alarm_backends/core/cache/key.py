@@ -1207,6 +1207,16 @@ ACCESS_BATCH_DATA_KEY = register_key_with_config(
     }
 )
 
+ACCESS_BATCH_PENDING_KEY = register_key_with_config(
+    {
+        "label": "[access]未完成的采集分片及切换排空凭据",
+        "key_type": "set",
+        "key_tpl": "access.batch.pending.{strategy_group_key}",
+        "ttl": -1,
+        "backend": "service",
+    }
+)
+
 ACCESS_BATCH_DATA_RESULT_KEY = register_key_with_config(
     {
         "label": "[access]分批数据处理结果key",

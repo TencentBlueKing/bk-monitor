@@ -1066,6 +1066,7 @@ class StrategyCacheManager(CacheManager):
     def _isolate_access_groups(cls, pending):
         from alarm_backends.core.cache import key
         from alarm_backends.core.lock.service_lock import service_lock
+        from alarm_backends.service.access.data.batch_state import require_drained
 
         for source_group, candidates in pending.items():
             try:
@@ -1077,6 +1078,7 @@ class StrategyCacheManager(CacheManager):
                     source_lock = locks.enter_context(
                         service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source_group)
                     )
+                    require_drained(source_group)
                     members = cls.get_strategy_group_detail(source_group)
                     source_id = duplicate_route_id(members)
                     if source_id is None:
@@ -1092,6 +1094,8 @@ class StrategyCacheManager(CacheManager):
                         detect_locks.append(
                             locks.enter_context(service_lock(key.SERVICE_LOCK_DETECT, strategy_id=strategy["id"]))
                         )
+                        for held in [source_lock, *detect_locks]:
+                            require_access_lock(held)
                         queue_key = key.DATA_LIST_KEY.get_key(
                             strategy_id=strategy["id"], item_id=strategy["items"][0]["id"]
                         )
@@ -1113,6 +1117,7 @@ class StrategyCacheManager(CacheManager):
                             lookback,
                             source_lock=source_lock,
                             replace_unpublished=True,
+                            additional_locks=detect_locks,
                         ):
                             raise ValueError("Source progress unavailable; keep the original collection group")
                     pipeline.multi()

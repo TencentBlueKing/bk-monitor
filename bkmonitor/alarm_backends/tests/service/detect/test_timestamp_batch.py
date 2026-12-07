@@ -109,11 +109,15 @@ def queue(item):
     with patch("redis.Redis", redis.client.Redis):
         client = fakeredis.FakeRedis(server=FakeServer(), decode_responses=True)
     client.flushall()
+    # These synthetic sources have completed the explicit pre-upgrade producer drain.
+    for group in ("shared", "original", "independent"):
+        client.sadd(key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key=group), "tracked")
     target = key.DATA_LIST_KEY.get_key(strategy_id=101, item_id=201)
     with (
         patch.object(key.DATA_LIST_KEY, "_cache", client),
         patch.object(key.DATA_SIGNAL_KEY, "_cache", client),
         patch.object(key.ACCESS_RUN_TIMESTAMP_KEY, "_cache", client),
+        patch.object(key.ACCESS_BATCH_PENDING_KEY, "_cache", client),
         patch("alarm_backends.core.lock.Cache", return_value=client),
     ):
         yield client, target
@@ -1459,3 +1463,211 @@ def test_handoff_compares_serialized_configuration(queue):
     ):
         Manager.refresh_strategy([strategy])
         assert Manager.get_strategy_group_detail(target)["101"] == [201]
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "failed", "unknown"])
+def test_legacy_producers_block_handoff_even_when_detection_queue_is_empty(queue, state):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+    from alarm_backends.service.access.data import batch_state
+
+    client, data_queue = queue
+    source, target = "shared", "single_timestamp:101:shared"
+    index = key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key=source)
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, source, json.dumps({"101": [201]}))
+    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source), 600)
+    strategy = {"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": target}]}
+    if state == "unknown":
+        client.delete(index)
+    else:
+        batch_state.register(source, "1.2")
+        if state in {"running", "failed"}:
+            token = batch_state.claim(source, "1.2")
+            if state == "failed":
+                batch_state.finish(source, "1.2", token, False)
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+        patch("alarm_backends.core.cache.strategy.inherit_access_state", wraps=batch.inherit_access_state) as inherit,
+    ):
+        Manager.refresh_strategy([strategy])
+        assert client.llen(data_queue) == 0
+        assert Manager.get_strategy_group_detail(source)["101"] == [201]
+        assert not Manager.get_strategy_group_detail(target)
+        inherit.assert_not_called()
+        if state == "running":
+            # A child loaded before handoff still writes legacy points while the source remains published.
+            client.lpush(data_queue, json.dumps(record(partition="late-child")))
+            batch_state.finish(source, "1.2", token, True)
+            Manager.refresh_strategy([strategy])
+            assert not Manager.get_strategy_group_detail(target)
+            client.rpop(data_queue)
+            Manager.refresh_strategy([strategy])
+            assert Manager.get_strategy_group_detail(target)["101"] == [201]
+            assert batch_state.claim(source, "1.2") is None
+
+
+def test_batch_lifecycle_preserves_active_duplicate_and_unknown_initial_state(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    group = "shared"
+    batch_state.register(group, "1.2")
+    first, second = batch_state.claim(group, "1.2"), batch_state.claim(group, "1.2")
+    batch_state.finish(group, "1.2", first, True)
+    with pytest.raises(ValueError, match="pending"):
+        batch_state.require_drained(group)
+    batch_state.finish(group, "1.2", second, True)
+    batch_state.require_drained(group)
+    assert batch_state.claim(group, "1.2") is None
+    assert client.ttl(key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key=group)) == -1
+    batch_state.register("unverified-source", "1.2")
+    token = batch_state.claim("unverified-source", "1.2")
+    batch_state.finish("unverified-source", "1.2", token, True)
+    with pytest.raises(ValueError, match="unverified"):
+        batch_state.require_drained("unverified-source")
+
+
+def test_batch_tracking_is_default_off_and_unselected_groups_keep_legacy_tasks(queue, settings):
+    from alarm_backends.service.access import tasks as access_tasks
+    from alarm_backends.service.access.data import batch_state
+
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = []
+    with patch.object(batch_state, "_index") as index:
+        assert not batch_state.tracking_required("shared")
+        index.assert_not_called()
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
+    with (
+        patch.object(access.StrategyCacheManager, "get_strategy_group_detail", return_value={"102": [202]}),
+        patch.object(access_tasks, "AccessBatchDataProcess") as constructor,
+        patch.object(batch_state, "claim") as claim,
+    ):
+        access_tasks.run_access_batch_data.run("unselected", "1.2")
+        constructor.return_value.process.assert_called_once()
+        claim.assert_not_called()
+
+
+def test_main_producer_blocks_cutover_before_fanout_and_after_children_finish(queue):
+    from alarm_backends.service.access.data import batch_state
+
+    with batch_state.track_producer("shared") as outcome:
+        with pytest.raises(ValueError, match="pending"):
+            batch_state.require_drained("shared")
+        batch_state.register("shared", "1.2")
+        token = batch_state.claim("shared", "1.2")
+        batch_state.finish("shared", "1.2", token, True)
+        with pytest.raises(ValueError, match="pending"):
+            batch_state.require_drained("shared")
+        outcome["success"] = True
+    batch_state.require_drained("shared")
+    with pytest.raises(RuntimeError):
+        with batch_state.track_producer("shared"):
+            raise RuntimeError("synthetic producer crash")
+    with pytest.raises(ValueError, match="pending"):
+        batch_state.require_drained("shared")
+
+
+@pytest.mark.parametrize("failure", ["payload", "dispatch"])
+def test_fanout_registers_parent_and_child_before_publication(item, queue, failure):
+    from alarm_backends.service.access import tasks as access_tasks
+    from alarm_backends.service.access.data import batch_state
+
+    client, _ = queue
+    parent = object.__new__(AccessDataProcess)
+    parent.strategy_group_key = "shared"
+    parent.items = [item]
+    parent.alarmd_v2_execution_id = None
+    points = [{"time": 600}, {"time": 660}, {"time": 720}]
+
+    def fail(*args, **kwargs):
+        pending = client.smembers(key.ACCESS_BATCH_PENDING_KEY.get_key(strategy_group_key="shared"))
+        assert f"queued:{parent.batch_timestamp}.1" in pending
+        assert f"queued:{parent.batch_timestamp}.2" in pending
+        assert any(member.startswith("running:") for member in pending)
+        raise ConnectionError("synthetic publication error")
+
+    with (
+        patch.object(key.ACCESS_BATCH_DATA_KEY, "_cache", client),
+        patch.object(client, "set", side_effect=fail) if failure == "payload" else ExitStack(),
+        patch.object(access_tasks.run_access_batch_data, "delay", side_effect=fail),
+    ):
+        with pytest.raises(ConnectionError):
+            parent.send_batch_data(points, batch_threshold=1)
+        with pytest.raises(ValueError, match="pending"):
+            batch_state.require_drained("shared")
+
+
+@pytest.mark.parametrize("loaded,exception", [(True, None), (False, None), (True, ValueError("synthetic failure"))])
+def test_child_task_completion_requires_payload_and_success(queue, loaded, exception):
+    from alarm_backends.service.access import tasks as access_tasks
+    from alarm_backends.service.access.data import batch_state
+
+    batch_state.register("shared", "1.2")
+    processor = Mock(batch_payload_loaded=loaded, processing_exception=exception)
+    with patch.object(access_tasks, "AccessBatchDataProcess", return_value=processor) as constructor:
+        access_tasks.run_access_batch_data.run("shared", "1.2")
+        if loaded and exception is None:
+            batch_state.require_drained("shared")
+            access_tasks.run_access_batch_data.run("shared", "1.2")
+            assert constructor.call_count == 1
+        else:
+            with pytest.raises(ValueError, match="pending"):
+                batch_state.require_drained("shared")
+
+
+@pytest.mark.parametrize("lose_detect_lease", [False, True])
+def test_long_state_copy_renews_every_held_lease_per_chunk(queue, lose_detect_lease):
+    client, _ = queue
+    clock = [0]
+
+    class Lease:
+        def __init__(self, ttl):
+            self.ttl, self.deadline, self.renewals = ttl, ttl, 0
+
+        def refresh(self):
+            if clock[0] >= self.deadline:
+                return False
+            self.deadline = clock[0] + self.ttl
+            self.renewals += 1
+            return True
+
+    source, detect_a, detect_b = Lease(180), Lease(60), Lease(60)
+    client.set(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key="shared"), 600)
+    seen = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key="shared", dt_event_time=600)
+    client.sadd(seen, *(str(i) for i in range(30001)))
+    client.expire(seen, 3600)
+    factory = client.pipeline
+
+    def slow_pipeline(*args, **kwargs):
+        pipe = factory(*args, **kwargs)
+        execute = pipe.execute
+
+        def slow_execute():
+            clock[0] += 25
+            if lose_detect_lease:
+                detect_a.deadline = clock[0]
+            return execute()
+
+        pipe.execute = slow_execute
+        return pipe
+
+    with (
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch.object(key.ACCESS_DUPLICATE_KEY, "_cache", client),
+        patch.object(client, "pipeline", side_effect=slow_pipeline),
+    ):
+        if lose_detect_lease:
+            from core.errors.alarm_backends import LockError
+
+            with pytest.raises(LockError):
+                batch.inherit_access_state(
+                    "shared", "target", 101, 101, source_lock=source, additional_locks=[detect_a, detect_b]
+                )
+            assert client.get(key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key="target")) is None
+        else:
+            assert batch.inherit_access_state(
+                "shared", "target", 101, 101, source_lock=source, additional_locks=[detect_a, detect_b]
+            )
+            assert clock[0] == 100
+            assert min(detect_a.renewals, detect_b.renewals) >= 8

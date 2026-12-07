@@ -84,6 +84,7 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
 
         self.sub_task_id = sub_task_id
         self.batch_count = 1
+        self.batch_parent_token = None
         self.process_counts = {}
 
     def post_handle(self):
@@ -676,6 +677,13 @@ class AccessDataProcess(BaseAccessDataProcess):
         # 初始化批量处理
         # batch_timestamp: 批量处理时间戳，用于生成子任务ID
         self.batch_timestamp = int(time.time())
+        from alarm_backends.service.access.data import batch_state
+
+        parent_task_id = f"{self.batch_timestamp}.1"
+        self.batch_parent_token = None
+        if batch_state.tracking_required(self.strategy_group_key, self.items):
+            batch_state.register(self.strategy_group_key, parent_task_id)
+            self.batch_parent_token = batch_state.claim(self.strategy_group_key, parent_task_id)
 
         client = key.ACCESS_BATCH_DATA_KEY.client
         alarmd_v2_context = None
@@ -739,6 +747,9 @@ class AccessDataProcess(BaseAccessDataProcess):
                         "is_partial": query_is_partial,
                     }
                 compress_batch_points = base64.b64encode(gzip.compress(json.dumps(batch_payload).encode("utf-8")))
+                # Register before either Redis publication or broker dispatch; ambiguous failures stay pending.
+                if self.batch_parent_token:
+                    batch_state.register(self.strategy_group_key, sub_task_id)
                 client.set(data_key, compress_batch_points, ex=key.ACCESS_BATCH_DATA_KEY.ttl)
 
                 # 发起异步任务：将批量数据写入 Redis 后，发起异步处理任务
@@ -1325,6 +1336,14 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         exc = super().process()
 
+        self.processing_exception = exc
+        if getattr(self, "batch_parent_token", None):
+            from alarm_backends.service.access.data import batch_state
+
+            batch_state.finish(
+                self.strategy_group_key, f"{self.batch_timestamp}.1", self.batch_parent_token, success=not exc
+            )
+
         client = key.ACCESS_BATCH_DATA_RESULT_KEY.client
         result_key = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(
             strategy_group_key=self.strategy_group_key, timestamp=self.batch_timestamp
@@ -1575,6 +1594,7 @@ class AccessBatchDataProcess(AccessDataProcess):
         )
         cache_key.strategy_id = self.items[0].strategy.id
         data = client.get(cache_key)
+        self.batch_payload_loaded = bool(data)
         if data:
             # 解压数据：base64 解码 → gzip 解压 → JSON 解析
             batch_payload = json.loads(gzip.decompress(base64.b64decode(data)).decode("utf-8"))

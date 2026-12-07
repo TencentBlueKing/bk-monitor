@@ -56,9 +56,14 @@ def run_access_data(strategy_group_key, interval=60):
         - 令牌桶限流：控制任务执行频率，避免过度消耗资源
         - 快速任务优化：500ms 内的请求不计令牌消耗
     """
+    from alarm_backends.service.access.data import batch_state
+
     processor = None
     # 获取服务锁：确保同一策略组在同一时间只有一个任务在执行
-    with service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=strategy_group_key):
+    with (
+        service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=strategy_group_key),
+        batch_state.track_producer(strategy_group_key) as producer_outcome,
+    ):
         # 令牌桶限流：控制任务执行频率，避免过度消耗资源
         task_tb = TokenBucket(strategy_group_key, interval)
         if task_tb.acquire():
@@ -73,6 +78,8 @@ def run_access_data(strategy_group_key, interval=60):
                 # 释放令牌：根据拉取耗时释放令牌
                 # 令牌数量 = max([int(processor.pull_duration), 1])
                 task_tb.release(max([int(processor.pull_duration), 1]))
+
+        producer_outcome["success"] = processor is None or not getattr(processor, "processing_exception", None)
 
     if processor is not None:
         processor.run_inline_trigger()
@@ -106,8 +113,22 @@ def run_access_batch_data(strategy_group_key: str, sub_task_id: str):
     任务队列：
         celery_service_batch - 批量数据处理任务队列
     """
-    processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
-    return processor.process()
+    from alarm_backends.service.access.data import batch_state
+
+    if not batch_state.tracking_required(strategy_group_key):
+        processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
+        return processor.process()
+    token = batch_state.claim(strategy_group_key, sub_task_id)
+    if token is None:
+        return  # A completed redelivery must not reload stale group state or write legacy points.
+    success = False
+    try:
+        processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
+        result = processor.process()
+        success = getattr(processor, "batch_payload_loaded", False) is True and not processor.processing_exception
+        return result
+    finally:
+        batch_state.finish(strategy_group_key, sub_task_id, token, success)
 
 
 @app.task(ignore_result=True, queue="celery_service")

@@ -217,6 +217,7 @@ def inherit_access_state(
     *,
     source_lock=None,
     replace_unpublished=False,
+    additional_locks=(),
 ):
     """Copy under the access writer's lock; cache refresh holds it through group publication."""
     from alarm_backends.core.cache import key
@@ -228,7 +229,12 @@ def inherit_access_state(
         else service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source_group)
     )
     with guard as lock:
-        require_access_lock(lock)
+
+        def renew_locks():
+            for held in (lock, *additional_locks):
+                require_access_lock(held)
+
+        renew_locks()
         checkpoints = key.STRATEGY_CHECKPOINT_KEY.client
         source_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=source_group)
         target_checkpoint = key.STRATEGY_CHECKPOINT_KEY.get_key(strategy_group_key=target_group)
@@ -244,23 +250,26 @@ def inherit_access_state(
         # Probe only the aligned lookback window, never SCAN a shared Redis database.
         last_time = int(checkpoint)
         for timestamp in range(last_time - lookback * interval, last_time + 1, interval):
-            require_access_lock(lock)
+            renew_locks()
             source_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=source_group, dt_event_time=timestamp)
             ttl = source.ttl(source_key)
             if ttl == -2 or ttl == 0:
                 continue
             members = list(source.smembers(source_key))
+            renew_locks()
             if not members:
                 continue
             target_key = key.ACCESS_DUPLICATE_KEY.get_key(strategy_group_key=target_group, dt_event_time=timestamp)
-            pipeline = target.pipeline(transaction=False)
             for offset in range(0, len(members), 10000):
+                renew_locks()
+                pipeline = target.pipeline(transaction=False)
                 pipeline.sadd(target_key, *members[offset : offset + 10000])
-            pipeline.expire(target_key, ttl if ttl > 0 else key.ACCESS_DUPLICATE_KEY.ttl)
-            pipeline.execute()
+                pipeline.expire(target_key, ttl if ttl > 0 else key.ACCESS_DUPLICATE_KEY.ttl)
+                pipeline.execute()
+                renew_locks()
         if checkpoints.get(source_checkpoint) != checkpoint:
             raise ValueError("Drain source access tasks before moving collection state")
-        require_access_lock(lock)
+        renew_locks()
         # An unpublished target has no consumers; a failed cache publication must refresh its snapshot.
         checkpoints.set(target_checkpoint, checkpoint, ex=key.STRATEGY_CHECKPOINT_KEY.ttl, nx=not replace_unpublished)
         return True
