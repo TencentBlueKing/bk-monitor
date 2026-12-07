@@ -15,6 +15,70 @@
     padding: 0 24px 16px;
   }
 
+  /* 卡片内子 tab：事件列表 / 页面加载时序，下划线样式 */
+  .trace-context-tabs {
+    display: flex;
+    gap: 24px;
+    align-items: center;
+    padding: 0 24px;
+    border-bottom: 1px solid #e4e9f2;
+
+    .trace-context-tab {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      height: 42px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 20px;
+      color: #232529;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+
+      .icon-monitor {
+        font-size: 12px;
+      }
+
+      &:hover {
+        color: #3a84ff;
+      }
+
+      &.is-active {
+        color: #3974ff;
+        border-bottom-color: #3974ff;
+      }
+    }
+
+    /* 页面加载时序 tab 选中时展示在 tab 栏右侧的等级标识 */
+    .trace-context-rating-legend {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      margin-left: auto;
+
+      .trace-context-rating-legend-item {
+        position: relative;
+        padding-left: 12px;
+        font-family: 'PingFang SC', sans-serif;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--status-color, #313238);
+
+        &::before {
+          position: absolute;
+          top: 50%;
+          left: 0;
+          width: 8px;
+          height: 8px;
+          content: '';
+          background-color: var(--status-color, #313238);
+          border-radius: 50%;
+          transform: translateY(-50%);
+        }
+      }
+    }
+  }
+
   .trace-context-empty {
     padding: 40px 0;
   }

@@ -273,6 +273,12 @@
         color: #49576b;
         text-align: left;
         white-space: nowrap;
+
+        /** 阶段名下方点状下划线，对应设计稿 row-label 文本的 DOTTED UNDERLINE */
+        .text {
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
+        }
       }
 
       .row-duration {
@@ -357,12 +363,21 @@
       align-items: center;
 
       .milestone-tag {
+        display: inline-flex;
+        gap: 3px;
+        align-items: center;
         padding: 2px 8px;
         font-size: 12px;
         line-height: 20px;
         color: #fff;
         background-color: #7b8ba8;
         border-radius: 999px;
+
+        /** 里程碑名称下方白色点状下划线，对应设计稿该文本段的 DOTTED UNDERLINE，数值段不带 */
+        .milestone-tag-label {
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
+        }
       }
     }
   }
@@ -378,12 +393,6 @@
 
     .waterfall-head {
       background-color: #f7f9fc;
-    }
-
-    /** 阶段名下方点状下划线，对应设计稿 row-label 文本的 DOTTED UNDERLINE，complex 风格不带 */
-    .waterfall-row .row-label .text {
-      text-decoration: underline dotted 1px;
-      text-underline-offset: 2px;
     }
   }
 }

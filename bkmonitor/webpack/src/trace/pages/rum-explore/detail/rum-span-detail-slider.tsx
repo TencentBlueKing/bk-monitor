@@ -467,16 +467,11 @@ export default defineComponent({
             }}
           />
           <TimelineViewList
-            beginText={ctx.beginDateText.value}
             cardItems={ctx.cardItems.value}
-            endText={ctx.endDurationText.value}
             error={ctx.error.value}
             hasFilter={ctx.hasFilter.value}
             loading={ctx.loading.value}
-            scope={scope}
-            sort={ctx.sortOrder.value}
             spanType={isSession.value ? RumModeEnum.SESSION : spanType.value}
-            onExpandFold={ctx.handleExpandFold}
             onExpandHidden={ctx.handleExpandHiddenViews}
             onSpanClick={handleTimelineSpanClick}
             onToggleNode={ctx.handleToggleNode}
