@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import i18n from '@/platform/i18n/i18n';
 import { random } from '@/shared/lib/util';
 import { join } from '@/shared/global/utils/path';
 
@@ -64,6 +65,7 @@ const buildRequestConfig = (
   // 如果URL是外部API（如 /api/bk-user-web），直接使用，不拼接 baseURL
   // 如果URL是相对路径，拼接 baseURL
   let fullUrl: string;
+  let isInternalApi = false;
   if (url.startsWith('/api/bk-user-web')) {
     // 外部API，直接使用完整路径
     fullUrl = url;
@@ -73,6 +75,7 @@ const buildRequestConfig = (
   } else {
     // 相对路径，拼接 baseURL
     fullUrl = join(baseURL, url);
+    isInternalApi = true;
   }
 
   // 构建 headers（对应 axios 配置）
@@ -80,6 +83,10 @@ const buildRequestConfig = (
     'X-Requested-With': 'XMLHttpRequest',
     'Content-Type': 'application/json',
   };
+
+  if (isInternalApi) {
+    headers['X-Bk-Language-Code'] = i18n.getLocale();
+  }
 
   if (useApplicationStore().userMeta?.bk_tenant_id) {
     headers['X-Bk-Tenant-Id'] = useApplicationStore().userMeta?.bk_tenant_id;

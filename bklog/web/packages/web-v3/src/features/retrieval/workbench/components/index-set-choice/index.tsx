@@ -26,7 +26,17 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch, type PropType, type Ref } from 'vue';
+import {
+  computed,
+  defineComponent,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  type PropType,
+  type Ref,
+} from 'vue';
 
 import { getOsCommandLabel } from '../../../../../shared/lib/util';
 import BklogPopover from '../../../../../shared/ui/bklog-popover/index';
@@ -101,6 +111,12 @@ export default defineComponent({
   },
   emits: ['type-change', 'value-change', 'auth-request', "valueChange", "typeChange", "authRequest"],
   setup(props, { emit }) {
+    // #if MONITOR_APP === 'apm'
+    const handleIndexSetChange = inject<((bizId: number | string, indexSetId: number | string) => void) | null>(
+      'handleIndexSetChange',
+      null,
+    );
+    // #endif
     const store = useApplicationStore();
 
     const isOpened = ref(false);
@@ -175,6 +191,15 @@ export default defineComponent({
       getSelectedValues,
       values => {
         selectedValues.value = values;
+        // #if MONITOR_APP === 'apm'
+        // 监控场景下的跨业务索引集变更使用
+        if (handleIndexSetChange && selectedValues.value?.length) {
+          handleIndexSetChange(
+            Number(selectedValues.value[0].bk_biz_id),
+            Number(selectedValues.value[0].index_set_id),
+          );
+        }
+        // #endif
         if (selectedValues.value.length === 1 && window.__IS_MONITOR_APM__) {
           store.updateSpace(selectedValues.value[0]);
         }

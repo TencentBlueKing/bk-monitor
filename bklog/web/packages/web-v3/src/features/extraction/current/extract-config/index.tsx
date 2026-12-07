@@ -292,8 +292,7 @@ export default defineComponent({
         {/* 新增按钮区域 */}
         <div>
           <TButton
-            style='width: 120px; margin: 20px 0'
-            class='king-button'
+            class='extract-toolbar-button king-button'
             {...{
               directives: [
                 {

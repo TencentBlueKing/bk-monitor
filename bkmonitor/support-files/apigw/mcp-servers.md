@@ -9,7 +9,7 @@
 
 ## Server 与权限
 
-声明包含 20 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+声明包含 21 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
 `name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
@@ -19,7 +19,12 @@
 Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled` 是两层控制；本次不修改资源级鉴权设置。
 
 工具以 `resource_names` 显式列出，工具名沿用资源的 `operationId`，包括 `apm_mcp_calculate_by_range`。
-新增工具时应同时更新资源声明、对应 Server 清单及 `release.version`。`operation_mcp.yaml` 不纳入 Server 注册，
+新增工具时应同时更新资源声明、对应 Server 清单及 `release.version`。
+Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_mcp.yaml`：6 个查询工具和结果导出
+`export_active_profiling_result` 并入 `profiling-query`（导出与 `export_profile_pprof` 一样需要 `confirm`，资源级不开启个人令牌）；
+预览进程、立即采集、取消执行、执行改名和计划增删改启停共 8 个写操作工具单独放在 `profiling-collect`（前三个会在主机上执行作业，计划类会下发配置），
+使用独立的管理权限 `using_profiling_collect_mcp`（IAM 迁移 `0020_profiling_collect_mcp`），请求 Schema 必填 `confirm=true`，
+资源级不开启个人令牌；查询与导出仍使用 `using_apm_mcp`，SaaS 权限回退均为 `view_business_v2`。`operation_mcp.yaml` 不纳入 Server 注册，
 `ops_mcp.yaml` 和 `openclaw_recovering_mcp.yaml` 属于专用入口，本次不注册成通用业务 Server。
 
 ## Server 清单
@@ -29,16 +34,17 @@ Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled
 | Server 后缀 | 声明工具数 |
 | --- | ---: |
 | metadata-query | 2 |
-| metrics-query | 4 |
-| log-query | 6 |
+| metrics-query | 5 |
+| log-query | 7 |
 | log-scene-search | 4 |
 | event-query | 3 |
 | alarm | 12 |
 | alarm-handling | 18 |
 | dashboard-query | 2 |
 | dashboard-edit | 2 |
-| tracing | 11 |
-| profiling-query | 5 |
+| tracing | 12 |
+| profiling-query | 12 |
+| profiling-collect | 8 |
 | relation-query | 2 |
 | log-collector | 17 |
 | log-extract | 7 |

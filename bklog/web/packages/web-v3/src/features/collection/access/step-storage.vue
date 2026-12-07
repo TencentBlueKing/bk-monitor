@@ -1094,8 +1094,8 @@ import { ServicesInstance } from '@/platform/services';
       margin: 30px 0 20px 0;
       font-size: 14px;
       font-weight: 600;
-      color: #63656e;
-      border-bottom: 1px solid #dcdee5;
+      color: var(--bk-text-body);
+      border-bottom: 1px solid var(--bk-border-strong);
     }
 
     .capacity-assessment {
@@ -1106,7 +1106,7 @@ import { ServicesInstance } from '@/platform/services';
 
       .capacity-message {
         margin-left: 20px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .icon-angle-double-down {
@@ -1127,7 +1127,7 @@ import { ServicesInstance } from '@/platform/services';
       padding: 12px 20px;
       margin-bottom: 20px;
       background: #fafbfd;
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-radius: 2px;
 
       .illustrate-title {
@@ -1137,7 +1137,7 @@ import { ServicesInstance } from '@/platform/services';
       p {
         margin-bottom: 4px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
     }
 
@@ -1153,14 +1153,14 @@ import { ServicesInstance } from '@/platform/services';
         width: 40px;
         margin: 1px 0 0 -1px;
         margin-right: 8px;
-        color: #63656e;
+        color: var(--bk-text-body);
         text-align: center;
         background: #f2f4f8;
-        border: 1px solid #c4c6cc;
+        border: 1px solid var(--bk-border-form);
       }
 
       .right {
-        color: #63656e;
+        color: var(--bk-text-body);
       }
     }
 
@@ -1188,7 +1188,7 @@ import { ServicesInstance } from '@/platform/services';
 
     .approver {
       font-size: 12px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .operate-container {

@@ -42,7 +42,7 @@
     display: flex;
     gap: 8px;
     padding: 8px 16px;
-    background: #fff;
+    background: var(--bklog-surface);
     span { width: 72px; height: 32px; }
   }
 }

@@ -52,7 +52,7 @@
             display: block;
             width: 158px;
             font-size: 14px;
-            color: #979ba5;
+            color: var(--bk-text-caption);
             text-align: right;
         }
 
@@ -60,7 +60,7 @@
             width: 452px;
             margin-left: 24px;
             font-size: 14px;
-            color: #63656e;
+            color: var(--bk-text-body);
             overflow-wrap: break-word;
         }
     }

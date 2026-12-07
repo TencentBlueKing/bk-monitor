@@ -11,7 +11,7 @@
     flex-shrink: 0;
     font-size: 16px;
     line-height: 24px;
-    color: #313238;
+    color: var(--bk-text-strong);
   }
 
   .sync-slider-title-divider {
@@ -26,7 +26,7 @@
     overflow: hidden;
     font-size: 14px;
     line-height: 22px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -37,7 +37,7 @@
     flex-direction: column;
     gap: 16px;
     padding: 24px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
   }
 
   .sync-warning {
@@ -57,8 +57,8 @@
     gap: 4px;
     min-width: 0;
     padding: 4px 12px;
-    background: #fff;
-    border: 1px solid #dcdee5;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-strong);
     border-radius: 4px;
   }
 

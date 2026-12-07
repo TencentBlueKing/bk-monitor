@@ -640,6 +640,13 @@ class SDKPreDetectMixin:
             metrics.AIOPS_DETECT_INVALID_DIMENSION_RATE.labels(**base_labels).set(total_error_count / dimension_count)
 
         metrics.report_all()
+        try:
+            self.log_prediction_cycles(item, data_points, total_error_count)
+        except Exception:
+            logger.exception("Failed to log prediction cycles for strategy %s", item.strategy.id)
+
+    def log_prediction_cycles(self, item, data_points, failed_requests):
+        pass
 
     def fetch_pre_detect_result_point(self, data_point, **kwargs) -> DataPoint:
         """从预检测结果中获取检测输入的结果

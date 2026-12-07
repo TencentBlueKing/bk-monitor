@@ -843,7 +843,7 @@ import { ServicesInstance } from '@/platform/services';
       overflow: hidden;
 
       &.draging-move {
-        border-left-color: #3a84ff;
+        border-left-color: var(--bklog-brand-primary);
       }
     }
 
@@ -855,7 +855,7 @@ import { ServicesInstance } from '@/platform/services';
       display: inline-block;
       width: 20px;
       height: 40px;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
       cursor: col-resize;
       user-select: none;
 

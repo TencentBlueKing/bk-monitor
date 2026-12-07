@@ -82,12 +82,19 @@ export default defineComponent({
     const isError = ref(false); // 是否显示错误状态
 
     const tenantId = computed(() => store.userMeta.bk_tenant_id);
+    const enableMultiTenantMode = computed(() => !!tenantId.value);
 
-    const apiBaseUrl = resolveUserWebApiRoot({
-      nodeEnv: process.env.NODE_ENV,
-      bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
-      bkPaasApiHost: window.BK_PAAS_API_HOST,
-      pageProtocol: window.location.protocol,
+    const apiBaseUrl = computed(() => {
+      if (!enableMultiTenantMode.value) {
+        return window.BK_LOGIN_URL;
+      }
+
+      return resolveUserWebApiRoot({
+        nodeEnv: process.env.NODE_ENV,
+        bkUserWebApiUrl: window.BK_USER_WEB_API_URL,
+        bkPaasApiHost: window.BK_PAAS_API_HOST,
+        pageProtocol: window.location.protocol,
+      });
     });
 
     watch(
@@ -120,10 +127,10 @@ export default defineComponent({
         h(BkUserSelector, {
           style: props.customStyle,
           class: isError.value ? 'is-error' : '',
-          apiBaseUrl,
+          apiBaseUrl: apiBaseUrl.value,
           disabled: props.disabled,
           emptyText: t('无匹配人员'),
-          enableMultiTenantMode: !!tenantId.value,
+          enableMultiTenantMode: enableMultiTenantMode.value,
           modelValue: localValue.value,
           multiple: props.multiple,
           placeholder: props.placeholder,

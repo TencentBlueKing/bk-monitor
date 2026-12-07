@@ -495,7 +495,7 @@ import { ServicesInstance } from '@/platform/services';
       align-items: center;
 
       .download-url-text {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
 
         &:hover {
@@ -507,7 +507,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         &.is-disabled {
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
           cursor: not-allowed;
         }
       }
@@ -525,7 +525,7 @@ import { ServicesInstance } from '@/platform/services';
 
       .preview-file-filter-input {
         width: 240px;
-        background: #fff;
+        background: var(--bklog-surface);
       }
     }
   }

@@ -30,10 +30,10 @@ import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
 import { useVisibleTraceLinks } from '../../composables/use-visible-trace-links';
+import { formatUnitValue } from '../../utils';
 import { RumTimelineFilterCategoryEnum, RumTimelineSortEnum, TIMELINE_REQUEST_RESOURCE_TYPES } from '../constants';
 import { getSessionTimeline, getViewTimeline } from '../services';
 import { buildRecordMap, buildTimelineItems, buildViewVM, findSpanPath } from '../utils/timeline-transform';
-import { formatDuration } from '@/components/trace-view/utils/date';
 
 import type {
   IRumTimelineCardItemVM,
@@ -258,11 +258,11 @@ export function useTraceContext({
   const beginDateText = computed(() => {
     const startTime = timeline.value?.start_time;
     if (startTime === null || startTime === undefined) return '';
-    const startDate = dayjs.tz(Number(startTime) / 1000);
+    const startDate = dayjs.tz(startTime);
     return t('{0}月{1}日 {2}', [startDate.month() + 1, startDate.date(), t(WEEKDAY_LABELS[startDate.day()])]);
   });
 
-  /** 时间轴总耗时（微秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
+  /** 时间轴总耗时（毫秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
   const duration = computed(() => {
     const rawDuration = timeline.value?.duration;
     if (rawDuration !== null && rawDuration !== undefined) {
@@ -276,12 +276,11 @@ export function useTraceContext({
     return Number.isFinite(diff) && diff > 0 ? diff : 0;
   });
 
-  const durationText = computed(() => (duration.value ? formatDuration(duration.value, '', 2, 'us') : ''));
+  const durationText = computed(() => (duration.value ? formatUnitValue(duration.value, 'ms') : ''));
 
-  /** 时间轴总时长：仅已结束（有 end_time）时展示结束横幅 */
+  /** 时间轴总时长：仅 status 为 ended 时展示结束横幅，active / expired 也会返回观测截止时间 */
   const endDurationText = computed(() => {
-    const endTime = timeline.value?.end_time;
-    if (endTime === null || endTime === undefined) return '';
+    if (timeline.value?.status !== 'ended') return '';
     return durationText.value;
   });
 

@@ -1,12 +1,14 @@
 """入口身份隔离及宿主流式统计回归，不调用业务服务。"""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from django.test import override_settings
 
-from ai_agent.services.hermes_executor import HermesChatExecutor, create_chat_completion
+from ai_agent.services.hermes_executor import HermesChatExecutor
 from ai_agent.services.metrics_reporter import EnhancedStreamingResponseWrapper, StreamingMetricsTracker
 
 
@@ -50,14 +52,8 @@ def test_response_close_before_iteration_releases_prepared_sdk():
     agent.stream.assert_not_called()
 
 
-def test_entrypoint_does_not_reuse_another_users_mcp_headers(monkeypatch):
-    from ai_agent.core import custom_config_manager
-    from ai_agent.services import hermes_executor
-
-    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
-    current_user = ["alice"]
-    monkeypatch.setattr(custom_config_manager, "get_local_request", lambda: current_user[0])
-    monkeypatch.setattr(custom_config_manager, "_get_mcp_auth_info", lambda user: {"access_token": f"token-{user}"})
+@pytest.fixture
+def agent_client():
     source = {
         "agent_name": "Synthetic agent",
         "prompt_setting": {
@@ -73,30 +69,95 @@ def test_entrypoint_does_not_reuse_another_users_mcp_headers(monkeypatch):
     client = Mock()
     client.retrieve_agent_config.side_effect = lambda code: deepcopy(source)
     client.get_chat_session_context.side_effect = lambda code: [{"role": "user", "content": "查看 CPU"}]
-    interface = SimpleNamespace(api_client=client, retrieve_chat_session=Mock(return_value={"data": {}}))
+    return client
+
+
+@pytest.mark.parametrize("backend", ["aidev", "hermes"])
+def test_entrypoint_matches_mcp_token_and_tenant_to_current_user(monkeypatch, backend, agent_client):
+    from ai_agent.core import aidev_interface, custom_config_manager
+    from ai_agent.services import hermes_executor
+
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="tenant-a"))
+    monkeypatch.setattr(custom_config_manager, "get_local_request", lambda: request)
+    monkeypatch.setattr(custom_config_manager, "ENV_MODE", "open")
+    create_token = Mock(
+        side_effect=lambda request: {"access_token": f"token-{request.user.username}-{request.user.tenant_id}"}
+    )
+    monkeypatch.setattr(custom_config_manager, "_create_access_token_open", create_token)
+    interface = aidev_interface.AIDevInterface.__new__(aidev_interface.AIDevInterface)
+    interface.api_client = agent_client
+    interface.retrieve_chat_session = Mock(return_value={"data": {}})
     captured = []
 
+    def capture(config_manager):
+        config = config_manager.get_config("agent", agent_client)
+        captured.append(config.mcp_server_config["synthetic-metadata"]["headers"])
+
     def invoke(executor):
-        config = executor.config_manager.get_config("agent", executor.interface.api_client)
-        captured.append(config.mcp_server_config["synthetic-metadata"]["headers"]["X-Bkapi-Authorization"])
+        capture(executor.config_manager)
         return {"ok": True}
 
+    def build_agent(**kwargs):
+        capture(kwargs["config_manager_class"])
+        return SimpleNamespace(execute=lambda _: {"ok": True})
+
     monkeypatch.setattr(HermesChatExecutor, "execute_invoke", invoke)
-    for user in ("alice", "bob"):
-        current_user[0] = user
-        result = create_chat_completion(
-            interface,
-            session_code="session",
-            execute_kwargs={"stream": False},
-            agent_code="agent",
-            username=user,
-            temperature=0.3,
-            switch_agent_by_scene=False,
-        )
-        assert result == {"ok": True}
-    assert "token-alice" in captured[0] and "token-bob" not in captured[0]
-    assert "token-bob" in captured[1] and "token-alice" not in captured[1]
-    assert client.retrieve_agent_config.call_count == 2
+    monkeypatch.setattr(aidev_interface.AgentInstanceFactory, "build_agent", build_agent)
+    monkeypatch.setattr(aidev_interface, "get_langfuse_callback", lambda: None)
+    identities = [("alice", "tenant-a"), ("alice", "tenant-b"), ("bob", "tenant-a"), ("alice", "tenant-a")]
+    with override_settings(AI_AGENT_BACKEND=backend, ENABLE_MULTI_TENANT_MODE=True):
+        for username, tenant_id in identities:
+            request.user.username = username
+            request.user.tenant_id = tenant_id
+            result = interface.create_chat_completion(
+                session_code="session",
+                execute_kwargs={"stream": False},
+                agent_code="agent",
+                username=request.user.username,
+            )
+            assert result == {"ok": True}
+            assert captured[-1]["X-Bk-Tenant-Id"] == tenant_id
+            assert json.loads(captured[-1]["X-Bkapi-Authorization"]) == {"access_token": f"token-{username}-{tenant_id}"}
+    assert agent_client.retrieve_agent_config.call_count == 4
+    assert create_token.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("username", "tenant_id", "expected_error"),
+    [("alice", "", "缺少租户 ID"), ("", "tenant-a", "无法识别 MCP 调用用户")],
+)
+def test_mcp_skips_token_acquisition_when_identity_is_incomplete(
+    monkeypatch, agent_client, username, tenant_id, expected_error
+):
+    from ai_agent.core import custom_config_manager
+
+    request = SimpleNamespace(user=SimpleNamespace(username=username, tenant_id=tenant_id), COOKIES={}, session={})
+    monkeypatch.setattr(custom_config_manager, "get_local_request", lambda: request)
+    monkeypatch.setattr(custom_config_manager, "ENV_MODE", "open")
+    create_token = Mock()
+    monkeypatch.setattr(custom_config_manager, "_create_access_token_open", create_token)
+
+    with override_settings(ENABLE_MULTI_TENANT_MODE=True), pytest.raises(ValueError, match=expected_error):
+        custom_config_manager.CustomConfigManager.for_request().get_config("agent", agent_client)
+    create_token.assert_not_called()
+
+
+def test_mcp_sends_default_tenant_when_single_tenant_user_has_no_tenant(monkeypatch, agent_client):
+    from ai_agent.core import custom_config_manager
+
+    request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id=""))
+    monkeypatch.setattr(custom_config_manager, "get_local_request", lambda: request)
+    monkeypatch.setattr(custom_config_manager, "ENV_MODE", "open")
+    create_token = Mock(return_value={"access_token": "token-default"})
+    monkeypatch.setattr(custom_config_manager, "_create_access_token_open", create_token)
+
+    with override_settings(ENABLE_MULTI_TENANT_MODE=False):
+        config = custom_config_manager.CustomConfigManager.for_request().get_config("agent", agent_client)
+    headers = config.mcp_server_config["synthetic-metadata"]["headers"]
+    assert headers["X-Bk-Tenant-Id"] == "default"
+    assert json.loads(headers["X-Bkapi-Authorization"]) == {"access_token": "token-default"}
+    create_token.assert_called_once_with(request)
 
 
 def test_runtime_absence_is_explicit(monkeypatch):

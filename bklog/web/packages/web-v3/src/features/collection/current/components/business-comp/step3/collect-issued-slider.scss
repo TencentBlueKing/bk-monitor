@@ -23,7 +23,7 @@
             border: 1px solid #F8B4B4;
             font-size: 12px;
             padding: 0 8px;
-            color: #4D4F56;
+            color: var(--bk-text-body);
             .alert-icon {
                color: #EA3636; 
                font-size: 14px;
@@ -105,7 +105,7 @@
                     border-radius: 2px;
                     cursor: pointer;
                     position: relative;
-                    color: #4D4F56;
+                    color: var(--bk-text-body);
 
                     &::after {
                         content: '';
@@ -126,8 +126,8 @@
                     }
 
                     &.active {
-                        background: #fff;
-                        color: #3A84FF;
+                        background: var(--bklog-surface);
+                        color: var(--bklog-brand-primary);
 
                         &::after {
                             display: none;
@@ -136,7 +136,7 @@
 
                     &.disabled {
                         cursor: not-allowed;
-                        color: #979BA5;
+                        color: var(--bk-text-caption);
                     }
                 }
             }
@@ -159,7 +159,7 @@
                     font-size: 12px;
                     cursor: pointer;
                     background: #f0f1f5;
-                    border: 1px solid #dcdee5;
+                    border: 1px solid var(--bk-border-strong);
                     border-bottom: none;
 
                     > span {
@@ -170,7 +170,7 @@
 
                         &:nth-child(2) {
                             font-weight: 700;
-                            color: #63656e;
+                            color: var(--bk-text-body);
                         }
                     }
 
@@ -180,7 +180,7 @@
                     }
 
                     &.close-table {
-                        border-bottom: 1px solid #dcdee5;
+                        border-bottom: 1px solid var(--bk-border-strong);
 
                         .icon-down-shape {
                             transform: rotateZ(-90deg) translateX(1px);
@@ -200,7 +200,7 @@
                 }
 
                 .container-retry-link {
-                    color: #3a84ff;
+                    color: var(--bklog-brand-primary);
                 }
             }
         }

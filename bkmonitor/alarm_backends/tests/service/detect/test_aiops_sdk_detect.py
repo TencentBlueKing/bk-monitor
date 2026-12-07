@@ -1,4 +1,5 @@
 import copy
+from types import SimpleNamespace
 from unittest import TestCase, mock
 
 import pytest
@@ -128,3 +129,88 @@ class TestAIOpsSDKDetect(TestCase):
                 assert anomaly_result[0].anomaly_message == (
                     "avg(测试指标)智能模型检测到异常, 异常类型: 上升异常, 异常分值: 0.5, 前一时刻值90%, 当前值99%"
                 )
+
+
+@pytest.fixture
+def predict_batch(monkeypatch, settings):
+    item = copy.deepcopy(mocked_item)
+    item.strategy = SimpleNamespace(id=101, name="cycle log test", bk_biz_id=2)
+    strategy_id = str(item.strategy.id)
+    settings.AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {strategy_id}
+    settings.AIOPS_SDK_PREDICT_CONCURRENCY = 1
+    item.query_configs[0].update(intelligent_detect={"use_sdk": True, "status": "ready"}, agg_interval=60)
+    engine = IntelligentDetect(config={"args": {}, "plan_id": 1}, extra_config={"service_name": "strict_mode"})
+    logger = mock.Mock()
+    monkeypatch.setattr("alarm_backends.service.detect.strategy.intelligent_detect.logger", logger)
+    monkeypatch.setattr("alarm_backends.service.detect.strategy.metrics", mock.Mock())
+
+    def run(points, reply):
+        logger.reset_mock()
+        records = [
+            DataPoint(
+                {"record_id": f"{dim}.{ts}", "value": 1, "time": ts, "dimensions": {"mocked": dim}},
+                item,
+            )
+            for dim, ts in points
+        ]
+        monkeypatch.setattr(engine, "PREDICT_FUNC", reply)
+        engine.pre_detect(records)
+        messages = [call.args[0] % call.args[1:] for call in logger.info.call_args_list]
+        return [dict(field.split("=", 1) for field in line.split()[1:]) for line in messages]
+
+    return run
+
+
+def predict_normal(data, **kwargs):
+    return [dict(point, is_anomaly=0) for point in data]
+
+
+def test_prediction_log_backfill_and_retry(predict_batch):
+    first, second = predict_batch([("a", 60), ("a", 120)], predict_normal)
+    (retry,) = predict_batch([("a", 120)], predict_normal)
+    assert first["batch_id"] == second["batch_id"] != retry["batch_id"]
+    assert first["input_timestamp_ms"] == "60000"
+    assert second["input_timestamp_ms"] == retry["input_timestamp_ms"] == "120000"
+    assert second["interval_s"] == "60"
+    assert second["observed_at_ms"] == first["observed_at_ms"]
+    assert int(second["observed_at_ms"]) > int(second["input_timestamp_ms"])
+    assert first["item_id"] == retry["item_id"]
+    assert second["grey_to_bkfara"] == "False"
+    assert second["service_name"] == "strict_mode"
+    assert all(r["matched_points"] == r["input_points"] == "1" for r in (first, second, retry))
+
+
+def test_prediction_log_partial_and_failed_dimensions(predict_batch):
+    def partial(data, dimensions, **kwargs):
+        if dimensions["mocked"] == "failed":
+            raise TimeoutError("simulated")
+        return [dict(data[0], is_anomaly=0)]
+
+    first, second = predict_batch([("a", 60), ("a", 120), ("failed", 60)], partial)
+    assert (first["input_points"], first["matched_points"], first["batch_failed_requests"]) == ("2", "1", "1")
+    assert (second["input_points"], second["matched_points"], second["batch_failed_requests"]) == ("1", "0", "1")
+
+
+@pytest.mark.parametrize("override", [{"timestamp": 120000}, {"__index__": "unexpected"}, {"is_anomaly": None}])
+def test_prediction_log_ignores_unmatched_output(predict_batch, override):
+    def mismatch(data, **kwargs):
+        return [dict(predict_normal(data)[0], **override)]
+
+    (row,) = predict_batch([("a", 60)], mismatch)
+    assert row["matched_points"] == "0"
+
+
+def test_prediction_log_disabled(predict_batch, settings):
+    settings.AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = set()
+    predict = mock.Mock(side_effect=predict_normal)
+    assert predict_batch([("a", 60)], predict) == []
+    predict.assert_called_once()
+
+
+def test_prediction_log_error_preserves_detection(predict_batch, monkeypatch):
+    failing_log = mock.Mock(side_effect=RuntimeError("logging unavailable"))
+    monkeypatch.setattr(IntelligentDetect, "log_prediction_cycles", failing_log)
+    predict = mock.Mock(side_effect=predict_normal)
+    assert predict_batch([("a", 60)], predict) == []
+    predict.assert_called_once()
+    failing_log.assert_called_once()

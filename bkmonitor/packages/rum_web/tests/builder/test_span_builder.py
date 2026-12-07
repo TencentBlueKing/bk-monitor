@@ -1065,7 +1065,9 @@ def test_session_overview_without_end_uses_navigation_order(flatten):
     from bkmonitor.data_source.format import flatten_dict_data
 
     main = _span("session", {"session.phase": "start"})
-    enter = _span("view", {"view.started_at": 100, "view.url_template": "/enter"}, start_time=500000)
+    enter = _span(
+        "view", {"view.started_at": 100, "view.url_template": "/enter"}, start_time=500000, end_time=REPORT_TIME + 1000
+    )
     exit_view = _span("view", {"view.started_at": 200, "view.url_template": "/exit"}, start_time=300000)
     related = [enter, exit_view]
     if flatten:

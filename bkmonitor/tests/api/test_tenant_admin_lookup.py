@@ -176,3 +176,26 @@ def test_query_sync_outbound_identity(
         assert lookup.call_args.kwargs["params"] == {"lookup_field": "login_name", "lookups": "query-service-login"}
     else:
         lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("login,expected", [(None, "admin"), ("  ", "admin"), ("metric-login", "metric-user")])
+def test_statistics_collector_identity(settings, mocker, monkeypatch, login, expected):
+    from bkmonitor.utils.local import local
+    from bkmonitor.utils.user import _single_tenant_admin_username
+    from core.statistics import metric
+
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    settings.BK_ADMIN_USERNAME = login
+    _single_tenant_admin_username.cache_clear()
+    lookup = mocker.patch("bkmonitor.utils.user._lookup_admin_username", return_value="metric-user")
+    monkeypatch.setattr(local, "username", None, raising=False)
+    monkeypatch.setattr(local, "current_request", None, raising=False)
+    mocker.patch.object(metric, "Metric")
+    mocker.patch.object(metric.MC, "register")
+
+    @metric.register(documentation="test statistic")
+    def collect(_self, metric):
+        assert local.username == expected
+
+    collect(None)
+    assert lookup.call_count == int(expected == "metric-user")

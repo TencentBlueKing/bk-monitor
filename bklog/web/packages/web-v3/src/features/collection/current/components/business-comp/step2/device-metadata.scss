@@ -1,8 +1,12 @@
 .device-metadata-main {
     width: 100%;
     .switcher-container {
+        display: flex;
+        align-items: center;
+        min-height: var(--bklog-control-size-medium);
         margin-bottom: 8px;
         .info-tips-box {
+            margin-top: 0;
             margin-left: 12px;
         }
     }
@@ -24,13 +28,13 @@
                 width: calc(100% - 62px);
             }
             .icons {
-                color: #979BA5;
+                color: var(--bk-text-caption);
                 font-size: 18px;
                 margin-left: 8px;
                 cursor: pointer;
                 &.disabled {
                     cursor: not-allowed;
-                    color: #c4c6cc;
+                    color: var(--bk-text-disabled);
                 }
             }
             .symbol {

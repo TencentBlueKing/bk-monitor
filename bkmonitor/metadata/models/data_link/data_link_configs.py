@@ -22,7 +22,7 @@ from bkmonitor.utils.tenant import get_tenant_datalink_biz_id
 from core.drf_resource import api
 from metadata.models.data_link import constants, utils
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR, DataLinkKind
-from metadata.models.space.constants import LOG_EVENT_ETL_CONFIGS
+from metadata.models.space.constants import LOG_EVENT_ETL_CONFIGS, UPTIMECHECK_V4_ETL_CONFIGS
 
 logger = logging.getLogger("metadata")
 
@@ -44,6 +44,7 @@ class DataLinkResourceConfigBase(models.Model):
         (DataLinkKind.VMSTORAGEBINDING.value, "存储配置"),
         (DataLinkKind.SURREALDBBINDING.value, "SurrealDB绑定"),
         (DataLinkKind.DATABUS.value, "清洗任务"),
+        (DataLinkKind.FLOW.value, "计算流程"),
         (DataLinkKind.SINK.value, "清洗配置"),
         (DataLinkKind.CONDITIONALSINK.value, "过滤条件"),
         (DataLinkKind.BASEREPORTSINK.value, "基础采集清洗配置"),
@@ -127,7 +128,9 @@ class DataIdConfig(DataLinkResourceConfigBase):
     def compose_predefined_config(self, data_source: "DataSource") -> dict[str, Any]:
         """按监控已有的 Data ID、Kafka 通道和 topic 注册 DataId。"""
         config = self.compose_config(
-            event_type="log" if data_source.etl_config in LOG_EVENT_ETL_CONFIGS else "metric",
+            event_type="log"
+            if data_source.etl_config in LOG_EVENT_ETL_CONFIGS or data_source.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
+            else "metric",
             alias=data_source.data_name,
         )
         channel = {"kind": "KafkaChannel", "namespace": self.namespace, "name": data_source.mq_cluster.cluster_name}
@@ -237,6 +240,20 @@ class ResultTableConfig(DataLinkResourceConfigBase):
             render_params=render_params,
             err_msg_prefix="compose bkdata es table_id config",
         )
+
+
+class FlowConfig(DataLinkResourceConfigBase):
+    """BKBase Flow 的归属和可检索的输入输出，完整声明通过 component_config 读取。"""
+
+    kind = DataLinkKind.FLOW.value
+    alias = models.CharField("Flow 别名", max_length=100, blank=True, default="")
+    input_result_tables = models.JSONField("输入 BKBase 结果表引用", default=list, blank=True)
+    output_table_ids = models.JSONField("计算节点输出的 BKBase 结果表 ID", default=list, blank=True)
+
+    class Meta:
+        verbose_name = "Flow配置"
+        verbose_name_plural = verbose_name
+        unique_together = (("bk_tenant_id", "namespace", "name"),)
 
 
 class ChannelBindingConfig(DataLinkResourceConfigBase):
@@ -1874,6 +1891,7 @@ COMPONENT_CLASS_MAP: dict[str, type[DataLinkResourceConfigBase]] = {
     DataLinkKind.DORISBINDING.value: DorisStorageBindingConfig,
     DataLinkKind.SURREALDBBINDING.value: SurrealDBBindingConfig,
     DataLinkKind.DATABUS.value: DataBusConfig,
+    DataLinkKind.FLOW.value: FlowConfig,
     DataLinkKind.CONDITIONALSINK.value: ConditionalSinkConfig,
     DataLinkKind.BASEREPORTSINK.value: BasereportSinkConfig,
     DataLinkKind.LOGCLUSTERINGSINK.value: LogClusteringSinkConfig,

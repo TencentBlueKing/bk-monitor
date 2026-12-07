@@ -7,7 +7,7 @@
     }
     .config-title {
         display: inline-block;
-        color: #4d4f56;
+        color: var(--bk-text-body);
         font-size: 12px;
         padding-right: 22px;
         position: relative;
@@ -32,7 +32,7 @@
     }
     .config-link {
         cursor: pointer;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         font-size: 12px;
         margin-right: 12px;
         position: relative;

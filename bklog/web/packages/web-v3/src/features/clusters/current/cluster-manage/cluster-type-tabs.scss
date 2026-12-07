@@ -1,55 +1,55 @@
 .cluster-type-tabs {
   display: inline-flex;
-  margin-bottom: 16px;
-  border-radius: 2px;
+  margin-bottom: var(--bklog-space-16);
+  border-radius: var(--bklog-standard-control-radius);
   overflow: hidden;
 
   .tab-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 32px;
-    padding: 0 16px;
-    font-size: 14px;
-    line-height: 32px;
+    height: var(--bklog-control-size-medium);
+    padding: 0 var(--bklog-space-16);
+    font-size: var(--bklog-font-action);
+    line-height: var(--bklog-control-size-medium);
     cursor: pointer;
-    border: 1px solid #3a84ff;
+    border: var(--bklog-border-width) solid var(--bklog-brand-primary);
     transition: all 0.15s;
     user-select: none;
 
     &:first-child {
-      border-radius: 2px 0 0 2px;
+      border-radius: var(--bklog-standard-control-radius) 0 0 var(--bklog-standard-control-radius);
     }
 
     &:last-child {
-      border-radius: 0 2px 2px 0;
+      border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
     }
 
     &.active {
-      color: #fff;
-      background-color: #3a84ff;
-      border-color: #3a84ff;
+      color: var(--bk-text-reverse);
+      background-color: var(--bklog-brand-primary);
+      border-color: var(--bklog-brand-primary);
       z-index: var(--bklog-z-base);
     }
 
     &:not(.active) {
-      color: #3a84ff;
-      background-color: #fff;
-      border-color: #3a84ff;
+      color: var(--bklog-brand-primary);
+      background-color: var(--bklog-surface);
+      border-color: var(--bklog-brand-primary);
 
       &:hover {
-        background-color: #e1ecff;
+        background-color: var(--bklog-brand-tint);
       }
     }
 
     &.disabled {
-      color: #c4c6cc;
-      background-color: #fafbfd;
-      border-color: #dcdee5;
+      color: var(--bk-text-disabled);
+      background-color: var(--bk-bg-weak);
+      border-color: var(--bk-border-strong);
       cursor: not-allowed;
 
       &:hover {
-        background-color: #fafbfd;
+        background-color: var(--bk-bg-weak);
       }
     }
   }

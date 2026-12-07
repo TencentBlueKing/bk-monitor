@@ -14,11 +14,12 @@ clean:
 
 .PHONY: npm-install
 npm-install:
-	cd ${WEBPACK_DIR}  && npm i
+	$(MAKE) -C "${WEBPACK_DIR}" deps
 
 .PHONY: webpack-build
 webpack-build:
-	cd ${WEBPACK_DIR} && pnpm i && npm run build
+	$(MAKE) -C "${WEBPACK_DIR}" setup-pnpm
+	cd "${WEBPACK_DIR}" && pnpm install --frozen-lockfile && pnpm run build
 
 .PHONY: webpack-package
 webpack-package:

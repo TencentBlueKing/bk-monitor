@@ -65,6 +65,7 @@ import {
   useRumActiveRow,
   useRumColumnConfig,
   useRumDetailDrawer,
+  useRumDisplayPreferences,
   useRumEventsDrawer,
   useRumFavorite,
   useRumFieldValues,
@@ -89,6 +90,7 @@ import EmptyStatus from '@/components/empty-status/empty-status';
 import type { TimeRangeType } from '../../components/time-range/utils';
 import type { ConditionChangeEvent } from '../trace-explore/typing';
 import type { IRumEventsTarget } from './composables/use-rum-events-drawer';
+import type { RumEllipsisModeType } from './constants';
 import type {
   IRumApplication,
   IRumColumnLayoutPreset,
@@ -149,7 +151,11 @@ export default defineComponent({
 
     const viewConfigCtx = useRumViewConfig(computed(() => !applicationLoading.value && !applicationError.value));
     const spanTypeCtx = useRumSpanType(viewConfigCtx.viewConfig);
-    const queryCtx = useRumQuery({ extraFilters: spanTypeCtx.spanTypeFilters });
+    const displayPreferences = useRumDisplayPreferences(route.query.ellipsisMode);
+    const queryCtx = useRumQuery({
+      extraFilters: spanTypeCtx.spanTypeFilters,
+      ellipsisMode: displayPreferences.ellipsisMode,
+    });
     // 先恢复 URL，再初始化依赖应用的配置，避免沿用上一次进入页面的应用。
     queryCtx.initFromUrl();
     const tableCtx = useRumTableData(
@@ -380,6 +386,15 @@ export default defineComponent({
         }),
       ]);
     }
+
+    /**
+     * @description 应用用户选中的省略方式并同步到 URL，便于刷新和分享时恢复展示。
+     * @param value 用户选中的省略方式
+     */
+    const handleEllipsisModeChange = (value: RumEllipsisModeType) => {
+      displayPreferences.changeEllipsisMode(value);
+      queryCtx.setUrlParams();
+    };
 
     function residentKeysCacheId(mode: RumModeType = store.mode) {
       return `${mode}\0${store.appName}`;
@@ -617,20 +632,22 @@ export default defineComponent({
       /** 范围值；切视角时 viewConfig 可能异步清空，字段缺失按普通等值条件处理 */
       const isRangeValue =
         (field?.field_display_type === 'duration' && field?.field_unit !== 'vital') || field?.field_unit === 'bytes';
-      const matched = value.match(/^(-?\d+)-(-?\d+)$/);
+      const matched = value.match(/^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/);
+      /** 统计图表的区间条件（耗时 / 数值分布柱子都是 between） */
+      const isRangeCondition = (isRangeValue || operator === 'between') && matched;
       if (queryCtx.filterMode.value === EMode.ui) {
         queryCtx.addCondition(
           {
             key,
             operator,
-            value: isRangeValue && matched ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
+            value: isRangeCondition ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
           },
           isFromDimensionFilterPanel
         );
         return;
       }
       let endStr = `${operator === EMethod.eq ? '' : 'NOT '}${key} : "${value || ''}"`;
-      if (isRangeValue && matched) {
+      if (isRangeCondition) {
         endStr = `${key} : [${matched[1]} TO ${matched[2] || matched[1]}]`;
       }
       // 语句里已有完全相同的条件时忽略本次添加，避免重复检索；
@@ -844,6 +861,7 @@ export default defineComponent({
       columnConfig,
       detailDrawer,
       detailFields,
+      displayPreferences,
       retrievalFieldNames,
       emptyType,
       layoutPreset,
@@ -855,6 +873,7 @@ export default defineComponent({
       isCollapsed,
       isSpanMode,
       queryCtx,
+      handleEllipsisModeChange,
       residentSettingOnlyId,
       resetSignal,
       showTrendRestore,
@@ -887,15 +906,24 @@ export default defineComponent({
     };
   },
   render() {
-    const { activeRowCtx, detailDrawer, eventsDrawerCtx, favoriteCtx, queryCtx, spanTypeCtx, tableCtx, viewConfigCtx } =
-      this;
+    const {
+      activeRowCtx,
+      detailDrawer,
+      displayPreferences,
+      eventsDrawerCtx,
+      favoriteCtx,
+      queryCtx,
+      spanTypeCtx,
+      tableCtx,
+      viewConfigCtx,
+    } = this;
     /** 抽屉的目标行：渲染期取一次快照，既决定是否挂载抽屉，也作为 row 传入 */
     const eventsRow = eventsDrawerCtx.row.value;
     /** 省略方式控件：span 视角挂在类型筛选右侧，其他视角挂在趋势图汇聚周期右侧 */
     const ellipsisModeNode = () => (
       <RumEllipsisMode
-        value={queryCtx.ellipsisMode.value}
-        onChange={queryCtx.ellipsisModeChange}
+        value={displayPreferences.ellipsisMode.value}
+        onChange={this.handleEllipsisModeChange}
       />
     );
 
@@ -945,6 +973,9 @@ export default defineComponent({
             ) : (
               <RetrievalFilter
                 key={`__${this.store.timezone}__`}
+                residentSettingTransferDisabledReason={this.t(
+                  '当前类型使用预设筛选字段，切换到「全部」后可自定义筛选字段'
+                )}
                 changeWhereFormatter={traceWhereChangeFormatter}
                 commonWhere={queryCtx.commonWhere.value}
                 copyLoading={queryCtx.generateQueryStringLoading.value}
@@ -1028,7 +1059,9 @@ export default defineComponent({
                           <RumTrendChart
                             v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
                             commonParams={queryCtx.commonParams.value}
+                            expanded={displayPreferences.trendExpanded.value}
                             showRestore={this.showTrendRestore}
+                            onCollapseChange={displayPreferences.changeTrendExpanded}
                             onDataZoomChange={this.handleTrendDataZoomChange}
                             onRestore={this.handleTrendRestore}
                           />
@@ -1064,7 +1097,7 @@ export default defineComponent({
                                   data={tableCtx.tableData.value}
                                   defaultFieldKeys={this.columnConfig.defaultDisplayFields.value}
                                   displayableFields={this.columnConfig.displayableFields.value}
-                                  ellipsisMode={queryCtx.ellipsisMode.value}
+                                  ellipsisMode={displayPreferences.ellipsisMode.value}
                                   emptyType={this.emptyType}
                                   fieldMap={this.columnConfig.fieldMap.value}
                                   fixedDisplayList={this.layoutPreset.leftFixedColumns}

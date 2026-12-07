@@ -67,6 +67,7 @@ export interface QueryListRequestParams {
   page_size?: number;
 }
 export interface QueryTemplateListItem {
+  bk_biz_id: number;
   create_time: string;
   create_user: string;
   description: string;

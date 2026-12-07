@@ -24,14 +24,11 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
-
 import { defineComponent } from 'vue';
 
 import BklogPopover from '@/shared/ui/bklog-popover/index';
+import BklogConfirmPopover from '@/shared/ui/confirm-popover';
 import useLocale from '@/shared/composables/use-locale';
-
-import './delete-confirm-popover.scss';
 
 interface PopoverRef {
   hide: () => void;
@@ -60,36 +57,17 @@ export default defineComponent({
     };
 
     const renderContent = () => (
-      <div class='delete-confirm-popover-content'>
-        <div class='delete-confirm-popover-icon'>
-          <i class='bklog-icon bklog-alert-2' />
-        </div>
-        <div class='delete-confirm-popover-main'>
-          <div class='delete-confirm-popover-title'>{t('确定删除该清洗模板？')}</div>
-          <div class='delete-confirm-popover-row'>
-            <span class='row-label'>{t('模板名称：')}</span>
-            <span class='row-value'>{props.templateName}</span>
-          </div>
-          <div class='delete-confirm-popover-desc'>
-            {t('删除模板后，原来关联的采集项，将实例化为手动配置的清洗规则。')}
-          </div>
-          <div class='delete-confirm-popover-footer'>
-            <TButton
-              theme='danger'
-              size='small'
-              onClick={handleConfirm}
-            >
-              {t('删除')}
-            </TButton>
-            <TButton theme="default"
-              size='small'
-              onClick={handleCancel}
-            >
-              {t('取消')}
-            </TButton>
-          </div>
-        </div>
-      </div>
+      <BklogConfirmPopover
+        theme='danger'
+        title={t('确定删除该清洗模板？')}
+        nameLabel={t('模板名称：')}
+        name={props.templateName}
+        description={t('删除模板后，原来关联的采集项，将实例化为手动配置的清洗规则。')}
+        confirmText={t('删除')}
+        cancelText={t('取消')}
+        onConfirm={handleConfirm}
+        onCancel={handleCancel}
+      />
     );
 
     return () => (

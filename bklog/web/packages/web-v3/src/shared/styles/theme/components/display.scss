@@ -1728,6 +1728,11 @@
     --bklog-table-fixed-shadow-direction: to left;
   }
 
+  // Resizable header th has a 1px transparent right border; ::after is relative to the padding box so the freeze shadow sits 1px left of the body cell.
+  .t-table--column-resizable .t-table__header .t-table__cell--fixed-left-last::after {
+    right: calc(-1 * var(--bklog-border-width));
+  }
+
   // A missing row key makes TDesign mark every row with t-table__row--hover. That class is not the body color.
   .t-table > .t-table__content > table > .t-table__body {
     > tr:not(.t-table__row--active, .t-table__expanded-row, .t-table__row--full).t-table__row--hover:not(:hover) {

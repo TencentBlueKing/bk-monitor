@@ -150,7 +150,7 @@
           >
             <template #default="props">
               <index-set-label-select
-                :label.sync="props.row.tags"
+                v-model:label="props.row.tags"
                 :row-data="props.row"
                 :select-label-list="selectLabelList"
                 @refresh-label-list="initLabelSelectList"
@@ -685,7 +685,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         .bk-dropdown-list a.text-disabled:hover {
-          color: #c4c6cc;
+          color: var(--bk-text-disabled);
           cursor: not-allowed;
         }
       }
@@ -721,7 +721,7 @@ import { ServicesInstance } from '@/platform/services';
 
     &::before {
       /* stylelint-disable-next-line declaration-no-important */
-      background: #fff !important;
+      background: var(--bklog-surface) !important;
     }
   }
 
@@ -740,7 +740,7 @@ import { ServicesInstance } from '@/platform/services';
       cursor: pointer;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         background-color: #eaf3ff;
       }
     }
@@ -749,11 +749,11 @@ import { ServicesInstance } from '@/platform/services';
       display: inline-block;
       width: 100%;
       height: 100%;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .text-disabled {
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
 
       &:hover {
         cursor: not-allowed;

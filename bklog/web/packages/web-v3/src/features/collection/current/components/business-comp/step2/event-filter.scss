@@ -14,13 +14,13 @@
         }
         .item-tool {
            .icons {
-                color: #979BA5;
+                color: var(--bk-text-caption);
                 font-size: 18px;
                 cursor: pointer;
                 margin-left: 10px;
            } 
            .disabled {
-                color: #dcdee5;
+                color: var(--bk-border-strong);
                 cursor: not-allowed;
            }
         }

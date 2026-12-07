@@ -18,8 +18,8 @@
         .active {
             position: relative;
             font-weight: 700;
-            color: #3A84FF;
-            background: #FFFFFF;
+            color: var(--bklog-brand-primary);
+            background: var(--bklog-surface);
             box-shadow: 0 0 2px 0 #0000001f;
 
             &::after {
@@ -29,11 +29,11 @@
                 left: 0;
                 height: 2px;
                 content: '';
-                background: #FFFFFF;
+                background: var(--bklog-surface);
             }
 
             .tab-item-num {
-                color: #3A84FF;
+                color: var(--bklog-brand-primary);
                 background: #E1ECFF;
             }
         }
@@ -46,15 +46,15 @@
             font-family: Arial, Helvetica, sans-serif;
             font-size: 12px;
             line-height: 16px;
-            color: #979BA5;
-            background: #FFFFFF;
+            color: var(--bk-text-caption);
+            background: var(--bklog-surface);
             border-radius: 8px;
         }
     }
 
     .client-log-container{
         padding: 16px 16px 0;
-        background: #FFFFFF;
+        background: var(--bklog-surface);
         border-radius: 2px;
         box-shadow: 0 2px 4px 0 #1919290d;
 
@@ -93,13 +93,13 @@
     .exception-wrap-item {
         span {
             font-size: 24px;
-            color: #63656e;
+            color: var(--bk-text-body);
         }
 
         .text-subtitle {
             margin-top: 14px;
             font-size: 14px;
-            color: #979ba5;
+            color: var(--bk-text-caption);
             text-align: center;
         }
     }

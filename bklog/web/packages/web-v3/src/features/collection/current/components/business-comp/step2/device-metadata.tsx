@@ -373,7 +373,7 @@ export default defineComponent({
       <div class='device-metadata-main'>
         <div class='switcher-container'>
           <TSwitch
-            size='large'
+            size='medium'
             
             value={switcherValue.value}
             onChange={(value) => { if (typeof value === 'boolean') (switcherChange)(value); }}

@@ -82,6 +82,7 @@ import {
   EListItemType,
 } from '../../typings/trace';
 import { downFile } from '../../utils';
+import { getAppLink, resolveStandaloneLink } from '../../utils/app-link';
 import { toUnixMilliseconds } from '../../utils/date';
 import { SPAN_KIND_MAPS as SPAN_KIND_MAPS_NEW } from '../trace-explore/components/trace-explore-table/constants';
 import { safeParseJsonValueForWhere } from '../trace-explore/utils';
@@ -940,10 +941,7 @@ const SpanDetails = defineComponent({
           },
         ])
       );
-      const url = location.href.replace(
-        location.hash,
-        `#/trace/home?app_name=${appName.value}&sceneMode=span&where=${where}&filterMode=ui`
-      );
+      const url = getAppLink(`#/trace/home?app_name=${appName.value}&sceneMode=span&where=${where}&filterMode=ui`);
       window.open(url, '_blank');
     };
 
@@ -971,30 +969,26 @@ const SpanDetails = defineComponent({
     function handleEventErrLink() {
       const { app_name: appName } = props.spanDetails;
       const hash = `#/apm/application?filter-app_name=${appName}&method=AVG&interval=auto&dashboardId=error&from=now-1h&to=now&refreshInterval=-1`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      window.open(getAppLink(hash), '_blank');
     }
 
     /* 跳转到服务 */
     function handleToServiceName(serviceName: string) {
       const { app_name: appName } = props.spanDetails;
       const hash = `#/apm/service?filter-service_name=${serviceName}&filter-app_name=${appName}&method=AVG&interval=auto&from=now-1h&to=now&refreshInterval=-1`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      window.open(getAppLink(hash), '_blank');
     }
 
     /** 跳转到应用 */
     function handleToAppName(appName?: string) {
       const hash = `#/apm/application?filter-app_name=${appName}`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      window.open(getAppLink(hash), '_blank');
     }
 
     /** 跳转traceId精确查询 */
     function handleToTraceQuery(traceId: string) {
       const hash = `#/trace/home?app_name=${appName.value}&sceneMode=trace&trace_id=${traceId}`;
-      const url = location.href.replace(location.hash, hash);
-      window.open(url, '_blank');
+      window.open(getAppLink(hash), '_blank');
     }
 
     /** 切换原始数据 */
@@ -1020,10 +1014,16 @@ const SpanDetails = defineComponent({
           break;
         }
         default: {
-          const hash = `#${window.__BK_WEWEB_DATA__?.parentRoute || '/'}home/?app_name=${
-            appName.value
-          }&search_type=accurate&search_id=spanID&trace_id=${spanID}`;
-          text = location.href.replace(location.hash, hash);
+          // 检索页按 span_id 条件定位；它默认只查近 1 小时，链接需带上覆盖该 Span 的时间范围
+          const query = new URLSearchParams({
+            app_name: appName.value,
+            sceneMode: 'span',
+            filterMode: 'ui',
+            where: JSON.stringify([{ key: 'span_id', operator: 'equal', value: [spanID] }]),
+            start_time: dayjs(spanStartTime.value).subtract(1, 'hour').format('YYYY-MM-DD HH:mm:ssZZ'),
+            end_time: dayjs(spanEndTime.value).add(1, 'hour').format('YYYY-MM-DD HH:mm:ssZZ'),
+          });
+          text = getAppLink(`#/trace/home?${query}`, { withTimeRange: false });
           break;
         }
       }
@@ -1589,35 +1589,31 @@ const SpanDetails = defineComponent({
         }
         case 'Host': {
           if (!spanDetailQueryStore.queryData?.bk_host_id) return;
-          window.open(
-            hostMonitorHash(buildHostMonitorTarget({ bkHostId: String(spanDetailQueryStore.queryData.bk_host_id) })),
-            '_blank'
-          );
+          const hostTarget = buildHostMonitorTarget({ bkHostId: String(spanDetailQueryStore.queryData.bk_host_id) });
+          window.open(resolveStandaloneLink(hostMonitorHash(hostTarget)), '_blank');
           return;
         }
         case 'Container': {
           if (!spanDetailQueryStore.queryData?.pod_name) return;
           const { pod_name, bcs_cluster_id, namespace } = spanDetailQueryStore.queryData;
-          window.open(
-            `#/k8s-new/?sceneId=kubernetes&cluster=${bcs_cluster_id}&filterBy=${encodeURIComponent(JSON.stringify({ namespace: [namespace], pod: [pod_name] }))}&groupBy=${encodeURIComponent(JSON.stringify(['namespace', 'pod']))}`
-          );
+          const hash = `#/k8s-new/?sceneId=kubernetes&cluster=${bcs_cluster_id}&filterBy=${encodeURIComponent(JSON.stringify({ namespace: [namespace], pod: [pod_name] }))}&groupBy=${encodeURIComponent(JSON.stringify(['namespace', 'pod']))}`;
+          window.open(resolveStandaloneLink(hash));
           return;
         }
         case 'Profiling': {
           const { app_name, service_name, span_id } = props.spanDetails;
           if (!span_id) return;
           const { start_time, end_time } = getProfilingTimeRange();
-          window.open(
-            profilingExploreHash({
-              app_name,
-              service_name,
-              start: (start_time / 1000).toFixed(0),
-              end: (end_time / 1000).toFixed(0),
-              filter_labels: {
-                span_id,
-              },
-            })
-          );
+          const hash = profilingExploreHash({
+            app_name,
+            service_name,
+            start: (start_time / 1000).toFixed(0),
+            end: (end_time / 1000).toFixed(0),
+            filter_labels: {
+              span_id,
+            },
+          });
+          window.open(resolveStandaloneLink(hash));
           return;
         }
       }
@@ -1625,8 +1621,7 @@ const SpanDetails = defineComponent({
 
     // 跳转服务下的关联配置
     const handleConfigQuickJump = () => {
-      const url = location.href.replace(
-        location.hash,
+      const url = getAppLink(
         `#/apm/service-config?app_name=${appName.value}&service_name=${props.spanDetails.service_name}`
       );
       window.open(url, '_blank');

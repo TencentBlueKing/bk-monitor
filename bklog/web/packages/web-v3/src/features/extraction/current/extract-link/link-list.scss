@@ -1,6 +1,10 @@
 .extract-link-list-container {
   padding: 0 24px 20px;
 
+  .extract-toolbar-button {
+    margin: 0 0 var(--bklog-space-16);
+  }
+
   /*表格内容样式*/
   .king-table {
     .task-operation-container {
@@ -9,7 +13,7 @@
 
       .task-operation {
         margin-right: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
     }

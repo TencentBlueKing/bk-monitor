@@ -32,7 +32,7 @@ import logging
 from datetime import datetime
 from typing import Any, TypedDict
 
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Prefetch, Q
 
 from bk_monitor_base.config import get_config
@@ -59,6 +59,12 @@ from .define import (
 )
 
 logger = logging.getLogger(__name__)
+
+_REFRESHABLE_TASK_STATUSES = (
+    UptimeCheckTaskStatus.STARTING.value,
+    UptimeCheckTaskStatus.RUNNING.value,
+    UptimeCheckTaskStatus.START_FAILED.value,
+)
 
 
 def _check_bk_biz_id_tenant_id(bk_biz_id: int | None, bk_tenant_id: str | None) -> None:
@@ -399,15 +405,16 @@ def delete_task(
     # 检查并删除关联的订阅
     TaskManager(task=uptime_check_task).delete(operator)
 
-    # 执行删除（软删除）
-    with transaction.atomic():
-        group_list = list(uptime_check_task.groups.all())
+    # 分组关联和软删除必须在模型的写入连接上一起提交。
+    db_alias = router.db_for_write(UptimeCheckTaskModel, instance=uptime_check_task)
+    with transaction.atomic(using=db_alias):
+        group_list = list(uptime_check_task.groups.using(db_alias))
         for group in group_list:
             group.tasks.remove(uptime_check_task)
         uptime_check_task.is_deleted = True
         uptime_check_task.update_time = datetime.now()
         uptime_check_task.update_user = operator
-        uptime_check_task.save()
+        uptime_check_task.save(using=db_alias)
 
     logger.info(f"拨测任务已删除: task_id={uptime_check_task.pk}, name={uptime_check_task.name}")
 
@@ -462,8 +469,8 @@ def refresh_task_status(
 ) -> dict[int, str]:
     """刷新任务状态
 
-    从节点管理获取订阅的最新状态，并更新任务状态。
-    如果任务失败，会记录详细的错误日志。
+    从节点管理获取启动相关的订阅状态，并更新任务状态。
+    草稿和停止相关状态由任务操作维护。启动失败时记录详细的错误日志。
 
     Args:
         bk_tenant_id: 租户ID
@@ -529,12 +536,13 @@ def _query_task_subscriptions(task_ids: list[int], bk_biz_id: int) -> dict[int, 
     if not task_ids:
         return {}
 
-    # 通过任务模型做业务隔离，避免跨业务读取
+    # 订阅执行结果只用于刷新启动相关状态，STOP 成功也会返回 SUCCESS。
     valid_task_ids = list(
         UptimeCheckTaskModel.objects.filter(
             pk__in=task_ids,
             bk_biz_id=bk_biz_id,
             is_deleted=False,
+            status__in=_REFRESHABLE_TASK_STATUSES,
         ).values_list("pk", flat=True)
     )
     if not valid_task_ids:
@@ -736,19 +744,25 @@ def _batch_update_task_status(task_status_updates: dict[int, str]) -> dict[int, 
         task_status_updates: 任务状态更新映射 {task_id: new_status}
 
     Returns:
-        dict: 实际更新的任务状态映射（过滤掉已删除的任务）
+        dict: 实际更新的任务状态映射（过滤掉已删除或退出启动相关状态的任务）
     """
     if not task_status_updates:
         return {}
 
-    # 查询需要更新的任务
-    tasks = list(UptimeCheckTaskModel.objects.filter(pk__in=task_status_updates.keys(), is_deleted=False))
-
-    # 批量更新状态
-    for task in tasks:
-        task.status = task_status_updates[task.pk]
-
-    UptimeCheckTaskModel.objects.bulk_update(tasks, ["status"], batch_size=500)
+    tasks_to_refresh = (
+        UptimeCheckTaskModel.objects.select_for_update()
+        .filter(pk__in=task_status_updates, is_deleted=False, status__in=_REFRESHABLE_TASK_STATUSES)
+        .only("status")
+        .order_by("pk")
+    )
+    # 旧模型可使用非默认连接，事务、加锁重查和写入必须使用同一个连接。
+    db_alias = tasks_to_refresh.db
+    with transaction.atomic(using=db_alias):
+        # 查询节点管理期间可能有停用操作，在写入前加锁重新检查状态。
+        tasks = list(tasks_to_refresh.using(db_alias))
+        for task in tasks:
+            task.status = task_status_updates[task.pk]
+        UptimeCheckTaskModel.objects.using(db_alias).bulk_update(tasks, ["status"], batch_size=500)
 
     # 返回实际更新的任务状态
     updated_task_ids = {task.pk for task in tasks}
@@ -1112,12 +1126,13 @@ def delete_group(
 
     group_model = UptimeCheckGroupModel.objects.get(bk_biz_id=bk_biz_id, pk=group_id, is_deleted=False)
 
-    with transaction.atomic():
+    db_alias = router.db_for_write(UptimeCheckGroupModel, instance=group_model)
+    with transaction.atomic(using=db_alias):
         group_model.tasks.clear()
         group_model.is_deleted = True
         group_model.update_time = datetime.now()
         group_model.update_user = operator
-        group_model.save()
+        group_model.save(using=db_alias)
 
     logger.info(f"拨测分组已删除: group_id={group_model.pk}, name={group_model.name}")
 
@@ -1147,7 +1162,8 @@ def manage_group_tasks(
     group_model = UptimeCheckGroupModel.objects.get(bk_biz_id=bk_biz_id, pk=group_id, is_deleted=False)
     task_model = UptimeCheckTaskModel.objects.get(bk_biz_id=bk_biz_id, pk=task_id, is_deleted=False)
 
-    with transaction.atomic():
+    db_alias = router.db_for_write(UptimeCheckGroupModel, instance=group_model)
+    with transaction.atomic(using=db_alias):
         if action == "add":
             group_model.tasks.add(task_model)
             logger.info(f"拨测任务已加入分组: group_id={group_model.pk}, task_id={task_model.pk}")
@@ -1157,7 +1173,7 @@ def manage_group_tasks(
         else:
             raise ValueError(f"未知的动作类型: {action}")
         group_model.update_user = operator
-        group_model.save()
+        group_model.save(using=db_alias)
 
 
 def list_collector_logs(task_id: int) -> list[str]:

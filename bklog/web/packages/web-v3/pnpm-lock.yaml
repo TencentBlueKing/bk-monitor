@@ -44,8 +44,8 @@ importers:
         specifier: ^0.0.31
         version: 0.0.31
       '@blueking/platform-config':
-        specifier: 1.0.2
-        version: 1.0.2
+        specifier: 1.0.6
+        version: 1.0.6
       '@codemirror/autocomplete':
         specifier: ^6.18.6
         version: 6.20.4
@@ -916,6 +916,9 @@ packages:
 
   '@blueking/platform-config@1.0.2':
     resolution: {integrity: sha512-ai4x5Ru0gcucSuxpE9gha7S/lIsU0RsGchrHRPUrbbR8OujzC1X6KmUcRoJDZ4m3gghAUvWQFArkheL+o41v0Q==}
+
+  '@blueking/platform-config@1.0.6':
+    resolution: {integrity: sha512-7vyhQZVyWFpy/D1hfhYJbcx9izneJp+NFD51MFjQ0ppRviMA1sgx33sutvGogFXe1Nj0re/u3OSSYbSJVMX5NQ==}
 
   '@blueking/user-selector@1.0.12':
     resolution: {integrity: sha512-BjRNCjv3u2Y/MT04CoUkDOTvzBW0yXKRl6lukmC2EI80QRHfMaf1RGtX2Pdo+HXm7yuFfx5MqBTVPiN6YSD9Ew==}
@@ -8990,6 +8993,10 @@ snapshots:
       - supports-color
 
   '@blueking/platform-config@1.0.2':
+    dependencies:
+      xss: 1.0.17
+
+  '@blueking/platform-config@1.0.6':
     dependencies:
       xss: 1.0.17
 

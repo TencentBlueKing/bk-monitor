@@ -263,28 +263,22 @@ class TestResolveBkBaseDataId:
 
     def test_v3_with_vm_record(self):
         r = self._make_resource()
-        ds = mock.MagicMock()
-        ds.created_from = "bkgse"
         vm = mock.MagicMock()
         vm.bk_base_data_id = 100012
         ctx = {"vm_records": {"foo.bar": [vm]}}
-        result = r._resolve_bk_base_data_id("foo.bar", 100002, ds, ctx)
+        result = r._resolve_bk_base_data_id("foo.bar", 100002, is_v4=False, ctx=ctx)
         assert result == 100012
 
     def test_v4_native_fallback_to_data_id(self):
         r = self._make_resource()
-        ds = mock.MagicMock()
-        ds.created_from = "bkdata"
         ctx = {"vm_records": {}}
-        result = r._resolve_bk_base_data_id("foo.bar", 100003, ds, ctx)
+        result = r._resolve_bk_base_data_id("foo.bar", 100003, is_v4=True, ctx=ctx)
         assert result == 100003
 
     def test_v3_no_vm_record(self):
         r = self._make_resource()
-        ds = mock.MagicMock()
-        ds.created_from = "bkgse"
         ctx = {"vm_records": {}}
-        result = r._resolve_bk_base_data_id("foo.bar", 100, ds, ctx)
+        result = r._resolve_bk_base_data_id("foo.bar", 100, is_v4=False, ctx=ctx)
         assert result is None
 
 
@@ -544,7 +538,7 @@ class TestBuildV4DatabusBlock:
         r = self._make_resource()
         ds = mock.MagicMock(created_from="bkgse")
         ctx = {"bkbase_rts": {}, "databus_configs": {}, "components_by_link": {}}
-        out = r._build_v4_databus_block("foo.bar", ds, ctx)
+        out = r._build_v4_databus_block(None, r._get_v4_record(ds, "foo.bar", ctx), ctx)
         assert out["bkbase_status"] is None
         assert out["bkbase_table_id"] is None
         assert out["bkbase_components"] is None
@@ -586,7 +580,7 @@ class TestBuildV4DatabusBlock:
             "databus_configs": {"bkm_foo_link": dc},
             "components_by_link": {"bkm_foo_link": comps},
         }
-        out = r._build_v4_databus_block("foo.bar", ds, ctx)
+        out = r._build_v4_databus_block(br.data_link_name, r._get_v4_record(ds, "foo.bar", ctx), ctx)
         assert out["bkbase_status"] == "Ok"
         assert out["bkbase_table_id"] == "2_bkm_foo"
         assert out["bkbase_rt_name"] == "bkm_foo"
@@ -605,7 +599,7 @@ class TestBuildV4DatabusBlock:
         r = self._make_resource()
         ds = mock.MagicMock(created_from="bkdata")
         ctx = {"bkbase_rts": {}, "databus_configs": {}, "components_by_link": {}}
-        out = r._build_v4_databus_block("foo.bar", ds, ctx)
+        out = r._build_v4_databus_block(None, r._get_v4_record(ds, "foo.bar", ctx), ctx)
         assert all(out[k] is None for k in ("bkbase_status", "bkbase_table_id", "databus_name", "bkbase_components"))
 
 

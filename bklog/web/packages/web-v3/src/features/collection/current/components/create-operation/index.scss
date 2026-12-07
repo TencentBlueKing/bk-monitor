@@ -26,7 +26,7 @@
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
-    background-color: #fff;
+    background-color: var(--bklog-surface);
     padding: 0 10px;
 
     // V2's indicator is the circle itself; TDesign wraps that circle in an icon container.
@@ -128,7 +128,7 @@
     right: 10px;
     top: 0;
     line-height: 50px;
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     font-size: 12px;
     cursor: pointer;
 
@@ -180,7 +180,7 @@
     }
 
     .status-txt {
-      color: #fff;
+      color: var(--bk-text-reverse);
       font-size: 14px;
       text-align: center;
     }
@@ -191,7 +191,7 @@
       }
 
       .status-icon {
-        color: #fff;
+        color: var(--bk-text-reverse);
         left: 12px;
       }
     }
@@ -200,7 +200,7 @@
       background: #3d9399;
 
       .status-icon-box {
-        background: #fff;
+        background: var(--bklog-surface);
       }
 
       .status-icon {
@@ -217,7 +217,7 @@
       }
 
       .status-icon-box {
-        background: #fff;
+        background: var(--bklog-surface);
       }
 
       .status-icon {

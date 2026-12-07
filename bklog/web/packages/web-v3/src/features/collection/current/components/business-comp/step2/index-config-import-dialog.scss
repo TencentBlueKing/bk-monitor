@@ -19,13 +19,13 @@
             margin-top: 10px;
             width: 100%;
             .content-bot-title {
-                color: #63656e;
+                color: var(--bk-text-body);
                 font-size: 12px;
                 margin-bottom: 8px;
             }
             .config-import-table {
                 min-height: 300px;
-                border: 1px solid #DCDEE5;
+                border: 1px solid var(--bk-border-strong);
                 .t-table__pagination .t-pagination__total {
                     font-size: 13px;
                     width: 100px;

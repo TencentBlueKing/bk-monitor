@@ -26,6 +26,7 @@
 import { computed, unref } from 'vue';
 import type { MaybeRef } from 'vue';
 
+import { formatUnitValue } from '../../utils';
 import {
   CARD_GROUP_TITLE_MAP,
   CARDS_PER_ROW,
@@ -35,10 +36,8 @@ import {
   RumSectionTypeEnum,
   SECTION_TITLE_MAP,
   VITAL_METRIC_META,
-  WATERFALL_FALLBACK_COLORS,
+  WATERFALL_BLOCK_COLORS,
   WATERFALL_MERGED_PHASES,
-  WATERFALL_PHASE_COLOR,
-  WATERFALL_TTFB_MARKER_KEY,
 } from '../constants';
 import { getCardDescriptor, itemToCard } from '../registry/card-registry';
 import { getSpanTypeDetailConfig } from '../registry/span-type-registry';
@@ -58,12 +57,16 @@ import type {
   IRumRecordDetail,
   IRumRelatedData,
   IRumSummaryCardVM,
-  IRumTtfbBreakdownVM,
   IRumWaterfallData,
+  IRumWaterfallGroupVM,
   IRumWaterfallVM,
 } from '../typings';
 
 const t = (text: string) => window.i18n.t(text) as string;
+
+/** 紧凑格式化耗时：与卡片 / 标签展示口径一致，去掉 formatDuration 在双单位之间的空格 */
+const formatCompactDuration = (duration: number, unit: string) =>
+  formatDuration(Number(duration) || 0, '', 2, unit).replace(/ /g, '');
 
 /**
  * @description 瀑布图区块：把绝对时序换算成百分比布局
@@ -71,34 +74,43 @@ const t = (text: string) => window.i18n.t(text) as string;
  * DNS / TCP / TLS 耗时为 0 时说明连接被复用，这三段合并成一条说明线而不单独占行。
  */
 export function buildWaterfall(data: IRumWaterfallData, spanType: string): IRumWaterfallVM {
-  const phases = data.phases || [];
+  const groups = data.groups || [];
+  const unit = data.unit || 'us';
+  const allPhases = groups.flatMap(group => group.phases || []);
   const total =
-    data.total_duration || phases.reduce((max, phase) => Math.max(max, phase.start + phase.duration), 0) || 1;
-  const mergedNames: string[] = [];
-  const rows = phases
-    .filter(phase => {
-      const mergedName = WATERFALL_MERGED_PHASES[phase.key];
-      if (mergedName && phase.duration <= 0) {
-        mergedNames.push(mergedName);
-        return false;
-      }
-      return true;
-    })
-    .map((phase, index) => ({
-      key: phase.key,
-      hover: phase.hover,
-      label: phase.alias || phase.key,
-      durationText: formatDuration(Number(phase.duration) || 0, '', 2, data.unit || 'us').replace(/ /g, ''),
-      startPercent: Math.min((phase.start / total) * 100, 100),
-      durationPercent: Math.max(Math.min((phase.duration / total) * 100, 100), phase.duration > 0 ? 1 : 0),
-      color: WATERFALL_PHASE_COLOR[phase.key] || WATERFALL_FALLBACK_COLORS[index % WATERFALL_FALLBACK_COLORS.length],
-    }));
+    data.total_duration || allPhases.reduce((max, phase) => Math.max(max, phase.start + phase.duration), 0) || 1;
+  /** 本图取色池：按阶段集合洗牌，行按顺序取色以保证同图内颜色互不重复（色板 20 色，行数超出时循环复用） */
+  const colorPool = shuffleWaterfallBlockColors(allPhases.map(phase => phase.key).join('|'));
+  let colorIndex = 0;
+  const groupVMs: IRumWaterfallGroupVM[] = groups.map((group, groupIndex) => {
+    const mergedNames: string[] = [];
+    const rows = (group.phases || [])
+      .filter(phase => {
+        const mergedName = WATERFALL_MERGED_PHASES[phase.key];
+        if (mergedName && phase.duration <= 0) {
+          mergedNames.push(mergedName);
+          return false;
+        }
+        return true;
+      })
+      .map(phase => ({
+        key: phase.key,
+        hover: phase.hover,
+        label: phase.alias || phase.key,
+        durationText: formatCompactDuration(phase.duration, unit),
+        startPercent: Math.min((phase.start / total) * 100, 100),
+        durationPercent: Math.max(Math.min((phase.duration / total) * 100, 100), phase.duration > 0 ? 1 : 0),
+        color: colorPool[colorIndex++ % colorPool.length],
+      }));
+    return { key: `${group.alias || 'group'}_${groupIndex}`, alias: group.alias, rows, mergedNames };
+  });
+  const rows = groupVMs.flatMap(group => group.rows);
   return {
     rows,
+    groups: groupVMs,
     durationTotal: total,
-    mergedNames,
+    unit,
     behavior: spanType === 'view' ? 'complex' : 'simplicity',
-    ttfbBreakdown: buildTtfbBreakdown(data),
     markers: (data.markers || []).map(marker => ({
       key: marker.key,
       hover: marker.hover,
@@ -106,7 +118,7 @@ export function buildWaterfall(data: IRumWaterfallData, spanType: string): IRumW
       percent: Math.min((marker.value / total) * 100, 100),
       value: marker.value,
       color: RATING_META[matchRating(marker.value, marker['display.rating_config'])].color,
-      valueText: formatDuration(Number(marker.value) || 0, '', 2, data.unit || 'us').replace(/ /g, ''),
+      valueText: formatCompactDuration(marker.value, unit),
     })),
     milestones: data.milestones
       ?.filter(item => item.value)
@@ -114,7 +126,7 @@ export function buildWaterfall(data: IRumWaterfallData, spanType: string): IRumW
         key: item.key,
         hover: item.hover,
         name: MILESTONES_KEY_MAP[item.key],
-        value: formatDuration(item.value, '', 2, data.unit || 'us').replace(/ /g, ''),
+        value: formatCompactDuration(item.value, unit),
       })),
   };
 }
@@ -204,13 +216,13 @@ export function useDetailSections(
           break;
         }
         case RumSectionTypeEnum.WATERFALL: {
-          const waterfallData = (section.data || { phases: [], unit: 'ms' }) as IRumWaterfallData;
+          const waterfallData = (section.data || { groups: [], unit: 'ms' }) as IRumWaterfallData;
           const waterfall = buildWaterfall(waterfallData, type);
           acc.push({
             ...base,
             waterfall,
             subTitle: waterfallData.total_duration
-              ? `${t('总耗时')}：${formatDuration(Number(waterfallData.total_duration) || 0, '', 2, waterfallData.unit || 'us').replace(/ /g, '')}`
+              ? `${t('总耗时')}：${formatCompactDuration(waterfallData.total_duration, waterfallData.unit || 'us')}`
               : '',
             spanType: type,
           });
@@ -262,7 +274,7 @@ function buildRatingBar(data: IRumRatingBarData): IRumRatingBarVM {
    * lcp / fcp / inp / ttfb 为毫秒耗时，按 ms 自适应换算展示（如 2.5s、180ms）；
    * cls 为 0~1 的无量纲分数，原样展示，不拼时间单位
    */
-  const formatValue = (num: number) => (unit ? formatDuration(num, '', 2, 'ms') : String(num));
+  const formatValue = (num: number) => (unit ? formatUnitValue(num, unit) : String(num));
   const segments: IRumRatingSegmentVM[] = [];
   let thumbPercent = 0;
   /** 指标值可能恰好落在 0%，不能用 thumbPercent 自身判断是否已定位 */
@@ -324,26 +336,6 @@ function buildSummaryCards(section: IRumDetailSection, spanType: string, ctx: IR
   return cards;
 }
 
-/**
- * @description TTFB 分解：把结束时间不晚于 TTFB 时间点的阶段（浏览器准备 / DNS / TCP / TLS / 等待首字节）作为分摊
- * TTFB 的子项，给出子项合计与 TTFB 主值的差值
- *
- * 后端没返回 TTFB 时间点标记、或没有落在 TTFB 之前的阶段时不返回，UI 不展示该说明。
- */
-function buildTtfbBreakdown(data: IRumWaterfallData): IRumTtfbBreakdownVM | undefined {
-  const unit = data.unit || 'us';
-  const ttfb = (data.markers || []).find(marker => marker.key === WATERFALL_TTFB_MARKER_KEY);
-  const ttfbValue = Number(ttfb?.value);
-  if (!Number.isFinite(ttfbValue)) return undefined;
-  const items = (data.phases || []).filter(phase => phase.start + phase.duration <= ttfbValue);
-  if (!items.length) return undefined;
-  const itemsTotal = items.reduce((sum, phase) => sum + (Number(phase.duration) || 0), 0);
-  return {
-    itemsTotalText: formatDuration(itemsTotal, '', 2, unit).replace(/ /g, ''),
-    diffText: formatDuration(Math.abs(ttfbValue - itemsTotal), '', 2, unit).replace(/ /g, ''),
-  };
-}
-
 /** 把卡片列表按每行固定张数切行 */
 function chunkCards(cards: IRumSummaryCardVM[]): IRumSummaryCardVM[][] {
   const rows: IRumSummaryCardVM[][] = [];
@@ -351,4 +343,33 @@ function chunkCards(cards: IRumSummaryCardVM[]): IRumSummaryCardVM[][] {
     rows.push(cards.slice(i, i + CARDS_PER_ROW));
   }
   return rows;
+}
+
+/**
+ * @description 为本张瀑布图生成取色序列：以本图阶段集合为种子对色板做确定性 Fisher-Yates 洗牌，
+ * 同一张图内按顺序取色即可保证各色块颜色互不重复；数据不变时序列稳定，视图模型重算不会导致颜色跳变。
+ */
+function shuffleWaterfallBlockColors(seedKey: string): string[] {
+  let seed = 0;
+  for (let i = 0; i < seedKey.length; i++) {
+    seed = (seed * 31 + seedKey.charCodeAt(i)) >>> 0;
+  }
+  /** xorshift32 的 0 状态是不动点，空种子时替换为非零常量，避免退化成固定置换 */
+  if (seed === 0) seed = 0x9e3779b9;
+  /** xorshift32 伪随机，保证同一种子得到同一洗牌结果 */
+  const nextRandom = () => {
+    seed ^= seed << 13;
+    seed >>>= 0;
+    seed ^= seed >>> 17;
+    seed >>>= 0;
+    seed ^= seed << 5;
+    seed >>>= 0;
+    return seed;
+  };
+  const colors = WATERFALL_BLOCK_COLORS.slice();
+  for (let i = colors.length - 1; i > 0; i--) {
+    const j = nextRandom() % (i + 1);
+    [colors[i], colors[j]] = [colors[j], colors[i]];
+  }
+  return colors;
 }

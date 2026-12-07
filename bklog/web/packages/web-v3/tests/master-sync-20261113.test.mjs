@@ -73,14 +73,17 @@ test('selected space retains permission checks, public/private request modes and
 
 test('platform config uses the native Pinia action to apply shared-resource metadata', async t => {
   const calls = [], pinia = createPinia();
+  let mockResponse = { favicon: 'synthetic.svg', i18n: { name: 'Synthetic' } };
   const previousWindow = globalThis.window;
   globalThis.window = { VERSION: 'synthetic', BK_SHARED_RES_URL: 'https://example.invalid/shared' };
   t.after(() => { if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; });
   const { usePlatformConfigStore } = loadTypeScript(new URL('../src/app/state/modules/platform-config.ts', import.meta.url), {
     pinia: { defineStore },
     '../pinia': { applicationPinia: pinia },
+    '@/shared/global/utils/path': loadTypeScript(new URL('../src/shared/global/utils/path.ts', import.meta.url)),
+    './platform-config-guard': loadTypeScript(new URL('../src/app/state/modules/platform-config-guard.ts', import.meta.url)),
     '@blueking/platform-config': {
-      getPlatformConfig: async (...args) => { calls.push(args); return { favicon: 'synthetic.svg', i18n: { name: 'Synthetic' } }; },
+      getPlatformConfig: async (...args) => { calls.push(args); return mockResponse; },
       setShortcutIcon: value => calls.push(['icon', value]),
       setDocumentTitle: value => calls.push(['title', value]),
     },
@@ -89,12 +92,18 @@ test('platform config uses the native Pinia action to apply shared-resource meta
   const store = usePlatformConfigStore(pinia);
   await store.fetchConfig();
   assert.equal(calls.length, 3);
-  assert.equal(calls[0][0], 'https://example.invalid/shared//bk_log_search/base.js');
+  assert.equal(calls[0][0], 'https://example.invalid/shared/bk_log_search/base.js');
+  assert.equal(store.publicConfig.favicon, 'synthetic.svg');
+  // Blank/null icon and title fields skip DOM setters; favIcon fallback works.
+  calls.length = 0;
+  mockResponse = { favicon: '  ', favIcon: 'fallback.png', i18n: { name: ' ' } };
+  await store.fetchConfig();
+  assert.deepEqual(calls.slice(1), [['icon', 'fallback.png']]);
+  // Empty BK_SHARED_RES_URL skips remote platform config fetch.
   calls.length = 0;
   globalThis.window.BK_SHARED_RES_URL = '';
   await store.fetchConfig();
-  assert.equal(calls[0][0].name, '日志平台');
-  assert.equal(store.publicConfig.favicon, 'synthetic.svg');
+  assert.equal(calls.length, 0);
   assert.match(source('app/shell/app.tsx'), /setup\(\) \{[\s\S]*?usePlatformConfigStore\(\).fetchConfig\(\)/);
 });
 

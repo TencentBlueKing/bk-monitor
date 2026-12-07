@@ -358,7 +358,8 @@ export default defineComponent({
       return (props.indexSet as IListItemData)?.index_set_id !== 'all' ? sourceSetting.value : '';
     };
     const tableList = ref<ITableRowData[]>([]);
-    const listLoading = ref(false);
+    const listLoading = ref(true);
+    let listRequestSerial = 0;
     const isLoading = computed(() => listLoading.value);
 
     const handleCopy = (value: number | string | undefined, successMessage: string) => {
@@ -443,7 +444,23 @@ export default defineComponent({
     // 容器和表格高度相关
     const containerRef = ref<HTMLElement | null>(null);
     const tableMainRef = ref<HTMLElement | null>(null);
+    const tableToolRef = ref<HTMLElement | null>(null);
+    const isToolWrapped = ref(false);
     const maxTableHeight = ref<number>(0);
+
+    const syncTableToolWrap = () => {
+      const tool = tableToolRef.value;
+      const leading = tool?.querySelector<HTMLElement>('.tool-leading');
+      const trailing = tool?.querySelector<HTMLElement>('.tool-trailing');
+      if (!tool || !leading || !trailing) {
+        isToolWrapped.value = false;
+        return;
+      }
+      const wrapped = trailing.offsetTop > leading.offsetTop + 1;
+      if (isToolWrapped.value !== wrapped) {
+        isToolWrapped.value = wrapped;
+      }
+    };
 
     let tippyInstances: Instance[] = [];
     let collectStatusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -525,21 +542,21 @@ export default defineComponent({
     ];
     const sortDirectionOptions = computed(() => {
       const sortBy = sortConfig.value.sortBy || 'name';
-      if (['daily_usage', 'total_usage', 'retention'].includes(sortBy)) {
+      if (['daily_usage', 'total_usage'].includes(sortBy)) {
         return [
-          { id: 'desc', name: t('大-小') },
-          { id: 'asc', name: t('小-大') },
+          { id: 'desc', name: t('多→少') },
+          { id: 'asc', name: t('少→多') },
         ];
       }
-      if (['updated_at', 'created_at'].includes(sortBy)) {
+      if (['retention', 'updated_at', 'created_at'].includes(sortBy)) {
         return [
-          { id: 'desc', name: t('新-旧') },
-          { id: 'asc', name: t('旧-新') },
+          { id: 'desc', name: t('新→旧') },
+          { id: 'asc', name: t('旧→新') },
         ];
       }
       return [
-        { id: 'asc', name: '[A-Z][0-9][a-z]' },
-        { id: 'desc', name: '[Z-A][9-0][z-a]' },
+        { id: 'asc', name: t('A→Z') },
+        { id: 'desc', name: t('Z→A') },
       ];
     });
     const sourceFilterOptions = [
@@ -595,9 +612,25 @@ export default defineComponent({
       DELAY_CONSTANTS.RESIZE_OBSERVER,
     );
 
+    useResizeObserver(
+      () => tableToolRef.value,
+      () => {
+        syncTableToolWrap();
+      },
+      0,
+    );
+
+    watch(
+      () => (props.indexSet as IListItemData)?.index_set_id,
+      () => {
+        nextTick(syncTableToolWrap);
+      },
+    );
+
     // 监听窗口大小变化
     const handleWindowResize = () => {
       calculateMaxTableHeight();
+      syncTableToolWrap();
     };
 
     // 监听数据变化，重新计算高度
@@ -1078,6 +1111,7 @@ export default defineComponent({
         {
           title: t('采集名 / 数据名'),
           colKey: 'name',
+          fixed: 'left',
           width: 310,
           ellipsis: true,
           cell: (h: unknown, { row }: { row: ITableRowData }) => {
@@ -1552,7 +1586,7 @@ export default defineComponent({
     );
 
     watch(
-      () => props.indexSet,
+      () => (props.indexSet as IListItemData)?.index_set_id,
       () => {
         // 归属属于个人设置，切换索引集时保持不重置（「全部」视图下不生效但保留存储值）
         const effectiveSource = getEffectiveSource();
@@ -1702,12 +1736,14 @@ export default defineComponent({
       tenantManager.on('userInfoUpdated', handleUserInfoUpdated);
       getCollectorFieldEnums();
       fetchLabelList();
+      getTableList();
       nextTick(() => {
         if (!authGlobalInfo.value) {
           checkCreateAuth();
         }
         // 初始化时计算表格最大高度
         calculateMaxTableHeight();
+        syncTableToolWrap();
         // 监听窗口大小变化
         window.addEventListener('resize', handleWindowResize);
       });
@@ -1828,10 +1864,11 @@ export default defineComponent({
      * 获取列表数据
      */
     const getTableList = async () => {
+      const requestSerial = ++listRequestSerial;
       try {
         listInterfaceCancel.value?.();
+        isCancelToken.value = false;
         listLoading.value = true;
-        tableList.value = [];
         const { current, pageSize } = pagination.value;
         const params: Record<string, unknown> = {
           space_uid: spaceUid.value,
@@ -1860,10 +1897,12 @@ export default defineComponent({
           {
             cancelToken: new CancelToken(c => {
               listInterfaceCancel.value = c;
-              isCancelToken.value = true;
             }),
           },
         );
+        if (isUnmounted || requestSerial !== listRequestSerial) {
+          return;
+        }
         listLoading.value = false;
         tableList.value = ((res.data?.list || []) as ITableRowData[]).map(item => {
           const localParentIndexSet = getLocalParentIndexSet(item);
@@ -1919,8 +1958,18 @@ export default defineComponent({
           }
         }
       } catch (error) {
+        if (isUnmounted || requestSerial !== listRequestSerial) {
+          return;
+        }
+        const cancelled = axios.isCancel(error);
+        isCancelToken.value = cancelled;
+        if (cancelled) {
+          return;
+        }
         listLoading.value = false;
-        !isCancelToken.value && console.log('获取列表数据失败:', error, isCancelToken.value);
+        tableList.value = [];
+        pagination.value.total = 0;
+        console.log('获取列表数据失败:', error);
       }
     };
 
@@ -2444,7 +2493,14 @@ export default defineComponent({
             <span class='table-header-count'>{(props.indexSet as IListItemData)?.index_count || 0}</span>
           </div>
         </div>
-        <div class='v2-log-collection-table-tool'>
+        <div
+          ref={tableToolRef}
+          class={{
+            'v2-log-collection-table-tool': true,
+            'is-wrapped': isToolWrapped.value,
+          }}
+        >
+          <div class='tool-leading'>
           <div class='tool-btns'>
             <TButton
               icon={() => <AddIcon size='18px' />}
@@ -2475,7 +2531,6 @@ export default defineComponent({
               </TButton>
             </AddExistingCollectDialog>
           </div>
-          <div class='tool-filter-group'>
             {(props.indexSet as IListItemData)?.index_set_id !== 'all' && (
               <div class='source-filter-group'>
                 <span class='source-filter-label'>{t('归属')}</span>
@@ -2499,8 +2554,9 @@ export default defineComponent({
                 </span>
               </div>
             )}
+          </div>
+          <div class='tool-trailing'>
             <div class='toolbar-sort-select'>
-              <i class='bklog-icon bklog-paixu sort-prefix-icon' />
               <BklogPopover
                 class='usage-sort-popover-trigger'
                 ref={usageSortPopoverRef}
@@ -2550,6 +2606,9 @@ export default defineComponent({
                   disabled={isLoading.value}
                   value={sortFieldDraft.value}
                   popupProps={{ attach: 'body' }}
+                  v-slots={{
+                    prefixIcon: () => <i class='bklog-icon bklog-paixu toolbar-sort-icon' aria-hidden='true' />,
+                  }}
                   onChange={(value: string) => handleToolbarSortFieldChange(value)}
                 >
                   {sortFieldOptions.map(item => (
@@ -2569,7 +2628,11 @@ export default defineComponent({
                 clearable={false}
                 disabled={isLoading.value}
                 value={sortConfig.value.descending ? 'desc' : 'asc'}
-                popupProps={{ attach: 'body' }}
+                popupProps={{
+                  attach: 'body',
+                  overlayClassName: 'toolbar-sort-direction-popup',
+                  overlayInnerStyle: { width: 'max-content', minWidth: '0' },
+                }}
                 onChange={(value: string) => handleToolbarSortChange(sortConfig.value.sortBy || 'name', value)}
               >
                 {sortDirectionOptions.value.map(item => (
@@ -2577,7 +2640,9 @@ export default defineComponent({
                     key={item.id}
                     value={item.id}
                     label={item.name}
-                  />
+                  >
+                    <span class='sort-direction-option-tag'>{item.name}</span>
+                  </TOption>
                 ))}
               </TSelect>
             </div>

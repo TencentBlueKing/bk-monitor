@@ -20,19 +20,23 @@
 
     .global {
       flex-shrink: 0;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       background: #edf4ff;
     }
   }
 
   .top-alert {
     width: 100%;
-    margin-top: 22px;
+    margin-top: 0;
+  }
+
+  .top-alert:not(.t-is-hidden) + .search-box {
+    margin-top: var(--bklog-space-16);
   }
 
   .search-box {
     width: 100%;
-    margin: 16px 0;
+    margin: 0 0 var(--bklog-space-16);
 
     @include flex-justify(space-between);
 
@@ -46,7 +50,7 @@
   }
 
   .bk-table-pagination-wrapper {
-    background: #fff;
+    background: var(--bklog-surface);
   }
 
   th > .cell {
@@ -61,7 +65,7 @@
 }
 
 .bk-link-text {
-  color: #3a84ff;
+  color: var(--bklog-brand-primary);
   cursor: pointer;
 }
 

@@ -15,7 +15,6 @@ from apps.iam.exceptions import PermissionDeniedError
 from apps.log_databus.exceptions import CollectorConfigDataIdNotExistException, CollectorConfigNotExistException
 from apps.log_databus.handlers.collector import base
 from apps.log_databus.serializers import CollectorNamespaceSerializer
-from apps.log_search.models import SpaceApi
 
 PATH = "/api/v1/databus/collectors/7/authorized_namespaces/"
 
@@ -47,6 +46,9 @@ class CollectorNamespaceTests(SimpleTestCase):
             [
                 {"name": "orders", "alias": "订单", "bk_biz_id": 2, "is_authorized": True},
                 {"name": "other", "alias": None, "bk_biz_id": 2, "is_authorized": False},
+                {"name": "foreign", "alias": None, "bk_biz_id": 3, "is_authorized": False},
+                {"name": "unbound", "alias": None, "bk_biz_id": None, "is_authorized": False},
+                {"name": "default_2", "alias": None, "bk_biz_id": None, "is_authorized": False},
             ],
         )
         self.list_projects.assert_called_once_with({"tenant": "example"}, bk_tenant_id="example")
@@ -81,79 +83,27 @@ class CollectorNamespaceTests(SimpleTestCase):
         )
         self.list_projects.assert_called_once_with({"tenant": "example"}, bk_tenant_id="example")
 
-    def test_post_rejects_names_outside_the_business_namespace_list(self):
-        for name in ("foreign", "unbound", "default_2", "missing"):
-            with self.subTest(name=name), self.assertRaises(ValidationError):
-                self.handler.authorize_namespace(name)
-        self.metadata.apply_data_source.assert_not_called()
-
-    def test_post_accepts_both_business_id_fields(self):
-        for name in ("orders", "other"):
+    def test_container_collector_can_apply_to_visible_projects_across_businesses(self):
+        self.handler.data.bk_biz_id = -7
+        for name, biz_id in [("foreign", 3), ("unbound", None), ("default_2", None)]:
             with self.subTest(name=name):
                 self.handler.authorize_namespace(name)
+                expected = {"bk_data_id": 123, "target_namespace": name}
+                if biz_id is not None:
+                    expected["bk_biz_id"] = biz_id
                 self.metadata.apply_data_source.assert_called_with(
-                    {"bk_data_id": 123, "target_namespace": name, "bk_biz_id": 2},
-                    bk_tenant_id="example",
-                    request_cookies=False,
+                    expected, bk_tenant_id="example", request_cookies=False
                 )
 
-    def test_bklog_and_bkmonitor_follow_business_scope(self):
-        self.list_projects.return_value = [
-            {"metadata": {"name": "bklog"}, "spec": {"bk_biz_id": 2}},
-            {"metadata": {"name": "bkmonitor"}, "spec": {"bkBizId": 2}},
-        ]
-        names = ["bklog", "bkmonitor"]
-        self.assertEqual([row["name"] for row in self.handler.list_authorized_namespaces()], names)
-        for name in names:
-            self.handler.authorize_namespace(name)
-            self.metadata.apply_data_source.assert_called_with(
-                {"bk_data_id": 123, "target_namespace": name, "bk_biz_id": 2},
-                bk_tenant_id="example",
-                request_cookies=False,
-            )
-
-        self.handler.data.bk_biz_id = 3
-        self.metadata.apply_data_source.reset_mock()
-        self.assertEqual(self.handler.list_authorized_namespaces(), [])
-        for name in names:
-            with self.subTest(name=name), self.assertRaises(ValidationError):
-                self.handler.authorize_namespace(name)
-        self.metadata.apply_data_source.assert_not_called()
-
-    def test_post_rechecks_business_after_listing(self):
+    def test_post_rechecks_visibility_after_listing(self):
+        self.list_projects.side_effect = [self.list_projects.return_value, []]
         self.assertIn("orders", [row["name"] for row in self.handler.list_authorized_namespaces()])
-        self.list_projects.return_value[0]["spec"]["bk_biz_id"] = 3
         with self.assertRaises(ValidationError):
             self.handler.authorize_namespace("orders")
-        self.metadata.apply_data_source.assert_not_called()
-
-    def test_container_project_uses_its_related_cmdb_business(self):
-        self.handler.data.bk_biz_id = -7
-        container = SimpleNamespace(
-            space_uid="bcs__orders",
-            extend={
-                "resources": [
-                    {"resource_type": "bkcc", "resource_id": "2"},
-                ]
-            },
+        self.assertEqual(
+            self.list_projects.call_args_list, [mock.call({"tenant": "example"}, bk_tenant_id="example")] * 2
         )
-        business = SimpleNamespace(bk_biz_id=2)
-
-        def get_space(space_uid="", id=0):
-            if id == 7:
-                return container
-            return {"bcs__orders": container, "bkcc__2": business}[space_uid]
-
-        with mock.patch.object(SpaceApi, "get_space_detail", side_effect=get_space):
-            self.assertEqual([row["name"] for row in self.handler.list_authorized_namespaces()], ["orders", "other"])
-            self.handler.authorize_namespace("other")
-            self.metadata.apply_data_source.assert_called_once()
-            self.metadata.apply_data_source.reset_mock()
-            container.extend["resources"] = []
-            self.assertEqual(self.handler.list_authorized_namespaces(), [])
-            with self.assertRaises(ValidationError):
-                self.handler.authorize_namespace("orders")
-            self.metadata.apply_data_source.assert_not_called()
+        self.metadata.apply_data_source.assert_not_called()
 
     def test_post_propagates_namespace_lookup_failure_before_writing(self):
         self.list_projects.side_effect = RuntimeError("bkbase unavailable")

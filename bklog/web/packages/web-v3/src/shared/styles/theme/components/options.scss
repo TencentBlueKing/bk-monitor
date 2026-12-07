@@ -298,6 +298,12 @@
   --td-radius-medium: var(--bklog-panel-radius);
 }
 
+:root .t-popup.t-popconfirm .t-popup__content {
+  border: var(--bklog-border-width) solid var(--bk-border-strong);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-shadow-small);
+}
+
 :root {
   :is(.t-dropdown__menu, .t-dropdown__submenu) .t-divider--horizontal {
     width: auto;
@@ -594,14 +600,17 @@
 
   .t-popconfirm__body {
     > .t-popconfirm__icon--default {
+      color: var(--bklog-brand-primary);
       background-color: var(--bklog-brand-tint-subtle);
     }
 
     > .t-popconfirm__icon--warning {
+      color: var(--bklog-status-warning);
       background-color: var(--bklog-alert-warning-surface);
     }
 
     > .t-popconfirm__icon--danger {
+      color: var(--bklog-status-error);
       background-color: var(--bklog-alert-error-surface);
     }
   }
@@ -624,26 +633,50 @@
     padding: var(--bklog-space-16);
   }
 
+  .t-popconfirm__body {
+    align-items: flex-start;
+    gap: var(--bklog-space-12);
+  }
+
   .t-popconfirm__body > .t-icon {
-    box-sizing: content-box;
+    box-sizing: border-box;
     flex: none;
-    margin-inline: 0 var(--bklog-space-12);
-    padding: var(--bklog-space-8);
+    width: 36px;
+    height: 36px;
+    margin-inline: 0;
+    padding: 6px;
     border-radius: var(--bklog-panel-radius);
-    font-size: var(--bklog-space-20);
+    font-size: 24px;
+  }
+
+  .t-popconfirm__inner {
+    display: flex;
+    flex-direction: column;
+    gap: var(--bklog-space-8);
+    min-width: 0;
+    font-size: var(--bklog-font-body);
+    line-height: var(--bklog-line-height-body);
+    color: var(--bk-text-body);
+  }
+
+  .bklog-popconfirm-title {
+    font-size: var(--bklog-font-large);
+    font-weight: 500;
+    line-height: 24px;
+    color: var(--bk-text-strong);
   }
 
   .t-popconfirm__buttons {
     display: flex;
-    flex-direction: row-reverse;
-    justify-content: flex-start;
+    flex-direction: row;
+    justify-content: flex-end;
     gap: var(--bklog-space-8);
     margin-block-start: var(--bklog-space-16);
 
     .t-button {
-      min-width: 56px;
+      min-width: 48px;
       height: 28px;
-      padding-inline: calc(var(--bklog-space-16) - var(--bklog-border-width));
+      padding-inline: var(--bklog-space-16);
       border-radius: var(--bklog-panel-radius);
       font-size: var(--bklog-font-body);
       line-height: var(--bklog-line-height-body);

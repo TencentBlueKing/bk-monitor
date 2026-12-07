@@ -935,15 +935,15 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
       padding: 24px 37px;
       margin-top: 20px;
       overflow-x: hidden;
-      background: #fff;
-      border: 1px solid #dcdee5;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-strong);
       border-radius: 2px;
 
       .form-title {
         margin-bottom: 24px;
         font-size: 14px;
         font-weight: 700;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .form-input {
@@ -952,7 +952,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 
       .group-tip {
         font-size: 12px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 
@@ -976,7 +976,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         display: inline-block;
         width: 20px;
         height: 40px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         cursor: col-resize;
         user-select: none;
 
@@ -993,7 +993,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
       }
 
       &.draging-move {
-        border-left-color: #3a84ff;
+        border-left-color: var(--bklog-brand-primary);
       }
     }
   }

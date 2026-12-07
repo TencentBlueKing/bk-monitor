@@ -25,6 +25,7 @@
  */
 export * from './common';
 export * from './composite-column';
+export * from './display-preferences';
 export * from './enum';
 export * from './events-list';
 export * from './favorite';

@@ -13,8 +13,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from bkmonitor.data_source import q_to_dict
+from bkmonitor.data_source.utils.apm import FilterOperator
 from bkmonitor.data_source.utils.query import BaseQuery
+from constants.apm import ApmGlobalTablePrefix
 from core.drf_resource import Resource
+from rum_web.handlers.query.base import BaseRumQuery
 from rum_web.query.resources import (
     RumFieldStatisticsGraphResource,
     RumFieldStatisticsInfoResource,
@@ -158,6 +162,83 @@ class TestRequestProtocolNoExtraConfig:
     def test_serializer_has_no_extra_config_field(self, serializer_cls):
         s = serializer_cls()
         assert "extra_config" not in s.fields, f"{serializer_cls.__name__} 不应暴露 extra_config 字段"
+
+
+@pytest.mark.parametrize(
+    "field_name", ["attributes.view.loading_time", "attributes.view.custom_timings.checkout_ready"]
+)
+def test_duration_statistics_graph_counts_records_at_raw_bounds(mocker, field_name):
+    durations = [10.125, 10.1269]
+    field = {"field_name": field_name, "field_type": "double"}
+    params = {"bk_biz_id": 2, "app_name": "my_app", "start_time": 1000, "end_time": 2000, "field": field}
+    mock_app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id="bk_rum.default.span", retention_days=7)
+    mocker.patch("rum_web.query.resources._get_application", return_value=mock_app)
+    topk = mocker.patch.object(BaseRumQuery, "query_field_topk")
+
+    def aggregate(start_time, end_time, field_name, method, filters, query_string):
+        if method == "count":
+            interval = filters[-1]
+            assert interval["key"] == field["field_name"]
+            assert interval["operator"] == FilterOperator.BETWEEN
+            left, right = interval["value"]
+            return sum(left <= duration < right for duration in durations)
+        return {"min": min(durations), "max": max(durations), "avg": sum(durations) / len(durations)}[method]
+
+    aggregate_mock = mocker.patch.object(BaseRumQuery, "query_field_aggregated_value", side_effect=aggregate)
+
+    info = RumFieldStatisticsInfoResource().request(params)
+    assert sorted(call.args[3] for call in aggregate_mock.call_args_list) == ["avg", "max", "min"]
+    assert set(info) == {"value_analysis"}
+    bounds = info["value_analysis"]
+    graph_field = {**field, "values": [bounds["min"], bounds["max"], info.get("distinct_count"), 15]}
+    graph = RumFieldStatisticsGraphResource().request({**params, "field": graph_field})
+
+    assert sum(count for count, _ in graph["series"][0]["datapoints"]) == len(durations)
+    assert (bounds["min"], bounds["max"]) == tuple(durations)
+    topk.assert_not_called()
+
+
+def test_duration_statistics_graph_preserves_counts_across_drilldowns(mocker):
+    field = {"field_name": "elapsed_time", "field_type": "long"}
+    params = {"bk_biz_id": 2, "app_name": "my_app", "start_time": 1000, "end_time": 2000, "field": field}
+    mock_app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id="bk_rum.default.span", retention_days=7)
+    mocker.patch("rum_web.query.resources._get_application", return_value=mock_app)
+    topk = mocker.patch.object(BaseRumQuery, "query_field_topk")
+    durations = range(10_000)
+
+    def aggregate(start_time, end_time, field_name, method, filters, query_string):
+        assert (start_time, end_time) == (params["start_time"], params["end_time"])
+        matching = durations
+        for condition in filters:
+            assert condition["key"] == field["field_name"]
+            assert condition["operator"] == FilterOperator.BETWEEN
+            left, right = map(int, condition["value"])
+            matching = [duration for duration in matching if left <= duration < right]
+        if method == "count":
+            assert field_name == "_index"
+            return len(matching)
+        assert field_name == field["field_name"]
+        return {"min": min, "max": max, "avg": lambda values: sum(values) / len(values)}[method](matching)
+
+    mocker.patch.object(BaseRumQuery, "query_field_aggregated_value", side_effect=aggregate)
+
+    filters = []
+    parent_count = len(durations)
+    for expected_count in (10_000, 1000, 100, 10, 1):
+        info = RumFieldStatisticsInfoResource().request({**params, "filters": filters})
+        assert "distinct_count" not in info
+        bounds = info["value_analysis"]
+        graph_field = {**field, "values": [bounds["min"], bounds["max"], info.get("distinct_count"), 15]}
+        graph = RumFieldStatisticsGraphResource().request({**params, "field": graph_field, "filters": filters})
+        datapoints = graph["series"][0]["datapoints"]
+        assert sum(count for count, _ in datapoints) == parent_count == expected_count
+        if expected_count == 1:
+            assert datapoints == [[1, "0-1"]]
+            break
+        parent_count, interval = next((count, interval) for count, interval in datapoints if count > 0)
+        filters.append({"key": field["field_name"], "operator": FilterOperator.BETWEEN, "value": interval.split("-")})
+
+    topk.assert_not_called()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -497,6 +578,76 @@ class TestRumRecordDetailResource:
         query_detail.assert_called_once_with("id")
         assert result["origin_data"] is span
         assert result["sections"][0]["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
+
+    @pytest.mark.parametrize(
+        "session_user, close_time, view_activity, expected_user",
+        [
+            pytest.param(None, None, [(3000, "alice"), (4000, ""), (3500, "bob")], "bob", id="open-session"),
+            (None, None, [(3000, None), (None, None)], None),
+            (None, None, [(900, None)], None),
+            (None, None, [], None),
+            ("alice", None, [(3000, "bob")], "alice"),
+            (None, 2000, [(3000, "bob")], "bob"),
+            ("alice", 2000, [(3000, "bob")], "alice"),
+        ],
+    )
+    def test_session_detail_uses_same_overview_for_both_ids(
+        self, mocker, session_user, close_time, view_activity, expected_user
+    ):
+        table_id = ApmGlobalTablePrefix.SHARED + "test"
+        app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id=table_id, retention_days=7)
+        mocker.patch("rum_web.query.resources._get_application", return_value=app)
+        start = {
+            "span_id": "start",
+            "span_name": "session.start",
+            "start_time": 1000,
+            "end_time": 1000,
+            "attributes": {"span_type": "session", "session.id": "s1", "session.phase": "start"},
+        }
+        if session_user:
+            start["attributes"]["user.id"] = session_user
+        lifecycle = [start]
+        if close_time:
+            lifecycle.append(
+                {
+                    **start,
+                    "span_id": "end",
+                    "span_name": "session.end",
+                    "end_time": close_time,
+                    "attributes": {**start["attributes"], "session.phase": "end"},
+                }
+            )
+        views = [
+            {
+                "span_id": f"view-{index}",
+                "end_time": end_time,
+                "attributes": {"span_type": "view", "session.id": "s1", "user.id": user},
+            }
+            for index, (end_time, user) in enumerate(view_activity)
+        ]
+
+        request_data = {"bk_biz_id": 2, "app_name": "my_app"}
+        session_query_results = [lifecycle[-1:], [*views, *lifecycle]]
+        query_results = [*session_query_results, [start], *session_query_results]
+        with patch.object(BaseQuery, "_query_list", side_effect=query_results) as query_list:
+            result = RumRecordDetailResource().request({**request_data, "mode": "session", "record_id": "s1"})
+            assert query_list.call_count == 2
+            span_result = RumRecordDetailResource().request({**request_data, "mode": "span", "record_id": "start"})
+            assert query_list.call_count == 5
+
+        for call in query_list.call_args_list:
+            config = call.args[0][0].query
+            where = q_to_dict(config.where)
+            assert config.table_name == table_id
+            assert where["bk_biz_id__eq"] == 2 and where["app_name__eq"] == "my_app"
+
+        assert result == span_result
+        items = {item["field_name"]: item["value"] for item in result["overview"]["items"]}
+        assert items["start_time"] == 1000
+        assert items["attributes.user.id"] == expected_user
+        assert items["end_time"] == close_time
+        assert result["origin_data"] == lifecycle[-1]
+        assert result["origin_data"]["attributes"].get("user.id") == session_user
 
 
 # ─────────────────────────────────────────────────────────────────────────────

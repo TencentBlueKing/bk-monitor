@@ -31,7 +31,7 @@ import {fileURLToPath} from 'node:url';
 const require = createRequire(new URL('../../packages/web-v3/package.json', import.meta.url));
 const {chromium, expect} = require('@playwright/test');
 const requested = process.argv[2];
-if (!requested || new URL(requested).hostname !== 'appdev.woa.com') throw new Error('CONTROLLED_FIXTURE_TARGET_REQUIRED');
+if (!requested || new URL(requested).hostname !== (process.env.BKLOG_DEV_HOST || 'localhost')) throw new Error('CONTROLLED_FIXTURE_TARGET_REQUIRED');
 const target = new URL('/__fixtures__/native-model-contract', new URL(requested).origin).href;
 const browser = await chromium.launch({headless: true, executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
 const checks = [], failures = [], blocked = [], runtimeErrors = [];

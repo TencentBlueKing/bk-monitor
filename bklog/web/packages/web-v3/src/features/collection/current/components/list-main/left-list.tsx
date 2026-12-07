@@ -26,6 +26,7 @@
 
 import { ServicesInstance } from '@/platform/services';
 
+import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next';
 import { Input as TInput } from 'tdesign-vue-next';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -159,6 +160,7 @@ export default defineComponent({
         theme: 'light add-index-set-popover',
         interactive: true,
         hideOnClick: true,
+        maxWidth: 'none',
         appendTo: () => document.body,
         onShow: () => {
           isHover.value = true;
@@ -224,8 +226,7 @@ export default defineComponent({
       if (props.loading) {
         return (
           <ItemSkeleton
-            style={{ padding: '0 16px' }}
-            rowHeight={'30px'}
+            rowHeight={'36px'}
             rows={6}
             widths={['100%']}
           />
@@ -255,47 +256,49 @@ export default defineComponent({
 
     return () => (
       <div class='log-collection-left-list'>
-        <div class='list-top'>{baseItem.value.map(item => renderBaseItem(item))}</div>
-        <div class='list-main'>
-          <div class='list-main-title'>{t('索引集列表')}</div>
-          <div class='list-main-search'>
-            <span
-              ref={rootRef}
-              class={{
-                'add-btn': true,
-                'is-hover': isHover.value,
-              }}
-            >
-              +
-            </span>
-            <TInput
-              class='search-input'
-              placeholder={t('搜索 索引集名称')}
-              value={searchValue.value}
-              clearable
-              onClear={() => {
-                searchValue.value = '';
-              }}
-              onChange={(val: string | number | undefined) => {
-                searchValue.value = val == null ? '' : String(val);
-              }}
-              v-slots={{
-                suffixIcon: () => <i class='bk-icon icon-search' />,
-              }}
+        <div class='list-main-title'>{t('索引集列表')}</div>
+        <div class='list-search'>
+          <button
+            ref={rootRef}
+            class={{
+              'add-btn': true,
+              'is-hover': isHover.value,
+            }}
+            type='button'
+          >
+            <AddIcon size='16px' />
+          </button>
+          <TInput
+            class='search-input'
+            placeholder={t('搜索 索引集名称')}
+            value={searchValue.value}
+            clearable
+            onClear={() => {
+              searchValue.value = '';
+            }}
+            onChange={(val: string | number | undefined) => {
+              searchValue.value = val == null ? '' : String(val);
+            }}
+            v-slots={{
+              suffixIcon: () => <SearchIcon size='16px' />,
+            }}
+          />
+        </div>
+        <div style='display: none'>
+          <div ref={addPanelRef}>
+            <AddIndexSet
+              ref={addIndexSetRef}
+              data={formData.value}
+              isAdd={true}
+              onCancel={handleEditGroupCancel}
+              onSubmit={handleEditGroupSubmit}
             />
           </div>
-          <div style='display: none'>
-            <div ref={addPanelRef}>
-              <AddIndexSet
-                ref={addIndexSetRef}
-                data={formData.value}
-                isAdd={true}
-                onCancel={handleEditGroupCancel}
-                onSubmit={handleEditGroupSubmit}
-              />
-            </div>
-          </div>
-          <div class='list-main-content'>{renderListMain()}</div>
+        </div>
+        <div class='list-main-content'>
+          {baseItem.value.map(item => renderBaseItem(item))}
+          <div class='list-divider' />
+          {renderListMain()}
         </div>
       </div>
     );

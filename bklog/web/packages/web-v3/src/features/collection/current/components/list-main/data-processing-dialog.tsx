@@ -35,6 +35,7 @@ import { computed, defineComponent, ref, watch } from 'vue';
 import type { Props as TippyProps } from 'tippy.js';
 import useLocale from '@/shared/composables/use-locale';
 import BklogPopover from '@/shared/ui/bklog-popover';
+import BklogConfirmPopover from '@/shared/ui/confirm-popover';
 import {
   namespaceDataSourceUrl,
   namespaceLabel,
@@ -105,43 +106,22 @@ export default defineComponent({
     };
 
     const renderConfirmation = () => (
-      <div
+      <BklogConfirmPopover
         class='namespace-confirm'
         data-test-id='namespace-confirm'
+        theme='info'
+        title={t('确认同步')}
+        confirmText={t('确认')}
+        cancelText={t('取消')}
+        confirmLoading={state.submitting.value}
+        cancelDisabled={state.submitting.value}
+        confirmTestId='namespace-submit'
+        onConfirm={confirmAuthorization}
+        onCancel={() => confirmRef.value?.hide()}
       >
-        <div class='namespace-confirm-content'>
-          <div class='namespace-confirm-icon'>
-            <i class='bk-icon icon-info-circle' />
-          </div>
-          <div class='namespace-confirm-copy'>
-            <div class='namespace-confirm-title'>{t('确认同步')}</div>
-            <div class='namespace-confirm-description'>
-              {syncDescription.value}
-              {syncHint()}
-            </div>
-          </div>
-        </div>
-        <div class='namespace-confirm-actions'>
-          <TButton
-            theme='primary'
-            size='small'
-            loading={state.submitting.value}
-            onClick={confirmAuthorization}
-            data-test-id='namespace-submit'
-          >
-            {t('确认')}
-          </TButton>
-          <TButton
-            variant='outline'
-            theme='default'
-            size='small'
-            disabled={state.submitting.value}
-            onClick={() => confirmRef.value?.hide()}
-          >
-            {t('取消')}
-          </TButton>
-        </div>
-      </div>
+        {syncDescription.value}
+        {syncHint()}
+      </BklogConfirmPopover>
     );
 
     return () => (

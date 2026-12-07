@@ -28,7 +28,7 @@ import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 
 import { Steps as TSteps, StepItem as TStepItem } from 'tdesign-vue-next';
-import { defineComponent, onBeforeUnmount, onMounted, ref, computed, watch } from 'vue';
+import { defineComponent, onBeforeUnmount, onMounted, ref, computed, watch, nextTick } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import { useRoute, useRouter } from 'vue-router';
@@ -160,8 +160,31 @@ export default defineComponent({
     });
 
     const containerWidth = ref(0);
+    const isFooterInline = ref(false);
     let resizeObserver: ResizeObserver | null = null;
     let isUnmounted = false;
+    const WIZARD_FOOTER_GAP = 32;
+    const WIZARD_FOOTER_HEIGHT = 48;
+    const observeWizardBox = () => {
+      const box = mainRef.value?.querySelector('.classify-main-box');
+      if (box && resizeObserver) {
+        resizeObserver.observe(box);
+      }
+    };
+    const syncWizardFooter = () => {
+      const root = mainRef.value;
+      if (!root) {
+        return;
+      }
+      const footer = root.querySelector('.classify-btns-fixed');
+      const box = root.querySelector('.classify-main-box');
+      if (!footer || !box) {
+        isFooterInline.value = false;
+        return;
+      }
+      isFooterInline.value =
+        (box as HTMLElement).scrollHeight + WIZARD_FOOTER_GAP + WIZARD_FOOTER_HEIGHT <= root.clientHeight;
+    };
     const pollingTimer = ref<number | null>(null);
     /** 当前步骤组件的 ref */
     const currentStepRef = ref<any>(null);
@@ -184,12 +207,23 @@ export default defineComponent({
       if (mainRef.value) {
         resizeObserver = new ResizeObserver(entries => {
           const entry = entries[0];
-          if (entry) {
+          if (entry && entry.target === mainRef.value) {
             containerWidth.value = entry.contentRect.width;
           }
+          syncWizardFooter();
         });
         resizeObserver.observe(mainRef.value);
       }
+      nextTick(() => {
+        observeWizardBox();
+        syncWizardFooter();
+      });
+    });
+    watch(step, () => {
+      nextTick(() => {
+        observeWizardBox();
+        syncWizardFooter();
+      });
     });
     /**
      * 清除轮询定时器
@@ -364,7 +398,7 @@ export default defineComponent({
       return (
         <div
           ref={mainRef}
-          class='create-operation-main'
+          class={['create-operation-main', { 'is-footer-inline': isFooterInline.value }]}
         >
           <CollectIssuedSlider
             isShow={showCollectIssuedSlider.value}

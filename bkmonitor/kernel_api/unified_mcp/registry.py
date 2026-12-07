@@ -58,6 +58,15 @@ TOOL_ACTIONS = {
     "retry_metric_collector": "using_metric_collection_edit_mcp",
     "clone_metric_collector": "using_metric_collection_edit_mcp",
     "delete_metric_collector": "using_metric_collection_edit_mcp",
+    # Profiling 主动采集会在主机上执行作业或下发计划，使用独立的管理权限；查询与导出仍用 using_apm_mcp
+    "preview_active_profiling_processes": "using_profiling_collect_mcp",
+    "start_active_profiling": "using_profiling_collect_mcp",
+    "create_active_profiling_plan": "using_profiling_collect_mcp",
+    "update_active_profiling_plan": "using_profiling_collect_mcp",
+    "switch_active_profiling_plan": "using_profiling_collect_mcp",
+    "delete_active_profiling_plan": "using_profiling_collect_mcp",
+    "cancel_active_profiling": "using_profiling_collect_mcp",
+    "update_active_profiling_execution_name": "using_profiling_collect_mcp",
 }
 
 # 显式维护公开 Source：新增 APIGW MCP YAML 必须经过评审，不能因文件名匹配就自动进入目录。
@@ -132,14 +141,15 @@ NATIVE_PERMISSIONS: dict[str, dict[str, Any]] = {}
 for _name in (
     "list_time_series_groups",
     "list_time_series_metrics",
+    "find_metrics",
     "execute_range_query",
     "execute_sql_query",
     "find_relations",
     "find_relations_range",
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission("explore_metric_v2")
-for _name in ("list_time_series_metrics", "execute_sql_query"):
-    NATIVE_PERMISSIONS[_name].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["list_time_series_metrics"].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["execute_sql_query"].update(target_kind="bkbase_result_table", target_arg="table_id")
 
 # 固定索引集使用日志检索实例权限；场景模式先检查日志业务访问，日志平台再按
 # 动态命中的索引集执行原 search_log_v2 校验。
@@ -167,7 +177,13 @@ NATIVE_PERMISSIONS["analyze_field"]["conditional"] = {
     "equals": "scene",
     "permission": _log_scene_permission,
 }
-for _name in ("list_index_sets", "list_log_scenes", "list_scene_dimension_values", "get_scene_log_fields"):
+for _name in (
+    "list_index_sets",
+    "find_index_sets",
+    "list_log_scenes",
+    "list_scene_dimension_values",
+    "get_scene_log_fields",
+):
     NATIVE_PERMISSIONS[_name] = deepcopy(_log_scene_permission)
 
 # 告警查询复用事件查看权限，当前策略配置使用策略查看权限。
@@ -213,7 +229,7 @@ for _name in ("get_event_view_config", "search_event_log"):
     )
 
 # APM 目录只要求业务访问；具体查询按 APM 应用实例授权。
-for _name in ("list_apm_applications", "get_profile_application_service"):
+for _name in ("list_apm_applications", "find_apm_applications", "get_profile_application_service"):
     NATIVE_PERMISSIONS[_name] = _native_permission("view_business_v2")
 for _name in (
     "get_apm_filter_fields",
@@ -241,6 +257,31 @@ NATIVE_PERMISSIONS["export_profile_pprof"] = _native_permission(
     resource_arg="app_name",
     conditional={"arg": "global_query", "equals": True, "permission": _native_permission("view_business_v2")},
 )
+
+# Profiling 主动采集与检索页面一致，查询与采集都只要求业务访问；
+# 指向计划、执行或目标主机的工具在 IAM 判定前校验这些资源属于请求的业务。
+ACTIVE_PROFILING_TARGETS = {
+    "get_active_profiling_config": None,
+    "list_active_profiling_plans": None,
+    "search_active_profiling_executions": None,
+    "search_active_profiling_host_executions": None,
+    "get_active_profiling_execution": ("active_profiling_execution", "scheduled_at"),
+    "query_active_profiling_result": ("active_profiling_execution", "scheduled_at"),
+    "export_active_profiling_result": ("active_profiling_execution", "scheduled_at"),
+    "cancel_active_profiling": ("active_profiling_execution", "scheduled_at"),
+    "update_active_profiling_execution_name": ("active_profiling_execution", "scheduled_at"),
+    "preview_active_profiling_processes": ("active_profiling_hosts", "bk_host_ids"),
+    "start_active_profiling": ("active_profiling_hosts", "bk_host_ids"),
+    "create_active_profiling_plan": ("active_profiling_hosts", "bk_host_ids"),
+    "update_active_profiling_plan": ("active_profiling_plan", "task_id"),
+    "switch_active_profiling_plan": ("active_profiling_plan", "task_id"),
+    "delete_active_profiling_plan": ("active_profiling_plan", "task_id"),
+}
+ACTIVE_PROFILING_TOOL_NAMES = tuple(ACTIVE_PROFILING_TARGETS)
+for _name, _target in ACTIVE_PROFILING_TARGETS.items():
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_business_v2")
+    if _target:
+        NATIVE_PERMISSIONS[_name].update(target_kind=_target[0], target_arg=_target[1])
 
 # 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
@@ -397,10 +438,12 @@ CAPABILITIES = {
     # 指标查询
     "list_time_series_groups": ("discovery",),
     "list_time_series_metrics": ("discovery",),
+    "find_metrics": ("discovery",),
     "execute_range_query": ("query",),
     "execute_sql_query": ("query",),
     # 日志查询
     "list_index_sets": ("discovery",),
+    "find_index_sets": ("discovery",),
     "get_index_set_fields": ("discovery",),
     "search_logs": ("query",),
     "search_index_set_context": ("detail",),
@@ -428,6 +471,7 @@ CAPABILITIES = {
     "search_event_log": ("query",),
     # APM 链路与性能分析
     "list_apm_applications": ("discovery",),
+    "find_apm_applications": ("discovery",),
     "get_apm_filter_fields": ("discovery",),
     "search_spans": ("query",),
     "get_trace_detail": ("detail",),
@@ -437,6 +481,22 @@ CAPABILITIES = {
     "get_profile_label": ("discovery",),
     "query_graph_profile": ("query", "analysis"),
     "export_profile_pprof": ("export",),
+    # Profiling 主动采集：预览通过作业平台在主机上执行脚本，与日志文件发现一样按任务确认
+    "get_active_profiling_config": ("discovery",),
+    "list_active_profiling_plans": ("discovery",),
+    "search_active_profiling_executions": ("query",),
+    "search_active_profiling_host_executions": ("query",),
+    "get_active_profiling_execution": ("detail",),
+    "query_active_profiling_result": ("query", "analysis"),
+    "export_active_profiling_result": ("export",),
+    "preview_active_profiling_processes": ("discovery", "mutation"),
+    "start_active_profiling": ("mutation",),
+    "create_active_profiling_plan": ("mutation",),
+    "update_active_profiling_plan": ("mutation",),
+    "switch_active_profiling_plan": ("mutation",),
+    "delete_active_profiling_plan": ("mutation",),
+    "cancel_active_profiling": ("mutation",),
+    "update_active_profiling_execution_name": ("mutation",),
     "calculate_by_range": ("analysis",),
     "list_apm_services": ("discovery",),
     # LLM 观测
@@ -587,9 +647,11 @@ TITLES = {
     "list_recording_rules": "列出预计算规则",
     "list_time_series_groups": "列出时序分组",
     "list_time_series_metrics": "列出时序指标",
+    "find_metrics": "查找指标与 PromQL 模板",
     "execute_range_query": "执行 PromQL 范围查询",
     "execute_sql_query": "执行 SQL 原始数据查询",
     "list_index_sets": "列出日志索引集",
+    "find_index_sets": "查找日志索引集",
     "get_index_set_fields": "获取索引集字段",
     "search_logs": "查询日志",
     "search_index_set_context": "查询日志上下文",
@@ -614,6 +676,7 @@ TITLES = {
     "get_event_view_config": "获取事件视图配置",
     "search_event_log": "查询事件",
     "list_apm_applications": "列出 APM 应用",
+    "find_apm_applications": "查找 APM 应用",
     "get_apm_filter_fields": "获取 APM 过滤字段",
     "search_spans": "查询 Span",
     "get_trace_detail": "获取 Trace 详情",
@@ -623,6 +686,21 @@ TITLES = {
     "get_profile_label": "获取 Profile 标签",
     "query_graph_profile": "查询 Profile 火焰图",
     "export_profile_pprof": "导出 Profile pprof 文件",
+    "get_active_profiling_config": "获取主动采集配置",
+    "list_active_profiling_plans": "列出主动采集计划",
+    "search_active_profiling_executions": "查询主动采集任务历史",
+    "search_active_profiling_host_executions": "查询主动采集已采数据",
+    "get_active_profiling_execution": "获取主动采集执行详情",
+    "query_active_profiling_result": "查询主动采集结果 TopN",
+    "export_active_profiling_result": "导出主动采集结果 pprof 文件",
+    "preview_active_profiling_processes": "预览主动采集目标进程",
+    "start_active_profiling": "立即执行主动采集",
+    "create_active_profiling_plan": "创建主动采集计划",
+    "update_active_profiling_plan": "修改主动采集计划",
+    "switch_active_profiling_plan": "启停主动采集计划",
+    "delete_active_profiling_plan": "删除主动采集计划",
+    "cancel_active_profiling": "取消主动采集执行",
+    "update_active_profiling_execution_name": "修改主动采集执行的任务名",
     "calculate_by_range": "分析 APM 指标",
     "list_apm_services": "列出 APM 服务",
     "llm_mcp_search_traces": "查询 LLM 会话",
@@ -725,8 +803,8 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_recording_rule": ("list_recording_rules",),
     "apply_recording_rule": ("list_recording_rules",),
     "list_time_series_metrics": ("list_time_series_groups",),
-    "execute_range_query": ("list_time_series_groups", "list_time_series_metrics"),
-    "execute_sql_query": ("list_time_series_groups",),
+    "execute_range_query": ("find_metrics", "list_time_series_groups", "list_time_series_metrics"),
+    "execute_sql_query": ("list_result_tables",),
     "get_index_set_fields": ("list_index_sets",),
     "search_logs": ("list_index_sets", "get_index_set_fields"),
     "search_index_set_context": ("search_logs",),
@@ -754,6 +832,17 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_profile_type": ("get_profile_application_service",),
     "get_profile_label": ("get_profile_application_service",),
     "query_graph_profile": ("get_profile_application_service", "get_profile_type"),
+    "get_active_profiling_execution": ("search_active_profiling_executions",),
+    "query_active_profiling_result": ("search_active_profiling_host_executions", "get_active_profiling_execution"),
+    "export_active_profiling_result": ("search_active_profiling_host_executions", "get_active_profiling_execution"),
+    "preview_active_profiling_processes": ("get_active_profiling_config",),
+    "start_active_profiling": ("get_active_profiling_config", "preview_active_profiling_processes"),
+    "create_active_profiling_plan": ("get_active_profiling_config", "preview_active_profiling_processes"),
+    "update_active_profiling_plan": ("list_active_profiling_plans",),
+    "switch_active_profiling_plan": ("list_active_profiling_plans",),
+    "delete_active_profiling_plan": ("list_active_profiling_plans",),
+    "cancel_active_profiling": ("get_active_profiling_execution",),
+    "update_active_profiling_execution_name": ("search_active_profiling_executions",),
     "calculate_by_range": ("list_apm_applications",),
     "list_apm_services": ("list_apm_applications",),
     "llm_mcp_search_traces": ("list_apm_services",),
@@ -857,6 +946,16 @@ class ToolDefinition:
     backend_derived_fields: tuple[str, ...] = ()  # 由服务端派生、模型无需传入的字段。
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
     output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
+
+    def standalone_query_args(self, query):
+        """按 Schema 保留 query 数组，标量继续使用 QueryDict 的单值语义。"""
+        args = query.dict()
+        for name, schema in self.input_schema.get("properties", {}).items():
+            field_type = schema.get("type")
+            is_array = field_type == "array" or isinstance(field_type, list) and "array" in field_type
+            if is_array and name in args:
+                args[name] = query.getlist(name)
+        return args
 
     def normalize_standalone_args(self, tool_args):
         """适配 standalone 历史标量字符串，Schema 和资源校验仍由执行器负责。
@@ -1195,6 +1294,14 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
             for target_type, tool_names in ANALYZE_FIELD_PREREQUISITES.items()
             for tool_name in tool_names
         ]
+    if tool.name == "execute_sql_query":
+        return [
+            {
+                "tool": "list_result_tables",
+                "kind": "conditional",
+                "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
+            }
+        ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}
         for tool_name in tool.prerequisites
@@ -1227,7 +1334,12 @@ def _build_guidelines(tool: ToolDefinition) -> list[str]:
             "target_type=index_set 时前置工具为 list_index_sets、get_index_set_fields；"
             "target_type=scene 时前置工具为 list_log_scenes、list_scene_dimension_values、get_scene_log_fields。"
         )
-    if tool.prerequisites:
+    if tool.name == "execute_sql_query":
+        guidelines.append(
+            "使用已确认的本业务 BkBase 结果表 ID。list_result_tables(scenario_id=bkdata) "
+            "仅列出带 ES 存储的表，可能包含关联空间的表；执行 SQL 时会重新检查表归属。"
+        )
+    elif tool.prerequisites:
         guidelines.append("标识和字段必须来自前置工具返回，不能自行猜测。")
     if tool.backend_derived_fields:
         guidelines.append("后台兼容字段由统一 MCP Server 派生，Agent 不需要填写。")

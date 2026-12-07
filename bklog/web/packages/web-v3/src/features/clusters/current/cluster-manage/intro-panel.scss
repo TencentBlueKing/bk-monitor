@@ -9,9 +9,9 @@
     width: 100%;
     height: 100vh;
     padding: 16px 0 0 24px;
-    color: #63656e;
-    background: #fff;
-    border-left: 1px solid #dcdee5;
+    color: var(--bk-text-body);
+    background: var(--bklog-surface);
+    border-left: 1px solid var(--bk-border-strong);
 
     .top-title {
       height: 28px;
@@ -69,7 +69,7 @@
       .help-md {
         a {
           display: inline-block;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
 
@@ -77,7 +77,7 @@
         display: inline-block;
         margin: 10px 0;
         font-size: 12px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
 
         span {
           display: inline-block;
@@ -114,7 +114,7 @@
     }
 
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
       background: #f0f1f5;
       border-radius: 2px;
@@ -131,7 +131,7 @@
     .qw-icon {
       margin-right: 10px;
       font-size: 38px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 

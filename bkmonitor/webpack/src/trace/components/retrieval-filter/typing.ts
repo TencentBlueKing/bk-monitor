@@ -509,6 +509,11 @@ export const RETRIEVAL_FILTER_PROPS = {
     type: Boolean,
     default: false,
   },
+  // 「设置筛选」禁用时的悬停提示文案，空字符串时隐藏提示
+  residentSettingTransferDisabledReason: {
+    type: String,
+    default: '',
+  },
   // ui模式在添加条件的时候聚焦在搜索key值的搜索框上而非默认选中第一个key值
   fieldSearchAutoFocus: {
     type: Boolean,
@@ -1048,6 +1053,11 @@ export const RESIDENT_SETTING_PROPS = {
   residentSettingTransferDisable: {
     type: Boolean,
     default: false,
+  },
+  // 「设置筛选」禁用时的悬停提示文案，空字符串时隐藏提示
+  residentSettingTransferDisabledReason: {
+    type: String,
+    default: '',
   },
 };
 export const RESIDENT_SETTING_EMITS = {

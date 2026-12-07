@@ -25,6 +25,10 @@
       font-family: "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
     }
 
+    .cm-placeholder {
+      color: var(--bk-text-disabled);
+    }
+
     &:hover {
       border-color: var(--bklog-standard-control-border-hover, var(--td-text-color-secondary));
     }

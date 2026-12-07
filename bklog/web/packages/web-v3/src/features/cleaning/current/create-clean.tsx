@@ -26,7 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { defineComponent } from 'vue';
+import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
 // import useLocale from '@/shared/composables/use-locale';
 import { useRoute, useRouter } from 'vue-router';
@@ -44,6 +44,33 @@ export default defineComponent({
     const router = useRouter();
     const store = useApplicationStore();
 
+    const rootRef = ref<HTMLElement | null>(null);
+    const isFooterInline = ref(false);
+    let resizeObserver: ResizeObserver | null = null;
+    let mutationObserver: MutationObserver | null = null;
+    let observedBox: Element | null = null;
+    const footerGap = 32;
+    const footerHeight = 48;
+    const syncFooter = () => {
+      const root = rootRef.value;
+      if (!root || !resizeObserver) {
+        return;
+      }
+      const box = root.querySelector('.classify-main-box');
+      if (box && box !== observedBox) {
+        if (observedBox) {
+          resizeObserver.unobserve(observedBox);
+        }
+        resizeObserver.observe(box);
+        observedBox = box;
+      }
+      if (!box) {
+        isFooterInline.value = false;
+        return;
+      }
+      isFooterInline.value = (box as HTMLElement).scrollHeight + footerGap + footerHeight <= root.clientHeight;
+    };
+
     const goList = () => {
       const { backRoute, ...reset } = route.query;
       const routeName = 'log-clean-list';
@@ -56,9 +83,35 @@ export default defineComponent({
       });
     };
 
+    onMounted(() => {
+      resizeObserver = new ResizeObserver(() => {
+        syncFooter();
+      });
+      if (rootRef.value) {
+        resizeObserver.observe(rootRef.value);
+        mutationObserver = new MutationObserver(() => {
+          syncFooter();
+        });
+        mutationObserver.observe(rootRef.value, { childList: true, subtree: true });
+      }
+      nextTick(() => {
+        syncFooter();
+      });
+    });
+    onBeforeUnmount(() => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      resizeObserver = null;
+      mutationObserver = null;
+      observedBox = null;
+    });
+
     return () => {
       return (
-        <div class='v2-create-clean-main'>
+        <div
+          ref={rootRef}
+          class={['v2-create-clean-main', { 'is-footer-inline': isFooterInline.value }]}
+        >
           <StepClean
             isCleanField={true}
             onChangeSubmit={goList}

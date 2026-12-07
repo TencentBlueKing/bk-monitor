@@ -1,101 +1,191 @@
 .directory-manage-container {
-  position: relative;
-  height: calc(100vh - 60px);
-  padding: 0 0 50px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bklog-surface);
 
   .directory-manage {
-    height: 100%;
-    padding: 0 0 20px;
+    flex: 1;
+    min-height: 0;
+    padding: var(--bklog-space-24) calc(var(--bklog-space-32) + var(--bklog-space-8)) 0;
     overflow: auto;
+  }
 
-    .row-container {
-      margin: 20px 24px 0;
-
-      .title {
-        margin-bottom: 8px;
-        font-size: 12px;
-        line-height: 20px;
-        color: #313238;
-
-        .required {
-          font-size: 16px;
-          font-weight: bold;
-          color: #ff5656;
-        }
-
-        .bklog-info-fill {
-          font-size: 16px;
-          color: #979ba5;
-          cursor: pointer;
-        }
-      }
-
-      .flex-box {
-        display: flex;
-        align-items: center;
-
-        .select-text {
-          margin-left: 12px;
-          font-size: 12px;
-          line-height: 16px;
-
-          .primary {
-            color: #3a84ff;
-          }
-
-          .error {
-            color: #ea3636;
-          }
-        }
-
-        .execute-people {
-          height: 30px;
-          width: 256px;
-          background-color: #fafbfd;
-          border: 1px solid #dcdee5;
-          margin-right: 10px;
-          color: #63656e;
-          font-size: 12px;
-          padding: 0 10px 0 8px;
-          display: flex;
-          align-items: center;
-        }
-
-        .is-input-error.t-input__wrap {
-          .t-input__inner {
-            /* stylelint-disable-next-line declaration-no-important */
-            border-color: var(--bklog-status-error-emphasis, #ff5656) !important;
-          }
-        }
-      }
-
-      .add-minus-component {
-        margin-bottom: 8px;
-
-        .bk-icon {
-          padding: 4px;
-          font-size: 20px;
-          color: #979ba5;
-          cursor: pointer;
-        }
-      }
+  &.is-footer-inline {
+    .directory-manage {
+      flex: none;
+      overflow: visible;
     }
 
-    .is-error .user-selector-container {
-      border-color: #ff5656;
+    .button-container {
+      margin-top: var(--bklog-space-32);
+      background: transparent;
+      border-top: none;
     }
   }
 
-  .button-container {
-    position: absolute;
-    bottom: 0;
+  .extract-config-form {
+    width: 100%;
+    min-width: 0;
+
+    .extract-form-label {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--bklog-space-4);
+
+      .required {
+        font-size: var(--bklog-font-body, 12px);
+        font-weight: 400;
+        color: var(--bklog-status-error);
+      }
+    }
+
+    .t-form__item,
+    .t-form__controls,
+    .t-form__controls-content {
+      width: 100%;
+      max-width: 100%;
+    }
+
+    .t-form__controls-content {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .validate-input,
+    .validate-user-selector {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .validate-input .t-input,
+    .validate-user-selector .bk-user-selector {
+      width: 100%;
+    }
+
+    .validate-user-selector {
+      .bk-user-selector,
+      .tags-container {
+        background-color: var(--bklog-surface);
+        border-color: var(--bklog-standard-control-border);
+        border-radius: var(--bklog-standard-control-radius);
+      }
+
+      .tags-container {
+        min-height: var(--bklog-control-size-medium);
+        color: var(--bk-text-body);
+
+        &:hover {
+          border-color: var(--bklog-standard-control-border-hover);
+        }
+
+        &:is(.focused, :focus-within) {
+          border-color: var(--bklog-brand-primary);
+        }
+
+        input::placeholder,
+        .placeholder {
+          color: var(--bk-text-disabled);
+        }
+
+        .search-input {
+          font-size: var(--bklog-font-body, 12px);
+          line-height: 20px;
+
+          &::placeholder {
+            font-size: var(--bklog-font-body, 12px);
+            color: var(--bk-text-disabled);
+          }
+        }
+      }
+    }
+
+    .extract-form-help {
+      width: 100%;
+      margin: var(--bklog-space-4) 0 0;
+      font-size: var(--bklog-font-body, 12px);
+      line-height: 20px;
+      color: var(--bk-text-caption);
+    }
+  }
+
+  .flex-box {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
     width: 100%;
-    height: 50px;
-    padding-right: 24px;
-    background: #fff;
-    border-top: 1px solid #dcdee5;
+    min-width: 0;
+    gap: var(--bklog-space-8);
+  }
+
+  .select-text {
+    font-size: var(--bklog-font-body, 12px);
+    line-height: 20px;
+    color: var(--bk-text-body);
+
+    .primary {
+      font-weight: 500;
+      color: var(--bklog-brand-primary);
+    }
+
+    .error {
+      font-weight: 500;
+      color: var(--bklog-status-error);
+    }
+  }
+
+  .execute-people {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    height: var(--bklog-control-size-medium);
+    padding: 0 var(--bklog-space-8);
+    font-size: var(--bklog-font-body, 12px);
+    color: var(--bk-text-body);
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-form);
+    border-radius: var(--bklog-standard-control-radius);
+
+    &.is-empty {
+      color: var(--bk-text-disabled);
+    }
+  }
+
+  .add-minus-component {
+    width: 100%;
+    margin-bottom: var(--bklog-space-8);
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+
+    .validate-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .bk-icon {
+      flex: none;
+      font-size: 16px;
+      color: var(--bk-text-icon);
+      cursor: pointer;
+    }
+  }
+
+  .is-error .user-selector-container {
+    border-color: var(--bklog-status-error);
+  }
+
+  .button-container {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--bklog-space-8);
+    height: 48px;
+    padding: 0 calc(var(--bklog-space-32) + var(--bklog-space-8));
+    background: var(--bklog-surface);
+    border-top: 1px solid var(--bk-border-strong);
   }
 }

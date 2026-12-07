@@ -66,8 +66,8 @@ try {
     staleReferenceFiles: after.filter(s => s.changedFromReference).map(s => s.file),
     businessAccepted: false, visualAccepted: false, uiReviewRequired: true,
     supplementalBrowserProfiles: [
-      'node analyze-info/harness/native-model-regression.mjs http://appdev.woa.com:<verified-v3-port>',
-      'node analyze-info/harness/collection-label-regression.mjs http://appdev.woa.com:<verified-v3-port>',
+      'node analyze-info/harness/native-model-regression.mjs http://<dev-host>:<verified-v3-port>',
+      'node analyze-info/harness/collection-label-regression.mjs http://<dev-host>:<verified-v3-port>',
       'Retrieve / management: see 回归使用指南.md; fresh private capture and V2 self-replay required.',
     ],
   };

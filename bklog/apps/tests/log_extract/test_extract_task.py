@@ -3,12 +3,44 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from apps.log_extract import constants
+from apps.log_extract.fileserver import FileServer
 from apps.log_extract.models import ExtractLink, Tasks
 from apps.log_extract.tasks.extract import LogExtractUtils
+
+
+@override_settings(ENABLE_MULTI_TENANT_MODE=True, BK_APP_TENANT_ID="system")
+class TestPlatformJobAuthentication(SimpleTestCase):
+    @patch("apps.log_extract.fileserver.JobApi.fast_transfer_file")
+    def test_file_distribution_uses_application_credentials(self, fast_transfer_file):
+        fast_transfer_file.return_value = {"result": True, "data": {"job_instance_id": 1}}
+
+        FileServer.file_distribution([], "/logs", [], 42, "operator", "account", "task")
+
+        params = fast_transfer_file.call_args.args[0]
+        self.assertTrue(params["no_request"])
+        self.assertEqual(params["bk_username"], "operator")
+        self.assertEqual(params["bk_scope_type"], "tenant_set")
+        self.assertFalse(fast_transfer_file.call_args.kwargs["request_cookies"])
+
+    @patch("apps.log_extract.fileserver.JobApi.get_job_instance_status")
+    def test_task_query_uses_application_credentials_for_platform_scope(self, get_job_instance_status):
+        FileServer.query_task_result(1, "operator", 42, is_platform=True)
+
+        params = get_job_instance_status.call_args.kwargs["params"]
+        self.assertTrue(params["no_request"])
+        self.assertEqual(params["bk_username"], "operator")
+        self.assertEqual(get_job_instance_status.call_args.kwargs["bk_tenant_id"], "system")
+        self.assertFalse(get_job_instance_status.call_args.kwargs["request_cookies"])
+
+        FileServer.query_task_result(1, "operator", 42)
+
+        params = get_job_instance_status.call_args.kwargs["params"]
+        self.assertNotIn("no_request", params)
+        self.assertEqual(params["bk_biz_id"], 42)
 
 
 class TestBKRepoTransitServerAccount(TestCase):

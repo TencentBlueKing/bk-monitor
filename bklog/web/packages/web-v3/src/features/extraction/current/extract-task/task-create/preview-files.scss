@@ -4,14 +4,14 @@
   min-width: 0;
   max-width: max(1120px, 80%);
   font-size: 12px;
-  border: 1px solid #dcdee5;
+  border: 1px solid var(--bk-border-strong);
   border-radius: 2px;
 
   .file-selection-panel {
     flex: 1;
     min-width: 0;
     padding: 16px 24px 24px;
-    background: #fff;
+    background: var(--bklog-surface);
   }
 
   .preview-table-head {
@@ -31,15 +31,15 @@
       flex-shrink: 0;
       font-size: 14px;
       line-height: 22px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     > span {
       padding-left: 8px;
       margin-left: 8px;
       line-height: 20px;
-      color: #979ba5;
-      border-left: 1px solid #dcdee5;
+      color: var(--bk-text-caption);
+      border-left: 1px solid var(--bk-border-strong);
     }
   }
 
@@ -69,7 +69,7 @@
 
     .bklog-info-fill {
       font-size: 14px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       cursor: pointer;
     }
   }
@@ -143,7 +143,7 @@
     }
 
     .bk-page-total-count {
-      color: #63656e;
+      color: var(--bk-text-body);
 
       .stress {
         padding: 0;
@@ -157,7 +157,7 @@
   }
 
   .download-url-text {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     cursor: pointer;
 
     &:hover {
@@ -179,7 +179,7 @@
     height: 36px;
     padding-left: 57px;
     background: #f5f7fa;
-    border-bottom: 1px solid #dcdee5;
+    border-bottom: 1px solid var(--bk-border-strong);
   }
 
   .selected-files-panel {
@@ -202,7 +202,7 @@
 
     strong {
       font-size: 14px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .t-button--variant-text {
@@ -238,7 +238,7 @@
 
   .extraction-direction-tips {
     padding: 6px 8px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     background: var(--bklog-brand-tint-subtle, #f0f5ff);
     border-color: var(--bklog-alert-info-border, #a3c5fd);
 
@@ -253,7 +253,7 @@
       margin-top: 2px;
       font-size: 16px;
       line-height: 16px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
 
     .extraction-tips-content {
@@ -270,7 +270,7 @@
     }
 
     .selected-files-count {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
 
     .excluded-files-text {
@@ -296,7 +296,7 @@
     min-height: 48px;
     padding: 3px 8px;
     margin-bottom: 4px;
-    background: #fff;
+    background: var(--bklog-surface);
     border-radius: 4px;
     box-shadow: 0 2px 2px #1919290d;
   }
@@ -316,7 +316,7 @@
 
   .selected-file-ip {
     margin-top: 2px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 
   .remove-selected-file {
@@ -325,18 +325,18 @@
     align-items: center;
     justify-content: center;
     font-size: 20px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
     cursor: pointer;
 
     &:hover,
     &:active {
-      color: #313238;
+      color: var(--bk-text-strong);
     }
   }
 
   .selected-files-empty {
     padding-top: 20px;
-    color: #979ba5;
+    color: var(--bk-text-caption);
     text-align: center;
   }
 }

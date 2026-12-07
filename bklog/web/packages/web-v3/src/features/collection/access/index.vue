@@ -512,7 +512,7 @@ import { ServicesInstance } from '@/platform/services';
           line-height: 28px;
           color: #858790;
           text-align: center;
-          border: 1px solid #c4c6cc;
+          border: 1px solid var(--bk-border-form);
           border-radius: 50%;
           box-shadow: 0px 2px 4px 0px rgba(0, 130, 255, 0.15);
         }
@@ -538,9 +538,9 @@ import { ServicesInstance } from '@/platform/services';
 
       .current {
         .bk-step-number {
-          color: #fff;
-          background: #3a84ff;
-          border: 1px solid #3a84ff;
+          color: var(--bk-text-reverse);
+          background: var(--bklog-brand-primary);
+          border: 1px solid var(--bklog-brand-primary);
           box-shadow: 0px 2px 4px 0px rgba(0, 130, 255, 0.15);
         }
 
@@ -551,8 +551,8 @@ import { ServicesInstance } from '@/platform/services';
 
       .done {
         .bk-step-icon {
-          color: #fff;
-          border: 1px solid #dcdee5;
+          color: var(--bk-text-reverse);
+          border: 1px solid var(--bk-border-strong);
         }
 
         .bk-step-number {
@@ -577,11 +577,11 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         // .bk-step-indicator {
-        //   background-color: #dcdee5;
+        //   background-color: var(--bk-border-strong);
         // }
 
         .bk-step-title {
-          color: #63656e;
+          color: var(--bk-text-body);
         }
       }
     }
@@ -592,7 +592,7 @@ import { ServicesInstance } from '@/platform/services';
       right: -1px;
       width: 10px;
       height: 10px;
-      background: #fff;
+      background: var(--bklog-surface);
       border-top: 1px solid $borderWeightColor;
       border-right: 1px solid $borderWeightColor;
       border-left: 1px solid transparent;
@@ -604,6 +604,6 @@ import { ServicesInstance } from '@/platform/services';
   .access-step-container {
     flex: 1;
     width: calc(100% - 200px);
-    background: #fff;
+    background: var(--bklog-surface);
   }
 </style>

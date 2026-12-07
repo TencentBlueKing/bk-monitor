@@ -30,7 +30,6 @@ import dayjs from 'dayjs';
 
 import { formatUnitValue } from '../../utils';
 import { ORIGIN_NESTED_KEYS, VITAL_METRIC_META } from '../constants';
-import { formatDuration } from '@/components/trace-view/utils/date';
 
 import type { IRumField } from '../../typings';
 import type { IRumOriginBlockVM, IRumOriginRowVM } from '../typings';
@@ -82,13 +81,20 @@ export function useOriginData(
       const unit = VITAL_METRIC_META[vitalMetric]?.unit ?? 'ms';
       /** cls 等无量纲指标不拼单位；其余指标原始值以毫秒存储 */
       if (!unit || valueType !== 'number' || !Number.isFinite(Number(value))) return value;
-      return formatDuration(Number(value), '', 2, 'ms');
+      return formatUnitValue(value, 'ms');
     };
 
-    /** Span 块：顶层标量字段，嵌套字段各自有独立块 */
+    /** Span 块：保留顶层字段，并将 status 子字段铺平成同级行 */
     const spanRows = Object.entries(data)
       .filter(([key]) => !ORIGIN_NESTED_KEYS.has(key))
-      .map(([key, value]) => toRow(key, value, '', resolveOriginDisplay));
+      .flatMap(([key, value]) => {
+        if (key === 'status' && value && typeof value === 'object' && !Array.isArray(value)) {
+          return Object.entries(value).map(([fieldName, fieldValue]) =>
+            toRow(`${key}.${fieldName}`, fieldValue, '', resolveOriginDisplay)
+          );
+        }
+        return [toRow(key, value, '', resolveOriginDisplay)];
+      });
     const attributeRows = toRows(data.attributes, 'attributes', resolveOriginDisplay);
     const resourceRows = toRows(data.resource, 'resource', resolveOriginDisplay);
 

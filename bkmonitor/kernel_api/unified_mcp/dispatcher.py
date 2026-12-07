@@ -19,18 +19,33 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import resource
-from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, uptime_check_mcp
+from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, resource_find, uptime_check_mcp
 from kernel_api.resource.apm import (
+    ExportActiveProfilingResultResource,
     ExportProfilePprofResource,
+    CancelActiveProfilingResource,
+    CreateActiveProfilingPlanResource,
+    DeleteActiveProfilingPlanResource,
+    GetActiveProfilingConfigResource,
+    GetActiveProfilingExecutionResource,
     GetApmSearchFiltersResource,
     GetProfileApplicationServiceResource,
     GetProfileLabelResource,
     GetProfileTypeResource,
+    ListActiveProfilingPlansResource,
     ListApmApplicationResource,
     ListApmSpanResource,
+    PreviewActiveProfilingProcessesResource,
+    QueryActiveProfilingResultResource,
     QueryApmSpanDetailResource,
     QueryApmTraceDetailResource,
     QueryGraphProfileResource,
+    SearchActiveProfilingExecutionsResource,
+    SearchActiveProfilingHostExecutionsResource,
+    StartActiveProfilingResource,
+    SwitchActiveProfilingPlanResource,
+    UpdateActiveProfilingExecutionNameResource,
+    UpdateActiveProfilingPlanResource,
 )
 from kernel_api.resource.alert import (
     CreateAlarmShieldResource,
@@ -110,6 +125,7 @@ from kernel_api.resource.metrics import (
     ExecuteRangeQueryResource,
     ExecuteSQLQueryResource,
     TimeSeriesGroupListResource,
+    ensure_bkbase_result_table_belongs_to_biz,
     ensure_sql_reads_declared_table,
     ensure_time_series_table_belongs_to_biz,
 )
@@ -139,9 +155,9 @@ def _time_series_metrics(tool_args: dict[str, Any]):
     )
 
 
-def _time_series_sql(tool_args: dict[str, Any]):
-    ensure_time_series_table_belongs_to_biz(tool_args["bk_biz_id"], tool_args["table_id"], allow_platform=False)
+def _bkbase_sql(tool_args: dict[str, Any]):
     ensure_sql_reads_declared_table(tool_args["sql"], tool_args["table_id"])
+    ensure_bkbase_result_table_belongs_to_biz(tool_args["bk_biz_id"], tool_args["table_id"])
     return ExecuteSQLQueryResource().request(**tool_args)
 
 
@@ -281,10 +297,12 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 指标查询
     "list_time_series_groups": _resource_executor(TimeSeriesGroupListResource),
     "list_time_series_metrics": _time_series_metrics,
+    "find_metrics": _resource_executor(resource_find.FindMetricsResource),
     "execute_range_query": _resource_executor(ExecuteRangeQueryResource),
-    "execute_sql_query": _time_series_sql,
+    "execute_sql_query": _bkbase_sql,
     # 日志查询
     "list_index_sets": _resource_executor(GetIndexSetListResource),
+    "find_index_sets": _resource_executor(resource_find.FindIndexSetsResource),
     "get_index_set_fields": _log_resource_executor(GetIndexSetFieldListResource),
     "search_logs": _log_resource_executor(SearchLogResource),
     "search_index_set_context": _log_resource_executor(SearchIndexSetContextResource),
@@ -331,6 +349,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "search_event_log": _event_resource_executor(SearchEventLogResource),
     # APM 链路与性能分析
     "list_apm_applications": _resource_executor(ListApmApplicationResource),
+    "find_apm_applications": _resource_executor(resource_find.FindApmApplicationsResource),
     "get_apm_filter_fields": _resource_executor(GetApmSearchFiltersResource),
     "search_spans": _resource_executor(ListApmSpanResource),
     "get_trace_detail": _resource_executor(QueryApmTraceDetailResource),
@@ -346,6 +365,22 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "llm_mcp_search_flows": _apm_application_resource_executor(LLMListFlowsResource),
     "llm_mcp_search_spans": _apm_application_resource_executor(LLMListSpansResource),
     "llm_mcp_calculate_by_range": _apm_application_resource_executor(LLMCalculateByRangeResource),
+    # Profiling 主动采集
+    "get_active_profiling_config": _resource_executor(GetActiveProfilingConfigResource),
+    "list_active_profiling_plans": _resource_executor(ListActiveProfilingPlansResource),
+    "search_active_profiling_executions": _resource_executor(SearchActiveProfilingExecutionsResource),
+    "search_active_profiling_host_executions": _resource_executor(SearchActiveProfilingHostExecutionsResource),
+    "get_active_profiling_execution": _resource_executor(GetActiveProfilingExecutionResource),
+    "query_active_profiling_result": _resource_executor(QueryActiveProfilingResultResource),
+    "export_active_profiling_result": _resource_executor(ExportActiveProfilingResultResource),
+    "preview_active_profiling_processes": _resource_executor(PreviewActiveProfilingProcessesResource),
+    "start_active_profiling": _resource_executor(StartActiveProfilingResource),
+    "create_active_profiling_plan": _resource_executor(CreateActiveProfilingPlanResource),
+    "update_active_profiling_plan": _resource_executor(UpdateActiveProfilingPlanResource),
+    "switch_active_profiling_plan": _resource_executor(SwitchActiveProfilingPlanResource),
+    "delete_active_profiling_plan": _resource_executor(DeleteActiveProfilingPlanResource),
+    "cancel_active_profiling": _resource_executor(CancelActiveProfilingResource),
+    "update_active_profiling_execution_name": _resource_executor(UpdateActiveProfilingExecutionNameResource),
     # 仪表盘
     "get_dashboard_tree_list": _resource_executor(GetDirectoryTree),
     "get_dashboard_detail_by_uid": _resource_executor(GetDashboardDetail),

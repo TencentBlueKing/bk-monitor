@@ -4,7 +4,7 @@
   align-items: center;
   box-sizing: border-box;
   width: 260px;
-  height: 72px;
+  height: 56px;
   overflow: hidden;
   cursor: pointer;
   background: var(--bklog-surface-hover, #f5f7fa);
@@ -28,13 +28,15 @@
 
   .card-icon {
     flex-shrink: 0;
-    width: 48px;
-    height: 48px;
-    margin: 0 12px;
+    width: var(--bklog-control-size-medium);
+    height: var(--bklog-control-size-medium);
+    margin: 0 var(--bklog-space-12);
   }
 
   .card-txt {
-    color: var(--td-text-color-primary, #313238);
+    font-size: var(--bklog-font-action);
+    line-height: var(--bklog-line-height-action);
+    color: var(--bk-text-strong, var(--td-text-color-primary, #313238));
   }
 
   &.active {

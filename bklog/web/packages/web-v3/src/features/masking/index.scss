@@ -19,8 +19,9 @@
     width: 100%;
     min-width: 1030px;
     height: 65px;
-    background: #fafbfd;
-    border-top: 1px solid #dde4eb;
+    background: var(--bklog-surface);
+    border-top: var(--bklog-border-width) solid var(--bk-border-weak);
+    box-shadow: var(--bklog-footer-bar-shadow);
 
     > :first-child {
       margin-left: 40px;

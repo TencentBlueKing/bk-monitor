@@ -244,7 +244,7 @@
   .filter-table-container {
     width: 580px;
     margin-top: 10px;
-    color: #63656e;
+    color: var(--bk-text-body);
 
     .bk-select {
       width: 518px;

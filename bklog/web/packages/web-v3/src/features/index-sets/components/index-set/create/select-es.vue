@@ -463,7 +463,7 @@ import { ServicesInstance } from '@/platform/services';
         margin-top: 2px;
         font-size: 12px;
         line-height: 14px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
     }
 

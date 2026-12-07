@@ -44,6 +44,7 @@ from bkmonitor.models import (
 from bkmonitor.utils.common_utils import chunks, count_md5
 from bkmonitor.utils.kubernetes import is_k8s_target
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
+from bkmonitor.strategy.strict_kpi import KPI_STRICT_LEGACY_ROUTE_KEY, strict_kpi_access_delay
 from constants.cmdb import TargetNodeType
 from constants.data_source import DataSourceLabel, DataTypeLabel, UnifyQueryDataSources
 from constants.strategy import (
@@ -357,6 +358,7 @@ class StrategyCacheManager(CacheManager):
             == (DataSourceLabel.PROMETHEUS, DataTypeLabel.TIME_SERIES, "promql")
             for config in item["query_configs"]
         )
+        window_delay = strict_kpi_access_delay(item)
         configs = []
         for query_config in item["query_configs"]:
             params = {
@@ -371,6 +373,10 @@ class StrategyCacheManager(CacheManager):
                 "metric_field": query_config.get("metric_field"),
                 "keywords_query_string": query_config.get("query_string"),
             }
+
+            # The access worker uses the first item's window for the whole query group.
+            if window_delay is not None:
+                params["strict_kpi_access_delay"] = window_delay
 
             # 计算函数加入md5计算
             if query_config.get("functions"):
@@ -507,6 +513,14 @@ class StrategyCacheManager(CacheManager):
 
                 if query_config.get("extend_fields") and isinstance(query_config["extend_fields"], dict):
                     query_config.update(query_config["extend_fields"])
+
+            elif len(item.get("algorithms", [])) > 1 and strict_kpi_access_delay(item) is not None:
+                # The old result table can override the aggregation period of the raw metric.
+                # Keep the effective period for every algorithm sharing this query.
+                legacy = query_config["intelligent_detect"][KPI_STRICT_LEGACY_ROUTE_KEY]["intelligent_detect"]
+                interval = (legacy.get("extend_fields") or {}).get("agg_interval", legacy.get("agg_interval"))
+                if interval is not None:
+                    query_config["agg_interval"] = interval
 
             # 补充查询配置md5，后续进行分组查询
             is_series = data_type_label in [DataTypeLabel.TIME_SERIES, DataTypeLabel.LOG]

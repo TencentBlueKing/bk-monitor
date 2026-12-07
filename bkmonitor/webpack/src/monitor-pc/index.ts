@@ -40,12 +40,21 @@ import Api from 'monitor-api/api';
 import Axios from 'monitor-api/axios/axios';
 import { type VueInstance, setVue } from 'monitor-api/utils/index';
 import { immediateRegister } from 'monitor-common/service-worker/service-worker';
-import { getUrlParam, mergeSpaceList, parseBizId, resolveEntryBizId, setGlobalBizId } from 'monitor-common/utils';
-import { assignWindowField } from 'monitor-common/utils/assign-window';
+import { getUrlParam, parseBizId } from 'monitor-common/utils';
+import { isAidevEmbed } from 'monitor-common/utils/global-feature-map';
+import {
+  applyBasicSpaceContext,
+  assignWindowField,
+  getBasicSpaceContext,
+  hydrateSpaceDirectory,
+  initializeSpaceEntry,
+  isAidevPermissionPending,
+} from 'monitor-common/utils/space-entry';
 import { initIframeBroadcast } from 'monitor-common/utils/iframe-bridge';
 
 import './common/global-login';
 import { userDisplayNameConfigure } from './common/user-display-name';
+import AidevPermissionPending from './components/aidev-permission-pending/aidev-permission-pending';
 import { updateTimezone } from './i18n/dayjs';
 import App from './pages/app';
 import router from './router/router';
@@ -95,28 +104,30 @@ if (hasRouteHash) {
     location.pathname = window.site_url || '/';
   } else {
     const appLoadingNode: HTMLDivElement = document.body.querySelector('#__app_loading__');
-    Api.model
-      .enhancedContext({
-        space_uid: spaceUid || undefined,
-        bk_biz_id: !spaceUid ? resolveEntryBizId(bizId) || process.env.defaultBizId : undefined,
-        context_type: 'basic',
-      })
+    getBasicSpaceContext()
       .then(data => {
         if (appLoadingNode) {
           appLoadingNode.style.display = 'none';
         }
-        assignWindowField(data);
-        mergeSpaceList(window.space_list);
-        window.user_name = window.uin;
-        window.username = window.uin;
-        window.user_name = window.uin;
-        window.cc_biz_id = parseBizId(window.bk_biz_id);
+        applyBasicSpaceContext(data);
         // username 异步就绪后补充到 RUM 上报的 user.id
         rumWeb?.setUser({ id: window.username });
 
         updateTimezone(data.USER_TIME_ZONE);
-        window.bk_log_search_url = data.BKLOGSEARCH_HOST;
-        const bizId = setGlobalBizId();
+        // 空间初始化会改写无权限入口的 hash，提前保留 APM 深链供用户刷新重试。
+        if (
+          isAidevEmbed() &&
+          router.match(location.hash.slice(1)).meta?.navId === 'apm-home' &&
+          isAidevPermissionPending(data)
+        ) {
+          new Vue({
+            el: '#app',
+            i18n,
+            render: h => h(AidevPermissionPending),
+          });
+          return;
+        }
+        const bizId = initializeSpaceEntry(data);
         if (bizId === false) return;
         userDisplayNameConfigure();
         // document.title = window.page_title;
@@ -138,15 +149,15 @@ if (hasRouteHash) {
           k8sV2EnableList: (!data.K8S_V2_BIZ_LIST?.length ? [] : data.K8S_V2_BIZ_LIST).slice(),
           defaultBizId: window.default_biz_id || '',
         });
-        new Vue({
+        const { $el: root } = new Vue({
           el: '#app',
           router,
           store,
           i18n,
-          render: h => h(App),
           beforeDestroy() {
             void rumWeb?.shutdown();
           },
+          render: h => h(App),
         });
         Vue.prototype.$bus = new Vue();
         Vue.prototype.$platform = window.platform;
@@ -154,6 +165,11 @@ if (hasRouteHash) {
         Vue.prototype.$http = Axios;
         Vue.prototype.$ELEMENT = { size: '', zIndex: 3000 };
         Vue.prototype.$authorityStore = Authority;
+        hydrateSpaceDirectory(
+          bizList => store.commit('app/SET_APP_STATE', { bizList }),
+          window,
+          window.__POWERED_BY_BK_WEWEB__ ? () => root.isConnected : undefined
+        );
         Api.model
           .enhancedContext({
             space_uid: spaceUid || undefined,

@@ -52,7 +52,7 @@
         width: 17px;
         height: 1px;
         content: '';
-        border-top: 1px solid #c4c6cc;
+        border-top: 1px solid var(--bk-border-form);
       }
     }
 
@@ -63,7 +63,7 @@
       width: 17px;
       height: 1px;
       content: '';
-      border-top: 1px solid #c4c6cc;
+      border-top: 1px solid var(--bk-border-form);
     }
 
     &::after {
@@ -73,7 +73,7 @@
       width: 1px;
       height: calc(100% - 32px);
       content: '';
-      border-left: 1px solid #c4c6cc;
+      border-left: 1px solid var(--bk-border-form);
     }
   }
 
@@ -173,7 +173,7 @@
         /* stylelint-disable-next-line declaration-no-important */
         background-color: var(--bklog-text-primary, #313238) !important;
         border-radius: var(--bklog-radius-control, 2px);
-        @include scroller($backgroundColor: #c4c6cc, $width: 4px);
+        @include scroller($backgroundColor: var(--bk-border-weak), $width: 4px);
       }
     }
 

@@ -26,7 +26,7 @@ from django.utils.deprecation import MiddlewareMixin
 from rest_framework.authentication import SessionAuthentication
 
 from bkmonitor.models import ApiAuthToken, AuthType
-from bkmonitor.utils.user import get_admin_username
+from bkmonitor.utils.user import get_admin_username, get_backend_username
 from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
 from core.errors.api import BKAPIError
@@ -585,7 +585,11 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         if resolved_tool is not None:
             # The middleware resolved this server-owned ToolDefinition after gateway authentication.
-            tool_args = request.GET.dict() if request.method in {"GET", "HEAD"} else mcp_request_data
+            tool_args = (
+                resolved_tool.standalone_query_args(request.GET)
+                if request.method in {"GET", "HEAD"}
+                else mcp_request_data
+            )
             return self._handle_native_mcp(request, resolved_tool, tool_args)
 
         if is_unified_execute_tool:
@@ -659,8 +663,8 @@ class AuthenticationMiddleware(MiddlewareMixin):
             tool_args = (
                 mcp_request_data.get("tool_args")
                 if is_unified_execute_tool
-                else request.GET.dict()
-                if request.method == "GET"
+                else native_tool.standalone_query_args(request.GET)
+                if request.method in {"GET", "HEAD"}
                 else mcp_request_data
             )
             return self._handle_native_mcp(request, native_tool, tool_args, unified=is_unified_execute_tool)
@@ -881,13 +885,13 @@ class AuthenticationMiddleware(MiddlewareMixin):
         token_type = record.type
         # grafana、as_code场景权限模式：使用当前租户的管理员用户
         if token_type in ["as_code", "grafana"]:
-            username = get_admin_username(record.bk_tenant_id)
+            username = get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, bk_tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.skip_check = True
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
-            username = record.create_user or get_admin_username(record.bk_tenant_id)
+            username = record.create_user or get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, bk_tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.token = token
@@ -993,7 +997,9 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         # 校验app_code权限范围
         if not app_code or is_match_api_token(request, bk_tenant_id, app_code):
-            if not username or username == "admin":
+            if app_code and not username:
+                username = get_backend_username(bk_tenant_id=bk_tenant_id)
+            elif not username or username == "admin":
                 username = get_admin_username(bk_tenant_id)
             request.user = auth.authenticate(username=username, bk_tenant_id=bk_tenant_id)
             user = request.user

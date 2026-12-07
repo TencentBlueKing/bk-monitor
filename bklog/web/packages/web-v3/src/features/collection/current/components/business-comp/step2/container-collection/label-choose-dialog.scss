@@ -123,12 +123,12 @@
         font-size: 12px;
         line-height: 24px;
         padding: 4px 10px;
-        color: #63656e;
+        color: var(--bk-text-body);
         width: 48%;
       }
       .operator {
         display: inline-block;
-        background: #fff;
+        background: var(--bklog-surface);
         border-radius: 2px;
         color: #ff9c01;
         font-weight: 700;
