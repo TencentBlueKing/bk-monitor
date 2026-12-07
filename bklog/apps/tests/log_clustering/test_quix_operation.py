@@ -695,6 +695,31 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(set_params["binding"]["task_id"], TASK_ID)
         self.assertEqual(set_params["binding"]["config_revision"], 1)
         self.bkfara.configure_clustering.assert_not_called()
+        # 首次接入没有 Sink，不能对不存在的远端资源发 enable
+        self.transfer.operate_log_clustering.assert_not_called()
+
+    def test_reaccess_enables_existing_sink_before_rebinding(self):
+        LogClusteringRuntime.objects.filter(index_set_id=INDEX_SET_ID).update(sink=SET_RESULT["sink"])
+        self.create_clustering_config()
+        order = []
+
+        def operate(params):
+            order.append(params["action"])
+            return {}
+
+        def set_config(params):
+            order.append("metadata_set")
+            return SET_RESULT
+
+        self.transfer.operate_log_clustering.side_effect = operate
+        self.transfer.set_log_clustering_config.side_effect = set_config
+
+        self.assertIsNone(self.run_operation())
+
+        self.assertEqual(order[:2], ["enable", "metadata_set"])
+        runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
+        self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.RUNNING.value)
+        self.assertEqual(runtime.sink, SET_RESULT["sink"])
 
     def test_waiting_step_reschedules_without_recreating_task(self):
         self.bkfara.get_task.return_value = {"status": "TRAINING"}
