@@ -152,6 +152,7 @@ export type ConsitionItem = {
   relation?: 'AND' | 'OR';
   isInclude?: boolean;
   field_type?: string;
+  support_match_mode?: boolean;
   hidden_values?: string[];
   disabled?: boolean;
 };
@@ -191,6 +192,7 @@ export type FieldInfoItemArgs = {
   origin_field?: string;
   es_doc_values?: boolean;
   is_analyzed?: boolean;
+  support_match_mode?: boolean;
   is_virtual_obj_node?: boolean;
   field_operator?: string[];
   is_built_in?: boolean;

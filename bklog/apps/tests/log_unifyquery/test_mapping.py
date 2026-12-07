@@ -52,6 +52,23 @@ class TestDorisFieldTypeEnum(SimpleTestCase):
             with self.subTest(field=field):
                 self.assertEqual(DorisFieldTypeEnum.get_es_field_type(field), "text")
 
+    def test_is_match_mode_field(self):
+        test_cases = [
+            ({"field_type": "text", "is_analyzed": False}, True),
+            ({"field_type": "text", "is_analyzed": True}, False),
+            ({"field_type": "string", "is_analyzed": False}, True),
+            ({"field_type": "string", "is_analyzed": True}, False),
+            ({"field_type": "varchar(32)", "is_analyzed": False}, False),
+            ({"field_type": "char(10)", "is_analyzed": False}, False),
+            ({"field_type": "int", "is_analyzed": False}, False),
+            ({"field_type": None}, False),
+            ({}, False),
+        ]
+
+        for field, expected in test_cases:
+            with self.subTest(field=field):
+                self.assertIs(DorisFieldTypeEnum.is_match_mode_field(field), expected)
+
 
 class TestUnifyQueryMappingHandler(TestCase):
     def test_normalize_dt_event_timestamp_field_type(self):

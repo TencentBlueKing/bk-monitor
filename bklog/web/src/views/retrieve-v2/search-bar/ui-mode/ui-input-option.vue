@@ -307,11 +307,15 @@
 
   const FUZZY_MATCH_OPERATOR_LIST = ['contains match phrase', 'not contains match phrase', '=~', '!=~'];
   const FUZZY_NEGATIVE_OPERATOR_LIST = ['not contains match phrase', '!=~'];
+  const MATCH_MODE_OPERATOR_LIST = ['contains', 'not contains'];
 
   const isFuzzyMatchAvailable = computed(() => {
+    if (['text', 'string'].includes(activeFieldItem.value.field_type)) {
+      return FUZZY_MATCH_OPERATOR_LIST.includes(condition.value.operator);
+    }
+
     return (
-      ['text', 'string'].includes(activeFieldItem.value.field_type) &&
-      FUZZY_MATCH_OPERATOR_LIST.includes(condition.value.operator)
+      Boolean(activeFieldItem.value.support_match_mode) && MATCH_MODE_OPERATOR_LIST.includes(condition.value.operator)
     );
   });
 
@@ -391,7 +395,13 @@
 
     // 恢复条件信息
     const { operator, relation = 'OR', isInclude, value = [] } = (props.value ?? {}) as Record<string, any>;
-    Object.assign(condition.value, { operator, relation, isInclude, value: [...value] });
+    Object.assign(condition.value, {
+      operator,
+      relation,
+      isInclude,
+      value: [...value],
+      support_match_mode: matchedField.support_match_mode,
+    });
 
     // 在 filterFieldList 中查找匹配的字段索引
     // 只匹配 field_name 和 field_type，不要求操作符必须匹配 field_operator[0]
@@ -655,6 +665,7 @@
       ...condition.value,
       field: activeFieldItem.value.field_name,
       field_type: activeFieldItem.value.field_type,
+      support_match_mode: activeFieldItem.value.support_match_mode,
     };
 
     // 如果是全文检索 | 字段列表为空 | 搜索结果为空
@@ -1169,7 +1180,7 @@
     if (condition.value.operator !== option.operator) {
       condition.value.operator = option.operator;
     }
-    if (['contains match phrase', 'not contains match phrase'].includes(option.operator)) {
+    if (['contains', 'not contains', 'contains match phrase', 'not contains match phrase'].includes(option.operator)) {
       condition.value.isInclude = false;
     }
     if (['=~', '!=~'].includes(option.operator)) {

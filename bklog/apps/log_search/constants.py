@@ -2144,6 +2144,15 @@ class DorisFieldTypeEnum(Enum):
         cleaned_type = re.sub(r"\(.*?\)", "", field_type)
         return field_type_mapping.get(cleaned_type, field_type)
 
+    @classmethod
+    def is_match_mode_field(cls, field: dict) -> bool:
+        """判断 Doris 字段是否支持匹配模式。"""
+
+        if field.get("is_analyzed", False):
+            return False
+        field_type = re.sub(r"\(.*?\)", "", str(field.get("field_type") or "")).strip().lower()
+        return field_type in {"text", cls.STRING.value}
+
 
 # Doris 侧可能出现在字段类型里的 SQL 类型名，供混挂索引组判定使用。
 DORIS_SQL_FIELD_TYPES = frozenset(item.value for item in DorisFieldTypeEnum)
