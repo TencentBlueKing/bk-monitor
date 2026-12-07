@@ -13,7 +13,7 @@ import time
 
 from rest_framework import serializers
 
-from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
+from bkmonitor.iam import Permission
 from bkmonitor.models.metric_list_cache import MetricListCache
 from bkmonitor.strategy.new_strategy import parse_metric_id
 from bkmonitor.utils.request import get_request_tenant_id
@@ -21,6 +21,12 @@ from kernel_api.resource.alert import ensure_alert_belongs_to_biz
 from kernel_api.resource.apm import ListApmApplicationResource
 from kernel_api.resource.log_search import GetIndexSetListResource
 from kernel_api.resource.mcp_response import MCPResource as Resource
+from kernel_api.resource.metric_find_diagnostic import (
+    DEFAULT_CANDIDATE_LIMIT,
+    MAX_CANDIDATE_LIMIT,
+    ensure_alert_access_strict,
+    execute_diagnostic_find_metrics,
+)
 from monitor_web.strategies.resources.v2 import GetMetricListV2Resource
 
 PROMQL_METRIC_NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
@@ -152,11 +158,8 @@ def _alert_strategy_promqls(alert) -> list[str]:
 
 
 def _ensure_alert_access(bk_biz_id: int) -> None:
-    """告警名称和维度属于告警数据，指标权限之外还需要告警查看权限。"""
-    permission = Permission()
-    resources = [ResourceEnum.BUSINESS.create_simple_instance(bk_biz_id)]
-    if not permission.is_allowed(ActionEnum.USING_ALARM_MCP, resources):
-        permission.is_allowed(ActionEnum.VIEW_EVENT, resources, raise_exception=True)
+    """告警名称和维度属于告警数据，指标权限之外还需要告警查看权限；IAM 异常时严格失败关闭。"""
+    ensure_alert_access_strict(bk_biz_id, permission_cls=Permission)
 
 
 def _alert_context(bk_biz_id: int, alert_id: str) -> dict:
@@ -193,9 +196,34 @@ class FindMetricsResource(Resource):
         )
         page = serializers.IntegerField(label="页码", min_value=1, default=1)
         page_size = serializers.IntegerField(label="每页条数", min_value=1, max_value=50, default=20)
+        mode = serializers.ChoiceField(
+            label="检索模式",
+            choices=("legacy", "diagnostic"),
+            required=False,
+            default="legacy",
+        )
+        candidate_limit = serializers.IntegerField(
+            label="每组候选上限",
+            min_value=1,
+            max_value=MAX_CANDIDATE_LIMIT,
+            required=False,
+            default=DEFAULT_CANDIDATE_LIMIT,
+        )
+        include_all_templates = serializers.BooleanField(label="返回全部模板", required=False, default=False)
+        window_page = serializers.IntegerField(label="时间分段页码", min_value=1, required=False, default=1)
+        entity_ref = serializers.CharField(
+            label="指定实体引用", required=False, allow_blank=True, default="", max_length=256
+        )
 
     def perform_request(self, validated_request_data):
         params = validated_request_data
+        if params.get("mode") == "diagnostic":
+            return execute_diagnostic_find_metrics(
+                params,
+                permission_cls=Permission,
+                ensure_alert_fn=ensure_alert_belongs_to_biz,
+                now_fn=time.time,
+            )
         bk_biz_id = params["bk_biz_id"]
         alert = _alert_context(bk_biz_id, params["alert_id"]) if params["alert_id"] else None
 

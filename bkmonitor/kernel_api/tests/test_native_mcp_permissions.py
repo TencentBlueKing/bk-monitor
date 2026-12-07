@@ -323,8 +323,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 146
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 138
+    assert len(native) == 147
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 139
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -432,6 +432,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(
         (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_third_party_es_clusters",
@@ -3953,10 +3954,11 @@ def test_profile_export_personal_token_uses_the_configured_permissions(
         io.dispatch.assert_not_called()
 
 
-def test_direct_legacy_checks_additional_actions(monkeypatch, direct_gateway, io):
+@pytest.mark.parametrize("tool_name", ["list_log_collectors", "find_log_collectors"])
+def test_direct_legacy_checks_additional_actions(monkeypatch, direct_gateway, io, tool_name):
     monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
     io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == "using_log_collection_mcp"
-    response, _, permission, _ = direct_gateway("list_log_collectors", {"bk_biz_id": "2"})
+    response, _, permission, _ = direct_gateway(tool_name, {"bk_biz_id": "2", "keyword": "demo"})
     assert response.status_code == 403
     assert [c.args[1] for c in permission.is_allowed_by_biz.call_args_list] == [
         "using_log_collection_mcp",

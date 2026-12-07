@@ -610,6 +610,7 @@ class LogAccessCollectorResource(LogSearchAPIGWResource):
         exclude_not_completed = serializers.BooleanField(required=False, default=False)
         exclude_not_data = serializers.BooleanField(required=False, default=False)
         include_related_spaces = serializers.BooleanField(required=False, default=False)
+        visible_collectors_only = serializers.BooleanField(required=False)
 
 
 class LogCollectorTaskStatusResource(LogSearchAPIGWResource):

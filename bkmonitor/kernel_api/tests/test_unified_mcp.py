@@ -60,7 +60,7 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 146
+    assert len(registry) == 147
     expected_category_counts = {
         "metrics": 5,
         "log": 10,
@@ -70,7 +70,7 @@ def test_registry_loads_all_repository_mcp_tools():
         "dashboard": 4,
         "relation": 2,
         "alert_handling": 18,
-        "log_collection": 19,
+        "log_collection": 20,
         "log_extract": 7,
         "metadata": 2,
         "recording_rule": 7,
@@ -215,6 +215,18 @@ def test_registry_requires_confirmation_for_dashboard_writes():
 
     log_collection = registry.get("list_log_collectors")
     assert log_collection.legacy_action_ids == ("using_log_collection_mcp", "view_business_v2")
+
+
+def test_find_metrics_mode_matches_kernel_and_unified_contract():
+    from kernel_api.resource.resource_find import FindMetricsResource
+    from kernel_api.resource.unified_mcp import LookupToolSchemaResource
+
+    schema = LookupToolSchemaResource().request(tool_name="find_metrics")["input_schema"]
+    mode = FindMetricsResource.RequestSerializer().fields["mode"]
+    assert "mode" not in schema["required"]
+    assert "diagnostic" in mode.choices
+    assert set(schema["properties"]["mode"]["enum"]) == set(mode.choices)
+    assert schema["properties"]["mode"]["default"] == mode.default
 
 
 def test_new_query_schemas_match_backend_constraints():

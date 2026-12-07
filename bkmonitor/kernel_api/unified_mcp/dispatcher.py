@@ -95,6 +95,7 @@ from kernel_api.resource.log_collection_discovery import (
     ListThirdPartyESClustersResource,
 )
 from kernel_api.resource.log_collection_etl_preview import PreviewLogEtlResource
+from kernel_api.resource.log_collector_find import FindLogCollectorsResource
 from kernel_api.resource.log_collection_special_create import (
     CreateBkDataResource,
     CreateCustomReportResource,
@@ -398,6 +399,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "find_relations_range": _resource_executor(QueryMultiResourceRelationRangeResource),
     # 日志采集
     "list_log_collectors": _resource_executor(ListLogCollectorsResource),
+    "find_log_collectors": _resource_executor(FindLogCollectorsResource),
     "get_log_collector": _resource_executor(GetLogCollectorResource),
     "get_log_index_set": _resource_executor(GetLogIndexSetResource),
     "update_log_collector_clean_config": _resource_executor(UpdateLogCollectorCleanConfigResource),

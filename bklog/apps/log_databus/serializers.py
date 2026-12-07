@@ -2116,6 +2116,16 @@ class LogCollectorSerializer(serializers.Serializer):
     exclude_not_completed = serializers.BooleanField(label=_("排除未完成的采集项"), default=False)
     exclude_not_data = serializers.BooleanField(label=_("排除无数据的采集项"), default=False)
     include_related_spaces = serializers.BooleanField(label=_("是否包含关联空间中的采集项"), default=False)
+    visible_collectors_only = serializers.BooleanField(default=False)
+
+    def validate(self, attrs):
+        if attrs["visible_collectors_only"]:
+            keyword = attrs.get("keyword") or ""
+            if not keyword or len(keyword) > 128:
+                raise ValidationError({"keyword": _("请输入 1 至 128 个字符的搜索关键字")})
+            if attrs["pagesize"] > 100:
+                raise ValidationError({"pagesize": _("每页最多返回 100 项")})
+        return attrs
 
 
 class GetCollectorFieldEnumsSerializer(serializers.Serializer):

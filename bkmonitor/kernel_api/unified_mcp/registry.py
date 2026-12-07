@@ -307,6 +307,7 @@ NATIVE_PERMISSIONS["search_alarm_notice_groups"] = _native_permission("view_noti
 # 日志采集查询复用原 ViewSet 已有的业务访问或采集查看权限。
 for _name in (
     "list_log_collectors",
+    "find_log_collectors",
     "get_log_collector",
     "get_log_index_set",
     "list_log_storage_clusters",
@@ -567,6 +568,7 @@ CAPABILITIES.update(
         "delete_alarm_assign_group": ("mutation",),
         # 日志采集
         "list_log_collectors": ("discovery",),
+        "find_log_collectors": ("discovery",),
         "get_log_collector": ("detail",),
         "get_log_index_set": ("detail",),
         "update_log_collector_clean_config": ("mutation",),
@@ -610,6 +612,7 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("view_business_v2",)
         for name in (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_log_index_set_groups",
@@ -741,6 +744,7 @@ TITLES.update(
         "save_alarm_assign_group": "保存告警分派组",
         "delete_alarm_assign_group": "删除告警分派组",
         "list_log_collectors": "列出日志采集项",
+        "find_log_collectors": "查找日志采集项",
         "get_log_collector": "获取日志采集项",
         "get_log_index_set": "获取日志索引集",
         "update_log_collector_clean_config": "更新日志清洗配置",
