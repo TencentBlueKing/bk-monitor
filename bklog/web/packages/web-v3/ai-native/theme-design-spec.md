@@ -1,6 +1,37 @@
 # V3 组件主题规范
 
-以 Figma 的组件页和状态变体为设计来源。实现优先使用 TDesign 的公开属性和现有主题变量。公共样式位于 `src/shared/styles/theme/components`，几何和颜色定义位于 `src/shared/styles/theme/tokens.scss`。更新主题时运行 `pnpm check:theme`，并使用合成数据验证实际 DOM 与交互。
+实现优先使用 TDesign 公开属性与现有主题变量；公共样式位于 `src/shared/styles/theme/`，机器可读 Token 与映射标准见 [design-tokens-standard.json](design-tokens-standard.json)，自动校验使用 `pnpm check:design-tokens:diff` 与 `pnpm check:theme`。
+
+## 核心标准速查表
+
+### 1. 色彩体系（禁止新增遗留硬编码 hex）
+- **色板基座**（`src/shared/styles/theme/palette.scss`）：
+  - **品牌色**：`--bk-color-brand-01..07`（按下 `#3069f0` / 常规 `#3974ff` / 悬停 `#6190ff` / 禁用 `#b0c8ff` / 描边 `#c7d8ff` / 选中浅底 `#e5edff` / 极浅底 `#f0f4ff`）
+  - **语义色**：Success `--bk-color-success-01..07`（主色 `#23ad89`）；Warning `--bk-color-warning-01..07`（主色 `#f5a11d`）；Danger `--bk-color-danger-01..07`（主色 `#e54040`）
+  - **文字色**：`--bk-text-strong (#232529)` 主标题/表头、`--bk-text-body (#49576b)` 常规正文、`--bk-text-caption (#7b8ba8)` 辅助/占位、`--bk-text-icon (#93a7cc)` 表格筛选/辅助图标、`--bk-text-disabled (#c1cde5)` 禁用、`--bk-text-reverse (#ffffff)` 反色
+  - **边框与背景**：`--bk-border-form (#c1cde5)` 表单边框、`--bk-border-strong (#dde3f0)` 面板/表头分隔线、`--bk-border-weak (#e6ebf5)` 弱分隔线；`--bk-bg-strong (#edf1f7)` 中性浅底、`--bk-bg-page (#f2f6fc)` 画布/悬停底、`--bk-bg-weak (#f7f9fc)` 表头/禁用/斑马纹、`--bk-bg-white (#ffffff)` 纯白容器
+- **语义层优先**：业务样式优先引用 `tokens.scss` 的 `--bklog-*` 与 `palette.scss` 的 `--bk-*`；遗留 MagicBox hex（`#3a84ff / #63656e / #313238 / #979ba5 / #c4c6cc / #dcdee5 / #f4f7fa / #f5f7fa / #fafbfd / #f0f1f5 / #ea3636 / #2dcb56 / #ff9c01`）统一按 `design-tokens-standard.json#legacyHexReplacementMap` 映射。
+
+### 2. 字体、字阶与字重
+- **字族**：中文 `'PingFang SC', 'Microsoft YaHei', Helvetica, Arial, sans-serif`；英文/数值统计 `Arial, sans-serif`；代码/日志 `Menlo, Monaco, Consolas, monospace`。业务样式继承根字体，禁止随意硬编码零散 `font-family`。
+- **字阶与行高**：
+  - `12/20px`（`var(--bklog-font-body)` / `var(--bklog-line-height-body)`）：默认正文、表格数据、表单标签、单选/复选标签、辅助文案
+  - `13/22px`（`var(--bklog-font-special)`）：检索区/代码编辑区特殊正文
+  - `14/22px`（`var(--bklog-font-action)` / `var(--bklog-line-height-action)`）：标准按钮、操作文案、标准链接、采集表格分页
+  - `16/24px`（`var(--bklog-font-large)`）：抽屉标题、Popconfirm 标题、卡片小标题
+  - `20/28px`：对话框标题、页面级异常标题；`24/32px`：数值统计读数、大标题
+- **字重规范**：正文与抽屉标题使用 `400`；**表头、选中 Tab、Popconfirm/Popover 标题、检索与管理 Chrome 强调统一使用 `500`（Medium）**；`700` 仅限数值指标、徽标计数或富文本/命中高亮白名单。
+
+### 3. 圆角、间距与页面布局契约
+- **圆角**：通用控件与管理表格壳 `4px`（`var(--bklog-standard-control-radius)`）；卡片/弹窗/气泡/Popconfirm `6px`（`var(--bklog-panel-radius)`）；紧凑导航触发器/微标等显式紧凑场景 `2px`（`var(--bklog-radius-control)`）。
+- **间距**：统一使用 `--bklog-space-{2,4,8,12,16,20,24,32}`。
+- **管理页与抽屉复用契约**：
+  - 管理列表页统一挂载 `.manage-ui-aligned`（`management-lists.scss`）：表壳 4px 圆角、筛选图标 `--bk-text-icon`、空表自动隐藏分页、表内滚动且表头吸顶；
+  - 抽屉统一使用 `.bklog-compat-drawer` / `.bklog-cluster-drawer` / `.bklog-drawer-nonmodal` / `.bklog-drawer-embedded`（`compat-drawer.scss`）：52px（内嵌 48px）标题栏、48px 固定底栏或 `.bklog-drawer-content-actions` 内联操作区、底栏阴影 `var(--bklog-footer-bar-shadow)`；
+  - 抽屉表单按 `.bklog-form--drawer-{stack,compact,cluster}` 控距，右对齐标签预留 22px 尾部内边距，必填星号不破坏对齐线。
+- **检索区 Chrome 契约**：画布与结果 Tab 托盘用 `var(--bk-bg-page)`，主结果卡白底配规范圆角，场景检索 `.scene-search-sticky` 吸顶前后保持 8px 底部间距。
+
+---
 
 ## 布局与控件
 
@@ -146,7 +177,7 @@
 
 ## 单选框
 
-- 标准、紧凑两档均使用 16 × 16 px 圆形控件，与标签相隔 6 px。标准标签为 14/22 px，紧凑标签为 12/20 px。单项可用 `data-bklog-density="compact"`，组合可用原生小号。
+- 均使用 16 × 16 px 圆形控件，与标签相隔 6 px。单选框标签统一为 `12/20 px`（`var(--bklog-font-body)` / `var(--bklog-line-height-body)`、`var(--bk-text-body)`），紧凑档通过 `data-bklog-density="compact"` 或原生小号保持同规格。
 - 浅色未选默认边框为 `#7B8BA8`，未选悬停和选中为 `#3974FF`，禁用选中为 `#B0C8FF`。Chrome 合成样例已核对两档尺寸和上述边框状态。组合水平间隔为 24 px，换行间隔为 12 px，已在 155 px 容器内核对。填充式按钮组容器高 32 px，按钮高 24 px，水平内边距 12 px。图标为 14 px，与文字相隔 2 px。这些尺寸已通过 Chrome 合成样例核对。
 
 ## 复选框
@@ -224,8 +255,8 @@ Grok 管理表格的来源标签使用中性和品牌语义色，行操作间距
 
 ## 选项卡
 
-- 横向下划线、色块与标签页的大、小尺寸分别高 42 px、36 px。下划线型两档文字规格为 14/22 px、12/20 px，图标尺寸为 16 px、14 px，图标与文字间隔 4 px。选中标题使用常规字重 400，标签页变体的小号、大号选中标题字重分别为 700、500。
-- 采集详情、索引集详情和自定义上报的共享页签沿用原生 Tabs 的主题样式，键盘聚焦时在页签内显示品牌色轮廓。检索结果的原始日志、聚类、图表和 Grep 页签使用同一套标签页尺寸：高 36 px，文字 12/20 px，左右内边距 16 px，未选中底色 `#E6EBF5`，选中为白底、品牌色文字和 700 字重，上方圆角 6 px。未选中项 hover 字体色保持 V2 检索结果页的 `#3A84FF`，不跟随通用标签页的品牌色变量；选中态仍使用当前主题品牌色。
+- 横向下划线、色块与标签页的大、小尺寸分别高 42 px、36 px。下划线型两档文字规格为 14/22 px、12/20 px，图标尺寸为 16 px、14 px，图标与文字间隔 4 px。未选中标题使用常规字重 `400`，标签页与检索 Tab 选中态强调字重统一为 `500`。
+- 采集详情、索引集详情和自定义上报的共享页签沿用原生 Tabs 的主题样式，键盘聚焦时在页签内显示品牌色轮廓。检索结果的原始日志、聚类、图表和 Grep 页签使用同一套标签页尺寸：高 36 px，文字 12/20 px（或 `--bklog-font-special` 13 px 标题），左右内边距 16 px，未选中底色 `#E6EBF5`（`var(--bk-border-weak)`），选中为白底、品牌色文字（`var(--bklog-brand-primary)`）和 `500` 字重，上方圆角 6 px（`var(--bklog-panel-radius)`）。未选中项 hover 与选中态统一使用主题品牌色变量 `var(--bklog-brand-primary)`。
 - 标签页式的小号和大号水平内边距为 16 px、24 px。浅色未选中与悬停同用 `#E6EBF5` 背景，悬停标题切换品牌色，选中项为白底。
 - 色块型小号和大号的水平内边距分别为 16 px 和 24 px，浅色选中为白底、悬停为 `#F2F6FC`，背景覆盖直角整项。
 - 横向下划线型悬停使用直角 `#F2F6FC` 背景，文字维持 `#49576B`。禁用文字为 `#C1CDE5`。横向选中指示条厚 2 px，浅色主题使用品牌色 `#3974FF`。标题栏、色块、胶囊与标签页变体沿用各自的选中背景和形状。
@@ -295,8 +326,8 @@ Grok 管理表格的来源标签使用中性和品牌语义色，行操作间距
 
 ## 气泡确认框
 
-- 状态型面板宽 320 px，圆角 6 px，内容区四周留 16 px。状态图标尺寸为 20 px，含内边距的图标容器为 36 × 36 px，与正文相隔 12 px。
-- 操作区距正文 16 px，按钮间隔 8 px，高 28 px，最小宽度 56 px。短文字按钮保持最小宽度，长文字按内容扩展。自定义表单示例的面板宽 240 px，方向箭头占用的空间随摆放方向变化。
+- 状态型面板宽 320 px，外框 `1 px solid var(--bk-border-strong)`、圆角 6 px（`var(--bklog-panel-radius)`）、阴影 `var(--bklog-shadow-small)`，内容区四周留 16 px。状态图标容器为 36 × 36 px（圆角 6 px、内边距 6 px、图标 24 px），与正文相隔 12 px；标题 `.bklog-popconfirm-title` 使用 `16/24 px`、`font-weight: 500`、`var(--bk-text-strong)`。
+- 操作区距正文 16 px，右对齐、按钮间隔 8 px，高 28 px，水平内边距 16 px，最小宽度 48 px，圆角 6 px。短文字按钮保持最小宽度，长文字按内容扩展。自定义表单示例的面板宽 240 px，方向箭头占用的空间随摆放方向变化。
 - Chrome 合成样例已核对原生状态型面板宽度、圆角、图标容器、操作区间距和短文字按钮尺寸。自定义表单在 250 px 视口内收至 218 px，隐藏状态图标。已验证输入可编辑，取消与确认分别触发对应回调。
 
 ## 通知提醒框
@@ -379,7 +410,7 @@ Grok 的 CodeMirror 输入继承主题正文、占位文字和光标颜色。Chr
 
 - 紧凑行内编辑沿用 22 px 展示高度，输入浮层使用主题容器、边框、文字、圆角与阴影，焦点边框使用品牌色。
 
-- 检索结果内的 JSON 树使用主题语法色和 12 px 缩进。字段标签、展开入口和检索命中背景使用主题色。表格单元格和 JSON 分词的 hover、聚焦字体色保持 V2 的 `#3A84FF`，变量为 `--bklog-retrieve-hover-text`，不跟随 `--bklog-json-action-color`。减少动态效果时折叠图标直接切换方向。 浏览器使用合成 JSON 和实际编译样式测得键、值与链接的最小文字对比度为 5.77:1，覆盖浅色和深色容器底色。
+- 检索结果内的 JSON 树使用主题语法色和 12 px 缩进。字段标签、展开入口和检索命中背景使用主题色。表格单元格和 JSON 分词的 hover、聚焦字体色通过 `--bklog-retrieve-hover-text` 统一指向 `var(--bklog-brand-primary)`。减少动态效果时折叠图标直接切换方向。 浏览器使用合成 JSON 和实际编译样式测得键、值与链接的最小文字对比度为 5.77:1，覆盖浅色和深色容器底色。
 
 - 检索命中与自定义高亮叠加时保留用户高亮的文本色和背景，使用 2 px 内侧下划线标记检索命中。JSON 树、文本分词和完整日志查看器的标记都使用当前文字色，使下划线与自定义背景具有与文字相同的对比度。 浏览器以实际编译的文本分词样式验证，单独的检索命中随深浅主题换色，两组合成自定义配色在叠加时保留背景，2 px 下划线均跟随前景文字色。
 
