@@ -439,7 +439,6 @@ export default defineComponent({
       loading => {
         if (!loading) return;
         scrollTopBeforeLoad = null;
-        destroyPopover();
         hoverPopoverTools.hidePopover();
         hideMenu();
       }

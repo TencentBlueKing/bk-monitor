@@ -12,7 +12,9 @@ pids/
 .nvm
 
 # Dependency directories
-node_modules/
+**/node_modules
+**/.pnpm-store
+apm-vue3-for-vue2/dist
 
 # Compiled output
 build/

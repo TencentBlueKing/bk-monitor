@@ -30,13 +30,13 @@ def test_privileged_token_uses_tenant_admin(mocker, token_type):
     request = SimpleNamespace(META={"HTTP_AUTHORIZATION": "Bearer token"}, biz_id=2)
     user = SimpleNamespace(tenant_id=TENANT_ID)
     mocker.patch.object(ApiAuthToken.objects, "get", return_value=record)
-    get_admin = mocker.patch("bkmonitor.middlewares.authentication.get_admin_username", return_value=TENANT_ADMIN)
+    get_admin = mocker.patch("bkmonitor.middlewares.authentication.get_backend_username", return_value=TENANT_ADMIN)
     authenticate = mocker.patch("bkmonitor.middlewares.authentication.auth.authenticate", return_value=user)
     login = mocker.patch("bkmonitor.middlewares.authentication.auth.login")
 
     assert ApiTokenAuthenticationMiddleware(lambda _: None).api_token_auth(request, Mock()) is None
     assert request.skip_check is True
-    get_admin.assert_called_once_with(TENANT_ID)
+    get_admin.assert_called_once_with(bk_tenant_id=TENANT_ID)
     authenticate.assert_called_once_with(username=TENANT_ADMIN, tenant_id=TENANT_ID)
     login.assert_called_once_with(request, user)
 
@@ -47,7 +47,7 @@ def test_entity_token_uses_creator_or_tenant_admin(mocker, create_user, expected
     request = SimpleNamespace(META={"HTTP_AUTHORIZATION": "Bearer token"}, biz_id=2)
     user = SimpleNamespace(tenant_id=TENANT_ID)
     mocker.patch.object(ApiAuthToken.objects, "get", return_value=record)
-    mocker.patch("bkmonitor.middlewares.authentication.get_admin_username", return_value=TENANT_ADMIN)
+    mocker.patch("bkmonitor.middlewares.authentication.get_backend_username", return_value=TENANT_ADMIN)
     authenticate = mocker.patch("bkmonitor.middlewares.authentication.auth.authenticate", return_value=user)
     mocker.patch("bkmonitor.middlewares.authentication.auth.login")
 

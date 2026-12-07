@@ -18,12 +18,14 @@ from alarm_backends.core.cache.subscribe import SubscribeCacheManager
 from alarm_backends.core.context import ActionContext
 from alarm_backends.service.fta_action import AlertAssignee
 from bkmonitor.action.alert_assign import (
+    ORDINARY_ACTION_TYPES,
     AlertMatchContext,
     AlertAssignMatchManager,
     AssignRuleMatch as AssignRuleMatch,
     UpgradeRuleMatch,
 )
 from bkmonitor.documents import AlertDocument
+from bkmonitor.utils.local import local
 from bkmonitor.utils.range import load_condition_instance
 from constants.action import ActionNoticeType, AssignMode, UserGroupType, NoticeWay
 
@@ -69,7 +71,28 @@ class BackendAssignMatchManager(AlertAssignMatchManager):
         self.record_history = record_history
 
     def iter_priority_rules(self):
-        return AssignCacheManager.iter_priority_rules(self.bk_biz_id)
+        priorities = AssignCacheManager.get_assign_priority_by_biz_id(self.bk_biz_id)
+        self._condition_cache = local.assign_cache.setdefault("compiled_conditions", {})
+        key = ("action_types", self.bk_biz_id)
+        cached = local.assign_cache.get(key)
+        self.required_action_types = ORDINARY_ACTION_TYPES
+        self._seen_types = None
+        if cached is not None and cached[0] == priorities:
+            self.required_action_types = cached[1]
+        else:
+            self._seen_types = set()
+        yield from AssignCacheManager.iter_priority_rules(self.bk_biz_id, priorities)
+        # 只有完整遍历才能排除不存在的动作。没有普通动作时，仍须继续寻找低层噪声。
+        if self._seen_types is not None:
+            local.assign_cache[key] = (priorities, self._seen_types & ORDINARY_ACTION_TYPES or ORDINARY_ACTION_TYPES)
+
+    def make_rule_match(self, rule):
+        match = AssignRuleMatch(
+            rule, self.rule_snaps.get(str(rule.get("id"))), self.alert, condition_cache=self._condition_cache
+        )
+        if self._seen_types is not None:
+            self._seen_types.update(match.actions)
+        return match
 
     def get_matched_rules(self):
         return super().get_matched_rules(record_history=self.record_history)

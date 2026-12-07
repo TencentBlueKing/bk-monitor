@@ -52,7 +52,6 @@
             >
               <template v-for="navItem in getGroupChildren(groupItem.children)" :key="navItem.id">
                 <a
-                  v-if="shouldShowMenuItem(navItem.id)"
                   class="nav-item"
                   :data-test-id="`navBox_nav_${navItem.id}`"
                   :href="getRouteHref(navItem.id)"
@@ -188,18 +187,14 @@ export default {
     '$route.query.spaceUid'(newSpaceUid, oldSpaceUid) {
       if (newSpaceUid !== oldSpaceUid) {
         if (!isDevUnlockManageMenusEnabled()) {
-          // 检查当前是否在 tgpa-task 相关路由
-          const isTgpaTaskRoute = this.checkIfTgpaTaskRoute();
+          const navId = this.$route.meta?.navId;
+          const shouldRedirect =
+            (navId === 'tgpa-task' && !this.checkTgpaTaskFeatureToggle()) ||
+            (navId === 'log-desensitize' && !useApplicationStore().isShowMaskingTemplate);
 
-          if (isTgpaTaskRoute) {
-            // 检查权限
-            const hasPermission = this.checkTgpaTaskFeatureToggle();
-
-            if (!hasPermission) {
-              // 没有权限，跳转到管理页面第一个菜单项
-              this.redirectToFirstMenuItem();
-              return;
-            }
+          if (shouldRedirect) {
+            this.redirectToFirstMenuItem();
+            return;
           }
 
           // 检查当前是否在 log_manage_v2 需要隐藏的路由
@@ -332,10 +327,8 @@ export default {
         // 外部版只保留【日志提取任务】
         return safeList.filter((menu) => menu.id === 'log-extract-task' && this.isValidRouteName(menu.id));
       }
-      // 仅展示已注册且未被 V3 移除的路由项，过滤 collectAccess / addIndexSet 等权限元数据菜单
-      return safeList.filter(
-        (menu) => !V3_REMOVED_MANAGE_MENUS.includes(menu.id) && this.isValidRouteName(menu.id),
-      );
+      // 仅展示已注册且未被 V3 移除的可见路由项，过滤 collectAccess / addIndexSet 等权限元数据菜单
+      return safeList.filter(({ id }) => this.shouldShowMenuItem(id));
     },
     getRouteHref(pageName) {
       if (!this.isValidRouteName(pageName)) {
@@ -366,6 +359,10 @@ export default {
         return this.checkTgpaTaskFeatureToggle();
       }
 
+      if (menuId === 'log-desensitize') {
+        return useApplicationStore().isShowMaskingTemplate;
+      }
+
       // // 如果是新版采集(log_manage_v2)启用，则隐藏计算平台、第三方ES、自定义上报
       // const v2HiddenMenus = ['bk-data-collection', 'es-collection', 'custom-report'];
       // if (v2HiddenMenus.includes(menuId)) {
@@ -380,10 +377,6 @@ export default {
       const bizId = useApplicationStore().bkBizId;
       const spaceUid = useApplicationStore().spaceUid;
       return isFeatureToggleOn('tgpa_task', [String(bizId), String(spaceUid)], { defaultEnabled: true });
-    },
-    // 检查当前路由是否为 tgpa-task 相关路由
-    checkIfTgpaTaskRoute() {
-      return this.$route.meta?.navId === 'tgpa-task';
     },
     // 检查当前路由是否为 log_manage_v2 启用后需要隐藏的路由
     checkIfV2HiddenRoute() {

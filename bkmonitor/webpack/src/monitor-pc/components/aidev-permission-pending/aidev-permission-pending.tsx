@@ -26,7 +26,7 @@
 import { Component } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
-import './aidev-permission-pending.scss';
+import 'monitor-static/styles/space-entry-state.scss';
 
 const REFRESH_WAIT_SECONDS = 5;
 

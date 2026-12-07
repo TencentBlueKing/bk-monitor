@@ -208,9 +208,12 @@ class CleanResult:
         热路径只读写不淘汰(仅 2*max_series 安全阀)，故由本周期任务按 10w 上限做主清理。
         逐条 zremrangebyrank 分批删(每批 5000)，不下"一条删百万成员"的长命令。
         另：对无 TTL(ttl==-1)的 seen-zset 补设软 TTL，兜住"首写后 expire 前崩溃"导致的无 TTL 残留泄漏。
+        日志聚类新类策略的日志天然稀疏，已存在的学习完成标记由本任务续期，不随数据静默过期；
+        策略停用或删除后不再续期，标记按软 TTL 自然过期。
         """
         # 复用 detector 的签名口径，避免 clean 与 detector 双写漂移
         from alarm_backends.service.detect.strategy.new_series import NewSeries
+        from bkmonitor.utils.alert_drilling import get_log_clustering_info
 
         strategy_ids = StrategyCacheManager.get_strategy_ids()
         if strategy_range is not None:
@@ -219,6 +222,7 @@ class CleanResult:
 
         client = key.NEW_SERIES_SEEN_KEY.client
         for strategy in strategies:
+            is_log_clustering = bool(get_log_clustering_info(strategy)[0])
             for item in strategy["items"]:
                 # 找出该 item 下的 NewSeries 算法(可能多 level，独占各自 level，共享同一 seen-zset)
                 ns_algorithms = [
@@ -252,14 +256,20 @@ class CleanResult:
                     }
                     if threshold == 0:
                         seen_cache_key = key.NEW_SERIES_SEEN_KEY
+                        done_cache_key = key.NEW_SERIES_BASELINE_DONE_KEY
                     else:
                         seen_cache_key = key.NEW_SERIES_THRESHOLD_SEEN_KEY
+                        done_cache_key = key.NEW_SERIES_THRESHOLD_BASELINE_DONE_KEY
                         params["threshold"] = NewSeries.threshold_token(threshold)
                     seen_key = seen_cache_key.get_key(**params)
 
                     # 正常正 TTL 不续期；仅修复历史异常的无 TTL key。
                     if client.ttl(seen_key) == -1:
                         client.expire(seen_key, soft_ttl)
+
+                    # 只续期已存在的标记(EXPIRE 对不存在的 key 无副作用)，不替未学完的策略跳过学习。
+                    if is_log_clustering:
+                        done_cache_key.client.expire(done_cache_key.get_key(**params), soft_ttl)
 
                     card = client.zcard(seen_key)
                     if card <= max_series:
