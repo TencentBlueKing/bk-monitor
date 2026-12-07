@@ -1,0 +1,251 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "scope": "bklog/web/packages/web-v3",
+  "themeStyleRoot": "src/shared/styles/theme",
+  "palette": {
+    "source": "src/shared/styles/theme/palette.scss",
+    "brand": {
+      "--bk-color-brand-01": { "hex": "#3069f0", "role": "active / 深蓝" },
+      "--bk-color-brand-02": { "hex": "#3974ff", "role": "primary / 主蓝常规" },
+      "--bk-color-brand-03": { "hex": "#6190ff", "role": "hover / 悬浮蓝" },
+      "--bk-color-brand-04": { "hex": "#b0c8ff", "role": "disabled / 浅蓝禁用" },
+      "--bk-color-brand-05": { "hex": "#c7d8ff", "role": "border-subtle / 蓝白描边" },
+      "--bk-color-brand-06": { "hex": "#e5edff", "role": "tint / 选中浅蓝底" },
+      "--bk-color-brand-07": { "hex": "#f0f4ff", "role": "tint-subtle / 极浅蓝底" }
+    },
+    "success": {
+      "--bk-color-success-01": "#1d8f70",
+      "--bk-color-success-02": "#23ad89",
+      "--bk-color-success-03": "#50bda1",
+      "--bk-color-success-04": "#92d6c4",
+      "--bk-color-success-05": "#c1e5dc",
+      "--bk-color-success-06": "#e1f5f0",
+      "--bk-color-success-07": "#edfaf6"
+    },
+    "warning": {
+      "--bk-color-warning-01": "#e58d05",
+      "--bk-color-warning-02": "#f5a11d",
+      "--bk-color-warning-03": "#ffb646",
+      "--bk-color-warning-04": "#ffce81",
+      "--bk-color-warning-05": "#ffdca6",
+      "--bk-color-warning-06": "#ffefd6",
+      "--bk-color-warning-07": "#fff3e0"
+    },
+    "danger": {
+      "--bk-color-danger-01": "#db2c2c",
+      "--bk-color-danger-02": "#e54040",
+      "--bk-color-danger-03": "#f55858",
+      "--bk-color-danger-04": "#faafaf",
+      "--bk-color-danger-05": "#ffdbdb",
+      "--bk-color-danger-06": "#ffebeb",
+      "--bk-color-danger-07": "#fff0f0"
+    },
+    "text": {
+      "--bk-text-strong": { "hex": "#232529", "role": "主标题、表头、强强调正文" },
+      "--bk-text-body": { "hex": "#49576b", "role": "常规正文、表格数据、表单控件文字" },
+      "--bk-text-caption": { "hex": "#7b8ba8", "role": "辅助说明、占位符、次要信息、悬停边框" },
+      "--bk-text-icon": { "hex": "#93a7cc", "role": "表格筛选与辅助图标默认色" },
+      "--bk-text-disabled": { "hex": "#c1cde5", "role": "禁用文字" },
+      "--bk-text-reverse": { "hex": "#ffffff", "role": "反色文字（深底/品牌底）" }
+    },
+    "border": {
+      "--bk-border-form": { "hex": "#c1cde5", "role": "输入框、按钮等标准表单控件边框" },
+      "--bk-border-strong": { "hex": "#dde3f0", "role": "面板边框、抽屉头底分隔线、表头底线、禁用边框" },
+      "--bk-border-weak": { "hex": "#e6ebf5", "role": "弱分隔线、面板内部分区线、未选中 Tab 浅底" }
+    },
+    "background": {
+      "--bk-bg-strong": { "hex": "#edf1f7", "role": "折叠栏/标签中性浅底、树悬停底色" },
+      "--bk-bg-page": { "hex": "#f2f6fc", "role": "页面画布底色、下拉选项悬停底色、表格行悬停底色" },
+      "--bk-bg-weak": { "hex": "#f7f9fc", "role": "表头底色、斑马纹偶数行、禁用输入底色" },
+      "--bk-bg-white": { "hex": "#ffffff", "role": "卡片、主容器、面板与控件纯白底色" }
+    }
+  },
+  "semanticAliases": {
+    "source": "src/shared/styles/theme/tokens.scss",
+    "brand": {
+      "primary": "var(--bklog-brand-primary)",
+      "hover": "var(--bklog-brand-hover)",
+      "active": "var(--bklog-brand-active)",
+      "disabled": "var(--bklog-brand-disabled)",
+      "tint": "var(--bklog-brand-tint)",
+      "tintSubtle": "var(--bklog-brand-tint-subtle)",
+      "tintHover": "var(--bklog-brand-tint-hover)"
+    },
+    "text": {
+      "primary": "var(--bk-text-strong)",
+      "body": "var(--bk-text-body)",
+      "caption": "var(--bk-text-caption)",
+      "icon": "var(--bk-text-icon)",
+      "disabled": "var(--bk-text-disabled)",
+      "inverse": "var(--bklog-text-inverse)"
+    },
+    "surface": {
+      "container": "var(--bklog-surface)",
+      "page": "var(--bk-bg-page)",
+      "weak": "var(--bk-bg-weak)",
+      "subtle": "var(--bklog-surface-subtle)",
+      "optionHover": "var(--bklog-option-surface-hover)"
+    },
+    "border": {
+      "control": "var(--bklog-standard-control-border)",
+      "controlHover": "var(--bklog-standard-control-border-hover)",
+      "controlDisabled": "var(--bklog-standard-control-border-disabled)",
+      "muted": "var(--bklog-border-muted)",
+      "divider": "var(--bklog-panel-divider)"
+    },
+    "status": {
+      "success": "var(--bklog-status-success)",
+      "warning": "var(--bklog-status-warning-accent)",
+      "error": "var(--bklog-status-error)"
+    }
+  },
+  "typography": {
+    "families": {
+      "sans": "'PingFang SC', 'Microsoft YaHei', Helvetica, Arial, sans-serif",
+      "numeric": "Arial, sans-serif",
+      "mono": "Menlo, Monaco, Consolas, monospace"
+    },
+    "scale": [
+      { "name": "mini-en", "size": "10px", "lineHeight": "16px", "token": null, "usage": "极小英文与徽标辅助标注" },
+      { "name": "body", "size": "12px", "lineHeight": "20px", "token": "var(--bklog-font-body)", "lineHeightToken": "var(--bklog-line-height-body)", "usage": "默认正文、表格内容、表单标签、辅助文案、单选/复选标签" },
+      { "name": "special", "size": "13px", "lineHeight": "22px", "token": "var(--bklog-font-special)", "lineHeightToken": "var(--bklog-line-height-action)", "usage": "检索区与代码编辑区特殊正文" },
+      { "name": "action", "size": "14px", "lineHeight": "22px", "token": "var(--bklog-font-action)", "lineHeightToken": "var(--bklog-line-height-action)", "usage": "标准按钮、大号正文、标准链接、导航操作、采集表格分页" },
+      { "name": "title-small", "size": "16px", "lineHeight": "24px", "token": "var(--bklog-font-large)", "lineHeightToken": null, "usage": "抽屉标题、Popconfirm 标题、卡片/分区小标题" },
+      { "name": "title-medium", "size": "20px", "lineHeight": "28px", "token": null, "usage": "弹窗标题、异常页主标题" },
+      { "name": "title-large", "size": "24px", "lineHeight": "32px", "token": null, "usage": "数值统计主读数、大标题" }
+    ],
+    "weights": {
+      "regular": { "value": 400, "usage": "默认正文、抽屉标题、未选中 Tab、表单标签" },
+      "medium": { "value": 500, "token": "var(--bklog-table-header-font-weight)", "usage": "表头、选中 Tab、Popconfirm/Popover 标题、检索/管理 Chrome 强调" },
+      "bold": { "value": 700, "restricted": true, "allowedContexts": ["statistic-value", "badge-count", "markdown-strong", "log-highlight-mark"], "usage": "仅限数值指标、徽标计数或明确富文本/命中强调；禁止用于常规标题/表头/Tab/按钮" }
+    }
+  },
+  "geometry": {
+    "spacingTokens": [
+      "--bklog-space-2",
+      "--bklog-space-4",
+      "--bklog-space-8",
+      "--bklog-space-12",
+      "--bklog-space-16",
+      "--bklog-space-20",
+      "--bklog-space-24",
+      "--bklog-space-32"
+    ],
+    "radius": {
+      "control": { "value": "4px", "token": "var(--bklog-standard-control-radius)", "usage": "按钮、输入框、选择器、标签、管理表格壳、分页项、下拉菜单、提示条" },
+      "panel": { "value": "6px", "token": "var(--bklog-panel-radius)", "usage": "卡片、弹窗、气泡卡片、Popconfirm、检索结果 Tab 顶部圆角" },
+      "compact": { "value": "2px", "token": "var(--bklog-radius-control)", "usage": "仅限紧凑导航触发器、小方形头像、语法高亮标记等显式紧凑元素" }
+    },
+    "controlHeights": {
+      "small": { "value": "26px", "token": "var(--bklog-control-size-small)" },
+      "medium": { "value": "32px", "token": "var(--bklog-control-size-medium)" },
+      "large": { "value": "40px", "token": "var(--bklog-standard-control-size-large)" }
+    },
+    "tableRowHeights": {
+      "mini": "32px",
+      "small": "36px",
+      "medium": "42px",
+      "large": "56px"
+    },
+    "drawer": {
+      "headerHeight": "52px",
+      "embeddedHeaderHeight": "48px",
+      "footerHeight": "48px",
+      "footerButtonMinWidth": "64px",
+      "footerButtonHeight": "32px",
+      "footerShadowToken": "var(--bklog-footer-bar-shadow)"
+    }
+  },
+  "componentContracts": {
+    "managementLists": {
+      "rootClass": ".manage-ui-aligned",
+      "styleFile": "src/shared/styles/theme/management-lists.scss",
+      "rules": [
+        "表格壳统一 4px 圆角（var(--bklog-standard-control-radius)），筛选图标用 var(--bk-text-icon)",
+        "空表格自动隐藏分页栏",
+        "表体文字按钮使用 var(--bklog-font-body) (12px)",
+        "分页总数与页码选择器靠左紧贴，右侧留白"
+      ]
+    },
+    "drawers": {
+      "classes": [".bklog-compat-drawer", ".bklog-cluster-drawer", ".bklog-drawer-nonmodal", ".bklog-drawer-embedded"],
+      "styleFile": "src/shared/styles/theme/compat-drawer.scss",
+      "rules": [
+        "标题栏 52px（内嵌 48px），16/24px、font-weight: 400、var(--bk-text-strong)、底线 1px solid var(--bk-border-strong)",
+        "固定底栏 48px，按钮 64×32px、14px、间距 8px，阴影使用 var(--bklog-footer-bar-shadow)",
+        "内联跟随内容操作区使用 .bklog-drawer-content-actions"
+      ]
+    },
+    "forms": {
+      "classes": [".bklog-form--drawer-stack", ".bklog-form--drawer-compact", ".bklog-form--drawer-cluster"],
+      "styleFile": "src/shared/styles/theme/components/forms.scss",
+      "rules": [
+        "右对齐表单标签留出 22px 尾部内边距，必填星号相对 label 右侧绝对定位不破坏对齐线",
+        "顶置表单标签必填星号紧跟文案右侧 4px",
+        "单选框标签统一 12/20px、var(--bk-text-body)"
+      ]
+    },
+    "popconfirm": {
+      "styleFile": "src/shared/styles/theme/components/options.scss",
+      "rules": [
+        "外框 1px solid var(--bk-border-strong) + 6px 圆角 + var(--bklog-shadow-small)",
+        "标题 .bklog-popconfirm-title 使用 16/24px、font-weight: 500、var(--bk-text-strong)",
+        "图标 36×36 容器、24px 图标、6px 圆角；按钮行右对齐 gap 8px、按钮最小宽 48px 高 28px 圆角 6px"
+      ]
+    },
+    "retrieveChrome": {
+      "rules": [
+        "页面画布与结果 Tab 托盘使用 var(--bk-bg-page)",
+        "主结果卡片使用 var(--bklog-surface) 与 4px/6px 规范圆角",
+        "工具栏、搜索条、字段筛选、聚类 Tab、KV 展开均使用 --bk-* / --bklog-* 变量，4px 控件圆角与 500 Chrome 强调字重",
+        "场景检索 .scene-search-sticky 吸顶前后保持 8px 底部间距",
+        "单元格与 JSON 树 hover/聚焦字体色通过 --bklog-retrieve-hover-text 统一指向 var(--bklog-brand-primary)"
+      ]
+    }
+  },
+  "legacyHexReplacementMap": {
+    "#3a84ff": { "replacement": "var(--bklog-brand-primary)", "note": "主品牌色 / 链接 / 激活态（hover 可用 var(--bklog-brand-hover)）" },
+    "#699df4": { "replacement": "var(--bklog-brand-hover)", "note": "品牌悬停色" },
+    "#2761dd": { "replacement": "var(--bklog-brand-active)", "note": "品牌按下色" },
+    "#e1ecff": { "replacement": "var(--bklog-brand-tint)", "note": "选中/品牌浅底" },
+    "#f0f5ff": { "replacement": "var(--bklog-brand-tint-subtle)", "note": "极浅品牌底" },
+    "#313238": { "replacement": "var(--bk-text-strong)", "note": "主标题 / 表头 / 强正文" },
+    "#63656e": { "replacement": "var(--bk-text-body)", "note": "常规正文 / 表格数据" },
+    "#4d4f56": { "replacement": "var(--bk-text-body)", "note": "正文强调" },
+    "#979ba5": { "replacement": "var(--bk-text-caption)", "note": "辅助说明 / 占位符（筛选图标用 var(--bk-text-icon)）" },
+    "#c4c6cc": { "replacement": "var(--bk-text-disabled)", "note": "禁用文字；用作表单边框时改用 var(--bk-border-form)" },
+    "#dcdee5": { "replacement": "var(--bk-border-strong)", "note": "面板/表格边框与分隔线；弱分隔线可用 var(--bk-border-weak)" },
+    "#dfe0e5": { "replacement": "var(--bk-border-strong)", "note": "表格底边与分隔线" },
+    "#f4f7fa": { "replacement": "var(--bk-bg-page)", "note": "页面画布背景" },
+    "#f5f7fa": { "replacement": "var(--bk-bg-page)", "note": "画布 / 悬停背景（表头或极浅底用 var(--bk-bg-weak)）" },
+    "#fafbfd": { "replacement": "var(--bk-bg-weak)", "note": "表头底色 / 斑马纹 / 禁用输入底色" },
+    "#f0f1f5": { "replacement": "var(--bk-bg-strong)", "note": "组件/标签中性浅底" },
+    "#eaebf0": { "replacement": "var(--bk-bg-strong)", "note": "中性悬停浅底" },
+    "#ea3636": { "replacement": "var(--bklog-status-error)", "note": "错误/危险语义色" },
+    "#2dcb56": { "replacement": "var(--bklog-status-success)", "note": "成功语义色" },
+    "#ff9c01": { "replacement": "var(--bklog-status-warning-accent)", "note": "警告语义色" }
+  },
+  "lintPolicy": {
+    "targetDir": "src/features",
+    "fileExtensions": [".scss", ".css", ".vue"],
+    "rules": {
+      "no-legacy-magicbox-hex": {
+        "severity": "error",
+        "description": "禁止在业务样式中新增遗留 MagicBox 硬编码 hex，必须使用 --bk-* / --bklog-* / --td-* Token。"
+      },
+      "no-raw-font-family": {
+        "severity": "warning",
+        "description": "避免在业务样式中裸写 PingFang SC / Microsoft YaHei / Helvetica / Arial 等 font-family，统一继承根字体（代码/日志区域除外）。"
+      },
+      "prefer-medium-font-weight": {
+        "severity": "warning",
+        "description": "标题、表头、Tab、按钮与 Chrome 强调统一使用 font-weight: 500，避免新增 font-weight: 700 / bold（数字指标、徽标、代码/命中高亮等白名单除外）。"
+      },
+      "no-legacy-2px-control-radius": {
+        "severity": "warning",
+        "description": "通用控件统一 4px（var(--bklog-standard-control-radius)）、面板统一 6px（var(--bklog-panel-radius)），避免裸写 border-radius: 2px。"
+      }
+    }
+  }
+}

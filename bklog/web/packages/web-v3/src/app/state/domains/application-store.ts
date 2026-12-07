@@ -34,7 +34,6 @@ import { useCollectionStore } from './collection-store';
 import { useGlobalsStore } from './globals-store';
 import type { ApplicationState } from '../application-store.type';
 import { storeCacheService } from '@/platform/persistence/index';
-import { isDevUnlockManageMenusEnabled } from '@/features/management/manage/dev-unlock-manage-menus';
 import { isFeatureToggleOn, isSceneFilterValuesEmpty, isSceneRetrieve } from '../helper.ts';
 import { BK_LOG_STORAGE } from '../store.type.ts';
 import {
@@ -85,9 +84,6 @@ function createNativeApplicationStore(pinia: Pinia) {
         return !!this.indexItem.isUnionIndex;
       },
       isShowMaskingTemplate(): boolean {
-        if (isDevUnlockManageMenusEnabled()) {
-          return true;
-        }
         return isFeatureToggleOn('log_desensitize', this.bkBizId);
       },
       isLimitExpandView(): ReturnType<typeof createStoreState>['storage'][BK_LOG_STORAGE.IS_LIMIT_EXPAND_VIEW] {

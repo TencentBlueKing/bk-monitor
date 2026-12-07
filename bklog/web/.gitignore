@@ -215,6 +215,8 @@ packages/web-v3/tests/helpers/*
 
 !packages/web-v3/tests/theme-normalization-native.test.mjs
 
+!packages/web-v3/tests/design-tokens-standard.test.mjs
+
 !packages/web-v3/tests/master-sync-20261113.test.mjs
 
 !packages/web-v3/tests/overlay-z-index-native.test.mjs
