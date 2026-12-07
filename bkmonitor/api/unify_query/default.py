@@ -17,7 +17,7 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
-from api.unify_query.query_user import add_query_user_headers, strip_query_user_on_redirect
+from api.unify_query.query_user import QUERY_USERNAME_HEADER, get_query_username, strip_query_user_on_redirect
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -122,7 +122,7 @@ class UnifyQueryAPIResource(Resource):
 
         resource_tenant_id = bk_tenant_id
         if params.get("bk_tenant_id") and space_uid and settings.ENABLE_MULTI_TENANT_MODE:
-            # 同时指定空间和租户时，签名还需要匹配该空间实际的租户。
+            # 同时指定空间和租户时，仅在空间属于该租户时传递执行账号。
             if getattr(space, "bk_tenant_id", None) != bk_tenant_id:
                 resource_tenant_id = None
         # 如果租户ID不存在，则使用请求的租户ID
@@ -154,7 +154,9 @@ class UnifyQueryAPIResource(Resource):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
             # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
-                if add_query_user_headers(headers, self.method, url):
+                query_username = get_query_username(resource_tenant_id)
+                if query_username:
+                    headers[QUERY_USERNAME_HEADER] = query_username
                     requests_params["hooks"] = {"response": strip_query_user_on_redirect}
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
