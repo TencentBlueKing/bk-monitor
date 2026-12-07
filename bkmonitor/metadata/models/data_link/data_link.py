@@ -2868,6 +2868,13 @@ class DataLink(models.Model):
         cmdb_levels = cmdb_level_option.get_value() if cmdb_level_option is not None else None
         cmdb_output_enabled = isinstance(cmdb_levels, list) and bool(cmdb_levels)
         whitelist = self._compose_time_series_field_whitelist(table_id)
+        if cmdb_output_enabled and whitelist is not None:
+            # CMDB 展开序列与普通序列共用 sink，白名单需保留层级维度和逐条路由标签。
+            whitelist["tags"] = list(
+                dict.fromkeys(
+                    [*whitelist["tags"], "bk_obj_id", "bk_inst_id", "result_table_id", "app_for_bkbase_system_rt"]
+                )
+            )
 
         # 关闭关联输出时保留历史查询资源。先认领它们，再按原规则复用主表和主绑定。
         cmdb_table_id = f"{table_id}_cmdb"
