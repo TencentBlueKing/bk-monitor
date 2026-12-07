@@ -100,6 +100,7 @@
     "vuedraggable-vue3": "npm:vuedraggable@4.1.0"
   },
   "devDependencies": {
+    "@aafe/agent-runtime": "^0.2.34",
     "@babel/plugin-proposal-decorators": "^7.29.7",
     "@babel/plugin-transform-class-properties": "^7.29.7",
     "@inlang/paraglide-js": "2.29.3",
