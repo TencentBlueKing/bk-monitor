@@ -6,7 +6,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from apm.constants import ApmCacheType
-from apm.core.discover.base import TopoHandler, TraceIdBatch, TraceQueryBudget
+from apm.core.discover.base import TopoHandler
 from apm.core.discover.cached_mixin import CachedDiscoverMixin
 from apm.core.discover.host import HostDiscover
 from apm.core.discover.log.service import ServiceDiscover as LogDiscover
@@ -43,10 +43,6 @@ from metadata.models import ESStorage
 
 
 pytestmark = pytest.mark.django_db(databases="__all__")
-
-
-def trace_id_batches(*groups):
-    return (TraceIdBatch(group, TraceQueryBudget(0)) for group in groups)
 
 
 @pytest.fixture(autouse=True)
@@ -318,7 +314,7 @@ def test_fallback_reuses_objects_created_in_regular_round(
     )
     client["attributes"]["peer.service"] = "catalog"
     server = build_trace_span("back", "trace", "server", "client", "GET /catalog", 120000000, 180000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=trace_id_batches(["trace"]))
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace"],)))
     mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root, client, server])
     expected_counts = {
         TopoNode: 3,
@@ -365,7 +361,7 @@ def test_fallback_does_not_promote_downstream_endpoint_to_root(
     root_old = build_trace_span("front", "old", "root-old", "", "GET /entry", 100000000, 150000000)
     downstream = build_trace_span("back", "old", "downstream", "root-old", "GET /downstream", 110000000, 130000000)
     root_new = build_trace_span("front", "new", "root-new", "", "GET /new-entry", 180000000, 190000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=trace_id_batches(["old", "new"]))
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["old", "new"],)))
     mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root_old, downstream, root_new])
     query.query_group_list.return_value = [root_new, downstream]
 
@@ -494,7 +490,7 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
             model.objects.filter(bk_biz_id=2, app_name="app").delete()
         for cls in discovers:
             cache.redis_client.delete(cache.get_cache_key(cls._get_cache_type(), 2, "app"))
-        list_ids.return_value = trace_id_batches(*([f"page-{i}"] for i in range(page_count)))
+        list_ids.return_value = ([f"page-{i}"] for i in range(page_count))
         fetch.return_value = spans * (3 if page_count == 1 else 1)
         assert handler.discover() is True
         snapshot = {}

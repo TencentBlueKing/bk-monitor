@@ -27,7 +27,7 @@ from django.db import connections
 from django.db.models.query import QuerySet
 
 from apm.constants import ApmCacheType
-from apm.core.discover.base import DiscoverContainer, TopoHandler, TraceIdBatch, TraceQueryBudget
+from apm.core.discover.base import DiscoverContainer, TopoHandler
 from apm.core.discover.cached_mixin import CachedDiscoverMixin
 from apm.core.discover.endpoint import EndpointDiscover
 from apm.core.discover.host import HostDiscover
@@ -183,13 +183,11 @@ def measured_run(handler, redis, pages):
     sql = Counter()
     created = Counter()
 
-    def list_pages(*_args, budget_s=None, rotation=None):
-        budget = TraceQueryBudget(time.monotonic() + budget_s) if budget_s is not None else None
+    def list_pages(_index, _stats=None, _max_result_count=None):
         for page in range(pages):
             consumed["pages"] += 1
             consumed["traces"] += 100
-            ids = [f"{page}-{index}" for index in range(100)]
-            yield ids if budget is None else TraceIdBatch(ids, budget)
+            yield [f"{page}-{index}" for index in range(100)]
 
     def fetch_spans(identifiers, *_args):
         spans = [span for identifier in identifiers for span in spans_for_trace(identifier)]

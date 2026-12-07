@@ -14,7 +14,7 @@ from django.db import OperationalError
 from redis.lock import Lock
 
 from alarm_backends.service.scheduler.tasks import cron
-from apm.core.discover.base import TopoHandler, TraceIdBatch, TraceQueryBudget
+from apm.core.discover.base import TopoHandler
 from apm.constants import ApmCacheType
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.task import tasks
@@ -29,7 +29,7 @@ def discovery(mocker):
     client = fakeredis.FakeRedis(decode_responses=True)
     mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=client)
     mocker.patch.object(handler, "_get_trace_task_splits", return_value=(10000, 1, "index"))
-    mocker.patch.object(handler, "list_trace_ids", side_effect=lambda *_, **__: (page for page in ()))
+    mocker.patch.object(handler, "list_trace_ids", side_effect=lambda *_: (page for page in ()))
     mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
     mocker.patch.object(TopoHandler, "_trace_target", new_callable=mocker.PropertyMock, return_value=SimpleNamespace())
     query_class = mocker.patch("apm.core.discover.base.SpanQuery")
@@ -48,10 +48,6 @@ def discovery(mocker):
         clock=clock,
         key=ApmCacheHandler.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, 2, "catchup"),
     )
-
-
-def trace_id_batch(trace_id):
-    return TraceIdBatch([trace_id], TraceQueryBudget(0))
 
 
 @pytest.mark.parametrize("last_check, expected_start", [(None, 6400), (7000, 7000), (1000, 6400), (11000, 6400)])
@@ -76,9 +72,7 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
     elapsed = 0
     clock = mocker.patch("apm.core.discover.base.time")
     clock.monotonic.side_effect = lambda: elapsed
-    discovery.handler.list_trace_ids.side_effect = lambda *_, **__: (
-        trace_id_batch(trace_id) for trace_id in ("first", "second")
-    )
+    discovery.handler.list_trace_ids.side_effect = lambda *_: (page for page in (["first"], ["second"]))
 
     def fetch(*args):
         nonlocal elapsed
@@ -102,9 +96,9 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
 def test_regular_discovery_error_closes_pending_trace_pages(discovery, mocker):
     closed = mocker.Mock()
 
-    def pages(*args, **kwargs):
+    def pages(*args):
         try:
-            yield trace_id_batch("first")
+            yield ["first"]
             pytest.fail("unexpected next page")
         finally:
             closed()
@@ -117,24 +111,6 @@ def test_regular_discovery_error_closes_pending_trace_pages(discovery, mocker):
 
     closed.assert_called_once()
     discovery.query.assert_not_called()
-
-
-@pytest.mark.parametrize("refresh_interval,expected_budget", [(2, 40), (10, 200)])
-def test_timed_out_span_fetch_still_runs_fallback_and_updates_checkpoint(
-    discovery, mocker, caplog, refresh_interval, expected_budget
-):
-    batch = trace_id_batch("trace")
-    discovery.handler.list_trace_ids.side_effect = lambda *_, **__: (page for page in (batch,))
-    fetch = mocker.patch.object(discovery.handler, "list_span_by_trace_ids", return_value=None)
-    with caplog.at_level(logging.INFO, logger="apm"):
-        assert discovery.handler.discover(refresh_interval=refresh_interval, sample_round=4) is False
-
-    assert discovery.handler.list_trace_ids.call_args.kwargs == {"budget_s": expected_budget, "rotation": 4}
-    fetch.assert_called_once_with(["trace"], 10000, "index", batch.budget)
-    discovery.query.assert_called_once()
-    assert discovery.client.get(discovery.key) == "10000"
-    assert f"trace_scan_budget_s={expected_budget:.1f}" in caplog.text
-    assert "span_fetch_budget_skips=1" in caplog.text
 
 
 def test_trace_checkpoint_isolated_by_application_and_environment(settings):
@@ -272,12 +248,6 @@ def test_cron_preserves_quick_interval_for_legacy_and_direct_calls(dispatch_roun
     calls = dispatch_round.send.call_args_list
     assert [call.kwargs["args"] for call in calls] == [(2, "old-due"), (2, "new-due")]
     assert all(call.kwargs["headers"]["discovery_enqueued_at"] == now.timestamp() + 5 for call in calls)
-    assert [call.kwargs["headers"][tasks.DISCOVERY_REFRESH_INTERVAL] for call in calls] == [10, 2]
-    round_minute = int(now.timestamp() // 60)
-    assert [call.kwargs["headers"][tasks.DISCOVERY_SAMPLE_ROUND] for call in calls] == [
-        round_minute // 10,
-        round_minute // 2,
-    ]
     assert caplog.text.count("dispatch_delay_s=5.000") == 2
 
 
@@ -307,12 +277,6 @@ def test_delayed_parent_uses_original_slot_and_application_age(dispatch_round):
     assert [call.kwargs["args"] for call in dispatch_round.send.call_args_list] == [
         (2, "old-due"),
         (2, "quick-at-schedule"),
-    ]
-    assert [
-        call.kwargs["headers"][tasks.DISCOVERY_REFRESH_INTERVAL] for call in dispatch_round.send.call_args_list
-    ] == [
-        10,
-        2,
     ]
 
 
@@ -381,14 +345,7 @@ def test_task_lifecycle_logs_result_and_queue_time(mocker, caplog, result, statu
     topo.discover.return_value = result
     mocker.patch.object(tasks.time, "time", return_value=105.0)
     with caplog.at_level(logging.INFO, logger="apm"):
-        tasks.handler.push_request(
-            id="task-1",
-            headers={
-                "discovery_enqueued_at": 100.0,
-                tasks.DISCOVERY_REFRESH_INTERVAL: 2,
-                tasks.DISCOVERY_SAMPLE_ROUND: 4,
-            },
-        )
+        tasks.handler.push_request(id="task-1", headers={"discovery_enqueued_at": 100.0})
         try:
             tasks.handler.run(2, "app")
         finally:
@@ -398,7 +355,6 @@ def test_task_lifecycle_logs_result_and_queue_time(mocker, caplog, result, statu
     assert f"status={status}" in caplog.text
     assert "event=finished" in caplog.text
     assert "task_id=task-1" in caplog.text
-    topo.discover.assert_called_once_with(refresh_interval=2, sample_round=4)
 
 
 def test_legacy_task_without_headers_and_failure_logs(mocker, caplog):
@@ -410,7 +366,6 @@ def test_legacy_task_without_headers_and_failure_logs(mocker, caplog):
     assert "event=failed" in caplog.text
     assert "event=finished" in caplog.text
     assert "status=failed" in caplog.text
-    topo.discover.assert_called_once_with()
 
 
 def test_collapse_keeps_kind_then_time_order_and_application_guard(mocker):
@@ -521,9 +476,9 @@ def test_regular_discovery_reuses_instances_and_flushes_before_fallback(discover
         def flush_cache_updates(self):
             events.append(("other_flush", self))
 
-    def pages(*args, **kwargs):
-        yield trace_id_batch("first")
-        yield trace_id_batch("second")
+    def pages(*args):
+        yield ["first"]
+        yield ["second"]
         if fail_scan:
             raise RuntimeError("scan failed")
 

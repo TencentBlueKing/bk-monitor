@@ -56,8 +56,6 @@ from core.drf_resource import api
 from core.errors.alarm_backends import LockError
 
 logger = logging.getLogger("apm")
-DISCOVERY_REFRESH_INTERVAL = "discovery_refresh_interval"
-DISCOVERY_SAMPLE_ROUND = "discovery_sample_round"
 
 
 @app.task(bind=True, ignore_result=True, queue="celery_cron")
@@ -65,8 +63,7 @@ def handler(self, bk_biz_id, app_name):
     start: float = time.monotonic()
     started_at: float = time.time()
     # 用消息头传递时间，兼容滚动发布期间仍接收旧参数的 worker。
-    headers = self.request.headers or {}
-    enqueued_at: float | None = headers.get("discovery_enqueued_at")
+    enqueued_at: float | None = (self.request.headers or {}).get("discovery_enqueued_at")
     task_id: str | None = self.request.id
     logger.info(
         "[trace_discovery] event=started bk_biz_id=%s app_name=%s task_id=%s queue_delay_s=%s",
@@ -81,15 +78,7 @@ def handler(self, bk_biz_id, app_name):
         if not topo_handler.is_valid():
             status = "skipped"
             return
-        refresh_interval = headers.get(DISCOVERY_REFRESH_INTERVAL)
-        result = (
-            topo_handler.discover()
-            if refresh_interval is None
-            else topo_handler.discover(
-                refresh_interval=refresh_interval, sample_round=headers.get(DISCOVERY_SAMPLE_ROUND)
-            )
-        )
-        status = "success" if result else "partial"
+        status = "success" if topo_handler.discover() else "partial"
     except Exception:
         logger.exception(
             "[trace_discovery] event=failed bk_biz_id=%s app_name=%s task_id=%s",
@@ -138,9 +127,9 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
         if create_time > scheduled_time:
             continue
         is_quick = scheduled_time - create_time < quick_age
-        refresh_interval = interval_quick if is_quick else TopoHandler.DISCOVERY_INTERVAL_MINUTES
+        refresh_interval = interval_quick if is_quick else 10
         if app_id % refresh_interval == scheduled_time.minute % refresh_interval:
-            due.append((bk_biz_id, app_name, app_id, refresh_interval))
+            due.append((bk_biz_id, app_name, app_id))
     if not due:
         return
 
@@ -154,21 +143,14 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
         sent = {int(app_id) for app_id in client.smembers(key)}
         skipped = 0
         last_error = None
-        for bk_biz_id, app_name, app_id, refresh_interval in due:
+        for bk_biz_id, app_name, app_id in due:
             if app_id in sent:
                 skipped += 1
                 continue
             check_lease()
             try:
                 enqueued_at: float = time.time()
-                task = handler.apply_async(
-                    args=(bk_biz_id, app_name),
-                    headers={
-                        "discovery_enqueued_at": enqueued_at,
-                        DISCOVERY_REFRESH_INTERVAL: refresh_interval,
-                        DISCOVERY_SAMPLE_ROUND: round_minute // refresh_interval,
-                    },
-                )
+                task = handler.apply_async(args=(bk_biz_id, app_name), headers={"discovery_enqueued_at": enqueued_at})
             except Exception as exc:
                 last_error = exc
                 logger.exception(

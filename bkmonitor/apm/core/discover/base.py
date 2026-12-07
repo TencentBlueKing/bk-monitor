@@ -16,9 +16,7 @@ import time
 from abc import ABC
 from collections import defaultdict
 from collections.abc import Callable, Generator
-from contextlib import closing
 from dataclasses import dataclass
-from functools import cached_property
 from math import ceil
 from typing import Any, NamedTuple
 
@@ -43,7 +41,6 @@ from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.thread_backend import ThreadPool
 from constants.apm import OtlpKey, SpanKind, TelemetryDataType
 from core.drf_resource.exceptions import CustomException
-from metadata.utils import es_tools
 
 logger = logging.getLogger("apm")
 
@@ -350,50 +347,15 @@ class TracePageStats:
     scanned_hits: int = 0
     budget_exhausted: bool = False
     limit_reached: bool = False
-    slices_started: int = 0
-    slices_at_limit: int = 0
-    slices_timed_out: int = 0
-
-
-class TraceQueryBudgetExpired(Exception):
-    pass
-
-
-@dataclass(frozen=True)
-class TraceQueryBudget:
-    deadline: float
-
-    def remaining(self) -> float:
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise TraceQueryBudgetExpired
-        return remaining
-
-    def request(self, method, *, with_scroll=False, **kwargs):
-        remaining = self.remaining()
-        if with_scroll:
-            kwargs["scroll"] = f"{ceil(remaining)}s"
-        try:
-            return method(request_timeout=min(60, remaining), **kwargs)
-        except (ConnectionTimeout, ConnectionTimeout5, ConnectionTimeout6) as exc:
-            if remaining <= 60:
-                raise TraceQueryBudgetExpired from exc
-            raise
-
-
-class TraceIdBatch(NamedTuple):
-    ids: list[str]
-    budget: TraceQueryBudget
 
 
 class TopoHandler:
     """编排常规 Trace 发现与按服务折叠的兜底发现，完成后维护服务 Trace 心跳。"""
 
-    DISCOVERY_INTERVAL_MINUTES = 10
+    TRACE_ID_CHUNK_MAX_DURATION = 10 * 60
     TRACE_ID_LOOKBACK_MS = 10 * 60 * 1000
     TRACE_ID_SCAN_SLICES = 5
     TRACE_ID_SCAN_PAGE_SIZE = 1000
-    SCROLL_CLEANUP_TIMEOUT = 1
     FALLBACK_MAX_LOOKBACK_SECONDS = 60 * 60
     # 最大发现的TraceId数量
     TRACE_ID_MAX_SIZE = 50000
@@ -423,14 +385,6 @@ class TopoHandler:
         """当前应用的 Trace 数据源查询目标，用于 TraceQueryGuard 识别共享表并追加隔离条件"""
         return TraceDatasourceTarget.build(self.bk_biz_id, self.app_name, self.datasource.result_table_id)
 
-    @cached_property
-    def _trace_es_client(self):
-        # ES 5–7 的重试次数只能在客户端层设置。只对发现任务禁用重试，避免单次超时被放大。
-        storage = self.datasource.storage
-        return es_tools.get_client(
-            bk_tenant_id=storage.bk_tenant_id, cluster_id=storage.storage_cluster_id, max_retries=0
-        )
-
     def is_valid(self) -> bool:
         """Topo Instance validator"""
         if not self.datasource:
@@ -440,161 +394,147 @@ class TopoHandler:
         return True
 
     def list_trace_ids(
-        self, index_name: str, stats: TracePageStats, max_result_count: int, *, budget_s: float, rotation: int
-    ) -> Generator[TraceIdBatch, None, None]:
-        """按固定时间片分配扫描额度，避免大流量时间片占满整轮。"""
-        deadline = time.monotonic() + budget_s
+        self, index_name: str, stats: TracePageStats, max_result_count: int
+    ) -> Generator[list[str], None, None]:
+        """分时间片扫描 Span，只取 TraceID 并在 Worker 跨片去重。"""
+        deadline = time.monotonic() + self.TRACE_ID_CHUNK_MAX_DURATION
         window_end_ms = time.time_ns() // 1_000_000
         window_start_ms = window_end_ms - self.TRACE_ID_LOOKBACK_MS
         slice_count = self.TRACE_ID_SCAN_SLICES
         quota, extra = divmod(self.TRACE_ID_MAX_SIZE, slice_count)
+        slot = window_end_ms // (self.TRACE_ID_LOOKBACK_MS // slice_count)
+        # 额外加上窗口序号，窗口每次平移 10 分钟时也会轮换起始片。
+        first_slice = (slot + slot // slice_count) % slice_count
+        target = self._trace_target
+        client = self.datasource.es_client
         seen: set[str] = set()
+
+        def scan_slice(start_ms: int, end_ms: int, limit: int, slice_deadline: float):
+            time_range = {"gte": start_ms, "lt": end_ms, "format": "epoch_millis"}
+            body = TraceQueryGuard.build_dsl(
+                {
+                    "size": min(self.TRACE_ID_SCAN_PAGE_SIZE, max_result_count),
+                    "_source": [OtlpKey.TRACE_ID],
+                    "sort": ["_doc"],
+                    "query": {"bool": {"filter": [{"range": {"time": time_range}}]}},
+                },
+                target,
+            )
+            scroll_id: str | None = None
+            batch: list[str] = []
+            sample_sent = False
+            try:
+                while len(seen) < limit and (query_started := time.monotonic()) < slice_deadline:
+                    remaining = slice_deadline - query_started
+                    options = {"scroll": f"{ceil(remaining)}s", "request_timeout": min(60, remaining)}
+                    stats.requests += 1
+                    try:
+                        if scroll_id is None:
+                            response = client.search(index=index_name, body=body, **options)
+                        else:
+                            response = client.scroll(scroll_id=scroll_id, **options)
+                    except (ConnectionTimeout, ConnectionTimeout5, ConnectionTimeout6):
+                        if time.monotonic() < slice_deadline:
+                            raise
+                        break
+                    finally:
+                        stats.query_duration_s += time.monotonic() - query_started
+                    scroll_id = response.get("_scroll_id") or scroll_id
+                    if response.get("timed_out") or response.get("_shards", {}).get("failed"):
+                        raise RuntimeError("TraceID scroll returned partial results")
+                    hits = response["hits"]["hits"]
+                    stats.scanned_hits += len(hits)
+                    if not hits or time.monotonic() >= slice_deadline:
+                        break
+                    if scroll_id is None:
+                        raise RuntimeError("TraceID scroll did not return a cursor")
+
+                    for hit in hits:
+                        trace_id = hit["_source"].get(OtlpKey.TRACE_ID)
+                        if not isinstance(trace_id, str) or not trace_id or trace_id in seen:
+                            continue
+                        seen.add(trace_id)
+                        batch.append(trace_id)
+                        if len(seen) == limit:
+                            stats.limit_reached = True
+                            break
+                        if len(batch) == self.PER_ROUND_TRACE_ID_MAX_SIZE:
+                            yield batch
+                            batch = []
+                            sample_sent = True
+                            if time.monotonic() >= slice_deadline:
+                                break
+                    # 重复 Span 较多时先发一批样本，避免本片限时前一直攒不满一批。
+                    if batch and not sample_sent and time.monotonic() < slice_deadline:
+                        yield batch
+                        batch = []
+                        sample_sent = True
+            finally:
+                if scroll_id:
+                    try:
+                        client.clear_scroll(scroll_id=scroll_id, request_timeout=1)
+                    except Exception:
+                        logger.exception("[TopoHandler] %s failed to clear TraceID scroll", self)
+            if batch and time.monotonic() < slice_deadline:
+                yield batch
+            stats.budget_exhausted |= time.monotonic() >= slice_deadline
+
         for offset in range(slice_count):
             now = time.monotonic()
             if now >= deadline:
+                stats.budget_exhausted = True
                 break
-            slice_index = (rotation + offset) % slice_count
+            slice_index = (first_slice + offset) % slice_count
             start_ms = window_start_ms + self.TRACE_ID_LOOKBACK_MS * slice_index // slice_count
             end_ms = window_start_ms + self.TRACE_ID_LOOKBACK_MS * (slice_index + 1) // slice_count
-            # 把剩余时间均分给未扫的片，前一片提前完成时可以释放预算。
-            budget = TraceQueryBudget(now + (deadline - now) / (slice_count - offset))
-            stats.slices_started += 1
-            with closing(
-                self._scan_trace_id_slice(
-                    index_name, max_result_count, start_ms, end_ms, quota + (offset < extra), seen, budget, stats
-                )
-            ) as batches:
-                for ids in batches:
-                    yield TraceIdBatch(ids, budget)
-        stats.budget_exhausted = time.monotonic() >= deadline
-        stats.limit_reached = len(seen) == self.TRACE_ID_MAX_SIZE
-
-    def _scan_trace_id_slice(
-        self,
-        index_name: str,
-        max_result_count: int,
-        start_ms: int,
-        end_ms: int,
-        quota: int,
-        seen: set[str],
-        budget: TraceQueryBudget,
-        stats: TracePageStats,
-    ) -> Generator[list[str], None, None]:
-        time_range = {"gte": start_ms, "lt": end_ms, "format": "epoch_millis"}
-        body = {
-            "size": min(self.TRACE_ID_SCAN_PAGE_SIZE, max_result_count),
-            "_source": [OtlpKey.TRACE_ID],
-            "sort": ["_doc"],
-            "query": {"bool": {"filter": [{"range": {"time": time_range}}]}},
-        }
-        query_body = TraceQueryGuard.build_dsl(body, self._trace_target)
-        client = self._trace_es_client
-        scroll_id: str | None = None
-        limit = len(seen) + quota
-        batch: list[str] = []
-        yielded_batch = False
-        try:
-            while len(seen) < limit:
-                budget.remaining()
-                stats.requests += 1
-                query_started = time.monotonic()
-                try:
-                    if scroll_id is None:
-                        response = budget.request(client.search, with_scroll=True, index=index_name, body=query_body)
-                    else:
-                        response = budget.request(client.scroll, with_scroll=True, scroll_id=scroll_id)
-                finally:
-                    stats.query_duration_s += time.monotonic() - query_started
-                scroll_id = response.get("_scroll_id") or scroll_id
-                budget.remaining()
-                hits = self._complete_hits(response)
-                stats.scanned_hits += len(hits)
-                if not hits:
-                    break
-                if scroll_id is None:
-                    raise RuntimeError("TraceID scroll did not return a cursor")
-
-                for hit in hits:
-                    trace_id = hit["_source"].get(OtlpKey.TRACE_ID)
-                    if not isinstance(trace_id, str) or not trace_id or trace_id in seen:
-                        continue
-                    seen.add(trace_id)
-                    batch.append(trace_id)
-                    if len(seen) == limit:
-                        stats.slices_at_limit += 1
-                        break
-                    if len(batch) == self.PER_ROUND_TRACE_ID_MAX_SIZE:
-                        yield batch
-                        batch = []
-                        yielded_batch = True
-                        budget.remaining()
-                # 重复 Span 多时可能始终攒不满一批，先处理每片已有的首批样本。
-                if batch and not yielded_batch:
-                    budget.remaining()
-                    yield batch
-                    batch = []
-                    yielded_batch = True
-            if batch:
-                budget.remaining()
-                yield batch
-        except TraceQueryBudgetExpired:
-            stats.slices_timed_out += 1
-        finally:
-            if scroll_id:
-                try:
-                    client.clear_scroll(scroll_id=scroll_id, request_timeout=self.SCROLL_CLEANUP_TIMEOUT)
-                except Exception:
-                    logger.exception("[TopoHandler] %s failed to clear TraceID scroll", self)
-
-    @staticmethod
-    def _complete_hits(response):
-        if response.get("timed_out") or response.get("_shards", {}).get("failed"):
-            raise RuntimeError("Trace query returned partial results")
-        return response["hits"]["hits"]
+            slice_deadline = now + (deadline - now) / (slice_count - offset)
+            yield from scan_slice(start_ms, end_ms, len(seen) + quota + (offset < extra), slice_deadline)
 
     @limits(calls=100, period=1)
-    def list_span_by_trace_ids(self, trace_ids, max_result_count, index_name, budget: TraceQueryBudget):
-        direct_size = constants.DISCOVER_BATCH_SIZE * len(trace_ids)
-        query = {
-            "query": {"bool": {"must": [{"terms": {OtlpKey.TRACE_ID: trace_ids}}]}},
-            "size": min(max_result_count, direct_size),
-        }
-        query = TraceQueryGuard.build_dsl(query, self._trace_target)
-        client = self._trace_es_client
-        result = []
-        scroll_id = None
-        query_succeeded = False
-        try:
-            response = budget.request(client.search, index=index_name, body=query)
-            budget.remaining()
-            hits = self._complete_hits(response)
-            if direct_size < max_result_count or len(hits) < max_result_count:
+    def list_span_by_trace_ids(self, trace_ids, max_result_count, index_name):
+        if max_result_count > constants.DISCOVER_BATCH_SIZE * len(trace_ids):
+            # 直接获取
+            query = {
+                "query": {"bool": {"must": [{"terms": {OtlpKey.TRACE_ID: trace_ids}}]}},
+                "size": constants.DISCOVER_BATCH_SIZE * len(trace_ids),
+            }
+            query = TraceQueryGuard.build_dsl(query, self._trace_target)
+            response = self.datasource.es_client.search(index=index_name, body=query)
+            hits = response["hits"]["hits"]
+            return [i["_source"] for i in hits]
+        else:
+            query = {
+                "query": {"bool": {"must": [{"terms": {OtlpKey.TRACE_ID: trace_ids}}]}},
+                "size": max_result_count,
+            }
+            query = TraceQueryGuard.build_dsl(query, self._trace_target)
+            response = self.datasource.es_client.search(index=index_name, body=query)
+            hits = response["hits"]["hits"]
+            if len(hits) < max_result_count:
                 return [i["_source"] for i in hits]
 
             # 满页无法确认是否读全，从独立的 scroll 快照重新读取，避免拼接重复结果。
-            response = budget.request(client.search, with_scroll=True, index=index_name, body=query)
-            scroll_id = response["_scroll_id"]
-            while True:
-                budget.remaining()
-                hits = self._complete_hits(response)
-                if not hits:
-                    break
-                result.extend(i["_source"] for i in hits)
-                response = budget.request(client.scroll, with_scroll=True, scroll_id=scroll_id)
-                scroll_id = response.get("_scroll_id") or scroll_id
-            query_succeeded = True
-            return result
-        except TraceQueryBudgetExpired:
-            # 预算内未完整读到的 Trace 批次不交给关系发现。
-            return None
-        finally:
-            if scroll_id:
-                try:
-                    client.clear_scroll(scroll_id=scroll_id, request_timeout=self.SCROLL_CLEANUP_TIMEOUT)
-                except Exception:
-                    if query_succeeded:
-                        raise
-                    logger.exception("[TopoHandler] %s failed to clear Span scroll", self)
+            res = []
+            scroll_id = None
+            query_succeeded = False
+            try:
+                response = self.datasource.es_client.search(index=index_name, body=query, scroll="5m")
+                scroll_id = response["_scroll_id"]
+                hits = response["hits"]["hits"]
+                while hits:
+                    res += [i["_source"] for i in hits]
+                    response = self.datasource.es_client.scroll(scroll_id=scroll_id, scroll="5m")
+                    scroll_id = response.get("_scroll_id") or scroll_id
+                    hits = response["hits"]["hits"]
+                query_succeeded = True
+                return res
+            finally:
+                if scroll_id:
+                    try:
+                        self.datasource.es_client.clear_scroll(scroll_id=scroll_id)
+                    except Exception:
+                        if query_succeeded:
+                            raise
 
     def _discover_handle(self, discover, spans, handle_type, remain_data) -> bool:
         def _topo_handle():
@@ -625,9 +565,8 @@ class TopoHandler:
 
     def _get_trace_task_splits(self):
         """根据此索引最大的结果返回数量判断每个子任务需要传递多少个traceId"""
-        client = self._trace_es_client
-        lastly_index_name = self.datasource.get_index_name(es_client=client).split(",")[0]
-        index_settings = client.indices.get_settings(index=lastly_index_name)
+        lastly_index_name = self.datasource.index_name.split(",")[0]
+        index_settings = self.datasource.es_client.indices.get_settings(index=lastly_index_name)
         max_size_count = None
         if not index_settings:
             max_size_count = self._ES_MAX_RESULT_WINDOWS
@@ -682,14 +621,9 @@ class TopoHandler:
         results: list[bool] = pool.map_ignore_exception(self._discover_handle, topo_params)
         return len(results) == len(topo_params) and all(results)
 
-    def discover(
-        self, *, refresh_interval: int = DISCOVERY_INTERVAL_MINUTES, sample_round: int | None = None
-    ) -> bool | None:
+    def discover(self) -> bool | None:
         """常规发现后按服务折叠补齐稀疏服务，并记录所选 Span 的 Trace 心跳。"""
         start = datetime.datetime.now()
-        budget_s = refresh_interval * 60 / 3
-        if sample_round is None:
-            sample_round = int(start.timestamp()) // (refresh_interval * 60)
         success: bool = True
         trace_id_count = 0
         span_count = 0
@@ -716,42 +650,36 @@ class TopoHandler:
         cache_flush_success = True
         page_stats = TracePageStats()
         span_fetch_duration_s = 0.0
-        span_fetch_budget_skips = 0
         discovery_duration_s = 0.0
+        trace_pages = self.list_trace_ids(index_name, page_stats, max_result_count)
         try:
-            with closing(
-                self.list_trace_ids(index_name, page_stats, max_result_count, budget_s=budget_s, rotation=sample_round)
-            ) as trace_pages:
-                for round_index, (trace_ids, budget) in enumerate(trace_pages):
-                    if not trace_ids:
-                        continue
+            for round_index, trace_ids in enumerate(trace_pages):
+                if not trace_ids:
+                    continue
 
-                    trace_id_count += len(trace_ids)
+                trace_id_count += len(trace_ids)
 
-                    pool = ThreadPool()
-                    get_spans_params = [
-                        (i, max_result_count, index_name, budget) for i in divide_biscuit(trace_ids, per_trace_size)
-                    ]
-                    span_fetch_started = time.monotonic()
-                    results = pool.map_ignore_exception(self.list_span_by_trace_ids, get_spans_params)
-                    span_fetch_duration_s += time.monotonic() - span_fetch_started
-                    success = len(results) == len(get_spans_params) and success
-                    timed_out = sum(result is None for result in results)
-                    span_fetch_budget_skips += timed_out
-                    if timed_out and timed_out == len(results):
-                        continue
-                    all_spans_group = [i for i in results if i]
-                    all_spans = list(itertools.chain(*all_spans_group))
-                    avg_group_span_count = len(all_spans) / len(get_spans_params)
-                    if round_index == 0 and avg_group_span_count:
-                        per_trace_size = self.calculate_round_count(avg_group_span_count)
+                pool = ThreadPool()
+                get_spans_params = [
+                    (i, max_result_count, index_name) for i in divide_biscuit(trace_ids, per_trace_size)
+                ]
+                span_fetch_started = time.monotonic()
+                results = pool.map_ignore_exception(self.list_span_by_trace_ids, get_spans_params)
+                span_fetch_duration_s += time.monotonic() - span_fetch_started
+                success = len(results) == len(get_spans_params) and success
+                all_spans_group = [i for i in results if i]
+                all_spans = list(itertools.chain(*all_spans_group))
+                avg_group_span_count = len(all_spans) / len(get_spans_params)
+                if round_index == 0 and avg_group_span_count:
+                    per_trace_size = self.calculate_round_count(avg_group_span_count)
 
-                    span_count += len(all_spans)
+                span_count += len(all_spans)
 
-                    discovery_started = time.monotonic()
-                    success = self._discover_spans(all_spans, topo_params_template) and success
-                    discovery_duration_s += time.monotonic() - discovery_started
+                discovery_started = time.monotonic()
+                success = self._discover_spans(all_spans, topo_params_template) and success
+                discovery_duration_s += time.monotonic() - discovery_started
         finally:
+            trace_pages.close()
             # 一个发现器刷新失败时，其余发现器仍需发布已完成页面的心跳。
             for discoverer, _ in topo_params_template:
                 if not isinstance(discoverer, CachedDiscoverMixin):
@@ -834,9 +762,7 @@ class TopoHandler:
             "[trace_discovery] event=summary bk_biz_id=%s app_name=%s task_id=%s "
             "trace_count=%s span_count=%s service_count=%s fallback_duration_s=%.3f "
             "trace_page_requests=%s trace_page_duration_s=%.3f span_fetch_duration_s=%.3f "
-            "regular_discovery_duration_s=%.3f budget_exhausted=%s trace_scan_hits=%s trace_id_limit_reached=%s "
-            "trace_scan_budget_s=%.1f trace_slices_started=%s trace_slices_at_limit=%s trace_slices_timed_out=%s "
-            "span_fetch_budget_skips=%s",
+            "regular_discovery_duration_s=%.3f budget_exhausted=%s trace_scan_hits=%s trace_id_limit_reached=%s",
             self.bk_biz_id,
             self.app_name,
             self.task_id,
@@ -851,16 +777,5 @@ class TopoHandler:
             page_stats.budget_exhausted,
             page_stats.scanned_hits,
             page_stats.limit_reached,
-            budget_s,
-            page_stats.slices_started,
-            page_stats.slices_at_limit,
-            page_stats.slices_timed_out,
-            span_fetch_budget_skips,
         )
-        return (
-            success
-            and checkpoint_ready
-            and not page_stats.budget_exhausted
-            and not page_stats.slices_timed_out
-            and not span_fetch_budget_skips
-        )
+        return success and checkpoint_ready
