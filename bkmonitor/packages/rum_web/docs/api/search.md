@@ -1275,7 +1275,7 @@ POST /rum/search/record_detail/
 
 #### 2.11.2 Response
 
-Session 详情的概览包含类型、应用、入口页面、退出页面、开始时间、结束时间、用户和环境。入口和退出页面按各 View 首条快照的开始时间确定。缺失信息返回 `null`，`badges` 和 `sections` 均为空数组。
+Session 详情的概览包含类型、应用、入口页面、退出页面、开始时间、结束时间、用户和环境。缺失信息返回 `null`，`badges` 和 `sections` 均为空数组。
 
 | 参数名称 | 类型 | 描述 |
 |----------|------|------|
@@ -1633,7 +1633,7 @@ Action 的状态徽标读取当前 Span 的 `status.code`。取值为 `0`（未�
 
 ##### 7）View
 
-View 开始时间取最早可见快照的 `start_time`（Unix 微秒）。停留时长取最新版本快照的 `end_time` 与开始时间之差（毫秒）。缺少起始快照时，时长仅覆盖已观测区间。
+概览中的 `start_time` 为 Unix 微秒时间戳，`display.view.duration` 为停留时长（毫秒）。
 
 ```json
 {
@@ -1850,7 +1850,7 @@ POST /rum/search/timeline/
 
 | 参数名称       | 类型             | 描述                                                                                                                    |
 | ---------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| start_time | Number | Unix 毫秒时间戳。按 `session_id` 查询时为会话开始时间，按 `view_id` 查询时为最早 View 快照的开始时间。缺少对应起点时取结果中最早的 Span 开始时间 |
+| start_time | Number | Unix 毫秒时间戳。`session_id` 查询返回会话开始时间，`view_id` 查询返回 View 开始时间 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
 | status | String | 会话或 View 的状态，见下表 |
