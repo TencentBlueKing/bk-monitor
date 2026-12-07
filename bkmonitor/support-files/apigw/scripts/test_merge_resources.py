@@ -210,10 +210,16 @@ def test_log_collection_mcp_contract():
 
     assert set(paths) == {
         "/mcp/list_log_collectors/",
+        "/mcp/find_log_collectors/",
         "/mcp/get_log_collector/",
         "/mcp/get_log_index_set/",
     }
-    assert _operation_ids(paths) == {"list_log_collectors", "get_log_collector", "get_log_index_set"}
+    assert _operation_ids(paths) == {
+        "find_log_collectors",
+        "list_log_collectors",
+        "get_log_collector",
+        "get_log_index_set",
+    }
     list_schema = paths["/mcp/list_log_collectors/"]["get"]["parameters"]
     list_parameter_names = {parameter["name"] for parameter in list_schema}
     assert {"conditions", "ordering"}.issubset(list_parameter_names)

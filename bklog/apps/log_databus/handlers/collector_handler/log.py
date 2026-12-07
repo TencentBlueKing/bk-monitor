@@ -1,12 +1,15 @@
 from collections import defaultdict
-from itertools import chain
+from itertools import chain, islice
 
 import arrow
+from django.conf import settings
 from django.core.paginator import Paginator
-from django.db.models import F, Q, Value
+from django.db.models import Case, F, Q, Value, When
 from django.db.models.functions import Replace
 
 from apps.api import TransferApi, BkDataMetaApi
+from apps.iam import ActionEnum, Permission, ResourceEnum
+from apps.iam.exceptions import IAMDependencyError, PermissionDeniedError
 from apps.log_databus.constants import (
     DEFAULT_LOG_COLLECTOR_ORDERING,
     STORAGE_CLUSTER_TYPE,
@@ -28,11 +31,12 @@ from apps.log_search.models import (
     LogIndexSet,
     LogIndexSetData,
     Scenario,
+    Space,
     SpaceApi,
     TAG_TYPE_INNER,
 )
 from apps.log_databus.models import CollectorConfig, ContainerCollectorConfig
-from apps.utils.local import get_local_param
+from apps.utils.local import get_local_param, get_request_tenant_id
 from apps.utils.thread import MultiExecuteFunc
 from apps.utils.time_handler import format_user_time_zone
 from bkm_space.define import SpaceTypeEnum
@@ -40,6 +44,8 @@ from bkm_space.utils import space_uid_to_bk_biz_id
 
 
 class LogCollectorHandler:
+    FIND_AUTH_BATCH_SIZE = 200
+
     def __init__(self, space_uid):
         self.space_uid = space_uid
         self.bk_biz_id = space_uid_to_bk_biz_id(self.space_uid)
@@ -916,6 +922,104 @@ class LogCollectorHandler:
             "list": current_page_data,
         }
         return result
+
+    def find_visible_collectors(self, keyword: str, page: int, pagesize: int):
+        """Search collector identities and paginate only after applying instance permissions."""
+        if (
+            settings.ENABLE_MULTI_TENANT_MODE
+            and not Space.objects.filter(space_uid=self.space_uid, bk_tenant_id=get_request_tenant_id()).exists()
+        ):
+            raise PermissionDeniedError(action_name=ActionEnum.VIEW_BUSINESS.name, permission={})
+
+        candidates = CollectorConfig.objects.filter(bk_biz_id=self.bk_biz_id, is_display=True).alias(
+            exposed_bk_data_name=Replace(F("table_id"), Value("."), Value("_"))
+        )
+        id_match = Q()
+        ranking = []
+        # The collector primary key is an AutoField. Huge numeric terms can still match names.
+        if keyword.isascii() and keyword.isdecimal() and len(keyword) <= 10:
+            id_match = Q(collector_config_id=int(keyword))
+            ranking.append(When(id_match, then=Value(0)))
+        ranking.extend(
+            [
+                When(self._collector_name_matches(keyword, "iexact"), then=Value(1)),
+                When(self._collector_name_matches(keyword, "istartswith"), then=Value(2)),
+            ]
+        )
+
+        rows = (
+            candidates.filter(id_match | self._collector_name_matches(keyword, "icontains"))
+            .alias(collector_rank=Case(*ranking, default=Value(3)))
+            .order_by("collector_rank", "collector_config_id")
+            .values_list("collector_config_id", "collector_config_name", "collector_config_name_en", "table_id")
+            .iterator(chunk_size=self.FIND_AUTH_BATCH_SIZE)
+        )
+        permission = None if settings.IGNORE_IAM_PERMISSION else Permission()
+        start = (page - 1) * pagesize
+        end = start + pagesize
+        total = 0
+        items = []
+        while batch := list(islice(rows, self.FIND_AUTH_BATCH_SIZE)):
+            for collector_id, name, english_name, table_id in self._authorized_collector_rows(permission, batch):
+                if start <= total < end:
+                    matched_by = self._collector_match(keyword, collector_id, name, english_name, table_id)
+                    items.append({"id": collector_id, "name": name, "matched_by": matched_by})
+                total += 1
+        return {"visible_collectors_only": True, "total": total, "list": items}
+
+    @staticmethod
+    def _collector_name_matches(keyword, lookup):
+        return (
+            Q(**{f"collector_config_name__{lookup}": keyword})
+            | Q(**{f"collector_config_name_en__{lookup}": keyword})
+            | Q(**{f"exposed_bk_data_name__{lookup}": keyword.replace(".", "_")})
+        )
+
+    def _authorized_collector_rows(self, permission, batch):
+        if permission is None:
+            return batch
+        action = ActionEnum.VIEW_COLLECTION
+        resources = [
+            [
+                ResourceEnum.COLLECTION.create_simple_instance(
+                    str(collector_id),
+                    {
+                        "id": str(collector_id),
+                        "name": name,
+                        "bk_biz_id": str(self.bk_biz_id),
+                        "_bk_iam_path_": f"/space,{self.bk_biz_id}/",
+                    },
+                )
+            ]
+            for collector_id, name, _, _ in batch
+        ]
+        allowed = permission.batch_is_allowed([action], resources, fail_on_dependency_error=True)
+        if any(type(allowed.get(str(row[0]), {}).get(action.id)) is not bool for row in batch):
+            raise IAMDependencyError("Incomplete collector authorization")
+        return [row for row in batch if allowed[str(row[0])][action.id] is True]
+
+    @staticmethod
+    def _collector_match(keyword, collector_id, name, english_name, table_id):
+        if keyword.isascii() and keyword.isdecimal() and len(keyword) <= 10 and int(keyword) == collector_id:
+            return "id"
+        query = keyword.casefold()
+        fields = (("name", name), ("name_en", english_name), ("table_id", table_id))
+        # DB collation may also match case/accent variants; keep those matches with generic evidence.
+        rank, evidence = 4, "keyword"
+        for field, value in fields:
+            value = (value or "").casefold()
+            if field == "table_id":
+                value = value.replace(".", "_")
+                term = query.replace(".", "_")
+            else:
+                term = query
+            if term == value:
+                return field
+            if value.startswith(term) and rank > 2:
+                rank, evidence = 2, field
+            elif term in value and rank > 3:
+                rank, evidence = 3, field
+        return evidence
 
     def get_collector_count(self):
         """获取采集项总数"""
