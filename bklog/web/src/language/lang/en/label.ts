@@ -1081,4 +1081,13 @@ export default {
   已授权: 'Authorized',
   授权中: 'Authorizing',
   前往: 'Go',
+  'Pattern 告警策略': 'Pattern alert strategy',
+  '将删除（不可恢复）': 'To be deleted (irreversible)',
+  将保留: 'To be kept',
+  '{0} 条': '{0}',
+  '{0} 个': '{0}',
+  停止聚类计算: 'Stop clustering',
+  恢复原日志存储: 'Restore log storage',
+  清理告警与订阅: 'Clean up alerts and subscriptions',
+  释放聚类资源: 'Release clustering resources',
 };
