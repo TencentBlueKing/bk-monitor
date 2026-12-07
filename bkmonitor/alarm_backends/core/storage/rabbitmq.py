@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,9 +7,11 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
+import copy
 import logging
 import time
-from typing import Callable, Dict
+from collections.abc import Callable
 
 import pika
 from django.utils.translation import gettext_lazy as _
@@ -20,7 +21,7 @@ from pika.exceptions import ChannelClosedByBroker
 logger = logging.getLogger()
 
 
-class RabbitMQClient(object):
+class RabbitMQClient:
     _instance = None
 
     def __init__(self, broker_url: str) -> None:
@@ -37,7 +38,7 @@ class RabbitMQClient(object):
         except Exception as e:  # pylint: disable=broad-except
             logger.error(f"Failed to get rabbitmq infomation, err: {e}")
 
-    def ping(self) -> Dict:
+    def ping(self) -> dict:
         result = {"status": False, "data": None, "message": "", "suggestion": ""}
         start_time = time.time()
         try:
@@ -51,10 +52,10 @@ class RabbitMQClient(object):
             result["message"] = str(e)
             result["suggestion"] = _("确认RabbitMQ是否可用")
         spend_time = time.time() - start_time
-        result["data"] = "{}ms".format(int(spend_time * 1000))
+        result["data"] = f"{int(spend_time * 1000)}ms"
         return result
 
-    def get_queue_len(self, queue_name: str) -> Dict:
+    def get_queue_len(self, queue_name: str) -> dict:
         result = {"status": False, "data": None, "message": ""}
         try:
             channel = self.connection.channel()
@@ -76,3 +77,27 @@ class RabbitMQClient(object):
             channel.start_consuming()
         except ChannelClosedByBroker as e:
             logger.exception(f"failed to get llen[{queue_name}], err: {e}")
+
+    def preserve_failed_message(self, queue_name: str, body, properties, error_type: str) -> None:
+        """Keep a durable copy before the caller acknowledges a failed delivery."""
+        failed_queue = f"{queue_name}.failed"
+        failed_properties = copy.copy(properties) if properties is not None else pika.BasicProperties()
+        failed_properties.headers = dict(failed_properties.headers or {})
+        failed_properties.headers.update(
+            {"failure_type": error_type, "failure_time": int(time.time()), "source_queue": queue_name}
+        )
+        failed_properties.delivery_mode = 2
+        # The failed copy must not expire with the original delivery's TTL.
+        failed_properties.expiration = None
+        channel = self.connection.channel()
+        try:
+            channel.queue_declare(queue=failed_queue, durable=True)
+            channel.confirm_delivery()
+            confirmed = channel.basic_publish(
+                exchange="", routing_key=failed_queue, body=body, properties=failed_properties, mandatory=True
+            )
+            if confirmed is False:
+                raise RuntimeError("Failed incident message was not confirmed")
+        finally:
+            if channel.is_open:
+                channel.close()

@@ -74,21 +74,38 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
 
     def process(self) -> None:
         def callback(ch: BlockingChannel, method: Basic.Deliver, properties: dict, body: str):
-            sync_info = json.loads(body)
+            sync_info = {}
             started_at = time.monotonic()
             try:
+                sync_info = json.loads(body)
+                if not isinstance(sync_info, dict):
+                    raise ValueError("Incident message must be an object")
                 self.handle_sync_info(sync_info)
-                ch.basic_ack(method.delivery_tag)
+            except Exception as exc:
+                # Partial writes or notifications may already exist. Preserve the original
+                # message for reconciliation instead of blindly replaying external effects.
+                self.client.preserve_failed_message(self.queue_name, body, properties, type(exc).__name__)
+                logger.exception("Incident processing failed; preserved in queue=%s.failed", self.queue_name)
             finally:
+                context = sync_info if isinstance(sync_info, dict) else {}
+                scope = context.get("scope") or {}
+                alerts = scope.get("alerts") if isinstance(scope, dict) else None
                 logger.info(
                     "[PERF] incident_id=%s sync_type=%s alert_count=%s stage=callback cost_ms=%s",
-                    sync_info.get("incident_id"),
-                    sync_info.get("sync_type"),
-                    len(sync_info.get("scope", {}).get("alerts", [])),
+                    context.get("incident_id"),
+                    context.get("sync_type"),
+                    len(alerts) if isinstance(alerts, list) else 0,
                     int((time.monotonic() - started_at) * 1000),
                 )
+            # Failed processing is acknowledged only after a confirmed durable handoff.
+            ch.basic_ack(method.delivery_tag)
 
-        self.client.start_consuming(self.queue_name, callback=callback)
+        try:
+            self.client.start_consuming(self.queue_name, callback=callback)
+        finally:
+            # If preserving a failure or ACK itself fails, release all unacked deliveries.
+            if self.client.connection.is_open:
+                self.client.connection.close()
 
     @staticmethod
     def log_slow_stage(sync_info: dict, stage: str, started_at: float, **extra) -> None:
@@ -260,6 +277,8 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             self.create_incident(sync_info)
         elif sync_info["sync_type"] == IncidentSyncType.UPDATE.value:
             self.update_incident(sync_info)
+        else:
+            raise ValueError("Unsupported incident sync type")
 
     def merge_info_to_incident(self, merge_info: dict):
         """处理merge_info中的内容，生成merge_info中的origin_incident_doc_id和target_incident_doc_id"""
@@ -384,7 +403,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             logger.info(f"[CREATE]Success to init incident[{sync_info['incident_id']}] data")
         except Exception as e:
             logger.error(f"[CREATE]Access incident error: {e}", exc_info=True)
-            return
+            raise
 
         # 生成版本ID
         version_id = self.generate_version_id()
@@ -458,7 +477,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             )
         except Exception as e:
             logger.error(f"[CREATE]Access incident as document error: {e}", exc_info=True)
-            return
+            raise
 
         # 记录故障流转
         try:
@@ -480,7 +499,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             )
         except Exception as e:
             logger.error(f"[CREATE]Record incident operations error: {e}", exc_info=True)
-            return
+            raise
 
     def update_alert_incident_relations(
         self,
@@ -542,7 +561,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
 
         # 更新故障归档记录
         try:
-            incident_info = sync_info["incident_info"]
+            incident_info = copy.deepcopy(sync_info["incident_info"])
             should_send_notice = incident_info.pop("send_notice", None)
             notice_config = incident_info.pop("notice_config", None)
             process_info = self.extract_bkfara_process_info(sync_info, incident_info)
@@ -559,7 +578,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             previous_owners = list(incident_document.assignees or [])
             applied_ownership = self.apply_bkfara_host_ownership(sync_info, incident_document)
             updates = sync_info.get("update_attributes", {})
-            if (incident_document.extra_info or {}).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
+            if incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
                 if applied_ownership and "assignees" in updates:
                     updates["assignees"] = {"from": previous_owners, "to": list(incident_document.assignees)}
                 else:
@@ -636,7 +655,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             return
         except Exception as e:
             logger.error(f"[UPDATE]Access incident error: {e}", exc_info=True)
-            return
+            raise
 
         # 生成故障快照记录
         try:
@@ -722,7 +741,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             )
         except Exception as e:
             logger.error(f"[UPDATE]Access incident as document error: {e}", exc_info=True)
-            return
+            raise
 
         # 记录故障流转
         try:
@@ -755,7 +774,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
                         notify_assignee_change=(
                             incident_key == "assignees"
                             and self.is_bkfara_notice(sync_info)
-                            and (incident_document.extra_info or {}).get(ASSIGNEE_SOURCE_KEY)
+                            and incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY)
                             == CMDB_HOST_ASSIGNEE_SOURCE
                         ),
                     )
@@ -782,7 +801,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
                 )
         except Exception as e:
             logger.error(f"[UPDATE]Record incident operations error: {e}", exc_info=True)
-            return
+            raise
 
     def generate_incident_labels(self, incident, snapshot) -> None:
         """生成故障标签
