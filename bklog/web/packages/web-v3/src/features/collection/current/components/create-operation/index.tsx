@@ -28,23 +28,42 @@ import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 
 import { Steps as TSteps, StepItem as TStepItem } from 'tdesign-vue-next';
-import { defineComponent, onBeforeUnmount, onMounted, ref, computed, watch, nextTick } from 'vue';
+import { defineAsyncComponent, defineComponent, onBeforeUnmount, onMounted, ref, computed, watch, nextTick } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import { useRoute, useRouter } from 'vue-router';
+import { CollectionStepFormSkeleton } from '@/shared/ui/loading/route-view-skeleton';
 import { useCollectList } from '../../hook/useCollectList';
-import CollectIssuedSlider from '../business-comp/step3/collect-issued-slider';
-import V2MaskingOperation from '../masking-operation/index';
 import StepClassify from './step1-classify';
-import StepBkDataCollection from './step2-bk-data-collection';
-import StepConfiguration from './step2-configuration';
-import StepCustomReport from './step2-custom-report';
-import StepClean from './step3-clean';
-import StepStorage from './step4-storage';
+import {
+  loadCollectIssuedSlider,
+  loadMaskingOperation,
+  loadStepBkDataCollection,
+  loadStepClean,
+  loadStepConfiguration,
+  loadStepCustomReport,
+  loadStepStorage,
+  preloadCreateStepByType,
+} from './preload';
 
 import { bkInfoBox as bkInfoBox } from '@/platform/compat/tdesign/info-box';
 
 import './index.scss';
+
+const createLazyStep = (loader: () => Promise<any>) =>
+  defineAsyncComponent({
+    loader,
+    loadingComponent: CollectionStepFormSkeleton,
+    delay: 0,
+  });
+
+const CollectIssuedSlider = defineAsyncComponent(loadCollectIssuedSlider);
+const V2MaskingOperation = createLazyStep(loadMaskingOperation);
+const StepBkDataCollection = createLazyStep(loadStepBkDataCollection);
+const StepConfiguration = createLazyStep(loadStepConfiguration);
+const StepCustomReport = createLazyStep(loadStepCustomReport);
+const StepClean = createLazyStep(loadStepClean);
+const StepStorage = createLazyStep(loadStepStorage);
 
 export default defineComponent({
   name: 'CreateOperation',
@@ -57,10 +76,11 @@ export default defineComponent({
     const DEFAULT_STEP = 1;
     const step = ref(DEFAULT_STEP);
     const typeKey = ref('linux');
-    const firstStep = [{ title: t('索引集分类'), icon: 1, components: StepClassify }];
+    const firstStep = [{ key: 'classify', title: t('索引集分类'), icon: 1, components: StepClassify }];
     const { goListPage } = useCollectList();
     const dataConfig = ref({});
     const showCollectIssuedSlider = ref(false);
+    const hasOpenedIssuedSlider = ref(false);
     const currentCollectorId = ref<number | null>(null);
     const statusMap = asDictionary({
       success: {
@@ -74,21 +94,21 @@ export default defineComponent({
     });
 
     const stepDesc = [
-      { title: t('采集配置'), icon: 2, components: StepConfiguration },
-      { title: t('字段清洗'), icon: 3, components: StepClean },
-      { title: t('存储'), icon: 4, components: StepStorage },
+      { key: 'configuration', title: t('采集配置'), icon: 2, components: StepConfiguration },
+      { key: 'clean', title: t('字段清洗'), icon: 3, components: StepClean },
+      { key: 'storage', title: t('存储'), icon: 4, components: StepStorage },
     ];
     /**
      * 第三方日志新建流程 （计算平台、第三方ES接入)流程
      */
-    const thirdLogStep = [{ title: t('采集配置'), icon: 2, components: StepBkDataCollection }];
-    const maskingStep = [{ title: t('日志脱敏'), icon: 1, components: V2MaskingOperation }];
+    const thirdLogStep = [{ key: 'bkdata', title: t('采集配置'), icon: 2, components: StepBkDataCollection }];
+    const maskingStep = [{ key: 'masking', title: t('日志脱敏'), icon: 1, components: V2MaskingOperation }];
     /**
      * 自定义日志新建流程
      */
     const customReportStep = [
-      { title: t('采集配置'), icon: 2, components: StepCustomReport },
-      { title: t('存储'), icon: 3, components: StepStorage },
+      { key: 'custom-report', title: t('采集配置'), icon: 2, components: StepCustomReport },
+      { key: 'storage', title: t('存储'), icon: 3, components: StepStorage },
     ];
 
     const currentStatus = ref({
@@ -218,6 +238,20 @@ export default defineComponent({
         observeWizardBox();
         syncWizardFooter();
       });
+      if (!isEdit.value && !isClone.value && !isMaskingRoute.value && step.value === 1) {
+        const idlePreload = () => {
+          if (!isUnmounted) {
+            void preloadCreateStepByType(typeKey.value);
+          }
+        };
+        const idleCallback = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+          .requestIdleCallback;
+        if (typeof idleCallback === 'function') {
+          idleCallback(idlePreload, { timeout: 1500 });
+        } else {
+          globalThis.setTimeout(idlePreload, 300);
+        }
+      }
     });
     watch(step, () => {
       nextTick(() => {
@@ -248,6 +282,7 @@ export default defineComponent({
      */
     const chooseType = (data: { value: string }) => {
       typeKey.value = data.value;
+      void preloadCreateStepByType(data.value);
       router.replace({
         query: {
           ...route.query,
@@ -391,8 +426,9 @@ export default defineComponent({
     return () => {
       const currentStepInfo = currentStep.value.find(item => item.icon === step.value);
       const Component = currentStepInfo?.components;
+      const currentStepKey = currentStepInfo?.key;
       const stepStatusProps =
-        Component === StepClean
+        currentStepKey === 'clean'
           ? { attrs: { collectStatus: isNeedIssue.value ? currentStatus.value.status : '' } }
           : {};
       return (
@@ -400,19 +436,22 @@ export default defineComponent({
           ref={mainRef}
           class={['create-operation-main', { 'is-footer-inline': isFooterInline.value }]}
         >
-          <CollectIssuedSlider
-            isShow={showCollectIssuedSlider.value}
-            status={currentStatus.value.status}
-            config={dataConfig.value}
-            collectorConfigId={currentCollectorId.value}
-            onChange={value => {
-              showCollectIssuedSlider.value = value;
-            }}
-          />
+          {(hasOpenedIssuedSlider.value || showCollectIssuedSlider.value) && (
+            <CollectIssuedSlider
+              isShow={showCollectIssuedSlider.value}
+              status={currentStatus.value.status}
+              config={dataConfig.value}
+              collectorConfigId={currentCollectorId.value ?? undefined}
+              onChange={value => {
+                showCollectIssuedSlider.value = value;
+              }}
+            />
+          )}
           {isShowStatusBtn.value && (
             <div
               class={`status-box ${currentStatus.value.status}`}
               onClick={() => {
+                hasOpenedIssuedSlider.value = true;
                 showCollectIssuedSlider.value = true;
               }}
             >
@@ -473,7 +512,7 @@ export default defineComponent({
             isClone={isClone.value}
             onNext={(data: { collector_config_id?: any; }) => {
               dataConfig.value = data;
-              if (isNeedIssue.value && Component === StepConfiguration) {
+              if (isNeedIssue.value && currentStepKey === 'configuration') {
                 currentCollectorId.value = data.collector_config_id;
                 currentStatus.value = {
                   status: 'running',

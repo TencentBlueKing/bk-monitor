@@ -35,13 +35,23 @@ import { Component, Prop } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import create from './bk-ip-selector-vue3';
-
-
-
 import type { VNode } from 'vue';
+import type { ICloudArea, IHost, IMeta, INode, INodeType, ITarget } from './ip-selector-nodes';
 
 import '@blueking/ip-selector/dist/styles/vue2.6.x.css';
 import './ip-selector-theme.scss';
+
+export {
+  toSelectorNode,
+  toTransformNode,
+  type ICloudArea,
+  type IHost,
+  type IMeta,
+  type INode,
+  type INodeType,
+  type ITarget,
+} from './ip-selector-nodes';
+
 const BkIpSelector = create({
   version: '3',
   serviceConfigError: false,
@@ -49,43 +59,10 @@ const BkIpSelector = create({
 Object.assign(BkIpSelector, { compatConfig: { MODE: 3 } });
 export type CommomParams = Record<string, any>;
 export type IObjectType = 'HOST' | 'SERVICE';
-export type INodeType = 'DYNAMIC_GROUP' | 'INSTANCE' | 'SERVICE_TEMPLATE' | 'SET_TEMPLATE' | 'TOPO';
 
 export interface IScopeItme {
   scope_type: string;
   scope_id: string;
-}
-
-export interface IMeta {
-  bk_biz_id: number;
-  scope_id: string;
-  scope_type: 'biz';
-}
-
-export interface INode {
-  id?: number;
-  instance_id: number;
-  object_id: 'biz' | 'module' | 'set';
-  meta: IMeta;
-}
-export interface IHost {
-  host_id: number;
-  ip: string;
-  cloud_area: ICloudArea;
-  meta: IMeta;
-}
-export interface ITarget {
-  // node_type = 'INSTANCE' => bk_host_id  ||  'TOPO' => bk_obj_id && bk_inst_id
-  bk_biz_id: number;
-  bk_obj_id?: 'module' | 'set';
-  bk_inst_id?: number;
-  bk_host_id?: number;
-  biz_inst_id?: string;
-  path?: string;
-  children?: ITarget[];
-  meta?: IMeta;
-  ip?: string;
-  bk_cloud_id?: number;
 }
 
 export interface ITreeItem extends INode {
@@ -133,10 +110,6 @@ export interface IGroupItem {
   name: string;
   meta?: IMeta;
 }
-export interface ICloudArea {
-  id: number;
-  name: string;
-}
 export interface IGroupHost {
   meta?: IMeta;
   ip: string;
@@ -179,83 +152,6 @@ export interface ITemplateHost {
   count: number;
   page_size: number;
   data: IHost[];
-}
-
-/**
- * 转换成标准的IP选择器的选中数据
- */
-export function toSelectorNode(nodes: { bk_host_id?: number; ip?: string; bk_cloud_id?: number; bk_obj_id?: string; bk_inst_id?: number }[], nodeType: INodeType) {
-  if (!nodeType) {
-    return nodes;
-  }
-
-  switch (nodeType) {
-    case 'INSTANCE':
-      return nodes.map(item => {
-        // 增量数据只需使用host_id
-        if (item.bk_host_id) {
-          return { host_id: item.bk_host_id };
-        }
-        // 兼容旧数据 没有bk_host_id的情况下 把ip和cloud_id传给组件 提供组件内部定位host_id
-        return { host_id: undefined, ip: item.ip, cloud_area: { id: item.bk_cloud_id } };
-      });
-    case 'TOPO':
-      return nodes.map(item => ({
-        object_id: item.bk_obj_id,
-        instance_id: item.bk_inst_id,
-      }));
-    case 'SERVICE_TEMPLATE':
-    case 'SET_TEMPLATE':
-    case 'DYNAMIC_GROUP':
-      return nodes.map(item => ({
-        id: item.bk_inst_id,
-      }));
-    default:
-      return [];
-  }
-}
-
-/**
- * 转换为具体场景需要的选中数据
- * needIpAndCloudArea 需要同时返回ip和cloud_id
- */
-export function toTransformNode(nodes: Array<IHost | INode>, nodeType: INodeType, needIpAndCloudArea = false) {
-  if (!nodeType) {
-    return [];
-  }
-
-  switch (nodeType) {
-    case 'INSTANCE':
-      return nodes.map((item: IHost) => {
-        if (needIpAndCloudArea) {
-          // 部分场景 需要同时返回host_id、ip、cloud_id 其中ip、cloud_id用于展示
-          return {
-            bk_host_id: item.host_id,
-            ip: item.ip,
-            bk_cloud_id: item.cloud_area.id,
-          };
-        }
-        return { bk_host_id: item.host_id };
-      });
-    case 'TOPO':
-      return nodes.map((item: INode) => ({
-        bk_obj_id: item.object_id,
-        bk_inst_id: item.instance_id,
-      }));
-    case 'SERVICE_TEMPLATE':
-    case 'SET_TEMPLATE':
-      return nodes.map((item: INode) => ({
-        bk_obj_id: nodeType,
-        bk_inst_id: item.id,
-      }));
-    case 'DYNAMIC_GROUP':
-      return nodes.map((item: INode) => ({
-        bk_obj_id: 'host',
-        bk_inst_id: item.id,
-      }));
-    default:
-      return [];
-  }
 }
 
 export type IpSelectorMode = 'dialog' | 'section';

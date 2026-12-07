@@ -69,6 +69,7 @@ import ClusterFilter from '@/features/retrieval/workbench/search-result-panel/lo
 import '@/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss';
 import BklogPopover from '@/shared/ui/bklog-popover/index';
 import LoadingIcon from '@/shared/ui/loading/status-icon';
+import { preloadCollectionCreateView } from '../../create-operation/preload';
 import RowMoreMenu from './row-more-menu';
 import './table-list-v2.scss';
 
@@ -2501,7 +2502,15 @@ export default defineComponent({
           }}
         >
           <div class='tool-leading'>
-          <div class='tool-btns'>
+          <div
+            class='tool-btns'
+            onMouseenter={() => {
+              void preloadCollectionCreateView();
+            }}
+            onFocusin={() => {
+              void preloadCollectionCreateView();
+            }}
+          >
             <TButton
               icon={() => <AddIcon size='18px' />}
               theme='primary'
