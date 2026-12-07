@@ -52,13 +52,12 @@ export function canOpenSpanDetail({ row, rowId }: ValueContext) {
  * @param context 包含字段别名和 Span 记录的上下文
  * @param text 格式化后的完整 Span 名称
  * @param t 用于生成默认字段标题的国际化函数
- * @returns 悬浮层所需的提示内容和主题
+ * @returns 悬浮层所需的提示内容与配置
  */
 export function getSpanNameTooltip({ field, row }: ValueContext, text: string, t: (key: string) => string) {
   const spanId = row.span_id || '';
 
   return {
-    theme: 'rum-span-name-popover max-width-40vw text-wrap padding-0',
     content: (
       <div class='span-name-popover-container'>
         <div class='span-name-popover-item'>
@@ -89,5 +88,8 @@ export function getSpanNameTooltip({ field, row }: ValueContext, text: string, t
         </div>
       </div>
     ) as unknown as TippyContent,
+    tippyOptions: {
+      theme: 'rum-span-name-popover max-width-40vw text-wrap padding-0',
+    },
   };
 }
