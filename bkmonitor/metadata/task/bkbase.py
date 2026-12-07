@@ -975,6 +975,11 @@ def _get_bkbase_components_config(
             extra_config["options"] = {
                 key: spec[key] for key in ("subTaskNum", "batch", "preferCluster") if key in spec
             }
+        case DataLinkKind.LOGCLUSTERINGSINK.value:
+            # A BKBase migration receipt authorizes clearing the historical copy.
+            clustering = spec.get("clustering", {})
+            if annotations.get("log_clustering_native_placement") == "true" and not clustering.get("runtime_cluster"):
+                extra_config["runtime_cluster"] = {}
         case DataLinkKind.BASEREPORTSINK.value:
             vm_storage_binding_names = []
             for mapping in spec.get("mappings", []):
@@ -988,7 +993,10 @@ def _get_bkbase_components_config(
 def _should_update_bkbase_component_field(kind: str, field: str, value: Any) -> bool:
     if kind == DataLinkKind.FLOW.value:
         return True
-    if kind == DataLinkKind.DATABUS.value and field == "options":
+    if (kind, field) in {
+        (DataLinkKind.DATABUS.value, "options"),
+        (DataLinkKind.LOGCLUSTERINGSINK.value, "runtime_cluster"),
+    }:
         return True
     if value:
         return True

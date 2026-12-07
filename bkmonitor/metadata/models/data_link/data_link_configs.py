@@ -1307,6 +1307,7 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
     kafka_resource = models.JSONField(verbose_name="聚类Kafka资源引用", default=dict)
     pattern_store = models.JSONField(verbose_name="Pattern结果表与存储绑定", default=dict)
     result = models.JSONField(verbose_name="聚类结果写入配置", default=dict)
+    # Retained for older Metadata processes during an upgrade. Databus owns placement.
     runtime_cluster = models.JSONField(verbose_name="聚类运行集群", default=dict)
     recovery_resource = models.JSONField(verbose_name="结果关联存储资源", default=dict)
     attached = models.BooleanField(verbose_name="是否被Databus引用", default=False)
@@ -1351,9 +1352,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
                 "clustering": {
                     "kafka_resource": {{kafka_resource}},
                     "pattern_store": {{pattern_store}},
-                    {% if runtime_cluster %}
-                    "runtime_cluster": {{runtime_cluster}},
-                    {% endif %}
                     {% if recovery_resource %}
                     "recovery_resource": {{recovery_resource}},
                     {% endif %}
@@ -1371,7 +1369,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
             "kafka_resource": json.dumps(self.kafka_resource),
             "pattern_store": json.dumps(self._bkbase_refs(self.pattern_store)),
             "result": json.dumps(self._bkbase_refs(self.result or {"mode": "update_original"})),
-            "runtime_cluster": json.dumps(self.runtime_cluster) if self.runtime_cluster else None,
             "recovery_resource": json.dumps(self.recovery_resource) if self.recovery_resource else None,
             "binding": json.dumps(self.binding),
         }

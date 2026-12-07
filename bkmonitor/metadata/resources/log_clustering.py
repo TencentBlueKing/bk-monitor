@@ -613,8 +613,6 @@ class SetLogClusteringConfigResource(Resource):
             "kafka_resource": kafka_resource,
             "recovery_resource": validated_request_data.get("recovery_resource", {}),
         }
-        if "runtime_cluster" in validated_request_data:
-            config_fields["runtime_cluster"] = validated_request_data["runtime_cluster"]
 
         databus = get_log_clustering_databus(datalink)
         dsrt = models.DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, table_id=table_id).last()
@@ -658,22 +656,15 @@ class SetLogClusteringConfigResource(Resource):
             DataLinkKind.DATABUS.value, databus.name, databus.namespace
         )
         raw_sink = get_log_clustering_raw_sink(datalink)
-        if (
-            raw_sink
-            and is_databus_referencing_sink(remote_databus, sink)
-            and (
-                not sink.runtime_cluster
-                or all(
-                    (remote_databus["spec"].get("preferCluster") or {}).get(key, bk_tenant_id)
-                    == sink.runtime_cluster.get(key, bk_tenant_id)
-                    for key in ("kind", "namespace", "name", "tenant")
-                )
-            )
-        ):
+        attached_remotely = is_databus_referencing_sink(remote_databus, sink)
+        if raw_sink and attached_remotely:
             apply_log_clustering_sink_only(datalink, sink, raw_sink)
             applied_scope = "sink_only"
         else:
-            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id)
+            apply_options = {}
+            if not attached_remotely and "runtime_cluster" in validated_request_data:
+                apply_options["attach_clustering_cluster"] = validated_request_data["runtime_cluster"]
+            apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, **apply_options)
             applied_scope = "datalink"
 
         logger.info(

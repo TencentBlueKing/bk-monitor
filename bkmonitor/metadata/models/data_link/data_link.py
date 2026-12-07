@@ -3072,7 +3072,7 @@ class DataLink(models.Model):
         return labels
 
     def _get_databus_prefer_cluster(self) -> dict[str, str] | None:
-        """聚类链路使用已绑定的专用集群，否则读取原单表优先集群。"""
+        """聚类链路沿用 Databus 的调度配置，普通链路读取单表优先集群。"""
         clustering_sink = LogClusteringSinkConfig.objects.filter(
             bk_tenant_id=self.bk_tenant_id,
             namespace=self.namespace,
@@ -3080,7 +3080,7 @@ class DataLink(models.Model):
             attached=True,
         ).first()
         if clustering_sink is not None:
-            return dict(clustering_sink.runtime_cluster) if clustering_sink.runtime_cluster else None
+            return None
 
         from metadata.models import ResultTableOption
 
@@ -3149,6 +3149,7 @@ class DataLink(models.Model):
 
         databus_option_labels = self._get_databus_option_labels()
         consumer_group: str | None = kwargs.pop("consumer_group", None)
+        attach_clustering_cluster = kwargs.pop("attach_clustering_cluster", None)
         force_cleanup_absent_components = kwargs.pop("cleanup_absent_components", False)
         raise_on_cleanup_error = kwargs.pop("raise_on_cleanup_error", False)
         storage_type = kwargs.pop("storage_type", None)
@@ -3276,6 +3277,21 @@ class DataLink(models.Model):
 
         # 本地组件及引用已提交；后续合并远端配置或下发失败时，重试仍读取同一组资源名称。
         configs = self.merge_existing_component_configs(configs)
+        for config in configs:
+            if config.get("kind") != DataLinkKind.DATABUS.value or not any(
+                sink.get("kind") == DataLinkKind.LOGCLUSTERINGSINK.value for sink in config["spec"].get("sinks", [])
+            ):
+                continue
+            # Let BKBase preserve its current placement at Apply time. Sending
+            # the snapshot obtained during merge can undo a concurrent move.
+            annotations = config["metadata"].get("annotations", {})
+            if annotations.pop("log_clustering_cluster_handoff", None):
+                raise ValueError("Databus cluster handoff is in progress")
+            annotations.pop("Cluster", None)
+            if attach_clustering_cluster is not None:
+                config["spec"]["preferCluster"] = dict(attach_clustering_cluster)
+            else:
+                config["spec"].pop("preferCluster", None)
         if databus_prefer_cluster is not None:
             for config in configs:
                 if config.get("kind") != DataLinkKind.DATABUS.value:

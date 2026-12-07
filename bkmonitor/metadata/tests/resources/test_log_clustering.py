@@ -257,7 +257,9 @@ def test_first_set_creates_sink_and_applies_whole_datalink(clustering_datalink, 
     assert sink.attached is True
     assert sink.binding["log_filter"] == BINDING["log_filter"]
     assert sink.kafka_resource == KAFKA_RESOURCE
-    bkbase["apply_log_datalink"].assert_called_once_with(bk_tenant_id="system", table_id=LOG_TABLE_ID)
+    bkbase["apply_log_datalink"].assert_called_once_with(
+        bk_tenant_id="system", table_id=LOG_TABLE_ID, attach_clustering_cluster=RUNTIME_CLUSTER
+    )
     bkbase["apply_data_link"].assert_not_called()
     assert result["applied_scope"] == "datalink"
     assert result["sink"] == {"tenant": "system", "namespace": "bklog", "name": sink.name}
@@ -282,13 +284,16 @@ def test_set_without_runtime_cluster_preserves_existing_placement(clustering_dat
     params.pop("runtime_cluster")
     SetLogClusteringConfigResource().request(build_params() if explicit_cluster else params)
     attach_remotely(bkbase)
-    if not explicit_cluster:
+    if explicit_cluster:
+        # Old resources are kept until the BKBase migration tool has checked them.
+        bkbase["remote_sink"]["spec"]["clustering"]["runtime_cluster"] = RUNTIME_CLUSTER
+    else:
         bkbase["remote_databus"]["spec"].pop("preferCluster")
     bkbase["apply_log_datalink"].reset_mock()
 
     result = SetLogClusteringConfigResource().request(params)
 
-    assert get_sink().runtime_cluster == (RUNTIME_CLUSTER if explicit_cluster else {})
+    assert not get_sink().runtime_cluster
     assert result["applied_scope"] == "sink_only"
     bkbase["apply_log_datalink"].assert_not_called()
     (configs,), _ = bkbase["apply_data_link"].call_args
@@ -660,14 +665,17 @@ def test_resource_refs_reject_other_tenant(clustering_datalink, bkbase, field):
     assert not models.LogClusteringSinkConfig.objects.exists()
 
 
-def test_runtime_cluster_change_applies_databus_and_sink(clustering_datalink, bkbase):
+def test_replaying_first_request_does_not_undo_a_databus_move(clustering_datalink, bkbase):
     set_config()
     attach_remotely(bkbase)
-    bkbase["remote_databus"]["spec"]["preferCluster"] = {**RUNTIME_CLUSTER, "name": "old-runtime"}
+    bkbase["remote_databus"]["spec"]["preferCluster"] = {**RUNTIME_CLUSTER, "name": "moved-runtime"}
     bkbase["apply_log_datalink"].reset_mock()
-    assert set_config()["applied_scope"] == "datalink"
-    bkbase["apply_log_datalink"].assert_called_once_with(bk_tenant_id="system", table_id=LOG_TABLE_ID)
-    bkbase["apply_data_link"].assert_not_called()
+
+    assert set_config()["applied_scope"] == "sink_only"
+    bkbase["apply_log_datalink"].assert_not_called()
+    configs = bkbase["apply_data_link"].call_args.args[0]
+    assert all(config["kind"] != "Databus" for config in configs)
+    assert "runtime_cluster" not in configs[-1]["spec"]["clustering"]
 
 
 def test_runtime_cluster_default_tenant_does_not_reapply_databus(clustering_datalink, bkbase):

@@ -509,7 +509,8 @@ def test_full_apply_retries_with_clustering_stores(log_datalink, mocker):
     assert len([c for c in configs if c["kind"] == "ElasticSearchBinding"]) == 2
     databus = next(c for c in configs if c["kind"] == "Databus")
     assert [ref["kind"] for ref in databus["spec"]["sinks"]] == ["LogClusteringSink"]
-    assert databus["spec"]["preferCluster"]["kind"] == "DatabusCluster"
+    assert "preferCluster" not in databus["spec"]
+    assert "runtime_cluster" not in sink["spec"]["clustering"]
 
 
 @pytest.mark.parametrize("mode", ["update_original", "append"])
