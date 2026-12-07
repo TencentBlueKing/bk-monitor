@@ -413,7 +413,7 @@ export default class MaskingSelectRuleTable extends tsc<IProps> {
     if (rowObj.row.is_add) {
       return { background: '#F2FFF4' };
     }
-    return { background: this.recommendRuleList.includes(rowObj.row.id) ? '#F0F5FF' : '#FFF' };
+    return { background: this.recommendRuleList.includes(rowObj.row.id) ? '#F0F5FF' : 'var(--bklog-surface)' };
   }
 
   render() {
@@ -537,8 +537,8 @@ export default class MaskingSelectRuleTable extends tsc<IProps> {
             columns={columns}
             data={this.tableShowList}
             maxHeight={Number.isFinite(this.tableMaxHeight) ? this.tableMaxHeight : undefined}
-            pagination={{ current: this.pagination.current, pageSize: this.pagination.limit, total: this.pagination.count,
-              pageSizeOptions: this.pagination.limitList, showPageSize: true }}
+            pagination={this.pagination.count > 0 ? { current: this.pagination.current, pageSize: this.pagination.limit, total: this.pagination.count,
+              pageSizeOptions: this.pagination.limitList, showPageSize: true } : undefined}
             size='small'
             onPageChange={({ current, pageSize }) => {
               if (pageSize !== this.pagination.limit) this.pageLimitChange(pageSize);

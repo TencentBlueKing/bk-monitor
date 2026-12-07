@@ -87,7 +87,7 @@ export default defineComponent({
             onRefresh={getListData}
           />
         </div>
-        <div class='v2-log-collection-right'>
+        <div class={['v2-log-collection-right', { 'is-left-hidden': !isShowLeft.value }]}>
           <button
             class='right-btn-box'
             onClick={handleShowLeft}

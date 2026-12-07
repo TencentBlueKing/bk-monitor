@@ -4,8 +4,8 @@
 
   .log-original-main {
     .bk-form-textarea {
-      background-color: #313238 !important;
-      color: #c4c6cc;
+      background-color: var(--bk-text-strong) !important;
+      color: var(--bk-text-disabled);
     }
   }
   .debug-btn {
@@ -16,7 +16,7 @@
   }
   .debug-title {
     margin-bottom: 8px;
-    color: #4d4f56;
+    color: var(--bk-text-body);
   }
 
   .effect-container {

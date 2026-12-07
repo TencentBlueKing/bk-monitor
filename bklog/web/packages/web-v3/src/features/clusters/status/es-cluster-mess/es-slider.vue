@@ -1356,7 +1356,7 @@ import { ServicesInstance } from '@/platform/services';
       padding-top: 18px;
       font-size: 14px;
       font-weight: 600;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .king-form {
@@ -1367,12 +1367,12 @@ import { ServicesInstance } from '@/platform/services';
         align-items: center;
         // height: 32px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--bk-text-body);
 
         .icon-info {
           margin: 0 8px 0 24px;
           font-size: 14px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
 
@@ -1419,7 +1419,7 @@ import { ServicesInstance } from '@/platform/services';
         transition: all 0.2s;
 
         &:hover {
-          color: #fff;
+          color: var(--bk-text-reverse);
           background: #fbb8ac;
           transition: all 0.2s;
         }
@@ -1440,7 +1440,7 @@ import { ServicesInstance } from '@/platform/services';
         .form-item-label {
           margin-bottom: 8px;
           font-size: 14px;
-          color: #63656e;
+          color: var(--bk-text-body);
 
           @include flex-align;
         }
@@ -1531,8 +1531,8 @@ import { ServicesInstance } from '@/platform/services';
     width: 100%;
     height: 100%;
     padding-right: 36px;
-    background-color: #fff;
-    border-top: 1px solid #dcdee5;
+    background-color: var(--bklog-surface);
+    border-top: 1px solid var(--bk-border-strong);
 
     .king-button {
       min-width: 86px;
@@ -1545,7 +1545,7 @@ import { ServicesInstance } from '@/platform/services';
     width: 100%;
     padding: 8px 0 8px 20px;
     background: #fafbfd;
-    border-top: 1px solid #dcdee5;
+    border-top: 1px solid var(--bk-border-strong);
   }
 
   .illustrate {
@@ -1561,7 +1561,7 @@ import { ServicesInstance } from '@/platform/services';
     align-items: center;
     margin-top: 10px;
     font-size: 14px;
-    color: #63656e;
+    color: var(--bk-text-body);
 
     .success-text .bk-icon {
       margin: 0 6px 0 10px;
@@ -1577,7 +1577,7 @@ import { ServicesInstance } from '@/platform/services';
   .connect-message {
     font-size: 14px;
     line-height: 18px;
-    color: #63656e;
+    color: var(--bk-text-body);
   }
 
   .flex-space {
@@ -1604,9 +1604,9 @@ import { ServicesInstance } from '@/platform/services';
       min-width: 48px;
       padding: 0 4px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #fafbfd;
-      border: 1px solid #c4c6cc;
+      border: 1px solid var(--bk-border-form);
       border-radius: 2px 0 0 2px;
       transform: translateX(1px);
 

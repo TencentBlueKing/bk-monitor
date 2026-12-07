@@ -38,7 +38,7 @@
     <div class="operate-box">
       <t-button
         v-cursor="{ active: isAllowedCreate === false }"
-        style="min-width: 120px"
+        style="width: auto"
         :disabled="!collectProject || isTableLoading || isAllowedCreate === null"
         :loading="isCreateLoading"
         data-test-id="logIndexSetBox_button_newIndexSet"
@@ -634,7 +634,7 @@ import { ServicesInstance } from '@/platform/services';
     .indexSet-name {
       display: inline-block;
       overflow: hidden;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       // width: 100%;
       text-overflow: ellipsis;
       white-space: nowrap;

@@ -439,7 +439,7 @@ import { ServicesInstance } from '@/platform/services';
           margin-bottom: 8px;
           font-size: 12px;
           line-height: 20px;
-          color: #313238;
+          color: var(--bk-text-strong);
 
           .required {
             font-size: 16px;
@@ -449,7 +449,7 @@ import { ServicesInstance } from '@/platform/services';
 
           .bklog-info-fill {
             font-size: 16px;
-            color: #979ba5;
+            color: var(--bk-text-caption);
             cursor: pointer;
           }
         }
@@ -464,7 +464,7 @@ import { ServicesInstance } from '@/platform/services';
             line-height: 16px;
 
             .primary {
-              color: #3a84ff;
+              color: var(--bklog-brand-primary);
             }
 
             .error {
@@ -486,7 +486,7 @@ import { ServicesInstance } from '@/platform/services';
           .bk-icon {
             padding: 4px;
             font-size: 20px;
-            color: #979ba5;
+            color: var(--bk-text-caption);
             cursor: pointer;
           }
         }
@@ -502,8 +502,8 @@ import { ServicesInstance } from '@/platform/services';
       width: 100%;
       height: 50px;
       padding-right: 24px;
-      background: #fff;
-      border-top: 1px solid #dcdee5;
+      background: var(--bklog-surface);
+      border-top: 1px solid var(--bk-border-strong);
     }
 
     :deep(.is-error .user-selector-container) {

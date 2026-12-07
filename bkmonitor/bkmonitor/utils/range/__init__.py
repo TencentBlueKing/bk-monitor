@@ -93,11 +93,12 @@ def load_agg_condition_instance(agg_condition, default_value_if_not_exists=True)
     return load_condition_instance(conditions_config, default_value_if_not_exists)
 
 
-def load_condition_instance(conditions_config, default_value_if_not_exists=True):
+def load_condition_instance(conditions_config, default_value_if_not_exists=True, *, cache_eq_values=False):
     """
     Load Condition instance by condition model
     :param conditions_config:
             [[{"field":"ip", "method":"eq", "value":"111"}, {}], []]
+    :param cache_eq_values: 仅用于生命周期内配置值固定、会跨告警复用的条件。
     :return: condition object
     """
     if not isinstance(conditions_config, (list, tuple)):
@@ -120,6 +121,8 @@ def load_condition_instance(conditions_config, default_value_if_not_exists=True)
 
             cond_field = load_field_instance(field_name, field_value)
             cond_obj = CONDITION_CLASS_MAP.get(method)(cond_field, default_value_if_not_exists)
+            if cache_eq_values and isinstance(cond_obj, conditions.EqualCondition):
+                cond_obj.cache_values = True
             and_cond_obj.add(cond_obj)
 
         or_cond_obj.add(and_cond_obj)

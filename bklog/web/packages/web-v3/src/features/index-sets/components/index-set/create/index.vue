@@ -886,8 +886,8 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
     .article {
       padding: 22px 24px;
       margin-bottom: 20px;
-      background-color: #fff;
-      border: 1px solid #dcdee5;
+      background-color: var(--bklog-surface);
+      border: 1px solid var(--bk-border-strong);
       border-radius: 3px;
 
       .title {
@@ -895,7 +895,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         font-size: 14px;
         font-weight: bold;
         line-height: 20px;
-        color: #63656e;
+        color: var(--bk-text-body);
       }
 
       .title-tips {
@@ -921,7 +921,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
       .collection-form {
         display: flex;
         font-size: 14px;
-        color: #63656e;
+        color: var(--bk-text-body);
 
         .collection-label {
           position: relative;
@@ -966,7 +966,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
         }
 
         .dotted-line {
-          border-bottom: 1px dashed #63656e;
+          border-bottom: 1px dashed var(--bk-text-body);
         }
 
         .selected-collection {

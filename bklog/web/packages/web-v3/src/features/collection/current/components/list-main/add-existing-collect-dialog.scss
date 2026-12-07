@@ -15,12 +15,12 @@
 
       .popover-title {
         font-size: 20px;
-        color: #313238;
+        color: var(--bk-text-strong);
       }
 
       .popover-close {
         font-size: 26px;
-        color: #C4C6CC;
+        color: var(--bk-text-disabled);
         cursor: pointer;
         position: absolute;
         top: 0;
@@ -62,7 +62,7 @@
         padding: 0 16px;
         font-size: 14px;
         font-weight: 600;
-        color: #313238;
+        color: var(--bk-text-strong);
       }
     }
 
@@ -89,7 +89,7 @@
       min-height: 0;
       margin-right: 16px;
       border-radius: 6px;
-      border: 1px solid #DCDEE5;
+      border: 1px solid var(--bk-border-strong);
       box-shadow: 0 1px 2px 0 #00000014;
       overflow: hidden;
       display: flex;
@@ -107,9 +107,9 @@
       gap: 8px;
       padding: 8px 12px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       cursor: pointer;
-      border-bottom: 1px solid #DCDEE5;
+      border-bottom: 1px solid var(--bk-border-strong);
 
       // 左侧内容区域
       .field-left-content {
@@ -228,7 +228,7 @@
           .header-title {
             font-size: 14px;
             font-weight: 700;
-            color: #313238;
+            color: var(--bk-text-strong);
             position: relative;
 
             &::after {
@@ -239,21 +239,21 @@
               transform: translateY(-50%);
               width: 1px;
               height: 12px;
-              background: #C4C6CC;
+              background: var(--bk-border-form);
             }
           }
 
           .header-count {
             font-size: 12px;
-            color: #63656E;
+            color: var(--bk-text-body);
             margin-left: 10px;
 
             .count-num {
-              color: #3A84FF;
+              color: var(--bklog-brand-primary);
               font-weight: 700;
 
               &.is-zero {
-                color: #313238;
+                color: var(--bk-text-strong);
               }
             }
           }
@@ -284,7 +284,7 @@
         height: 60%;
 
         .bk-exception-text {
-          color: #979BA5;
+          color: var(--bk-text-caption);
         }
       }
     }
@@ -296,7 +296,7 @@
       height: 36px;
       padding: 8px;
       font-size: 12px;
-      background: #FFFFFF;
+      background: var(--bklog-surface);
       border-radius: 4px;
       cursor: pointer;
 
@@ -322,19 +322,19 @@
       .tag-name {
         flex: 1;
         overflow: hidden;
-        color: #313238;
+        color: var(--bk-text-strong);
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
       .name-removed {
-        color: #C4C6CC;
+        color: var(--bk-text-disabled);
         text-decoration-line: line-through;
       }
 
       .tag-remove {
         flex-shrink: 0;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         cursor: pointer;
 
         &:hover {
@@ -350,21 +350,21 @@
     .empty-tip {
       padding: 40px 0;
       font-size: 12px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       text-align: center;
     }
 
     .no-more-tip {
       padding: 8px 0;
       font-size: 12px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       text-align: center;
     }
 
     .list-loading {
       padding: 8px 0;
       font-size: 12px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
       text-align: center;
     }
 

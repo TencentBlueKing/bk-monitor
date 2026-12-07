@@ -291,7 +291,9 @@ export default defineComponent({
               class-name='filter-column'
               label={t('名称')}
               prop='name'
-              min-width='120'
+              fixed='left'
+              width='180'
+              min-width='180'
               v-slots={nameSlot}
             />
           {checkFields('is_builtin') && (

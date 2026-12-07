@@ -495,7 +495,7 @@
       color: #212121;
 
       &:hover {
-        color: #313238;
+        color: var(--bk-text-strong);
         background: #f0f1f5;
       }
     }
@@ -505,7 +505,7 @@
     display: flex;
     align-items: center;
     margin: 6px 0;
-    color: #dcdee5;
+    color: var(--bk-border-strong);
     cursor: pointer;
 
     .problem-text {
@@ -513,7 +513,7 @@
     }
 
     &:hover {
-      color: #fff;
+      color: var(--bk-text-reverse);
       background: #424242;
     }
   }
@@ -535,7 +535,7 @@
       width: 100%;
       height: 0;
       content: ' ';
-      border-bottom: 3px dotted #63656e;
+      border-bottom: 3px dotted var(--bk-text-body);
     }
 
     &:hover {
@@ -549,11 +549,11 @@
     top: 2px;
     left: 24px;
     z-index: var(--bklog-z-dropdown);
-    color: #fff;
+    color: var(--bk-text-reverse);
   }
 
   .light-monaco-placeholder {
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 
   .editor-title {
@@ -585,7 +585,7 @@
     position: absolute;
     top: 10px;
     z-index: var(--bklog-z-base);
-    color: #fff;
+    color: var(--bk-text-reverse);
   }
 
   .bk-icon {
@@ -602,6 +602,6 @@
   }
 
   .problem-line {
-    color: #979ba5;
+    color: var(--bk-text-caption);
   }
 </style>

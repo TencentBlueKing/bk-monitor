@@ -27,7 +27,7 @@
       justify-content: left;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       .icon {
@@ -54,7 +54,7 @@
       align-items: center;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
   }
@@ -65,12 +65,12 @@
     cursor: pointer;
 
     &:hover {
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
     }
   }
 
   mark {
-    color: #313238;
+    color: var(--bk-text-strong);
     background: #f0f1f5;
   }
 

@@ -36,7 +36,7 @@
         theme="primary"
         @click="handleCreate"
       >
-        {{ $t('新增') }}
+        {{ $t('新建') }}
       </t-button>
       <div class="clean-search fr">
         <bk-input
@@ -555,25 +555,47 @@ import { ServicesInstance } from '@/platform/services';
   @use '@/shared/styles/conf' as *;
   @use '@/shared/styles/devops-common.scss' as *;
   .log-clean-container {
-    padding: 20px 24px;
+    box-sizing: border-box;
+    height: 100%;
+    margin: 0;
+    padding: var(--bklog-space-16);
+    overflow: auto;
+    background: var(--bklog-surface);
+    border-radius: var(--bklog-panel-radius);
+    box-shadow: var(--bklog-card-shadow);
 
     .collect-table-operate {
       @include bklogControls.table-row-actions;
     }
 
     .top-operation {
-      margin-bottom: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--bklog-space-8);
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: var(--bklog-space-16);
 
-      @include clearfix;
+      &::before,
+      &::after {
+        content: none;
+      }
+
+      .fl,
+      .fr {
+        float: none;
+      }
 
       .t-button {
-        width: 120px;
+        width: auto;
+        min-width: 0;
       }
     }
 
     .clean-search {
       display: flex;
       align-items: center;
+      margin-left: auto;
 
       @include bklogControls.filter-input-width(320px);
 
@@ -584,26 +606,27 @@ import { ServicesInstance } from '@/platform/services';
         width: 32px;
         min-width: 32px;
         height: 32px;
-        margin-left: 10px;
+        margin-left: var(--bklog-space-8);
         cursor: pointer;
-        border: 1px solid #c4c6cc;
-        border-radius: 2px;
+        border: 1px solid var(--bk-border-form);
+        border-radius: var(--bklog-standard-control-radius);
         outline: none;
         transition: boder-color 0.2s;
 
         &:hover {
-          border-color: #979ba5;
+          border-color: var(--bk-text-caption);
           transition: boder-color 0.2s;
         }
 
         &:active {
-          border-color: #3a84ff;
+          border-color: var(--bklog-brand-primary);
           transition: boder-color 0.2s;
         }
 
+        .bklog-tongbu,
         .icon-tongbu {
           font-size: 14px;
-          color: #979ba5;
+          color: var(--bk-text-body);
         }
 
         // 与 v2 保持一致：同步中展示 14px 蓝色旋转圆环，而非骨架屏占位块
@@ -624,11 +647,11 @@ import { ServicesInstance } from '@/platform/services';
       overflow: visible;
 
       .text-disabled {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
 
       .text-active {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 

@@ -64,7 +64,7 @@
                   style="
                     display: inline-block;
                     line-height: 16px;
-                    color: #3a84ff;
+                    color: var(--bklog-brand-primary);
 
                   "
                   class="bk-icon icon-refresh bklog-loading-mark"
@@ -111,7 +111,7 @@
                     ></div>
                     <i
                       v-else-if="tabItem.type === 'running'"
-                      style="margin: 4px 4px 0 0; color: #3a84ff"
+                      style="margin: 4px 4px 0 0; color: var(--bklog-brand-primary)"
                       class="bk-icon icon-refresh"
                     >
                     </i>
@@ -140,7 +140,7 @@
                       :key="cluster.id"
                       :class="['cluster-menu', { 'has-title-sign': cluster.is_label && isEdit }]"
                       :collapse.sync="cluster.collapse"
-                      :collapse-color="'#313238'"
+                      :collapse-color="'var(--bk-text-strong)'"
                       :need-border="true"
                       :title="getRightPanelTitle(cluster)"
                       :title-bg-color="'#F0F1F5'"
@@ -204,7 +204,7 @@
                                     style="
                                       display: inline-block;
                                       margin: 4px 5px 0 0;
-                                      color: #3a84ff;
+                                      color: var(--bklog-brand-primary);
 
                                     "
                                     class="bk-icon icon-refresh bklog-loading-mark"
@@ -818,7 +818,7 @@ import { ServicesInstance } from '@/platform/services';
       margin-bottom: 20px;
       font-size: 12px;
       line-height: 16px;
-      color: #63656e;
+      color: var(--bk-text-body);
       border-radius: 2px;
 
       .notice-text {
@@ -840,7 +840,7 @@ import { ServicesInstance } from '@/platform/services';
         background: #f0f8ff;
 
         .notice-icon {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
     }
@@ -852,7 +852,7 @@ import { ServicesInstance } from '@/platform/services';
     }
 
     .cur-tab {
-      background: #3a84ff;
+      background: var(--bklog-brand-primary);
     }
 
     .cluster-collaspse {
@@ -873,7 +873,7 @@ import { ServicesInstance } from '@/platform/services';
     .header-title {
       margin-right: 20px;
       font-weight: bold;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .heder-title-sign {
@@ -884,11 +884,11 @@ import { ServicesInstance } from '@/platform/services';
       margin-left: -1px;
       font-size: 12px;
       line-height: 23px;
-      color: #fff;
-      background: #3a84ff;
+      color: var(--bk-text-reverse);
+      background: var(--bklog-brand-primary);
 
       &.sign-add {
-        background: #3a84ff;
+        background: var(--bklog-brand-primary);
       }
 
       &.sign-modify {
@@ -914,12 +914,12 @@ import { ServicesInstance } from '@/platform/services';
 
     .header-info {
       font-size: 12px;
-      color: #979ba5;
+      color: var(--bk-text-caption);
     }
 
     .cluster-table {
       &.bk-table th :hover {
-        background: #fff;
+        background: var(--bklog-surface);
       }
 
       &::before {
@@ -947,7 +947,7 @@ import { ServicesInstance } from '@/platform/services';
       }
 
       .retry {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
 
       .row-detail {
@@ -978,7 +978,7 @@ import { ServicesInstance } from '@/platform/services';
         top: 0;
         right: 0;
         display: none;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
@@ -1001,14 +1001,14 @@ import { ServicesInstance } from '@/platform/services';
           position: relative;
           display: flex;
           padding: 4px 15px;
-          color: #63656e;
+          color: var(--bk-text-body);
           border-radius: 4px;
 
           &:not(:last-child)::after {
             position: absolute;
             top: 3px;
             right: -8px;
-            color: #dcdee5;
+            color: var(--bk-border-strong);
             content: '|';
           }
 
@@ -1018,12 +1018,12 @@ import { ServicesInstance } from '@/platform/services';
 
           &:hover {
             cursor: pointer;
-            background: #fff;
+            background: var(--bklog-surface);
           }
 
           &.active {
-            color: #3a84ff;
-            background: #fff;
+            color: var(--bklog-brand-primary);
+            background: var(--bklog-surface);
           }
         }
       }
@@ -1051,8 +1051,8 @@ import { ServicesInstance } from '@/platform/services';
       display: flex;
       justify-content: center;
       height: 452px;
-      background: #fff;
-      border: 1px dashed #dcdee5;
+      background: var(--bklog-surface);
+      border: 1px dashed var(--bk-border-strong);
       border-radius: 2px;
 
       /* stylelint-disable-next-line property-no-unknown */
@@ -1068,7 +1068,7 @@ import { ServicesInstance } from '@/platform/services';
         height: 16px;
         font-size: 12px;
         line-height: 16px;
-        color: #979ba5;
+        color: var(--bk-text-caption);
       }
 
       .icon-info-circle-shape {
@@ -1076,7 +1076,7 @@ import { ServicesInstance } from '@/platform/services';
         top: 142px;
         left: calc(50% - 16px);
         font-size: 32px;
-        color: #dcdee5;
+        color: var(--bk-border-strong);
       }
     }
   }
@@ -1116,12 +1116,12 @@ import { ServicesInstance } from '@/platform/services';
   }
 
   .collect-link {
-    color: #63656e;
+    color: var(--bk-text-body);
     border-radius: 2px;
 
     .icon-position {
       font-size: 14px;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
     }
   }
 
@@ -1147,9 +1147,9 @@ import { ServicesInstance } from '@/platform/services';
         padding: 20px;
         overflow: scroll;
         font-size: 12px;
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
         white-space: pre-wrap;
-        background-color: #313238;
+        background-color: var(--bk-text-strong);
 
         .detail-header {
           display: flex;
@@ -1169,7 +1169,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         a {
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
       }
     }
@@ -1177,6 +1177,6 @@ import { ServicesInstance } from '@/platform/services';
 
   :deep(.bk-table-body .selected-row) {
     /* stylelint-disable-next-line declaration-no-important */
-    border: 1px #3a84ff solid !important;
+    border: 1px var(--bklog-brand-primary) solid !important;
   }
 </style>

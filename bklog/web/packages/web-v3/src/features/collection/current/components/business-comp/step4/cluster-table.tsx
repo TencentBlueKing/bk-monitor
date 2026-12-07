@@ -193,7 +193,7 @@ export default defineComponent({
                 <TProgress
                   percentage={Number(((getPercent(row)) * 100).toFixed(0))}
                   label={false}
-                  color={"#2dcb56"}
+                  color='var(--bklog-status-success)'
                 />
               </div>
               <span class='percent-count'>{`${100 - row.storage_usage}%`}</span>

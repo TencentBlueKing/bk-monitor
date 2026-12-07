@@ -93,8 +93,8 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 
     .article {
       margin-bottom: 20px;
-      background-color: #fff;
-      border: 1px solid #dcdee5;
+      background-color: var(--bklog-surface);
+      border: 1px solid var(--bk-border-strong);
       border-radius: 3px;
     }
   }

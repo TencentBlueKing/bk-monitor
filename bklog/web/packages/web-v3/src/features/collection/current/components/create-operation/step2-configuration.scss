@@ -7,7 +7,7 @@
     min-width: 680px;
   }
   .config-import {
-    color: #3a84ff;
+    color: var(--bklog-brand-primary);
     margin-left: 30px;
     cursor: pointer;
     .config-import-icon {
@@ -32,17 +32,17 @@
       height: 40px;
       font-size: 12px;
       line-height: 40px;
-      color: #4D4F56;
-      background: #FFFFFF;
-      border: 1px solid #C4C6CC;
+      color: var(--bk-text-body);
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-form);
       border-radius: 2px;
       margin-right: 8px;
       padding: 0 8px;
       cursor: pointer;
       &:hover {
         background: #E1ECFF;
-        border: 1px solid #3A84FF;
-        color: #3A84FF;
+        border: 1px solid var(--bklog-brand-primary);
+        color: var(--bklog-brand-primary);
       }
       .method-item-icon {
         font-size: 24px;
@@ -51,10 +51,10 @@
       }
       &.active {
         background: #E1ECFF;
-        border: 1px solid #3A84FF;
-        color: #3A84FF;
+        border: 1px solid var(--bklog-brand-primary);
+        color: var(--bklog-brand-primary);
         .method-item-icon {
-          color: #3A84FF;
+          color: var(--bklog-brand-primary);
         }
       }
     }
@@ -70,7 +70,7 @@
       }
       .target-btn {
         width: 120px;
-        color: #4d4f56;
+        color: var(--bk-text-body);
         font-size: 12px;
         padding-left: 30px;
         &.error {
@@ -82,19 +82,19 @@
         }
         .bk-icon {
           font-size: 22px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
           line-height: 26px;
           position: absolute;
           left: 20px;
         }
       }
       .count-box {
-        font-size: 12px;
-        color: #7a7c85;
+        font-size: var(--bklog-font-body);
+        color: var(--bk-text-body);
         margin-left: 8px;
         .font-blue {
-          color: #3a84ff;
-          font-weight: 600;
+          color: var(--bklog-brand-primary);
+          font-weight: 500;
           margin: 0 2px;
         }
       }
@@ -107,6 +107,7 @@
         background: #f5f7fa;
         padding: 12px;
         margin-top: 12px;
+        border-radius: var(--bklog-standard-control-radius);
         .rule-reg {
           display: flex;
           .reg-input {
@@ -165,7 +166,16 @@
     }
 
     .tail-files-radio-wrap {
+      display: inline-flex;
       flex: none !important;
+      align-items: center;
+      min-height: var(--bklog-control-size-medium);
+
+      .t-radio .t-radio__label,
+      .t-radio.t-is-checked .t-radio__label {
+        color: var(--bk-text-body);
+        font-size: var(--bklog-font-body);
+      }
     }
   }
 }

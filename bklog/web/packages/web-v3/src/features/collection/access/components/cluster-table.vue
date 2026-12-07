@@ -317,7 +317,7 @@ import EmptyStatus from '@/shared/ui/empty-status/index';
       font-size: 12px;
       color: #626369;
       background: #eff1f5;
-      border: 1px solid #dcdee5;
+      border: 1px solid var(--bk-border-strong);
       border-bottom: none;
 
       .cluster-title-container {
@@ -333,11 +333,11 @@ import EmptyStatus from '@/shared/ui/empty-status/index';
 
         .title-tips {
           margin-left: 12px;
-          color: #3a84ff;
+          color: var(--bklog-brand-primary);
         }
 
         &.is-active {
-          border-bottom: 1px solid #dcdee5;
+          border-bottom: 1px solid var(--bk-border-strong);
 
           .icon-angle-up-fill {
             transform: rotateZ(-90deg);
@@ -362,12 +362,12 @@ import EmptyStatus from '@/shared/ui/empty-status/index';
         padding: 16px;
         overflow: hidden;
         font-size: 12px;
-        border: 1px solid #dcdee5;
+        border: 1px solid var(--bk-border-strong);
         border-left: none;
 
         .illustrate-title {
           font-weight: 700;
-          color: #63656e;
+          color: var(--bk-text-body);
         }
 
         .illustrate-container {
@@ -383,23 +383,23 @@ import EmptyStatus from '@/shared/ui/empty-status/index';
         }
 
         .illustrate-label {
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
 
         .illustrate-value {
-          color: #313238;
+          color: var(--bk-text-strong);
         }
 
         .illustrate-list {
           height: calc(100% - 46px);
           overflow-y: auto;
-          color: #63656e;
+          color: var(--bk-text-body);
         }
       }
 
       .noData-container {
         width: 100%;
-        border: 1px solid #dcdee5;
+        border: 1px solid var(--bk-border-strong);
 
         @include flex-center;
 
@@ -412,7 +412,7 @@ import EmptyStatus from '@/shared/ui/empty-status/index';
 
           .empty-message {
             margin-bottom: 6px;
-            color: #63656e;
+            color: var(--bk-text-body);
           }
         }
 

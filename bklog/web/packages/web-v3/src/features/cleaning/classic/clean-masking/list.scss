@@ -1,3 +1,10 @@
 .masking-list-container {
-  padding: 0 28px;
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  padding: var(--bklog-space-16);
+  overflow: auto;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
 }

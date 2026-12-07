@@ -117,6 +117,7 @@
     .search-input-input {
       min-height: 30px;
       padding: 0 8px;
+      margin-bottom: 0;
 
       &.is-collapsed-empty {
         flex: 0 0 0;
@@ -125,6 +126,13 @@
         padding: 0;
         overflow: hidden;
       }
+    }
+
+    .div-input {
+      display: flex;
+      align-items: center;
+      height: 100%;
+      min-height: 0;
     }
   }
 
@@ -196,7 +204,7 @@
     word-break: break-all;
 
     &.input-before:empty::before {
-      color: var(--td-text-color-placeholder);
+      color: var(--bk-text-disabled);
       content: attr(data-placeholder);
     }
   }

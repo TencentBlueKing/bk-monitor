@@ -72,6 +72,10 @@
     background-color: var(--bklog-surface);
   }
 
+  .t-button--theme-default.t-button--variant-outline:not(.t-button--ghost, .t-is-disabled) {
+    color: var(--bk-text-body);
+  }
+
   .t-button--theme-default.t-button--variant-base {
     color: var(--bklog-standard-control-text);
     background-color: var(--bklog-surface);

@@ -32,7 +32,7 @@ import { defineComponent, type PropType, computed, ref, onMounted, nextTick, onB
 
 import { FilterValue, TableSort, ConfigProvider as TConfigProvider, TdPaginationProps, Table as TTable } from 'tdesign-vue-next';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
-import ItemSkeleton from '@/app/skeleton/item-skeleton';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import useLocale from '@/shared/composables/use-locale';
 import tippy, { type Instance } from 'tippy.js';
 import 'tdesign-vue-next/es/style/index.css';
@@ -546,51 +546,44 @@ export default defineComponent({
             </div>
           )}
 
-          {hasValidIFilterConditions.value && props.data.length === 0 && (
+          {!props.loading && hasValidIFilterConditions.value && props.data.length === 0 && (
             <div class='filter-empty'>{renderEmpty('clear-filter')}</div>
           )}
 
           <div class='new-table-component-main'>
             <TConfigProvider globalConfig={globalLocale}>
-              {/* @ts-ignore - TTable type definition issue */}
-              <TTable
-                bordered={props.bordered}
-                resizable={props.resizable}
-                cellEmptyContent={'--'}
-                columns={showColumns.value}
-                data={props.data}
-                sort={props.sortConfig}
-                loading={props.loading}
-                loadingProps={{ indicator: false }}
-                onPageChange={handlePageChange}
-                pagination={props.pagination}
-                rowKey={props.rowKey}
-                height={props.height}
-                maxHeight={props.maxHeight}
+              <ManagementListLoading
+                loading={Boolean(props.loading)}
+                rows={props.skeletonConfig?.rows || 6}
                 rowHeight={props.rowHeight}
-                scroll={{ type: 'lazy', bufferSize: 10 }}
-                onSortChange={sortChange}
-                onColumnResizeChange={handleColumnResizeChange}
-                onFilterChange={handleFilterChange}
-                filterValue={props.filterValue}
-                onCellClick={handleCellClick}
-                v-slots={{
-                  loading: () => (
-                    <div class='table-skeleton-box'>
-                      <ItemSkeleton
-                        style={{ padding: '0 16px' }}
-                        columns={props.skeletonConfig?.columns || 5}
-                        gap={props.skeletonConfig?.gap || '14px'}
-                        rowHeight={props.skeletonConfig?.rowHeight || '28px'}
-                        rows={props.skeletonConfig?.rows || 6}
-                        widths={props.skeletonConfig?.widths || ['25%', '25%', '20%', '20%', '10%']}
-                      />
-                    </div>
-                  ),
-                  empty: renderEmpty,
-                  ...props.slots,
-                }}
-              />
+              >
+                {/* @ts-ignore - TTable type definition issue */}
+                <TTable
+                  bordered={props.bordered}
+                  resizable={props.resizable}
+                  cellEmptyContent={'--'}
+                  columns={showColumns.value}
+                  data={props.data}
+                  sort={props.sortConfig}
+                  loading={false}
+                  onPageChange={handlePageChange}
+                  pagination={props.pagination && (props.pagination as { total?: number }).total !== 0 ? props.pagination : undefined}
+                  rowKey={props.rowKey}
+                  height={props.height}
+                  maxHeight={props.maxHeight}
+                  rowHeight={props.rowHeight}
+                  scroll={{ type: 'lazy', bufferSize: 10 }}
+                  onSortChange={sortChange}
+                  onColumnResizeChange={handleColumnResizeChange}
+                  onFilterChange={handleFilterChange}
+                  filterValue={props.filterValue}
+                  onCellClick={handleCellClick}
+                  v-slots={{
+                    empty: props.loading ? () => <span aria-hidden='true' /> : renderEmpty,
+                    ...props.slots,
+                  }}
+                />
+              </ManagementListLoading>
             </TConfigProvider>
           </div>
         </div>

@@ -1487,7 +1487,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             <div class='option-slot-container no-authority'>
               <span class='text'>
                 <span>{option.collector_config_name}</span>
-                <span style='color: #979ba5'>（{`#${option.collector_config_id}`}）</span>
+                <span style='color: var(--bk-text-caption)'>（{`#${option.collector_config_id}`}）</span>
               </span>
               <span
                 class='apply-text'
@@ -1502,7 +1502,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               v-log-overflow-tips
             >
               <span>{option.collector_config_name}</span>
-              <span style='color: #979ba5'>（{`#${option.collector_config_id}`}）</span>
+              <span style='color: var(--bk-text-caption)'>（{`#${option.collector_config_id}`}）</span>
             </div>
           )}
         </bk-option>
@@ -1587,9 +1587,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         {!props.isTempField && (
           <div class='label-form-box'>
             <span class='label-title no-require'>{t('开启清洗')}</span>
-            <div class='form-box mt-5 clean-enable-row'>
+            <div class='form-box clean-enable-row'>
               <TSwitch
-                size='large'
+                size='medium'
 
                 value={isClean.value}
                 disabled={props.isCleanField && !cleanCollectorId.value}
@@ -1861,7 +1861,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               </TRadio>
             </TRadioGroup>
             {formData.value.etl_params.retain_original_text && (
-              <div class='select-group'>
+              <div class='select-group origin-text-settings'>
                 <div class='select-item'>
                   <span class='select-title'>{t('分词符')}</span>
                   <bk-select
@@ -1998,34 +1998,35 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         {timeCheckErrContent.value && <p class='format-error'>{timeCheckErrContent.value}</p>}
         <div class='label-form-box'>
           <span class='label-title no-require'>{t('失败日志')}</span>
-          <TRadioGroup
-            class='form-box'
-            value={formData.value.etl_params.enable_retain_content}
-            onChange={(value) => { if (typeof value === 'boolean') ((val: boolean) => {
-              formData.value.etl_params.enable_retain_content = val;
-            })(value); }}
-          >
-            <TRadio
-              class='mr-24'
-              disabled={isTemplateBound.value}
-              value={true}
+          <div class='form-box'>
+            <TRadioGroup
+              value={formData.value.etl_params.enable_retain_content}
+              onChange={(value) => { if (typeof value === 'boolean') ((val: boolean) => {
+                formData.value.etl_params.enable_retain_content = val;
+              })(value); }}
             >
-              {t('保留')}
-            </TRadio>
-            <TRadio
-              disabled={isTemplateBound.value}
-              value={false}
-            >
-              {t('丢弃')}
-            </TRadio>
-          </TRadioGroup>
+              <TRadio
+                class='mr-24'
+                disabled={isTemplateBound.value}
+                value={true}
+              >
+                {t('保留')}
+              </TRadio>
+              <TRadio
+                disabled={isTemplateBound.value}
+                value={false}
+              >
+                {t('丢弃')}
+              </TRadio>
+            </TRadioGroup>
+          </div>
         </div>
         {cleaningMode.value === 'bk_log_json' && (
           <div class='label-form-box'>
             <span class='label-title no-require'>{t('JSON 字段动态新增')}</span>
-            <div class='form-box mt-5'>
+            <div class='form-box form-inline-row'>
               <TSwitch
-                size='large'
+                size='medium'
 
                 disabled={isTemplateBound.value}
                 value={formData.value.etl_params.retain_extra_json}
@@ -2050,9 +2051,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         {showExpandDepthConfig.value ? renderExpandDepthConfig() : null}
         <div class='label-form-box'>
           <span class='label-title no-require'>{t('路径元数据')}</span>
-          <div class='form-box mt-5'>
+          <div class='form-box form-inline-row'>
             <TSwitch
-              size='large'
+              size='medium'
 
               disabled={isTemplateBound.value}
               value={enableMetaData.value}

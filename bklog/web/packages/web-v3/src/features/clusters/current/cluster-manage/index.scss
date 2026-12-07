@@ -1,8 +1,14 @@
 @use '@/shared/styles/theme/components/contracts' as bklogControls;
 .es-access-container {
   position: relative;
+  box-sizing: border-box;
   display: flex;
   justify-content: space-between;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bklog-surface);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-card-shadow);
   transition: padding 0.5s;
 
   .collect-table-operate {
@@ -16,13 +22,13 @@
 
   .king-table {
     thead th {
-      height: 43px;
-      padding: 0 15px;
-      font-size: 12px;
-      font-weight: 400;
-      line-height: 42px;
-      color: #313238;
-      background: #fafbfd;
+      height: var(--bklog-table-header-medium);
+      padding: 0 var(--bklog-space-12);
+      font-size: var(--bklog-font-body);
+      font-weight: var(--bklog-table-header-font-weight);
+      line-height: var(--bklog-table-header-medium);
+      color: var(--bk-text-strong);
+      background: var(--bk-bg-weak);
     }
 
     .t-table__empty {
@@ -63,18 +69,19 @@
   }
 
   .es-cluster-list-container {
-    padding: 20px 24px;
+    padding: var(--bklog-space-16);
+    box-shadow: var(--bklog-card-shadow);
   }
 
   .intro-container {
     position: relative;
     top: 2px;
     width: 400px;
-    height: calc(100vh - 104px);
+    height: 100%;
     overflow: hidden;
 
     &.draging-move {
-      border-left-color: #3a84ff;
+      border-left-color: var(--bklog-brand-primary);
     }
   }
 
@@ -86,7 +93,7 @@
     display: inline-block;
     width: 20px;
     height: 40px;
-    color: #c4c6cc;
+    color: var(--bk-text-disabled);
     cursor: col-resize;
     user-select: none;
 
@@ -139,7 +146,7 @@
     justify-content: flex-end;
     gap: 8px;
     padding-top: 12px;
-    border-top: 1px solid #dcdee5;
+    border-top: 1px solid var(--bk-border-strong);
   }
 }
 
@@ -150,6 +157,6 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: #979ba5;
+  color: var(--bk-text-caption);
   cursor: pointer;
 }

@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import re
 import sre_constants
+from functools import cached_property
 
 
 class Condition:
@@ -80,8 +81,16 @@ class AndCondition(CompositeCondition):
 
 
 class EqualCondition(SimpleCondition):
+    cache_values = False
+
+    @cached_property
+    def expected_values(self):
+        return frozenset(self.cond_field.to_str_list())
+
     def _is_match(self, data_field):
         data_value = data_field.to_str_list()
+        if self.cache_values:
+            return not self.expected_values.isdisjoint(data_value)
         cond_value = self.cond_field.to_str_list()
         return bool(set(data_value) & set(cond_value))
 

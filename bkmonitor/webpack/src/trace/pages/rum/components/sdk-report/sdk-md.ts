@@ -23,79 +23,343 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-export const OT_MD = `# @blueking/rum-web
+const RUM_WEB_VERSION = '0.1.6';
 
-## 接入应用
+export const OT_MD = `# 蓝鲸 RUM Web SDK 接入指引
 
-在应用主入口初始化一个 SDK 实例。将示例中的应用名换成本侧栏显示的应用名，填入当前环境的 Collector 根地址和应用上报 Token。根地址可以包含网关路径，SDK 会自动在末尾追加 \`/v1/rum\`。
+第一次接入，完成第 1、2 节即可在平台找到一条自己发送的事件。第 3～9 节说明如何观察页面、接口、用户操作和异常，第 10 节提供可直接改用的生产配置。已有数据但和预期不符，可直接看最后的排障表。
 
-### npm
+## 1. 安装并初始化
+
+在浏览器客户端入口、业务请求发出前创建一个实例。微前端由主应用初始化，子应用复用实例。SSR 应用在客户端初始化。npm 和 CDN 任选一种。
+
+| 配置 | 实际要填的值 |
+| --- | --- |
+| \`application.name\` | 侧栏顶部的应用名（\`app_name\`），与平台登记的名字一致。应用别名仅用于展示。 |
+| \`transport.endpoint\` | 向当前环境的 RUM 管理员获取浏览器可访问的 Collector 根地址，可包含网关前缀。SDK 会追加 \`/v1/rum\`，填写时去掉这个后缀。 |
+| \`transport.token\` | 复制侧栏的 TOKEN，只填值。SDK 会添加 \`Authorization: Bearer\`。浏览器中的值对访问者可见，请使用应用专用的上报凭证。 |
+
+### npm 接入
 
 \`\`\`bash
-npm install --save-exact @blueking/rum-web@0.1.1
+npm install --save-exact @blueking/rum-web@${RUM_WEB_VERSION}
 \`\`\`
 
 \`\`\`javascript
+// rum.js，在客户端主入口导入一次
 import { BkRumWeb } from '@blueking/rum-web';
 
-const rum = new BkRumWeb({
-  application: { name: 'your-app', environment: 'production', version: '1.0.0' },
+export const rum = new BkRumWeb({
+  application: {
+    name: 'YOUR_APP_NAME',
+    environment: 'staging',
+    version: '1.0.0',
+  },
   transport: {
-    endpoint: 'https://rum-collector.example.com',
-    token: 'your-report-token',
+    endpoint: 'https://collector.example.com',
+    token: 'YOUR_RUM_WRITE_TOKEN',
   },
 });
 \`\`\`
 
-### CDN
+将 \`environment\` 换成实际环境，将 \`version\` 换成业务应用的发布版本。后续业务模块从这个文件导入 \`rum\`。
 
-使用 script 标签接入时，可直接通过全局构造函数初始化。
+### CDN 接入
+
+在普通 HTML 页面的业务脚本之前加载固定版本的脚本，再通过全局构造函数创建实例。
 
 \`\`\`html
-<script src="https://unpkg.com/@blueking/rum-web@0.1.1/dist/bk-rum-web.global.js"></script>
+<script src="https://staticfile.qq.com/bkmagicbox/bk-rum/${RUM_WEB_VERSION}/bk-rum-web.global.js"></script>
 <script>
   const rum = new window.BkRumWeb({
-    application: { name: 'your-app', environment: 'production', version: '1.0.0' },
+    application: { name: 'YOUR_APP_NAME', environment: 'staging', version: '1.0.0' },
     transport: {
-      endpoint: 'https://rum-collector.example.com',
-      token: 'your-report-token',
+      endpoint: 'https://collector.example.com',
+      token: 'YOUR_RUM_WRITE_TOKEN',
     },
   });
 </script>
 \`\`\`
 
-## 验证首批上报
+## 2. 从浏览器到平台验证第一条数据
 
-打开浏览器开发者工具的 Network 面板，访问一个页面并切换路由。按 \`v1/rum\` 过滤，等待批量发送，或调用 \`await rum.flush()\`。确认 POST 返回 2xx，请求体包含 \`resourceSpans\`，其中 \`service.name\` 与应用名一致。跨域部署时，Collector 需要允许应用来源、POST 和 Authorization 请求头。
-
-## 采集配置
-
-SDK 默认自动启动，采集会话、页面访问、Fetch/XHR、静态资源、浏览器异常、Web Vitals、白屏、设备和用户操作。采样按会话生效，\`session.sampleRate\` 默认为 1。以下选项可按需加入初始化配置。
-
-| 选项 | 用途 |
-| --- | --- |
-| \`tracking.view.getUrlTemplate\` | 返回路由模板，例如 \`/orders/:id\`，便于按页面汇总。自动模式支持 History 和 hash 路由。 |
-| \`tracking.request.allowedTracingUrls\` | 指定可接收 traceparent 的后端地址。使用检查 origin 和路径的函数限制范围。 |
-| \`tracking.request.excludedUrls\` | 排除无需采集的请求。要同时排除对页面稳定耗时的影响，将同一规则加入 \`tracking.view.excludedActivityUrls\`。 |
-| \`tracking.blankScreen.rootSelector\` | 指定应用挂载节点，例如 \`#app\`。 |
-| \`tracking.longTask\`、\`tracking.cspViolation\`、\`tracking.websocket\` | 设为 \`true\` 可分别采集长任务、CSP 违规和 WebSocket。 |
-| \`privacy.redactUrl\`、\`privacy.redactAttributes\` | 清洗上报的 URL 和属性。路径中的分享凭据需要业务方显式脱敏。 |
-
-## 用户与业务事件
-
-用户身份就绪后，通过 \`rum.setUser({ id: userId })\` 更新后续事件的用户标识。SDK 原样传递该字段，按业务要求选择可上报的 ID。
+在测试环境打开前台页面，先在开发者工具 Network 中按 \`v1/rum\` 过滤，再临时把下面的代码加到实例初始化之后并刷新。构造函数默认异步启动，手动事件没有启动前队列。
 
 \`\`\`javascript
-// 首次手动上报前，等待自动启动完成。
-await rum.start();
-
-rum.reportAction({ name: 'save_settings' });
-rum.reportCustomEvent({ name: 'app_ready' });
+async function verifyRum() {
+  await rum.start();
+  rum.reportCustomEvent({ name: 'integration_check' });
+  await rum.flush();
+}
+verifyRum();
 \`\`\`
 
-在业务或框架的异常处理器中调用 \`rum.reportCustomEvent({ name: 'save_failed', error })\`，其中 \`error\` 为捕获的 Error 实例。该事件可按 \`span_type=custom\` 和 \`outcome.type=error\` 查询，异常堆栈记录在 exception 事件中。
+1. **检查发送。** 找到 \`POST <上报根地址>/v1/rum\`，确认返回 2xx。展开请求体的 \`resourceSpans\`，在 Resource 属性中核对 \`service.name\`，在 Spans 中找到 \`custom.integration_check\`，记下它的 \`view.id\`。
+2. **检查入库。** 进入「数据探索 → RUM 检索」，选择当前应用和刚才的时间范围。在「Span (OT)」的 Custom 类型里找到同名事件，用 \`view.id\` 核对是否来自这次页面访问。\`flush()\` 完成只表示 SDK 已尝试导出，平台检索结果才能确认入库。
+3. **移除验证代码。** 保留实例初始化。再切换一次路由并触发一次业务请求，分别在 View 和 Resource 中查看自动采集的数据。
 
-框架接入、采样、插件和字段说明见 npm 包内的 \`skills/bk-rum-web/SKILL.md\` 及其 \`references/\` 目录。`;
+## 3. 默认采什么，数据在哪里看
+
+SDK 通过同一条 OTLP/HTTP JSON 通道发送 Span。一条会话可以包含多个页面，\`session.id\` 贯穿会话，\`view.id\` 标识一次页面访问。在原始数据中看 \`span_type\` 区分类别。
+
+| 能力 | 默认状态 | 可以回答的问题 |
+| --- | --- | --- |
+| 会话、页面（View） | 开启 | 用户访问过哪些页面？哪次路由切换慢？页面和后续事件可用 \`view.id\` 关联。 |
+| 接口、静态资源（Resource） | 开启 | 哪条 Fetch/XHR 请求慢？哪张图片加载久？通过 \`resource.type\` 区分接口与静态资源。 |
+| 用户操作（Action） | 开启 | 用户点击了哪个控件？哪些资源、异常或长任务出现在这次操作中？ |
+| 浏览器异常、白屏 | 开启 | 是否发生 JS 错误、未处理的 Promise 拒绝、资源加载错误或白屏？已捕获的业务异常见第 7 节。 |
+| Web Vitals、设备上下文 | 开启 | 用户看到内容和完成交互用了多久？可按可用的浏览器和设备信息分析，指标取决于浏览器能力。 |
+| 长任务、WebSocket、CSP 违规 | 按需开启 | \`tracking.longTask\` 观察主线程卡顿，\`tracking.websocket\` 观察连接生命周期，\`tracking.cspViolation\` 观察浏览器的安全策略违规。 |
+| 控制台错误 | 按需开启 | \`tracking.error.captureConsole\` 可采集 \`console.error\`。普通控制台日志不会因此上报。 |
+
+SDK 不读取 HTTP 请求体、响应体或 WebSocket 消息正文。需要按业务结果统计时，在业务代码已知道结果的位置记录事件。
+
+## 4. 会话、用户与 SPA 路由
+
+**登录后再绑定用户。** 用户标识可以晚于 SDK 初始化。传入允许用于监控的 ID，SDK 不会自动哈希。更新影响后续事件，登录和退出都不会主动切换会话。
+
+\`\`\`javascript
+// 登录成功后调用，传入业务侧允许上报的字符串标识
+function onLogin(monitoringUserId) {
+  rum.setUser({ id: monitoringUserId });
+}
+function onLogout() {
+  rum.setUser({ id: undefined });
+}
+\`\`\`
+
+会话连续 15 分钟没有有效用户活动，或达到 4 小时上限时过期，后台轮询不会续期。在同源且存储、Web Locks 可用时，标签页可以共享有效会话。降级到内存时，刷新后可能产生新会话。
+
+**按页面边界选择一种接法。**
+
+| 你的页面怎样切换 | 接入方式 |
+| --- | --- |
+| 普通 History 或 hash SPA | 保持默认值。逻辑路径变化时建立新 View，只改查询参数或页内锚点通常不会新建。多页应用要忽略同文档导航可设 \`tracking.view.routeMode: 'document'\`。 |
+| Vue Router 4/5 或 3 | 将现有 router 交给适配器，按成功导航与路由定义建立 View，见下方示例。Router 3 使用 \`@blueking/rum-web/vue-router3\` 的 \`vueRouter3Source\`。 |
+| React Router 或 Angular Router | React Data Router 用 \`/react-router\` 的 \`reactRouterSource(router)\`。声明式 React Router 用包根的 \`createViewSource()\` 配合 \`ReactRouterView\`。Angular 用 \`/angular-router\` 的 \`angularRouterSource(router)\`。子入口均以 \`@blueking/rum-web\` 开头。 |
+| 向导步骤、标签面板等业务页面不改变 URL | 仅在这些切换确实代表新页面时设 \`tracking.view.tracking: 'manual'\`。在首屏和每次确认切换后调用 \`rum.startView({ name: '订单详情', urlTemplate: '/orders/:id' })\`。手动事件放在首个 View 建立之后。 |
+
+例如 Vue Router 4/5 的 \`/orders/42\` 和 \`/orders/43\` 应记录两次访问，但都可按路由定义 \`/orders/:id\` 汇总。把下面的 \`view\` 合并进原实例的 \`tracking\`。使用框架路由源后，保留原有路由初始化，不要再指定 \`tracking: 'auto'\` 或从路由钩子重复调用 \`startView()\`。
+
+\`\`\`javascript
+import { vueRouterSource } from '@blueking/rum-web/vue-router';
+import router from './router';
+
+const view = { source: vueRouterSource(router) };
+\`\`\`
+
+## 5. 接口、静态资源与后端 Trace
+
+Fetch/XHR 自动生成 Resource。\`http.response.status_code\` 可区分 HTTP 状态，HTTP 4xx/5xx 会标为错误。网络失败和超时也可产生错误，主动取消有单独的 \`abort\` 结果。HTTP 200 里返回的业务错误码，需要业务侧判断。
+
+下面示例可作为原实例的 \`tracking\` 配置。健康检查无需出现在接口列表，长轮询仍然可查，但不应该让页面一直处于加载中。\`beforeSend\` 是同步钩子，返回 \`false\` 会丢弃该次请求的遥测，不会取消真实请求。
+
+\`\`\`typescript
+import type { BkRumWebTrackingConfig } from '@blueking/rum-web';
+
+const tracking: BkRumWebTrackingConfig = {
+  request: {
+    excludedUrls: [url => new URL(url).pathname === '/healthz'],
+    allowedTracingUrls: ['https://api.example.com/orders'],
+    beforeSend(event) {
+      if (event.resource.outcome.type === 'abort') return false;
+      event.attributes['biz.request_outcome'] = event.resource.outcome.type;
+    },
+  },
+  view: {
+    excludedActivityUrls: [url => new URL(url).pathname === '/notifications/poll'],
+  },
+};
+\`\`\`
+
+- **关联后端。** 默认采集耗时不会主动注入链路头。把示例地址换成自己负责且已接入 APM 的 API，匹配来源和路径范围的请求才允许注入 W3C \`traceparent\`。已有受支持的合法链路头会保留。跨域时，业务 API 还需允许 \`traceparent\` 请求头。
+- **看资源瀑布。** \`tracking.resource\` 和 \`tracking.request\` 独立控制静态资源与接口。要查看跨域资源的 DNS、连接、下载等详细阶段，需要资源服务器通过 \`Timing-Allow-Origin\` 向页面开放计时数据。没有阶段明细时先检查此响应头和浏览器是否提供 Resource Timing。
+
+## 6. 页面性能、长任务与白屏
+
+| 要观察的问题 | 用什么看 | 如何解读 |
+| --- | --- | --- |
+| 首屏何时开始或完成主要内容绘制 | TTFB、FCP、LCP | 它们描述文档导航，普通 SPA 切页不会重新产生一套首屏指标。 |
+| 这次切页何时可用 | \`view.loading_time\` | 默认根据页面活动稳定情况估算。若业务能准确判断主体可用，可在真实就绪回调里调用 \`rum.setViewLoadingTime()\`。 |
+| 用户有没有看到布局跳动、点了多久才有反馈 | CLS、INP | 按 View 观测。INP 需要真实交互和支持的浏览器，没有值时先核对这两个条件。 |
+| 业务内容何时就绪 | \`rum.addTiming('content_ready')\` | 在内容渲染就绪时调用，记录从当前 View 起点到此刻的毫秒数。可在 \`view.custom_timings.content_ready\` 查看。 |
+
+**卡顿排查。** 需要脚本归因时，可在 \`tracking\` 中设置 \`longTask: { threshold: 80, maxScripts: 5 }\`，观察 80 ms 以上的长任务。SDK 优先用 Long Animation Frames，必要时退回 Long Tasks。浏览器都不支持时不会产生该类事件。
+
+**白屏排查。** 检测根节点选主要业务内容区。如果选了包含常驻导航栏的整页容器，正文为空时仍可能被判有内容。把业务骨架屏列入等待元素，在正常空状态里提供可见内容。下例替换为应用真实的选择器后，作为 \`tracking.blankScreen\` 的值。
+
+\`\`\`javascript
+const blankScreen = {
+  rootSelector: '#order-content',
+  ignoreSelectors: ['.order-skeleton'],
+  checkDelay: 1000,
+  confirmationDelay: 200,
+  threshold: 0.8,
+};
+\`\`\`
+
+页面活动稳定后，连续两次采样的空白比例达到阈值，才会生成 \`blank_screen.detected\`（Error）。观察到内容恢复时生成 \`blank_screen.recovered\`（Custom）。加载中、无法判断和 SDK 本身未执行，都不能据此断言页面发生了白屏。
+
+## 7. 用户操作、业务耗时与异常
+
+**给关键按钮一个稳定名称。** 点击默认可以从安全的可访问名称或 DOM 文本取名。优先为关键控件添加固定标签。若只允许显式命名，可设 \`tracking.action.nameCollection: 'explicit'\`，没有标签时回退到元素名。不要在名称中拼用户名、订单号或表单值。
+
+\`\`\`html
+<button data-bk-action-name="submit_order">提交订单</button>
+\`\`\`
+
+**记录一次业务结果。** 自动点击可关联当时的请求和错误。\`rum.reportAction({ name: 'confirm_payment' })\` 适合补充有业务含义的瞬时动作，它不会等待后续请求。已有自动点击的按钮仅需命名时，使用上面的 HTML 即可。
+
+业务步骤的独立耗时可自己计时。下面的函数接收应用已有的导出操作，成功时记录毫秒数，失败时保留原有错误处理流程。在平台的 Custom 中查 \`custom.export_finished\`，耗时在 \`biz.duration_ms\` 属性里。
+
+\`\`\`javascript
+async function measureExport(exportFile) {
+  const start = performance.now();
+  const result = await exportFile();
+  rum.reportCustomEvent({
+    name: 'export_finished',
+    attributes: { 'biz.duration_ms': Math.round(performance.now() - start) },
+  });
+  return result;
+}
+\`\`\`
+
+**将已处理的异常放进 Error。** 在已有的 catch、Vue 异常处理器或 React Error Boundary 里调用 \`reportError\`。例如下面的处理函数可把失败归到导出场景，平台中查看 \`error.source=custom\` 及 \`exception\` 事件的消息和可用堆栈。
+
+\`\`\`javascript
+function reportExportFailure(error) {
+  rum.reportError(error, {
+    attributes: { 'biz.scene': 'file_export' },
+    fingerprint: 'export_failed',
+  });
+}
+\`\`\`
+
+\`reportCustomEvent({ name, error })\` 仍归为 Custom。同一故障选一个上报入口，以免既手动报告又被未处理异常监听器重复记录。自动错误、手动错误和启用的 \`console.error\` 共用每实例每分钟的错误额度，默认 100 条，可用 \`tracking.error.maxPerMinute\` 调整。超出部分以 \`custom.error_suppressed\` 汇总。
+
+## 8. 会话采样、批量发送与生命周期
+
+- **控制流量。** \`session.sampleRate\` 取 0～1，默认 1。\`0.1\` 表示约选取 10% 的会话，同一会话的页面、接口、异常和手动事件共用采样决定。联调先设为 1，上线前依据访问量和接收端容量选择比例。
+- **控制批量发送。** \`transport.processor\` 默认 \`'batch'\`。可通过 \`transport.batch.scheduledDelayMillis\` 调整批量发送间隔，通过 \`maxQueueSize\` 和 \`maxExportBatchSize\` 调整队列与单批上限。仅在本地排障需要逐条观察时用 \`'simple'\`。
+- **理解丢数边界。** \`transport.timeoutMillis\` 限制一次导出及其重试的总时间。429、502、503、504 和部分网络错误会有限重试。队列满时可能丢数，页面关闭时尽力发送，无离线持久队列。不要依靠它记账或确认交易成功。
+
+| 什么时候调用 | API 与行为 |
+| --- | --- |
+| 自己控制启动时刻，或注册扩展 | 构造时设 \`autoStart: false\`，需要时先 \`rum.use(plugin)\` 或 \`rum.useInstrumentation(instrumentation)\`，然后 \`await rum.start()\`。避免再注册一套采集相同 Fetch/XHR 的 instrumentation。 |
+| 联调，或重要跳转前尝试发送 | \`await rum.flush()\` 刷新已采集的数据。正常页面由 SDK 批量发送，无需给每个点击加 flush。 |
+| 用户改变授权 | 用 \`await rum.setTrackingConsent('granted')\` 或 \`'not-granted'\` 更改状态。撤销后停止记录新事件，此前采集的数据仍可能发送。 |
+| 应用完全卸载 | \`await rum.shutdown()\` 移除监听并关闭实例。关闭后的实例不能重新启动，普通 SPA 切页无需调用。 |
+
+## 9. 用户授权、URL 脱敏与发送前过滤
+
+如果必须等用户同意才采集，初始化时设 \`privacy.trackingConsent: 'not-granted'\`，在同意回调里授权。若要求同意前连设备信息也不能读取，请等到同意后再创建实例。
+
+| 要处理的数据 | 配置位置 | 容易忽略的地方 |
+| --- | --- | --- |
+| URL 中的敏感值 | \`privacy.redactUrl\` | 默认去掉用户名、密码、查询串和片段，保留路径。自定义函数会替换默认实现，需保留这些清洗步骤。 |
+| 路由或接口的聚合维度 | \`tracking.view.getUrlTemplate\`、\`tracking.request.getUrlTemplate\` | 路径模板决定如何归组。原始 URL、页面名称和模板都应检查，尤其是将凭据放在路径里的分享页。 |
+| 业务属性和异常文本 | \`privacy.redactAttributes\` | 可清洗 Span、Event、Link 的属性和错误状态消息。函数可能被多次调用，应对同一输入产生稳定结果。不要把原始错误对象、输入框内容或响应体塞进属性。 |
+| 不希望导出的整条记录 | \`tracking.beforeSend\` | 同步返回 \`false\` 丢弃该 Span。如果只想处理接口结果，用第 5 节的请求级钩子。 |
+
+例如仅屏蔽内部自检事件，不影响其余业务事件。在原实例的 \`tracking\` 中配置此钩子。
+
+\`\`\`typescript
+import type { BkRumWebTrackingConfig } from '@blueking/rum-web';
+
+const filterSelfCheck: BkRumWebTrackingConfig = {
+  beforeSend(event) {
+    if (event.name === 'custom.internal_self_check') return false;
+  },
+};
+\`\`\`
+
+## 10. 一份可改用的生产配置
+
+下面是一套 **History 路由订单应用** 的完整入口示例。它把分享页凭据和订单 ID 从 URL 与分组路径中移除，只向订单 API 传播链路头，保留轮询请求的耗时供排查。首次联调保留全量采样。上线前换成真实应用参数，核对所有敏感路由、字段和选择器，再按容量调整采样。这份配置用于替换第 1 节的初始化。
+
+\`\`\`javascript
+import { BkRumWeb } from '@blueking/rum-web';
+
+function pageTemplate(rawUrl) {
+  const path = new URL(rawUrl, location.href).pathname;
+  if (path.startsWith('/share/')) return '/share/:token';
+  if (path.startsWith('/orders/')) return '/orders/:id';
+  // 其他路径交给 SDK 的默认分组规则。
+  return undefined;
+}
+
+export const rum = new BkRumWeb({
+  application: {
+    name: 'YOUR_APP_NAME',
+    environment: 'production',
+    version: '1.0.0',
+  },
+  transport: {
+    endpoint: 'https://collector.example.com',
+    token: 'YOUR_RUM_WRITE_TOKEN',
+    processor: 'batch',
+  },
+  session: { sampleRate: 1 },
+  tracking: {
+    view: {
+      routeMode: 'history',
+      getUrlTemplate: pageTemplate,
+      excludedActivityUrls: [url => new URL(url).pathname === '/notifications/poll'],
+    },
+    request: {
+      getUrlTemplate: pageTemplate,
+      allowedTracingUrls: ['https://api.example.com/orders'],
+    },
+    action: { nameCollection: 'explicit' },
+    blankScreen: { rootSelector: '#order-content', ignoreSelectors: ['.order-skeleton'] },
+  },
+  privacy: {
+    redactUrl(rawUrl) {
+      if (!rawUrl) return '';
+      try {
+        const url = new URL(rawUrl, location.href);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+        return url.origin + (pageTemplate(url.href) ?? url.pathname);
+      } catch {
+        return '';
+      }
+    },
+    redactAttributes(attributes) {
+      const clean = { ...attributes };
+      delete clean['biz.email'];
+      return clean;
+    },
+  },
+});
+\`\`\`
+
+\`redactAttributes\` 在这里仅演示移除一个已知的业务字段。如果异常消息、堆栈或点击标签可能包含个人信息，还需针对实际内容配置规则。先在测试环境查看一条真实形状的请求体，再扩大采样。
+
+## 11. 配置速查与常见故障
+
+| 常用配置 | 0.1.6 默认值与调整时机 |
+| --- | --- |
+| \`application.name\`、\`transport.endpoint\` | 两项必填。\`application.environment\` 默认 \`production\`，\`application.version\` 由业务发布流程提供。 |
+| \`context.user.id\`、\`context.attributes\` | 默认不提供业务用户和自定义属性。可通过 \`page\`、\`error\`、\`custom\` 函数给相应事件添加稳定维度，例如发布渠道。只给当前页面添加属性可用 \`rum.setViewContextProperty('biz.page_kind', 'order_detail')\`。 |
+| \`session.sampleRate\`、\`tracking.view.routeMode\` | 采样率默认 \`1\`，路由识别默认 \`'auto'\`。前者决定哪些会话可导出，后者影响自动 View 的划分。 |
+| \`tracking.request.allowedTracingUrls\` | 默认不主动传播链路头。用可信任的 API 来源和路径限定范围，独立于接口采集开关。 |
+| \`tracking.blankScreen\`、\`tracking.longTask\` | 白屏默认检测 \`body\`，按业务实际内容区调整。长任务默认关闭，开启后默认阈值 50 ms。 |
+| \`transport.batch\` | 默认内存队列 2048 条，单批最多 512 条，调度间隔 5000 ms。批满或主动 flush 可以提早发送。 |
+| \`privacy.trackingConsent\`、\`privacy.redactAttributes\` | 授权状态默认 \`'granted'\`，业务属性默认原样保留。有授权或脱敏要求时显式配置。 |
+| \`enabled\`、\`autoStart\`、\`debug\` | 依次默认为 \`true\`、\`true\`、\`false\`。临时打开 \`debug\` 可观察 SDK 诊断信息，注意控制台可见的数据。 |
+| \`extensions.plugins\`、\`extensions.instrumentations\` | 默认无业务扩展。分别注册自定义 RUM 插件、标准 OpenTelemetry instrumentation。 |
+
+| 现象 | 排查顺序 |
+| --- | --- |
+| Network 中没有 POST | 确认前台页面执行了初始化，\`enabled\` 已开启、授权已授予且会话采样率为 1。按第 2 节发送事件并 flush。手动 View 模式要先建立页面。 |
+| Collector 只有失败的 OPTIONS | 在接收端允许页面的 Origin、POST，以及 \`Content-Type\`、\`Authorization\` 请求头。只对白名单业务 API 传播的 \`traceparent\` 要在对应 API 的跨域配置里放行。 |
+| 请求返回 401、403 或 404 | 前两种先查应用和环境是否匹配 Token，确认没有手工重复拼接 Bearer。404 先查网关前缀和是否写成 \`/v1/rum/v1/rum\`。 |
+| POST 返回 2xx，平台查不到 | 先核对请求体内的 \`service.name\` 和事件名，再核对平台所选应用、时间范围及 Span 类型。仍查不到时向管理员提供操作时间与 \`view.id\`，不要附带 Token。 |
+| 页面或请求被记录两次 | 核对 npm 与 CDN 是否同时初始化、子应用是否重复创建实例、框架路由源是否与手动 \`startView()\` 混用。 |
+| 有接口耗时却没有后端 Trace，或瀑布缺少阶段明细 | 前者看业务 API 白名单、链路头和后端 APM，后者看浏览器计时能力与资源服务器的 \`Timing-Allow-Origin\`。 |
+| 看到 Custom 却找不到 Error | 检查业务是否只调用了 \`reportCustomEvent\`。需要 Error 类型时，在负责处理异常的位置调用 \`reportError\`。 |
+
+更多参数与框架示例随 npm 包发布。打开 \`skills/bk-rum-web/SKILL.md\` 可按主题找到同版本的配置、路由、隐私、字段字典和排障说明。`;
 
 export const AEGIS_MD = `# @tencent/aegis-web-sdk-v2
 

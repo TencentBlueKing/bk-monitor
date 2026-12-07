@@ -77,6 +77,14 @@ export default class MonitorRetrieve extends tsc<void> {
   /** APM 日志 Vue 实例本地引用，避免被嵌套 monitor-trace-log 覆盖 window.mainComponent 后丢失 */
   apmLogInstance: any = null;
   private unwatchLogProps?: () => void;
+  currentIndexSetInfo = {
+    bizId: 0,
+    indexSetId: 0,
+  };
+
+  get isCurrentIndexSetChanged() {
+    return this.currentIndexSetInfo.bizId !== 0 && this.currentIndexSetInfo.indexSetId !== 0;
+  }
 
   async created() {
     initWindowState();
@@ -126,6 +134,14 @@ export default class MonitorRetrieve extends tsc<void> {
     }
   }
 
+  // 处理索引集变化，跨业务的时候需要根据实际的业务id来跳转
+  handleIndexSetChange(bizId: number, indexSetId: number) {
+    this.currentIndexSetInfo = {
+      bizId,
+      indexSetId,
+    };
+  }
+
   async init() {
     this.loading = true;
     const data = await this.getServiceLogInfo();
@@ -155,6 +171,7 @@ export default class MonitorRetrieve extends tsc<void> {
               refreshImmediate: this.refreshImmediate,
               handleChartDataZoom: this.handleChartDataZoom,
               handleRelatedTraceClick: this.handleRelatedTraceClick,
+              handleIndexSetChange: this.handleIndexSetChange,
             },
           }),
       });
@@ -245,7 +262,9 @@ export default class MonitorRetrieve extends tsc<void> {
       if (unionList) {
         url = `${window.bk_log_search_url}#/retrieve?bizId=${window.bk_biz_id}&search_mode=${search_mode}&keyword=${keyword}&start_time=${startMs}&end_time=${endMs}&addition=${addition || ''}&unionList=${unionList}`;
       } else {
-        url = `${window.bk_log_search_url}#/retrieve/${indexId}?bizId=${window.bk_biz_id}&search_mode=${search_mode}&keyword=${keyword}&start_time=${startMs}&end_time=${endMs}&addition=${addition || ''}`;
+        const validIndexId = this.isCurrentIndexSetChanged ? this.currentIndexSetInfo.indexSetId : indexId;
+        const validBizId = this.isCurrentIndexSetChanged ? this.currentIndexSetInfo.bizId : window.bk_biz_id;
+        url = `${window.bk_log_search_url}#/retrieve/${validIndexId}?bizId=${validBizId}&search_mode=${search_mode}&keyword=${keyword}&start_time=${startMs}&end_time=${endMs}&addition=${addition || ''}`;
       }
       window.open(url, '_blank');
     }

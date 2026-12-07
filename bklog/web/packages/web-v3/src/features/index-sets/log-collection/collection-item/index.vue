@@ -1331,7 +1331,8 @@ import { ServicesInstance } from '@/platform/services';
       @include clearfix;
 
       .t-button {
-        width: 120px;
+        width: auto;
+        min-width: 0;
       }
     }
 
@@ -1343,11 +1344,11 @@ import { ServicesInstance } from '@/platform/services';
       overflow: visible;
 
       .text-disabled {
-        color: #c4c6cc;
+        color: var(--bk-text-disabled);
       }
 
       .text-active {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
       }
 
@@ -1385,8 +1386,8 @@ import { ServicesInstance } from '@/platform/services';
       margin-left: 4px;
       font-size: 10px;
       line-height: 17px;
-      color: #fff;
-      background: #979ba5;
+      color: var(--bk-text-reverse);
+      background: var(--bk-text-caption);
       border-radius: 2px;
     }
 
@@ -1451,7 +1452,7 @@ import { ServicesInstance } from '@/platform/services';
 
     &::before {
       /* stylelint-disable-next-line declaration-no-important */
-      background: #fff !important;
+      background: var(--bklog-surface) !important;
     }
   }
 
@@ -1470,7 +1471,7 @@ import { ServicesInstance } from '@/platform/services';
       cursor: pointer;
 
       &:hover {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         background-color: #eaf3ff;
       }
     }
@@ -1479,12 +1480,12 @@ import { ServicesInstance } from '@/platform/services';
       display: inline-block;
       width: 100%;
       height: 100%;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     /* stylelint-disable-next-line no-descending-specificity */
     .text-disabled {
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
 
       &:hover {
         cursor: not-allowed;

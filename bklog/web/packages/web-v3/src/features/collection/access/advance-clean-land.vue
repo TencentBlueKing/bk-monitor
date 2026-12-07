@@ -122,12 +122,12 @@ import { ServicesInstance } from '@/platform/services';
     height: 100%;
     padding-top: 210px;
     text-align: center;
-    background: #fff;
-    border: 1px solid #dcdee5;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-strong);
 
     .icon-shijian {
       font-size: 64px;
-      color: #c4c6cc;
+      color: var(--bk-text-disabled);
     }
 
     .title {
@@ -139,13 +139,13 @@ import { ServicesInstance } from '@/platform/services';
     .remark {
       margin-top: 10px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .refresh-button {
       margin: 18px 0 20px;
       font-size: 12px;
-      color: #3a84ff;
+      color: var(--bklog-brand-primary);
       cursor: pointer;
     }
   }

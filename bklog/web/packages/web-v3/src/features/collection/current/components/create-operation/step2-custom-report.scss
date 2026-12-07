@@ -33,6 +33,23 @@
   .classify-btns {
     padding-left: 16px;
   }
+  // Same leftover as .base-info + .help-panel-box (650px), so 字段设置 / 上报链路 match 基本信息.
+  .align-help-col {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+
+    > :first-child {
+      width: 100%;
+      min-width: 0;
+    }
+
+    &::after {
+      content: '';
+      width: 650px;
+      flex-shrink: 1;
+    }
+  }
   .field-setting-box {
     width: 100%;
     .field-setting-alert {
@@ -41,15 +58,15 @@
       border: 1px solid #f9d090;
       border-radius: 2px;
       margin-bottom: 16px;
-      color: #4d4f56;
+      color: var(--bk-text-body);
+    }
+    .select-sort,
+    .drag-tag-box,
+    .tag-select-add {
+      width: 100%;
     }
     .select-sort {
-      width: calc(45% - 100px);
       margin-bottom: 5px;
     }
-  }
-  .link-config {
-    width: 45%;
-    min-width: 680px;
   }
 }

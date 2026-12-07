@@ -6,26 +6,27 @@
 
   .add-collection-title {
     width: 100%;
-    padding-top: 18px;
+    padding-top: 0;
+    margin-bottom: var(--bklog-space-24);
     font-size: 14px;
     font-weight: 600;
-    color: #63656e;
+    color: var(--bk-text-strong);
   }
 
   .king-form {
-    padding: 16px 36px 36px;
+    padding: var(--bklog-space-24) calc(var(--bklog-space-32) + var(--bklog-space-8));
 
     .form-flex-container {
       display: flex;
       align-items: center;
       // height: 32px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
 
       .icon-info {
         margin: 0 8px 0 24px;
         font-size: 14px;
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
       }
     }
 
@@ -68,7 +69,7 @@
       transition: all 0.2s;
 
       &:hover {
-        color: #fff;
+        color: var(--bk-text-reverse);
         background: #fbb8ac;
         transition: all 0.2s;
       }
@@ -77,11 +78,13 @@
     .form-item-container {
       // border: 1px solid red;
       @include flex-justify(space-between);
+      margin-bottom: var(--bklog-space-24);
 
       .t-form__item {
         position: relative;
         width: 48%;
-        margin-top: 18px;
+        margin-top: 0;
+        margin-bottom: 0;
       }
 
       .t-input-number {
@@ -95,7 +98,7 @@
       .form-item-label {
         margin-bottom: 8px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--bk-text-body);
 
         @include flex-align;
       }
@@ -194,7 +197,7 @@
     align-items: center;
     margin-top: 10px;
     font-size: 14px;
-    color: #63656e;
+    color: var(--bk-text-body);
 
     .success-text .bk-icon {
       margin: 0 6px 0 10px;
@@ -210,7 +213,7 @@
   .connect-message {
     font-size: 14px;
     line-height: 18px;
-    color: #63656e;
+    color: var(--bk-text-body);
   }
 
   .flex-space {
@@ -248,9 +251,9 @@
       min-width: 48px;
       padding: 0 4px;
       font-size: 12px;
-      color: #63656e;
+      color: var(--bk-text-body);
       background: #fafbfd;
-      border: 1px solid #c4c6cc;
+      border: 1px solid var(--bk-border-form);
       border-radius: 2px 0 0 2px;
       transform: translateX(1px);
 
@@ -266,9 +269,12 @@
 .bklog-cluster-drawer .t-drawer__footer {
   display: flex;
   flex-shrink: 0;
-  gap: 10px;
-  padding: 8px 20px;
-  background: var(--bklog-standard-control-surface-disabled, #fafbfd);
+  align-items: center;
+  gap: var(--bklog-space-8);
+  height: 48px;
+  padding: 0 calc(var(--bklog-space-32) + var(--bklog-space-8));
+  background: var(--bklog-surface);
+  border-top: 1px solid var(--bk-border-strong);
 
   > .t-button + .t-button {
     margin-left: 0;

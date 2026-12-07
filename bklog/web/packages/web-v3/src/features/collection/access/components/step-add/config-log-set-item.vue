@@ -770,7 +770,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       @include flex-align;
 
       .list-title-btn {
-        color: #3a84ff;
+        color: var(--bklog-brand-primary);
         cursor: pointer;
 
         @include flex-align;
@@ -791,11 +791,11 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 
       .black-title-tips {
         margin-left: 14px;
-        color: #63656e;
+        color: var(--bk-text-body);
 
         .icon-info-circle {
           font-size: 16px;
-          color: #979ba5;
+          color: var(--bk-text-caption);
         }
       }
     }

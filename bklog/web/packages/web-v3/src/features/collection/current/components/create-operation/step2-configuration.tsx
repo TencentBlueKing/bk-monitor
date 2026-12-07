@@ -1080,7 +1080,7 @@ export default defineComponent({
             </div>
             <div class='label-form-box'>
               <span class='label-title no-require'>{t('设备元数据')}</span>
-              <div class='form-box mt-5'>{renderDeviceMetadata()}</div>
+              <div class='form-box'>{renderDeviceMetadata()}</div>
             </div>
           </div>
         )}

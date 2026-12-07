@@ -637,6 +637,8 @@ export default defineComponent({
       {
         title: t('模板名称 / 描述'),
         colKey: 'name',
+        fixed: 'left',
+        width: 200,
         minWidth: 200,
         cell: (_h: unknown, { row }: { row: CleanTemplateItem }) => renderName(row),
       },
@@ -699,6 +701,7 @@ export default defineComponent({
         title: t('操作'),
         colKey: 'operation',
         width: 180,
+        fixed: 'right',
         cell: (_h: unknown, { row }: { row: CleanTemplateItem }) => (
           <div class='template-operations'>
             <TButton

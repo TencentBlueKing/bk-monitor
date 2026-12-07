@@ -85,6 +85,13 @@ test('SDK disabled or missing endpoint installs no integration', t => {
   assert.equal(h.calls.updates.length, 0);
 });
 
+test('PC bootstrap supplies the deployment version before the SDK starts', t => {
+  const { pcBuildVariates } = require('../webpack/utils');
+  assert.match(pcBuildVariates, /window\.footer_version\s*=\s*[^\n]*\bFOOTER_VERSION\b/);
+  const h = harness(t);
+  assert.equal(h.instance.config.resourceAttributes['service.version'], h.owner.footer_version);
+});
+
 test('all requested collectors are enabled and tracing retains the actual API path', t => {
   const h = harness(t, { apiBaseUrl: 'https://api.example.com/monitor/' });
   const { tracking, view, transport, user } = h.instance.config;
@@ -96,6 +103,7 @@ test('all requested collectors are enabled and tracing retains the actual API pa
   assert.equal(tracking.websocket, true);
   assert.equal(tracking.device, undefined);
   assert.equal(tracking.longTask, true);
+  assert.equal(tracking.blankScreen.rootSelector, '.bk-monitor .page-container');
   const allows = tracking.request.allowedTracingUrls;
   assert.equal(allows('/local-api'), true);
   assert.equal(allows('https://api.example.com/monitor'), true);
@@ -126,15 +134,17 @@ test('hash views use the matched route template for each supplied URL', t => {
   assert.equal(getRequestUrlTemplate('/api/users/123'), '/api/users/:id');
 });
 
-test('URL redaction keeps route paths and removes credentials, queries and anchors', t => {
+test('URL redaction keeps hash route queries and removes credentials, outer queries and anchors', t => {
   const h = harness(t);
   const redact = h.instance.config.hooks.redactUrl;
   assert.equal(
     redact('https://user:pass@monitor.example.com/app/?external=value#/trace/rum?internal=value#anchor'),
-    'https://monitor.example.com/app/#/trace/rum'
+    'https://monitor.example.com/app/#/trace/rum?internal=value'
   );
   assert.equal(redact('/share/example?key=value#section'), 'https://monitor.example.com/share/***');
-  assert.equal(redact('/app/#/share/example?key=value'), 'https://monitor.example.com/app/#/share/***');
+  assert.equal(redact('/app/#/share/example?key=value'), 'https://monitor.example.com/app/#/share/***?key=value');
+  const query = '?tag=a+b&tag=a%20b&empty=&encoded=%23%2F%3F%26&next=/details?q=1';
+  assert.equal(redact(`/app/#!/trace/rum${query}#section`), `https://monitor.example.com/app/#!/trace/rum${query}`);
   assert.equal(redact('/app/#!/trace/rum#anchor'), 'https://monitor.example.com/app/#!/trace/rum');
   assert.equal(redact('wss://socket.example.com/ws?key=value'), 'wss://socket.example.com/ws');
   assert.equal(redact(''), '');
