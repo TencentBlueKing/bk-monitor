@@ -48,6 +48,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.api.exception import DataAPIException
 from apps.constants import RemoteStorageType
+from apps.exceptions import ApiRequestError
 from apps.utils.cos import QcloudCos
 from apps.iam import ActionEnum
 from apps.iam.handlers.drf import ViewBusinessPermission
@@ -931,6 +932,61 @@ class PartRunnerTests(TestCase):
         part.refresh_from_db()
         self.assertEqual(part.error_code, ExportErrorCode.UNIFY_QUERY_FAILED)
         self.assertEqual(part.status, ExportPartStatus.WAITING)
+
+    def run_part_with_api_error(self, error):
+        job = create_job(status=ExportJobStatus.RUNNING, end_time=1000)
+        part = ExportPart.objects.create(
+            job=job,
+            part_no=1,
+            start_time=0,
+            end_time=1000,
+            status=ExportPartStatus.DISPATCHED,
+            task_id="task-1",
+        )
+        with (
+            patch("apps.log_search.export.worker.build_storage"),
+            patch("apps.log_search.export.worker.build_handler", return_value=FakeHandler()),
+            patch("apps.log_unifyquery.handler.base.UnifyQueryApi") as api,
+        ):
+            api.query_ts_raw_with_scroll.side_effect = error
+            run_part(part.pk, "task-1")
+            call_count = api.query_ts_raw_with_scroll.call_count
+
+        part.refresh_from_db()
+        return part, call_count
+
+    def test_unify_query_api_error_keeps_trace_and_retries(self):
+        for http_status in (400, 500):
+            with self.subTest(http_status=http_status):
+                error = ApiRequestError(f"[UNIFYQUERY-API][{http_status}] unify query error", f"req-{http_status}")
+                error.http_status = http_status
+                error.request_id = f"req-{http_status}"
+
+                with patch("apps.log_search.export.worker.logger") as worker_logger:
+                    part, call_count = self.run_part_with_api_error(error)
+
+                self.assertEqual(call_count, 1)
+                self.assertEqual(part.status, ExportPartStatus.WAITING)
+                self.assertEqual(part.error_code, ExportErrorCode.UNIFY_QUERY_FAILED)
+                self.assertEqual(
+                    part.error_detail,
+                    f"ApiRequestError http_status={http_status} request_id=req-{http_status} code=3600015",
+                )
+                log_args = worker_logger.error.call_args.args
+                self.assertEqual(
+                    log_args[0],
+                    "[run_part] part=%s api error code=%s http_status=%s request_id=%s upstream_code=%s detail=%s",
+                )
+                self.assertEqual(
+                    log_args[2:],
+                    (
+                        ExportErrorCode.UNIFY_QUERY_FAILED,
+                        http_status,
+                        f"req-{http_status}",
+                        "3600015",
+                        f"[3600015] [UNIFYQUERY-API][{http_status}] unify query error",
+                    ),
+                )
 
     @override_settings(ASYNC_EXPORT_PART_FETCH_TIMEOUT=10)
     def test_write_rows_uses_the_fetch_budget(self):
