@@ -1633,8 +1633,6 @@ Action 的状态徽标读取当前 Span 的 `status.code`。取值为 `0`（未�
 
 ##### 7）View
 
-概览中的 `start_time` 为 Unix 微秒时间戳，`display.view.duration` 为停留时长（毫秒）。
-
 ```json
 {
   "span_id": "34e3b6ff1943346c",
@@ -1850,7 +1848,7 @@ POST /rum/search/timeline/
 
 | 参数名称       | 类型             | 描述                                                                                                                    |
 | ---------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| start_time | Number | Unix 毫秒时间戳。`session_id` 查询返回会话开始时间，`view_id` 查询返回 View 开始时间 |
+| start_time | Number | 会话或 View 的开始时间，Unix 毫秒级时间戳 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
 | status | String | 会话或 View 的状态，见下表 |
@@ -1911,10 +1909,6 @@ POST /rum/search/timeline/
         }
       },
       "span_id": "34e3b6ff1943346c",
-      "overview": {
-        "title": "view-001",
-        "items": [{"field_name": "start_time", "value": 1788451565200000}]
-      },
       "sections": [
         {
           "key": "key_info",
@@ -2103,19 +2097,12 @@ POST /rum/search/timeline/
 
 路径以 `$.` 开头时相对响应根，其余路径相对 `records[]` 中 `span_id` 匹配的记录，`sections.<key>` 表示 `key` 为 `<key>` 的区块。`origin_data.attributes` 中的键可包含点号。
 
-**View 开始时间**
-
-| 查询参数 | View 开始时间 | 单位 |
-| --- | --- | --- |
-| `view_id` | `$.start_time` | 毫秒 |
-| `session_id` | 对应 View 记录的 `overview.items` 中，`field_name` 为 `start_time` 的 `value` | 微秒 |
-
 - View 节点
 
 | 展示项 | 字段 | 说明 |
 |--------|------|------|
 | 标题 | `origin_data.span_name` | -- |
-| 时间 | View 开始时间 | 展示为 `HH:mm:ss` |
+| View 开始时间 | 按 `view_id` 查询取 `$.start_time`（毫秒）<br />按 `session_id` 查询取当前 View 的 `overview.items` 中 `field_name=start_time` 的 `value`（微秒） | 展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.display.view.duration` | 毫秒 |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
