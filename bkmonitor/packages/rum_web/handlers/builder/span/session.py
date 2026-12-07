@@ -62,16 +62,18 @@ class SessionSpanBuilder(SpanBuilder):
 
         flat["start_time"], flat["end_time"] = session_time_range(sessions)
 
+        seen_view_ids: set[str] = set()
         ordered_views = sorted(
             (view for view in views if get_safe_number(view.get("start_time"), None) is not None),
-            key=cls._view_start_time,
+            key=lambda view: get_safe_number(view["start_time"]),
         )
         if ordered_views:
             flat["enter_url_template"] = ordered_views[0].get("attributes.view.url_template")
-            flat["exit_url_template"] = ordered_views[-1].get("attributes.view.url_template")
+        for view in ordered_views:
+            view_id = view.get("attributes.view.id")
+            if isinstance(view_id, str) and view_id:
+                if view_id in seen_view_ids:
+                    continue
+                seen_view_ids.add(view_id)
+            flat["exit_url_template"] = view.get("attributes.view.url_template")
         return flat
-
-    @staticmethod
-    def _view_start_time(view: dict[str, Any]) -> int | float:
-        started_at: int | float | None = get_safe_number(view.get("attributes.view.started_at"), None)
-        return started_at * 1000 if started_at is not None else get_safe_number(view.get("start_time"))

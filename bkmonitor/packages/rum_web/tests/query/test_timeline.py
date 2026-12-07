@@ -43,12 +43,12 @@ def _span(span_id, span_type, start_time=1_000_000, view_id="view-1", attrs=None
     }
 
 
-def _view(span_id="view-span-1", view_id="view-1", started_at=1000, version=1, **root):
+def _view(span_id="view-span-1", view_id="view-1", version=1, **root):
     return _span(
         span_id,
         "view",
         view_id=view_id,
-        attrs={"view.started_at": started_at, "view.version": version, "view.phase": "start"},
+        attrs={"view.version": version, "view.phase": "start"},
         **root,
     )
 
@@ -128,7 +128,7 @@ class TestTimelineResource:
 class TestTimelineBuilder:
     def test_sorts_views_and_children_with_action_affinity(self):
         spans = [
-            _view("view-span-2", "view-2", started_at=2000, start_time=10),
+            _view("view-span-2", "view-2", start_time=2_000_000),
             _span("cross-view", "resource", 2_010_000, "view-2", {"action.ids": ["action-1"]}),
             _span("cross-view-legacy", "resource", 2_020_000, "view-2", {"action.id": "action-1"}),
             _span("resource-2", "resource", 1_040_000, attrs={"action.ids": ["action-1", "action-2"]}),
@@ -139,7 +139,7 @@ class TestTimelineBuilder:
             _span("error", "error", 1_050_000, attrs={"action.ids": ["action-1"]}),
             _span("custom", "custom", 1_060_000),
             _span("websocket", "websocket", 1_070_000),
-            _view(start_time=3_000_000),
+            _view(start_time=1_000_000),
         ]
 
         result = build_timeline(spans)
@@ -208,9 +208,9 @@ class TestTimelineBuilder:
 
     def test_sorts_by_earliest_snapshot_start_and_keeps_lowest_version_node(self):
         spans = [
-            _view("other-view", "view-2", started_at=1000),
-            _view("view-update", started_at=500, version=2),
-            _view("view-first", started_at=2000, version=1),
+            _view("other-view", "view-2", start_time=1000),
+            _view("view-update", start_time=500, version=2),
+            _view("view-first", start_time=2000, version=1),
         ]
 
         result = build_timeline(spans)
@@ -235,9 +235,9 @@ class TestTimelineBuilder:
         self, first_start, latest_start, expected_order
     ):
         spans = [
-            _view("view-first", started_at=first_start, version=1),
-            _view("view-update", started_at=latest_start, version=2),
-            _view("other-view", "view-2", started_at=1000),
+            _view("view-first", start_time=first_start, version=1),
+            _view("view-update", start_time=latest_start, version=2),
+            _view("other-view", "view-2", start_time=1000),
         ]
 
         result = build_timeline(spans)
@@ -397,17 +397,12 @@ class TestTimelineHandler:
         assert [call.kwargs["offset"] for call in query.call_args_list] == [0, 0]
 
     @pytest.mark.parametrize("ended", [False, True])
-    @pytest.mark.parametrize(
-        "started_at",
-        [(1234, 1234, 1234), (1400, 1234, 1500), (None, 1234, "nan")],
-        ids=["same-start", "middle-is-earliest", "only-middle-is-valid"],
-    )
-    def test_single_view_uses_navigation_start_and_end_snapshot(self, mocker, ended, started_at):
+    def test_single_view_uses_snapshot_start_and_end(self, mocker, ended):
         handler = _handler()
         mocker.patch("rum_web.handlers.builder.timeline.time.time", return_value=2)
-        first = _view(started_at=started_at[0], start_time=1_500_000)
-        middle = _view("middle", started_at=started_at[1], version=2, start_time=1_650_000)
-        latest = _view("latest", started_at=started_at[2], version=3, start_time=1_800_000, end_time=1_800_000)
+        first = _view(start_time=1_234_000)
+        middle = _view("middle", version=2, start_time=1_650_000)
+        latest = _view("latest", version=3, start_time=1_800_000)
         latest["attributes"]["view.phase"] = "end" if ended else "update"
         query = mocker.patch.object(handler.query, "query_list", return_value=[first, middle, latest])
 
@@ -430,27 +425,17 @@ class TestTimelineHandler:
         with pytest.raises(ValidationError, match="记录不存在"):
             handler.timeline(**scope)
 
-    @pytest.mark.parametrize(
-        "started_at,expected_start",
-        [
-            (None, 1_000_000),
-            (0, 0),
-            ("invalid", 1_000_000),
-            ("nan", 1_000_000),
-            (float("inf"), 1_000_000),
-        ],
-    )
-    def test_missing_or_invalid_navigation_time_falls_back_to_span(self, mocker, started_at, expected_start):
+    def test_partial_view_history_excludes_earlier_member_from_start(self, mocker):
         handler = _handler()
-        mocker.patch("rum_web.handlers.builder.timeline.time.time", return_value=2)
-        view = _view(started_at=started_at, end_time=2_000_000)
+        view = _view(start_time=1_500_000, end_time=1_500_000)
         view["attributes"]["view.phase"] = "end"
-        mocker.patch.object(handler.query, "query_list", return_value=[view])
+        member = _span("resource", "resource", start_time=1_000_000)
+        mocker.patch.object(handler.query, "query_list", return_value=[member, view])
 
         result = handler.timeline(view_id="view-1")
 
-        assert result["start_time"] == expected_start / 1000
-        assert result["end_time"] == 2000
+        assert result["start_time"] == result["end_time"] == 1500
+        assert result["status"] == "ended"
 
 
 class TestTimelineSummary:
