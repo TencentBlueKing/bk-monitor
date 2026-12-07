@@ -1444,7 +1444,21 @@ class CollectorViewSet(ModelViewSet):
             return Response(data)
         for key in ["need_assessment", "assessment_config"]:
             data.pop(key, None)
-        result = etl_handler.update_or_create(**data)
+        storage_only = data.pop("storage_only", False)
+        if storage_only:
+            if not hasattr(etl_handler, "patch_update"):
+                raise ValidationError(_("当前数据处理引擎不支持仅更新存储配置"))
+            result = etl_handler.patch_update(
+                storage_cluster_id=data["storage_cluster_id"],
+                retention=data["retention"],
+                allocation_min_days=data["allocation_min_days"],
+                storage_replies=data["storage_replies"],
+                es_shards=data["es_shards"],
+                sync_result_table=data.get("sync_result_table", False),
+                labels=labels,
+            )
+        else:
+            result = etl_handler.update_or_create(**data)
         index_set_id = result.get("index_set_id") or collector_handler.data.index_set_id
         CollectorHandler.sync_scene_tags_to_index_set(index_set_id, labels)
         return Response(result)

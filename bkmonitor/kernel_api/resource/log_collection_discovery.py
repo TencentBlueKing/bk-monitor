@@ -4,6 +4,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from core.drf_resource import api
+from kernel_api.resource.log_collection_common import fetch_visible_storage_clusters, normalize_json_object
 from kernel_api.resource.mcp_response import MCPResource as Resource
 
 
@@ -18,6 +19,37 @@ def ensure_storage_clusters_visible(bk_biz_id: int, storage_cluster_ids: set[int
             f"Storage clusters are not visible to business {bk_biz_id}: "
             f"{', '.join(str(cluster_id) for cluster_id in sorted(invisible_cluster_ids))}."
         )
+
+
+class ListLogStorageClustersResource(Resource):
+    """查询当前业务可用于日志采集的 ES / Doris 集群。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
+        cluster_type = serializers.ChoiceField(
+            required=False, default="all", choices=["all", "elasticsearch", "doris"], label="集群类型"
+        )
+
+    def perform_request(self, validated_request_data):
+        cluster_type = validated_request_data.get("cluster_type", "all")
+        clusters = fetch_visible_storage_clusters(validated_request_data["bk_biz_id"], cluster_type=cluster_type)
+        return [
+            {
+                "storage_cluster_id": cluster.get("storage_cluster_id"),
+                "storage_cluster_name": cluster.get("storage_cluster_name") or "",
+                "storage_display_name": cluster.get("storage_display_name")
+                or cluster.get("storage_cluster_name")
+                or "",
+                "storage_type": cluster.get("storage_type") or "",
+                "storage_version": cluster.get("storage_version") or "",
+                "is_platform": bool(cluster.get("is_platform")),
+                "enable_hot_warm": bool(cluster.get("enable_hot_warm")),
+                "setup_config": normalize_json_object(cluster.get("setup_config")),
+                "description": cluster.get("description") or "",
+            }
+            for cluster in clusters
+            if cluster_type == "all" or cluster.get("storage_type") == cluster_type
+        ]
 
 
 class ListThirdPartyESClustersResource(Resource):
