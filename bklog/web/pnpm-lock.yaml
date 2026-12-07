@@ -192,8 +192,8 @@ importers:
         version: vuedraggable@4.1.0(vue@3.5.44(typescript@5.9.3))
     devDependencies:
       '@aafe/agent-runtime':
-        specifier: ^0.2.34
-        version: 0.2.34(ws@8.22.1)(zod@4.6.7)
+        specifier: ^0.2.35
+        version: 0.2.35(ws@8.22.1)(zod@4.6.7)
       '@babel/plugin-proposal-decorators':
         specifier: ^7.29.7
         version: 7.29.7(@babel/core@7.29.13)
@@ -513,8 +513,8 @@ importers:
 
 packages:
 
-  '@aafe/agent-runtime@0.2.34':
-    resolution: {integrity: sha512-HbGdnFXIA6rVJ5cyjbvgDtoY89ZjlkgVmNk0l21GsLPkne7XL28w7TJjhmBv7NhtLE3PH4GJNwwnSbI3D17ZnA==}
+  '@aafe/agent-runtime@0.2.35':
+    resolution: {integrity: sha512-6lPQgaalRMWEbI0JWHYUUmLPhqSHhbH3aEDomB+/3InjAsQcuDsjGQvFaXsT6G9zHBS+hJs+VQwDkq1oDjNRCQ==}
     engines: {node: '>=26.12.1 <27'}
     hasBin: true
 
@@ -8189,7 +8189,7 @@ packages:
 
 snapshots:
 
-  '@aafe/agent-runtime@0.2.34(ws@8.22.1)(zod@4.6.7)':
+  '@aafe/agent-runtime@0.2.35(ws@8.22.1)(zod@4.6.7)':
     dependencies:
       '@babel/parser': 7.29.11
       '@cursor/sdk': 1.5.5(zod@4.6.7)
