@@ -24,6 +24,7 @@ from opentelemetry.trace import get_current_span
 
 from alarm_backends.core.lock.service_lock import renewing_redis_lock
 from alarm_backends.service.scheduler.app import app
+from api.unify_query.query_user import backend_query_batch
 from apm.core.application_config import ApplicationConfig
 from apm.core.cluster_config import BkCollectorInstaller
 from apm.core.discover.base import DiscoverContainer, TopoHandler
@@ -178,6 +179,7 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
 
 
 @app.task(ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def datasource_discover_handler(
     datasource: MetricDataSource | LogDataSource,
     interval: int,
