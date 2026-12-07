@@ -6554,8 +6554,9 @@ def _prepare_bk_exporter_datalink(bk_biz_id: int = 1001):
     ("data_id", "expected_format"), [(50011, "bkmonitor_exporter_v1"), (50012, "bkmonitor_standard")]
 )
 @pytest.mark.parametrize("multi_tenant", [False, True])
+@pytest.mark.parametrize("use_whitelist", [False, True])
 def test_plugin_cmdb_registration_and_toggle(
-    create_or_delete_records, mocker, settings, data_id, expected_format, multi_tenant
+    create_or_delete_records, mocker, settings, data_id, expected_format, multi_tenant, use_whitelist
 ):
     """经 VM 接入入口测试注册、重复下发和关闭：主路由始终只指向主表。"""
     settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
@@ -6565,6 +6566,31 @@ def test_plugin_cmdb_registration_and_toggle(
     mocker.patch("bkmonitor.utils.tenant.get_tenant_default_biz_id", return_value=2)
     mocker.patch.object(DataLink, "get_existing_component_config", return_value=None)
     remote = mocker.patch.object(DataLink, "apply_data_link_with_retry", return_value={"status": "success"})
+
+    if use_whitelist:
+        models.ResultTableOption.create_option(
+            bk_tenant_id=ds.bk_tenant_id,
+            table_id=table_id,
+            name=models.ResultTableOption.OPTION_ENABLE_FIELD_BLACK_LIST,
+            value=False,
+            creator="pytest",
+        )
+        models.ResultTableField.objects.create(
+            bk_tenant_id=ds.bk_tenant_id,
+            table_id=table_id,
+            field_name="example_metric",
+            field_type=models.ResultTableField.FIELD_TYPE_FLOAT,
+            tag=models.ResultTableField.FIELD_TAG_METRIC,
+            is_config_by_user=True,
+        )
+        models.ResultTableField.objects.create(
+            bk_tenant_id=ds.bk_tenant_id,
+            table_id=table_id,
+            field_name="bk_obj_id",
+            field_type=models.ResultTableField.FIELD_TYPE_STRING,
+            tag=models.ResultTableField.FIELD_TAG_DIMENSION,
+            is_config_by_user=True,
+        )
 
     create_bkbase_data_link(**kwargs)
     initial = remote.call_args.args[0]
@@ -6597,6 +6623,25 @@ def test_plugin_cmdb_registration_and_toggle(
     binding = next(c for c in enabled if c["kind"] == "VmStorageBinding" and c["metadata"]["name"] == cmdb_name)
     assert binding["spec"]["data"]["name"] == cmdb_name
     assert binding["spec"]["storage"]["name"] == "vm-plat"
+    initial_binding = next(c for c in initial if c["kind"] == "VmStorageBinding")
+    main_binding = next(
+        c for c in enabled if c["kind"] == "VmStorageBinding" and c["metadata"]["name"] == bus["sinks"][0]["name"]
+    )
+    expected_filter = None
+    if use_whitelist:
+        assert initial_binding["spec"]["filter"] == {
+            "kind": "Whitelist",
+            "metrics": ["example_metric"],
+            "tags": ["bk_obj_id"],
+        }
+        expected_filter = {
+            "kind": "Whitelist",
+            "metrics": ["example_metric"],
+            "tags": ["bk_obj_id", "bk_inst_id", "result_table_id", "app_for_bkbase_system_rt"],
+        }
+    else:
+        assert initial_binding["spec"]["filter"] is None
+    assert main_binding["spec"]["filter"] == binding["spec"]["filter"] == expected_filter
     if multi_tenant:
         assert binding["spec"]["data"]["tenant"] == binding["spec"]["storage"]["tenant"] == ds.bk_tenant_id
     assert models.AccessVMRecord.objects.get(result_table_id=table_id).vm_result_table_id == main_rt_id

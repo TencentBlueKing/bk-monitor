@@ -22,7 +22,7 @@ from bkmonitor.utils.tenant import get_tenant_datalink_biz_id
 from core.drf_resource import api
 from metadata.models.data_link import constants, utils
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR, DataLinkKind
-from metadata.models.space.constants import LOG_EVENT_ETL_CONFIGS
+from metadata.models.space.constants import LOG_EVENT_ETL_CONFIGS, UPTIMECHECK_V4_ETL_CONFIGS
 
 logger = logging.getLogger("metadata")
 
@@ -128,7 +128,9 @@ class DataIdConfig(DataLinkResourceConfigBase):
     def compose_predefined_config(self, data_source: "DataSource") -> dict[str, Any]:
         """按监控已有的 Data ID、Kafka 通道和 topic 注册 DataId。"""
         config = self.compose_config(
-            event_type="log" if data_source.etl_config in LOG_EVENT_ETL_CONFIGS else "metric",
+            event_type="log"
+            if data_source.etl_config in LOG_EVENT_ETL_CONFIGS or data_source.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
+            else "metric",
             alias=data_source.data_name,
         )
         channel = {"kind": "KafkaChannel", "namespace": self.namespace, "name": data_source.mq_cluster.cluster_name}

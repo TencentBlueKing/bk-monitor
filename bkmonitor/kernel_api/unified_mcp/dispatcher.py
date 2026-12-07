@@ -19,7 +19,7 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import resource
-from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, uptime_check_mcp
+from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, resource_find, uptime_check_mcp
 from kernel_api.resource.apm import (
     ExportActiveProfilingResultResource,
     ExportProfilePprofResource,
@@ -304,10 +304,12 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 指标查询
     "list_time_series_groups": _resource_executor(TimeSeriesGroupListResource),
     "list_time_series_metrics": _time_series_metrics,
+    "find_metrics": _resource_executor(resource_find.FindMetricsResource),
     "execute_range_query": _resource_executor(ExecuteRangeQueryResource),
     "execute_sql_query": _bkbase_sql,
     # 日志查询
     "list_index_sets": _resource_executor(GetIndexSetListResource),
+    "find_index_sets": _resource_executor(resource_find.FindIndexSetsResource),
     "get_index_set_fields": _log_resource_executor(GetIndexSetFieldListResource),
     "search_logs": _log_resource_executor(SearchLogResource),
     "search_index_set_context": _log_resource_executor(SearchIndexSetContextResource),
@@ -354,6 +356,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "search_event_log": _event_resource_executor(SearchEventLogResource),
     # APM 链路与性能分析
     "list_apm_applications": _resource_executor(ListApmApplicationResource),
+    "find_apm_applications": _resource_executor(resource_find.FindApmApplicationsResource),
     "get_apm_filter_fields": _resource_executor(GetApmSearchFiltersResource),
     "search_spans": _resource_executor(ListApmSpanResource),
     "get_trace_detail": _resource_executor(QueryApmTraceDetailResource),

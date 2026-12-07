@@ -141,6 +141,7 @@ NATIVE_PERMISSIONS: dict[str, dict[str, Any]] = {}
 for _name in (
     "list_time_series_groups",
     "list_time_series_metrics",
+    "find_metrics",
     "execute_range_query",
     "execute_sql_query",
     "find_relations",
@@ -176,7 +177,13 @@ NATIVE_PERMISSIONS["analyze_field"]["conditional"] = {
     "equals": "scene",
     "permission": _log_scene_permission,
 }
-for _name in ("list_index_sets", "list_log_scenes", "list_scene_dimension_values", "get_scene_log_fields"):
+for _name in (
+    "list_index_sets",
+    "find_index_sets",
+    "list_log_scenes",
+    "list_scene_dimension_values",
+    "get_scene_log_fields",
+):
     NATIVE_PERMISSIONS[_name] = deepcopy(_log_scene_permission)
 
 # 告警查询复用事件查看权限，当前策略配置使用策略查看权限。
@@ -222,7 +229,7 @@ for _name in ("get_event_view_config", "search_event_log"):
     )
 
 # APM 目录只要求业务访问；具体查询按 APM 应用实例授权。
-for _name in ("list_apm_applications", "get_profile_application_service"):
+for _name in ("list_apm_applications", "find_apm_applications", "get_profile_application_service"):
     NATIVE_PERMISSIONS[_name] = _native_permission("view_business_v2")
 for _name in (
     "get_apm_filter_fields",
@@ -433,10 +440,12 @@ CAPABILITIES = {
     # 指标查询
     "list_time_series_groups": ("discovery",),
     "list_time_series_metrics": ("discovery",),
+    "find_metrics": ("discovery",),
     "execute_range_query": ("query",),
     "execute_sql_query": ("query",),
     # 日志查询
     "list_index_sets": ("discovery",),
+    "find_index_sets": ("discovery",),
     "get_index_set_fields": ("discovery",),
     "search_logs": ("query",),
     "search_index_set_context": ("detail",),
@@ -464,6 +473,7 @@ CAPABILITIES = {
     "search_event_log": ("query",),
     # APM 链路与性能分析
     "list_apm_applications": ("discovery",),
+    "find_apm_applications": ("discovery",),
     "get_apm_filter_fields": ("discovery",),
     "search_spans": ("query",),
     "get_trace_detail": ("detail",),
@@ -643,9 +653,11 @@ TITLES = {
     "list_recording_rules": "列出预计算规则",
     "list_time_series_groups": "列出时序分组",
     "list_time_series_metrics": "列出时序指标",
+    "find_metrics": "查找指标与 PromQL 模板",
     "execute_range_query": "执行 PromQL 范围查询",
     "execute_sql_query": "执行 SQL 原始数据查询",
     "list_index_sets": "列出日志索引集",
+    "find_index_sets": "查找日志索引集",
     "get_index_set_fields": "获取索引集字段",
     "search_logs": "查询日志",
     "search_index_set_context": "查询日志上下文",
@@ -670,6 +682,7 @@ TITLES = {
     "get_event_view_config": "获取事件视图配置",
     "search_event_log": "查询事件",
     "list_apm_applications": "列出 APM 应用",
+    "find_apm_applications": "查找 APM 应用",
     "get_apm_filter_fields": "获取 APM 过滤字段",
     "search_spans": "查询 Span",
     "get_trace_detail": "获取 Trace 详情",
@@ -798,7 +811,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_recording_rule": ("list_recording_rules",),
     "apply_recording_rule": ("list_recording_rules",),
     "list_time_series_metrics": ("list_time_series_groups",),
-    "execute_range_query": ("list_time_series_groups", "list_time_series_metrics"),
+    "execute_range_query": ("find_metrics", "list_time_series_groups", "list_time_series_metrics"),
     "execute_sql_query": ("list_result_tables",),
     "get_index_set_fields": ("list_index_sets",),
     "search_logs": ("list_index_sets", "get_index_set_fields"),

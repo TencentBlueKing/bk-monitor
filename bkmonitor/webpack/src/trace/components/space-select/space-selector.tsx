@@ -39,7 +39,11 @@ import {
 import { useDebounceFn, useEventListener } from '@vueuse/core';
 import { Button, Checkbox, Input } from 'bkui-vue';
 import { bizWithAlertStatistics } from 'monitor-api/modules/home';
-import { DIRECTORY_SPACE_TYPES, supportsSpaceDirectoryPages } from 'monitor-common/utils/space-directory';
+import {
+  DIRECTORY_SPACE_TYPES,
+  getSpaceSearchRank,
+  supportsSpaceDirectoryPages,
+} from 'monitor-common/utils/space-directory';
 import { canSwitchSpace } from 'monitor-common/utils/space-entry';
 import EmptyStatus, { type EmptyStatusOperationType } from 'trace/components/empty-status/empty-status';
 import { useI18n } from 'vue-i18n';
@@ -47,7 +51,7 @@ import { useRoute } from 'vue-router';
 import { useTippy } from 'vue-tippy';
 
 import { useAppStore } from '../../store/modules/app';
-import { type DirectoryOption, PagedSpaceOptions } from './paged-space-options';
+import { type DirectoryOption, PagedSpaceOptions, selectedSpacePlaceholder } from './paged-space-options';
 import {
   type ILocalSpaceList,
   type IValueStrListItem,
@@ -116,6 +120,7 @@ export default defineComponent({
     let selectionSession = 0;
     /** 键盘高亮项 id */
     const highlightId = shallowRef<null | number | string>(null);
+    let highlightMovedByKeyboard = false;
     /** 避免 keydown 与 enter 各触发一次导致多选勾选被抵消 */
     let lastEnterAt = 0;
     /** 下拉打开时在 window 捕获阶段监听键盘，绕过 Input 默认 stopPropagation */
@@ -213,22 +218,7 @@ export default defineComponent({
 
     function localRows(value: (number | string)[]) {
       const rows = remote.rows;
-      const refs = selectedIds(value).map<DirectoryOption>(
-        id =>
-          remote.selected(id) ?? {
-            bk_biz_id: id,
-            id,
-            is_demo: false,
-            space_code: '',
-            space_name: `#${id}`,
-            space_id: String(id),
-            space_type_id: '',
-            space_uid: '',
-            status: '',
-            text: `#${id}`,
-            type_name: '',
-          }
-      );
+      const refs = selectedIds(value).map(id => remote.selected(id) ?? selectedSpacePlaceholder(id));
       const options = new Map([...refs, ...rows].map(item => [item.bk_biz_id, item]));
       return [...options.values()];
     }
@@ -279,7 +269,20 @@ export default defineComponent({
         remote.allowed.failed ||
         remote.alerts.failed;
       initLocalSpaceList();
-      if (first || !pagination.data.some(row => isSameSpaceId(row.id, highlightId.value))) resetHighlight(first);
+      const keyword = searchValue.value.trim().toLowerCase();
+      const best = pagination.data[0];
+      const current = pagination.data.find(row => isSameSpaceId(row.id, highlightId.value));
+      // 续页可能带来更精确的结果。只更新默认高亮，保留用户已用方向键选中的行。
+      const betterMatch =
+        keyword &&
+        !highlightMovedByKeyboard &&
+        current &&
+        best !== current &&
+        (getSpaceSearchRank(best, keyword) ?? 1) < (getSpaceSearchRank(current, keyword) ?? 1);
+      if (first || !current || betterMatch) {
+        highlightMovedByKeyboard = false;
+        resetHighlight(first && !keyword && !searchTypeId.value);
+      }
     }
 
     function retryPages() {
@@ -537,7 +540,9 @@ export default defineComponent({
       }
       triggerRef(localSpaceList);
       const value = [...localValue.value];
-      const changed = value.length && JSON.stringify(props.value) !== JSON.stringify(value);
+      const changed =
+        value.length &&
+        (value.length !== props.value.length || value.some((id, i) => !isSameSpaceId(id, props.value[i])));
       const selected = value.filter(v => !specialIds.includes(v));
       const autoSelect =
         changed &&
@@ -759,7 +764,30 @@ export default defineComponent({
       }
     }
 
+    function getRemoteSearchResults(keyword: string) {
+      const byId = new Map(localSpaceList.value.map(item => [item.bk_biz_id, item]));
+      const ranked = remote.rows.map(row => {
+        const item = byId.get(row.bk_biz_id);
+        byId.delete(row.bk_biz_id);
+        return { item, rank: getSpaceSearchRank(row, keyword) ?? 1 };
+      });
+      // 普通目录与接收告警目录都不列出仅可申请权限的空间，保留已选项的匹配结果。
+      for (const item of byId.values()) {
+        if (!item.noAuth || item.hasData) continue;
+        if (searchTypeId.value && !item.tags.some(tag => tag.id === searchTypeId.value)) continue;
+        const rank = getSpaceSearchRank(item, keyword);
+        if (rank !== null) ranked.push({ item, rank });
+      }
+      // 两个目录分别分页，合并时精确匹配优先，同级保持服务端顺序。
+      return ranked.sort((a, b) => a.rank - b.rank).map(({ item }) => item);
+    }
+
     function setPaginationData(isInit = false) {
+      if (remote && searchValue.value.trim()) {
+        pagination.data = getRemoteSearchResults(searchValue.value.trim().toLowerCase());
+        pagination.count = pagination.data.length;
+        return;
+      }
       const prevArr = [];
       const nextArr = [];
 
@@ -998,32 +1026,23 @@ export default defineComponent({
     async function moveHighlight(step: number) {
       const items = pagination.data;
       if (!items.length) return;
-      const index = items.findIndex(item => isSameSpaceId(item.id, highlightId.value));
-      if (index < 0) {
-        highlightId.value = items[step > 0 ? 0 : items.length - 1].id;
-        scrollHighlightIntoView();
-        return;
-      }
-      let next = index + step;
-      if (next < 0) {
-        next = 0;
-      } else if (next >= items.length) {
-        const beforeCount = items.length;
+      const previous = highlightId.value;
+      let index = items.findIndex(item => isSameSpaceId(item.id, previous));
+      if (step > 0 && index === items.length - 1) {
         if (remote && (remote.allowed.hasMore || remote.alerts.hasMore)) {
           const generation = pageGeneration;
-          const previous = highlightId.value;
           await loadPage(false);
           if (generation !== pageGeneration || !isOpen.value || !isSameSpaceId(highlightId.value, previous)) return;
+          index = pagination.data.findIndex(item => isSameSpaceId(item.id, previous));
         } else setPaginationData(false);
-        if (pagination.data.length > beforeCount) {
-          next = Math.min(index + step, pagination.data.length - 1);
-          highlightId.value = pagination.data[next].id;
-          scrollHighlightIntoView();
-          return;
-        }
-        next = items.length - 1;
       }
-      highlightId.value = pagination.data[next].id;
+      const last = pagination.data.length - 1;
+      const next = index < 0 && step < 0 ? last : Math.max(0, Math.min(index + step, last));
+      const id = pagination.data[next].id;
+      if (!isSameSpaceId(previous, id)) {
+        highlightMovedByKeyboard = true;
+        highlightId.value = id;
+      }
       scrollHighlightIntoView();
     }
 

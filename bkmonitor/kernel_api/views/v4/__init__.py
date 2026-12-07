@@ -35,6 +35,7 @@ from .openclaw import *  # noqa
 from .operation import *  # noqa
 from .plugin import *  # noqa
 from .relation import *  # noqa
+from .resource_find import *  # noqa
 from .recording_rule import *  # noqa
 from .recording_rule_mcp import *  # noqa
 from .shield import *  # noqa

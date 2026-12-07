@@ -323,8 +323,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 143
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 135
+    assert len(native) == 146
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 138
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -363,6 +363,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
         (
             "list_time_series_groups",
             "list_time_series_metrics",
+            "find_metrics",
             "execute_range_query",
             "execute_sql_query",
             "find_relations",
@@ -384,7 +385,13 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
         "index_set_id",
     )
     add(
-        ("list_index_sets", "list_log_scenes", "list_scene_dimension_values", "get_scene_log_fields"),
+        (
+            "list_index_sets",
+            "find_index_sets",
+            "list_log_scenes",
+            "list_scene_dimension_values",
+            "get_scene_log_fields",
+        ),
         "view_business_v2",
         "bk_log_search",
     )
@@ -392,10 +399,10 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(alert_tools - {"get_strategy_detail"}, "view_event_v2")
     add(("get_strategy_detail",), "view_rule_v2")
     add(("list_events", "get_event_view_config", "search_event_log"), "explore_metric_v2")
-    add(("list_apm_applications", "get_profile_application_service"), "view_business_v2")
+    add(("list_apm_applications", "find_apm_applications", "get_profile_application_service"), "view_business_v2")
     add(
         {tool.name for tool in catalog.list(category="apm")}
-        - {"list_apm_applications", "get_profile_application_service"}
+        - {"list_apm_applications", "find_apm_applications", "get_profile_application_service"}
         - set(registry.ACTIVE_PROFILING_TOOL_NAMES),
         "view_apm_application_v2",
         resource_type="apm_application",
