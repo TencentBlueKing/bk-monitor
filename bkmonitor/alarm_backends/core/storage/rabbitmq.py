@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import copy
 import logging
 import time
 from collections.abc import Callable
@@ -77,27 +76,3 @@ class RabbitMQClient:
             channel.start_consuming()
         except ChannelClosedByBroker as e:
             logger.exception(f"failed to get llen[{queue_name}], err: {e}")
-
-    def preserve_failed_message(self, queue_name: str, body, properties, error_type: str) -> None:
-        """Keep a durable copy before the caller acknowledges a failed delivery."""
-        failed_queue = f"{queue_name}.failed"
-        failed_properties = copy.copy(properties) if properties is not None else pika.BasicProperties()
-        failed_properties.headers = dict(failed_properties.headers or {})
-        failed_properties.headers.update(
-            {"failure_type": error_type, "failure_time": int(time.time()), "source_queue": queue_name}
-        )
-        failed_properties.delivery_mode = 2
-        # The failed copy must not expire with the original delivery's TTL.
-        failed_properties.expiration = None
-        channel = self.connection.channel()
-        try:
-            channel.queue_declare(queue=failed_queue, durable=True)
-            channel.confirm_delivery()
-            confirmed = channel.basic_publish(
-                exchange="", routing_key=failed_queue, body=body, properties=failed_properties, mandatory=True
-            )
-            if confirmed is False:
-                raise RuntimeError("Failed incident message was not confirmed")
-        finally:
-            if channel.is_open:
-                channel.close()
