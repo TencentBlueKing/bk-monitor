@@ -283,13 +283,14 @@ for _name, _target in ACTIVE_PROFILING_TARGETS.items():
     if _target:
         NATIVE_PERMISSIONS[_name].update(target_kind=_target[0], target_arg=_target[1])
 
-# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
+# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权，变量查询入口按业务角色授权（实际数据权限在执行层校验）。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
 NATIVE_PERMISSIONS["get_dashboard_detail_by_uid"] = _native_permission(
     "view_single_dashboard",
     resource_type="grafana_dashboard",
     resource_arg="dashboard_uid",
 )
+NATIVE_PERMISSIONS["get_dashboard_variable_value"] = _native_permission("view_dashboard_v2")
 
 # 告警处置中的只读工具复用各自原页面的查看权限。
 for _name in (
@@ -510,6 +511,7 @@ CAPABILITIES = {
     # 仪表盘
     "get_dashboard_tree_list": ("discovery",),
     "get_dashboard_detail_by_uid": ("detail",),
+    "get_dashboard_variable_value": ("query",),
     # 资源关联
     "find_relations": ("relation",),
     "find_relations_range": ("relation",),
@@ -718,6 +720,7 @@ TITLES = {
     "llm_mcp_calculate_by_range": "分析 LLM 指标",
     "get_dashboard_tree_list": "获取仪表盘目录树",
     "get_dashboard_detail_by_uid": "获取仪表盘详情",
+    "get_dashboard_variable_value": "获取仪表盘变量可选值",
     "find_relations": "查询资源关联",
     "find_relations_range": "查询资源关联变化",
 }
@@ -862,6 +865,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "llm_mcp_search_spans": ("llm_mcp_search_flows",),
     "llm_mcp_calculate_by_range": ("list_apm_services",),
     "get_dashboard_detail_by_uid": ("get_dashboard_tree_list",),
+    "get_dashboard_variable_value": ("get_dashboard_detail_by_uid",),
 }
 PREREQUISITES.update(
     {

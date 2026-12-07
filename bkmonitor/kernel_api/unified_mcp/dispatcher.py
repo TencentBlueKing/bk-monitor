@@ -77,6 +77,7 @@ from kernel_api.resource.alert import (
     UpdateMCPActionConfigResource,
     UpdateNoticeGroupResource,
 )
+from kernel_api.resource.dashboard_variable import GetDashboardVariableValueResource
 from kernel_api.resource.event import GetEventViewConfigResource, ListEventsResource, SearchEventLogResource
 from kernel_api.resource.grafana import CreateDashboardResource, UpdateDashboardResource
 from kernel_api.resource.log_collection import (
@@ -392,6 +393,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 仪表盘
     "get_dashboard_tree_list": _resource_executor(GetDirectoryTree),
     "get_dashboard_detail_by_uid": _resource_executor(GetDashboardDetail),
+    "get_dashboard_variable_value": _resource_executor(GetDashboardVariableValueResource),
     "create_dashboard": _resource_executor(CreateDashboardResource),
     "update_dashboard": _resource_executor(UpdateDashboardResource),
     # 资源关联
