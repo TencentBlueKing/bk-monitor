@@ -1895,6 +1895,7 @@ POST /rum/search/timeline/
     {
       "origin_data": {
         "span_id": "34e3b6ff1943346c",
+        "start_time": 1788451565200000,
         "span_name": "/order/submit",
         "attributes": {
           "span_type": "view",
@@ -2102,7 +2103,7 @@ POST /rum/search/timeline/
 | 展示项 | 字段 | 说明 |
 |--------|------|------|
 | 标题 | `origin_data.span_name` | -- |
-| 时间 | `overview.items[].value` | 取 `field_name=start_time` 项，微秒，展示为 `HH:mm:ss` |
+| 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.display.view.duration` | 毫秒 |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
@@ -2138,7 +2139,7 @@ POST /rum/search/timeline/
 | 会话结束时间 | `$.end_time`                                                                                          | 毫秒时间戳，仅 `$.status = ended` 时展示                  |
 | 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
 | 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
-| 进入时间     | `overview.items[].value`                                                                               | 取 `field_name=start_time` 项，微秒，展示为 `HH:mm:ss.SSS` |
+| 进入时间     | `origin_data.start_time`                                                                               | 微秒，展示为 `HH:mm:ss.SSS` |
 | 加载类型     | `sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
 | 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |
 | 页面加载时序 | `sections.loading_timing.data`                                                                        | 首次加载且有时序数据时展示，见 [Span 详情 · View](#7view) |
