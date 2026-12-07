@@ -64,6 +64,14 @@ export const RumDetailTabEnum = {
   TRACE_CONTEXT: 'trace_context',
 } as const;
 
+/** 链路上下文单张 View 卡片内的子 tab */
+export const RumTimelineViewTabEnum = {
+  /** 事件列表 */
+  EVENTS: 'events',
+  /** 页面加载时序 */
+  WATERFALL: 'waterfall',
+} as const;
+
 /** 链路上下文列表的快捷筛选类别，取值口径见 timeline 接口协议 2.12.3 */
 export const RumTimelineFilterCategoryEnum = {
   /** 全部 */
@@ -301,12 +309,6 @@ export const MILESTONES_KEY_MAP = {
   load_event: window.i18n.t('Load 完成'),
   page_stable: window.i18n.t('页面稳定'),
 };
-
-/** 链路上下文：当前 Span 同级前后各保留的条数，其余折叠 */
-export const TIMELINE_CONTEXT_SIZE = 2;
-
-/** 链路上下文：当前 Span 不在该层级时，从头保留的条数（与有锚点时的可见条数一致） */
-export const TIMELINE_HEAD_SIZE = TIMELINE_CONTEXT_SIZE * 2 + 1;
 
 /** 计入 View「请求数」的 resource.type */
 export const TIMELINE_REQUEST_RESOURCE_TYPES = new Set(['xhr', 'fetch']);

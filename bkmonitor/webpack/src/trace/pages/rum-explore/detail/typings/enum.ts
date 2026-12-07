@@ -30,6 +30,7 @@ import type {
   RumSectionTypeEnum,
   RumTimelineFilterCategoryEnum,
   RumTimelineSortEnum,
+  RumTimelineViewTabEnum,
 } from '../constants';
 
 /** 统计卡片主值的语义配色取值 */
@@ -40,6 +41,9 @@ export type RumDetailTabType = (typeof RumDetailTabEnum)[keyof typeof RumDetailT
 
 /** 详情区块的展示类型取值，与 record_detail 接口的 sections[].type 对齐 */
 export type RumSectionType = (typeof RumSectionTypeEnum)[keyof typeof RumSectionTypeEnum];
+
+/** 链路上下文单张 View 卡片内的子 tab 取值 */
+export type RumTimelineViewTabType = (typeof RumTimelineViewTabEnum)[keyof typeof RumTimelineViewTabEnum];
 
 /** 链路上下文列表的快捷筛选类别取值，口径见 timeline 接口协议 2.12.3 */
 export type RumTimelineFilterCategoryType =

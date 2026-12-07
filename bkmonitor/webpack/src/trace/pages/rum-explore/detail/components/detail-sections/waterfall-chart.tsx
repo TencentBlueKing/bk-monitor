@@ -113,6 +113,11 @@ export default defineComponent({
       type: Object as PropType<IRumWaterfallVM | null>,
       default: null,
     },
+    /** 是否展示 complex 风格的内部标题与评级图例；嵌进同名 Tab 时改由 tab 栏承担，整体隐藏 */
+    showTitle: {
+      type: Boolean,
+      default: true,
+    },
   },
   setup(props) {
     const { t } = useI18n();
@@ -409,7 +414,8 @@ export default defineComponent({
                     class='milestone-tag'
                     {...hoverBindings(hoverInfoRef.value, item.hover)}
                   >
-                    {`${item.name} ${item.value}`}
+                    <span class='milestone-tag-label'>{item.name}</span>
+                    <span class='milestone-tag-value'>{item.value}</span>
                   </div>
                 ))}
               </div>
@@ -426,20 +432,22 @@ export default defineComponent({
         <div class={['waterfall-chart', isComplex.value ? 'complex-behavior' : 'not-complex']}>
           {isComplex.value ? (
             <div class='complex-behavior-wrap'>
-              <div class='complex-behavior-header'>
-                <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
-                <div class='waterfall-chart-status'>
-                  {Object.entries(RATING_META).map(([key, meta]) => (
-                    <div
-                      key={key}
-                      style={{ '--status-color': meta.color }}
-                      class='waterfall-chart-status-item'
-                    >
-                      {meta.alias}
-                    </div>
-                  ))}
+              {props.showTitle ? (
+                <div class='complex-behavior-header'>
+                  <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
+                  <div class='waterfall-chart-status'>
+                    {Object.entries(RATING_META).map(([key, meta]) => (
+                      <div
+                        key={key}
+                        style={{ '--status-color': meta.color }}
+                        class='waterfall-chart-status-item'
+                      >
+                        {meta.alias}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : null}
               {renderWaterfall()}
             </div>
           ) : (
