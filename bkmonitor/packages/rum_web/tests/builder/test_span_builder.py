@@ -875,6 +875,15 @@ class TestViewSpanBuilder:
         assert _items(result)["start_time"] == REPORT_TIME
         assert _items(result, "badges")["display.view.duration"] == 2.5
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_snapshots_without_version_use_latest_end_time(self, reverse):
+        snapshots = [_view_snapshot(version=i, end_time=REPORT_TIME + i * 1000) for i in range(3)]
+        for snapshot in snapshots:
+            del snapshot["attributes"]["view.version"]
+        result = build(snapshots[1], list(reversed(snapshots)) if reverse else snapshots)
+        assert _items(result)["end_time"] == REPORT_TIME + 2000
+        assert _items(result, "badges")["display.view.duration"] == 2
+
     def test_duration_without_related_results(self):
         assert _items(build(_base_view_span()), "badges")["display.view.duration"] == 0
 

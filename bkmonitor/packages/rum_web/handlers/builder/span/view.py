@@ -276,7 +276,13 @@ class ViewSpanBuilder(SpanBuilder):
         flat_related = [flatten_dict_data(item) for item in related_spans]
         views = [item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
         views.append(flatten_data)
-        views.sort(key=lambda item: get_safe_number(item.get("attributes.view.version")), reverse=True)
+        views.sort(
+            key=lambda item: (
+                get_safe_number(item.get("attributes.view.version")),
+                get_safe_number(item.get("end_time")),
+            ),
+            reverse=True,
+        )
         latest_view = views[0]
         # 导航时间点随 View 生命周期补报，按版本覆盖已上报的字段。
         flatten_data.update(
