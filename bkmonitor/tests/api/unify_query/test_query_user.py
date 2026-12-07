@@ -1,4 +1,4 @@
-from threading import Event
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +66,7 @@ def test_backend_promql_uses_only_the_resource_tenant(settings, lookup, mocker):
 
     for biz_id, tenant_id in [(1, "tenant-a"), (2, "tenant-b")]:
         tenant.return_value = tenant_id
+        assert get_query_username(tenant_id) == f"uid-{tenant_id}"
         api.unify_query.backend_query_data_by_promql(bk_biz_ids=[biz_id], **params)
         sent = transport.call_args.kwargs
         assert sent["url"] == "https://query.example.test/query/ts/promql"
@@ -89,8 +90,7 @@ def test_backend_promql_uses_only_the_resource_tenant(settings, lookup, mocker):
     assert lookup.call_count == 2
 
 
-@pytest.mark.parametrize("blocked", [False, True])
-def test_metric_discovery_continues_when_account_lookup_times_out(settings, lookup, mocker, blocked):
+def test_metric_discovery_never_waits_for_account_lookup(settings, lookup, mocker):
     from apm.core.discover.metric.service import ServiceDiscover
     from apm.task.tasks import datasource_discover_handler
 
@@ -109,32 +109,34 @@ def test_metric_discovery_continues_when_account_lookup_times_out(settings, look
     source = SimpleNamespace(bk_biz_id=1, app_name="app", result_table_id="1_apm.app")
     lookup.return_value = [{"bk_username": "uid-b"}]
     assert get_query_username("tenant-b") == "uid-b"
-    lookup.reset_mock()
-    release = Event()
-    expired = Event()
-
-    def unavailable(**kwargs):
-        if blocked and not release.wait(timeout=5):
-            expired.set()
-        raise TimeoutError("directory unavailable")
-
-    lookup.side_effect = unavailable
+    pending = Future()
+    wait = mocker.patch.object(pending, "result", side_effect=AssertionError("unexpected wait"))
+    submit = mocker.patch.object(query_user._lookup_executor, "submit", return_value=pending)
     try:
         datasource_discover_handler(source, 10, 100)
+        submit.assert_called_once_with(get_query_username, "tenant-a")
+        wait.assert_not_called()
         assert transport.call_count == 9
         assert heartbeat.call_count == 6
         assert all("X-Bk-Query-Username" not in call.kwargs["headers"] for call in transport.call_args_list)
         assert get_backend_query_username("tenant-b") == "uid-b"
-        assert lookup.call_count == 1
-        assert not expired.is_set()
     finally:
-        release.set()
-        query_user._lookup_executor.submit(lambda: None).result(timeout=5)
+        pending.set_result(None)
 
-    lookup.side_effect = None
+    # 下一轮第一条查询发出后，模拟后台查号完成。其余查询应立即使用刚缓存的账号。
     lookup.return_value = [{"bk_username": "uid-a"}]
     transport.reset_mock()
+    pending = Future()
+    submit.return_value = pending
+
+    def send(**kwargs):
+        if transport.call_count == 1:
+            pending.set_result(get_query_username("tenant-a"))
+        return transport.return_value
+
+    transport.side_effect = send
     datasource_discover_handler(source, 10, 700)
+    assert submit.call_count == 2
     assert lookup.call_count == 2
-    assert transport.call_count == 9
-    assert all(call.kwargs["headers"]["X-Bk-Query-Username"] == "uid-a" for call in transport.call_args_list)
+    usernames = [call.kwargs["headers"].get("X-Bk-Query-Username") for call in transport.call_args_list]
+    assert usernames == [None] + ["uid-a"] * 8
