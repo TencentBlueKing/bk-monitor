@@ -1190,6 +1190,7 @@ def test_deferred_group_preserves_legacy_path_without_blocking_other_groups(queu
     ]
     original = copy.deepcopy(strategies[0])
     original["items"][0]["query_md5"] = source
+    original["name"] = "before update"
     client.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101), json.dumps(original))
     with (
         patch.object(Manager, "cache", client),
@@ -1216,7 +1217,9 @@ def test_deferred_group_preserves_legacy_path_without_blocking_other_groups(queu
             Manager.refresh_strategy(strategies)
             assert Manager.get_strategy_group_detail(source)["101"] == [201]
             assert not Manager.get_strategy_group_detail(destination)
-            assert json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101))) == original
+            updated = json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101)))
+            assert updated == strategies[0]
+            assert updated["name"] == "updated"
             assert Manager.get_strategy_group_detail("single_timestamp:103:independent")["103"] == [203]
             assert json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=104)))["name"] == "updated"
             if failure == "source_missing":
@@ -1270,3 +1273,189 @@ def test_detect_reloads_published_format_after_obtaining_its_lock(item, queue):
         detector.process()
     assert len(detector.inputs[item.id]) == 1
     assert queue[0].llen(queue[1]) == 0
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_pending_handoff_publishes_config_and_shared_membership_updates(queue, settings, partial):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, data_queue = queue
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201], "102": [202]}))
+    client.lpush(data_queue, json.dumps(record()))
+    strategies = [
+        {
+            "id": sid,
+            "bk_biz_id": 1,
+            "name": "changed",
+            "items": [{"id": sid + 100, "query_md5": group, "query_configs": [{"agg_interval": interval}]}],
+        }
+        for sid, group, interval in [(101, "single_timestamp:101:shared", 120), (103, "shared", 180)]
+    ]
+    strategies[0]["items"][0].update(target=[[{"value": "synthetic-target"}]], algorithms=[{"config": 2}])
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch("alarm_backends.core.cache.strategy.inherit_access_state") as inherit,
+    ):
+        for _ in range(2):
+            Manager.refresh_strategy(strategies, old_groups=["shared"] if partial else None)
+            members = Manager.get_strategy_group_detail("shared")
+            assert {k for k in members if k.isdigit()} == {"101", "103"}
+            assert members["interval_list"] == [120, 180]
+            for strategy in strategies:
+                assert json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=strategy["id"]))) == strategy
+            assert strategies[0]["items"][0]["query_md5"] == "shared"
+            inherit.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("published_private", [False, True])
+@pytest.mark.parametrize("new_shared_exists", [False, True])
+def test_query_edit_never_loses_scheduling_or_reverts_published_queue_format(
+    queue, settings, partial, published_private, new_shared_exists
+):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
+    old = "single_timestamp:101:old" if published_private else "old"
+    new = "single_timestamp:101:new"
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, old, json.dumps({"101": [201]}))
+    if new_shared_exists:
+        client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "new", json.dumps({"102": [202]}))
+    strategies = [
+        {"id": sid, "bk_biz_id": 1, "items": [{"id": sid + 100, "query_md5": group}]}
+        for sid, group in [(101, new), (102, "new")]
+    ]
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(key.STRATEGY_CHECKPOINT_KEY, "_cache", client),
+        patch("alarm_backends.core.cache.strategy.inherit_access_state", wraps=batch.inherit_access_state) as inherit,
+    ):
+        for _ in range(2):
+            Manager.refresh_strategy(strategies, old_groups=[old, "new"] if partial else None)
+            current = json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101)))
+            group = current["items"][0]["query_md5"]
+            assert group == (new if published_private else "new")
+            assert Manager.get_strategy_group_detail(group)["101"] == [201]
+            assert Manager.get_strategy_group_detail("new")["102"] == [202]
+            assert not Manager.get_strategy_group_detail(old)
+            if published_private:
+                inherit.assert_not_called()
+
+
+def test_refresh_snapshot_cannot_overwrite_concurrent_isolation(queue, settings):
+    from redis.exceptions import WatchError
+
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201]}))
+    strategies = [{"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": "single_timestamp:101:shared"}]}]
+    published = copy.deepcopy(strategies[0])
+    factory = client.pipeline
+
+    def racing_pipeline(*args, **kwargs):
+        pipe = factory(*args, **kwargs)
+        execute = pipe.execute
+
+        def publish():
+            client.hdel(Manager.STRATEGY_GROUP_CACHE_KEY, "shared")
+            client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "single_timestamp:101:shared", json.dumps({"101": [201]}))
+            client.set(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101), json.dumps(published))
+            return execute()
+
+        pipe.execute = publish
+        return pipe
+
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(client, "pipeline", side_effect=racing_pipeline),
+    ):
+        with pytest.raises(WatchError):
+            Manager.refresh_strategy(strategies)
+        assert json.loads(client.get(Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101))) == published
+        assert not Manager.get_strategy_group_detail("shared")
+        assert Manager.get_strategy_group_detail("single_timestamp:101:shared")["101"] == [201]
+
+
+@pytest.mark.parametrize("during_copy", [False, True])
+def test_handoff_cannot_overwrite_newer_strategy_configuration(queue, during_copy):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    target = "single_timestamp:101:shared"
+    original = {"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": "shared"}]}
+    changed = dict(original, name="new configuration")
+    detail_key = Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101)
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201]}))
+    client.set(detail_key, json.dumps(original if during_copy else changed))
+
+    def change_during_copy(*args, **kwargs):
+        client.set(detail_key, json.dumps(changed))
+        return True
+
+    with (
+        patch.object(Manager, "cache", client),
+        patch("alarm_backends.core.cache.strategy.inherit_access_state", side_effect=change_during_copy) as inherit,
+    ):
+        Manager._isolate_access_groups({"shared": [(original, target)]})
+        assert json.loads(client.get(detail_key)) == changed
+        assert Manager.get_strategy_group_detail("shared")["101"] == [201]
+        assert not Manager.get_strategy_group_detail(target)
+        assert inherit.call_count == int(during_copy)
+
+
+def test_failed_query_publication_preserves_existing_private_group(queue, settings):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS = [101]
+    old, new = "single_timestamp:101:old", "single_timestamp:101:new"
+    original = {"id": 101, "bk_biz_id": 1, "items": [{"id": 201, "query_md5": old}]}
+    changed = copy.deepcopy(original)
+    changed["items"][0]["query_md5"] = new
+    detail_key = Manager.CACHE_KEY_TEMPLATE.format(strategy_id=101)
+    client.set(detail_key, json.dumps(original))
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, old, json.dumps({"101": [201]}))
+    factory = client.pipeline
+
+    def failing_pipeline(*args, **kwargs):
+        pipe = factory(*args, **kwargs)
+        pipe.execute = Mock(side_effect=ConnectionError("synthetic publication failure"))
+        return pipe
+
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch.object(client, "pipeline", side_effect=failing_pipeline),
+    ):
+        with pytest.raises(ConnectionError):
+            Manager.refresh_strategy([changed])
+        assert json.loads(client.get(detail_key)) == original
+        assert Manager.get_strategy_group_detail(old)["101"] == [201]
+        assert not Manager.get_strategy_group_detail(new)
+
+
+def test_handoff_compares_serialized_configuration(queue):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+
+    client, _ = queue
+    target = "single_timestamp:101:shared"
+    client.hset(Manager.STRATEGY_GROUP_CACHE_KEY, "shared", json.dumps({"101": [201]}))
+    strategy = {
+        "id": 101,
+        "bk_biz_id": 1,
+        "items": [{"id": 201, "query_md5": target, "synthetic_metadata": {1: ("a", "b")}}],
+    }
+    with (
+        patch.object(Manager, "cache", client),
+        patch.object(Manager, "add_source_identity"),
+        patch("alarm_backends.core.cache.strategy.inherit_access_state", return_value=True),
+    ):
+        Manager.refresh_strategy([strategy])
+        assert Manager.get_strategy_group_detail(target)["101"] == [201]

@@ -965,104 +965,115 @@ class StrategyCacheManager(CacheManager):
         :param old_groups: 旧的策略分组信息，如果为None，则进行全量更新。否则进行增量更新，删除不在新策略中的旧分组
         """
         cls.add_source_identity(strategies)
-        existing_groups = {
-            k.decode() if isinstance(k, bytes) else k: json.loads(value)
-            for k, value in cls.cache.hgetall(cls.STRATEGY_GROUP_CACHE_KEY).items()
-        }
-        pending = defaultdict(list)
-        for strategy in strategies:
-            for item in strategy["items"]:
-                group = item.get("query_md5", "")
-                base_group = group.split(":", 2)[2] if group.startswith(GROUP_PREFIX) else group
-                isolated_group = f"{GROUP_PREFIX}{strategy['id']}:{base_group}"
-                if isolated_group in existing_groups:
-                    item["query_md5"] = isolated_group
-                elif (
-                    group.startswith(GROUP_PREFIX) or access_group_key(base_group, strategy["id"]) != base_group
-                ) and base_group in existing_groups:
-                    # Publish ordinary updates first. A deferred handoff must leave the legacy path usable.
-                    item["query_md5"] = base_group
-                    if len(strategy["items"]) == 1:
-                        pending[base_group].append((strategy, isolated_group))
+        with cls.cache.pipeline(transaction=True) as pipeline:
+            # Do not overwrite an isolation committed after this refresh read the group snapshot.
+            pipeline.watch(cls.STRATEGY_GROUP_CACHE_KEY)
+            existing_groups = {
+                k.decode() if isinstance(k, bytes) else k: json.loads(value)
+                for k, value in pipeline.hgetall(cls.STRATEGY_GROUP_CACHE_KEY).items()
+            }
+            published_isolated_ids = {
+                int(group.split(":", 2)[1]) for group in existing_groups if group.startswith(GROUP_PREFIX)
+            }
+            published_legacy_ids = {
+                int(member)
+                for group, members in existing_groups.items()
+                if not group.startswith(GROUP_PREFIX)
+                for member in members
+                if member.isdigit()
+            }
+            pending = defaultdict(list)
+            for strategy in strategies:
+                for item in strategy["items"]:
+                    group = item.get("query_md5", "")
+                    base_group = group.split(":", 2)[2] if group.startswith(GROUP_PREFIX) else group
+                    isolated_group = f"{GROUP_PREFIX}{strategy['id']}:{base_group}"
+                    if isolated_group in existing_groups or strategy["id"] in published_isolated_ids:
+                        # A query edit changes identity, not the already-published queue format.
+                        # Publish its new private group atomically; never fall back to a shared legacy queue.
+                        item["query_md5"] = isolated_group
+                    elif (
+                        group.startswith(GROUP_PREFIX) or access_group_key(base_group, strategy["id"]) != base_group
+                    ) and (base_group in existing_groups or strategy["id"] in published_legacy_ids):
+                        # Publish ordinary updates first. A deferred handoff must leave the legacy path usable.
+                        item["query_md5"] = base_group
+                        if len(strategy["items"]) == 1:
+                            pending[base_group].append((strategy, isolated_group))
 
-        # 初始化策略分组缓存结构
-        strategy_groups = defaultdict(lambda: defaultdict(list))
+            # 初始化策略分组缓存结构
+            strategy_groups = defaultdict(lambda: defaultdict(list))
 
-        # 开启缓存pipeline以优化写入性能
-        pipeline = cls.cache.pipeline()
-        pending_ids = {strategy["id"] for candidates in pending.values() for strategy, _ in candidates}
-        for strategy in strategies:
-            # Pending identities are published only by the source-group transaction below.
-            if strategy["id"] not in pending_ids:
+            pipeline.multi()
+            for strategy in strategies:
                 pipeline.set(
                     cls.CACHE_KEY_TEMPLATE.format(strategy_id=strategy["id"]), json.dumps(strategy), cls.CACHE_TIMEOUT
                 )
-            # 默认周期 50s
-            for item in strategy["items"]:
-                if item.get("query_md5"):
-                    strategy_groups[item["query_md5"]][strategy["id"]].append(item["id"])
-                    # 补充业务信息
-                    strategy_groups[item["query_md5"]]["bk_biz_id"] = strategy["bk_biz_id"]
-                    # interval
-                    # 补充周期缓存
-                    for config in item.get("query_configs", []):
-                        interval = config.get("agg_interval")
-                        if not interval:
-                            continue
-                        try:
-                            interval = int(interval)
-                            assert interval > 0, (
-                                f"strategy({strategy['id']}) item({item['id']}) interval config is invalid: {config}"
-                            )
-                            strategy_groups[item["query_md5"]].setdefault("interval_list", []).append(interval)
-                            # 新增设置数据源类型
-                            if (
-                                config.get("data_source_label")
-                                and "strategy_source" not in strategy_groups[item["query_md5"]]
-                            ):
-                                strategy_groups[item["query_md5"]]["strategy_source"] = [
-                                    (config.get("data_source_label"), config.get("data_type_label"))
-                                ]
-                        except (TypeError, ValueError, AssertionError):
-                            continue
+                # 默认周期 50s
+                for item in strategy["items"]:
+                    if item.get("query_md5"):
+                        strategy_groups[item["query_md5"]][strategy["id"]].append(item["id"])
+                        # 补充业务信息
+                        strategy_groups[item["query_md5"]]["bk_biz_id"] = strategy["bk_biz_id"]
+                        # interval
+                        # 补充周期缓存
+                        for config in item.get("query_configs", []):
+                            interval = config.get("agg_interval")
+                            if not interval:
+                                continue
+                            try:
+                                interval = int(interval)
+                                assert interval > 0, (
+                                    f"strategy({strategy['id']}) item({item['id']}) interval config is invalid: {config}"
+                                )
+                                strategy_groups[item["query_md5"]].setdefault("interval_list", []).append(interval)
+                                # 新增设置数据源类型
+                                if (
+                                    config.get("data_source_label")
+                                    and "strategy_source" not in strategy_groups[item["query_md5"]]
+                                ):
+                                    strategy_groups[item["query_md5"]]["strategy_source"] = [
+                                        (config.get("data_source_label"), config.get("data_type_label"))
+                                    ]
+                            except (TypeError, ValueError, AssertionError):
+                                continue
 
-        # 判断是否是全量更新
-        refresh_all = old_groups is None
-        if refresh_all:
-            # 全量更新，获取旧的分组信息
-            old_groups = existing_groups
+            # 判断是否是全量更新
+            refresh_all = old_groups is None
+            if refresh_all:
+                # 全量更新，获取旧的分组信息
+                old_groups = existing_groups
 
-        # 删除不在新策略中的旧分组
-        for query_md5 in old_groups:
-            if query_md5 in pending:
-                continue
-            if query_md5 not in strategy_groups:
-                if not refresh_all:
-                    logger.info(f"[smart_strategy_cache]: refresh_strategy delete old group: {query_md5}")
-                pipeline.hdel(cls.STRATEGY_GROUP_CACHE_KEY, query_md5)
-        # 更新新的分组信息到缓存中
-        for query_md5 in strategy_groups:
-            if query_md5 in pending:
-                continue
-            previous = existing_groups.get(query_md5, {})
-            route = previous.get(DUPLICATE_ROUTE_FIELD)
-            if route is not None:
-                strategy_groups[query_md5][DUPLICATE_ROUTE_FIELD] = route
-            pipeline.hset(cls.STRATEGY_GROUP_CACHE_KEY, query_md5, json.dumps(strategy_groups[query_md5]))
-        # 设置缓存过期时间
-        pipeline.expire(cls.STRATEGY_GROUP_CACHE_KEY, cls.CACHE_TIMEOUT)
+            # 删除不在新策略中的旧分组
+            for query_md5 in old_groups:
+                if query_md5 not in strategy_groups:
+                    if not refresh_all:
+                        logger.info(f"[smart_strategy_cache]: refresh_strategy delete old group: {query_md5}")
+                    pipeline.hdel(cls.STRATEGY_GROUP_CACHE_KEY, query_md5)
+            # 更新新的分组信息到缓存中
+            for query_md5 in strategy_groups:
+                previous = existing_groups.get(query_md5, {})
+                route = duplicate_route_id(previous) if query_md5 in pending else previous.get(DUPLICATE_ROUTE_FIELD)
+                if route is not None:
+                    strategy_groups[query_md5][DUPLICATE_ROUTE_FIELD] = route
+                pipeline.hset(cls.STRATEGY_GROUP_CACHE_KEY, query_md5, json.dumps(strategy_groups[query_md5]))
+            # 设置缓存过期时间
+            pipeline.expire(cls.STRATEGY_GROUP_CACHE_KEY, cls.CACHE_TIMEOUT)
 
-        pipeline.execute()
-        cls._isolate_access_groups(pending, strategy_groups)
+            pipeline.execute()
+        cls._isolate_access_groups(pending)
 
     @classmethod
-    def _isolate_access_groups(cls, pending, desired_groups):
+    def _isolate_access_groups(cls, pending):
         from alarm_backends.core.cache import key
         from alarm_backends.core.lock.service_lock import service_lock
 
         for source_group, candidates in pending.items():
             try:
-                with ExitStack() as locks:
+                with ExitStack() as locks, cls.cache.pipeline(transaction=True) as pipeline:
+                    pipeline.watch(
+                        cls.STRATEGY_GROUP_CACHE_KEY,
+                        *(cls.CACHE_KEY_TEMPLATE.format(strategy_id=s["id"]) for s, _ in candidates),
+                    )
                     source_lock = locks.enter_context(
                         service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=source_group)
                     )
@@ -1070,14 +1081,25 @@ class StrategyCacheManager(CacheManager):
                     source_id = duplicate_route_id(members)
                     if source_id is None:
                         continue
-                    source_members = {str(k): v for k, v in desired_groups[source_group].items()}
+                    source_members = {str(k): v for k, v in members.items()}
                     source_members[DUPLICATE_ROUTE_FIELD] = source_id
                     migrated = []
+                    detect_locks = []
                     for strategy, target_group in candidates:
-                        if cls.get_strategy_group_detail(target_group):
-                            strategy["items"][0]["query_md5"] = target_group
-                            source_members.pop(str(strategy["id"]), None)
-                            continue
+                        current = pipeline.get(cls.CACHE_KEY_TEMPLATE.format(strategy_id=strategy["id"]))
+                        if not current or json.loads(current) != json.loads(json.dumps(strategy)):
+                            raise ValueError("Strategy changed after refresh; retry isolation from its published group")
+                        detect_locks.append(
+                            locks.enter_context(service_lock(key.SERVICE_LOCK_DETECT, strategy_id=strategy["id"]))
+                        )
+                        queue_key = key.DATA_LIST_KEY.get_key(
+                            strategy_id=strategy["id"], item_id=strategy["items"][0]["id"]
+                        )
+                        if key.DATA_LIST_KEY.client.llen(queue_key):
+                            raise ValueError("Legacy detection queue is not drained; defer collection handoff")
+                        migrated.append((strategy, target_group))
+                    # Check all queues before copying any dedupe state. Keep detectors excluded until publication.
+                    for strategy, target_group in migrated:
                         item = strategy["items"][0]
                         interval = min(int(q.get("agg_interval") or 60) for q in item.get("query_configs") or [{}])
                         lookback = item.get("access_lookback_periods")
@@ -1093,21 +1115,7 @@ class StrategyCacheManager(CacheManager):
                             replace_unpublished=True,
                         ):
                             raise ValueError("Source progress unavailable; keep the original collection group")
-                        migrated.append((strategy, target_group))
-                    if not migrated:
-                        continue
-                    # Exclude old detectors only for the short format-publication step.
-                    detect_locks = []
-                    for strategy, _ in migrated:
-                        detect_locks.append(
-                            locks.enter_context(service_lock(key.SERVICE_LOCK_DETECT, strategy_id=strategy["id"]))
-                        )
-                        queue_key = key.DATA_LIST_KEY.get_key(
-                            strategy_id=strategy["id"], item_id=strategy["items"][0]["id"]
-                        )
-                        if key.DATA_LIST_KEY.client.llen(queue_key):
-                            raise ValueError("Legacy detection queue is not drained; defer collection handoff")
-                    pipeline = cls.cache.pipeline(transaction=True)
+                    pipeline.multi()
                     for strategy, target_group in migrated:
                         updated = copy.deepcopy(strategy)
                         updated["items"][0]["query_md5"] = target_group
