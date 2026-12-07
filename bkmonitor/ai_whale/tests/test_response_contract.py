@@ -1,0 +1,65 @@
+import json
+from unittest.mock import Mock
+
+import pytest
+from django.http import StreamingHttpResponse
+from django.urls import resolve
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from ai_whale.resources.resources import CreateChatCompletionResource, GetAgentInfoResource, RetrieveChatSessionResource
+from bkmonitor.iam.drf import BusinessActionPermission
+from bkmonitor.views.renderers import MonitorJSONRenderer
+
+
+@pytest.fixture
+def request_view(monkeypatch):
+    monkeypatch.setattr(BusinessActionPermission, "has_permission", lambda *args: True)
+
+    def dispatch(method, path, resource, output):
+        monkeypatch.setattr(resource, "request", Mock(return_value=output))
+        request = APIRequestFactory().generic(method, path)
+        force_authenticate(request, user=Mock(is_authenticated=True))
+        return resolve(path, urlconf="ai_whale.urls").func(request)
+
+    return dispatch
+
+
+@pytest.mark.parametrize(
+    ("path", "resource", "output", "expected"),
+    [
+        ("/chat/agent/info/", GetAgentInfoResource, {}, {"data": {}}),
+        (
+            "/chat/session/",
+            RetrieveChatSessionResource,
+            {"results": [], "count": 0},
+            {"data": [], "_meta": {"count": 0}},
+        ),
+    ],
+)
+def test_success_code(request_view, path, resource, output, expected):
+    response = request_view("GET", path, resource, output)
+    assert response.status_code == 200
+    assert json.loads(response.render().content) == {"result": True, "code": "success", "message": "OK", **expected}
+
+
+@pytest.mark.parametrize(("result", "code", "expected_code"), [(True, 200, "success"), (False, 42, 42)])
+def test_preformatted_response(request_view, result, code, expected_code):
+    envelope = {"result": result, "code": code, "message": "", "data": None}
+    response = request_view("GET", "/chat/agent/info/", GetAgentInfoResource, envelope)
+    assert json.loads(response.render().content) == {**envelope, "code": expected_code}
+    assert envelope["code"] == code
+
+
+def test_http_error_keeps_monitor_response(request_view):
+    response = request_view("POST", "/chat/agent/info/", GetAgentInfoResource, {})
+    assert response.status_code == 405
+    expected = MonitorJSONRenderer().get_result(response.data, {"response": response})
+    assert expected["result"] is False
+    assert json.loads(response.render().content) == expected
+
+
+def test_streaming_response(request_view):
+    stream = StreamingHttpResponse([b"data: {}\n\n"], content_type="text/event-stream")
+    response = request_view("POST", "/chat/chat_completion/", CreateChatCompletionResource, stream)
+    assert response is stream
+    assert b"".join(response.streaming_content) == b"data: {}\n\n"
