@@ -300,12 +300,16 @@ class BlankScreenReason(CachedEnum):
 
     EMPTY_VIEWPORT = "empty_viewport"
     MISSING_ROOT = "missing_root"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    ACTIVITY_TIMEOUT = "activity_timeout"
 
     @cached_property
     def label(self) -> str:
         return {
             self.EMPTY_VIEWPORT: _("空白视口"),
             self.MISSING_ROOT: _("根元素缺失"),
+            self.INSUFFICIENT_EVIDENCE: _("有效采样不足"),
+            self.ACTIVITY_TIMEOUT: _("页面活动等待超时"),
         }.get(self, self.value)
 
     @classmethod
