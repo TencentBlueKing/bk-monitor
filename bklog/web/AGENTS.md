@@ -1,7 +1,33 @@
 # AGENTS.md — `bklog/web` 项目入口、架构与基础规范
 
-本文件面向进入 `bklog/web` 的 AI Agent 与开发者，是 `bklog/web` 模块的统一项目约束入口（涵盖多包边界、架构分层、设计系统、高频命令、数据保护红线与外部 E2E 边界）。
+本文件面向进入 `bklog/web` 的 AI Agent 与开发者，是 `bklog/web` 模块的统一项目约束入口（涵盖初始化与定期更新、多包边界、架构分层、设计系统、高频命令、数据保护红线与外部 E2E 边界）。
 冲突优先级：**用户当次明确指令 > 本文件（含数据安全红线） > 模块子文档与 Skills**。
+
+---
+
+## 0. AI 初始化与任务前自动更新检查（`npx aafe update-ai`）
+
+进入 `bklog/web` 开始新的开发任务（含存量任务与新初始化项目）前，AI 必须先执行一次 AAFE 初始化与最新版本检查：
+
+1. **检查 `bklog/web/.aafe/scripts/check-aafe-update.mjs` 是否存在**：
+   - **若已存在**：在 `bklog/web` 目录下直接运行：
+     ```sh
+     node .aafe/scripts/check-aafe-update.mjs
+     ```
+     脚本会自动检测当前是否已初始化以及 `@aafe/agent-runtime` 是否为最新版本：
+     - 若**已是最新且已初始化**：直接跳过，零副作用；
+     - 若**尚未初始化或不是最新版本**：脚本自动拉取最新版 `@aafe/agent-runtime` 并以默认选项执行 `update-ai`（无需向用户逐项确认），同时将 `last-update-time` 与当前运行时版本写入被 Git 忽略的 `.aafe/config.json`（不修改本文件，不产生多余 Git 提交）。
+   - **若不存在**（说明尚未初始化，或存量环境安装的 `@aafe/agent-runtime` 还不是最新版本）：
+     先安装/拉取最新版本的 `@aafe/agent-runtime` 包并执行 `update-ai`（禁止回退执行本地旧版 `aafe`），在 `bklog/web` 目录下运行：
+     ```sh
+     npx --yes @aafe/agent-runtime@latest update-ai
+     ```
+     该命令会拉取最新版本并内置全默认非交互选项（**AI 执行时直接使用默认选项，无需向用户逐项确认**），同时自动生成 `.aafe/scripts/check-aafe-update.mjs` 并将 `last-update-time` 写入 `.aafe/config.json`。
+2. **完成输出格式**：
+   - 若本次触发了初始化或更新，AI 必须在回复中向用户输出如下固定格式的完成说明：
+     ```text
+     bklog/web 已经完成AGENTS更新
+     ```
 
 ---
 
