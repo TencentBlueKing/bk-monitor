@@ -62,7 +62,6 @@ class SessionSpanBuilder(SpanBuilder):
 
         flat["start_time"], flat["end_time"] = session_time_range(sessions)
 
-        # 按每个 View 的首条可见快照排序，忽略同一页面后续的更新或结束快照。
         seen_view_ids: set[str] = set()
         ordered_views = sorted(
             (view for view in views if get_safe_number(view.get("start_time"), None) is not None),

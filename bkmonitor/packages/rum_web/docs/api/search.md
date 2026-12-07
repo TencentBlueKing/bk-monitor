@@ -1275,9 +1275,7 @@ POST /rum/search/record_detail/
 
 #### 2.11.2 Response
 
-同一 Session 内，每个 View 按其最早可见快照的时间排序。首个 View 提供入口页面，末个 View 提供退出页面。
-
-Session 详情的概览包含类型、应用、入口页面、退出页面、开始时间、结束时间、用户和环境。缺失信息返回 `null`，`badges` 和 `sections` 均为空数组。
+Session 详情的概览包含类型、应用、入口页面、退出页面、开始时间、结束时间、用户和环境。入口和退出页面按各 View 首条快照的开始时间确定。缺失信息返回 `null`，`badges` 和 `sections` 均为空数组。
 
 | 参数名称 | 类型 | 描述 |
 |----------|------|------|
@@ -1635,7 +1633,7 @@ Action 的状态徽标读取当前 Span 的 `status.code`。取值为 `0`（未�
 
 ##### 7）View
 
-`overview.items` 中的 `start_time` 取同一 View 已查到的快照中最早的顶层 `start_time`（Unix 微秒）。SDK 的 `start` 快照记录页面进入时刻。缺少该快照时，返回首个可见快照的时刻。停留时长为最新版本快照的 `end_time` 减去上述起点，换算为毫秒；仅有一条瞬时快照时为 `0`。
+View 开始时间取最早可见快照的 `start_time`（Unix 微秒）。停留时长取最新版本快照的 `end_time` 与开始时间之差（毫秒）。缺少起始快照时，时长仅覆盖已观测区间。
 
 ```json
 {
@@ -1852,14 +1850,12 @@ POST /rum/search/timeline/
 
 | 参数名称       | 类型             | 描述                                                                                                                    |
 | ---------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| start_time | Number | 会话或 View 的开始时间，Unix 毫秒级时间戳 |
+| start_time | Number | Unix 毫秒时间戳。按 `session_id` 查询时为会话开始时间，按 `view_id` 查询时为最早 View 快照的开始时间。缺少对应起点时取结果中最早的 Span 开始时间 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
 | status | String | 会话或 View 的状态，见下表 |
 | tree       | Array[Node]    | 节点树，顶层为 View 节点，按开始时间升序，按 `view_id` 查询时只有一个 View 节点，见 Node |
 | records    | Array[RecordDetail] | 节点详情，每项与同一 `span_id` 的 `record_detail` 返回一致 |
-
-按 View 查询时，时间线起点取最早可见 View 快照的开始时间；查询结果只有成员 Span 时取最早成员的开始时间。时间线顶层时间戳为毫秒。
 
 | status | 含义 |
 | --- | --- |
@@ -2105,14 +2101,21 @@ POST /rum/search/timeline/
 
 #### 2.12.3 展示取值
 
-路径以 `$.` 开头时相对响应根，其余路径相对 `records[]` 中 `span_id` 匹配的记录，`sections.<key>` 表示 `key` 为 `<key>` 的区块。`origin_data.attributes` 中的键可包含点号，例如读取 `origin_data.attributes["view.id"]`。
+路径以 `$.` 开头时相对响应根，其余路径相对 `records[]` 中 `span_id` 匹配的记录，`sections.<key>` 表示 `key` 为 `<key>` 的区块。`origin_data.attributes` 中的键可包含点号。
+
+**View 开始时间**
+
+| 查询参数 | View 开始时间 | 单位 |
+| --- | --- | --- |
+| `view_id` | `$.start_time` | 毫秒 |
+| `session_id` | 对应 View 记录的 `overview.items` 中，`field_name` 为 `start_time` 的 `value` | 微秒 |
 
 - View 节点
 
 | 展示项 | 字段 | 说明 |
 |--------|------|------|
 | 标题 | `origin_data.span_name` | -- |
-| 时间 | `overview.items[field_name=start_time].value` | 微秒，展示为 `HH:mm:ss` |
+| 时间 | View 开始时间 | 展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.display.view.duration` | 毫秒 |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
@@ -2148,7 +2151,7 @@ POST /rum/search/timeline/
 | 会话结束时间 | `$.end_time`                                                                                          | 毫秒时间戳，仅 `$.status = ended` 时展示                  |
 | 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
 | 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
-| 进入时间     | `overview.items[field_name=start_time].value`                                                              | 微秒，展示为 `HH:mm:ss.SSS`                               |
+| 进入时间     | [View 开始时间](#2123-展示取值) | 展示为 `HH:mm:ss.SSS` |
 | 加载类型     | `sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
 | 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |
 | 页面加载时序 | `sections.loading_timing.data`                                                                        | 首次加载且有时序数据时展示，见 [Span 详情 · View](#7view) |
