@@ -24,18 +24,33 @@
  * IN THE SOFTWARE.
  */
 
-import { defineAsyncComponent, defineComponent, h, type AsyncComponentLoader, type Ref } from 'vue';
+import { defineAsyncComponent, defineComponent, h, type AsyncComponentLoader, type Component, type Ref } from 'vue';
 
 type VersionHook = () => Readonly<Ref<boolean>>;
+
+export interface AsyncViewOptions {
+  loadingComponent?: Component;
+  delay?: number;
+}
+
+const wrapAsyncLoader = (loader: AsyncComponentLoader, options?: AsyncViewOptions) =>
+  options?.loadingComponent
+    ? defineAsyncComponent({
+        loader,
+        loadingComponent: options.loadingComponent,
+        delay: options.delay ?? 0,
+      })
+    : defineAsyncComponent(loader);
 
 // The route chooses one loader reactively; the unselected branch stays lazy.
 export function createVersionedAsyncView(
   useVersion: VersionHook,
   currentLoader: AsyncComponentLoader,
   previousLoader: AsyncComponentLoader,
+  options?: AsyncViewOptions,
 ) {
-  const current = defineAsyncComponent(currentLoader);
-  const previous = defineAsyncComponent(previousLoader);
+  const current = wrapAsyncLoader(currentLoader, options);
+  const previous = wrapAsyncLoader(previousLoader, options);
   return defineComponent({
     compatConfig: { MODE: 3 },
     setup() {
@@ -45,8 +60,12 @@ export function createVersionedAsyncView(
   });
 }
 
-export function createManageAsyncView(useVersion: VersionHook, loader: AsyncComponentLoader) {
-  const component = defineAsyncComponent(loader);
+export function createManageAsyncView(
+  useVersion: VersionHook,
+  loader: AsyncComponentLoader,
+  options?: AsyncViewOptions,
+) {
+  const component = wrapAsyncLoader(loader, options);
   return defineComponent({
     compatConfig: { MODE: 3 },
     setup() {
