@@ -397,7 +397,7 @@ def update_storage(**options):
         (True, None, 7),
     ],
 )
-def test_storage_write_preserves_clean_config_and_merges_cluster_defaults(
+def test_storage_write_sends_storage_only_without_overwriting_clean_config(
     storage_backend, switched, current_retention, expected_retention
 ):
     collector, _, read, write = storage_backend
@@ -411,14 +411,7 @@ def test_storage_write_preserves_clean_config_and_merges_cluster_defaults(
         enforce_permission=True,
         bk_username="tester",
         sync_result_table=True,
-        table_id="app_log",
-        etl_config="bk_log_json",
-        etl_params={
-            "retain_extra_json": True,
-            "ext_json_config": {"expand_depth": 2},
-            "metadata_fields": [{"field_name": "part", "value": "", "metadata_type": "path"}],
-        },
-        fields=[{"field_name": "level", "option": {}, "is_delete": False}],
+        storage_only=True,
         storage_cluster_id=501,
         retention=expected_retention,
         allocation_min_days=0 if switched else 1,
@@ -432,7 +425,7 @@ def test_storage_write_preserves_clean_config_and_merges_cluster_defaults(
     assert result["status_query"]["arguments"] == {"bk_biz_id": 7, "collector_config_id": 101}
 
 
-def test_storage_only_text_uses_empty_fields_and_explicit_zeroes(storage_backend):
+def test_storage_only_text_sends_explicit_zeroes_without_clean_snapshot(storage_backend):
     collector, _, _, write = storage_backend
     collector.update(
         table_id="",
@@ -442,10 +435,42 @@ def test_storage_only_text_uses_empty_fields_and_explicit_zeroes(storage_backend
     )
     update_storage(storage_replies=0, allocation_min_days=0)
     payload = write.call_args.kwargs
-    assert payload["table_id"] == "app_log" and payload["fields"] == []
-    assert payload["etl_params"] == {"retain_original_text": True}
+    assert payload["storage_only"] is True
+    for clean_key in ("table_id", "etl_config", "etl_params", "fields"):
+        assert clean_key not in payload
     assert payload["allocation_min_days"] == payload["storage_replies"] == 0
     assert payload["retention"] == 5
+
+
+def test_downstream_log_search_clean_config_serializer_supports_storage_only():
+    serializer_cls = api.log_search.update_log_collector_clean_config.RequestSerializer
+    storage_only = serializer_cls(
+        data={
+            "collector_config_id": 101,
+            "storage_only": True,
+            "sync_result_table": True,
+            "storage_cluster_id": 501,
+            "retention": 7,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+            "es_shards": 1,
+        }
+    )
+    assert storage_only.is_valid(), storage_only.errors
+
+    missing_clean = serializer_cls(
+        data={
+            "collector_config_id": 101,
+            "storage_cluster_id": 501,
+            "retention": 7,
+            "allocation_min_days": 0,
+            "storage_replies": 0,
+            "es_shards": 1,
+        }
+    )
+    assert not missing_clean.is_valid()
+    for clean_key in ("table_id", "etl_config", "etl_params", "fields"):
+        assert clean_key in missing_clean.errors
 
 
 @pytest.mark.parametrize(

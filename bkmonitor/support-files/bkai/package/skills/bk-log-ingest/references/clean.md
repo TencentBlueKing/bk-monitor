@@ -67,7 +67,7 @@
 
 ## 和存储一起写
 
-只修改存储用 `update_log_collector_storage`，无需提交清洗。选集群用 `list_log_storage_clusters`：实时检索优先 ES，用户明确要 Doris 或归档分析时才选 Doris。
+只修改存储用 `update_log_collector_storage`，无需提交清洗。选集群用 `list_log_storage_clusters`：实时检索优先 ES，用户明确要 Doris 或归档分析时才选 Doris。切换集群前确认表须列出集群名称、保留天数、冷热分配天数（未显式指定时归零）、副本和分片；写后或超时回读 `get_log_collector` 须逐项比对本次确认的目标值，仍是旧值时报告「尚未确认生效」。
 
 修改清洗用 `update_log_collector_clean_config`，属于整包替换。用户没有要求改存储时，下列值均从 `get_log_collector` 回读，不要用创建默认值覆盖：
 

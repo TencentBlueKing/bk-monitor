@@ -716,6 +716,30 @@ def modify_result_table_sync(params):
         )
 
 
+@high_priority_task(bind=True, max_retries=3, default_retry_delay=10, ignore_result=True)
+def reconcile_collector_etl_local_state(self, collector_config_id, local_state, bk_tenant_id=None):
+    """metadata 已提交后本地状态落库失败时的可重试对账恢复任务。"""
+    if bk_tenant_id:
+        set_local_param("bk_tenant_id", bk_tenant_id)
+    try:
+        etl_handler = EtlHandler.get_instance(collector_config_id)
+        etl_handler.reconcile_local_state(**local_state)
+        logger.info(
+            "[reconcile_collector_etl_local_state] reconciled successfully, collector_config_id->%s",
+            collector_config_id,
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.exception(
+            "[reconcile_collector_etl_local_state] reconcile failed, collector_config_id->%s, reason: %s",
+            collector_config_id,
+            exc,
+        )
+        raise self.retry(exc=exc)
+    finally:
+        if bk_tenant_id:
+            del_local_param("bk_tenant_id")
+
+
 def batch_upsert_storage_used(storage_used_objects):
     """
     批量处理 StorageUsed 对象的创建和更新

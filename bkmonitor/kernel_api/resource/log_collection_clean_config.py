@@ -358,39 +358,4 @@ class UpdateLogCollectorStorageResource(UpdateLogCollectorCleanConfigResource):
         if storage["allocation_min_days"] > storage["retention"]:
             raise ValidationError({"allocation_min_days": ["allocation_min_days cannot exceed retention."]})
         validate_storage_limits(storage, setup)
-
-        def declared_values(data, serializer_fields):
-            return {key: value for key, value in data.items() if key in serializer_fields}
-
-        params = declared_values(normalize_json_object(collector.get("etl_params")), CleanEtlParamsSerializer().fields)
-        if (
-            etl_config == "bk_log_json"
-            and params.get("retain_extra_json")
-            and isinstance(params.get("ext_json_config"), Mapping)
-        ):
-            params["ext_json_config"] = declared_values(params["ext_json_config"], ExtJsonConfigSerializer().fields)
-        else:
-            params.pop("ext_json_config", None)
-        if "metadata_fields" in params:
-            if params["metadata_fields"] is None:
-                params.pop("metadata_fields", None)
-            else:
-                metadata_keys = CleanMetadataSerializer().fields
-                params["metadata_fields"] = [
-                    declared_values(item, metadata_keys)
-                    for item in normalize_json_list(params["metadata_fields"])
-                    if isinstance(item, Mapping)
-                ]
-        field_keys = CleanFieldSerializer().fields
-        fields = (
-            [
-                {**declared_values(item, field_keys), "is_delete": bool(item.get("is_delete"))}
-                for item in collector_clean_fields(collector)
-            ]
-            if etl_config != "bk_log_text"
-            else []
-        )
-        return (
-            {**storage, "table_id": table_id, "etl_config": etl_config, "etl_params": params, "fields": fields},
-            [],
-        )
+        return {**storage, "storage_only": True}, []
