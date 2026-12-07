@@ -1639,4 +1639,25 @@ export default {
     'This log data source will be synchronized to the BKBase namespace "{space}". ',
   '您可以针对这部分数据进行清洗配置等操作，不会影响该采集。是否确认？':
     'You can configure data cleaning and other processing without affecting the original collection. Continue?',
+  '确认停用日志聚类？': 'Disable log clustering?',
+  '停止聚类并删除聚类告警策略和邮件订阅，原始日志不受影响':
+    'Stops clustering and deletes clustering alert strategies and email subscriptions. Raw logs are not affected.',
+  '聚类配置正在更新，请完成后再停用': 'Clustering settings are being updated. Disable it after the update finishes.',
+  '默认告警组、原始日志': 'Default alert group, raw logs',
+  '停用后页面回到未接入状态。再次接入时按默认配置从头学习，停用前的聚类规则、Pattern 和备注不再展示。':
+    'After disabling, this page returns to the not-connected state. Re-connecting learns from scratch with the default settings; previous clustering rules, Patterns and remarks are no longer shown.',
+  '待删除数量获取失败，请重新获取后再停用。': 'Failed to load the items to be deleted. Reload them before disabling.',
+  正在停用日志聚类: 'Disabling log clustering',
+  '操作在后台执行，可以离开当前页面': 'Running in the background. You can leave this page.',
+  '状态获取失败，正在重试': 'Failed to get the status. Retrying...',
+  '停用耗时较长，可稍后回来查看': 'Disabling is taking a while. You can come back later.',
+  '停用失败，请重试或联系 {0}': 'Disabling failed. Retry or contact {0}',
+  '不再向聚类模型投递新日志。': 'New logs are no longer sent to the clustering model.',
+  '原始日志按开启前的方式入库，检索不受影响。':
+    'Raw logs are stored as before clustering was enabled. Search is not affected.',
+  '删除该索引集的聚类告警策略和邮件订阅，保留默认告警组。':
+    'Deletes the clustering alert strategies and email subscriptions of this index set. The default alert group is kept.',
+  '停止后台聚类任务，完成后页面回到未接入状态。':
+    'Stops the background clustering task. This page then returns to the not-connected state.',
+  日志聚类已停用: 'Log clustering disabled',
 };
