@@ -3073,13 +3073,12 @@ class DataLink(models.Model):
 
     def _get_databus_prefer_cluster(self) -> dict[str, str] | None:
         """聚类链路沿用 Databus 的调度配置，普通链路读取单表优先集群。"""
-        clustering_sink = LogClusteringSinkConfig.objects.filter(
+        if LogClusteringSinkConfig.objects.filter(
             bk_tenant_id=self.bk_tenant_id,
             namespace=self.namespace,
             data_link_name=self.data_link_name,
             attached=True,
-        ).first()
-        if clustering_sink is not None:
+        ).exists():
             return None
 
         from metadata.models import ResultTableOption
@@ -3278,26 +3277,19 @@ class DataLink(models.Model):
         # 本地组件及引用已提交；后续合并远端配置或下发失败时，重试仍读取同一组资源名称。
         configs = self.merge_existing_component_configs(configs)
         for config in configs:
-            if config.get("kind") != DataLinkKind.DATABUS.value or not any(
-                sink.get("kind") == DataLinkKind.LOGCLUSTERINGSINK.value for sink in config["spec"].get("sinks", [])
-            ):
+            if config.get("kind") != DataLinkKind.DATABUS.value:
                 continue
-            # Let BKBase preserve its current placement at Apply time. Sending
-            # the snapshot obtained during merge can undo a concurrent move.
-            annotations = config["metadata"].get("annotations", {})
-            if annotations.pop("log_clustering_cluster_handoff", None):
-                raise ValueError("Databus cluster handoff is in progress")
-            annotations.pop("Cluster", None)
-            if attach_clustering_cluster is not None:
-                config["spec"]["preferCluster"] = dict(attach_clustering_cluster)
-            else:
-                config["spec"].pop("preferCluster", None)
-        if databus_prefer_cluster is not None:
-            for config in configs:
-                if config.get("kind") != DataLinkKind.DATABUS.value:
-                    continue
+            spec = config.get("spec", {})
+            if any(sink.get("kind") == DataLinkKind.LOGCLUSTERINGSINK.value for sink in spec.get("sinks", [])):
+                # Let BKBase preserve its current placement instead of sending the merged snapshot.
+                config["metadata"].get("annotations", {}).pop("Cluster", None)
+                if attach_clustering_cluster is not None:
+                    spec["preferCluster"] = dict(attach_clustering_cluster)
+                else:
+                    spec.pop("preferCluster", None)
+            elif databus_prefer_cluster is not None:
                 if self.data_link_strategy == self.UPTIMECHECK_TIME_SERIES and not any(
-                    transform.get("kind") == "Clean" for transform in config["spec"]["transforms"]
+                    transform.get("kind") == "Clean" for transform in spec["transforms"]
                 ):
                     continue
                 # 配置优先；共享拨测的 shipper 仍由 VM 集群调度。
