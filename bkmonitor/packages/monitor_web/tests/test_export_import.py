@@ -67,12 +67,31 @@ def test_read_configuration_tar_preserves_pax_paths():
     contents = BytesIO()
     name = "strategy_config_directory/" + "example" * 15 + ".json"
     with tarfile.open(fileobj=contents, mode="w:gz", format=tarfile.PAX_FORMAT) as package:
+        directory = tarfile.TarInfo("strategy_config_directory")
+        directory.type = tarfile.DIRTYPE
+        package.addfile(directory)
+        link = tarfile.TarInfo("strategy_config_directory/example-link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "example.json"
+        package.addfile(link)
         member = tarfile.TarInfo(name)
         member.size = 2
         package.addfile(member, BytesIO(b"{}"))
     contents.seek(0)
     file = SimpleNamespace(name="example.tar.gz", file=contents)
     assert UploadPackageResource().parse_package_without_decompress(file) == {name: b"{}"}
+
+
+def test_read_configuration_tar_rejects_data_on_non_regular_member(monkeypatch):
+    def open_package(*, fileobj, tarinfo):
+        member = tarinfo("strategy_config_directory")
+        member.type = tarfile.DIRTYPE
+        member.size = 1
+        member.check_skipped_size()
+
+    monkeypatch.setattr(tarfile, "open", open_package)
+    with pytest.raises(UploadPackageError):
+        UploadPackageResource().parse_package_without_decompress(SimpleNamespace(name="example.tar", file=BytesIO()))
 
 
 @pytest.fixture

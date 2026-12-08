@@ -965,7 +965,13 @@ class UploadPackageResource(Resource):
                         remaining_metadata_bytes -= member.size + tarfile.BLOCKSIZE
                     elif member.type == tarfile.GNUTYPE_SPARSE:
                         raise UploadPackageError({"msg": _("导入包不支持稀疏文件")})
+                    elif not member.isreg():
+                        member.check_skipped_size()
                     return member
+
+                def check_skipped_size(self):
+                    if self.size:
+                        raise UploadPackageError({"msg": _("导入包非普通文件不能包含数据")})
 
                 def _proc_gnusparse_10(self, next_member, archive, pax_headers):
                     # 该格式在数据流中额外保存稀疏映射，配置包无需解析它。
@@ -976,6 +982,9 @@ class UploadPackageResource(Resource):
                     check_member_limit(index)
                     if member.isreg():
                         store_member(member.name, member.size, lambda: package_file.extractfile(member))
+                    else:
+                        # PAX 扩展头可能更新大小，遍历下一项前再检查一次。
+                        member.check_skipped_size()
 
         # 校验包目录结构
         if not any(
