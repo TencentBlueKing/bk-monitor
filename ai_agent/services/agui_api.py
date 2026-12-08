@@ -2,6 +2,7 @@
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
@@ -69,13 +70,10 @@ def frontend_history(response):
 def prepare_history(interface, session_code, username, message_id=None):
     if not username:
         raise ValueError("缺少登录用户身份")
-    session = platform_data(interface.retrieve_chat_session(session_code, username=username))
-    if not isinstance(session, dict):
-        raise ValueError("会话不可用")
-    # Platform deployments may expose the owner under either field.
-    owner = session.get("username") or session.get("bk_username")
-    if owner and str(owner) != str(username):
-        raise ValueError("无权访问该会话")
+    try:
+        interface.retrieve_owned_chat_session(session_code, username=username)
+    except NotFound as error:
+        raise ValueError("会话不可用") from error
     records = platform_data(interface.get_chat_session_contents(session_code, username=username))
     if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
         raise ValueError("会话历史不可用")

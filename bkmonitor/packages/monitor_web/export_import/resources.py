@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import struct
 import tarfile
 import uuid
 import zipfile
@@ -919,6 +920,50 @@ class UploadPackageResource(Resource):
 
     MAX_PACKAGE_BYTES = 500 * 1024 * 1024
     MAX_PACKAGE_MEMBERS = 10_000
+    MAX_PACKAGE_METADATA_BYTES = 16 * 1024 * 1024
+
+    def check_zip_directory_limits(self, file):
+        # ZipFile loads the whole central directory before exposing infolist().
+        # Reuse its ZIP/ZIP64 end record parser so the preflight finds the same directory.
+        record = zipfile._EndRecData(file)
+        if record is None:
+            raise zipfile.BadZipFile("File is not a ZIP archive")
+
+        remaining = record[zipfile._ECD_SIZE]
+        if remaining > self.MAX_PACKAGE_METADATA_BYTES:
+            raise UploadPackageError({"msg": _("导入包头部大小超过限制")})
+        if record[zipfile._ECD_ENTRIES_TOTAL] > self.MAX_PACKAGE_MEMBERS:
+            raise UploadPackageError({"msg": _("导入包文件数量超过限制")})
+
+        start = record[zipfile._ECD_LOCATION] - remaining
+        if record[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
+            start -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
+        if start < 0:
+            raise zipfile.BadZipFile("Bad offset for central directory")
+
+        file.seek(start)
+        # Count actual entries. The count declared in the end record is advisory.
+        count = 0
+        header_struct = struct.Struct(zipfile.structCentralDir)
+        while remaining:
+            header_data = file.read(header_struct.size)
+            if len(header_data) != header_struct.size:
+                raise zipfile.BadZipFile("Truncated central directory")
+            header = header_struct.unpack(header_data)
+            if header[zipfile._CD_SIGNATURE] != zipfile.stringCentralDir:
+                raise zipfile.BadZipFile("Bad magic number for central directory")
+            extra_size = (
+                header[zipfile._CD_FILENAME_LENGTH]
+                + header[zipfile._CD_EXTRA_FIELD_LENGTH]
+                + header[zipfile._CD_COMMENT_LENGTH]
+            )
+            remaining -= header_struct.size + extra_size
+            if remaining < 0:
+                raise zipfile.BadZipFile("Truncated central directory entry")
+            count += 1
+            if count > self.MAX_PACKAGE_MEMBERS:
+                raise UploadPackageError({"msg": _("导入包文件数量超过限制")})
+            file.seek(extra_size, os.SEEK_CUR)
 
     def parse_package_without_decompress(self, file: FieldFile) -> dict[str, bytes]:
         """在包大小和条目数限制内，将配置文件解压到内存。"""
@@ -939,13 +984,12 @@ class UploadPackageResource(Resource):
             remaining_bytes -= size
 
         if file.name.endswith(".zip"):
+            self.check_zip_directory_limits(file.file)
             with zipfile.ZipFile(file.file, "r") as package_file:
-                members = package_file.infolist()
-                check_member_limit(len(members))
-                for member in members:
+                for member in package_file.infolist():
                     store_member(member.filename, member.file_size, lambda: package_file.open(member))
         else:
-            remaining_metadata_bytes = 16 * 1024 * 1024
+            remaining_metadata_bytes = self.MAX_PACKAGE_METADATA_BYTES
 
             class ConfigTarInfo(tarfile.TarInfo):
                 @classmethod

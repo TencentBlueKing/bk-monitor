@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.conf import settings
 from rest_framework.exceptions import PermissionDenied
 
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
@@ -28,6 +29,15 @@ class KernelRPCViewSet(ResourceViewSet):
             and jwt_client.app.get("app_code")
         ):
             raise PermissionDenied()
+
+        app_code = jwt_client.app["app_code"]
+        if app_code not in settings.KERNEL_RPC_ADMIN_APP_CODES:
+            if app_code not in settings.KERNEL_RPC_GSE_READ_APP_CODES:
+                raise PermissionDenied()
+            serializer = KernelRPCResource.RequestSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            if serializer.validated_data["func_name"] != "admin.datasource.gse_route":
+                raise PermissionDenied()
         super().check_permissions(request)
 
     resource_routes = [

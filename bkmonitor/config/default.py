@@ -153,6 +153,22 @@ else:
     APP_TOKEN = SECRET_KEY = get_env_or_raise("BK_MONITOR_APP_SECRET", default="")
     BACKEND_APP_CODE = APP_CODE
 
+# Kernel RPC uses verified gateway application identities. Doris SQL writes need
+# a separate deployment-level grant in addition to the Admin application's grant.
+KERNEL_RPC_ADMIN_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", f"{APP_CODE},{BACKEND_APP_CODE}").split(",")
+    if code.strip()
+)
+KERNEL_RPC_GSE_READ_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_KERNEL_RPC_GSE_READ_APP_CODES", "bk_log_search").split(",")
+    if code.strip()
+)
+KERNEL_RPC_DORIS_WRITE_APP_CODES = frozenset(
+    code.strip() for code in os.getenv("BKAPP_KERNEL_RPC_DORIS_WRITE_APP_CODES", "").split(",") if code.strip()
+)
+
 # 项目配置
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

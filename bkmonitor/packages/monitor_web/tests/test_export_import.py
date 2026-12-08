@@ -63,6 +63,19 @@ def test_read_configuration_archive_rejects_oversized_entries(monkeypatch):
         UploadPackageResource().parse_package_without_decompress(file)
 
 
+@pytest.mark.parametrize("setting", ["MAX_PACKAGE_MEMBERS", "MAX_PACKAGE_METADATA_BYTES"])
+def test_configuration_zip_checks_directory_before_opening(monkeypatch, setting):
+    monkeypatch.setattr(UploadPackageResource, setting, 1)
+    contents = BytesIO()
+    with zipfile.ZipFile(contents, "w") as package:
+        package.writestr("strategy_config_directory/a.json", "{}")
+        package.writestr("strategy_config_directory/b.json", "{}")
+    file = SimpleNamespace(name="example.zip", file=contents)
+    with mock.patch.object(zipfile, "ZipFile") as open_package, pytest.raises(UploadPackageError):
+        UploadPackageResource().parse_package_without_decompress(file)
+    open_package.assert_not_called()
+
+
 def test_read_configuration_tar_preserves_pax_paths():
     contents = BytesIO()
     name = "strategy_config_directory/" + "example" * 15 + ".json"

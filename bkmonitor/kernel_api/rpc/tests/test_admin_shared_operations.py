@@ -44,8 +44,17 @@ def test_discovery_and_dispatch_share_source_contract(monkeypatch, operation, so
     assert result["warnings"] == []
 
 
-@pytest.mark.parametrize("verified", [True, False])
-def test_admin_info_through_v4_post_route(verified, settings):
+@pytest.mark.parametrize(
+    ("verified", "app_code", "func_name", "allowed"),
+    [
+        (True, "demo-admin", "admin.environment.info", True),
+        (False, "demo-admin", "admin.environment.info", False),
+        (True, "demo-log", "admin.datasource.gse_route", True),
+        (True, "demo-log", "admin.environment.info", False),
+        (True, "demo-other", "admin.datasource.gse_route", False),
+    ],
+)
+def test_kernel_rpc_app_access_through_v4_post_route(verified, app_code, func_name, allowed, settings, monkeypatch):
     from core.drf_resource.routers import ResourceRouter
     from kernel_api.views.v4 import kernel_rpc
 
@@ -53,20 +62,23 @@ def test_admin_info_through_v4_post_route(verified, settings):
         **settings.REST_FRAMEWORK,
         "EXCEPTION_HANDLER": "kernel_api.exceptions.api_exception_handler",
     }
+    settings.KERNEL_RPC_ADMIN_APP_CODES = {"demo-admin"}
+    settings.KERNEL_RPC_GSE_READ_APP_CODES = {"demo-log"}
+    monkeypatch.setattr(KernelRPCRegistry, "execute", lambda name, params: {"executed": name})
     router = ResourceRouter()
     router.register_module(kernel_rpc)
     url = "/api/v4/kernel_rpc/call/"
     match = resolve(url, urlconf=(path("api/v4/", include(router.urls)),))
-    request = APIRequestFactory().post(url, {"func_name": "admin.environment.info"}, format="json")
-    request.jwt = SimpleNamespace(is_valid=True, app={"verified": verified, "app_code": "demo"})
+    request = APIRequestFactory().post(url, {"func_name": func_name}, format="json")
+    request.jwt = SimpleNamespace(is_valid=True, app={"verified": verified, "app_code": app_code})
     response = match.func(request, **match.kwargs)
-    if not verified:
+    if not allowed:
         assert response.data["result"] is False
         assert response.data["code"] == 403
         return
     assert response.status_code == 200
     assert response.data["protocol"] == "call"
-    assert response.data["result"]["data"] == call("info")
+    assert response.data["result"] == {"executed": func_name}
 
 
 def test_environment_and_catalogs_through_kernel():
