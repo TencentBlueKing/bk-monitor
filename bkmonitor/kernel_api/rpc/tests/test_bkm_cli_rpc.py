@@ -8,7 +8,11 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from types import SimpleNamespace
+
 import pytest
+from django.urls import include, path, resolve
+from rest_framework.test import APIRequestFactory
 
 from core.drf_resource.exceptions import CustomException
 from kernel_api.resource.bkm_cli import BkmCliOpCallResource
@@ -27,6 +31,55 @@ def _cleanup_registries():
     KernelRPCRegistry._functions = _original_functions
     BkmCliOpRegistry._ops = _original_ops
     KernelRPCRegistry._loaded = _original_loaded
+
+
+@pytest.mark.parametrize(
+    ("jwt", "op_id", "allowed"),
+    [
+        (None, "list-db-models", False),
+        ((False, True, "bkm-cli"), "list-db-models", False),
+        ((True, False, "bkm-cli"), "list-db-models", False),
+        ((True, True, "demo-unapproved"), "list-db-models", False),
+        ((True, True, "bkm-cli"), "list-db-models", True),
+        ((True, True, "bkm-cli"), "django-readonly-command", True),
+        ((True, True, "bkm-cli"), "demo-change", False),
+        ((True, True, "demo-admin"), "demo-change", True),
+        ((True, True, "demo-web"), "read-redis-strategy-cost-snapshots", True),
+        ((True, True, "demo-web"), "list-db-models", False),
+    ],
+)
+def test_cli_bridge_checks_app_policy_before_execution(mocker, settings, jwt, op_id, allowed):
+    from core.drf_resource.routers import ResourceRouter
+    from kernel_api.views.v4 import bkm_cli
+
+    settings.REST_FRAMEWORK = {
+        **settings.REST_FRAMEWORK,
+        "EXCEPTION_HANDLER": "kernel_api.exceptions.api_exception_handler",
+    }
+    settings.BKM_CLI_ADMIN_APP_CODES = {"demo-admin"}
+    settings.SAAS_APP_CODE = "demo-web"
+    BkmCliOpRegistry.register(
+        op_id="demo-change", func_name="bkm_cli.demo_change", risk_level="mutation", requires_confirmation=True
+    )
+    execute = mocker.patch.object(KernelRPCRegistry, "execute", return_value={"ok": True})
+    router = ResourceRouter()
+    router.register_module(bkm_cli)
+    url = "/api/v4/bkm_cli/op/call/"
+    match = resolve(url, urlconf=(path("api/v4/", include(router.urls)),))
+    request = APIRequestFactory().post(url, {"op_id": op_id}, format="json")
+    if jwt is not None:
+        is_valid, verified, app_code = jwt
+        request.jwt = SimpleNamespace(is_valid=is_valid, app={"verified": verified, "app_code": app_code})
+    response = match.func(request, **match.kwargs)
+    if not allowed:
+        assert response.status_code == 403
+        assert response.data["result"] is False
+        assert response.data["code"] == 403
+        execute.assert_not_called()
+        return
+    assert response.status_code == 200
+    assert response.data["result"] == {"ok": True}
+    execute.assert_called_once_with(BkmCliOpRegistry.resolve(op_id).func_name, {})
 
 
 def test_bkm_cli_op_call_resolves_op_id_to_whitelisted_registered_function():

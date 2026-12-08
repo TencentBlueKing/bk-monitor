@@ -168,6 +168,16 @@ KERNEL_RPC_GSE_READ_APP_CODES = frozenset(
 KERNEL_RPC_DORIS_WRITE_APP_CODES = frozenset(
     code.strip() for code in os.getenv("BKAPP_KERNEL_RPC_DORIS_WRITE_APP_CODES", "").split(",") if code.strip()
 )
+# The shared CLI preset is read-only. Monitor service identities retain their
+# existing bridge access; other management identities require an explicit grant.
+BKM_CLI_ADMIN_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_BKM_CLI_ADMIN_APP_CODES", f"{APP_CODE},{BACKEND_APP_CODE}").split(",")
+    if code.strip()
+)
+BKM_CLI_READ_APP_CODES = frozenset(
+    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli").split(",") if code.strip()
+)
 
 # 项目配置
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -907,14 +907,15 @@ class AuthenticationMiddleware(MiddlewareMixin):
         backend_path = getattr(request, "path_info", request.path)
         is_application = is_application_read_route(request.method, backend_path)
         is_mcp_read = backend_path.startswith(MCP_READ_PREFIX)
-        if is_application and not self.use_apigw_auth(request):
+        use_apigw_auth = self.use_apigw_auth(request)
+        if is_application and not use_apigw_auth:
             return HttpResponseForbidden("Application read APIs require an authenticated gateway application")
 
         # 登录豁免
         if not is_application and not is_mcp_read and getattr(view, "login_exempt", False):
             return None
 
-        if self.use_apigw_auth(request):
+        if use_apigw_auth:
             request.jwt = BkJWTClient(request, self.get_apigw_public_keys())
             result, error_message = request.jwt.validate()
             if not result:
@@ -994,6 +995,9 @@ class AuthenticationMiddleware(MiddlewareMixin):
             request.user = auth.authenticate(username="admin", bk_tenant_id=bk_tenant_id)
             request.grafana_query_tenant_id = bk_tenant_id
             return
+
+        if not use_apigw_auth and not app_code:
+            return HttpResponseForbidden()
 
         # 校验app_code权限范围
         if not app_code or is_match_api_token(request, bk_tenant_id, app_code):

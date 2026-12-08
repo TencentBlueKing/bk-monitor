@@ -13,6 +13,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from kernel_api.resource.kernel_rpc import KernelRPCResource
+from kernel_api.rpc.authentication import require_verified_apigw_app
 
 
 class KernelRPCViewSet(ResourceViewSet):
@@ -21,16 +22,7 @@ class KernelRPCViewSet(ResourceViewSet):
     """
 
     def check_permissions(self, request):
-        # 此内部网关资源按应用授权。直连身份和其他令牌不能代替网关验签。
-        jwt_client = getattr(request, "jwt", None)
-        if not (
-            getattr(jwt_client, "is_valid", False)
-            and jwt_client.app.get("verified") is True
-            and jwt_client.app.get("app_code")
-        ):
-            raise PermissionDenied()
-
-        app_code = jwt_client.app["app_code"]
+        app_code = require_verified_apigw_app(request)
         if app_code not in settings.KERNEL_RPC_ADMIN_APP_CODES:
             if app_code not in settings.KERNEL_RPC_GSE_READ_APP_CODES:
                 raise PermissionDenied()
