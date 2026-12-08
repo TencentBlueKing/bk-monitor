@@ -568,6 +568,7 @@ class SetLogClusteringConfigResource(Resource):
 
     Databus 尚未引用聚类 Sink 时（首次接入、关闭后重新保存）按日志链路完整下发；
     已引用时只下发聚类 Sink，过滤规则等绑定变更不重复下发 Databus；raw_sink 无法唯一确定时仍按日志链路完整下发。
+    若调用方仍带首次接入目标，且 Databus 已引用 Sink 但仍在普通集群，则完整下发以补齐首次选群。
     下发失败时调用方重试同一请求即可。
     过滤更新由 BKBase 内部完成交接，调用方无需先执行排空动作；本接口不代表 Runtime 已采用新配置。
     """
@@ -657,13 +658,16 @@ class SetLogClusteringConfigResource(Resource):
         )
         raw_sink = get_log_clustering_raw_sink(datalink)
         attached_remotely = is_databus_referencing_sink(remote_databus, sink)
-        if raw_sink and attached_remotely:
+        attach_cluster = validated_request_data.get("runtime_cluster")
+        if attach_cluster is not None and attached_remotely:
+            # 普通采集重下发可能已挂上 Sink，但还没有完成首次选群。
+            if source_databus_placement(bk_tenant_id, remote_databus) != "ordinary":
+                attach_cluster = None
+        if raw_sink and attached_remotely and attach_cluster is None:
             apply_log_clustering_sink_only(datalink, sink, raw_sink)
             applied_scope = "sink_only"
         else:
-            apply_options = {}
-            if not attached_remotely and "runtime_cluster" in validated_request_data:
-                apply_options["attach_clustering_cluster"] = validated_request_data["runtime_cluster"]
+            apply_options = {"attach_clustering_cluster": attach_cluster} if attach_cluster is not None else {}
             apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, **apply_options)
             applied_scope = "datalink"
 
