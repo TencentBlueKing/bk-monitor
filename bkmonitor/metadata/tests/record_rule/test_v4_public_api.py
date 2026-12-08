@@ -1,6 +1,7 @@
 from importlib import import_module
 from pathlib import Path
 
+import promql_parser as promql
 import pytest
 import yaml
 from django.apps import apps
@@ -462,7 +463,7 @@ def test_preview_extended_syntax_warns_and_uses_external_result(public_context, 
     assert result["metricql"] == "promql_metricql"
 
 
-@pytest.mark.parametrize("operation", ["parse", "walk"])
+@pytest.mark.parametrize("operation", ["parse", "transform"])
 def test_preview_keeps_query_result_on_local_parser_error(public_context, mocker, operation):
     mocker.patch(f"metadata.models.record_rule.v4.resolver.promql.{operation}", side_effect=RuntimeError("AST error"))
     value = group()
@@ -479,3 +480,47 @@ def test_preview_sibling_reference_does_not_request_self_source(public_context):
     result = call(api.PreviewConfigResource, config=value)["records"][1]
     assert not result["self_reference"]
     assert result["self_reference_source"] is None
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        (
+            r'sum by (cpu_avg) (max_over_time(cpu_avg{cpu_avg="cpu_avg",note="a\"b"}[30m] offset 2m)) or on(cpu_avg) cpu_avg_other',
+            r'sum by (cpu_avg) (max_over_time(bkmonitor:example:cpu_avg{cpu_avg="cpu_avg",note="a\"b"}[30m] offset 2m)) or on(cpu_avg) cpu_avg_other',
+        ),
+        (
+            'max_over_time({__name__="cpu_avg",zone!="west"}[12h] @ 1234) or cpu_avg',
+            'max_over_time({__name__="bkmonitor:example:cpu_avg",zone!="west"}[12h] @ 1234) or bkmonitor:example:cpu_avg',
+        ),
+        (
+            r'{__name__="cpu_avg",note=~"a.*" or __name__="other",note!~"cpu_avg"}',
+            r'{__name__="bkmonitor:example:cpu_avg",note=~"a.*" or __name__="other",note!~"cpu_avg"}',
+        ),
+        (
+            'label_replace(cpu_avg, "target", "cpu_avg", "source", "(.*)") + bkmonitor:other:cpu_avg',
+            'label_replace(bkmonitor:example:cpu_avg, "target", "cpu_avg", "source", "(.*)") + bkmonitor:other:cpu_avg',
+        ),
+        ("bkmonitor:example:cpu_avg", "bkmonitor:example:cpu_avg"),
+    ],
+)
+def test_preview_qualifies_only_self_selectors(public_context, expr, expected):
+    value = group()
+    value["bkmonitor"]["data_label"] = "example"
+    value["rules"][0]["expr"] = expr
+    result = call(api.PreviewConfigResource, config=value)
+    assert result["records"][0]["self_reference"]
+    assert result["config"]["rules"][0]["expr"] == expr
+    checked = public_context.check_promql.call_args.kwargs["promql"]
+    assert promql.parse(checked).prettify() == promql.parse(expected).prettify()
+
+
+def test_apply_qualifies_self_without_changing_declaration(public_context):
+    value = group()
+    value["bkmonitor"]["data_label"] = "example"
+    value["rules"][0]["expr"] = "sample_input or max_over_time(cpu_avg[10m])"
+    created = call(api.CreateConfigResource, config=value, apply=True)
+    assert created["execution"]["succeeded"]
+    assert created["config"]["rules"][0]["expr"] == value["rules"][0]["expr"]
+    checked = public_context.check_promql.call_args.kwargs["promql"]
+    assert checked == promql.parse("sample_input or max_over_time(bkmonitor:example:cpu_avg[10m])").prettify()

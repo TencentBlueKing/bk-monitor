@@ -49,7 +49,7 @@ bk_biz_id 与 space_uid 至少提供一个。租户取认证上下文，配置�
 
 每条 `data.records[]` 返回布尔字段 `self_reference`。PromQL 选择器明确引用当前 record 时为 `true`。`self_reference_source` 返回自引用的输出 VMRT，首次预览未分配输出表时返回 `<recording_rule_output>`，普通规则返回 null。占位值仅用于预览，实际来源列表只包含已知 VMRT。
 
-自引用只能读取求值时 VM 中已可查询的样本。首次运行时历史分支可能为空；例如 `sample_input or max_over_time(sample_output[1h])` 可以由输入指标提供首个值。后续样本的可见时间取决于调度间隔与写入延迟，没有固定一个周期的保证。正式下发保留查询服务生成的完整 MetricQL 和全部外部来源，并将本组输出 RT 加入 Flow 的读取范围。同名指标可以来自多张表。 自引用按单条 record 的指标名识别。同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
+自引用只能读取求值时 VM 中已可查询的样本。首次运行时历史分支可能为空；例如 `sample_input or max_over_time(sample_output[1h])` 可以由输入指标提供首个值。后续样本的可见时间取决于调度间隔与写入延迟，没有固定一个周期的保证。设置组 data_label 后，预览和下发会将引用当前 record 的裸指标名 A 按 `bkmonitor:<data_label>:A` 查询。其他来源中的同名指标可显式指定其 data_label。原始声明保留用户写法。未设置 data_label 时沿用空间裸名路由。 自引用按单条 record 的指标名识别。同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
 
 沿用网关标准的 result、code、message、data 响应结构。请求处理成功不等于下发成功；有 execution 的接口需同时检查 execution.succeeded。
 

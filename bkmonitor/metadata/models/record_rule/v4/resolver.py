@@ -11,7 +11,9 @@ specific language governing permissions and limitations under the License.
 from __future__ import annotations
 
 import copy
+import json
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -199,37 +201,71 @@ class RecordRuleV4Resolver:
             "content_hash": stable_hash(resolved_payload),
         }
 
-    @staticmethod
-    def references_output(record: RecordRuleV4SpecRecord) -> bool:
-        """仅匹配明确的 PromQL 指标选择器，避免把标签值或相似指标计入来源。"""
+    def prepare_self_reference(self, record: RecordRuleV4SpecRecord) -> tuple[bool, str | None]:
+        """识别选择器并为本次 check 限定本组指标，保留声明中的原始 PromQL。"""
         expression = record.input_config.get("promql", "")
-        if record.input_type != RecordRuleV4InputType.PROMQL.value or record.metric_name not in expression:
-            return False
+        metric = record.metric_name
+        if record.input_type != RecordRuleV4InputType.PROMQL.value or metric not in expression:
+            return False, None
+        qualified = f"bkmonitor:{self.rule.data_label}:{metric}" if self.rule.data_label else metric
+        found = changed = False
 
-        def is_external(node):
+        def bind_selector(node):
+            nonlocal found, changed
             if not isinstance(node, promql.VectorSelector):
-                return True
+                return None
             if node.name:
-                return node.name != record.metric_name
+                if node.name not in (metric, qualified):
+                    return None
+                found = True
+                if node.name == qualified:
+                    return None
+                # 从已解析的节点只取选择器后缀，保留过滤条件、offset 和 @。
+                # 通过名称 matcher 构造非常规名称，避免数据标签进入表达式语法。
+                if re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", qualified):
+                    changed = True
+                    return promql.parse(qualified + node.prettify()[len(node.name) :])
+
             groups = node.matchers.or_matchers or [node.matchers.matchers]
-            return not any(
-                m.name == "__name__" and m.op == promql.MatchOp.Equal and m.value == record.metric_name
-                for group in groups
-                for m in group
-            )
+
+            def exact_name(m):
+                return m.name == "__name__" and m.op == promql.MatchOp.Equal
+
+            names = [m.value for group in groups for m in group if exact_name(m)]
+            if not node.name and not any(name in (metric, qualified) for name in names):
+                return None
+            found = True
+            if qualified == metric or (not node.name and metric not in names):
+                return None
+            # 逐个序列化 label matcher；只改精确 __name__，保留其他值和 OR 分组。
+            operators = {"MatchOp.Equal": "=", "MatchOp.NotEqual": "!=", "MatchOp.Re": "=~", "MatchOp.NotRe": "!~"}
+            branches = []
+            for group in groups:
+                labels = [f"__name__={json.dumps(qualified)}"] if node.name else []
+                for m in group:
+                    value = qualified if exact_name(m) and m.value == metric else m.value
+                    key = m.name if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", m.name) else json.dumps(m.name)
+                    labels.append(f"{key}{operators[str(m.op)]}{json.dumps(value, ensure_ascii=False)}")
+                branches.append(",".join(labels))
+            rendered = node.prettify()
+            suffix = rendered.rpartition("}")[2] if "}" in rendered else rendered[len(node.name or "") :]
+            changed = True
+            return promql.parse("{" + " or ".join(branches) + "}" + suffix)
 
         try:
-            return not promql.walk(promql.parse(expression), is_external)
+            tree = promql.transform(promql.parse(expression), post_visit=bind_selector)
+            return found, tree.prettify() if changed else None
         except Exception as err:  # pylint: disable=broad-except
             logger.warning(
                 "Skipping PromQL self-reference detection, record_key: %s, error type: %s",
                 record.record_key,
                 type(err).__name__,
             )
-            return False
+            return False, None
 
     def resolve_record(self, spec_record: RecordRuleV4SpecRecord, *, preview: bool = False) -> dict[str, Any]:
-        check_result = self.run_check(spec_record)
+        self_reference, expression = self.prepare_self_reference(spec_record)
+        check_result = self.run_check(spec_record, expression=expression)
         data = check_result.get("data") or []
         if not data:
             raise ValueError(f"unify-query check data is empty, record_key: {spec_record.record_key}")
@@ -237,7 +273,6 @@ class RecordRuleV4Resolver:
         self.validate_storage_type(data, spec_record.record_key)
         metricql = self.extract_metricql(data, spec_record.record_key)
         src_vm_table_ids = self.normalize_src_vm_table_ids(self.extract_src_vm_table_ids(data))
-        self_reference = self.references_output(spec_record)
         src_result_table_configs = self.resolve_src_result_table_configs(src_vm_table_ids)
         output = self.rule.dst_vm_table_id
         if self_reference and output:
@@ -275,7 +310,7 @@ class RecordRuleV4Resolver:
             result["self_reference_source"] = (output or "<recording_rule_output>") if self_reference else None
         return result
 
-    def run_check(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
+    def run_check(self, spec_record: RecordRuleV4SpecRecord, *, expression: str | None = None) -> dict[str, Any]:
         """根据输入类型调用 unify-query 的预览接口。"""
 
         if spec_record.input_type == RecordRuleV4InputType.QUERY_TS.value:
@@ -288,6 +323,8 @@ class RecordRuleV4Resolver:
             )
         elif spec_record.input_type == RecordRuleV4InputType.PROMQL.value:
             params = self.build_check_promql_params(cast(CheckQueryPromQLInput, spec_record.input_config or {}))
+            if expression is not None:
+                params["promql"] = expression
             result = api.unify_query.check_query_ts_by_promql(
                 bk_tenant_id=self.rule.bk_tenant_id,
                 **self.clean_check_body_params(params),
