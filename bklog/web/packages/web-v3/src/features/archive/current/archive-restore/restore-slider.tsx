@@ -121,7 +121,6 @@ export default defineComponent({
 
     // 是否为编辑模式
     const isEdit = computed(() => props.editRestore !== null);
-    const hasNoArchives = computed(() => !isEdit.value && archiveList.value.length === 0);
 
     // 获取归档列表
     const getArchiveList = async (request: number) => {
@@ -359,15 +358,15 @@ export default defineComponent({
                   aria-busy={sliderLoading.value}
                   v-loading={{ loading: sliderLoading.value, indicator: renderDrawerFormSkeleton }}
                 >
-                  {!sliderLoading.value && (initializationFailed.value || hasNoArchives.value) && (
+                  {!sliderLoading.value && initializationFailed.value && (
                     <div class='bklog-table-empty-region'>
                       <EmptyStatus
-                        emptyType={initializationFailed.value ? '500' : 'empty'}
+                        emptyType='500'
                         onOperation={initializeSlider}
                       />
                     </div>
                   )}
-                  {!sliderLoading.value && !initializationFailed.value && !hasNoArchives.value && (
+                  {!sliderLoading.value && !initializationFailed.value && (
                     <bk-form
                       ref={validateForm}
                       class='king-form'
