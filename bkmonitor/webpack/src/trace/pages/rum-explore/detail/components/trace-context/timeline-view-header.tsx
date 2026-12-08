@@ -26,6 +26,8 @@
 import { defineComponent, useTemplateRef } from 'vue';
 import type { PropType } from 'vue';
 
+import { Message } from 'bkui-vue';
+import { copyText } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 
 import { useHoverInfo } from '../../composables/use-hover-info';
@@ -35,7 +37,17 @@ import type { IRumTimelineViewVM } from '../../typings';
 
 import './timeline-view-header.scss';
 
-/** 链路上下文顶部的 View 头部：路由标题、路由类型、Web Vitals 指标、请求数、操作数、停留时长与异常数 */
+/** View 状态标签：active 存活中，ended 已结束，expired 已过期 */
+const VIEW_STATUS_META: Record<string, { className: string; label: string }> = {
+  active: { className: 'is-active', label: '存活中' },
+  ended: { className: 'is-closed', label: '已结束' },
+  expired: { className: 'is-closed', label: '已过期' },
+};
+
+/**
+ * View 卡片头部：时间轴时间、展开状态、路由标题、状态与属性 Tag、事件 / 异常数、
+ * 页面地址与 Web Vitals 指标。点击整行展开 / 收起卡片。
+ */
 export default defineComponent({
   name: 'TimelineViewHeader',
   props: {
@@ -65,46 +77,47 @@ export default defineComponent({
     /** hover 指标时展示 hover-info 卡片，无 hover 数据的元素不加事件 */
     const { hoverBindings, hoverData } = useHoverInfo();
 
-    /** 数字加粗的统计项，如「42 个请求」；cls 用于给整项着色 */
-    function renderMetric(key: string, keypath: string, value: number | string, cls?: string) {
-      return (
-        <i18n-t
-          key={key}
-          class={cls}
-          keypath={keypath}
-          tag='span'
-        >
-          <span class='metric-value'>{value}</span>
-        </i18n-t>
-      );
+    /** 复制 View 的页面地址，不触发展开 / 收起 */
+    function handleCopy(event: MouseEvent) {
+      event.stopPropagation();
+      const url = props.data.url || props.data.urlText;
+      if (!url) return;
+      let failed = false;
+      copyText(url, msg => {
+        failed = true;
+        Message({ message: msg, theme: 'error' });
+      });
+      if (!failed) Message({ theme: 'success', message: t('复制成功') });
+    }
+
+    /** 圆形提示图标：打开 View 详情，不触发展开 / 收起 */
+    function handleViewDetail(event: MouseEvent) {
+      event.stopPropagation();
+      emit('viewClick', props.data);
     }
 
     return () => {
       const { data } = props;
-      const metrics = [
-        ...data.vitalMetrics.map(vital => (
-          <span
-            key={vital.key}
-            style={{ color: vital.color }}
-            class='vital-metric'
-            {...hoverBindings(hoverInfoRef.value, vital.hover)}
-          >
-            {vital.text}
-          </span>
-        )),
-        renderMetric('request', '{0} 个请求', data.requestCount),
-        renderMetric('action', '{0} 个操作', data.actionCount),
-        data.durationText ? renderMetric('duration', '停留 {0}', data.durationText) : null,
-        data.errorCount > 0 ? renderMetric('error', '{0} 个异常', data.errorCount, 'error-metric') : null,
-      ].filter(Boolean);
+      const statusMeta = VIEW_STATUS_META[data.status] ?? VIEW_STATUS_META.ended;
+      const countTip = t('该 View 含有 {0} 个事件，其中有 {1} 个异常', [data.eventCount, data.errorCount]);
 
       return (
         <div
-          class='timeline-view-header is-collapsible'
+          class={{
+            'timeline-view-header': true,
+            'is-collapsible': true,
+            'is-current': data.isCurrent,
+          }}
           onClick={() => emit('toggle')}
         >
-          <div class='view-title-row'>
-            <i class={['icon-monitor icon-mc-arrow-down view-expand-icon', { expand: props.expanded }]} />
+          <div class='view-main'>
+            <span class='view-time'>{data.timeText}</span>
+            <span class='view-axis'>
+              <i class='axis-line' />
+              <i class={['icon-monitor', 'icon-mc-arrow-down', 'axis-arrow', { expand: props.expanded }]} />
+              <i class='axis-line' />
+            </span>
+            <i class='icon-monitor icon-View view-type-icon' />
             <span
               class='view-title'
               v-overflow-tips
@@ -112,30 +125,84 @@ export default defineComponent({
               {data.title}
             </span>
             {data.isCurrent ? <span class='current-span-tag'>{t('当前 Span')}</span> : null}
-            {props.spanType !== 'view' && (
-              <span
-                class='view-detail-link'
-                onClick={event => {
-                  event.stopPropagation();
-                  emit('viewClick', data);
-                }}
-              >
-                <i class='icon-monitor icon-xiangqing1' />
-                {t('View 详情')}
+            <span class={['view-status', statusMeta.className]}>
+              <i class='status-dot' />
+              {t(statusMeta.label)}
+            </span>
+            {data.loadingType ? (
+              <span class='view-tag'>
+                <i class='icon-monitor icon-View' />
+                {data.loadingType}
               </span>
-            )}
+            ) : null}
+            {data.loadingText ? (
+              <span class='view-tag'>
+                <i class='icon-monitor icon-jishiqi' />
+                {t('加载 {0}', [data.loadingText])}
+              </span>
+            ) : null}
+            {data.viewportText ? (
+              <span class='view-tag'>
+                <i class='icon-monitor icon-chuangkou' />
+                {data.viewportText}
+              </span>
+            ) : null}
+            <span
+              class='view-counts'
+              v-bk-tooltips={{ content: countTip }}
+            >
+              <span class='count-tag is-event'>
+                <i class='icon-monitor icon-mc-tree' />
+                {data.eventCount}
+              </span>
+              {data.errorCount > 0 ? (
+                <span class='count-tag is-error'>
+                  <i class='icon-monitor icon-alert' />
+                  {data.errorCount}
+                </span>
+              ) : null}
+            </span>
           </div>
-          <div class='view-detail'>
-            {data.loadingType ? <span class='view-loading-type'>{data.loadingType}</span> : null}
-            {/* 每个统计项前带分隔点，没有路由类型标签时首项不带 */}
-            {metrics.map((metric, index) => [
-              index > 0 || data.loadingType ? (
+          {data.urlText || data.url ? (
+            <div class='view-url'>
+              <i
+                class='icon-monitor icon-mc-copy view-url-icon'
+                v-bk-tooltips={{ content: t('复制') }}
+                onClick={handleCopy}
+              />
+              {props.spanType !== 'view' ? (
                 <i
-                  key={`dot-${index}`}
-                  class='view-dot'
+                  class='icon-monitor icon-mc-link view-url-icon'
+                  v-bk-tooltips={{ content: t('View 详情') }}
+                  onClick={handleViewDetail}
+                />
+              ) : null}
+              <span class='url-ellipsis'>…</span>
+              <span
+                class='url-text'
+                v-overflow-tips={{ content: data.url || data.urlText }}
+              >
+                {data.urlText || data.url}
+              </span>
+            </div>
+          ) : null}
+          <div class='view-metrics'>
+            {data.vitalMetrics.map((vital, index) => [
+              index > 0 ? (
+                <i
+                  key={`divider-${vital.key}`}
+                  class='metric-divider'
                 />
               ) : null,
-              metric,
+              <span
+                key={vital.key}
+                style={{ '--metric-color': vital.color }}
+                class={['vital-metric', { 'has-hover': !!vital.hover }]}
+                {...hoverBindings(hoverInfoRef.value, vital.hover)}
+              >
+                <span class='vital-label'>{vital.label}</span>
+                <span class='vital-value'>{vital.valueText}</span>
+              </span>,
             ])}
           </div>
           <div style='display: none'>

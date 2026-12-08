@@ -53,6 +53,9 @@ export interface IRumTimelineRecord {
   span_id: string;
 }
 
+/** 会话 / View 状态 */
+export type RumTimelineStatusType = 'active' | 'ended' | 'expired';
+
 /** timeline 接口返回结构 */
 export interface IRumTimelineResponse {
   /** 耗时（毫秒） */
@@ -66,7 +69,7 @@ export interface IRumTimelineResponse {
   /** 开始时间（毫秒），缺失时为 null */
   start_time: null | number;
   /** 会话/View 状态：active 进行中，expired 观测窗口已截止，ended 已结束 */
-  status: 'active' | 'ended' | 'expired';
+  status: RumTimelineStatusType;
   tree: IRumTimelineNode[];
 }
 
@@ -105,14 +108,28 @@ export interface IRumTimelineViewVM {
   durationText: string;
   /** 子树中 Error 类型的 Span 数 */
   errorCount: number;
+  /** 子树中的全部 Span 数，展示为事件数 Tag */
+  eventCount: number;
   /** 当前详情的 Span 就是这个 View */
   isCurrent: boolean;
+  /** 加载时长文本（view.loading_time），缺失时为空串 */
+  loadingText: string;
   /** 路由类型（loading_type 的枚举别名） */
   loadingType: string;
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;
+  /** 会话或 View 状态，来自 timeline 接口 */
+  status: RumTimelineStatusType;
+  /** View 开始时间，HH:mm:ss.SSS */
+  timeText: string;
   title: string;
+  /** 页面完整地址，复制时使用 */
+  url: string;
+  /** 页面地址（去掉协议与域名），用于展示 */
+  urlText: string;
+  /** 视口尺寸文本，如 1440 × 900 */
+  viewportText: string;
   /** Web Vitals 指标列表 */
   vitalMetrics: IRumTimelineVitalVM[];
   /** 页面加载时序瀑布图，View 区块缺 waterfall 数据时为空 */
@@ -127,5 +144,8 @@ export interface IRumTimelineVitalVM {
   hover?: IRumHoverInfo;
   /** 指标标识，如 lcp / cls */
   key: string;
-  text: string;
+  /** 指标名，如 LCP */
+  label: string;
+  /** 指标值文本，缺失时为 -- */
+  valueText: string;
 }

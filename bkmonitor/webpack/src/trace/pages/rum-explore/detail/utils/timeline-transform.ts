@@ -26,12 +26,11 @@
 import dayjs from 'dayjs';
 import { hexToRgba } from 'monitor-common/utils/colorHelpers';
 
-import { SPAN_TYPE_META } from '../../constants';
+import { RumRatingEnum, SPAN_TYPE_META } from '../../constants';
 import { formatUnitValue } from '../../utils';
 import { buildWaterfall, matchRating } from '../composables/use-detail-sections';
 import {
   RATING_FALLBACK_META,
-  RATING_META,
   RUM_VIEW_LOADING_TYPE_ALIAS,
   SectionKeyEnum,
   TIMELINE_REQUEST_RESOURCE_TYPES,
@@ -51,10 +50,24 @@ import type {
   IRumTimelineSpanVM,
   IRumTimelineViewVM,
   IRumTimelineVitalVM,
+  RumTimelineStatusType,
 } from '../typings';
 
 /** 未登记类型的标签主色 */
 const FALLBACK_TAG_COLOR = '#8F9FBD';
+
+/** View 头部指标的固定展示顺序：与设计稿一致，缺失的指标保留占位 */
+const TIMELINE_VITAL_ORDER = ['lcp', 'inp', 'cls', 'fcp', 'ttfb'];
+
+/** 指标缺失时占位符的置灰颜色 */
+const VITAL_PLACEHOLDER_COLOR = '#7B8BA8';
+
+/** View 头部指标的评级文字色：取设计稿色值，其它区域的评级配色仍走 RATING_META */
+const VITAL_RATING_COLOR: Record<string, string> = {
+  [RumRatingEnum.GOOD]: '#23AD89',
+  [RumRatingEnum.NEEDS_IMPROVEMENT]: '#F5A11D',
+  [RumRatingEnum.POOR]: '#DB2C2C',
+};
 
 /** 构造链路上下文列表项所需的上下文 */
 export interface IRumTimelineBuildCtx {
@@ -101,17 +114,21 @@ export function buildTimelineItems(
 /**
  * @description View 头部视图模型，取值口径见 timeline 接口协议 2.12.3
  * @param formatField 字段格式化函数，路由类型取 view_config 里的枚举别名
+ * @param status timeline 接口返回的会话 / View 状态
  */
 export function buildViewVM(
   viewNode: IRumTimelineNode,
   recordMap: Map<string, IRumTimelineRecord>,
   currentSpanId: string,
-  formatField: (fieldName: string, value: unknown) => string
+  formatField: (fieldName: string, value: unknown) => string,
+  status: RumTimelineStatusType
 ): IRumTimelineViewVM {
   const record = recordMap.get(viewNode.span_id);
   const attributes = getAttributes(record);
   const children = viewNode.children ?? [];
-  const duration = getSectionData(record, SectionKeyEnum.KEY_INFO)?.duration?.['display.view.duration'];
+  const keyInfo = getSectionData(record, SectionKeyEnum.KEY_INFO);
+  const duration = keyInfo?.duration?.['display.view.duration'];
+  const loadingTime = keyInfo?.loading?.['attributes.view.loading_time'];
   const waterfallData = record?.sections?.find(section => section.type === RumSectionTypeEnum.WATERFALL)?.data as
     | IRumWaterfallData
     | undefined;
@@ -123,7 +140,13 @@ export function buildViewVM(
     spanId: viewNode.span_id,
     title: record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
+    status,
+    timeText: formatViewTime(attributes, record?.origin_data),
+    viewportText: formatViewport(attributes),
+    url: String(attributes['view.url'] ?? ''),
+    urlText: formatViewUrl(attributes),
     loadingType: loadingTypeText === loadingTypeValue && loadingTypeAlias ? loadingTypeAlias : loadingTypeText,
+    loadingText: isValidNumber(loadingTime) ? formatUnitValue(Number(loadingTime), 'ms') : '',
     vitalMetrics: buildVitalMetricsVM(getSectionData(record, SectionKeyEnum.WEB_VITALS)),
     waterfall: waterfallData?.groups?.some(group => group.phases?.length)
       ? buildWaterfall(waterfallData, getAttributes(record).span_type)
@@ -132,12 +155,35 @@ export function buildViewVM(
       TIMELINE_REQUEST_RESOURCE_TYPES.has(getAttributes(item)['resource.type'])
     ),
     actionCount: children.filter(child => getAttributes(recordMap.get(child.span_id)).span_type === 'action').length,
+    eventCount: countSubtree(children, recordMap, () => true),
     errorCount: countSubtree(children, recordMap, item => {
       const attributes = getAttributes(item);
       return attributes.span_type === 'error' || attributes.error === true || item?.origin_data?.status.code === 2;
     }),
     durationText: isValidNumber(duration) ? formatUnitValue(Number(duration), 'ms') : '',
   };
+}
+
+/** @description View 开始时间，HH:mm:ss.SSS；接口时间以微秒存储，缺失或为旧格式时返回 -- */
+function formatViewTime(attributes: Record<string, any>, originData?: Record<string, any>): string {
+  const time = isValidNumber(originData?.start_time) ? originData.start_time : attributes['view.started_at'];
+  /** 微秒时间戳量级在 1e15 以上，秒 / 毫秒级的旧数据无法还原日期，直接置空 */
+  if (!isValidNumber(time) || Number(time) < 1e15) return '--';
+  return dayjs.tz(Number(time) / 1000).format('HH:mm:ss.SSS');
+}
+
+/** @description 视口尺寸文本，宽高任一缺失时返回空串 */
+function formatViewport(attributes: Record<string, any>): string {
+  const width = attributes['browser.viewport.width'];
+  const height = attributes['browser.viewport.height'];
+  if (!isValidNumber(width) || !isValidNumber(height)) return '';
+  return `${Math.round(Number(width))} × ${Math.round(Number(height))}`;
+}
+
+/** @description 页面地址去掉协议与域名，保留路径、查询与 hash；用于头部展示与复制 */
+function formatViewUrl(attributes: Record<string, any>): string {
+  const url = String(attributes['view.url'] ?? '');
+  return url.replace(/^https?:\/\/[^/]+/i, '');
 }
 
 /** @description 查找从顶层节点到目标 Span 的路径（含目标本身），找不到时返回空数组 */
@@ -189,26 +235,31 @@ function buildSpanVM(node: IRumTimelineNode, ctx: IRumTimelineBuildCtx, level: n
   };
 }
 
-/** 遍历 web_vitals 区块的所有指标 key，构造 View 头部的指标列表；数值口径与列表侧 vital 卡片一致 */
+/**
+ * @description 按固定顺序构造 View 头部的指标列表，口径与列表侧 vital 卡片一致
+ *
+ * 缺失的指标保留占位，保证不同 View 卡片的指标位置对齐。
+ */
 function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] {
-  if (!data) return [];
-  const metrics: IRumTimelineVitalVM[] = [];
-  for (const [key, vital] of Object.entries(data)) {
+  return TIMELINE_VITAL_ORDER.map(key => {
+    const vital = data?.[key];
     const rawValue = vital?.['attributes.vital.value'];
-    if (!vital || !isValidNumber(rawValue)) continue;
+    if (!vital || !isValidNumber(rawValue)) {
+      return { key, label: key.toUpperCase(), valueText: '--', color: VITAL_PLACEHOLDER_COLOR };
+    }
     const value = Number(rawValue);
-    const meta = RATING_META[matchRating(value, vital['display.rating_config'] || [])] || RATING_FALLBACK_META;
+    const rating = matchRating(value, vital['display.rating_config'] || []);
     const unit = VITAL_METRIC_META[key]?.unit ?? 'ms';
     /** cls 为 0~1 的无量纲分数，原样展示；其余按 ms 自适应换算 */
     const valueText = unit ? formatUnitValue(value, 'ms') : String(value);
-    metrics.push({
+    return {
       key,
-      text: `${key.toUpperCase()} ${valueText}`,
-      color: meta.color,
+      label: key.toUpperCase(),
+      valueText,
+      color: VITAL_RATING_COLOR[rating] ?? RATING_FALLBACK_META.color,
       hover: vital.hover,
-    });
-  }
-  return metrics;
+    };
+  });
 }
 
 /** 按 span_id 去重统计子树中满足条件的节点数；后台可能把同一节点挂到多个父节点下 */
