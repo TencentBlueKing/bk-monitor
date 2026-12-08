@@ -1313,6 +1313,8 @@ class SpaceTableIDRedis:
                 config = normalize_query_router_config(
                     config,
                     default_space_type=SpaceTypes.ALL.value,
+                    allow_no_filter=result_table.bk_biz_id == 0
+                    and result_table.default_storage == models.ClusterInfo.TYPE_ES,
                 )
                 router_space_type = config["space_type"]
                 if router_space_type not in supported_space_types:

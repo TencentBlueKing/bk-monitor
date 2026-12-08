@@ -194,6 +194,11 @@ class EventGroup(CustomGroupBase):
             # 获取ES客户端
             client = ESStorage.objects.get(table_id=self.table_id, bk_tenant_id=self.bk_tenant_id).get_client()
 
+        index_pattern = f"{self.table_id}*"
+        if self.table_id.endswith(".__default__"):
+            # 绑定已有结果表时，使用 ESStorage 由表 ID 生成的日期读别名。
+            index_pattern = f"{self.table_id.replace('.', '_')}_*_read"
+
         # 获取当前index下，所有的event_name集合
         # result格式为：
         # [
@@ -211,7 +216,7 @@ class EventGroup(CustomGroupBase):
         #     }
         # ]
         result = client.search(
-            index=f"{self.table_id}*",
+            index=index_pattern,
             body={
                 "aggs": {"find_event_name": {"terms": {"field": "event_name", "size": 10000}}},
                 # 降低返回的内容条数，我们只关注聚合后的内容
@@ -227,7 +232,7 @@ class EventGroup(CustomGroupBase):
         event_dimension_list = []
         for event_info in buckets:
             search_resp = client.search(
-                index=f"{self.table_id}*",
+                index=index_pattern,
                 body={
                     "query": {"bool": {"must": {"term": {"event_name": event_info["key"]}}}},
                     "size": 1,
