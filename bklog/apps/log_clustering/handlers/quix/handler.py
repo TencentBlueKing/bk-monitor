@@ -37,6 +37,7 @@ from apps.log_clustering.exceptions import ClusteringConfigHasExistException, Qu
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
 from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
 from apps.log_clustering.handlers.quix.adapter import build_clustering_config
+from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.handlers.quix.operation import QuixClusteringOperationRunner
 from apps.log_clustering.handlers.regex_template import RegexTemplateHandler
@@ -274,6 +275,10 @@ class QuixClusteringHandler:
                 )
         run_quix_clustering_operation.delay(operation.operation_id)
         return operation.operation_id
+
+    def get_disable_preview(self) -> dict:
+        """停用前展示将删除的告警策略与订阅数量，实际删除以执行时的存量为准"""
+        return ClusteringAlertCleaner(self.index_set_id).preview()
 
     @transaction.atomic
     def reopen(self) -> str:
