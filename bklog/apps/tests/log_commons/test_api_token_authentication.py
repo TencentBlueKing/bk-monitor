@@ -66,9 +66,33 @@ class TestAPITokenAuthentication(SimpleTestCase):
 
     @override_settings(ENABLE_MULTI_TENANT_MODE=True)
     def test_app_only_call_uses_verified_app_tenant(self):
-        request = self.factory.get("/")
+        request = self.factory.get("/", HTTP_X_BK_TENANT_ID="tenant-other")
         request.user = SimpleNamespace(is_authenticated=True, tenant_id="tenant-user")
-        request.app = SimpleNamespace(verified=True, tenant_id="tenant-app")
+        request.app = SimpleNamespace(verified=True, tenant_mode="single", tenant_id="tenant-app")
         request.jwt = SimpleNamespace(payload={"user": {"verified": False}})
         with temporary_request(request):
             self.assertEqual(get_request_tenant_id(), "tenant-app")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_global_app_only_call_uses_gateway_tenant(self):
+        request = self.factory.get("/", HTTP_X_BK_TENANT_ID="tenant-requested")
+        request.app = SimpleNamespace(verified=True, tenant_mode="global", tenant_id="")
+        request.jwt = SimpleNamespace(payload={"user": {"verified": False}})
+        with temporary_request(request):
+            self.assertEqual(get_request_tenant_id(), "tenant-requested")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True, BK_APP_TENANT_ID="tenant-default")
+    def test_unverified_global_app_cannot_select_request_tenant(self):
+        request = self.factory.get("/", HTTP_X_BK_TENANT_ID="tenant-requested")
+        request.app = SimpleNamespace(verified=False, tenant_mode="global", tenant_id="")
+        request.jwt = SimpleNamespace(payload={})
+        with temporary_request(request):
+            self.assertEqual(get_request_tenant_id(), "tenant-default")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_verified_user_tenant_precedes_global_app_tenant_header(self):
+        request = self.factory.get("/", HTTP_X_BK_TENANT_ID="tenant-other")
+        request.app = SimpleNamespace(verified=True, tenant_mode="global", tenant_id="")
+        request.jwt = SimpleNamespace(payload={"user": {"verified": True, "tenant_id": "tenant-user"}})
+        with temporary_request(request):
+            self.assertEqual(get_request_tenant_id(), "tenant-user")

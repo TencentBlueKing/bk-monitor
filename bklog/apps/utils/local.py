@@ -205,7 +205,7 @@ def get_request_tenant_id():
             jwt = getattr(request, "jwt", None)
             if jwt:
                 app = getattr(request, "app", None)
-                if getattr(app, "verified", False):
+                if getattr(app, "verified", False) is True:
                     claims = jwt.payload.get("user") or {}
                     if claims.get("verified") is True:
                         if claims.get("tenant_id"):
@@ -215,6 +215,10 @@ def get_request_tenant_id():
                             return user.tenant_id
                     if app.tenant_id:
                         return app.tenant_id
+                    if getattr(app, "tenant_mode", "") == "global":
+                        gateway_tenant_id = request.META.get("HTTP_X_BK_TENANT_ID")
+                        if gateway_tenant_id:
+                            return gateway_tenant_id
             elif getattr(user, "is_authenticated", False) and getattr(user, "tenant_id", ""):
                 return user.tenant_id
     # 后台任务没有请求上下文时，由调用方写入线程变量，避免回落到应用默认租户
