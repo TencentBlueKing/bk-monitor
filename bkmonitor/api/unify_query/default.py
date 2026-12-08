@@ -204,7 +204,25 @@ class UnifyQueryAPIResource(Resource):
         if not result:
             raise BKAPIError(system_name="unify-query", url=url, result=r.text)
 
-        return r.json()
+        data = r.json()
+        if isinstance(data, dict) and self.path in ("/query/ts", "/query/ts/promql", "/query/ts/reference"):
+            # 命名输出各自携带状态，顶层状态仅汇总其中一项。
+            outputs = data.get("outputs")
+            if not isinstance(outputs, list) or not outputs:
+                outputs = [data]
+            for output in outputs:
+                if not isinstance(output, dict):
+                    continue
+                status = output.get("status")
+                if isinstance(status, dict) and status.get("code") == "QUERY_TS_PARTIAL":
+                    logger.warning(
+                        "unify-query partial result: path=%s trace_id=%s reference=%s reason=%s",
+                        self.path,
+                        data.get("trace_id", ""),
+                        output.get("reference_name", ""),
+                        status.get("message", ""),
+                    )
+        return data
 
 
 class QueryDataResource(UnifyQueryAPIResource):

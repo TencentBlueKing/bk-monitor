@@ -274,3 +274,44 @@ def test_redirect_keeps_original_query_without_forwarding_username(monkeypatch, 
     assert "X-Bk-Query-Username" not in second[1]
     assert second[1]["Bk-Query-Source"] == "strategy:1"
     assert first[2] == second[2]
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        ({"status": {"code": "QUERY_TS_PARTIAL", "message": "missing A"}}, [("", "missing A")]),
+        ({"outputs": None}, []),
+        ({"outputs": [], "status": {"code": "QUERY_TS_PARTIAL", "message": "missing A"}}, [("", "missing A")]),
+        ({"outputs": None, "status": {"code": "QUERY_TS_PARTIAL", "message": "missing B"}}, [("", "missing B")]),
+        (
+            {
+                "status": {"code": "QUERY_TS_PARTIAL", "message": "top-level summary"},
+                "outputs": [
+                    {"reference_name": "A", "status": {"code": "QUERY_TS_PARTIAL", "message": "missing A"}},
+                    {"reference_name": "B"},
+                    {"reference_name": "C", "status": {"code": "QUERY_TS_PARTIAL", "message": "missing C"}},
+                ],
+            },
+            [("A", "missing A"), ("C", "missing C")],
+        ),
+        ([], []),
+        ({"outputs": "unexpected"}, []),
+        (
+            {"outputs": [None, {"status": "unexpected"}, {"status": {"code": "QUERY_TS_PARTIAL", "message": "last"}}]},
+            [("", "last")],
+        ),
+    ],
+)
+def test_partial_query_logging_preserves_response(monkeypatch, caplog, response, expected):
+    module = load_default_module(monkeypatch)
+    if isinstance(response, dict):
+        response = {**response, "trace_id": "test-trace"}
+    monkeypatch.setattr(
+        module.requests, "request", Mock(return_value=SimpleNamespace(status_code=200, json=lambda: response))
+    )
+
+    assert module.QueryDataResource().perform_request({}) is response
+    assert [record.getMessage() for record in caplog.records if record.name == "bkmonitor"] == [
+        f"unify-query partial result: path=/query/ts trace_id=test-trace reference={ref} reason={reason}"
+        for ref, reason in expected
+    ]
