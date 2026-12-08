@@ -57,6 +57,11 @@ def test_promql_templates_follow_inferred_metric_type():
     assert [t["name"] for t in resource_find.build_promql_templates(gauge_without_dims)] == ["avg", "max"]
     assert resource_find.build_promql_templates({**gauge_without_dims, "promql_metric": ""}) == []
 
+    # 瞬时积压/队列聚合总和（*_lag_sum 等）应判为 gauge，而耗时累积 *_duration_sum 保持 counter。
+    assert resource_find.infer_metric_type(_metric("kafka_consumergroup_lag_sum")) == "gauge"
+    assert resource_find.infer_metric_type(_metric("worker_backlog_sum")) == "gauge"
+    assert resource_find.infer_metric_type(_metric("bk_apm_duration_sum")) == "counter"
+
 
 def test_promql_templates_quote_invalid_names_and_keep_only_metric_labels():
     metric = _metric(
