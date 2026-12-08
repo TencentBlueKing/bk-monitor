@@ -38,6 +38,7 @@ def perm(monkeypatch):
         return client
 
     client = Mock()
+    client.skip_check = True
     client.list_authorized_space_records_with_status.return_value = ([OWN, DISABLED_BKMS], True)
     monkeypatch.setattr(rpc, "Permission", build)
     client.calls = calls
@@ -56,6 +57,7 @@ def test_scope_for_named_user_with_default_tenant(perm):
     result = rpc.user_business_scope({"username": " alice "})
     assert perm.calls == [("alice", "system")]
     perm.list_authorized_space_records_with_status.assert_called_once_with(rpc.ActionEnum.VIEW_BUSINESS)
+    assert perm.skip_check is False, "api 角色全局跳过 IAM，op 必须强制按 IAM 计算"
     assert result == {
         "username": "alice",
         "bk_tenant_id": "system",

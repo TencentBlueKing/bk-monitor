@@ -34,10 +34,11 @@ def user_business_scope(params: dict[str, Any]) -> dict[str, Any]:
         raise CustomException(message="username 为必填项")
     # Permission 只有 username 与 bk_tenant_id 都非空时才按指定用户计算，租户必须显式给出
     bk_tenant_id = get_bk_tenant_id(params)
+    permission = Permission(username=username, bk_tenant_id=bk_tenant_id)
+    # api 角色全局 SKIP_IAM_PERMISSION_CHECK=True，不关掉会对任何用户返回全部空间
+    permission.skip_check = False
     try:
-        spaces, complete = Permission(
-            username=username, bk_tenant_id=bk_tenant_id
-        ).list_authorized_space_records_with_status(ActionEnum.VIEW_BUSINESS)
+        spaces, complete = permission.list_authorized_space_records_with_status(ActionEnum.VIEW_BUSINESS)
     except ProviderError as error:
         raise CustomException(message=f"IAM 不可用，无法确认业务范围：{error}") from error
     # union 模式单侧失败时仍返回存活侧结果，空或偏小的列表会被调用方当成无权限
@@ -61,7 +62,7 @@ KernelRPCRegistry.register_function(
     summary="代查指定用户按 IAM 业务查看权限（view_business）可访问的空间",
     description=(
         "与网页空间列表同一套 IAM 计算：Permission(username, bk_tenant_id).list_authorized_space_records_with_status，"
-        "滤掉禁用的 bkms 空间；IAM 不可用时报错而不是返回空列表。跳过 IAM 校验的环境返回全部空间。"
+        "滤掉禁用的 bkms 空间；IAM 不可用时报错而不是返回空列表。始终按 IAM 计算，不受 api 角色 SKIP_IAM_PERMISSION_CHECK 影响。"
         "include_directory=true 时附全量空间目录（bk_biz_id、space_name），供调用方计算范围外业务。"
     ),
     handler=user_business_scope,
