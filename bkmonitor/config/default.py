@@ -157,7 +157,7 @@ else:
 # a separate deployment-level grant in addition to the Admin application's grant.
 KERNEL_RPC_ADMIN_APP_CODES = frozenset(
     code.strip()
-    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", f"{APP_CODE},{BACKEND_APP_CODE}").split(",")
+    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor").split(",")
     if code.strip()
 )
 KERNEL_RPC_GSE_READ_APP_CODES = frozenset(

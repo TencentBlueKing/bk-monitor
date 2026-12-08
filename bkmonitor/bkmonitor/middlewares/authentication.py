@@ -102,6 +102,8 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         else:
             # 观测场景、告警事件场景权限模式：保留原用户信息,判定action是否符合token鉴权场景
             request.token = token
+            # 此类令牌没有替换当前用户，浏览器仍须为会话身份提供 CSRF 令牌。
+            return
         request.api_token_authenticated = True
         return
 

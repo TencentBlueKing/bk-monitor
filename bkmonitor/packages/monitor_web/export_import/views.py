@@ -8,18 +8,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from rest_framework.authentication import BasicAuthentication
-
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.drf import BusinessActionPermission
-from bkmonitor.middlewares.authentication import BrowserCsrfSessionAuthentication
 from core.drf_resource import resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 
 
 class ExportImportViewSet(ResourceViewSet):
-    authentication_classes = (BasicAuthentication, BrowserCsrfSessionAuthentication)
-
     def get_permissions(self):
         if self.action in ["get_all_config_list", "export_package"]:
             return [BusinessActionPermission([ActionEnum.EXPORT_CONFIG])]

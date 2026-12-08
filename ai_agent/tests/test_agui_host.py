@@ -102,6 +102,78 @@ def test_session_content_update_checks_the_owned_history():
     api.update_chat_session_content.assert_not_called()
 
 
+def test_session_content_update_accepts_a_message_on_a_later_history_page():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {"result": True, "data": {"username": "alice"}}
+    api.get_chat_session_contents.side_effect = [
+        {"result": True, "data": {"count": 2, "next": "?page=2", "results": [{"id": 17}]}},
+        {"result": True, "data": {"count": 2, "next": None, "results": [{"id": 18}]}},
+    ]
+    params = {"session_code": "s1", "id": "18", "content": "Updated"}
+
+    interface.update_chat_session_content(params, username="alice")
+
+    api.get_chat_session_contents.assert_called_with(
+        params={"session_code": "s1", "page": 2}, headers={"X-BKAIDEV-USER": "alice"}
+    )
+    api.update_chat_session_content.assert_called_once_with(
+        path_params={"id": "18"}, json=params, headers={"X-BKAIDEV-USER": "alice"}
+    )
+
+
+def test_session_feedback_accepts_owned_messages_and_requires_a_matching_record():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {"result": True, "data": {"username": "alice"}}
+    api.get_chat_session_contents.return_value = {"result": True, "data": [{"id": 17}, {"id": 18}]}
+    params = {"session_code": "s1", "session_content_ids": ["17", 18], "rate": 1}
+
+    interface.create_chat_session_feedback(params, username="alice")
+
+    api.create_feedback.assert_called_once_with(json=params, headers={"X-BKAIDEV-USER": "alice"})
+    api.create_feedback.reset_mock()
+    api.get_chat_session_contents.return_value = {"result": True, "data": [{"id": 17}]}
+    with pytest.raises(NotFound):
+        interface.create_chat_session_feedback(params, username="alice")
+    api.create_feedback.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("method_name", "api_name", "params", "api_params"),
+    [
+        ("destroy_chat_session_content", "destroy_chat_session_content", "17", {"path_params": {"id": "17"}}),
+        (
+            "batch_delete_session_contents",
+            "batch_delete_chat_session_content",
+            {"ids": ["17"]},
+            {"json": {"ids": ["17"]}},
+        ),
+        (
+            "update_chat_session_content",
+            "update_chat_session_content",
+            {"id": "17", "content": "Updated"},
+            {"path_params": {"id": "17"}, "json": {"id": "17", "content": "Updated"}},
+        ),
+    ],
+)
+def test_message_id_only_mutations_send_the_authenticated_actor(method_name, api_name, params, api_params):
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    mutation = getattr(interface, method_name)
+    platform_mutation = getattr(interface.api_client.api, api_name)
+
+    mutation(params, username="alice")
+    platform_mutation.assert_called_once_with(**api_params, headers={"X-BKAIDEV-USER": "alice"})
+
+    platform_mutation.reset_mock()
+    with pytest.raises(NotFound):
+        mutation(params, username="")
+    platform_mutation.assert_not_called()
+
+
 def test_session_update_preserves_old_host_call_and_rejects_empty_actor():
     interface = AIDevInterface.__new__(AIDevInterface)
     interface.api_client = Mock()

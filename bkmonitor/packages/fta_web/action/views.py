@@ -12,7 +12,6 @@ import time
 
 from django.utils.translation import gettext as _
 from rest_framework import permissions, viewsets
-from rest_framework.authentication import BasicAuthentication
 
 from bkmonitor.action import serializers
 from bkmonitor.action.utils import (
@@ -22,7 +21,6 @@ from bkmonitor.action.utils import (
 from bkmonitor.documents import ActionInstanceDocument
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.drf import BusinessActionPermission, IAMPermission
-from bkmonitor.middlewares.authentication import BrowserCsrfSessionAuthentication
 from bkmonitor.models import ActionConfig, ActionPlugin, StrategyActionConfigRelation
 from constants.action import GLOBAL_BIZ_ID, ActionDisplayStatus
 from core.drf_resource import resource
@@ -146,8 +144,6 @@ class ActionConfigViewSet(viewsets.ModelViewSet):
 
 
 class ActionPluginCurdViewSet(viewsets.ModelViewSet):
-    authentication_classes = (BasicAuthentication, BrowserCsrfSessionAuthentication)
-
     def get_permissions(self):
         if self.request.method in permissions.SAFE_METHODS:
             return [BusinessActionPermission([ActionEnum.VIEW_RULE])]

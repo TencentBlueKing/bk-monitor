@@ -74,9 +74,7 @@ def prepare_history(interface, session_code, username, message_id=None):
         interface.retrieve_owned_chat_session(session_code, username=username)
     except NotFound as error:
         raise ValueError("会话不可用") from error
-    records = platform_data(interface.get_chat_session_contents(session_code, username=username))
-    if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
-        raise ValueError("会话历史不可用")
+    records = list(interface.iter_chat_session_contents(session_code, username=username))
     user = next((item for item in reversed(records) if item.get("role") == "user"), None)
     prop = (user or {}).get("property") or {}
     current_id = (prop.get("builtin_property") or {}).get("message_id") or (user or {}).get("message_id")

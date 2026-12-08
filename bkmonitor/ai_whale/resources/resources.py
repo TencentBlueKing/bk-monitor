@@ -259,9 +259,10 @@ class GetChatSessionContentsResource(Resource):
         logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
         username = get_request_username()
         aidev_interface.retrieve_owned_chat_session(session_code, username=username)
-        return agui_api.frontend_history(
-            aidev_interface.get_chat_session_contents(session_code=session_code, username=username)
-        )
+        if agui_api.enabled():
+            records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
+            return agui_api.frontend_history({"data": records})
+        return aidev_interface.get_chat_session_contents(session_code=session_code, username=username)
 
 
 class DestroyChatSessionContentResource(Resource):

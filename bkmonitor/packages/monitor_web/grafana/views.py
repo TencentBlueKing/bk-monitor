@@ -26,8 +26,30 @@ class GrafanaViewSet(ResourceViewSet):
     时序数据DataSource
     """
 
+    csrf_protected_actions = {
+        "add_custom_metric",
+        "copy_dashboard_to_folder",
+        "create_dashboard_or_folder",
+        "delete_dashboard",
+        "delete_folder",
+        "migrate_old_panels",
+        "migrate_old_panels_by_biz",
+        "migrate_panels_info",
+        "quick_import_dashboard",
+        "rename_folder",
+        "save_to_dashboard",
+        "set_default_dashboard",
+        "star_dashboard",
+        "unstar_dashboard",
+        "update_metric_list_by_biz",
+    }
+
     def get_authenticators(self):
         authenticators = super().get_authenticators()
+        # Legacy Grafana data source reads may use cookie auth without a Web CSRF token.
+        method = getattr(getattr(self, "request", None), "method", "").lower()
+        if getattr(self, "action_map", {}).get(method) in self.csrf_protected_actions:
+            return authenticators
         authenticators = [
             authenticator for authenticator in authenticators if not isinstance(authenticator, SessionAuthentication)
         ]

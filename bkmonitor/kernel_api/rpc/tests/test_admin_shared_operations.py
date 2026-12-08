@@ -49,6 +49,8 @@ def test_discovery_and_dispatch_share_source_contract(monkeypatch, operation, so
     [
         (True, "demo-admin", "admin.environment.info", True),
         (False, "demo-admin", "admin.environment.info", False),
+        (True, "bk_monitor", "admin.environment.info", True),
+        (False, "bk_monitor", "admin.environment.info", False),
         (True, "demo-log", "admin.datasource.gse_route", True),
         (True, "demo-log", "admin.environment.info", False),
         (True, "demo-other", "admin.datasource.gse_route", False),
@@ -62,7 +64,7 @@ def test_kernel_rpc_app_access_through_v4_post_route(verified, app_code, func_na
         **settings.REST_FRAMEWORK,
         "EXCEPTION_HANDLER": "kernel_api.exceptions.api_exception_handler",
     }
-    settings.KERNEL_RPC_ADMIN_APP_CODES = {"demo-admin"}
+    settings.KERNEL_RPC_ADMIN_APP_CODES = {*settings.KERNEL_RPC_ADMIN_APP_CODES, "demo-admin"}
     settings.KERNEL_RPC_GSE_READ_APP_CODES = {"demo-log"}
     monkeypatch.setattr(KernelRPCRegistry, "execute", lambda name, params: {"executed": name})
     router = ResourceRouter()
