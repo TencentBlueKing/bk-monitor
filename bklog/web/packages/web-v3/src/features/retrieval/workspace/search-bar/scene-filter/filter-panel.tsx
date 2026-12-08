@@ -695,8 +695,9 @@ export default defineComponent({
     };
 
     /** 标签输入框内容变化处理 */
-    const handleTagInputChange = (inputValue: string) => {
-      // 重新请求联想数据
+    const handleTagInputChange: NonNullable<TagInputProps['onInputChange']> = (inputValue, context) => {
+      // 点选候选项会使输入框失焦，保留当前联想结果。
+      if (context?.trigger === 'blur') return;
       fetchFieldCandidates(inputValue, false);
     };
 
@@ -1035,7 +1036,7 @@ export default defineComponent({
                   setActiveField(field.key);
                   handleTagInputFocus(field.key);
                 }}
-                onInputchange={(inputValue: string) => handleTagInputChange(inputValue)}
+                onInputchange={handleTagInputChange}
               />
               {/* 联想弹窗 */}
               {suggestionState.visible && suggestionState.currentFieldKey === field.key && (
