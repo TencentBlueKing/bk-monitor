@@ -161,5 +161,32 @@ export default {
     ),
   },
   server: { ...native.server, port: 4176, strictPort: true },
-  build: { ...native.build, outDir: productionOutput },
+  build: {
+    ...native.build,
+    outDir: productionOutput,
+    // @blueking/ip-selector 的 vue2.6.x.esm 是 webpack 打包产物，错误 tree-shake 会导致内部组件变成 undefined
+    commonjsOptions: {
+      ...(native.build?.commonjsOptions || {}),
+      transformMixedEsModules: true,
+    },
+    rollupOptions: {
+      ...(native.build?.rollupOptions || {}),
+      treeshake: {
+        ...((native.build?.rollupOptions && native.build.rollupOptions.treeshake) || {}),
+        moduleSideEffects: id => {
+          if (String(id).includes('@blueking/ip-selector')) {
+            return true;
+          }
+          const inherited = native.build?.rollupOptions?.treeshake?.moduleSideEffects;
+          if (typeof inherited === 'function') {
+            return inherited(id);
+          }
+          if (inherited === false) {
+            return false;
+          }
+          return true;
+        },
+      },
+    },
+  },
 };
