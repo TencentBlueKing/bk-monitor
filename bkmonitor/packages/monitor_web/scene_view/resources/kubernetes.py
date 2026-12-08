@@ -25,6 +25,7 @@ from django.db.models.aggregates import Avg, Sum
 from django.utils.translation import gettext as _
 from rest_framework import serializers
 
+from api.unify_query.query_user import query_thread_func
 from bkm_space.utils import bk_biz_id_to_space_uid, is_bk_ci_space
 from bkmonitor.commons.tools import is_ipv6_biz
 from bkmonitor.data_source import UnifyQuery, load_data_source
@@ -746,7 +747,7 @@ class GetKubernetesGrafanaMetricRecords(ApiAuthResource, abc.ABC):
     def request_performance_data(self, validated_request_data: dict) -> list:
         pool = ThreadPool()
         args = self.build_graph_unify_query_iterable(validated_request_data)
-        performance_data = pool.map(self.request_graph_unify_query, args)
+        performance_data = pool.map(query_thread_func(self.request_graph_unify_query), args)
         pool.close()
         pool.join()
         return performance_data
@@ -832,7 +833,7 @@ class GetKubernetesMetricQueryRecords(ApiAuthResource, abc.ABC):
     def request_performance_data(self, validated_request_data: dict) -> list:
         pool = ThreadPool()
         args = self.build_unify_query_iterable(validated_request_data)
-        performance_data = pool.map(self.request_unify_query, args)
+        performance_data = pool.map(query_thread_func(self.request_unify_query), args)
         pool.close()
         pool.join()
         return performance_data
@@ -4173,7 +4174,7 @@ class GetKubernetesOverCommitAnalysis(Resource):
             )
 
         pool = ThreadPool()
-        performance_data = pool.map(self.request_single_performance_data, args)
+        performance_data = pool.map(query_thread_func(self.request_single_performance_data), args)
         pool.close()
         pool.join()
         return performance_data

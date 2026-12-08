@@ -19,6 +19,7 @@ from rest_framework import serializers
 
 from api.unify_query.query_user import (
     QUERY_USERNAME_HEADER,
+    backend_query_batch,
     get_backend_query_username,
     get_query_username,
     in_backend_query_batch,
@@ -95,7 +96,7 @@ class UnifyQueryAPIResource(Resource):
         if request and hasattr(request, "user"):
             username = request.user.username
         else:
-            username = ""
+            username = getattr(local, "uq_source_username", "")
 
         bk_biz_id = None
         space_uid = ""
@@ -156,6 +157,16 @@ class UnifyQueryAPIResource(Resource):
         query_username = None
         if username:
             headers["Bk-Query-Source"] = f"username:{username}"
+            # 后台仪表盘渲染按资源租户取执行账号，页面用户名只标识来源。
+            if (
+                resource_tenant_id
+                and resource_tenant_id == getattr(request, "grafana_query_tenant_id", None)
+                and resource_tenant_id == getattr(request.user, "tenant_id", None)
+            ):
+                if not hasattr(request, "grafana_query_username"):
+                    with backend_query_batch():
+                        request.grafana_query_username = get_backend_query_username(resource_tenant_id)
+                query_username = request.grafana_query_username
         elif getattr(local, "strategy_id", None):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
