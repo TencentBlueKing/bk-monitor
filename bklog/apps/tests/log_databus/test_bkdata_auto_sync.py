@@ -24,6 +24,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase
 
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject, Toggle
+from apps.feature_toggle.plugins.constants import FEATURE_BKBASE_V4_DATA_SYNC
 from apps.log_clustering.components.collections.data_access_component import CreateBkdataDataIdService
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.tasks import bkdata
@@ -45,6 +46,8 @@ class TestBkdataAutoSync(SimpleTestCase):
     def toggle(self, name):
         if name == "log_v4_data_link":
             return Toggle(name=name, status="debug", biz_id_white_list=[1, -1])
+        if name == FEATURE_BKBASE_V4_DATA_SYNC:
+            return Toggle(name=name, status="off")
         return Toggle(name=name, status="on")
 
     @patch.object(FeatureToggleObject, "toggle")

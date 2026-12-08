@@ -29,7 +29,12 @@ from apps.api.modules.bkdata_access import BkDataAccessApi
 from apps.api.modules.utils import get_non_bkcc_space_related_bkcc_biz_id
 from apps.exceptions import ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
-from apps.feature_toggle.plugins.constants import FEATURE_BKDATA_DATAID, SCENARIO_BKDATA
+from apps.feature_toggle.plugins.constants import (
+    FEATURE_BKBASE_V4_DATA_SYNC,
+    FEATURE_BKDATA_DATAID,
+    FEATURE_LOG_V4_DATA_LINK,
+    SCENARIO_BKDATA,
+)
 from apps.log_clustering.exceptions import CreateBkdataDataIdException
 from apps.log_databus.constants import (
     ADMIN_REQUEST_USER,
@@ -41,6 +46,7 @@ from apps.log_databus.constants import (
     BKDATA_DATA_SOURCE_TAGS,
     BKDATA_PERMISSION,
     BKDATA_TAGS,
+    MAX_CREATE_BKDATA_DATA_ID_FAIL_COUNT,
     META_DATA_ENCODING,
 )
 from apps.log_databus.models import CollectorConfig
@@ -54,8 +60,10 @@ from apps.utils.task import high_priority_task
 @high_priority_task(ignore_result=True)
 def async_create_bkdata_data_id(collector_config_id: int, platform_username: str = None):
     collector_config = CollectorConfig.objects.get(collector_config_id=collector_config_id)
-    # V4 业务不自动注册 V3 Data ID，聚类仍可直接调用同步函数按需注册。
-    if FeatureToggleObject.switch("log_v4_data_link", collector_config.get_bk_biz_id()):
+    # 全局启用 V4 同步方式或业务已迁 V4 时不自动注册 V3 Data ID，聚类仍可直接调用同步函数按需注册。
+    if FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC) or FeatureToggleObject.switch(
+        FEATURE_LOG_V4_DATA_LINK, collector_config.get_bk_biz_id()
+    ):
         return
     create_bkdata_data_id(collector_config, platform_username)
 
@@ -184,6 +192,40 @@ def create_bkdata_data_id(collector_config: CollectorConfig, platform_username: 
         logger.error(
             f"sync data_id:{collector_config.bkdata_data_id} to bkdata failed, collector_config_id: {collector_config.collector_config_id}, err: {e}"
         )
+
+
+@periodic_task(run_every=crontab(minute="30", hour="3"))
+def review_bkdata_data_id():
+    """
+    检测采集项bkdata_id: 处理未同步到数据平台的data_id
+    """
+    if FeatureToggleObject.switch(name=FEATURE_BKBASE_V4_DATA_SYNC):
+        return
+    if not FeatureToggleObject.switch(name=FEATURE_BKDATA_DATAID):
+        return
+    collector_configs = CollectorConfig.objects.filter(bkdata_data_id__isnull=True)
+    for collector_config in collector_configs:
+        # 已迁 V4 的业务不参与 V3 补偿注册
+        if FeatureToggleObject.switch(FEATURE_LOG_V4_DATA_LINK, collector_config.get_bk_biz_id()):
+            continue
+
+        if collector_config.bkdata_data_id_sync_times >= MAX_CREATE_BKDATA_DATA_ID_FAIL_COUNT:
+            logger.error(
+                "%s Creating bkdata_data_id exceeded the maximum number of retries: %s",
+                collector_config.collector_config_name,
+                MAX_CREATE_BKDATA_DATA_ID_FAIL_COUNT,
+            )
+            continue
+
+        try:
+            create_bkdata_data_id(collector_config, raise_exception=True)
+        except Exception as e:  # pylint: disable=broad-except
+            logger.error("%s create bkdata data_id failed: %s", collector_config.collector_config_name, e)
+            collector_config.bkdata_data_id_sync_times += 1
+        else:
+            collector_config.bkdata_data_id_sync_times = 0
+
+        collector_config.save()
 
 
 @periodic_task(run_every=crontab(minute="*/30"))

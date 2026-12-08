@@ -671,6 +671,8 @@ FEATURE_TOGGLE = {
     "retrieve_partial_es_results": "off",
     # 场景化检索
     "scene_search": os.environ.get("BKAPP_FEATURE_SCENE_SEARCH", "off"),
+    # V4 数据同步方式：开启后展示数据加工入口，并停止 V3 Data ID 自动注册
+    "bkbase_v4_data_sync": os.environ.get("BKAPP_FEATURE_BKBASE_V4_DATA_SYNC", "off"),
 }
 
 SAAS_MONITOR = "bk_monitorv3"
