@@ -781,9 +781,9 @@ class GetStrategyListV2Resource(Resource):
         return list(strategy_ids)
 
     @classmethod
-    def _get_alert_summary_cache_key(cls, bk_biz_id: int) -> str:
-        bk_tenant_id = get_request_tenant_id(peaceful=True) or "system"
-        return f"{cls.ALERT_SUMMARY_CACHE_KEY_PREFIX}:{bk_tenant_id}:{bk_biz_id}"
+    def _get_alert_summary_cache_key(cls, bk_biz_id: int, bk_tenant_id: str | None = None) -> str:
+        tenant_id = bk_tenant_id or get_request_tenant_id(peaceful=True) or "system"
+        return f"{cls.ALERT_SUMMARY_CACHE_KEY_PREFIX}:{tenant_id}:{bk_biz_id}"
 
     @staticmethod
     def _filter_alert_summary(alert_summary: dict, strategy_ids: set[int] | None) -> dict:
@@ -792,7 +792,12 @@ class GetStrategyListV2Resource(Resource):
         return {sid: dict(alert_summary[sid]) for sid in strategy_ids if sid in alert_summary}
 
     @classmethod
-    def get_alert_summary(cls, bk_biz_id: int | None, strategy_ids: list[int] | set[int] | None = None) -> dict:
+    def get_alert_summary(
+        cls,
+        bk_biz_id: int | None,
+        strategy_ids: list[int] | set[int] | None = None,
+        bk_tenant_id: str | None = None,
+    ) -> dict:
         """
         按策略统计未恢复告警数量，屏蔽状态告警生成时未写入值，可能为null，按未屏蔽统计。
         按业务维度缓存全业务未恢复告警计数（与用户无关），减少 bkfta_alert_*_read 全索引通配扇出压力。
@@ -806,7 +811,7 @@ class GetStrategyListV2Resource(Resource):
 
         cache_key = None
         if bk_biz_id is not None and cls.ALERT_SUMMARY_CACHE_TTL > 0:
-            cache_key = cls._get_alert_summary_cache_key(bk_biz_id)
+            cache_key = cls._get_alert_summary_cache_key(bk_biz_id, bk_tenant_id=bk_tenant_id)
             try:
                 cached = cache.get(cache_key)
             except Exception as err:
@@ -1300,7 +1305,11 @@ class GetStrategyListV2Resource(Resource):
         alert_summary = context.get("alert_summary")
         alert_summary_future = None
         if alert_summary is None and params["with_alert_summary"]:
-            alert_summary_future = executor.submit(db_safe_wrapper(self.get_alert_summary), bk_biz_id, strategy_ids)
+            # 线程池子线程无请求上下文，提前取出租户 ID 传入以保证与请求线程共用同一缓存键
+            bk_tenant_id = get_request_tenant_id(peaceful=True)
+            alert_summary_future = executor.submit(
+                db_safe_wrapper(self.get_alert_summary), bk_biz_id, strategy_ids, bk_tenant_id
+            )
         alert_level_list_future = executor.submit(db_safe_wrapper(self.get_alert_level_list), strategy_ids)
         invalid_type_list_future = executor.submit(db_safe_wrapper(self.get_invalid_type_list), strategy_ids)
         algorithm_type_list_future = executor.submit(db_safe_wrapper(self.get_algorithm_type_list), strategy_ids)

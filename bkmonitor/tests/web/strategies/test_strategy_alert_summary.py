@@ -120,6 +120,28 @@ def test_alert_summary_isolates_biz_cache_and_falls_back_on_cache_error():
     assert len(requests2) == 1
 
 
+def test_alert_summary_uses_explicit_tenant_id_in_worker_thread():
+    patcher, requests = mock_alert_search({"buckets": [bucket(1, 4, 1)]})
+    with (
+        patcher,
+        mock.patch("monitor_web.strategies.resources.v2.get_request_tenant_id", return_value="tenant_a") as mock_tenant,
+    ):
+        req_thread_summary = GetStrategyListV2Resource.get_alert_summary(2, [1])
+
+    # 模拟线程池子线程无请求上下文：传入显式 bk_tenant_id 时直接命中请求线程写入的缓存，不再调用 get_request_tenant_id
+    with (
+        patcher,
+        mock.patch("monitor_web.strategies.resources.v2.get_request_tenant_id", return_value=None) as worker_tenant,
+    ):
+        worker_summary = GetStrategyListV2Resource.get_alert_summary(2, [1], bk_tenant_id="tenant_a")
+
+    assert req_thread_summary == {1: {"alert_count": 3, "shield_alert_count": 1}}
+    assert worker_summary == req_thread_summary
+    assert len(requests) == 1
+    assert mock_tenant.call_count == 1
+    worker_tenant.assert_not_called()
+
+
 def test_alert_summary_aggregates_by_biz_and_paginates_for_many_candidates():
     patcher, requests = mock_alert_search(
         {"buckets": [bucket(1, 1, 0), bucket(9, 5, 0)], "after_key": {"strategy_id": "9"}},
