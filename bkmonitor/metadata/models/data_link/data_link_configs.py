@@ -1307,7 +1307,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
     kafka_resource = models.JSONField(verbose_name="聚类Kafka资源引用", default=dict)
     pattern_store = models.JSONField(verbose_name="Pattern结果表与存储绑定", default=dict)
     result = models.JSONField(verbose_name="聚类结果写入配置", default=dict)
-    # Retained for older Metadata processes during an upgrade. Databus owns placement.
     runtime_cluster = models.JSONField(verbose_name="聚类运行集群", default=dict)
     recovery_resource = models.JSONField(verbose_name="结果关联存储资源", default=dict)
     attached = models.BooleanField(verbose_name="是否被Databus引用", default=False)

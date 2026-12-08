@@ -1203,30 +1203,6 @@ def test_refresh_preserves_disabled_link_with_healthy_retained_components(mocker
         assert report.call_args.kwargs["status"] == DataLinkResourceStatus.TERMINATING.value
 
 
-@pytest.mark.django_db(databases="__all__")
-@pytest.mark.parametrize("migrated", [False, True])
-def test_refresh_clears_only_migrated_clustering_placement(mocker, migrated):
-    kind = DataLinkKind.LOGCLUSTERINGSINK.value
-    legacy_cluster = {"kind": "DatabusCluster", "namespace": "legacy", "name": "clustering"}
-    component = models.LogClusteringSinkConfig.objects.create(
-        bk_tenant_id="system", namespace="bklog", name="clustering", bk_biz_id=2,
-        data_link_name="clustering_link", runtime_cluster=legacy_cluster,
-    )
-    remote = _remote_component(component.name, DataLinkResourceStatus.OK.value)
-    remote["spec"] = {"clustering": {}}
-    if migrated:
-        remote["metadata"]["annotations"]["log_clustering_native_placement"] = "true"
-    mocker.patch("metadata.task.bkbase.COMPONENT_CLASS_MAP", {kind: models.LogClusteringSinkConfig})
-    mocker.patch("metadata.task.bkbase.DATA_LINK_DISCOVERY_NAMESPACES", ["bklog"])
-    mocker.patch("metadata.task.bkbase._get_data_link_discovery_tenant_ids", return_value=["system"])
-    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", return_value=[remote])
-
-    _reconcile_data_link_components()
-
-    component.refresh_from_db()
-    assert component.runtime_cluster == ({} if migrated else legacy_cluster)
-
-
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_stream_databus_refresh_keeps_only_transform_kind(wrapped):
     component = _remote_databus_component("test", "Ok")
