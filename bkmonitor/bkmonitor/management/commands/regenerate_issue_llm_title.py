@@ -15,6 +15,7 @@ import json
 from django.core.management.base import BaseCommand, CommandError
 
 from alarm_backends.service.fta_action.tasks import issue_tasks
+from api.unify_query.query_user import backend_query_batch
 
 
 MAX_ISSUES = 20
@@ -40,6 +41,7 @@ class Command(BaseCommand):
         mode.add_argument("--dry-run", action="store_true", help="只检查资格，不调用 LLM、不修改标题")
         mode.add_argument("--execute", action="store_true", help="按输入顺序串行执行安全补偿")
 
+    @backend_query_batch(warm=False)
     def handle(self, *args, **options):
         issue_ids = list(dict.fromkeys(issue_id.strip() for issue_id in options["issue_id"] if issue_id.strip()))
         if not issue_ids:

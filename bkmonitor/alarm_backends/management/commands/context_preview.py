@@ -12,6 +12,7 @@ import logging
 from django.core.management.base import BaseCommand
 
 from alarm_backends.core.context import ActionContext
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.documents import ActionInstanceDocument, AlertDocument
 from bkmonitor.models import ActionInstance
 from bkmonitor.utils.template import Jinja2Renderer, NoticeRowRenderer
@@ -201,6 +202,7 @@ class Command(BaseCommand):
         parser.add_argument("--depth", type=int, default=2, help="递归深度（默认2，最大3）")
         parser.add_argument("--format", type=str, default="template", choices=["template", "json"], help="输出格式")
 
+    @backend_query_batch(warm=False)
     def handle(self, alert_id, *args, **options):
         action_id = options.get("action_id")
         variable = options.get("variable")
