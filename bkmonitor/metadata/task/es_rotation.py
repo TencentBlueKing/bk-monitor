@@ -46,6 +46,9 @@ class RotationBatchSnapshot(NamedTuple):
     index_mappings: dict
     fetched_at: float = 0.0
 
+    def is_stale(self, max_age_seconds: float = SNAPSHOT_MAX_AGE_SECONDS) -> bool:
+        return max_age_seconds > 0 and self.fetched_at > 0 and time.monotonic() - self.fetched_at > max_age_seconds
+
 
 @dataclass(frozen=True)
 class RotationCheckResult:
@@ -266,7 +269,7 @@ def check_rotation_batch(
     """纯只读判断结果表是否无需轮转：仅在快照新鲜、信息齐全、无需建索引且目标读写别名完全匹配时返回 can_skip=True。"""
     if snapshot is None:
         return RotationCheckResult(can_skip=False, reason="batch_snapshot_unavailable")
-    if max_age_seconds > 0 and snapshot.fetched_at > 0 and time.monotonic() - snapshot.fetched_at > max_age_seconds:
+    if snapshot.is_stale(max_age_seconds):
         return RotationCheckResult(can_skip=False, reason="snapshot_stale")
     try:
         route = storage.bk_tenant_id, storage.storage_cluster_id, storage.table_id

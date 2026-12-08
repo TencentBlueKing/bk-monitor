@@ -355,6 +355,32 @@ def test_cluster_lock_skip_mode_skips_only_rotation_and_keeps_cleanup_and_sleep(
     assert [call.args[0] for call in sleep.call_args_list] == [3, 3]
 
 
+def test_skip_mode_falls_back_if_snapshot_expires_during_result_table_query(rotation, mocker):
+    storage, _, _ = rotation
+    _stub_lifecycle_methods(storage)
+    monotonic = mocker.patch.object(tasks.time, "monotonic", return_value=100.0)
+
+    def slow_exists():
+        monotonic.return_value += 16.0
+        return False
+
+    mocker.patch.object(tasks, "get_rotation_batch_mode", return_value=BATCH_MODE_SKIP)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[storage])
+    result_tables = mocker.patch.object(tasks.models.ResultTable.objects, "filter")
+    result_tables.return_value.exclude.return_value.exists.side_effect = slow_exists
+    mocker.patch.object(tasks.metrics, "report_all")
+    mocker.patch.object(tasks.time, "sleep")
+    info_log = mocker.patch.object(tasks.logger, "info")
+
+    tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
+
+    storage.index_exist.assert_called_once_with()
+    storage.update_index_and_aliases.assert_called_once_with(ahead_time=storage.slice_gap)
+    storage.clean_index_v2.assert_called_once_with()
+    summary = next(call for call in info_log.call_args_list if "would_skip->[%s]" in call.args[0])
+    assert summary.args[4:6] == (1, 0)
+
+
 @pytest.mark.parametrize(
     "divergence_case",
     [

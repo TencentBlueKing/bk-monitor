@@ -70,6 +70,7 @@ from metadata.task.es_rotation import (
     SHADOW_STATUS_DIVERGENCE,
     SHADOW_STATUS_ERROR,
     SHADOW_STATUS_OK,
+    RotationBatchSnapshot,
     check_rotation_batch,
     check_shadow_live_divergence,
     check_shadow_post_divergence,
@@ -390,7 +391,7 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
                         batch_stats["would_skip"] += 1
 
                     if item_mode == BATCH_MODE_SKIP:
-                        if check.can_skip:
+                        if _manage_es_storage(es_storage, skip_snapshot=snapshot if check.can_skip else None):
                             batch_stats["skipped"] += 1
                             logger.info(
                                 "manage_es_storage:table_id->[%s] batch check confirms rotation is current "
@@ -398,7 +399,6 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
                                 es_storage.table_id,
                                 check.latest_index,
                             )
-                        _manage_es_storage(es_storage, skip_rotation=check.can_skip)
                     elif item_mode == BATCH_MODE_SHADOW:
                         pre_verify = check_shadow_live_divergence(es_storage, check) if check.can_skip else None
                         _manage_es_storage(es_storage)
@@ -562,7 +562,7 @@ def _clean_disable_es_storage(es_storage):
     metrics.report_all()
 
 
-def _manage_es_storage(es_storage: models.ESStorage, skip_rotation: bool = False):
+def _manage_es_storage(es_storage: models.ESStorage, skip_snapshot: RotationBatchSnapshot | None = None) -> bool:
     """
     NOTE: 针对结果表校验使用的es集群状态，不要统一校验
     """
@@ -582,6 +582,7 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_rotation: bool = False
         task_name="_manage_es_storage", status=TASK_STARTED, process_target=es_storage.table_id
     ).inc()
 
+    skipped_rotation = False
     start_time = time.time()
     try:
         # ES 已不是默认存储时，保留 ESStorage 只用于历史查询和过期清理。
@@ -598,7 +599,7 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_rotation: bool = False
                 es_storage.table_id,
             )
             es_storage.clean_history_es_index()
-            return
+            return False
 
         # 先预创建各个时间段的index，
         # 1. 同时判断各个预创建好的index是否字段与数据库的一致
@@ -610,15 +611,17 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_rotation: bool = False
             logger.error(
                 "manage_es_storage:table_id->[%s] need to create index,but index_settings invalid", es_storage.table_id
             )
-            return
+            return False
         if not es_storage.mapping_settings or es_storage.mapping_settings == "{}":
             logger.error(
                 "manage_es_storage:table_id->[%s] need to create index,but mapping_settings invalid",
                 es_storage.table_id,
             )
-            return
+            return False
 
-        if not skip_rotation:
+        # 结果表查询和前面的批量判断都可能耗时，实际跳过前再检查快照有效期。
+        skipped_rotation = skip_snapshot is not None and not skip_snapshot.is_stale()
+        if not skipped_rotation:
             if not es_storage.index_exist():
                 #   如果该table_id的index在es中不存在，说明要走初始化流程
                 logger.info(
@@ -673,6 +676,7 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_rotation: bool = False
         task_name="_manage_es_storage", process_target=es_storage.table_id
     ).observe(cost_time)
     metrics.report_all()  # 上报全部指标,包括索引轮转原因、轮转状态
+    return skipped_rotation
 
 
 # TODO: 多租户改造
