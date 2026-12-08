@@ -3,7 +3,7 @@
   "id": "app",
   "purpose": "应用启动、路由及全局状态装配",
   "root": "src/app",
-  "files": 70,
+  "files": 71,
   "entryPoints": [
     "app/router/index.js",
     "app/services/index.ts",

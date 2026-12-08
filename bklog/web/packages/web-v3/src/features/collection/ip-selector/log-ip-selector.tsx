@@ -38,7 +38,8 @@ import create from './bk-ip-selector-vue3';
 import { h, type VNode } from 'vue';
 import type { ICloudArea, IHost, IMeta, INode, INodeType, ITarget } from './ip-selector-nodes';
 
-import '@blueking/ip-selector/dist/styles/vue2.6.x.css';
+import '@blueking/ip-selector-vue3/dist/styles/child-components.css';
+import '@blueking/ip-selector-vue3/dist/styles/index.css';
 import './ip-selector-theme.scss';
 
 export {
@@ -564,7 +565,7 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps> {
   render(): VNode {
     // 生产构建下类组件 JSX 会走 Vue2 `_c`；对 setup 组件使用 Vue3 `h()`，避免 undefined tag → getTagNamespace 崩溃
     return h(BkIpSelector as any, {
-      height: this.height ?? '100%',
+      ...(typeof this.height === 'number' ? { height: this.height } : {}),
       allowHostListMissHostId: this.allowHostListMissHostId,
       config: this.ipSelectorConfig,
       disableDialogSubmitMethod: this.disableDialogSubmitMethod,

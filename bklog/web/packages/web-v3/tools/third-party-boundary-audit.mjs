@@ -21,15 +21,15 @@ function classifyImport(file, source, typeOnly) {
     compat ||
     (source === 'bk-magic-vue' && file === 'shared/types/global-controls.d.ts' && typeOnly) ||
     source.startsWith('@blueking/ai-blueking/vue2') ||
-    source === '@blueking/user-selector' ||
-    source === '@blueking/ip-selector/dist/styles/vue2.6.x.css';
+    source === '@blueking/user-selector';
   return { compat, oldUi, sdk, trackedDebt };
 }
 
 function sdkViolation(file, source) {
   if (source === '@blueking/user-selector') return 'legacy user-selector has no Vue3 entry; use the username selector boundary';
   if (source.startsWith('@blueking/ai-blueking/vue2')) return 'ai-blueking must use its Vue3 entry';
-  if (source.startsWith('@blueking/ip-selector/dist/vue2')) return 'ip-selector must use its official Vue3 factory';
+  if (source === '@blueking/ip-selector' || source.startsWith('@blueking/ip-selector/'))
+    return 'V3 must use @blueking/ip-selector-vue3 instead of legacy @blueking/ip-selector';
   if (source === '@blueking/date-picker' || source.startsWith('@blueking/date-picker/'))
     return 'V3 must use date-picker-js through its native boundary';
   if (source === '@blueking/date-picker-js' || source.startsWith('@blueking/date-picker-js/')) {
@@ -56,7 +56,7 @@ function sdkViolation(file, source) {
   const owners = {
     '@blueking/ai-blueking': ['shared/global/ai-assitant/index.tsx'],
     '@blueking/bk-user-display-name': ['app/bootstrap/preload.ts'],
-    '@blueking/ip-selector': ['features/collection/ip-selector/log-ip-selector.tsx', 'features/collection/ip-selector/bk-ip-selector-vue3.ts'],
+    '@blueking/ip-selector-vue3': ['features/collection/ip-selector/log-ip-selector.tsx', 'features/collection/ip-selector/bk-ip-selector-vue3.ts'],
     '@blueking/log-web': ['features/retrieval/classic/helper.ts'],
     '@blueking/login-modal': ['platform/http/index.js'],
     '@blueking/notice-component': ['app/shell/app.tsx'],

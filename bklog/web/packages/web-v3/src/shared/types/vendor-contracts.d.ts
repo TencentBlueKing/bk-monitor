@@ -62,13 +62,23 @@ declare module 'mark.js' {
   }
   export default Mark;
 }
-declare module '@blueking/ip-selector/dist/vue3.x' {
-  import type { ComponentOptions, Ref, SetupContext } from 'vue';
-  const IpSelector: (options: Record<string, unknown>) => ComponentOptions & {
+declare module '@blueking/ip-selector-vue3' {
+  import type { App, ComponentOptions } from 'vue';
+  const createIpSelector: (options: Record<string, unknown>) => ComponentOptions & {
     compatConfig?: { MODE: number };
-    setup: (props: Record<string, unknown>, context: SetupContext) => { rootRef: Ref<HTMLElement | null>; app: unknown };
   };
-  export default IpSelector;
+  export function installNativeUi(app: App): void;
+  export function merge(options: Record<string, unknown>): void;
+  export default createIpSelector;
+}
+declare module '@blueking/ip-selector-vue3/dist/index.js' {
+  import type { App, ComponentOptions } from 'vue';
+  const createIpSelector: (options: Record<string, unknown>) => ComponentOptions & {
+    compatConfig?: { MODE: number };
+  };
+  export function installNativeUi(app: App): void;
+  export function merge(options: Record<string, unknown>): void;
+  export default createIpSelector;
 }
 
 // The bare entry exposes the original pure matcher without document/style

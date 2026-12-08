@@ -25,9 +25,9 @@ importers:
       '@blueking/date-picker':
         specifier: 4.0.0-beta.9
         version: 4.0.0-beta.9(@blueking/bkui-library@0.0.0-beta.5)(dayjs@1.11.10)(vue@3.5.44(typescript@5.9.3))
-      '@blueking/ip-selector':
-        specifier: 1.0.1-beta.19
-        version: 1.0.1-beta.19(vue@3.5.44(typescript@5.9.3))
+      '@blueking/ip-selector-vue3':
+        specifier: ^0.0.4
+        version: 0.0.4(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.44(typescript@5.9.3))
       '@blueking/log-web':
         specifier: 0.0.19
         version: 0.0.19(@babel/core@7.29.13)(@blueking/bkui-library@0.0.0-beta.5)(@types/node@26.6.6)(@vue/compiler-sfc@3.5.44)(babel-helper-vue-jsx-merge-props@2.0.3)(eslint@10.14.0(jiti@2.7.0))(file-loader@6.2.0(webpack@5.112.2))(loader-utils@2.0.4)(lodash@4.17.21)(postcss@8.5.32)(sass@1.107.1)(typescript@5.9.3)(webpack@5.112.2)
@@ -44,8 +44,8 @@ importers:
         specifier: ^0.0.31
         version: 0.0.31
       '@blueking/platform-config':
-        specifier: 1.0.2
-        version: 1.0.2
+        specifier: 1.0.6
+        version: 1.0.6
       '@blueking/user-selector':
         specifier: 1.0.12
         version: 1.0.12
@@ -269,9 +269,9 @@ importers:
       '@blueking/date-picker-js':
         specifier: 0.0.3
         version: 0.0.3
-      '@blueking/ip-selector':
-        specifier: 1.0.1-beta.19
-        version: 1.0.1-beta.19(vue@3.5.44(typescript@5.9.3))
+      '@blueking/ip-selector-vue3':
+        specifier: ^0.0.3
+        version: 0.0.3(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.44(typescript@5.9.3))
       '@blueking/log-web':
         specifier: 0.0.19
         version: 0.0.19(@babel/core@7.29.13)(@blueking/bkui-library@0.0.0-beta.5)(@types/node@26.6.6)(@vue/compiler-sfc@3.5.44)(babel-helper-vue-jsx-merge-props@2.0.3)(esbuild@0.25.12)(eslint@10.14.0(jiti@2.7.0))(file-loader@6.2.0(webpack@5.112.2(esbuild@0.25.12)(postcss@8.5.32)(webpack-cli@6.0.1(webpack@5.112.2))))(loader-utils@2.0.4)(lodash@4.17.21)(postcss@8.5.32)(sass@1.107.1)(typescript@5.9.3)(webpack@5.112.2(esbuild@0.25.12)(postcss@8.5.32)(webpack-cli@6.0.1(webpack@5.112.2)))
@@ -288,8 +288,8 @@ importers:
         specifier: ^0.0.31
         version: 0.0.31
       '@blueking/platform-config':
-        specifier: 1.0.2
-        version: 1.0.2
+        specifier: 1.0.6
+        version: 1.0.6
       '@codemirror/autocomplete':
         specifier: ^6.18.6
         version: 6.20.4
@@ -1134,12 +1134,26 @@ packages:
       '@blueking/bkui-library': ^0.0.0-beta.4
       vue: ^3
 
+  '@blueking/ip-selector-vue3@0.0.3':
+    resolution: {integrity: sha512-SqTcl31xQeK7bsuTi5FuxvzgwX98Gg8kafAtdz6JjRF7CIMe7ZcnJmpktRgnHnh7UMe9Ck9cj0HcY2Qs/StigA==}
+    engines: {node: '>= 14.7.0', npm: '>= 6.0.0'}
+    peerDependencies:
+      js-cookie: ^3.0.5
+      lodash: ^4.17.21
+      tippy.js: ^6.3.7
+      vue: ^3.4.0
+
+  '@blueking/ip-selector-vue3@0.0.4':
+    resolution: {integrity: sha512-qo9zu+gAjw+NXU92Iu1L8rWRd4a15h/3bJxic/mls7s/9JWSICwWp30sBs5WDMItzp53t0L602S9huJST9YOhA==}
+    engines: {node: '>= 14.7.0', npm: '>= 6.0.0'}
+    peerDependencies:
+      js-cookie: ^3.0.5
+      lodash: ^4.17.21
+      tippy.js: ^6.3.7
+      vue: ^3.4.0
+
   '@blueking/ip-selector@1.0.1-beta.16':
     resolution: {integrity: sha512-PlGoGQQgJvpgzikTABy6p12EZHQAm+E7DXeranGg8nww+0RlU1qvS22nUh94amEAmh2fqya//S6G45qEzYq3Eg==}
-    engines: {node: '>= 14.7.0', npm: '>= 6.0.0'}
-
-  '@blueking/ip-selector@1.0.1-beta.19':
-    resolution: {integrity: sha512-cS/wnwMyDdloj4iPbzgIATV8XFCCo23fRsiybbQsCeU57btsGyUgt71S1v2GMQbyBPnrYcCXx13nbw8fiSluCQ==}
     engines: {node: '>= 14.7.0', npm: '>= 6.0.0'}
 
   '@blueking/log-web@0.0.19':
@@ -1169,6 +1183,9 @@ packages:
 
   '@blueking/platform-config@1.0.2':
     resolution: {integrity: sha512-ai4x5Ru0gcucSuxpE9gha7S/lIsU0RsGchrHRPUrbbR8OujzC1X6KmUcRoJDZ4m3gghAUvWQFArkheL+o41v0Q==}
+
+  '@blueking/platform-config@1.0.6':
+    resolution: {integrity: sha512-7vyhQZVyWFpy/D1hfhYJbcx9izneJp+NFD51MFjQ0ppRviMA1sgx33sutvGogFXe1Nj0re/u3OSSYbSJVMX5NQ==}
 
   '@blueking/user-selector@1.0.12':
     resolution: {integrity: sha512-BjRNCjv3u2Y/MT04CoUkDOTvzBW0yXKRl6lukmC2EI80QRHfMaf1RGtX2Pdo+HXm7yuFfx5MqBTVPiN6YSD9Ew==}
@@ -9228,23 +9245,24 @@ snapshots:
       '@blueking/bkui-library': 0.0.0-beta.6
       vue: 2.7.16
 
-  '@blueking/functional-dependency@0.0.1-beta.12(@blueking/bkui-library@0.0.0-beta.6)(vue@3.5.44(typescript@5.9.3))':
+  '@blueking/ip-selector-vue3@0.0.3(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.44(typescript@5.9.3))':
     dependencies:
-      '@blueking/bkui-library': 0.0.0-beta.6
+      js-cookie: 3.0.5
+      lodash: 4.17.21
+      tippy.js: 6.3.7
+      vue: 3.5.44(typescript@5.9.3)
+
+  '@blueking/ip-selector-vue3@0.0.4(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.44(typescript@5.9.3))':
+    dependencies:
+      js-cookie: 3.0.5
+      lodash: 4.17.21
+      tippy.js: 6.3.7
       vue: 3.5.44(typescript@5.9.3)
 
   '@blueking/ip-selector@1.0.1-beta.16(vue@2.7.16)':
     dependencies:
       '@blueking/bkui-library': 0.0.0-beta.6
       '@blueking/functional-dependency': 0.0.1-beta.12(@blueking/bkui-library@0.0.0-beta.6)(vue@2.7.16)
-      '@blueking/user-selector': 1.0.14
-    transitivePeerDependencies:
-      - vue
-
-  '@blueking/ip-selector@1.0.1-beta.19(vue@3.5.44(typescript@5.9.3))':
-    dependencies:
-      '@blueking/bkui-library': 0.0.0-beta.6
-      '@blueking/functional-dependency': 0.0.1-beta.12(@blueking/bkui-library@0.0.0-beta.6)(vue@3.5.44(typescript@5.9.3))
       '@blueking/user-selector': 1.0.14
     transitivePeerDependencies:
       - vue
@@ -9608,6 +9626,10 @@ snapshots:
       - supports-color
 
   '@blueking/platform-config@1.0.2':
+    dependencies:
+      xss: 1.0.17
+
+  '@blueking/platform-config@1.0.6':
     dependencies:
       xss: 1.0.17
 
