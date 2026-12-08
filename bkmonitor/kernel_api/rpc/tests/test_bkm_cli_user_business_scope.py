@@ -55,6 +55,7 @@ def test_registered_as_readonly_op_without_whitelisted_prefix():
 def test_scope_for_named_user_with_default_tenant(perm):
     result = rpc.user_business_scope({"username": " alice "})
     assert perm.calls == [("alice", "system")]
+    perm.list_authorized_space_records_with_status.assert_called_once_with(rpc.ActionEnum.VIEW_BUSINESS)
     assert result == {
         "username": "alice",
         "bk_tenant_id": "system",
@@ -65,6 +66,12 @@ def test_scope_for_named_user_with_default_tenant(perm):
 def test_no_permission_returns_empty_spaces(perm):
     perm.list_authorized_space_records_with_status.return_value = ([], True)
     assert rpc.user_business_scope({"username": "bob"})["spaces"] == []
+
+
+def test_incomplete_scope_raises_instead_of_partial(perm):
+    perm.list_authorized_space_records_with_status.return_value = ([], False)
+    with pytest.raises(CustomException, match="不完整"):
+        rpc.user_business_scope({"username": "bob"})
 
 
 def test_iam_unavailable_raises_instead_of_empty(perm):

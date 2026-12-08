@@ -35,11 +35,14 @@ def user_business_scope(params: dict[str, Any]) -> dict[str, Any]:
     # Permission 只有 username 与 bk_tenant_id 都非空时才按指定用户计算，租户必须显式给出
     bk_tenant_id = get_bk_tenant_id(params)
     try:
-        spaces, _ = Permission(username=username, bk_tenant_id=bk_tenant_id).list_authorized_space_records_with_status(
-            ActionEnum.VIEW_BUSINESS
-        )
+        spaces, complete = Permission(
+            username=username, bk_tenant_id=bk_tenant_id
+        ).list_authorized_space_records_with_status(ActionEnum.VIEW_BUSINESS)
     except ProviderError as error:
         raise CustomException(message=f"IAM 不可用，无法确认业务范围：{error}") from error
+    # union 模式单侧失败时仍返回存活侧结果，空或偏小的列表会被调用方当成无权限
+    if not complete:
+        raise CustomException(message="IAM 授权范围不完整，无法确认业务范围")
     result: dict[str, Any] = {
         "username": username,
         "bk_tenant_id": bk_tenant_id,
