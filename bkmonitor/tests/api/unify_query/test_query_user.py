@@ -92,6 +92,92 @@ def test_backend_promql_uses_only_the_resource_tenant(settings, lookup, mocker):
     assert lookup.call_count == 2
 
 
+@pytest.mark.parametrize("space_uid", [None, "bkcc__0"])
+def test_cross_business_statistics_only_send_a_cached_account_with_its_tenant(space_uid, settings, mocker):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    mocker.patch("api.unify_query.default.get_request", return_value=None)
+    context_tenant = mocker.patch("api.unify_query.default.get_request_tenant_id", return_value=None)
+    mocker.patch("api.unify_query.default.SpaceApi.get_space_detail", return_value=None)
+    mocker.patch("api.unify_query.default.space_uid_to_bk_tenant_id", side_effect=ValueError)
+    cached = mocker.patch.object(user, "get_cached_backend_username", side_effect={"a": "uid-a", "b": "uid-b"}.get)
+    transport = mocker.patch("api.unify_query.default.requests.request")
+    transport.return_value.status_code = 200
+    transport.return_value.json.return_value = {"series": []}
+
+    def query(tenant):
+        api.unify_query.query_data(
+            query_list=[],
+            metric_merge="A",
+            start_time="1",
+            end_time="2",
+            step="1s",
+            down_sample_range="",
+            space_uid=space_uid,
+            bk_tenant_id=tenant,
+        )
+        return transport.call_args.kwargs
+
+    original = query("a")
+    with backend_query_batch(warm=False):
+        for tenant in ("a", "b"):
+            sent = query(tenant)
+            assert sent["json"] == original["json"]
+            assert sent["url"] == original["url"]
+            assert sent["headers"] == {
+                **original["headers"],
+                "X-Bk-Tenant-Id": tenant,
+                "X-Bk-Query-Username": f"uid-{tenant}",
+            }
+        cold = query("cold")
+        assert cold["headers"] == {**original["headers"], "X-Bk-Tenant-Id": "cold"}
+        assert cold["json"] == original["json"]
+        context_tenant.return_value = "other"
+        assert "X-Bk-Query-Username" not in query("a")["headers"]
+    assert cached.call_count == 3
+    assert "X-Bk-Query-Username" not in query("a")["headers"]
+
+
+def test_ts_does_not_use_a_cached_tenant_that_conflicts_with_the_space(settings, mocker):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    mocker.patch("api.unify_query.default.get_request", return_value=None)
+    mocker.patch(
+        "api.unify_query.default.SpaceApi.get_space_detail",
+        return_value=SimpleNamespace(is_global=False, bk_biz_id=1, bk_tenant_id="b"),
+    )
+    mocker.patch("api.unify_query.default.space_uid_to_bk_tenant_id", return_value="a")
+    cached = mocker.patch.object(user, "get_cached_backend_username")
+    transport = mocker.patch("api.unify_query.default.requests.request")
+    transport.return_value.status_code = 200
+    transport.return_value.json.return_value = {"series": []}
+    with backend_query_batch():
+        api.unify_query.query_data(
+            query_list=[],
+            metric_merge="A",
+            start_time="1",
+            end_time="2",
+            step="1s",
+            down_sample_range="",
+            space_uid="bkcc__1",
+            bk_tenant_id="a",
+        )
+    sent = transport.call_args.kwargs
+    assert sent["headers"]["X-Bk-Tenant-Id"] == "a"
+    assert "X-Bk-Query-Username" not in sent["headers"]
+    cached.assert_not_called()
+
+
+def test_cluster_query_threads_inherit_only_an_active_backend_batch(mocker):
+    from api.kubernetes.default import FetchUsageRatio
+
+    resource = FetchUsageRatio()
+    mocker.patch.object(resource, "build_graph_unify_query_iterable", return_value=["a", "b"])
+    mocker.patch.object(resource, "request_graph_unify_query", side_effect=get_backend_query_username)
+    mocker.patch.object(user, "get_cached_backend_username", side_effect=lambda tenant: f"uid-{tenant}")
+    with backend_query_batch():
+        assert resource.request_performance_data({}) == ["uid-a", "uid-b"]
+    assert resource.request_performance_data({}) == [None, None]
+
+
 def test_metric_discovery_never_waits_for_account_lookup(settings, lookup, mocker):
     from apm.core.discover.metric.service import ServiceDiscover
     from apm.task.tasks import datasource_discover_handler

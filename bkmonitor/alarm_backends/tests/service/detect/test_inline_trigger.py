@@ -10,12 +10,14 @@ specific language governing permissions and limitations under the License.
 
 from contextlib import contextmanager
 
+import pytest
 from django.conf import settings
 
 from alarm_backends.service.detect import process as detect_process
 from alarm_backends.service.detect import tasks as detect_tasks
 from alarm_backends.service.detect.process import DetectProcess
 from alarm_backends.service.trigger import runner
+from api.unify_query.query_user import get_backend_query_username
 from bkmonitor.define import global_config
 from core.errors.alarm_backends import LockError
 
@@ -91,6 +93,22 @@ def test_detect_push_data_publishes_signal_when_task_disables_inline_trigger(moc
 
     push_abnormal_data.assert_called_once_with(processor.outputs, "10", publish_signal=True)
     assert processor.inline_trigger_items == []
+
+
+@pytest.mark.parametrize("entry", [detect_tasks.run_detect, detect_tasks.run_detect_with_sdk])
+def test_detection_cleans_up_the_backend_account_after_query_failure(entry, mocker):
+    accounts = []
+    mocker.patch("bkmonitor.utils.user.get_cached_backend_username", return_value="uid-a")
+
+    def detect():
+        accounts.append(get_backend_query_username("tenant-a"))
+        raise RuntimeError("query failed")
+
+    mocker.patch.object(detect_tasks, "metrics")
+    mocker.patch.object(detect_tasks, "DetectProcess").return_value.process.side_effect = detect
+    entry("sample")
+    assert accounts == ["uid-a"]
+    assert get_backend_query_username("tenant-a") is None
 
 
 def test_aiops_detect_task_disables_inline_trigger(mocker):

@@ -72,6 +72,10 @@ def backend_query_batch(*, warm: bool = True):
             local.uq_username_lookups = previous
 
 
+def in_backend_query_batch() -> bool:
+    return hasattr(local, "uq_username_lookups")
+
+
 def get_backend_query_username(bk_tenant_id: str) -> str | None:
     attempted = getattr(local, "uq_username_lookups", _OUTSIDE_BATCH)
     if attempted is _OUTSIDE_BATCH:

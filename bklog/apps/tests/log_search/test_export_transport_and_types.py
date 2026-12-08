@@ -9,6 +9,7 @@ from unittest import enterModuleContext
 from unittest.mock import Mock, patch
 
 import requests
+from django.http import QueryDict
 from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -57,6 +58,10 @@ class ScrollTransportTests(TestCase):
 
         def request(session, method, url, data=None, **kwargs):
             body = json.loads(data)
+            self.assertEqual(session.headers["X-Bk-Query-Username"], "uid-export")
+            self.assertEqual(json.loads(session.headers["X-Bkapi-Authorization"])["bk_username"], "uid-export")
+            self.assertNotIn("X-Bk-Query-Username", body)
+            self.assertNotIn("_use_backend_query_username", body)
             source = session.headers.get("Bk-Query-Source", "")
             name = source.partition(":")[2]
             # UQ 按来源 Name + 查询体定位会话；本例查询体完全相同，只保留 Name 作为键。
@@ -77,7 +82,10 @@ class ScrollTransportTests(TestCase):
             directory = Path(temp)
             # 仅模拟 HTTP，不跳过 Handler、DataAPI、before_request 或 header 提取。
             with (
-                patch("apps.api.modules.unify_query.add_esb_info_before_request", side_effect=lambda params: params),
+                patch(
+                    "apps.api.modules.unify_query.add_esb_info_before_request",
+                    side_effect=lambda params: dict(params, bk_username="uid-export"),
+                ),
                 patch("apps.api.modules.unify_query.get_request", return_value=None),
                 patch("requests.Session.request", request),
             ):
@@ -95,6 +103,25 @@ class ScrollTransportTests(TestCase):
             own = [call for call in calls if call[0] == f"backend:{name}"]
             self.assertEqual([call[1] for call in own], [True, False, False])
             self.assertEqual([row for call in own for row in call[2]], dataset)
+
+    def test_page_parameters_cannot_select_a_query_account(self):
+        from apps.api import UnifyQueryApi
+
+        params = QueryDict("bk_biz_id=2&bk_username=chosen&X-Bk-Query-Username=chosen&_use_backend_query_username=1")
+        request = SimpleNamespace(user=SimpleNamespace(username="page-user"))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"list": []}'
+        with (
+            patch("apps.api.modules.unify_query.get_request", return_value=request),
+            patch("apps.api.modules.unify_query.add_esb_info_before_request", side_effect=lambda data: data),
+            patch("requests.Session.request", autospec=True, return_value=response) as send,
+        ):
+            for data in (params, params.dict()):
+                UnifyQueryApi.query_ts_raw(data)
+                headers = send.call_args.args[0].headers
+                self.assertNotIn("X-Bk-Query-Username", headers)
+                self.assertEqual(headers["Bk-Query-Source"], "username:page-user")
 
     def test_every_page_and_reexecution_keeps_its_source_header(self):
         self.run_streams(interleave=False)
