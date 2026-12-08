@@ -163,6 +163,133 @@ class TestTimelineBuilder:
         ]
         assert {record["span_id"] for record in result["records"]} == {span["span_id"] for span in spans}
 
+    def test_projects_event_fields_without_exposing_detail_payloads(self):
+        resource = _span(
+            "resource",
+            "resource",
+            attrs={
+                "error": True,
+                "outcome.type": "failure",
+                "resource.type": "fetch",
+                "resource.url": "https://example.com/legacy",
+                "url.full": "https://example.com/orders",
+                "resource.size": 0,
+                "http.request.method": "POST",
+                "http.response.status_code": 200,
+            },
+            status={"code": 0, "message": "ignored"},
+            links=[{"trace_id": "first", "span_id": "hidden"}, {"trace_id": "second"}],
+            resource={"url": "https://example.com/legacy-resource"},
+            error=True,
+        )
+        action = _span(
+            "action",
+            "action",
+            attrs={
+                "action.type": "click",
+                "action.target.tag": "button",
+                "action.frustration.type": "dead_click",
+                "action.target.selector": "button.submit",
+                "action.target.path": ["button.submit"],
+            },
+        )
+        long_task = _span(
+            "long",
+            "long_task",
+            attrs={"long_task.entry_type": "long-animation-frame", "long_task.blocking_duration": 0},
+            events=[
+                {"attributes": {"long_task.script.duration": 12}},
+                {
+                    "attributes": {
+                        "long_task.script.source_url": "https://example.com/main.js",
+                        "long_task.script.duration": 0,
+                        "long_task.script.function_name": "hidden",
+                    }
+                },
+            ],
+        )
+        error = _span(
+            "error",
+            "error",
+            attrs={
+                "code.filepath": "dashboard.js",
+                "code.lineno": 142,
+                "code.column": 18,
+                "error.source": "window.error",
+            },
+            events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
+        )
+        custom = _span("custom", "custom", status={"code": 2, "message": "Refresh failed"})
+        view = _view(attrs={"view.started_at": 123, "view.version": 42})
+        spans = [view, resource, action, long_task, error, custom]
+        before = deepcopy(spans)
+
+        records = {record["span_id"]: record for record in build_timeline(spans)["records"]}
+
+        assert records[view["span_id"]]["origin_data"]["attributes"] == {
+            "span_type": "view",
+            "view.started_at": 123,
+        }
+        assert records["resource"] == {
+            "span_id": "resource",
+            "origin_data": {
+                "span_name": "resource",
+                "start_time": 1_000_000,
+                "elapsed_time": 0,
+                "attributes": {
+                    "span_type": "resource",
+                    "error": True,
+                    "resource.type": "fetch",
+                    "url.full": "https://example.com/orders",
+                    "resource.size": 0,
+                    "http.request.method": "POST",
+                    "http.response.status_code": 200,
+                },
+                "status": {"code": 0},
+                "links": [{"trace_id": "first"}],
+            },
+        }
+        assert records["action"]["origin_data"]["attributes"] == {
+            "span_type": "action",
+            "action.type": "click",
+            "action.target.tag": "button",
+            "action.frustration.type": "dead_click",
+            "action.target.selector": "button.submit",
+            "action.target.path": ["button.submit"],
+        }
+        assert records["action"]["origin_data"]["status"] == {}
+        long_origin = records["long"]["origin_data"]
+        assert long_origin["attributes"] == {
+            "span_type": "long_task",
+            "long_task.entry_type": "long-animation-frame",
+            "long_task.blocking_duration": 0,
+        }
+        assert long_origin["events"] == [
+            {
+                "attributes": {
+                    "long_task.script.source_url": "https://example.com/main.js",
+                    "long_task.script.duration": 0,
+                }
+            }
+        ]
+        assert records["error"]["origin_data"]["attributes"] == {
+            "span_type": "error",
+            "code.filepath": "dashboard.js",
+            "code.lineno": 142,
+            "code.column": 18,
+            "error.source": "window.error",
+        }
+        assert "events" not in records["error"]["origin_data"]
+        assert records["error"]["sections"] == [
+            {
+                "key": "key_info",
+                "type": "summary_cards",
+                "data": {"error_type": {"events.attributes.exception.type": "TypeError"}},
+            }
+        ]
+        assert records["custom"]["origin_data"]["status"] == {"code": 2, "message": "Refresh failed"}
+        assert spans == before
+
     def test_keeps_unmatched_members_and_actions_on_the_view(self):
         spans = [
             _view(),
@@ -221,10 +348,14 @@ class TestTimelineBuilder:
 
         assert result["tree"] == [{"span_id": "view-first"}]
         (record,) = result["records"]
-        assert record["origin_data"] is first
-        assert {item["field_name"]: item["value"] for item in record["overview"]["items"]}["end_time"] == 4000
+        assert record["span_id"] == first["span_id"]
+        assert record["origin_data"]["start_time"] == first["start_time"]
+        assert "overview" not in record
         key_info = next(section for section in record["sections"] if section["key"] == "key_info")
-        assert key_info["data"]["loading"]["attributes.view.loading_time"] == 200
+        assert key_info["data"] == {
+            "duration": {"duration": 3000},
+            "loading": {"attributes.view.loading_time": 200},
+        }
 
     @pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
     def test_tied_view_snapshots_agree_across_detail_and_timeline(self, mocker, reverse):
@@ -249,7 +380,11 @@ class TestTimelineBuilder:
         assert detail["origin_data"] is snapshots[0]
         assert timeline["tree"] == [{"span_id": "start-span"}]
         (node,) = timeline["records"]
-        assert node["origin_data"] is first
+        assert node["origin_data"]["span_name"] == first["span_name"]
+        assert node["origin_data"]["attributes"]["view.loading_type"] == "initial_load"
+        timing = next(section for section in node["sections"] if section["key"] == "loading_timing")
+        assert "phases" not in timing["data"]
+        assert timing["data"]["groups"]
         for record in (detail, node):
             key_info = next(section for section in record["sections"] if section["key"] == "key_info")
             assert key_info["data"]["loading"]["attributes.view.loading_time"] == 820
@@ -284,13 +419,14 @@ class TestTimelineBuilder:
         assert [record["span_id"] for record in result["records"]] == expected_order
 
     @pytest.mark.parametrize("flatten", [False, True])
-    def test_collapses_view_snapshots_and_matches_record_detail(self, mocker, flatten):
+    def test_collapses_view_snapshots_into_projected_record(self, mocker, flatten):
         canonical = _view("view-first", start_time=1_020_000)
         latest = _view("view-last", start_time=1_100_000, end_time=1_100_000)
         latest["attributes"].update({"view.phase": "end", "view.loading_time": 75})
         old_vital = _span("vital-old", "vital", 1_040_000, attrs={"vital.metric": "lcp", "vital.value": 32})
         new_vital = _span("vital-new", "vital", 1_090_000, attrs={"vital.metric": "lcp", "vital.value": 52})
-        spans = [latest, old_vital, canonical, new_vital]
+        cls = _span("cls", "vital", attrs={"vital.metric": "cls", "vital.value": 0})
+        spans = [latest, old_vital, canonical, new_vital, cls]
         if flatten:
             spans = [flatten_dict_data(span) for span in spans]
             canonical = flatten_dict_data(canonical)
@@ -301,12 +437,24 @@ class TestTimelineBuilder:
         assert result["tree"] == [{"span_id": "view-first"}]
         assert len(result["records"]) == 1
         assert spans == before
-        assert result["records"][0]["origin_data"] == canonical
-        assert result["records"][0] == build_span(canonical, spans)
+        (record,) = result["records"]
+        assert record["origin_data"] == {
+            "span_name": canonical["span_name"],
+            "start_time": canonical["start_time"],
+            "elapsed_time": 0,
+            "attributes": {"span_type": "view"},
+            "status": {},
+        }
+        vitals = next(section["data"] for section in record["sections"] if section["key"] == "web_vitals")
+        assert set(vitals) == {"lcp", "cls"}
+        assert vitals["lcp"]["attributes.vital.value"] == 52
+        assert vitals["cls"]["attributes.vital.value"] == 0
+        assert set(vitals["cls"]) == {"attributes.vital.value", "display.rating_config", "hover"}
+
         handler = _handler()
         mocker.patch.object(handler.query, "query_detail", return_value=canonical)
         mocker.patch.object(handler.query, "query_list", return_value=spans)
-        assert result["records"][0] == handler.record_detail("view-first")
+        assert handler.record_detail("view-first") == build_span(canonical, spans)
 
     def test_excludes_orphans_and_vitals(self):
         spans = [
@@ -368,6 +516,25 @@ class TestTimelineHandler:
 
         query.assert_not_called()
 
+    def test_session_skips_views_without_span_id(self, mocker):
+        handler = _handler()
+        missing_id = _view(view_id="missing-id", start_time=1_010_000)
+        del missing_id["span_id"]
+        empty_id = _view("", "empty-id", start_time=1_020_000)
+        start = _span("session-start", "session", 1_000_000, None, {"session.phase": "start"})
+        end = _span("session-end", "session", 1_500_000, None, {"session.phase": "end"})
+        first = _view(start_time=1_100_000)
+        resource = _span("resource", "resource", 1_200_000)
+        query = mocker.patch.object(
+            handler.query, "query_list", return_value=[start, missing_id, empty_id, first, resource, end]
+        )
+
+        result = handler.timeline(session_id="session-1")
+
+        assert result["tree"] == [{"span_id": "view-span-1", "children": [{"span_id": "resource"}]}]
+        assert [record["span_id"] for record in result["records"]] == ["view-span-1", "resource"]
+        query.assert_called_once()
+
     @pytest.mark.parametrize("scope", [{"session_id": "session-1"}, {"view_id": "view-1"}])
     def test_queries_once_even_when_result_reaches_limit(self, mocker, scope):
         handler = _handler()
@@ -427,10 +594,13 @@ class TestTimelineHandler:
         timeline = handler.timeline(session_id="session-1")
         detail = handler.record_detail("view-span-1")
 
-        assert timeline["records"] == [detail]
-        web_vitals = next(section for section in detail["sections"] if section["key"] == "web_vitals")
-        assert web_vitals["data"]["fcp"]["attributes.vital.value"] == 25
-        assert web_vitals["data"]["lcp"]["attributes.vital.value"] == 50
+        (record,) = timeline["records"]
+        assert record["span_id"] == detail["span_id"]
+        assert "overview" in detail and "overview" not in record
+        for span_record in (record, detail):
+            web_vitals = next(section for section in span_record["sections"] if section["key"] == "web_vitals")
+            assert web_vitals["data"]["fcp"]["attributes.vital.value"] == 25
+            assert web_vitals["data"]["lcp"]["attributes.vital.value"] == 50
         assert query.call_count == 2
         assert [call.kwargs["offset"] for call in query.call_args_list] == [0, 0]
 
@@ -570,6 +740,35 @@ class TestTimelineSummary:
 
 
 class TestTimelineQuery:
+    def test_session_loads_all_view_subtrees_in_one_query(self, mocker):
+        start = _span("session-start", "session", 1_000_000, None, {"session.phase": "start"})
+        first = _view(start_time=1_100_000)
+        second = _view("view-span-2", "view-2", start_time=1_500_000)
+        first_resource = _span("resource-1", "resource", start_time=1_200_000)
+        last_resource = _span("resource-2", "resource", start_time=1_600_000, view_id="view-2", end_time=1_800_000)
+        execute = mocker.patch.object(
+            QueryHelper, "query", return_value=[start, first, first_resource, second, last_resource]
+        )
+
+        result = _handler().timeline(session_id="session-1")
+
+        assert result["tree"] == [
+            {"span_id": "view-span-1", "children": [{"span_id": "resource-1"}]},
+            {"span_id": "view-span-2", "children": [{"span_id": "resource-2"}]},
+        ]
+        assert {record["span_id"] for record in result["records"]} == {
+            "view-span-1",
+            "view-span-2",
+            "resource-1",
+            "resource-2",
+        }
+        assert result["duration"] == 800
+        execute.assert_called_once()
+        body = execute.call_args.kwargs["query_body"]
+        assert body["query_configs"][0]["filter_dict"] == {"attributes.session.id__eq": ["session-1"]}
+        assert body["limit"] == 10000
+        assert body["order_by"] == ["start_time", "span_id"]
+
     def test_query_preserves_scope_filters_and_paging(self, mocker):
         query = _handler().query
         mocker.patch.object(query, "_get_time_range", return_value=(1000, 2000))

@@ -13,12 +13,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import RumSpanType
 
 from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, session_time_range
 from rum_web.handlers.builder.span import build as build_span
-from rum_web.handlers.builder.utils import get_action_ids, get_safe_number, view_snapshot_key, view_start_time
+from rum_web.handlers.builder.utils import (
+    flatten_rum_data,
+    get_action_ids,
+    get_safe_number,
+    view_snapshot_key,
+    view_start_time,
+)
 
 
 ACTION_MEMBER_TYPES = (RumSpanType.RESOURCE.value, RumSpanType.ERROR.value, RumSpanType.LONG_TASK.value)
@@ -65,7 +70,7 @@ def _partition(spans: Sequence[dict[str, Any]]) -> tuple[list[_Span], dict[tuple
             continue
         seen.add(span_id)
 
-        item = _Span(origin_data=span, flatten_data=flatten_dict_data(span))
+        item = _Span(origin_data=span, flatten_data=flatten_rum_data(span))
         span_type = item.flatten_data.get("attributes.span_type")
         if span_type == RumSpanType.SESSION.value:
             sessions.append(item)
@@ -125,8 +130,135 @@ def _started_at(group: ViewGroup) -> int | float:
     return view_start_time(item.flatten_data for item in group.snapshots) or 0
 
 
+_KEY_INFO_FIELDS = {
+    "duration": ("duration",),
+    "loading": ("attributes.view.loading_type", "attributes.view.loading_time"),
+    "error_type": ("events.attributes.exception.type",),
+}
+
+
+def _pick(data: dict[str, Any], *fields: str, prefix: str = "") -> dict[str, Any]:
+    return {field: value for field in fields if (value := data.get(f"{prefix}{field}")) is not None}
+
+
+@dataclass(frozen=True)
+class _TimelineRecordFilter:
+    attributes: tuple[str, ...] = ()
+    status_fields: tuple[str, ...] = ("code",)
+    script_fields: tuple[str, str] | None = None
+    section_keys: tuple[str, ...] = ()
+
+    def filter(self, span: _Span, related_spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        flat = span.flatten_data
+        origin = _pick(flat, "span_name", "start_time", "elapsed_time")
+        origin["attributes"] = _pick(flat, "span_type", "error", *self.attributes, prefix="attributes.")
+        # 旧版时间线直接读取 origin_data.status.code。
+        origin["status"] = _pick(flat, *self.status_fields, prefix="status.")
+
+        links = span.origin_data.get("links")
+        if isinstance(links, list) and links and isinstance(links[0], dict) and (trace := _pick(links[0], "trace_id")):
+            origin["links"] = [trace]
+
+        events = span.origin_data.get("events")
+        if self.script_fields and isinstance(events, list):
+            url_field, duration_field = self.script_fields
+            scripts = [
+                {"attributes": _pick(attributes, url_field, duration_field)}
+                for event in events
+                if isinstance(event, dict)
+                and isinstance(attributes := event.get("attributes"), dict)
+                and attributes.get(url_field)
+            ]
+            if scripts:
+                origin["events"] = scripts
+
+        record = {"span_id": span.origin_data["span_id"], "origin_data": origin}
+        if self.section_keys:
+            detail = build_span(span.origin_data, related_spans)
+            if sections := self._filter_sections(detail["sections"], origin["attributes"]):
+                record["sections"] = sections
+        return record
+
+    def _filter_sections(self, sections: Sequence[dict[str, Any]], attributes: dict[str, Any]) -> list[dict[str, Any]]:
+        result = []
+        for section in sections:
+            key, data = section["key"], section.get("data", {})
+            if key not in self.section_keys:
+                continue
+            if key == "key_info":
+                data = {
+                    name: fields
+                    for name, keys in _KEY_INFO_FIELDS.items()
+                    if (fields := _pick(data.get(name, {}), *keys))
+                }
+                if (loading_type := data.get("loading", {}).get("attributes.view.loading_type")) is not None:
+                    attributes["view.loading_type"] = loading_type
+            elif key == "web_vitals":
+                data = {
+                    metric: _pick(item, "attributes.vital.value", "display.rating_config", "hover")
+                    for metric, item in data.items()
+                    if item.get("attributes.vital.value") is not None
+                }
+            elif key == "loading_timing":
+                data = _pick(data, "unit", "total_duration", "groups", "markers", "milestones")
+            else:
+                continue
+            if data:
+                result.append({"key": key, "type": section["type"], "data": data})
+        return result
+
+
+_DEFAULT_RECORD_FILTER = _TimelineRecordFilter()
+_RECORD_FILTERS = {
+    RumSpanType.RESOURCE.value: _TimelineRecordFilter(
+        attributes=(
+            "resource.type",
+            "url.full",
+            "resource.size",
+            "http.request.method",
+            "http.response.status_code",
+        ),
+    ),
+    RumSpanType.ACTION.value: _TimelineRecordFilter(
+        attributes=(
+            "action.type",
+            "action.target.tag",
+            "action.frustration.type",
+            "action.target.selector",
+            "action.target.path",
+        ),
+    ),
+    RumSpanType.LONG_TASK.value: _TimelineRecordFilter(
+        attributes=("long_task.entry_type", "long_task.blocking_duration"),
+        script_fields=("long_task.script.source_url", "long_task.script.duration"),
+    ),
+    RumSpanType.ERROR.value: _TimelineRecordFilter(
+        attributes=("code.filepath", "code.lineno", "code.column", "error.source"),
+        section_keys=("key_info",),
+    ),
+    RumSpanType.CUSTOM.value: _TimelineRecordFilter(status_fields=("code", "message")),
+    RumSpanType.VIEW.value: _TimelineRecordFilter(
+        attributes=(
+            "view.url_template",
+            "view.url",
+            "browser.viewport.width",
+            "browser.viewport.height",
+            "view.started_at",
+            "view.loading_type",
+        ),
+        section_keys=("key_info", "web_vitals", "loading_timing"),
+    ),
+}
+
+
+def _timeline_record(span: _Span, related_spans: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+    span_type = span.flatten_data.get("attributes.span_type")
+    record_filter = _RECORD_FILTERS.get(span_type, _DEFAULT_RECORD_FILTER)
+    return record_filter.filter(span, related_spans)
+
+
 def build(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """复用 Span 详情协议组装时间线，不查询存储，也不修改输入记录。"""
+    """组装完整的时间线树和事件展示字段。"""
     sessions, groups = _partition(spans)
     tree: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
@@ -136,7 +268,8 @@ def build(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
         # 最早快照用于标识节点；展示字段由 Span builder 从最新快照回填。
         view = min(group.snapshots, key=lambda item: view_snapshot_key(item.flatten_data))
         tree.append(_node(view.origin_data["span_id"], _attach(group.members, session_id)))
-        records.append(build_span(view.origin_data, [item.origin_data for item in (*group.snapshots, *group.vitals)]))
-        records.extend(build_span(item.origin_data) for item in group.members)
+        related_spans = [item.origin_data for item in (*group.snapshots, *group.vitals)]
+        records.append(_timeline_record(view, related_spans))
+        records.extend(_timeline_record(item) for item in group.members)
     start_time, end_time = session_time_range([item.flatten_data for item in sessions])
     return {"start_time": start_time, "end_time": end_time, "tree": tree, "records": records}
