@@ -208,7 +208,9 @@ class RecordRuleV4Resolver:
         try:
             tree = promql.parse(expression)
         except ValueError:
-            # 扩展语法继续交给 unify-query 解析。
+            logger.warning(
+                "Skipping PromQL self-reference detection after parse failure, record_key: %s", record.record_key
+            )
             return False
 
         def is_external(node):
@@ -235,23 +237,28 @@ class RecordRuleV4Resolver:
         metricql = self.extract_metricql(data, spec_record.record_key)
         src_vm_table_ids = self.normalize_src_vm_table_ids(self.extract_src_vm_table_ids(data))
         self_reference = self.references_output(spec_record)
-        if not src_vm_table_ids and not self_reference:
-            raise ValueError(f"unify-query check src vm table ids is empty, record_key: {spec_record.record_key}")
         src_result_table_configs = self.resolve_src_result_table_configs(src_vm_table_ids)
         output = self.rule.dst_vm_table_id
         if self_reference and output:
             # BKBase 在处理调度任务前以 Flow namespace 和 output.table_name 创建输出 RT。
             # 首次下发时该 RT 尚未同步到 ResultTableConfig，来源可直接使用声明的资源名。
+            _, _, table_name = output.partition("_")
+            if not table_name or (not preview and not self.rule.dst_vm_storage_name):
+                raise ValueError(f"incomplete self-reference output binding, record_key: {spec_record.record_key}")
             src_vm_table_ids.append(output)
             src_result_table_configs.append(
                 {
                     "result_table_id": self.rule.table_id,
                     "vm_result_table_id": output,
-                    "bkbase_result_table_name": output.split("_", 1)[1],
+                    "bkbase_result_table_name": table_name,
                     "bkbase_result_table_namespace": RECORD_RULE_V4_BKBASE_NAMESPACE,
                     "vm_storage_name": self.rule.dst_vm_storage_name,
                 }
             )
+        if not src_vm_table_ids and not (preview and self_reference):
+            raise ValueError(f"unify-query check src vm table ids is empty, record_key: {spec_record.record_key}")
+        if self_reference and not output and not preview:
+            raise ValueError(f"incomplete self-reference output binding, record_key: {spec_record.record_key}")
         labels = merge_labels(spec_record.spec.labels, spec_record.labels)
 
         result = {

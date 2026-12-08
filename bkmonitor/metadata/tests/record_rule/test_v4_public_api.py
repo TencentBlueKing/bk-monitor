@@ -427,3 +427,44 @@ def test_apply_self_reference_keeps_external_sources_and_metricql(public_context
     assert (flow["metadata"]["namespace"], output.split("_", 1)[1]) in {
         (node["data"]["namespace"], node["data"]["name"]) for node in sources
     }
+
+
+@pytest.mark.parametrize(
+    ("output", "storage", "external", "error"),
+    [
+        ("", "vm", False, "src vm table ids is empty"),
+        ("", "vm", True, "incomplete self-reference output binding"),
+        ("1_output", "", False, "incomplete self-reference output binding"),
+        ("invalid", "vm", True, "incomplete self-reference output binding"),
+    ],
+)
+def test_resolve_rejects_incomplete_self_source(public_context, output, storage, external, error):
+    rule = api.RecordRuleV4(dst_vm_table_id=output, dst_vm_storage_name=storage, bk_tenant_id=TENANT_ID)
+    spec = api.RecordRuleV4Spec(rule=rule)
+    record = api.RecordRuleV4SpecRecord(
+        spec=spec, record_key="example", metric_name="sample", input_type="promql", input_config={"promql": "sample"}
+    )
+    public_context.check_promql.return_value = build_check_result(
+        result_table_id=[SOURCE_VM_TABLE_ID] if external else []
+    )
+    with pytest.raises(ValueError, match=error):
+        api.RecordRuleV4Resolver(rule).resolve_record(record)
+
+
+def test_preview_extended_syntax_warns_and_uses_external_result(public_context, mocker):
+    warning = mocker.patch("metadata.models.record_rule.v4.resolver.logger.warning")
+    value = group()
+    value["rules"][0]["expr"] = "WITH (local = cpu_avg) local"
+    result = call(api.PreviewConfigResource, config=value)["records"][0]
+    warning.assert_called_once()
+    assert not result["self_reference"]
+    assert result["src_vm_table_ids"] == [SOURCE_VM_TABLE_ID]
+    assert result["metricql"] == "promql_metricql"
+
+
+def test_preview_sibling_reference_does_not_request_self_source(public_context):
+    value = group()
+    value["rules"].append({"record": "derived", "expr": "max_over_time(cpu_avg[1h])"})
+    result = call(api.PreviewConfigResource, config=value)["records"][1]
+    assert not result["self_reference"]
+    assert result["self_reference_source"] is None

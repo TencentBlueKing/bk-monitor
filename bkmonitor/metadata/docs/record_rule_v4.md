@@ -252,7 +252,7 @@ DELETE /v4/namespaces/bkbase/flows/{flow_name}/
 - Flow 必须指定 `metadata.annotations.task_stopped`，字符串 `"false"` 表示期望运行，`"true"` 表示期望停止；不下发 `spec.desired_status`。
 - `VmSourceNode` 的源 RT 必须已有 VM storage。
 - 外部来源的 `VmSourceNode.data` 的 namespace 和 name 来自源表对应的 `ResultTableConfig`，不按 VMRT 推导资源名。
-- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。同名外部指标仍沿用查询服务返回的来源和 MetricQL。
+- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。同名外部指标仍沿用查询服务返回的来源和 MetricQL。 自引用按单条 record 的指标名识别。同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
 - `RecordingRuleNode.inputs` 指向一个或多个 `VmSourceNode.name`。
 - `RecordingRuleNode.output` 使用 group 创建时分配并固定的 VMRT；BKBase 的 ResultTable / VmStorageBinding 由 Flow 自动创建，监控侧不创建或下发对应 Config。
 - `interval` 当前支持 `1min`、`2min`、`5min`、`10min`。
