@@ -24,6 +24,7 @@ import functools
 import ipaddress
 import operator
 import re
+import socket
 from collections import defaultdict
 
 import arrow
@@ -68,6 +69,7 @@ from apps.log_databus.models import CollectorConfig, StorageCapacity, StorageUse
 from apps.log_databus.utils.es_config import get_es_config
 from apps.log_esquery.exceptions import EsClientHostPortException
 from apps.log_esquery.utils.es_client import (
+    PinnedAddressESConnection,
     es_client_ping,
     es_socket_ping,
     get_es_client,
@@ -1856,22 +1858,30 @@ class StorageHandler:
     @staticmethod
     def _new_es_probe_client(domain_name, port, username, password, schema):
         # The form supplies the protocol and port independently of the host.
-        # Keep both private and public addresses, and reject URL components.
         schema = schema or DEFAULT_ES_SCHEMA
+        error_message = EsClientHostPortException.MESSAGE.format(host=domain_name, port=port)
+        if not port or not 1 <= port <= 65535 or schema not in {"http", "https"}:
+            raise EsClientHostPortException(error_message)
         host = domain_name or ""
         if host.startswith("[") and host.endswith("]") and ":" in host:
             host = host[1:-1]
         try:
-            ipaddress.ip_address(host)
+            addresses = [ipaddress.ip_address(host)]
         except ValueError:
             try:
                 host = host.encode("idna").decode("ascii")
-            except UnicodeError:
-                host = ""
-            if not re.fullmatch(r"[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]{0,252}[a-zA-Z0-9_.])?", host):
-                raise EsClientHostPortException(EsClientHostPortException.MESSAGE.format(host=domain_name, port=port))
-        if not port or not 1 <= port <= 65535 or schema not in {"http", "https"}:
-            raise EsClientHostPortException(EsClientHostPortException.MESSAGE.format(host=domain_name, port=port))
+                if not re.fullmatch(r"[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]{0,252}[a-zA-Z0-9_.])?", host):
+                    raise ValueError
+                records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+                addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+            except (ValueError, OSError) as exc:
+                raise EsClientHostPortException(error_message) from exc
+
+        if not addresses or any(
+            addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr.is_reserved
+            for addr in addresses
+        ):
+            raise EsClientHostPortException(error_message)
 
         return get_es_client(
             version="",
@@ -1883,6 +1893,8 @@ class StorageHandler:
             timeout=10,
             max_retries=0,
             sniffer_timeout=None,
+            connection_class=PinnedAddressESConnection,
+            resolved_addresses=tuple(dict.fromkeys(str(addr) for addr in addresses)),
         )
 
     def _send_detective(

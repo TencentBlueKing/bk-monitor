@@ -25,11 +25,13 @@ from copy import deepcopy
 
 from django.utils.translation import gettext_lazy as _
 from elasticsearch import Elasticsearch as Elasticsearch
+from elasticsearch import Urllib3HttpConnection
 from elasticsearch import exceptions as ElasticsearchExceptions
 from elasticsearch5 import Elasticsearch as Elasticsearch5
 from elasticsearch5 import exceptions as Elasticsearch5Exceptions
 from elasticsearch6 import Elasticsearch as Elasticsearch6
 from elasticsearch6 import exceptions as Elasticsearch6Exceptions
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 
 from apps.log_esquery.exceptions import (
     EsClientAuthenticatorException,
@@ -169,6 +171,31 @@ def adapt_es_query_body(body: dict, es_version: str | None) -> dict:
                 if isinstance(item, dict) and old_key in item:
                     item[new_key] = item.pop(old_key)
     return body
+
+
+class PinnedAddressESConnection(Urllib3HttpConnection):
+    """Connect only to vetted addresses while preserving the HTTP and TLS hostname."""
+
+    def __init__(self, *args, resolved_addresses, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        class PinnedConnection(self.pool.ConnectionCls):
+            def _new_conn(self):
+                dns_host = self._dns_host
+                try:
+                    for address in resolved_addresses[:-1]:
+                        self._dns_host = address
+                        try:
+                            return super()._new_conn()
+                        except (ConnectTimeoutError, NewConnectionError):
+                            continue
+                    self._dns_host = resolved_addresses[-1]
+                    return super()._new_conn()
+                finally:
+                    # urllib3 performs the TLS handshake after opening the socket.
+                    self._dns_host = dns_host
+
+        self.pool.ConnectionCls = PinnedConnection
 
 
 def get_es_client(
