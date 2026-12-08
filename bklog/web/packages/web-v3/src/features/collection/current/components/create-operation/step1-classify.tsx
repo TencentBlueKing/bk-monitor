@@ -31,6 +31,7 @@ import { defineComponent } from 'vue';
 import useLocale from '@/shared/composables/use-locale';
 
 import ClassifyCard from '../common-comp/classify-card';
+import { preloadCreateStepByType } from './preload';
 
 import './step1-classify.scss';
 
@@ -127,7 +128,15 @@ export default defineComponent({
             </div>
           ))}
         </div>
-        <div class='classify-btns'>
+        <div
+          class='classify-btns'
+          onMouseenter={() => {
+            void preloadCreateStepByType(props.scenarioId);
+          }}
+          onFocusin={() => {
+            void preloadCreateStepByType(props.scenarioId);
+          }}
+        >
           <TButton
             class='width-88 mr-8'
             theme='primary'
