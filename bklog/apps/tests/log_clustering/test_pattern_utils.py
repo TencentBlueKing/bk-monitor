@@ -10,6 +10,7 @@ from apps.log_clustering.utils.pattern import (
     RISK_REASON_INSUFFICIENT_RIGHT_ANCHOR,
     RISK_REASON_TRUNCATED_TAIL,
     build_doris_regexp,
+    debug,
     escape_sql_literal,
     evaluate_pattern_risk,
     parse_pattern_placeholders,
@@ -30,6 +31,16 @@ PREDEFINED_VARIABLES = encode_predefined_variables(
 
 
 class TestPatternUtils(SimpleTestCase):
+    def test_debug_uses_builtin_hex_rule(self):
+        for value, placeholder in (
+            ("0x1aF", "#HEX#"),
+            ("123", "#NUMBER#"),
+            ("01234567-89ab-cdef-0123-456789abcdef", "#UUID#"),
+            ("0x", "0x"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(debug(value).strip(), placeholder)
+
     def test_parse_pattern_placeholders_keeps_occurrence_order(self):
         result = parse_pattern_placeholders("#NUMBER# x #PATH# y #NUMBER#")
 
