@@ -24,6 +24,17 @@ from ai_agent.core.custom_config_manager import CustomConfigManager
 
 logger = logging.getLogger("ai_whale")
 
+_LEGACY_CALLER = object()
+
+
+def _chat_user_headers(username):
+    # The two host applications can adopt the user-scoped calls independently.
+    if username is _LEGACY_CALLER:
+        return {}
+    if not username:
+        raise NotFound("会话不存在或无权访问")
+    return {"headers": {"X-BKAIDEV-USER": username}}
+
 
 class AIDevInterface:
     def __init__(self, app_code, app_secret, metrics_reporter=None):
@@ -143,35 +154,39 @@ class AIDevInterface:
             headers={"X-BKAIDEV-USER": username}, **({"params": params} if params else {})
         )
 
-    def destroy_chat_session(self, session_code, *, username):
+    def _owned_session_headers(self, session_code, username):
+        headers = _chat_user_headers(username)
+        if headers:
+            self.retrieve_owned_chat_session(session_code, username=username)
+        return headers
+
+    def destroy_chat_session(self, session_code, *, username=_LEGACY_CALLER):
         """删除会话"""
-        self.retrieve_owned_chat_session(session_code, username=username)
         return self.api_client.api.destroy_chat_session(
-            path_params={"session_code": session_code}, headers={"X-BKAIDEV-USER": username}
+            path_params={"session_code": session_code}, **self._owned_session_headers(session_code, username)
         )
 
-    def update_chat_session(self, session_code, params, *, username):
+    def update_chat_session(self, session_code, params, *, username=_LEGACY_CALLER):
         """更新会话"""
-        self.retrieve_owned_chat_session(session_code, username=username)
-        if "session_code" in params:
+        headers = self._owned_session_headers(session_code, username)
+        if headers and "session_code" in params:
             params = {**params, "session_code": session_code}
         return self.api_client.api.update_chat_session(
-            path_params={"session_code": session_code}, json=params, headers={"X-BKAIDEV-USER": username}
+            path_params={"session_code": session_code}, json=params, **headers
         )
 
-    def rename_chat_session(self, session_code, *, username):
+    def rename_chat_session(self, session_code, *, username=_LEGACY_CALLER):
         """AI 智能总结会话标题"""
-        self.retrieve_owned_chat_session(session_code, username=username)
         return self.api_client.api.rename_chat_session(
-            path_params={"session_code": session_code}, headers={"X-BKAIDEV-USER": username}
+            path_params={"session_code": session_code}, **self._owned_session_headers(session_code, username)
         )
 
-    def rename_chat_session_by_user_question(self, session_code, *, username):
+    def rename_chat_session_by_user_question(self, session_code, *, username=_LEGACY_CALLER):
         """
         根据用户输入的第一句问题作为会话标题
         """
-        self.retrieve_owned_chat_session(session_code, username=username)
-        context = self.get_chat_session_contents(session_code=session_code, username=username)
+        headers = self._owned_session_headers(session_code, username)
+        context = self.get_chat_session_contents(session_code=session_code, username=username if headers else None)
 
         # 检查返回结果是否成功
         if not context.get("result", False) or not context.get("data"):
@@ -200,7 +215,7 @@ class AIDevInterface:
         try:
             update_params = {"session_name": session_title}
             update_result = self.api_client.api.update_chat_session(
-                path_params={"session_code": session_code}, json=update_params, headers={"X-BKAIDEV-USER": username}
+                path_params={"session_code": session_code}, json=update_params, **headers
             )
 
             if update_result.get("result", False):
@@ -264,21 +279,19 @@ class AIDevInterface:
             params={"session_code": session_code}, **({"headers": {"X-BKAIDEV-USER": username}} if username else {})
         )
 
-    def destroy_chat_session_content(self, id, *, username):
+    def destroy_chat_session_content(self, id, *, username=_LEGACY_CALLER):
         """删除单条会话内容"""
-        return self.api_client.api.destroy_chat_session_content(
-            path_params={"id": id}, headers={"X-BKAIDEV-USER": username}
-        )
+        return self.api_client.api.destroy_chat_session_content(path_params={"id": id}, **_chat_user_headers(username))
 
-    def batch_delete_session_contents(self, params, *, username):
+    def batch_delete_session_contents(self, params, *, username=_LEGACY_CALLER):
         """批量删除会话内容"""
-        return self.api_client.api.batch_delete_chat_session_content(json=params, headers={"X-BKAIDEV-USER": username})
+        return self.api_client.api.batch_delete_chat_session_content(json=params, **_chat_user_headers(username))
 
-    def update_chat_session_content(self, params, *, username):
+    def update_chat_session_content(self, params, *, username=_LEGACY_CALLER):
         """更新单条会话内容"""
         id = params.get("id")
         return self.api_client.api.update_chat_session_content(
-            path_params={"id": id}, json=params, headers={"X-BKAIDEV-USER": username}
+            path_params={"id": id}, json=params, **_chat_user_headers(username)
         )
 
     # ==================== 发起对话 ====================

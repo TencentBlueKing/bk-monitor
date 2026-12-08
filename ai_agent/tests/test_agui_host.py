@@ -76,6 +76,21 @@ def test_legacy_session_without_owner_is_checked_against_user_session_list():
     assert api.list_chat_session.call_args.kwargs["headers"] == {"X-BKAIDEV-USER": "bob"}
 
 
+def test_session_update_preserves_old_host_call_and_rejects_empty_actor():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    payload = {"session_name": "New name"}
+    interface.update_chat_session("s1", payload)
+    api.update_chat_session.assert_called_once_with(path_params={"session_code": "s1"}, json=payload)
+    api.retrieve_chat_session.assert_not_called()
+    api.update_chat_session.reset_mock()
+
+    with pytest.raises(NotFound):
+        interface.update_chat_session("s1", payload, username=None)
+    api.update_chat_session.assert_not_called()
+
+
 @pytest.mark.parametrize("failure", ["sdk", "save"])
 def test_agui_sdk_or_save_error_reports_one_failure_and_no_completion(failure):
     reporter = Mock()
