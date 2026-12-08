@@ -1,3 +1,28 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 import {
   type FunctionalComponent,
   type PropType,
@@ -34,13 +59,13 @@ import {
 import { Message as BkMessage, Input, Popover } from 'bkui-vue';
 import { getTimezone } from 'monitor-common/utils/timezone';
 import {
+  type AIBluekingShortcut,
   type AiWhaleAlertOptions,
   type AiWhaleDockHandle,
   type AiWhaleDockOptions,
   type AiWhaleInstance,
   type AiWhaleSidebarHandle,
   type AiWhaleSidebarTarget,
-  type AIBluekingShortcut,
   AI_BLUEKING_SHORTCUTS,
 } from 'monitor-pc/components/ai-whale/types';
 import { useI18n } from 'vue-i18n';
@@ -65,12 +90,12 @@ import { fillSelectedText, getSelectionShortcuts, toChatShortcut } from './short
 import { useAiWhaleChat } from './use-ai-whale-chat';
 import { type ResizeEdge, useWindowFrame } from './use-window-frame';
 
+import './ai-whale.scss';
 import '@blueking/ai-whale-cards/vue3/vue3.css';
 import '@blueking/chat-x/dist/index.css';
-import './ai-whale.scss';
 
-/** 侧边栏只在停靠到告警详情时出现 */
-type WindowMode = 'float' | 'fullScreen' | 'sidebar';
+/** 组件暴露给挂载方的实例方法 */
+export type AiWhaleExposed = Omit<AiWhaleInstance, 'unmount'>;
 
 interface DockState {
   options: AiWhaleDockOptions;
@@ -79,8 +104,8 @@ interface DockState {
   token: symbol;
 }
 
-/** 组件暴露给挂载方的实例方法 */
-export type AiWhaleExposed = Omit<AiWhaleInstance, 'unmount'>;
+/** 侧边栏只在停靠到告警详情时出现 */
+type WindowMode = 'float' | 'fullScreen' | 'sidebar';
 
 const CITE_SHORTCUT_ID = 'ai-whale-cite';
 const RESIZE_EDGES: ResizeEdge[] = ['left', 'right', 'bottom', 'bottom-left', 'bottom-right'];
@@ -460,11 +485,11 @@ export default defineComponent({
 
     /** 菜单浮层渲染在窗口内，避免被窗口层级盖住 */
     const renderMenu = (options: {
-      onVisibleChange: (visible: boolean) => void;
+      content: () => unknown;
       offset: { crossAxis?: number; mainAxis: number };
+      onVisibleChange: (visible: boolean) => void;
       placement: 'bottom-end' | 'bottom-start';
       trigger: () => unknown;
-      content: () => unknown;
     }) => (
       <Popover
         extCls='ai-whale-menu-popover'
@@ -487,8 +512,8 @@ export default defineComponent({
       disabled?: boolean;
       icon?: FunctionalComponent;
       label: string;
-      tips?: string;
       onClick: () => void;
+      tips?: string;
     }) => {
       const Icon = options.icon;
       return (
@@ -677,11 +702,11 @@ export default defineComponent({
                 commonTippyOptions={this.commonTippyOptions}
                 generativeUi={this.generativeUi}
                 menuSources={[]}
+                messages={chat.messages.value}
                 messageStatus={chat.messageStatus.value}
                 messageTools={HIDDEN_AGENT_TOOLS}
-                messages={chat.messages.value}
-                modelValue={chat.inputValue.value}
                 models={[]}
+                modelValue={chat.inputValue.value}
                 openingRemark={chat.conversationSettings.value?.openingRemark}
                 placeholder={this.dock ? this.t('在页面上划词，可添加至聊天继续追问...') : undefined}
                 resizeProps={ASIDE_RESIZE_PROPS}
@@ -730,21 +755,22 @@ export default defineComponent({
                 onPointerdown={frame.startDockResize}
               />
             )}
-            {!this.dock && !fullScreen && [
-              ...RESIZE_EDGES.map(edge => (
-                <div
-                  key={edge}
-                  class={['ai-whale-window__resize', `is-${edge}`]}
-                  onPointerdown={(event: PointerEvent) => frame.startResize(edge, event)}
-                />
-              )),
-              <span
-                key='resize-hint'
-                class='ai-whale-window__resize-hint'
-              >
-                <ResizeHintIcon />
-              </span>,
-            ]}
+            {!this.dock &&
+              !fullScreen && [
+                ...RESIZE_EDGES.map(edge => (
+                  <div
+                    key={edge}
+                    class={['ai-whale-window__resize', `is-${edge}`]}
+                    onPointerdown={(event: PointerEvent) => frame.startResize(edge, event)}
+                  />
+                )),
+                <span
+                  key='resize-hint'
+                  class='ai-whale-window__resize-hint'
+                >
+                  <ResizeHintIcon />
+                </span>,
+              ]}
           </div>
         )}
         {/* 内嵌到告警详情时悬浮球会被面板挡住，点击还会收起面板，先隐藏 */}
@@ -758,10 +784,10 @@ export default defineComponent({
           <AiSelection
             shortcuts={this.selectionShortcuts}
             visible={this.selectionVisible}
-            onSelectShortcut={this.handleSelectionShortcut}
             onSelectionChange={(text: string) => {
               this.selectionText = text;
             }}
+            onSelectShortcut={this.handleSelectionShortcut}
             onUpdate:visible={(value: boolean) => {
               this.selectionVisible = value;
             }}

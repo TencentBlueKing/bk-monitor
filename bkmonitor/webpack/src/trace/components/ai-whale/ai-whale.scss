@@ -13,6 +13,11 @@
   border-radius: 8px;
   box-shadow: 0 4px 16px 0 rgb(0 0 0 / 16%);
 
+  code,
+  pre {
+    text-shadow: none !important;
+  }
+
   &.is-full-screen {
     border: 0;
     border-radius: 0;
@@ -233,10 +238,10 @@
   &__title {
     min-width: 0;
     overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 14px;
     font-weight: 500;
     color: #313238;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
@@ -369,9 +374,9 @@
   height: 48px;
   cursor: pointer;
   user-select: none;
+  outline: none;
   background: #fff;
   border-radius: 50%;
-  outline: none;
   box-shadow: 0 0 4px #1919291f;
   transition:
     right 0.3s cubic-bezier(0.4, 0, 0.2, 1),
