@@ -24,7 +24,8 @@ from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from rest_framework.fields import BooleanField
+from rest_framework.exceptions import ValidationError
+from rest_framework.fields import BooleanField, IntegerField, ListField
 from rest_framework.response import Response
 
 from apps.constants import (
@@ -42,7 +43,7 @@ from apps.log_commons.models import (
     ExternalPermissionApplyRecord,
 )
 from apps.utils.db import get_toggle_data
-from apps.utils.local import set_local_param
+from apps.utils.local import set_local_param, temporary_request
 from apps.utils.log import logger
 from bkm_space.api import SpaceApi
 from bkm_space.utils import bk_biz_id_to_space_uid
@@ -95,9 +96,10 @@ class RequestProcessor:
         """
         request_meta = getattr(request, "META", {})
         fake_request_meta = getattr(fake_request, "META", {})
-        if request_meta.get("HTTP_X_BK_APP_CODE", ""):
-            request_meta["HTTP_BK_APP_CODE"] = request_meta["HTTP_X_BK_APP_CODE"]
-            fake_request_meta["HTTP_BK_APP_CODE"] = request_meta["HTTP_X_BK_APP_CODE"]
+        app_code = getattr(getattr(request, "app", None), "bk_app_code", "")
+        if app_code:
+            request_meta["HTTP_BK_APP_CODE"] = app_code
+            fake_request_meta["HTTP_BK_APP_CODE"] = app_code
             setattr(request, "META", request_meta)
             setattr(fake_request, "META", fake_request_meta)
         return fake_request
@@ -111,6 +113,21 @@ class RequestProcessor:
             logger.error(f"解析外部用户信息失败({external_user})")
             external_user = {"username": external_user}
         return external_user
+
+    @classmethod
+    def get_gateway_user_info(cls, request) -> dict[str, Any]:
+        jwt = getattr(request, "jwt", None)
+        app = getattr(request, "app", None)
+        if not jwt or not app or app.verified is not True or not app.bk_app_code:
+            return {}
+        claims = jwt.payload.get("user") or {}
+        username = claims.get("bk_username") or claims.get("username")
+        if claims.get("verified") is not True or not username:
+            return {}
+        user_info = cls.get_request_user_info(request)
+        if not isinstance(user_info, dict):
+            user_info = {}
+        return {**user_info, "username": username, "operator": username}
 
     @classmethod
     def get_view_set(cls, view_func):
@@ -259,8 +276,10 @@ def external(request):
     外部入口
     """
     space_uid = request.GET.get("space_uid", "")
-    external_user_info = RequestProcessor.get_request_user_info(request)
+    external_user_info = RequestProcessor.get_gateway_user_info(request)
     external_user = external_user_info.get("username", "")
+    if not external_user:
+        return HttpResponseForbidden("外部访问需要已认证的网关用户")
     space_uid_list = ExternalPermission.get_authorized_user_space_list(authorized_user=external_user)
     if space_uid:
         try:
@@ -285,10 +304,10 @@ def external(request):
             logger.error(f"空间ID:{space_uid}无对应授权人")
             return HttpResponseForbidden(f"空间ID:{space_uid}无对应授权人")
         user = auth.authenticate(username=authorizer)
-        auth.login(request, user)
+        if user is None:
+            return HttpResponseForbidden("空间授权人不可用")
+        request.user = user
         setattr(request, "COOKIES", {k: v for k, v in request.COOKIES.items() if k != "bk_token"})
-    else:
-        logger.error(f"外部用户({external_user})或空间(ID:{space_uid})不存在, request.META: {request.META}")
     response = render(request, settings.VUE_INDEX, get_toggle_data(request))
     response.set_cookie("space_uid", space_uid)
     response.set_cookie("external_user", external_user)
@@ -302,10 +321,10 @@ def dispatch_list_user_spaces(request):
     """
     from apps.log_search.models import Space
 
-    external_user_info = RequestProcessor.get_request_user_info(request)
+    external_user_info = RequestProcessor.get_gateway_user_info(request)
     external_user = external_user_info.get("username", "")
     if not external_user:
-        return HttpResponseForbidden("请求缺少HTTP_USER或USER请求头")
+        return HttpResponseForbidden("外部访问需要已认证的网关用户")
 
     external_user_permission = ExternalPermission.get_authorizer_permission(authorizer=external_user)
     if not external_user_permission:
@@ -352,6 +371,10 @@ def dispatch_external_proxy(request):
     }
     """
 
+    external_user_info = RequestProcessor.get_gateway_user_info(request)
+    if not external_user_info:
+        return HttpResponseForbidden("外部访问需要已认证的网关用户")
+
     try:
         params = json.loads(request.body)
     except json.decoder.JSONDecodeError:
@@ -391,7 +414,6 @@ def dispatch_external_proxy(request):
         view_action = RequestProcessor.get_view_action(view_func=view_func, method=method.lower())
         # 内部定义的action_id, ActionEnum
         action_id = ""
-        external_user_info = RequestProcessor.get_request_user_info(request)
         external_user = external_user_info.get("username", "")
         audit_recorder.external_user = external_user
         audit_recorder.view_set = view_set
@@ -434,8 +456,19 @@ def dispatch_external_proxy(request):
                 resource = RequestProcessor.get_resource(
                     action_id=action_id, kwargs=kwargs, json_data_str=json_data_str
                 )
+                if view_set == "FieldViewSet":
+                    try:
+                        field_data = json.loads(json_data_str)
+                        field_ids = ListField(child=IntegerField(), allow_empty=False).run_validation(
+                            field_data.get("index_set_ids") if isinstance(field_data, dict) else None
+                        )
+                    except (json.JSONDecodeError, ValidationError):
+                        message = "Invalid field query index set selection"
+                        audit_recorder.set_result(400, message)
+                        return JsonResponse({"result": False, "message": message}, status=400)
+                    resource = next((index_id for index_id in field_ids if index_id not in allow_resources), None)
                 audit_recorder.resource = resource
-                if resource and resource not in allow_resources:
+                if resource is not None and resource not in allow_resources:
                     message = f"external_user:{external_user} cannot access resource(ID:{resource})."
                     audit_recorder.set_result(403, message)
                     return JsonResponse({"result": False, "message": message}, status=403)
@@ -457,8 +490,12 @@ def dispatch_external_proxy(request):
         setattr(request, "space_uid", space_uid)
         if authorizer:
             user = auth.authenticate(username=authorizer)
-            auth.login(request, user)
-            setattr(fake_request, "user", request.user)
+            if user is None:
+                audit_recorder.set_result(403, "invalid space authorizer")
+                return HttpResponseForbidden("空间授权人不可用")
+            fake_request.user = user
+        else:
+            fake_request.user = request.user
         logger.info(
             f"dispatch_plugin_query: request:{request}, user:{request.user}, "
             f"external_user: {external_user}, space_uid: {space_uid}"
@@ -470,13 +507,16 @@ def dispatch_external_proxy(request):
         setattr(fake_request, "external_user", external_user)
         setattr(request, "external_user", external_user)
         setattr(request, "external_user_info", external_user_info)
-        setattr(fake_request, "session", request.session)
-        set_local_param("current_request", fake_request)
+        fake_request.external_user_info = external_user_info
+        fake_request.session = request.session
+        fake_request.LANGUAGE_CODE = getattr(request, "LANGUAGE_CODE", settings.LANGUAGE_CODE)
         if external_user_info:
             set_local_param("time_zone", external_user_info.get("time_zone", settings.TIME_ZONE))
 
-        # call view_func
-        response = view_func(fake_request, **kwargs)
+        # Only the delegated user, not the outer gateway application, may
+        # authorize the downstream business view.
+        with temporary_request(fake_request, request_id=getattr(request, "request_id", None)):
+            response = view_func(fake_request, **kwargs)
         # 视图内部的鉴权失败不会命中上面的分支，按响应码补记审计结果
         status_code = getattr(response, "status_code", 0)
         if status_code >= 400:

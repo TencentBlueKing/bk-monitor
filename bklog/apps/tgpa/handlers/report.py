@@ -275,7 +275,7 @@ class TGPAReportHandler:
 
         # 补充下载地址和处理状态
         file_name_list = [item["file_name"] for item in items]
-        process_info_map = cls.get_file_process_info_map(file_name_list=file_name_list)
+        process_info_map = cls.get_file_process_info_map(params["bk_biz_id"], file_name_list)
         for item in items:
             process_info = process_info_map.get(item["file_name"], {})
             item["download_url"] = f"{download_url_prefix}{item.get('file_name', '')}"
@@ -370,8 +370,8 @@ class TGPAReportHandler:
         return [hit["_source"]["openid"] for hit in raw_hits if hit.get("_source", {}).get("openid")]
 
     @classmethod
-    def get_file_process_info_map(cls, file_name_list) -> dict:
-        reports = TGPAReport.objects.filter(file_name__in=file_name_list).values(
+    def get_file_process_info_map(cls, bk_biz_id, file_name_list) -> dict:
+        reports = TGPAReport.objects.filter(bk_biz_id=bk_biz_id, file_name__in=file_name_list).values(
             "file_name", "process_status", "processed_at", "error_message"
         )
         process_info_map = {}
@@ -386,11 +386,11 @@ class TGPAReportHandler:
         return process_info_map
 
     @classmethod
-    def get_file_status(cls, file_name_list):
+    def get_file_status(cls, bk_biz_id, file_name_list):
         """
         获取文件处理状态
         """
-        process_info_map = cls.get_file_process_info_map(file_name_list)
+        process_info_map = cls.get_file_process_info_map(bk_biz_id, file_name_list)
         return [
             {
                 "file_name": file_name,

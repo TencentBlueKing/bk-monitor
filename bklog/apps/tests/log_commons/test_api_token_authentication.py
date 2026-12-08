@@ -1,0 +1,74 @@
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.urls import resolve
+from django.utils import timezone
+
+from apps.constants import ApiTokenAuthType
+from apps.iam.handlers.drf import PlatformAwareIndexSearchPermission
+from apps.log_commons.models import ApiAuthToken
+from apps.log_commons.share import ShareHandler
+from apps.middleware.api_token_middleware import ApiTokenAuthenticationMiddleware
+from apps.utils.local import get_request_tenant_id, temporary_request
+
+
+class TestAPITokenAuthentication(SimpleTestCase):
+    def setUp(self):
+        self.factory = RequestFactory()
+        self.middleware = ApiTokenAuthenticationMiddleware(lambda request: None)
+
+    def test_grafana_uses_token_space_and_request_only_identity(self):
+        view = resolve("/grafana/custom_es_datasource/12/_mapping").func
+        request = self.factory.get("/grafana/custom_es_datasource/12/_mapping", HTTP_X_BKLOG_TOKEN="sample-token")
+        request.session = {}
+        token = ApiAuthToken(type=ApiTokenAuthType.GRAFANA.value, space_uid="bkcc__123")
+        with (
+            patch.object(ApiAuthToken.objects, "get", return_value=token),
+            patch("apps.middleware.api_token_middleware.auth.authenticate") as authenticate,
+        ):
+            self.assertIsNone(self.middleware.process_view(request, view))
+        self.assertIs(request.user, authenticate.return_value)
+        self.assertEqual(request.grafana_token_space_uid, token.space_uid)
+        self.assertEqual(request.session, {})
+
+    def test_expired_token_is_rejected_before_authentication(self):
+        view = resolve("/grafana/custom_es_datasource/12/_mapping").func
+        request = self.factory.get("/grafana/custom_es_datasource/12/_mapping", HTTP_X_BKLOG_TOKEN="sample-token")
+        token = ApiAuthToken(
+            type=ApiTokenAuthType.GRAFANA.value,
+            space_uid="bkcc__123",
+            expire_time=timezone.now() - timedelta(minutes=1),
+        )
+        with (
+            patch.object(ApiAuthToken.objects, "get", return_value=token),
+            patch("apps.middleware.api_token_middleware.auth.authenticate") as authenticate,
+        ):
+            response = self.middleware.process_view(request, view)
+        self.assertEqual(response.status_code, 403)
+        authenticate.assert_not_called()
+
+    def test_union_share_validates_selected_indexes(self):
+        request = self.factory.get("/")
+        selection = {"route": {"query": {"unionList": "[21, 22]"}}}
+        with patch.object(PlatformAwareIndexSearchPermission, "has_index_permission", return_value=True) as check:
+            ShareHandler._check_search_permission(request, "bkcc__123", selection)
+        self.assertEqual({call.args[1] for call in check.call_args_list}, {21, 22})
+        self.assertTrue(all(call.kwargs["scope"] == (None, "bkcc__123") for call in check.call_args_list))
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_user_tenant_comes_from_authenticated_user(self):
+        request = self.factory.get("/", HTTP_X_BK_TENANT_ID="tenant-other")
+        request.user = SimpleNamespace(is_authenticated=True, tenant_id="tenant-user")
+        with temporary_request(request):
+            self.assertEqual(get_request_tenant_id(), "tenant-user")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_app_only_call_uses_verified_app_tenant(self):
+        request = self.factory.get("/")
+        request.user = SimpleNamespace(is_authenticated=True, tenant_id="tenant-user")
+        request.app = SimpleNamespace(verified=True, tenant_id="tenant-app")
+        request.jwt = SimpleNamespace(payload={"user": {"verified": False}})
+        with temporary_request(request):
+            self.assertEqual(get_request_tenant_id(), "tenant-app")
