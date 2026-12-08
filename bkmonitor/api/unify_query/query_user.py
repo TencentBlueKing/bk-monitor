@@ -76,6 +76,28 @@ def in_backend_query_batch() -> bool:
     return hasattr(local, "uq_username_lookups")
 
 
+def query_thread_func(func):
+    """后台沿用任务上下文。页面只传 UQ 来源，避免 Cookie 和时区改变查询条件。"""
+    from bkmonitor.utils.request import get_request
+    from bkmonitor.utils.thread_backend import ThreadPool
+
+    if in_backend_query_batch():
+        return ThreadPool.get_func_with_local(func)
+    user = getattr(get_request(peaceful=True), "user", None)
+    username = _header_username(getattr(user, "username", None))
+    if not username:
+        return func
+
+    def run(arg):
+        local.uq_source_username = username
+        try:
+            return func(arg)
+        finally:
+            del local.uq_source_username
+
+    return run
+
+
 def get_backend_query_username(bk_tenant_id: str) -> str | None:
     attempted = getattr(local, "uq_username_lookups", _OUTSIDE_BATCH)
     if attempted is _OUTSIDE_BATCH:
