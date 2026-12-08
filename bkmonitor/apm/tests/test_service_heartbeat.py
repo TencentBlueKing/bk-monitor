@@ -258,7 +258,7 @@ def test_metric_heartbeat_uses_sample_times_for_all_service_keys() -> None:
         metric_series(["peer_service"], ["remote"], [[190000, 180]]),
     ]
     with mock.patch(
-        "apm.core.discover.metric.service.api.unify_query.backend_query_data_by_promql",
+        "apm.core.discover.metric.service.api.unify_query.query_data_by_promql",
         return_value={"series": series},
     ) as query:
         MetricServiceDiscover(datasource()).discover_heartbeat(100, 200)
@@ -298,7 +298,7 @@ def test_metric_heartbeat_uses_sample_times_for_all_service_keys() -> None:
 def test_metric_query_error_or_empty_result_keeps_heartbeat(response: Any) -> None:
     node = make_node(heartbeat={"metric": {"last_data_at": 90, "checked_at": 100}})
     with mock.patch(
-        "apm.core.discover.metric.service.api.unify_query.backend_query_data_by_promql",
+        "apm.core.discover.metric.service.api.unify_query.query_data_by_promql",
         side_effect=response if isinstance(response, Exception) else None,
         return_value=response,
     ):
@@ -757,7 +757,7 @@ def test_metric_old_or_missing_samples_do_not_advance_data_time(sample_time: Any
     node = make_node(heartbeat={"metric": {"last_data_at": 90, "checked_at": 100}})
     series = metric_series(["service_name"], ["demo"], [[150000, sample_time], [200000, sample_time]])
     with mock.patch(
-        "apm.core.discover.metric.service.api.unify_query.backend_query_data_by_promql",
+        "apm.core.discover.metric.service.api.unify_query.query_data_by_promql",
         return_value={"series": [series]},
     ):
         MetricServiceDiscover(datasource()).discover_heartbeat(100, 200)
@@ -788,14 +788,13 @@ def test_metric_dimensions_optional_sample_time_and_single_window() -> None:
     discover = MetricServiceDiscover(datasource())
     series = metric_series(["service_name"], ["demo"], [[150000, 90], [190000, None]])
     with mock.patch(
-        "apm.core.discover.metric.service.api.unify_query.backend_query_data_by_promql",
-        return_value={"series": [series]},
+        "apm.core.discover.metric.service.api.unify_query.query_data_by_promql", return_value={"series": [series]}
     ):
         assert discover.query_dimensions("query", 100, 300) == [{"service_name": "demo"}]
         assert discover.query_dimensions("query", 100, 300, True) == [{"service_name": "demo", "last_data_at": 90}]
     node = make_node()
     with mock.patch(
-        "apm.core.discover.metric.service.api.unify_query.backend_query_data_by_promql",
+        "apm.core.discover.metric.service.api.unify_query.query_data_by_promql",
         side_effect=[{"series": []}, {"series": []}, {"series": [series]}],
     ) as query:
         discover.discover(100, 300)

@@ -88,7 +88,6 @@ class UnifyQueryAPIResource(Resource):
     method = ""
     path = ""
     v1beta3_path = ""
-    use_backend_username = False
 
     def perform_request(self, params):
         request = get_request(peaceful=True)
@@ -152,7 +151,7 @@ class UnifyQueryAPIResource(Resource):
         if bk_tenant_id:
             headers["X-Bk-Tenant-Id"] = bk_tenant_id
 
-        # 查询来源与执行账号独立。后台取数由内部 Resource 选择，不能由请求参数开启。
+        # 查询来源与执行账号独立。后台取数由任务上下文开启。
         headers["Bk-Query-Source"] = "backend"
         query_username = None
         if username:
@@ -161,7 +160,7 @@ class UnifyQueryAPIResource(Resource):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
                 query_username = get_query_username(resource_tenant_id)
-        elif self.use_backend_username and resource_tenant_id:
+        elif resource_tenant_id:
             query_username = get_backend_query_username(resource_tenant_id)
 
         if query_username:
@@ -351,12 +350,6 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         def validate(self, attrs):
             logger.info(f"PROMQL_QUERY: {json.dumps(attrs)}")
             return attrs
-
-
-class BackendQueryDataByPromqlResource(QueryDataByPromqlResource):
-    """后台任务按查询资源所属租户执行 PromQL。"""
-
-    use_backend_username = True
 
 
 class CheckQueryTsResource(UnifyQueryAPIResource):

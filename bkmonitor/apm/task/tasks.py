@@ -60,6 +60,7 @@ logger = logging.getLogger("apm")
 
 
 @app.task(bind=True, ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def handler(self, bk_biz_id, app_name):
     start: float = time.monotonic()
     started_at: float = time.time()
@@ -481,6 +482,7 @@ def create_application_async(application_id, storage_config, options, cur_retry_
 
 
 @app.task(ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def bmw_task_cron():
     """
     定时检测所有应用的 BMW 预计算任务是否正常运行

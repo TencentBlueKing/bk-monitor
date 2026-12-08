@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.unify_query import query_user
-from api.unify_query.query_user import get_backend_query_username, get_query_username
+from api.unify_query.query_user import backend_query_batch, get_backend_query_username, get_query_username
 from bkmonitor.utils import user
 from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
@@ -67,7 +67,8 @@ def test_backend_promql_uses_only_the_resource_tenant(settings, lookup, mocker):
     for biz_id, tenant_id in [(1, "tenant-a"), (2, "tenant-b")]:
         tenant.return_value = tenant_id
         assert get_query_username(tenant_id) == f"uid-{tenant_id}"
-        api.unify_query.backend_query_data_by_promql(bk_biz_ids=[biz_id], **params)
+        with backend_query_batch():
+            api.unify_query.query_data_by_promql(bk_biz_ids=[biz_id], **params)
         sent = transport.call_args.kwargs
         assert sent["url"] == "https://query.example.test/query/ts/promql"
         assert sent["headers"] == {
@@ -83,7 +84,8 @@ def test_backend_promql_uses_only_the_resource_tenant(settings, lookup, mocker):
 
     tenant.side_effect = ValueError("unknown space")
     mocker.patch("api.unify_query.default.get_request_tenant_id", return_value="context-only")
-    api.unify_query.backend_query_data_by_promql(bk_biz_ids=[3], **params)
+    with backend_query_batch():
+        api.unify_query.query_data_by_promql(bk_biz_ids=[3], **params)
     headers = transport.call_args.kwargs["headers"]
     assert headers["X-Bk-Tenant-Id"] == "context-only"
     assert "X-Bk-Query-Username" not in headers
@@ -119,7 +121,8 @@ def test_metric_discovery_never_waits_for_account_lookup(settings, lookup, mocke
         assert transport.call_count == 9
         assert heartbeat.call_count == 6
         assert all("X-Bk-Query-Username" not in call.kwargs["headers"] for call in transport.call_args_list)
-        assert get_backend_query_username("tenant-b") == "uid-b"
+        with backend_query_batch():
+            assert get_backend_query_username("tenant-b") == "uid-b"
     finally:
         pending.set_result(None)
 
@@ -140,3 +143,45 @@ def test_metric_discovery_never_waits_for_account_lookup(settings, lookup, mocke
     assert lookup.call_count == 2
     usernames = [call.kwargs["headers"].get("X-Bk-Query-Username") for call in transport.call_args_list]
     assert usernames == [None] + ["uid-a"] * 8
+
+
+def test_parallel_queries_share_one_attempt_per_tenant(mocker):
+    from bkmonitor.utils.thread_backend import ThreadPool
+
+    mocker.patch.object(user, "get_cached_backend_username", return_value=None)
+    first, second = Future(), Future()
+    submit = mocker.patch.object(query_user._lookup_executor, "submit", side_effect=[first, second])
+    try:
+        with backend_query_batch(), ThreadPool(2) as pool:
+            assert pool.apply_async(get_backend_query_username, ("tenant-a",)).get() is None
+            assert get_backend_query_username("tenant-b") is None
+            submit.assert_called_once_with(get_query_username, "tenant-a")
+            first.set_result(None)
+            # A 已尝试过，B 上次遇到槽位忙，本轮仍可补取。
+            assert list(pool.imap(get_backend_query_username, ["tenant-a", "tenant-b"])) == [None, None]
+            assert submit.call_args_list == [
+                mocker.call(get_query_username, "tenant-a"),
+                mocker.call(get_query_username, "tenant-b"),
+            ]
+    finally:
+        for future in (first, second):
+            if not future.done():
+                future.set_result(None)
+
+
+def test_daemon_command_only_uses_local_accounts_and_restores_context(mocker):
+    from apm.management.commands.apm_daemon import Command
+
+    mocker.patch.object(user, "get_cached_backend_username", side_effect={"tenant-a": "uid-a", "tenant-b": None}.get)
+    submit = mocker.patch.object(query_user._lookup_executor, "submit")
+
+    def inspect_tasks():
+        assert get_backend_query_username("tenant-a") == "uid-a"
+        assert get_backend_query_username("tenant-b") is None
+        raise RuntimeError("stop inspection")
+
+    mocker.patch("apm.management.commands.apm_daemon.DaemonTaskHandler.get_task_info", side_effect=inspect_tasks)
+    with pytest.raises(RuntimeError, match="stop inspection"):
+        Command().handle(mode="reload", queue="demo")
+    submit.assert_not_called()
+    assert get_backend_query_username("tenant-a") is None
