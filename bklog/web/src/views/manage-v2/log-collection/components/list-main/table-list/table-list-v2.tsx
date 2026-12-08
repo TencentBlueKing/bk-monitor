@@ -26,6 +26,7 @@
 
 import { defineComponent, onBeforeUnmount, onMounted, ref, nextTick, watch, computed, type PropType } from 'vue';
 import { useRouter, useRoute } from 'vue-router/composables';
+import { isFeatureToggleOn } from '@/hooks/use-feature-toggle';
 import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import * as authorityMap from '@/common/authority-map';
@@ -281,8 +282,7 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const showStopTypeDialog = ref(false);
-    const showDataProcessingDialog = ref(false);
-    const processingCollectorId = ref<number | string>('');
+    const processingCollector = ref<ITableRowData | null>(null);
     const showCollectIssuedSlider = ref(false);
     const currentRow = ref<ITableRowData>({} as ITableRowData);
     /**
@@ -609,6 +609,8 @@ export default defineComponent({
       return row.status ? <span class={`table-status ${row.status}`}>{row.status_name}</span> : <span>--</span>;
     };
 
+    const isDataProcessingEnabled = computed(() => isFeatureToggleOn('bkbase_v4_data_sync', bkBizId.value));
+
     /**
      * 根据行数据渲染菜单列表
      * @param row - 表格行数据
@@ -617,32 +619,26 @@ export default defineComponent({
     const renderMenu = (row: ITableRowData): IMenuItem[] => {
       const type = row?.log_access_type || 'linux';
       // status 是异步获取的，可能暂时为空，默认按非 terminated 状态处理
-      const status = row?.status || '';
-      const maskingKey = isShowMaskingTemplate.value ? 'masking' : '';
-      const filterMaskingByToggle = (list: IMenuItem[]) => {
-        return isShowMaskingTemplate.value ? list : list.filter(item => item.key !== 'masking');
-      };
-
-      if (!type) {
-        return filterMaskingByToggle(
-          MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')),
-        );
-      }
+      const excludeKey = row?.status === 'terminated' ? 'stop' : 'start';
+      const menuItems = MENU_LIST.filter(
+        item =>
+          (item.key !== 'masking' || isShowMaskingTemplate.value) &&
+          (item.key !== 'data_processing' || isDataProcessingEnabled.value),
+      );
 
       if (type === 'custom_report') {
-        const excludeKey = status !== 'terminated' ? 'start' : 'stop';
-        return MENU_LIST.filter(
+        return menuItems.filter(
           item =>
-            ['clean', 'data_processing', maskingKey, 'stop', 'start', 'delete'].includes(item.key) &&
+            ['clean', 'data_processing', 'masking', 'stop', 'start', 'delete'].includes(item.key) &&
             item.key !== excludeKey,
         );
       }
 
       if (['bkdata', 'es'].includes(type)) {
-        return MENU_LIST.filter(item => [maskingKey, 'delete'].includes(item.key));
+        return menuItems.filter(item => ['masking', 'delete'].includes(item.key));
       }
 
-      return filterMaskingByToggle(MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')));
+      return menuItems.filter(item => item.key !== excludeKey);
     };
 
     /**
@@ -1965,8 +1961,7 @@ export default defineComponent({
 
       if (key === 'data_processing') {
         if (!checkCollectionManageAuth(row)) return;
-        processingCollectorId.value = row.collector_config_id ?? '';
-        showDataProcessingDialog.value = true;
+        processingCollector.value = row;
         return;
       }
 
@@ -2558,10 +2553,11 @@ export default defineComponent({
             }}
           />
           <DataProcessingDialog
-            visible={showDataProcessingDialog.value}
-            collectorConfigId={processingCollectorId.value}
+            visible={!!processingCollector.value}
+            collectorConfigId={processingCollector.value?.collector_config_id ?? ''}
+            bkDataId={processingCollector.value?.bk_data_id ?? ''}
             on-close={() => {
-              showDataProcessingDialog.value = false;
+              processingCollector.value = null;
             }}
           />
           <StopTypeDialog
