@@ -17,6 +17,7 @@ from django.db.models import Q
 from django.utils.functional import cached_property
 from django.utils.translation import gettext as _
 
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.utils.common_utils import get_local_ip
 from bkmonitor.utils.custom_report_tools import custom_report_tool
 from bkmonitor.utils.time_tools import strftime_local
@@ -128,6 +129,7 @@ def application_create_check():
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def refresh_application():
     logger.info("[REFRESH_APPLICATION] task start")
 

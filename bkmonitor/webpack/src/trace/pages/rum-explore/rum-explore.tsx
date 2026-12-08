@@ -632,20 +632,22 @@ export default defineComponent({
       /** 范围值；切视角时 viewConfig 可能异步清空，字段缺失按普通等值条件处理 */
       const isRangeValue =
         (field?.field_display_type === 'duration' && field?.field_unit !== 'vital') || field?.field_unit === 'bytes';
-      const matched = value.match(/^(-?\d+)-(-?\d+)$/);
+      const matched = value.match(/^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/);
+      /** 统计图表的区间条件（耗时 / 数值分布柱子都是 between） */
+      const isRangeCondition = (isRangeValue || operator === 'between') && matched;
       if (queryCtx.filterMode.value === EMode.ui) {
         queryCtx.addCondition(
           {
             key,
             operator,
-            value: isRangeValue && matched ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
+            value: isRangeCondition ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
           },
           isFromDimensionFilterPanel
         );
         return;
       }
       let endStr = `${operator === EMethod.eq ? '' : 'NOT '}${key} : "${value || ''}"`;
-      if (isRangeValue && matched) {
+      if (isRangeCondition) {
         endStr = `${key} : [${matched[1]} TO ${matched[2] || matched[1]}]`;
       }
       // 语句里已有完全相同的条件时忽略本次添加，避免重复检索；
@@ -1053,22 +1055,12 @@ export default defineComponent({
                           error={tableCtx.error.value}
                           onRetry={tableCtx.retry}
                         />
-                        {this.configLoading ? null : (
-                          <RumTrendChart
-                            v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
-                            commonParams={queryCtx.commonParams.value}
-                            expanded={displayPreferences.trendExpanded.value}
-                            showRestore={this.showTrendRestore}
-                            onCollapseChange={displayPreferences.changeTrendExpanded}
-                            onDataZoomChange={this.handleTrendDataZoomChange}
-                            onRestore={this.handleTrendRestore}
-                          />
-                        )}
                         <RumExploreView
                           ref='rumExploreViewRef'
                           v-slots={{
-                            affixedTop: this.isSpanMode
-                              ? () => (
+                            beforeTable: () => (
+                              <>
+                                {this.isSpanMode && (
                                   <RumSpanTypeFilter
                                     v-slots={{ extra: ellipsisModeNode }}
                                     list={spanTypeCtx.chipList.value}
@@ -1076,8 +1068,20 @@ export default defineComponent({
                                     value={spanTypeCtx.activeSpanType.value}
                                     onChange={this.handleSpanTypeChange}
                                   />
-                                )
-                              : undefined,
+                                )}
+                                {!this.configLoading && (
+                                  <RumTrendChart
+                                    v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
+                                    commonParams={queryCtx.commonParams.value}
+                                    expanded={displayPreferences.trendExpanded.value}
+                                    showRestore={this.showTrendRestore}
+                                    onCollapseChange={displayPreferences.changeTrendExpanded}
+                                    onDataZoomChange={this.handleTrendDataZoomChange}
+                                    onRestore={this.handleTrendRestore}
+                                  />
+                                )}
+                              </>
+                            ),
                             default: () =>
                               this.configLoading ? (
                                 <RumExploreSkeleton kind='table' />
@@ -1085,8 +1089,7 @@ export default defineComponent({
                                 <RumExploreTable
                                   headerAffixedTop={{
                                     container: () => this.rumExploreViewRef?.$el,
-                                    // span 模式下表格上方有 RumSpanTypeFilter 吸顶区域（高度 56px：padding 12 + chip 32 + padding 12）
-                                    offsetTop: this.isSpanMode ? 56 : 0,
+                                    offsetTop: 0,
                                   }}
                                   activeColKey={eventsDrawerCtx.show.value ? eventsDrawerCtx.colKey.value : ''}
                                   activeRowKey={activeRowCtx.activeRowKey.value}
@@ -1103,6 +1106,7 @@ export default defineComponent({
                                   horizontalScrollAffixedBottom={{ container: () => this.rumExploreViewRef?.$el }}
                                   loading={tableCtx.loading.value}
                                   mode={this.store.mode}
+                                  refreshKey={spanTypeCtx.activeSpanType.value}
                                   scrollLoading={tableCtx.scrollLoading.value}
                                   showSettings={!this.isSpanSpecialPerspective}
                                   sort={tableCtx.sortParams.value}

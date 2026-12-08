@@ -50,6 +50,14 @@ class BaseRumLevelHandler:
     # SDK 的随机值为 0 时，回退 ID 的十六进制尾串为空。
     PREFIXED_ID_PATTERN = re.compile(r"(view|session)-[0-9]+-[0-9a-f]*")
 
+    _BUCKET_SIZES_BY_UNIT: dict[str | None, tuple[int, ...]] = {
+        FieldUnit.BYTES.value: tuple(
+            step * multiplier
+            for multiplier in (1, 1024, 1024**2, 1024**3, 1024**4, 1024**5, 1024**6)
+            for step in (1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 400, 512)
+        ),
+    }
+
     VIEW_CONFIG_IGNORE_KEYS = ["is_case_sensitive", "is_analyzed", "wildcard_case_insensitive", "tokenize_on_chars"]
     BASE_STATISTICS_PROPERTIES: set[str] = {
         StatisticsProperty.TOTAL_COUNT.value,
@@ -443,7 +451,13 @@ class BaseRumLevelHandler:
             datapoints.sort(key=lambda b: b[1])
             return self._process_graph_info(datapoints)
 
-        intervals = self._calculate_intervals(min_value, max_value, interval_num, field["field_type"])
+        intervals = self._calculate_intervals(
+            min_value,
+            max_value,
+            interval_num,
+            field["field_type"],
+            bucket_sizes=self._BUCKET_SIZES_BY_UNIT.get(self.SPEC.from_field(field_name).field_unit),
+        )
         return self._process_graph_info(
             self._calculate_interval_buckets(start_time, end_time, field_name, filters, query_string, intervals)
         )
@@ -491,6 +505,8 @@ class BaseRumLevelHandler:
         max_value: int | float,
         interval_num: int,
         field_type: str = "",
+        *,
+        bucket_sizes: tuple[int, ...] | None = None,
     ) -> list[tuple[int | float, int | float]]:
         """计算区间列表，每个元素为 [左闭右开) 区间 (min, max)。
 
@@ -499,7 +515,7 @@ class BaseRumLevelHandler:
         """
         if EnabledStatisticsDimension.from_value(field_type).is_integer():
             left_x, _right_x, bucket_size, num_buckets = HistogramNiceNumberGenerator.align_histogram_bounds(
-                min_value, max_value, interval_num
+                min_value, max_value, interval_num, bucket_sizes=bucket_sizes
             )
             return [(left_x + i * bucket_size, left_x + (i + 1) * bucket_size) for i in range(num_buckets)]
 

@@ -23,7 +23,9 @@
         .waterfall-chart-status-item {
           position: relative;
           padding-left: 12px;
+          font-family: 'PingFang SC', sans-serif;
           font-size: 12px;
+          font-weight: 500;
           color: var(--status-color, #313238);
 
           &::before {
@@ -42,40 +44,252 @@
     }
   }
 
+  /** 顶部时间点标签（TTFB / FCP / LCP 等）：胶囊标签分组紧贴时间线，横向重叠时叠放 */
+  .waterfall-tags {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    height: 22px;
+
+    /** 与下方阶段行的轨道起点对齐，避免标签相对整卡定位；292px = 273px 前缀列宽 + 19px 时间零点间隔 */
+    .tags-track {
+      position: relative;
+      flex: 1;
+      margin-left: 292px;
+    }
+
+    .marker-tag {
+      position: absolute;
+      z-index: 1;
+
+      /** 2px 白色描边向外扩展，绿色胶囊体保持设计稿的 18px 高，整体 22px 与堆叠步进一致 */
+      box-sizing: content-box;
+      display: flex;
+      gap: 3px;
+      align-items: center;
+      height: 18px;
+      padding: 0 4px;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+      color: #fff;
+      white-space: nowrap;
+      background-color: var(--tag-color, #1d8f70);
+      border: 2px solid #fff;
+      border-radius: 4px;
+
+      /** 标签（TTFB / FCP / LCP 等）下方白色点状下划线，对应设计稿该文本段的 DOTTED UNDERLINE，数值段不带 */
+      .marker-tag-label {
+        flex-shrink: 0;
+        text-decoration: underline dotted 1px;
+        text-underline-offset: 2px;
+      }
+
+      .marker-tag-value {
+        flex-shrink: 0;
+      }
+
+      /** hover 时提到最上层，即使与其他标签重叠也完整可见 */
+      &:hover {
+        z-index: 3;
+      }
+
+      /** 指向竖线的下三角（6px 宽 / 3px 高），紧贴胶囊体下沿并压住白色描边，仅组内最底部标签展示 */
+      &.has-arrow::after {
+        position: absolute;
+        top: 100%;
+
+        /** 绝对定位以 padding box 为基准，减去 2px 描边使箭头中心对准竖线 */
+        left: calc(var(--tag-arrow-left, 50%) - 2px);
+        content: '';
+        border: 3px solid transparent;
+        border-top: 3px solid var(--tag-color, #1d8f70);
+        transform: translateX(-50%);
+      }
+
+      /**
+       * 右缘吸附：时间点贴近右边界时气泡橙色本体右缘对齐三角右缘，
+       * 三角改由右缘定位，padding box 右缘即时间线 + 半箭头宽，right: 0 使其中点对准时间线、右缘贴合气泡本体
+       */
+      &.anchor-right.has-arrow::after {
+        right: 0;
+        left: auto;
+        transform: none;
+      }
+    }
+  }
+
+  /** 表头 + 阶段行的定位容器，竖线以整块为参照铺满 */
+  .waterfall-body {
+    position: relative;
+  }
+
+  /** 表头：名称 / 耗时与右侧时间刻度，列宽与阶段行一致 */
+  .waterfall-head {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    height: 28px;
+    padding-left: 12px;
+    background-color: #fff;
+    border-bottom: 1px solid #dde3f0;
+
+    .head-col {
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 500;
+      color: #232529;
+    }
+
+    /** 名称 / 耗时列宽与对齐方式跟阶段行保持一致 */
+    .head-name {
+      width: 176px;
+      text-align: left;
+    }
+
+    .head-duration {
+      width: 61px;
+      text-align: right;
+    }
+
+    /** 与阶段行轨道起点对齐：左侧分隔线即刻度轴的左边界 */
+    .head-axis {
+      flex: 1;
+      height: 100%;
+
+      /** 18px 间隔 + 1px 分隔线 = 19px，为时间零点与分隔线之间留出间隔 */
+      padding-left: 18px;
+      border-left: 1px solid #dde3f0;
+    }
+
+    .axis-track {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    /** 刻度按百分比定位：标签与表头文字垂直居中，刻度线随其下沿悬于表头底部 */
+    .axis-tick {
+      position: absolute;
+      top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      align-items: center;
+      transform: translateX(-50%);
+
+      /** 末档落在 left: 100%：改为右缘对齐轨道右边界，避免标签一半被外层 overflow: hidden 裁掉 */
+      &.is-end {
+        transform: translateX(-100%);
+      }
+
+      .axis-tick-label {
+        font-size: 10px;
+        line-height: 12px;
+        color: #49576b;
+      }
+
+      .axis-tick-line {
+        width: 1px;
+        height: 4px;
+        background-color: #c1cde5;
+      }
+    }
+  }
+
+  /** 竖线层：贯穿表头与阶段行，颜色取对应时间点的评级色 */
+  .waterfall-lines {
+    position: absolute;
+
+    /** left 292px = 273px 前缀列宽 + 19px 时间零点间隔，与轨道起点对齐 */
+    inset: 0 0 0 292px;
+    pointer-events: none;
+
+    .marker-line {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background-color: var(--marker-color, #1d8f70);
+      opacity: 0.4;
+
+      /** left 定位的是竖线左缘，而落点应落在竖线正中：向左平移半个线宽，使竖线与三角顶点对齐，否则会相对顶点右偏半像素 */
+      transform: translateX(-50%);
+
+      /** 落点在最右缘（left: 100%）时右缘对齐轨道右边界，使竖线留在轨道内而非被裁掉 */
+      &.is-end {
+        transform: translateX(-100%);
+      }
+    }
+  }
+
   .rum-waterfall-wrap {
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 12px;
 
-    .waterfall-row {
+    .waterfall-group {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /** 组标题：居左文字 + 灰色横线铺满剩余宽度，占一行 32px 与阶段行同节奏 */
+    .waterfall-group-title {
       display: flex;
       gap: 8px;
       align-items: center;
+      height: 32px;
+      padding: 0 12px;
+
+      .group-title-text {
+        flex-shrink: 0;
+        font-size: 12px;
+        line-height: 20px;
+        color: #7b8ba8;
+      }
+
+      .group-title-line {
+        flex: 1;
+        height: 1px;
+        background: #e4e9f2;
+      }
+    }
+
+    .waterfall-row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      height: 32px;
+      padding-left: 12px;
 
       .row-label {
         flex-shrink: 0;
-        width: 136px;
-        font-size: 13px;
+        width: 176px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 12px;
         font-weight: 500;
-        line-height: 22px;
-        color: #4e5e7a;
-        text-align: right;
+        line-height: 20px;
+        color: #49576b;
+        text-align: left;
+        white-space: nowrap;
 
+        /** 阶段名下方点状下划线，对应设计稿 row-label 文本的 DOTTED UNDERLINE */
         .text {
-          border-bottom: 1px dotted #4e5e7a;
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
         }
       }
 
       .row-duration {
         flex-shrink: 0;
-        width: 48px;
+        width: 61px;
         overflow: hidden;
         text-overflow: ellipsis;
         font-size: 12px;
         font-weight: 700;
         line-height: 20px;
-        color: #8f9fbd;
+        color: #7b8ba8;
         text-align: right;
         white-space: nowrap;
       }
@@ -83,17 +297,19 @@
       .row-track {
         position: relative;
         flex: 1;
-        height: 20px;
+        height: 32px;
+
+        /** 19px 时间零点间隔，与表头刻度轴起点对齐 */
+        margin-left: 19px;
         overflow: hidden;
-        background: #e9edf5;
-        border-radius: 4px;
       }
 
       .row-block {
         position: absolute;
-        top: 0;
-        height: 20px;
-        border-radius: 4px;
+        top: 50%;
+        height: 16px;
+        border-radius: 2px;
+        transform: translateY(-50%);
       }
     }
 
@@ -101,7 +317,10 @@
       display: flex;
       gap: 10px;
       align-items: center;
-      padding-left: 184px;
+      height: 32px;
+
+      /** 左边缘与轨道起点（时间零点）对齐 */
+      padding-left: 292px;
 
       .tip-line {
         flex: 1;
@@ -112,120 +331,53 @@
       .tip-text {
         font-size: 12px;
         line-height: 20px;
-        color: #4e5e7a;
+        color: #7b8ba8;
       }
-    }
-
-    /** TTFB 分解说明：紧跟时间轴下方，左边缘与右侧轨道对齐 */
-    .waterfall-ttfb-breakdown {
-      padding-top: 16px;
-      font-size: 12px;
-      line-height: 20px;
-      color: #8f9fbd;
-      border-top: 1px solid #e4e9f2;
-    }
-
-    .waterfall-markers {
-      margin-left: 184px;
-
-      .waterfall-markers-wrap {
-        position: absolute;
-        top: 0;
-        left: 200px;
-        width: calc(100% - 200px);
-        height: 100%;
-
-        /** marker 覆盖层铺满轨道区，整层透传鼠标事件，命中只留给下方显式恢复的 marker 列 */
-        pointer-events: none;
-
-        .marker-columns {
-          position: relative;
-          width: 100%;
-          height: 100%;
-        }
-      }
-
-      .marker-column {
-        position: absolute;
-        top: 0;
-        z-index: 2;
-        width: 0;
-        height: 100%;
-
-        /** 在透传的覆盖层里单独恢复命中：marker 文本的 hover 详情需要接收鼠标事件 */
-        pointer-events: all;
-
-        .marker-line {
-          position: absolute;
-          top: 0;
-          left: 0;
-          width: 1px;
-          height: 100%;
-          background: var(--marker-color, #21a380);
-        }
-
-        .marker-list {
-          position: absolute;
-          display: flex;
-          flex-direction: column;
-          font-size: 12px;
-          line-height: 20px;
-          color: #4e5e7a;
-          white-space: nowrap;
-
-          /** 文本默认放竖线右侧，右侧放不下时放竖线左侧 */
-          &.align-left {
-            right: 11px;
-          }
-
-          &.align-right {
-            left: 11px;
-          }
-        }
-
-        .marker-label,
-        .marker-duration {
-          font-size: 12px;
-          font-weight: 700;
-          line-height: 20px;
-          color: var(--marker-color, #21a380);
-        }
-
-        .marker-label {
-          margin-right: 4px;
-          border-bottom: 1px dotted var(--marker-color, #21a380);
-        }
-      }
-    }
-
-    &:has(+ .milestones-wrap) {
-      padding-bottom: 16px;
     }
   }
 
+  /** 下方跟随里程碑时留出间距：里程碑是 .waterfall-body 的兄弟节点 */
+  .waterfall-body:has(+ .milestones-wrap) {
+    padding-bottom: 12px;
+  }
+
+  /** 里程碑：浅灰底横条，标题与胶囊标签同一行 */
   .milestones-wrap {
-    padding-top: 16px;
-    border-top: 1px solid #e4e9f2;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 12px;
+    background-color: #f7f9fc;
+    border-radius: 4px;
 
     .milestones-wrap-title {
+      flex-shrink: 0;
       font-size: 12px;
       line-height: 20px;
-      color: #111214;
+      color: #49576b;
     }
 
     .milestones-list {
       display: flex;
       gap: 4px;
       align-items: center;
-      margin-top: 8px;
 
       .milestone-tag {
-        height: 24px;
-        padding: 0 8px;
-        line-height: 24px;
+        display: inline-flex;
+        gap: 3px;
+        align-items: center;
+        padding: 2px 8px;
+        font-size: 12px;
+        line-height: 20px;
         color: #fff;
-        background-color: #8f9fbd;
+        background-color: #7b8ba8;
         border-radius: 999px;
+
+        /** 里程碑名称下方白色点状下划线，对应设计稿该文本段的 DOTTED UNDERLINE，数值段不带 */
+        .milestone-tag-label {
+          text-decoration: underline dotted 1px;
+          text-underline-offset: 2px;
+        }
       }
     }
   }
@@ -233,17 +385,14 @@
   &.complex-behavior {
     padding: 16px 24px;
     background-color: #fff;
-
-    .rum-waterfall-card {
-      padding: 16px;
-      background-color: #f7f9fc;
-      border-radius: 8px;
-    }
   }
 
-  &.has-marker {
-    .rum-waterfall-card {
-      padding-top: 0;
+  &.not-complex {
+    padding: 0;
+    background-color: transparent;
+
+    .waterfall-head {
+      background-color: #f7f9fc;
     }
   }
 }

@@ -1463,6 +1463,59 @@ class TestNewSeries:
         assert key.NEW_SERIES_SEEN_KEY.client.zscore(seen_key, "m0") is None
         assert key.NEW_SERIES_SEEN_KEY.client.zscore(seen_key, "m4") is not None
 
+    def test_periodic_clean_renews_baseline_done_only_for_log_clustering(self):
+        from alarm_backends.core.detect_result.clean import CleanResult
+
+        sig = count_md5(sorted(AGG_DIMENSION))
+        clustering_sid, normal_sid = _UID[0], _UID[0] + 1000000
+        client = key.NEW_SERIES_BASELINE_DONE_KEY.client
+
+        def done_key(sid):
+            return key.NEW_SERIES_BASELINE_DONE_KEY.get_key(strategy_id=sid, item_id=ITEM_ID, dimension_signature=sig)
+
+        def strategy(sid, labels):
+            return {
+                "id": sid,
+                "labels": labels,
+                "items": [
+                    {
+                        "id": ITEM_ID,
+                        "algorithms": [
+                            {"type": "NewSeries", "config": default_config(threshold=0)},
+                            {"type": "NewSeries", "config": default_config(threshold=100)},
+                        ],
+                        "query_configs": [{"agg_dimension": AGG_DIMENSION, "agg_interval": 60}],
+                    }
+                ],
+            }
+
+        threshold_done_key = key.NEW_SERIES_THRESHOLD_BASELINE_DONE_KEY.get_key(
+            strategy_id=clustering_sid,
+            item_id=ITEM_ID,
+            dimension_signature=sig,
+            threshold=NewSeries.threshold_token(100),
+        )
+        for sid in (clustering_sid, normal_sid):
+            client.set(done_key(sid), 1, ex=100)
+
+        with (
+            mock.patch(
+                "alarm_backends.core.detect_result.clean.StrategyCacheManager.get_strategy_ids",
+                return_value=[clustering_sid, normal_sid],
+            ),
+            mock.patch(
+                "alarm_backends.core.detect_result.clean.StrategyCacheManager.get_strategy_by_ids",
+                return_value=[strategy(clustering_sid, ["LogClustering/Count/2"]), strategy(normal_sid, [])],
+            ),
+        ):
+            CleanResult.clean_new_series_seen_cache()
+
+        # 日志聚类策略：已存在的标记续期到软 TTL(2*detect_range)，不存在的标记不会被创建
+        assert client.ttl(done_key(clustering_sid)) > 86400
+        assert not client.exists(threshold_done_key)
+        # 其他 NewSeries 策略保持原 TTL，仍随数据静默过期
+        assert 0 < client.ttl(done_key(normal_sid)) <= 100
+
 
 class TestNewSeriesRedisBackendIsolation:
     """验证 NEW_SERIES_* 状态键默认走分片 RedisProxy("service")，配置 REDIS_CACHE_NEW_SERIES_URL 时走独立单实例。"""

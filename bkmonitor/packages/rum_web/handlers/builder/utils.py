@@ -60,6 +60,14 @@ def get_safe_number(value: Any, default: int | float | None = 0) -> int | float 
         return default
 
 
+def view_start_time(snapshots: Iterable[dict[str, Any]]) -> int | float | None:
+    """返回最早可见 View 快照的 Span 开始时间（微秒）。"""
+    return min(
+        (start for span in snapshots if (start := get_safe_number(span.get("start_time"), None)) is not None),
+        default=None,
+    )
+
+
 def safe_diff(minuend: int | float | None, subtrahend: int | float | None) -> int | float | None:
     return None if minuend is None or subtrahend is None else minuend - subtrahend
 

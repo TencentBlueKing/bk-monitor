@@ -28,11 +28,11 @@ import { type PropType, defineComponent } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
-import type { TimeRangeType } from '../../../../components/time-range/utils';
 import DimensionEcharts from '../dimension-echarts';
-import { EMPTY_STATISTICS_INFO, MODE_CHART_CONFIG, type StatisticsMode } from './utils';
+import { type StatisticsMode, EMPTY_STATISTICS_INFO, MODE_CHART_CONFIG } from './utils';
 
-import type { IStatisticsGraph, IStatisticsInfo } from '../../typing';
+import type { TimeRangeType } from '../../../../components/time-range/utils';
+import type { ConditionChangeEvent, IStatisticsGraph, IStatisticsInfo } from '../../typing';
 
 import './statistics-info.scss';
 
@@ -64,10 +64,29 @@ export default defineComponent({
       type: Array as PropType<TimeRangeType>,
       default: () => [],
     },
+    /** 当前统计字段名，图表点击柱子追加条件时作为条件 key */
+    fieldName: {
+      type: String,
+      default: '',
+    },
   },
-  setup() {
+  emits: {
+    conditionChange: (_condition: ConditionChangeEvent) => true,
+  },
+  setup(props, { emit }) {
     const { t } = useI18n();
-    return { t };
+
+    /** 柱状图（耗时区间 / 数值分布）点击柱子：按区间追加条件 */
+    function handleBarClick(value: string) {
+      const isRange = /^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/.test(value);
+      emit('conditionChange', {
+        key: props.fieldName,
+        method: isRange ? 'between' : 'equal',
+        value,
+      });
+    }
+
+    return { t, handleBarClick };
   },
   render() {
     const { seriesType, titleKey } = MODE_CHART_CONFIG[this.mode];
@@ -146,6 +165,7 @@ export default defineComponent({
           data={this.chartData}
           isDuration={this.mode === 'duration'}
           seriesType={seriesType}
+          onBarClick={this.handleBarClick}
         />
       </div>
     );

@@ -34,8 +34,6 @@ import {
   RATING_META,
   RUM_VIEW_LOADING_TYPE_ALIAS,
   SectionKeyEnum,
-  TIMELINE_CONTEXT_SIZE,
-  TIMELINE_HEAD_SIZE,
   TIMELINE_REQUEST_RESOURCE_TYPES,
   TIMELINE_STATUS_CODE_COLOR,
   TIMELINE_STATUS_CODE_FALLBACK_COLOR,
@@ -48,13 +46,11 @@ import { getTimelineSpanTypeConfig } from '../registry/timeline-span-registry';
 import type { IRumTraceInfo } from '../../typings';
 import type { IRumWaterfallData } from '../typings';
 import type {
-  IRumTimelineItemVM,
   IRumTimelineNode,
   IRumTimelineRecord,
   IRumTimelineSpanVM,
   IRumTimelineViewVM,
   IRumTimelineVitalVM,
-  RumViewLoadingType,
 } from '../typings';
 
 /** 未登记类型的标签主色 */
@@ -62,16 +58,10 @@ const FALLBACK_TAG_COLOR = '#8F9FBD';
 
 /** 构造链路上下文列表项所需的上下文 */
 export interface IRumTimelineBuildCtx {
-  /** 当前详情 Span 的祖先链（含自身），用于定位每一层的折叠锚点 */
-  currentPath: Set<string>;
   currentSpanId: string;
-  /** 已展开的折叠段 */
-  expandedFolds: Set<string>;
   /** 已展开子节点的 Span */
   expandedNodes: Set<string>;
   recordMap: Map<string, IRumTimelineRecord>;
-  /** 筛选生效时的平铺模式：不生成折叠段，子级展开仍由 expandedNodes 控制 */
-  showAll?: boolean;
   /** 已检索到所属应用的关联 Trace，未命中的 trace_id 不展示入口 */
   traceInfoMap: Map<string, IRumTraceInfo>;
 }
@@ -89,61 +79,22 @@ export function buildRecordMap(records: IRumTimelineRecord[] = []) {
 }
 
 /**
- * @description 把一层子节点翻译成 Span 行与折叠行混排的列表，已展开的节点递归拼接其子节点
+ * @description 把一层子节点翻译成 Span 行列表，已展开的节点递归拼接其子节点
  *
- * 折叠规则：该层有当前 Span（或其祖先）时以它为锚点，前后各保留 TIMELINE_CONTEXT_SIZE 条；
- * 没有锚点时从头保留 TIMELINE_HEAD_SIZE 条。锚点前、后的剩余节点各折叠成一段，展开后整段可见。
- * @param parentKey 父节点标识，用于生成该层折叠段的唯一 key
+ * 同级 Span 全部展示，不做折叠；子级展开 / 收起由 expandedNodes 控制。
  */
 export function buildTimelineItems(
   nodes: IRumTimelineNode[] | undefined,
   ctx: IRumTimelineBuildCtx,
-  level = 0,
-  parentKey = 'root'
-): IRumTimelineItemVM[] {
+  level = 0
+): IRumTimelineSpanVM[] {
   if (!nodes?.length) return [];
-  if (ctx.showAll) {
-    const items: IRumTimelineItemVM[] = [];
-    const pushExpanded = (list: IRumTimelineNode[] | undefined, lvl: number) => {
-      for (const node of list ?? []) {
-        const span = buildSpanVM(node, ctx, lvl);
-        items.push({ kind: 'span', data: span });
-        if (span.expanded) pushExpanded(node.children, lvl + 1);
-      }
-    };
-    pushExpanded(nodes, level);
-    return items;
+  const items: IRumTimelineSpanVM[] = [];
+  for (const node of nodes) {
+    const span = buildSpanVM(node, ctx, level);
+    items.push(span);
+    if (span.expanded) items.push(...buildTimelineItems(node.children, ctx, level + 1));
   }
-  const anchorIndex = nodes.findIndex(node => ctx.currentPath.has(node.span_id));
-  const [start, end] =
-    anchorIndex >= 0
-      ? [
-          Math.max(anchorIndex - TIMELINE_CONTEXT_SIZE, 0),
-          Math.min(anchorIndex + TIMELINE_CONTEXT_SIZE + 1, nodes.length),
-        ]
-      : [0, Math.min(TIMELINE_HEAD_SIZE, nodes.length)];
-  const items: IRumTimelineItemVM[] = [];
-
-  const pushNodes = (list: IRumTimelineNode[]) => {
-    for (const node of list) {
-      const span = buildSpanVM(node, ctx, level);
-      items.push({ kind: 'span', data: span });
-      if (span.expanded) items.push(...buildTimelineItems(node.children, ctx, level + 1, node.span_id));
-    }
-  };
-
-  const pushSegment = (list: IRumTimelineNode[], key: string) => {
-    if (!list.length) return;
-    if (ctx.expandedFolds.has(key)) {
-      pushNodes(list);
-      return;
-    }
-    items.push({ kind: 'fold', data: { key, count: list.length, level } });
-  };
-
-  pushSegment(nodes.slice(0, start), `${parentKey}:before`);
-  pushNodes(nodes.slice(start, end));
-  pushSegment(nodes.slice(end), `${parentKey}:after`);
   return items;
 }
 
@@ -173,9 +124,8 @@ export function buildViewVM(
     title: record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
     loadingType: loadingTypeText === loadingTypeValue && loadingTypeAlias ? loadingTypeAlias : loadingTypeText,
-    loadingTypeValue: loadingTypeAlias ? (loadingTypeValue as RumViewLoadingType) : '',
     vitalMetrics: buildVitalMetricsVM(getSectionData(record, SectionKeyEnum.WEB_VITALS)),
-    waterfall: waterfallData?.phases?.length
+    waterfall: waterfallData?.groups?.some(group => group.phases?.length)
       ? buildWaterfall(waterfallData, getAttributes(record).span_type)
       : undefined,
     requestCount: countSubtree(children, recordMap, item =>

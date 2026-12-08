@@ -142,11 +142,11 @@ def test_alert_handling_mcp_contract():
 
 
 def test_log_collection_clean_config_mcp_contract():
-    """清洗修改必须保持单一高风险 Tool、完整存储参数和无模板边界。"""
+    """清洗写入必须传完整配置；存储写入只允许传存储参数。"""
     clean_config_mcp_file = _RESOURCES_DIR / "internal/user/log_collection_clean_config_mcp.yaml"
     paths = _load_paths(clean_config_mcp_file)
 
-    assert set(paths) == {"/mcp/update_log_collector_clean_config/"}
+    assert set(paths) == {"/mcp/update_log_collector_clean_config/", "/mcp/update_log_collector_storage/"}
     method_data = paths["/mcp/update_log_collector_clean_config/"]["post"]
     schema = method_data["requestBody"]["content"]["application/json"]["schema"]
     assert method_data["operationId"] == "update_log_collector_clean_config"
@@ -171,6 +171,38 @@ def test_log_collection_clean_config_mcp_contract():
     assert "template_id" not in schema["properties"]
     assert "template_name" not in schema["properties"]
 
+    storage = paths["/mcp/update_log_collector_storage/"]["post"]
+    assert storage["operationId"] == "update_log_collector_storage"
+    assert storage["tags"] == ["log_collection_mcp"]
+    resource = storage["x-bk-apigateway-resource"]
+    assert resource["backend"]["method"] == "post"
+    assert resource["backend"]["path"] == "/api/v4/log_collection_clean_config/update_storage/"
+    assert not resource["authConfig"].get("oauth2PersonalClientEnabled")
+    schema = storage["requestBody"]["content"]["application/json"]["schema"]
+    required = {"bk_biz_id", "collector_config_id", "confirm"}
+    optional = {"storage_cluster_id", "retention", "allocation_min_days", "storage_replies", "es_shards"}
+    assert set(schema["required"]) == required
+    assert set(schema["properties"]) == required | optional
+    assert "anyOf" not in schema
+    assert schema["properties"]["confirm"]["enum"] == [True]
+    assert schema["additionalProperties"] is False
+
+
+def test_log_storage_cluster_discovery_mcp_contract():
+    paths = _load_paths(_RESOURCES_DIR / "internal/user/log_collection_discovery_mcp.yaml")
+    method = paths["/mcp/list_log_storage_clusters/"]["get"]
+    assert method["operationId"] == "list_log_storage_clusters"
+    assert method["tags"] == ["log_collection_mcp"]
+    params = {param["name"]: param for param in method["parameters"]}
+    assert params["bk_biz_id"]["required"]
+    assert not params["cluster_type"]["required"]
+    assert params["cluster_type"]["schema"]["enum"] == ["all", "elasticsearch", "doris"]
+    assert params["cluster_type"]["schema"]["default"] == "all"
+    resource = method["x-bk-apigateway-resource"]
+    assert resource["backend"]["method"] == "get"
+    assert resource["backend"]["path"] == "/api/v4/log_collection/list_storage_clusters/"
+    assert resource["authConfig"]["oauth2PersonalClientEnabled"] is True
+
 
 def test_log_collection_mcp_contract():
     """日志采集 MCP 暴露列表、采集器详情和索引集详情查询。"""
@@ -178,10 +210,16 @@ def test_log_collection_mcp_contract():
 
     assert set(paths) == {
         "/mcp/list_log_collectors/",
+        "/mcp/find_log_collectors/",
         "/mcp/get_log_collector/",
         "/mcp/get_log_index_set/",
     }
-    assert _operation_ids(paths) == {"list_log_collectors", "get_log_collector", "get_log_index_set"}
+    assert _operation_ids(paths) == {
+        "find_log_collectors",
+        "list_log_collectors",
+        "get_log_collector",
+        "get_log_index_set",
+    }
     list_schema = paths["/mcp/list_log_collectors/"]["get"]["parameters"]
     list_parameter_names = {parameter["name"] for parameter in list_schema}
     assert {"conditions", "ordering"}.issubset(list_parameter_names)
@@ -716,24 +754,32 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
 
+def _extract_dict_constant(tree: ast.Module, name: str) -> dict:
+    merged: dict = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            merged.update(ast.literal_eval(node.value))
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            if (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == name
+                and func.attr == "update"
+                and node.value.args
+            ):
+                merged.update(ast.literal_eval(node.value.args[0]))
+    return merged
+
+
 def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
     """Keep personal authentication user-scoped and require explicit review of export opt-ins."""
     import shutil
 
     registry_path = _SCRIPT.parents[3] / "kernel_api/unified_mcp/registry.py"
     tree = ast.parse(registry_path.read_text())
-    capabilities = next(
-        ast.literal_eval(node.value)
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "CAPABILITIES" for t in node.targets)
-    )
-    aliases = next(
-        ast.literal_eval(node.value)
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "PUBLIC_TOOL_NAMES" for t in node.targets)
-    )
+    capabilities = _extract_dict_constant(tree, "CAPABILITIES")
+    aliases = _extract_dict_constant(tree, "PUBLIC_TOOL_NAMES")
     shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
     merge_resources_func(tmp_path / "resources")
     merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
@@ -896,6 +942,11 @@ def test_shared_read_backends_move_only_mcp_resources(tmp_path):
             "get",
             "/app/dashboard/get_dashboard_detail/",
             "/api/v4/grafana/get_dashboard_detail/",
+        ),
+        "get_dashboard_variable_value": (
+            "post",
+            "/app/data_query/get_variable_value/",
+            "/api/v4/grafana/get_variable_value/",
         ),
         "list_apm_services": ("post", "/app/apm/service/service_list/", "/api/v4/service_web/service_list/"),
         "calculate_by_range": ("post", "/app/apm/calculate_by_range/", "/api/v4/apm_metric_web/calculate_by_range/"),

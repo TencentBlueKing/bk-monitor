@@ -306,7 +306,26 @@ class CollectorHandler:
         collector_config.update({"table_id_prefix": table_id_prefix + "_", "table_id": table_id})
 
         if "result_table_config" in result and "result_table_storage" in result:
-            if self.data.table_id in result["result_table_storage"]:
+            result_table_storage = result["result_table_storage"] or {}
+            if self.data.table_id not in result_table_storage:
+                # 若 metadata 已切换默认存储类型而本地 storage_cluster_type 尚未同步，按结果表实际存储类型兜底查询
+                actual_storage_type = (result["result_table_config"] or {}).get("default_storage")
+                if actual_storage_type and actual_storage_type != self.storage_cluster_type:
+                    try:
+                        fallback_storage = TransferApi.get_result_table_storage(
+                            params={"result_table_list": self.data.table_id, "storage_type": actual_storage_type}
+                        )
+                        if isinstance(fallback_storage, dict) and self.data.table_id in fallback_storage:
+                            result_table_storage = fallback_storage
+                            collector_config["storage_cluster_type"] = actual_storage_type
+                    except Exception as err:  # pylint: disable=broad-except
+                        logger.warning(
+                            "[databus retrieve] fallback get_result_table_storage failed, table_id=%s, storage_type=%s, error=%s",
+                            self.data.table_id,
+                            actual_storage_type,
+                            err,
+                        )
+            if self.data.table_id in result_table_storage:
                 self.data.etl_config = EtlStorage.get_etl_config(
                     result["result_table_config"], default=self.data.etl_config
                 )
@@ -314,7 +333,7 @@ class CollectorHandler:
                 collector_config.update(
                     etl_storage.parse_result_table_config(
                         result_table_config=result["result_table_config"],
-                        result_table_storage=result["result_table_storage"][self.data.table_id],
+                        result_table_storage=result_table_storage[self.data.table_id],
                         fields_dict=self.get_fields_dict(self.data.collector_config_id),
                     )
                 )

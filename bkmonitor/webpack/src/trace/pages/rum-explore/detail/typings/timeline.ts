@@ -25,7 +25,6 @@
  */
 import type { IRumTraceInfo } from '../../typings';
 import type { IRumDetailOverview, IRumDetailSection, IRumHoverInfo } from './detail';
-import type { RumViewLoadingType } from './enum';
 import type { IRumWaterfallVM } from './view-model';
 
 /** 时间轴的展示项：View 卡片或折叠中间 View 时的一张隐藏卡片 */
@@ -33,26 +32,11 @@ export type IRumTimelineCardItemVM = { card: IRumTimelineCardVM; kind: 'card' } 
 
 /** 时间线的一张卡片：一个 View 及其 Span 列表 */
 export interface IRumTimelineCardVM {
-  items: IRumTimelineItemVM[];
+  items: IRumTimelineSpanVM[];
   /** 卡片标识，取 View 的 span_id */
   key: string;
-  /** View 开始时间，HH:mm，用于卡片左侧的时间轴 */
-  timeText: string;
   view: IRumTimelineViewVM;
 }
-
-/** 被折叠的一段连续同级 Span */
-export interface IRumTimelineFoldVM {
-  count: number;
-  /** 折叠段标识，展开时回传 */
-  key: string;
-  level: number;
-}
-
-/** 链路上下文列表项：Span 行与折叠行按展示顺序混排 */
-export type IRumTimelineItemVM =
-  | { data: IRumTimelineFoldVM; kind: 'fold' }
-  | { data: IRumTimelineSpanVM; kind: 'span' };
 
 /** timeline 接口的节点树，顶层为 View 节点，子节点按开始时间升序 */
 export interface IRumTimelineNode {
@@ -125,8 +109,6 @@ export interface IRumTimelineViewVM {
   isCurrent: boolean;
   /** 路由类型（loading_type 的枚举别名） */
   loadingType: string;
-  /** 路由类型原始枚举值，未登记的类型为空串；时间轴的类型图标按此取值 */
-  loadingTypeValue: '' | RumViewLoadingType;
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;

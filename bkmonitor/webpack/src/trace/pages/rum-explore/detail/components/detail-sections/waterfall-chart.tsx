@@ -31,34 +31,80 @@ import { useI18n } from 'vue-i18n';
 import { useHoverInfo } from '../../composables/use-hover-info';
 import { RATING_META } from '../../constants';
 import HoverInfo from '../hover-info/hover-info';
+import { formatDuration } from '@/components/trace-view/utils/date';
 
-import type { IRumWaterfallMarkerVM, IRumWaterfallVM } from '../../typings';
+import type { IRumWaterfallGroupVM, IRumWaterfallMarkerVM, IRumWaterfallRowVM, IRumWaterfallVM } from '../../typings';
 
 import './waterfall-chart.scss';
 
-/** 竖线与文本的间距（px），与 scss 中 .marker-list 的定位偏移保持一致 */
-const MARKER_TEXT_OFFSET = 11;
-/** 单条 marker 文本行高（px），与 scss 中 line-height 保持一致 */
-const MARKER_ROW_HEIGHT = 20;
+/** marker 标签的文本测量字号，与 scss 中 .marker-tag 保持一致 */
+const MARKER_TAG_FONT = '700 10px "Microsoft YaHei", "PingFang SC", Arial, sans-serif';
+/** marker 标签左右 padding（8px）与 border（4px）合计宽度（px） */
+const MARKER_TAG_EXTRA = 12;
 /** 文本宽度测量余量（px），补偿 canvas 字体与实际渲染字体的差异 */
 const MARKER_TEXT_BUFFER = 4;
+/** 单个标签占用的行高（px）：18px 胶囊体 + 上下各 2px 白色外描边 = 整体 22px，与设计稿的 22px 标签行一致 */
+const MARKER_TAG_ROW = 22;
+/** 标签向上避让时的行间步进（px），胶囊 22px + 2px 间隙 */
+const MARKER_TAG_STEP = 24;
+/** 同一落点上标签的视觉顺序：TTFB 上、LCP 下，未登记的时间点垫底；同时决定放置先后，LCP 最先放置以贴近时间线 */
+const MARKER_STACK_WEIGHT: Record<string, number> = { TTFB: 0, FCP: 1, LCP: 2 };
+/** 时间刻度最小像素间距，保证相邻标签不重叠 */
+const AXIS_TICK_MIN_SPACING = 80;
+/** 时间刻度数量上限，防止时长 / 步长异常时刻度爆炸 */
+const AXIS_TICK_MAX_COUNT = 100;
+/** 指向时间线的下三角半宽（px），对应 scss 中 6px 宽 / 3px 高的箭头 */
+const MARKER_ARROW_HALF = 3;
+/** marker 标签白色描边宽度（px），对应 scss 中 2px border，右缘吸附时需计入覆盖三角 */
+const MARKER_TAG_BORDER = 2;
+
+/** 顶部 marker 标签的布局结果，位置与箭头偏移由 canvas 文本测量推导 */
+interface IMarkerTagLayout {
+  /** 是否右缘吸附（时间点贴近右边界） */
+  anchorRight: boolean;
+  /** 下三角相对标签左缘的偏移（px） */
+  arrowOffset: number;
+  color?: string;
+  /** 是否渲染指向时间线的下三角，仅组内最底部标签为 true */
+  hasArrow: boolean;
+  hover?: IRumWaterfallMarkerVM['hover'];
+  key: string;
+  label: string;
+  /** 左缘定位（px），右缘吸附时为 undefined */
+  left?: number;
+  percent: number;
+  /** 右缘定位（px），仅右缘吸附时存在 */
+  right?: number;
+  top: number;
+  valueText: string;
+}
 
 let textMeasureCtx: CanvasRenderingContext2D | null | undefined;
 
-/** 按渲染字号（12px 加粗）测量文本宽度，canvas 不可用时按字符数估算 */
+/** 测量 marker 标签文本宽度，canvas 不可用时按字符数估算 */
 function measureTextWidth(text: string): number {
   if (textMeasureCtx === undefined) {
     textMeasureCtx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
   }
-  if (!textMeasureCtx) return text.length * 7 + MARKER_TEXT_BUFFER;
-  textMeasureCtx.font = '700 12px "Microsoft YaHei", "PingFang SC", Arial, sans-serif';
+  if (!textMeasureCtx) return text.length * 6 + MARKER_TEXT_BUFFER;
+  textMeasureCtx.font = MARKER_TAG_FONT;
   return textMeasureCtx.measureText(text).width + MARKER_TEXT_BUFFER;
 }
 
+/** 取不小于 value 的最小「1 / 2 / 5 × 10^k」步长，让刻度标签落在整数上 */
+function niceStep(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  for (const base of [1, 2, 5]) {
+    if (magnitude * base >= value) return magnitude * base;
+  }
+  return magnitude * 10;
+}
+
 /**
- * 请求时序瀑布图：左侧阶段名与耗时定宽，右侧轨道按百分比定位色块。
- * 首行为汇总时间轴，把各阶段的色块按同一套 left / width / color 叠加到一条轨道上。
- * DNS / TCP / TLS 被合并成连接复用说明时，在时间轴之后的第一行下方插入一条分隔说明。
+ * 请求时序瀑布图：顶部名称 / 耗时 / 时间刻度表头，左侧阶段名与耗时定宽、右侧轨道按百分比定位色块。
+ * TTFB / FCP / LCP 等时间点在顶部渲染为胶囊标签，并由贯穿表头与阶段行的竖线标出所在位置。
+ * complex（View）风格额外渲染表头；连接复用阶段合并成一条说明线而不单独占行。
  */
 export default defineComponent({
   name: 'RumWaterfallChart',
@@ -66,6 +112,11 @@ export default defineComponent({
     data: {
       type: Object as PropType<IRumWaterfallVM | null>,
       default: null,
+    },
+    /** 是否展示 complex 风格的内部标题与评级图例；嵌进同名 Tab 时改由 tab 栏承担，整体隐藏 */
+    showTitle: {
+      type: Boolean,
+      default: true,
     },
   },
   setup(props) {
@@ -75,167 +126,282 @@ export default defineComponent({
     /** hover 标题时展示 hover-info 卡片，无 hover 数据的元素不加事件 */
     const { hoverBindings, hoverData } = useHoverInfo();
 
-    /** marker 轨道容器：防重叠布局依赖其实际像素宽度 */
-    const markerColumnsRef = useTemplateRef<HTMLDivElement>('markerColumns');
-    const markerColumnsWidth = shallowRef(0);
+    /** complex（View）风格开关：与请求时序共用表格结构，仅容器与表头样式不同 */
+    const isComplex = computed(() => props.data?.behavior === 'complex');
 
-    watchEffect(onCleanup => {
-      const el = markerColumnsRef.value;
-      if (!el || typeof ResizeObserver === 'undefined') return;
-      markerColumnsWidth.value = el.clientWidth;
-      const observer = new ResizeObserver(entries => {
-        markerColumnsWidth.value = Math.round(entries[0].contentRect.width);
-      });
-      observer.observe(el);
-      onCleanup(() => observer.disconnect());
-    });
-
-    const markerColumns = computed(() => {
-      const trackWidth = markerColumnsWidth.value;
-      const rowCounter = new Map<number, IRumWaterfallMarkerVM[]>();
-      for (const marker of props.data?.markers ?? []) {
-        const column = rowCounter.get(marker.percent) ?? [];
-        rowCounter.set(marker.percent, [...column, marker]);
-      }
-
-      /** 已放置文本的占位：水平区间 [x1, x2) × 行区间 [rowStart, rowEnd) */
-      const placed: Array<{ rowEnd: number; rowStart: number; x1: number; x2: number }> = [];
-      let maxRowCount = 1;
-
-      const columns = Array.from(rowCounter.entries())
-        .sort(([percentA], [percentB]) => percentA - percentB)
-        .map(([percent, markers]) => {
-          const textWidth = Math.max(...markers.map(marker => measureTextWidth(`${marker.label} ${marker.valueText}`)));
-          const lineX = (percent / 100) * trackWidth;
-          /** 文本默认放竖线右侧，右侧放不下时放竖线左侧 */
-          const alignRight = lineX + MARKER_TEXT_OFFSET + textWidth <= trackWidth;
-          const x1 = alignRight ? lineX + MARKER_TEXT_OFFSET : lineX - MARKER_TEXT_OFFSET - textWidth;
-          const x2 = alignRight ? lineX + MARKER_TEXT_OFFSET + textWidth : lineX - MARKER_TEXT_OFFSET;
-
-          /** 与已放置文本重叠时，后面的列整列逐行下移，直到不重叠 */
-          let row = 0;
-          while (
-            placed.some(
-              item => x1 < item.x2 && item.x1 < x2 && row < item.rowEnd && item.rowStart < row + markers.length
-            )
-          ) {
-            row += 1;
-          }
-          placed.push({ x1, x2, rowStart: row, rowEnd: row + markers.length });
-          maxRowCount = Math.max(maxRowCount, row + markers.length);
-
-          return {
-            percent,
-            color: markers[0].color,
-            markers,
-            alignRight,
-            row,
-          };
+    /** 观察元素实际宽度：标签防溢出布局与刻度分布都依赖它 */
+    const createWidthRef = (getEl: () => HTMLDivElement | null) => {
+      const width = shallowRef(0);
+      watchEffect(onCleanup => {
+        const el = getEl();
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        width.value = el.clientWidth;
+        const observer = new ResizeObserver(entries => {
+          width.value = Math.round(entries[0].contentRect.width);
         });
+        observer.observe(el);
+        onCleanup(() => observer.disconnect());
+      });
+      return width;
+    };
 
-      return { maxRowCount, columns };
+    const tagsTrackRef = useTemplateRef<HTMLDivElement>('tagsTrack');
+    const axisTrackRef = useTemplateRef<HTMLDivElement>('axisTrack');
+    const tagsTrackWidth = createWidthRef(() => tagsTrackRef.value);
+    const axisTrackWidth = createWidthRef(() => axisTrackRef.value);
+
+    /**
+     * marker 标签：同一竖线上的时间点聚成一组、组内按 TTFB > FCP > LCP 自上而下排列，
+     * 每组整体下沉使最底部标签都紧贴时间线，相邻组横向重叠时直接叠放（hover 时该标签提到最上层）。
+     */
+    const markerLayout = computed(() => {
+      const trackWidth = tagsTrackWidth.value;
+      const groupMap = new Map<number, IRumWaterfallMarkerVM[]>();
+      for (const marker of props.data?.markers ?? []) {
+        const group = groupMap.get(marker.percent) ?? [];
+        group.push(marker);
+        groupMap.set(marker.percent, group);
+      }
+      const maxCount = Math.max(1, ...Array.from(groupMap.values(), group => group.length));
+      const tags: IMarkerTagLayout[] = [];
+      for (const [percent, group] of Array.from(groupMap.entries()).sort(([a], [b]) => a - b)) {
+        const sorted = group
+          .slice()
+          .sort(
+            (markerA, markerB) =>
+              (MARKER_STACK_WEIGHT[markerA.key] ?? Number.MAX_SAFE_INTEGER) -
+              (MARKER_STACK_WEIGHT[markerB.key] ?? Number.MAX_SAFE_INTEGER)
+          );
+        const center = (percent / 100) * trackWidth;
+        sorted.forEach((marker, index) => {
+          const tagWidth = measureTextWidth(`${marker.label} ${marker.valueText}`) + MARKER_TAG_EXTRA;
+          const halfWidth = tagWidth / 2;
+          /**
+           * 时间点贴近右边界时改为「右缘吸附」：气泡右缘对齐三角右缘（时间线 + 半箭头宽），
+           * 三角固定在时间线上、气泡右缘覆盖住它。tagWidth 是 canvas 估算值（略大于实际渲染宽度），
+           * 若仍按左缘夹取会让气泡右缘落在时间线左侧、三角与气泡之间露出缝隙，故改由气泡去靠近三角。
+           */
+          const anchorRight = trackWidth > 0 && center - halfWidth >= 0 && center + halfWidth > trackWidth;
+          const left = anchorRight
+            ? undefined
+            : trackWidth > 0
+              ? Math.min(Math.max(center - halfWidth, 0), Math.max(trackWidth - tagWidth, 0))
+              : 0;
+          /** 组内整体下沉：组内最短的组也贴时间线，缺失的行留在组上方 */
+          tags.push({
+            key: marker.key,
+            color: marker.color,
+            hover: marker.hover,
+            label: marker.label,
+            valueText: marker.valueText,
+            percent: marker.percent,
+            left,
+            /**
+             * 右缘对齐三角右缘：气泡 border-box 右缘 = 时间线 + 半箭头宽 + 白描边宽，
+             * 使气泡可见的橙色本体（border-box 内缩 2px 描边）恰好覆盖住三角最右端
+             */
+            right: anchorRight ? trackWidth - center - MARKER_ARROW_HALF - MARKER_TAG_BORDER : undefined,
+            top: (maxCount - sorted.length + index) * MARKER_TAG_STEP,
+            arrowOffset: anchorRight ? 0 : Math.max(center - (left ?? 0), 0),
+            anchorRight,
+            /** 组内最底部标签指向自身竖线，上方标签不画箭头 */
+            hasArrow: index === sorted.length - 1,
+          });
+        });
+      }
+      return {
+        tags,
+        /** 标签行高度随最大堆叠数自适应，最底部 22px 与时间线相接 */
+        height: (maxCount - 1) * MARKER_TAG_STEP + MARKER_TAG_ROW,
+      };
     });
+
+    /** 时间刻度：按轨道宽度取合适步长，标签为累计时间（0 不拼单位） */
+    const axisTicks = computed(() => {
+      const trackWidth = axisTrackWidth.value;
+      const total = Number(props.data?.durationTotal) || 0;
+      const unit = props.data?.unit || 'us';
+      if (!trackWidth || total <= 0) return [];
+      const intervalCount = Math.max(1, Math.floor(trackWidth / AXIS_TICK_MIN_SPACING));
+      const step = niceStep(total / intervalCount);
+      const ticks: Array<{ label: string; percent: number }> = [];
+      for (let time = 0; time <= total && ticks.length < AXIS_TICK_MAX_COUNT; time += step) {
+        ticks.push({
+          percent: Math.min((time / total) * 100, 100),
+          label: time === 0 ? '0' : formatDuration(time, '', 2, unit).replace(/ /g, ''),
+        });
+      }
+      return ticks;
+    });
+
+    /** 顶部标签行：TTFB / FCP / LCP 等时间点的胶囊标签，分组紧贴时间线，重叠时叠放、hover 提到最上层 */
+    const renderTags = () =>
+      markerLayout.value.tags.length ? (
+        <div
+          style={{ height: `${markerLayout.value.height}px` }}
+          class='waterfall-tags'
+        >
+          <div
+            ref='tagsTrack'
+            class='tags-track'
+          >
+            {markerLayout.value.tags.map(tag => (
+              <span
+                key={tag.key}
+                style={{
+                  '--tag-color': tag.color,
+                  '--tag-arrow-left': `${tag.arrowOffset}px`,
+                  left: tag.left === undefined ? undefined : `${tag.left}px`,
+                  right: tag.right === undefined ? undefined : `${tag.right}px`,
+                  top: `${tag.top}px`,
+                }}
+                class={['marker-tag', { 'has-arrow': tag.hasArrow, 'anchor-right': tag.anchorRight }]}
+                {...hoverBindings(hoverInfoRef.value, tag.hover)}
+              >
+                <span class='marker-tag-label'>{tag.label}</span>
+                <span class='marker-tag-value'>{tag.valueText}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null;
+
+    /** 表头：名称 / 耗时两列与右侧时间刻度，列宽与阶段行保持一致 */
+    const renderHead = () => (
+      <div class='waterfall-head'>
+        <span class='head-col head-name'>{t('名称')}</span>
+        <span class='head-col head-duration'>{t('耗时')}</span>
+        <div class='head-axis'>
+          <div
+            ref='axisTrack'
+            class='axis-track'
+          >
+            {axisTicks.value.map(tick => (
+              <span
+                key={tick.percent}
+                style={{ left: `${tick.percent}%` }}
+                class={['axis-tick', { 'is-end': tick.percent >= 100 }]}
+              >
+                <span class='axis-tick-label'>{tick.label}</span>
+                <span class='axis-tick-line' />
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+
+    /** 竖线层：贯穿表头与阶段行，同一落点只渲染一条，颜色取该落点首个时间点的评级色 */
+    const markerLines = computed(() => {
+      const lineMap = new Map<number, { color?: string; percent: number }>();
+      for (const tag of markerLayout.value.tags) {
+        if (!lineMap.has(tag.percent)) lineMap.set(tag.percent, { percent: tag.percent, color: tag.color });
+      }
+      return Array.from(lineMap.values());
+    });
+
+    const renderLines = () =>
+      markerLines.value.length ? (
+        <div class='waterfall-lines'>
+          {markerLines.value.map(line => (
+            <span
+              key={line.percent}
+              style={{ left: `${line.percent}%`, '--marker-color': line.color }}
+              class={['marker-line', { 'is-end': line.percent >= 100 }]}
+            />
+          ))}
+        </div>
+      ) : null;
+
+    /** 单行阶段：左侧阶段名与耗时定宽，右侧轨道按百分比放色块 */
+    const renderRow = (row: IRumWaterfallRowVM) => (
+      <div
+        key={row.key}
+        class='waterfall-row'
+      >
+        <span
+          class='row-label'
+          {...hoverBindings(hoverInfoRef.value, row.hover)}
+        >
+          <span class='text'>{row.label}</span>
+        </span>
+        <span
+          class='row-duration'
+          v-overflow-tips
+        >
+          {row.durationText}
+        </span>
+        <div class='row-track'>
+          <span
+            style={{
+              left: `${row.startPercent}%`,
+              width: `${row.durationPercent}%`,
+              backgroundColor: row.color,
+            }}
+            class='row-block'
+          />
+        </div>
+      </div>
+    );
+
+    /** 组标题：居左文字 + 灰色横线，alias 为空时不渲染 */
+    const renderGroupTitle = (title: string) => (
+      <div class='waterfall-group-title'>
+        <span class='group-title-text'>{title}</span>
+        <span class='group-title-line' />
+      </div>
+    );
+
+    /** 连接复用说明：合并掉 DNS / TCP / TLS 后紧跟组内首行展示，组内无可展示行时单独占一行 */
+    const renderMergedTip = (group: IRumWaterfallGroupVM) =>
+      group.mergedNames?.length ? (
+        <div
+          key={`merged-tip_${group.key}`}
+          class='waterfall-merged-tip'
+        >
+          <span class='tip-line' />
+          <span class='tip-text'>{`${t('连接复用')}：`}</span>
+          <span class='tip-names'>
+            {group.mergedNames.map((name, index) => [
+              index > 0 && <span key={`、${name}`}>、</span>,
+              <span
+                key={`name_${name}`}
+                class='tip-name'
+              >
+                {name}
+              </span>,
+            ])}
+          </span>
+          <span class='tip-line' />
+        </div>
+      ) : null;
 
     const renderWaterfall = () => {
       const { data } = props;
-      const { columns, maxRowCount } = markerColumns.value;
       return (
         <div class='rum-waterfall-card'>
-          <div class='rum-waterfall-wrap'>
-            {columns.length ? (
-              <div
-                style={{ height: `${maxRowCount * MARKER_ROW_HEIGHT}px` }}
-                class='waterfall-markers'
-              >
-                <div class='waterfall-markers-wrap'>
-                  <div
-                    ref='markerColumns'
-                    class='marker-columns'
-                  >
-                    {columns.map(column => (
-                      <span
-                        key={column.percent}
-                        style={{ left: `${column.percent}%`, '--marker-color': column.color }}
-                        class='marker-column'
-                      >
-                        <div class='marker-line' />
-                        <div
-                          style={{ top: `${column.row * MARKER_ROW_HEIGHT}px` }}
-                          class={['marker-list', column.alignRight ? 'align-right' : 'align-left']}
-                        >
-                          {column.markers.map(marker => (
-                            <div
-                              key={marker.key}
-                              class='marker-item'
-                              {...hoverBindings(hoverInfoRef.value, marker.hover)}
-                            >
-                              <span class='marker-label'>{marker.label}</span>
-                              <span class='marker-duration'>{marker.valueText}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : null}
-            {data.ttfbBreakdown ? (
-              <div class='waterfall-ttfb-breakdown'>
-                {`${t('TTFB 分解（RUM 协议）')} · ${t('子项合计')} ${data.ttfbBreakdown.itemsTotalText} · ${t('与 TTFB 相差')} ${data.ttfbBreakdown.diffText}`}
-              </div>
-            ) : null}
-            {data.rows.map((row, index) => [
-              <div
-                key={row.key}
-                class='waterfall-row'
-              >
-                <span
-                  class='row-label'
-                  {...hoverBindings(hoverInfoRef.value, row.hover)}
-                >
-                  <span class='text'>{row.label}</span>
-                </span>
-                <span
-                  class='row-duration'
-                  v-overflow-tips
-                >
-                  {row.durationText}
-                </span>
-                <div class='row-track'>
-                  <span
-                    style={{
-                      left: `${row.startPercent}%`,
-                      width: `${row.durationPercent}%`,
-                      backgroundColor: row.color,
-                    }}
-                    class='row-block'
-                  />
-                </div>
-              </div>,
-              /** 合并说明紧跟在首行之后，对应「浏览器准备」与「等待 TTFB」之间的连接复用提示 */
-              index === 0 && data.mergedNames?.length ? (
+          {renderTags()}
+          <div class='waterfall-body'>
+            {renderHead()}
+            <div class='rum-waterfall-wrap'>
+              {data.groups.map(group => (
                 <div
-                  key='merged-tip'
-                  class='waterfall-merged-tip'
+                  key={group.key}
+                  class='waterfall-group'
                 >
-                  <span class='tip-line' />
-                  <span class='tip-text'>{`${t('连接复用')}：`}</span>
-                  <span class='tip-names'>
-                    {data.mergedNames.map((name, index) => [
-                      index > 0 && <span key={`、${name}`}>、</span>,
-                      <span
-                        key={`name_${name}`}
-                        class='tip-name'
-                      >
-                        {name}
-                      </span>,
-                    ])}
-                  </span>
-                  <span class='tip-line' />
+                  {group.alias ? renderGroupTitle(group.alias) : null}
+                  {group.rows.length
+                    ? group.rows.map((row, index) => [
+                        renderRow(row),
+                        /** 连接复用说明紧跟在组内首行之后，对应被合并的阶段原先的位置 */
+                        index === 0 ? renderMergedTip(group) : null,
+                      ])
+                    : /** 组内阶段全被合并时不剩可见行，说明仍需展示，否则整段丢失只剩空组 */
+                      renderMergedTip(group)}
                 </div>
-              ) : null,
-            ])}
+              ))}
+            </div>
+            {renderLines()}
           </div>
 
           {data.milestones?.length > 0 && (
@@ -248,7 +414,8 @@ export default defineComponent({
                     class='milestone-tag'
                     {...hoverBindings(hoverInfoRef.value, item.hover)}
                   >
-                    {`${item.name} ${item.value}`}
+                    <span class='milestone-tag-label'>{item.name}</span>
+                    <span class='milestone-tag-value'>{item.value}</span>
                   </div>
                 ))}
               </div>
@@ -262,28 +429,25 @@ export default defineComponent({
       const { data } = props;
       if (!data?.rows?.length) return null;
       return (
-        <div
-          class={[
-            'waterfall-chart',
-            { 'complex-behavior': data.behavior === 'complex', 'has-marker': data.markers.length > 0 },
-          ]}
-        >
-          {data.behavior === 'complex' ? (
+        <div class={['waterfall-chart', isComplex.value ? 'complex-behavior' : 'not-complex']}>
+          {isComplex.value ? (
             <div class='complex-behavior-wrap'>
-              <div class='complex-behavior-header'>
-                <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
-                <div class='waterfall-chart-status'>
-                  {Object.entries(RATING_META).map(([key, meta]) => (
-                    <div
-                      key={key}
-                      style={{ '--status-color': meta.color }}
-                      class='waterfall-chart-status-item'
-                    >
-                      {meta.alias}
-                    </div>
-                  ))}
+              {props.showTitle ? (
+                <div class='complex-behavior-header'>
+                  <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
+                  <div class='waterfall-chart-status'>
+                    {Object.entries(RATING_META).map(([key, meta]) => (
+                      <div
+                        key={key}
+                        style={{ '--status-color': meta.color }}
+                        class='waterfall-chart-status-item'
+                      >
+                        {meta.alias}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : null}
               {renderWaterfall()}
             </div>
           ) : (

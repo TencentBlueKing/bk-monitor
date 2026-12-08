@@ -30,8 +30,12 @@ import {
   toFixedUnit,
 } from 'monitor-ui/monitor-echarts/valueFormats/valueFormats';
 
+import { formatDuration } from '../../../components/trace-view/utils/date';
+
 /** 带单位数值统一保留的小数位数 */
 const UNIT_VALUE_DECIMALS = 2;
+
+const DURATION_FORMAT_UNITS = new Set(['d', 'h', 'm', 'ms', 's', 'us', 'μs']);
 
 /**
  * 后端 field_unit 到量纲表单位 id 的别名映射。
@@ -94,12 +98,21 @@ export const formatUnitValueParts = (value: unknown, unit: string): { suffix: st
 };
 
 /**
- * @description 带单位数值的单位自适应展示，量纲换算与 explore-chart（use-echarts）共用 getValueFormat
+ * @description 带单位数值的自适应展示，支持的时间单位统一使用 Trace 的时长格式
  * @param {unknown} value 原始值
  * @param {string} unit 原始值单位（字段的 field_unit，如 us / ms / bytes / GiB）
- * @returns {string} 自适应单位后的展示文本，如 1234 ms → '1.23 s'、1048576 bytes → '1 MiB'
+ * @returns {string} 自适应单位后的展示文本，如 90000 ms → '1m 30s'、1048576 bytes → '1 MiB'
  */
 export const formatUnitValue = (value: unknown, unit: string): string => {
+  if (value === null || value === undefined || value === '') return '';
+  const normalizedUnit = unit.toLowerCase();
+  const durationUnit = normalizedUnit === 'µs' ? 'us' : normalizedUnit;
+  if (DURATION_FORMAT_UNITS.has(durationUnit)) {
+    const duration = Number(value);
+    if (!Number.isFinite(duration)) return String(value);
+    const text = formatDuration(Math.abs(duration), '', UNIT_VALUE_DECIMALS, durationUnit);
+    return duration < 0 ? `-${text}` : text;
+  }
   const { text, suffix } = formatUnitValueParts(value, unit);
   return `${text}${suffix}`;
 };

@@ -17,6 +17,13 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
+from api.unify_query.query_user import (
+    QUERY_USERNAME_HEADER,
+    get_backend_query_username,
+    get_query_username,
+    in_backend_query_batch,
+    strip_query_user_on_redirect,
+)
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -119,6 +126,11 @@ class UnifyQueryAPIResource(Resource):
             except ValueError:
                 pass
 
+        resource_tenant_id = bk_tenant_id
+        if params.get("bk_tenant_id") and space_uid and settings.ENABLE_MULTI_TENANT_MODE:
+            # 同时指定空间和租户时，仅在空间属于该租户时传递执行账号。
+            if getattr(space, "bk_tenant_id", None) != bk_tenant_id:
+                resource_tenant_id = None
         # 如果租户ID不存在，则使用请求的租户ID
         if not bk_tenant_id:
             bk_tenant_id = get_request_tenant_id(peaceful=True)
@@ -130,22 +142,45 @@ class UnifyQueryAPIResource(Resource):
         )
         url = urljoin(get_unify_query_url(space_uid), request_path.format(**params))
 
-        # 记录查询来源
-        source = "backend"
-        if username:
-            source = f"username:{username}"
-        elif getattr(local, "strategy_id", None):
-            source = f"strategy:{local.strategy_id}"
-
-        requests_params = {"method": self.method, "url": url, "headers": {"Bk-Query-Source": source}}
+        headers = {}
+        requests_params = {"method": self.method, "url": url, "headers": headers}
         if space_uid is None or is_global:
             # 跨业务查询
-            requests_params["headers"]["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
+            headers["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
         elif space_uid:
-            requests_params["headers"]["X-Bk-Scope-Space-Uid"] = space_uid
+            headers["X-Bk-Scope-Space-Uid"] = space_uid
+
+        # 查询来源与执行账号独立。后台取数由任务上下文开启。
+        query_tenant_id = params.pop("_query_tenant_id", None)
+        headers["Bk-Query-Source"] = "backend"
+        query_username = None
+        if username:
+            headers["Bk-Query-Source"] = f"username:{username}"
+        elif getattr(local, "strategy_id", None):
+            headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
+            if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
+                query_username = get_query_username(resource_tenant_id)
+        elif in_backend_query_batch():
+            # 跨业务统计按租户取数，既有租户头和实际空间归属优先。
+            if query_tenant_id:
+                if bk_tenant_id and query_tenant_id != bk_tenant_id:
+                    resource_tenant_id = None
+                elif (
+                    space
+                    and settings.ENABLE_MULTI_TENANT_MODE
+                    and getattr(space, "bk_tenant_id", None) != query_tenant_id
+                ):
+                    resource_tenant_id = None
+                elif space_uid is None or space_uid == bk_biz_id_to_space_uid(0):
+                    bk_tenant_id = resource_tenant_id = query_tenant_id
+            if resource_tenant_id:
+                query_username = get_backend_query_username(resource_tenant_id)
 
         if bk_tenant_id:
-            requests_params["headers"]["X-Bk-Tenant-Id"] = bk_tenant_id
+            headers["X-Bk-Tenant-Id"] = bk_tenant_id
+        if query_username:
+            headers[QUERY_USERNAME_HEADER] = query_username
+            requests_params["hooks"] = {"response": strip_query_user_on_redirect}
 
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
@@ -192,6 +227,13 @@ class QueryDataResource(UnifyQueryAPIResource):
 
     method = "POST"
     path = "/query/ts"
+
+    def validate_request_data(self, request_data):
+        params = super().validate_request_data(request_data)
+        # 仅在后台批次保留内部查询对象的租户，避免把它写入 TS 请求正文。
+        if in_backend_query_batch() and request_data.get("bk_tenant_id"):
+            params["_query_tenant_id"] = request_data["bk_tenant_id"]
+        return params
 
     class RequestSerializer(serializers.Serializer):
         query_list = serializers.ListField()

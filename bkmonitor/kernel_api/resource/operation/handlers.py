@@ -305,9 +305,9 @@ def custom_event_biz_count(bk_biz_id: int, end_time: int | None = None):
 
 def noise_reduction_ratio_1d(bk_biz_id: int, end_time: int | None = None):
     """降噪比(1d)：1 - 告警数 / 事件数。"""
-    from bkmonitor.utils.user import set_local_username
+    from bkmonitor.utils.user import set_local_username, single_tenant_backend_username
 
-    set_local_username(settings.COMMON_USERNAME)
+    set_local_username(single_tenant_backend_username(settings.COMMON_USERNAME))
     details = resource.home.statistics(page=0, days=1)["details"]
     event_total = sum(a["event"].get("count", 0) for a in details)
     if not event_total:

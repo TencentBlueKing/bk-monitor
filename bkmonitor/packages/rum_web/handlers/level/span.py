@@ -21,7 +21,7 @@ from rum_web.handlers.level.base import BaseRumLevelHandler
 from rum_web.handlers.query.span import SpanQuery
 from rum_web.handlers.builder.timeline import build as build_timeline
 from rum_web.handlers.builder.timeline import summary as build_timeline_summary
-from rum_web.handlers.builder.utils import get_safe_number
+from rum_web.handlers.builder.utils import get_safe_number, view_start_time
 
 
 class SpanLevelHandler(BaseRumLevelHandler):
@@ -100,20 +100,17 @@ class SpanLevelHandler(BaseRumLevelHandler):
         return timeline
 
     @staticmethod
-    def _view_time_range(spans: list[dict[str, Any]]) -> tuple[int | None, int | None]:
-        """开始取最早导航时间（ms → us），结束取结束快照的最晚退出时间。"""
-        start_times: list[int | float] = []
-        end_times: list[int | float] = []
-        for span in spans:
-            view = flatten_dict_data(span)
-            if view.get("attributes.span_type") != RumSpanType.VIEW.value:
-                continue
-            if (started_at := get_safe_number(view.get("attributes.view.started_at"), None)) is not None:
-                start_times.append(started_at)
-            if view.get("attributes.view.phase") == ViewPhase.END.value:
-                if (end_time := get_safe_number(view.get("end_time"), None)) is not None:
-                    end_times.append(end_time)
-        return (
-            int(min(start_times) * 1000) if start_times else None,
-            int(max(end_times)) if end_times else None,
+    def _view_time_range(spans: list[dict[str, Any]]) -> tuple[int | float | None, int | float | None]:
+        """开始取最早 View 快照的起点，结束取 end 快照的最晚终点。"""
+        views = [
+            view
+            for span in spans
+            if (view := flatten_dict_data(span)).get("attributes.span_type") == RumSpanType.VIEW.value
+        ]
+        end_times = (
+            end
+            for view in views
+            if view.get("attributes.view.phase") == ViewPhase.END.value
+            and (end := get_safe_number(view.get("end_time"), None)) is not None
         )
+        return view_start_time(views), max(end_times, default=None)

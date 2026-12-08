@@ -33,14 +33,16 @@ from apps.exceptions import ApiResultError, ValidationError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.log_databus.constants import (
     BKDATA_ES_TYPE_MAP,
+    DEFAULT_ES_INDEX_IGNORE_ABOVE,
     DORIS_CLUSTER_TYPE,
     FIELD_TEMPLATE,
+    MIN_FLATTENED_SUPPORT_VERSION,
+    MIN_INDEX_IGNORE_ABOVE_SUPPORT_VERSION,
     PARSE_FAILURE_FIELD,
+    STORAGE_CLUSTER_TYPE,
     V4_RESERVED_FIELD_NAMES,
     EtlConfig,
     MetadataTypeEnum,
-    MIN_FLATTENED_SUPPORT_VERSION,
-    STORAGE_CLUSTER_TYPE,
 )
 from apps.log_databus.exceptions import (
     ClusteringSourceTimeMismatch,
@@ -1381,6 +1383,8 @@ class EtlStorage:
         labels: dict = None,
         storage_cluster_type=STORAGE_CLUSTER_TYPE,
         resave_v4_source=None,
+        *,
+        sync_result_table=False,
     ):
         """
         创建或更新结果表
@@ -1480,6 +1484,13 @@ class EtlStorage:
             and "codec" not in index_settings.get("index", {})
         ):
             index_settings.setdefault("index.codec", "best_compression")
+        # ES 8.16+ 支持索引级 index.mapping.ignore_above，避免超长 keyword/flattened 在 DocumentParser 阶段整条拒写丢数。
+        if (
+            storage_cluster_type == STORAGE_CLUSTER_TYPE
+            and not is_version_less_than(es_version, MIN_INDEX_IGNORE_ABOVE_SUPPORT_VERSION)
+            and not self._has_index_mapping_ignore_above(index_settings)
+        ):
+            index_settings.setdefault("index.mapping.ignore_above", DEFAULT_ES_INDEX_IGNORE_ABOVE)
         if total_shards_per_node is not None and total_shards_per_node > 0:
             index_settings.update({"index.routing.allocation.total_shards_per_node": total_shards_per_node})
         params["default_storage_config"]["index_settings"].update(index_settings)
@@ -1619,7 +1630,10 @@ class EtlStorage:
             from apps.log_databus.tasks.collector import modify_result_table, modify_result_table_sync
 
             if resave_v4_source is None:
-                modify_result_table.delay(params)
+                if sync_result_table:
+                    modify_result_table_sync(params)
+                else:
+                    modify_result_table.delay(params)
             else:
                 params["clustering_source"] = {
                     "data_id": instance.bk_data_id,
@@ -1971,6 +1985,26 @@ class EtlStorage:
             },
         }
         bkdata_json_config["extract"]["next"]["next"].append(path_config)
+
+    @staticmethod
+    def _has_index_mapping_ignore_above(index_settings: dict) -> bool:
+        """检查 index_settings 是否已通过任意 ES 写法显式配置 ignore_above"""
+        if "index.mapping.ignore_above" in index_settings or "mapping.ignore_above" in index_settings:
+            return True
+        index_mapping = index_settings.get("index.mapping")
+        if isinstance(index_mapping, dict) and "ignore_above" in index_mapping:
+            return True
+        mapping = index_settings.get("mapping")
+        if isinstance(mapping, dict) and "ignore_above" in mapping:
+            return True
+        index_cfg = index_settings.get("index")
+        if isinstance(index_cfg, dict):
+            if "mapping.ignore_above" in index_cfg:
+                return True
+            nested_mapping = index_cfg.get("mapping")
+            if isinstance(nested_mapping, dict) and "ignore_above" in nested_mapping:
+                return True
+        return False
 
     @classmethod
     def _deal_hot_warm_config(cls, allocation_min_days: int, hot_warm_config: dict, params: dict) -> dict:

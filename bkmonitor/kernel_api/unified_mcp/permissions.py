@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -272,6 +273,20 @@ def _validate_native_target(tool, spec, bk_biz_id, context):
         ensure_active_profiling_target_belongs_to_biz(target_kind, bk_biz_id, context)
 
 
+_STRICT_INT_RE = re.compile(r"^-?[0-9]+$")
+
+
+def _parse_strict_biz_id(value) -> int:
+    """严格解析整数业务 ID，拒绝 bool、浮点、带小数点或非 ASCII 数字符号的字符串。"""
+    if isinstance(value, bool):
+        raise ValidationError({"bk_biz_id": "A valid integer is required."})
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and _STRICT_INT_RE.fullmatch(value.strip()):
+        return int(value.strip())
+    raise ValidationError({"bk_biz_id": "A valid integer is required."})
+
+
 def _principal(request, bk_biz_id=None):
     """验证网关用户、JWT、租户及业务空间属于同一身份边界。"""
     user = getattr(request, "user", None)
@@ -292,6 +307,7 @@ def _principal(request, bk_biz_id=None):
         if request.META.get("HTTP_X_BK_TENANT_ID") != user.tenant_id:
             raise PermissionDenied("MCP tenant does not match the authenticated user.")
     if bk_biz_id is not None:
+        bk_biz_id = _parse_strict_biz_id(bk_biz_id)
         from bkmonitor.utils.tenant import is_biz_in_tenant
         from bkm_space.utils import bk_biz_id_to_space_uid
 
@@ -427,6 +443,50 @@ def _log_resource(spec, bk_biz_id, item):
     )
 
 
+def ensure_monitor_business_permission(request, bk_biz_id: int, action_ids) -> str:
+    """校验当前网关用户对目标业务是否具备任一指定监控动作权限（严格关闭 skip_check）。"""
+    user = _principal(request, bk_biz_id)
+    monitor = _monitor_permission(user)
+    business_resource = _business_resource(bk_biz_id)
+    for action_id in action_ids:
+        query = monitor.make_request(action_id, [business_resource])
+        if _iam_allowed(monitor.iam_client, query):
+            return action_id
+    raise PermissionDenied(f"Permission denied for actions {list(action_ids)} on business {bk_biz_id}.")
+
+
+def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, *, allow_legacy_log_mcp: bool = True):
+    """校验日志索引集在当前业务目录唯一可见，并按归属空间核验日志查询权限。"""
+    user = _principal(request, bk_biz_id)
+    spec = {
+        "system_id": "bk_log_search",
+        "action_id": "search_log_v2",
+        "resource_type": "indices",
+        "resource_arg": "index_set_id",
+    }
+    log_item = _visible_log_index_set(spec, user, bk_biz_id, {"index_set_id": index_set_id})
+    # 先校验索引集类型与归属空间一致性，防止关联空间或平台/分组索引集借助请求业务提前放行。
+    native_resource = _log_resource(spec, bk_biz_id, log_item)
+    owner_biz_id = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
+    if owner_biz_id != int(bk_biz_id):
+        _principal(request, owner_biz_id)
+    if allow_legacy_log_mcp:
+        monitor = _monitor_permission(user)
+        legacy_query = monitor.make_request("using_log_mcp", [_business_resource(owner_biz_id)])
+        if _iam_allowed(monitor.iam_client, legacy_query):
+            return log_item
+    native_query = Request(
+        spec["system_id"],
+        Subject("user", user.username),
+        Action(spec["action_id"]),
+        [native_resource],
+        None,
+    )
+    if _iam_allowed(_log_iam(user), native_query):
+        return log_item
+    raise PermissionDenied(f"Permission denied for log index set {index_set_id} on space {owner_biz_id}.")
+
+
 def _apply_guide(client, spec, resource, request):
     """为真实缺失权限生成申请信息；生成失败不改变拒绝结果。"""
     application = Application(
@@ -495,7 +555,7 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide):
     if not spec:
         raise ImproperlyConfigured("Tool is not enabled for MCP-first permissions")
     if bk_biz_id is not None:
-        bk_biz_id = serializers.IntegerField().run_validation(bk_biz_id)
+        bk_biz_id = _parse_strict_biz_id(bk_biz_id)
         if not bk_biz_id or (tool.category == "alert" and bk_biz_id == -1):
             raise ValidationError(
                 {"bk_biz_id": "A concrete business is required; all-business sentinels are not allowed."}
@@ -728,7 +788,7 @@ def _execute_native_tool(tool, tool_args, request):
     if state["state"] != "granted":
         # 权限状态是保留 bool/null 的结构化数据，不是 ValidationError 消息树。
         raise MCPPermissionDenied(state)
-    request.biz_id = int(args["bk_biz_id"])
+    request.biz_id = _parse_strict_biz_id(args["bk_biz_id"])
     request.skip_check = False
     from kernel_api.unified_mcp.dispatcher import dispatch_tool
 

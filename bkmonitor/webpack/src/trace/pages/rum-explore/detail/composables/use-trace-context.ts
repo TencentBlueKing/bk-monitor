@@ -26,9 +26,6 @@
 import { computed, shallowRef, unref, watch } from 'vue';
 import type { MaybeRef } from 'vue';
 
-import dayjs from 'dayjs';
-import { useI18n } from 'vue-i18n';
-
 import { useVisibleTraceLinks } from '../../composables/use-visible-trace-links';
 import { formatUnitValue } from '../../utils';
 import { RumTimelineFilterCategoryEnum, RumTimelineSortEnum, TIMELINE_REQUEST_RESOURCE_TYPES } from '../constants';
@@ -50,9 +47,6 @@ const SLOW_NODE_THRESHOLD_US = 500 * 1000;
 
 /** 折叠中间 View 时首尾各自保留的卡片数 */
 const COLLAPSE_EDGE_VIEW_COUNT = 2;
-
-/** 星期文案，时间轴开始横幅使用，按 dayjs 的 day() 索引取值 */
-const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /** 类别筛选谓词，口径同 timeline 接口协议 2.12.3 */
 const CATEGORY_PREDICATES: Record<
@@ -107,7 +101,7 @@ interface IUseTraceContextOptions {
  *
  * 会话时间轴与链路上下文共用同一套产出：按 session_id 查询返回多个顶层 View（每个 View 一张卡片），
  * 按 view_id 查询只返回当前 View，差异只在传入的维度与 scope。
- * 同一维度下切换 Span 不重复请求，只重新定位高亮与折叠锚点；筛选生效时丢弃未命中的 View 卡片，
+ * 同一维度下切换 Span 不重复请求，只重新定位高亮与默认展开的祖先节点；筛选生效时丢弃未命中的 View 卡片，
  * 并平铺展示命中项、自动展开其祖先。关联 Trace 在行进入视口后按批检索。
  * @param {IUseTraceContextOptions} options 查询维度、应用和时间轴的显示上下文
  * @returns 时间轴卡片、筛选状态及交互方法
@@ -122,13 +116,10 @@ export function useTraceContext({
   scope,
   scrollRoot,
 }: IUseTraceContextOptions) {
-  const { t } = useI18n();
-
   const timeline = shallowRef<IRumTimelineResponse | null>(null);
   const loading = shallowRef(false);
   /** 接口失败，与「无数据」区分展示 */
   const error = shallowRef(false);
-  const expandedFolds = shallowRef(new Set<string>());
   const expandedNodes = shallowRef(new Set<string>());
   /** 快捷筛选：Span 名称关键字与类别，均为前端过滤 */
   const filterKeyword = shallowRef('');
@@ -175,7 +166,6 @@ export function useTraceContext({
       const key = `${app}|${dim}`;
       if (key === fetchedKey) return;
       fetchedKey = key;
-      expandedFolds.value = new Set();
       expandedNodes.value = new Set();
       if (!dim) {
         requestId++;
@@ -247,21 +237,6 @@ export function useTraceContext({
     return Number.isFinite(startedAt) ? startedAt : 0;
   }
 
-  /** View 开始时间的展示值，HH:mm，用于卡片左侧时间轴；缺失时为空串 */
-  function getViewTimeText(spanId: string) {
-    const startTime = recordMap.value.get(spanId)?.origin_data?.start_time;
-    if (startTime === null || startTime === undefined || !Number.isFinite(Number(startTime))) return '';
-    return dayjs.tz(Number(startTime) / 1000).format('HH:mm');
-  }
-
-  /** 时间轴开始日期（如 8月3日 周一），用于首尾横幅的开始标记；接口未返回开始时间时为空 */
-  const beginDateText = computed(() => {
-    const startTime = timeline.value?.start_time;
-    if (startTime === null || startTime === undefined) return '';
-    const startDate = dayjs.tz(startTime);
-    return t('{0}月{1}日 {2}', [startDate.month() + 1, startDate.date(), t(WEEKDAY_LABELS[startDate.day()])]);
-  });
-
   /** 时间轴总耗时（毫秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
   const duration = computed(() => {
     const rawDuration = timeline.value?.duration;
@@ -278,12 +253,6 @@ export function useTraceContext({
 
   const durationText = computed(() => (duration.value ? formatUnitValue(duration.value, 'ms') : ''));
 
-  /** 时间轴总时长：仅 status 为 ended 时展示结束横幅，active / expired 也会返回观测截止时间 */
-  const endDurationText = computed(() => {
-    if (timeline.value?.status !== 'ended') return '';
-    return durationText.value;
-  });
-
   /** 按 View 开始时间排列顶层 View 卡片，View 内部的 Span 行顺序不受影响 */
   const views = computed(() => {
     const direction = sortOrder.value === RumTimelineSortEnum.ASC ? 1 : -1;
@@ -296,15 +265,11 @@ export function useTraceContext({
   const cards = computed<IRumTimelineCardVM[]>(() =>
     views.value.map(({ node, children }) => ({
       key: node.span_id,
-      timeText: getViewTimeText(node.span_id),
       view: buildViewVM(node, recordMap.value, currentSpan.value, formatField),
       items: buildTimelineItems(children, {
         recordMap: recordMap.value,
         currentSpanId: currentSpan.value,
-        currentPath: new Set(currentPath.value),
-        expandedFolds: expandedFolds.value,
         expandedNodes: expandedNodes.value,
-        showAll: hasFilter.value,
         traceInfoMap: traceInfoMap.value,
       }),
     }))
@@ -330,11 +295,10 @@ export function useTraceContext({
     collapseMiddleView.value = false;
   };
 
-  /** 数据或当前 Span 变化时重置展开状态：折叠段全部收起，只展开当前 Span 的祖先节点 */
+  /** 数据或当前 Span 变化时重置展开状态：只展开当前 Span 的祖先节点 */
   watch(
     currentPath,
     path => {
-      expandedFolds.value = new Set();
       expandedNodes.value = new Set(path.slice(0, -1));
     },
     { immediate: true }
@@ -343,7 +307,6 @@ export function useTraceContext({
   /** 筛选生效时默认展开命中项的祖先，保证命中可见，之后仍可手动收起；筛选取消时恢复默认展开状态 */
   watch([hasFilter, visibleViews], ([filterActive, currentViews]) => {
     if (!filterActive) {
-      expandedFolds.value = new Set();
       expandedNodes.value = new Set(currentPath.value.slice(0, -1));
       return;
     }
@@ -359,11 +322,6 @@ export function useTraceContext({
     for (const view of currentViews) collectExpandable(view.children);
     expandedNodes.value = next;
   });
-
-  /** 展开一段折叠的 Span */
-  const handleExpandFold = (key: string) => {
-    expandedFolds.value = new Set(expandedFolds.value).add(key);
-  };
 
   /** 切换节点子级的展开 / 收起 */
   const handleToggleNode = (spanId: string) => {
@@ -387,9 +345,6 @@ export function useTraceContext({
     sortOrder,
     collapseMiddleView,
     durationText,
-    beginDateText,
-    endDurationText,
-    handleExpandFold,
     handleExpandHiddenViews,
     handleToggleNode,
     /** DOM 更新后同步当前时间轴滚动容器中的 Trace 行标记。 */

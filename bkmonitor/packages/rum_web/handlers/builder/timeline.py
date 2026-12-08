@@ -18,7 +18,7 @@ from semconv.rum.constants import RumSpanType
 
 from rum_web.handlers.builder.span import build as build_span
 from rum_web.handlers.builder.span.session import session_time_range
-from rum_web.handlers.builder.utils import get_action_ids, get_safe_number
+from rum_web.handlers.builder.utils import get_action_ids, get_safe_number, view_start_time
 
 
 MAX_DURATION_US = 4 * 60 * 60 * 1_000_000
@@ -128,15 +128,7 @@ def _version(item: _Span) -> int | float:
 
 
 def _started_at(group: ViewGroup) -> int | float:
-    """取最早有效导航时间，无有效值时使用 0。"""
-    return min(
-        (
-            started_at
-            for item in group.snapshots
-            if (started_at := get_safe_number(item.flatten_data.get("attributes.view.started_at"), None)) is not None
-        ),
-        default=0,
-    )
+    return view_start_time(item.flatten_data for item in group.snapshots) or 0
 
 
 def build(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:

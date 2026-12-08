@@ -37,7 +37,7 @@ def request_user_api(
     # 构建请求头
     auth_params = {"bk_app_code": config.blueking.app_code, "bk_app_secret": config.blueking.app_secret}
     if username or use_implicit_user_auth:
-        auth_params["bk_username"] = username or "admin"
+        auth_params["bk_username"] = username or single_tenant_backend_username("admin")
     headers = {
         "Content-Type": "application/json",
         "X-Bk-Tenant-Id": bk_tenant_id,
@@ -89,7 +89,7 @@ def list_tenant() -> list[dict[str, Any]]:
     if not get_config().blueking.enable_multi_tenancy:
         return [{"id": "system", "name": "Blueking", "status": "enabled"}]
 
-    return request_user_api(bk_tenant_id=DEFAULT_TENANT_ID, method="GET", path="api/v3/open/tenants/", username="admin")
+    return request_user_api(bk_tenant_id=DEFAULT_TENANT_ID, method="GET", path="api/v3/open/tenants/")
 
 
 def list_tenant_variables(bk_tenant_id: str) -> list[dict[str, Any]]:
@@ -100,7 +100,6 @@ def list_tenant_variables(bk_tenant_id: str) -> list[dict[str, Any]]:
         method="GET",
         path="/api/v3/open/tenant/common-variables/",
         params={"bk_tenant_id": bk_tenant_id},
-        username="admin",
     )
 
 
@@ -187,7 +186,6 @@ def get_user_display_info(bk_tenant_id: str, bk_username: str) -> dict[str, str]
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path="api/v3/open/tenant/virtual-users/-/lookup/",
-        username="admin",
         params={"bk_usernames": bk_username},
     )
     return {"bk_username": result["data"][0]["bk_username"], "display_name": result["data"][0]["display_name"]}
@@ -218,7 +216,6 @@ def list_tenant_users(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path="api/v3/open/tenant/users/",
-        username="admin",
         params={"page": page, "page_size": page_size},
     )
 
@@ -247,7 +244,6 @@ def list_department(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path="api/v3/open/tenant/departments/",
-        username="admin",
         params={"page": page, "page_size": page_size},
     )
 
@@ -280,7 +276,6 @@ def list_department_descendant(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path=f"/api/v3/open/tenant/departments/{department_id}/descendants/",
-        username="admin",
         params={"page": page, "page_size": page_size, "max_level": max_level},
     )
 
@@ -314,7 +309,6 @@ def list_department_user(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path=f"/api/v3/open/tenant/departments/{department_id}/users/",
-        username="admin",
         params={"page": page, "page_size": page_size},
     )
 
@@ -346,7 +340,6 @@ def list_user_department(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path=f"/api/v3/open/tenant/users/{bk_username}/departments/",
-        username="admin",
         params={"with_ancestors": with_ancestors},
     )
 
@@ -374,7 +367,7 @@ def batch_query_user_sensitive_info(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path="api/v3/open/tenant/users/-/sensitive-infos/",
-        username=username or "admin",
+        username=username,
         params={"bk_usernames": ",".join(bk_usernames)},
     )
 
@@ -402,7 +395,7 @@ def list_departments(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path="api/v3/open/tenant/departments/",
-        username=username or "admin",
+        username=username,
         params={"page": page, "page_size": page_size},
     )
 
@@ -436,7 +429,7 @@ def batch_lookup_departments(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path="api/v3/open/tenant/departments/-/lookup/",
-        username=username or "admin",
+        username=username,
         params=params,
     )
 
@@ -468,7 +461,7 @@ def list_department_users(
         bk_tenant_id=bk_tenant_id,
         method="GET",
         path=f"api/v3/open/tenant/departments/{department_id}/users/",
-        username=username or "admin",
+        username=username,
         params={"page": page, "page_size": page_size},
     )
 
@@ -509,7 +502,6 @@ def get_user_info(bk_tenant_id: str, bk_username: str) -> dict[str, Any]:
             bk_tenant_id=bk_tenant_id,
             method="GET",
             path="api/v3/open/tenant/users/-/lookup/",
-            username="admin",
             params={"lookup_field": "bk_username", "lookups": bk_username},
         )
         if basic_result.get("data"):
@@ -523,7 +515,6 @@ def get_user_info(bk_tenant_id: str, bk_username: str) -> dict[str, Any]:
             bk_tenant_id=bk_tenant_id,
             method="GET",
             path="api/v3/open/tenant/users/-/sensitive-infos/",
-            username="admin",
             params={"bk_usernames": bk_username},
         )
         if sensitive_result.get("data"):

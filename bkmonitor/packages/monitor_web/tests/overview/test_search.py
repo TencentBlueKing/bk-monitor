@@ -897,90 +897,56 @@ def test_search_view_batch_streams_per_trace_top_k_and_checks_shared_app_once(
     [(True, False), (False, False), (False, True)],
 )
 @pytest.mark.parametrize("trace_count", [1, 20])
-def test_precalc_batch_keeps_independent_limits_and_reuses_application_lookup(
+def test_precalc_reads_each_table_once_and_reuses_application_lookup(
     use_unify_query: bool, format_es_response: bool, trace_count: int
 ) -> None:
     trace_ids = [TRACE_ID, *[f"{index:032x}" for index in range(1, trace_count)]]
-    apps = [_app(index) for index in range(1, 9)]
-    documents = [{"trace_id": TRACE_ID, "biz_id": "2", "app_name": app.app_name} for app in apps for _ in range(30)] + [
-        {"trace_id": trace_id, "biz_id": "2", "app_name": apps[0].app_name} for trace_id in trace_ids[1:]
-    ]
     tables = ["precalc_table_a", "precalc_table_b"]
-    dimensions = ["biz_id", "app_name", "trace_id"]
+    apps = [_app(1), _app(2)]
+    columns = {"biz_id", "app_name", "trace_id"}
     now = 1793779200
 
-    def _aggregate(spec: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
-        field, config = next(iter(spec.items()))
-        if "value_count" in config:
-            return {field: {"value": len(rows)}}
-        terms = config["terms"]
-        counts = Counter(row[terms["field"]] for row in rows)
-        return {
-            field: {
-                "buckets": [
-                    {
-                        "key": key,
-                        "doc_count": count,
-                        **_aggregate(config["aggregations"], [row for row in rows if row[terms["field"]] == key]),
-                    }
-                    for key, count in counts.most_common(terms["size"])
-                ]
-            }
-        }
+    def _read_rows(table_id: str, ids: list[str], limit: int) -> list[dict[str, Any]]:
+        assert ids == trace_ids
+        assert limit >= len(ids)
+        app = apps[tables.index(table_id)]
+        return [{"trace_id": trace_id, "biz_id": "2", "app_name": app.app_name} for trace_id in ids]
 
     def _query_es(connection: Any, table_id: str, query_body: dict[str, Any]) -> dict[str, Any]:
         assert table_id in tables
         assert query_body["bk_tenant_id"] == "tenant"
         assert query_body["use_full_index_names"] is True
-        assert query_body["size"] == 0
-        filters = query_body["query"]["bool"]["filter"]["bool"]["must"]
-        assert {"terms": {"trace_id": trace_ids}} in filters[0]["bool"]["must"]
+        assert "aggregations" not in query_body
+        assert set(query_body["_source"]) == columns
+        conditions = query_body["query"]["bool"]
+        filters = conditions["filter"]["bool"]["must"]
+        ids = filters[0]["bool"]["must"][0]["terms"]["trace_id"]
         time_field = PreCalculateSpecificField.MIN_START_TIME
         assert {"range": {time_field: {"gte": (now - 7 * 86400) * 1000000}}} in filters
         assert {"range": {time_field: {"lt": now * 1000000}}} in filters
-        response = {"aggregations": _aggregate(query_body["aggregations"], documents)}
+        assert "must" not in conditions
+        rows = _read_rows(table_id, ids, query_body["size"])
+        response = {"hits": {"total": len(rows), "hits": [{"_source": row} for row in rows]}}
         return ApiRenderer().format_field(response, level=-1) if format_es_response else response
 
     def _query_uq(**params: Any) -> dict[str, Any]:
         assert params["bk_tenant_id"] == "tenant"
         assert params["start_time"] == str(now - 7 * 86400)
         assert params["end_time"] == str(now)
-        assert len(params["query_list"]) == 1
-        query = params["query_list"][0]
+        (query,) = params["query_list"]
         assert query["table_id"] in tables
         assert query["time_field"] == PreCalculateSpecificField.MIN_START_TIME
-        assert query["dimensions"] == dimensions
-        assert query["function"] == [{"method": "count", "dimensions": dimensions}]
-        assert query["time_aggregation"] == {}
-        assert query["conditions"]["field_list"] == [{"field_name": "trace_id", "op": "eq", "value": trace_ids}]
-        assert query["limit"] == max(5, trace_count)
-        # 按 UQ ES 分桶规则回放：最后一个维度在最外层，各层分别应用 limit。
-        spec = {"count": {"value_count": {"field": "trace_id"}}}
-        for dimension in dimensions:
-            spec = {dimension: {"terms": {"field": dimension, "size": query["limit"]}, "aggregations": spec}}
-        grouped = _aggregate(spec, documents)
-        series = []
-        for trace_bucket in grouped["trace_id"]["buckets"]:
-            for app_bucket in trace_bucket["app_name"]["buckets"]:
-                for biz_bucket in app_bucket["biz_id"]["buckets"]:
-                    series.append(
-                        {
-                            "group_keys": dimensions,
-                            "group_values": [biz_bucket["key"], app_bucket["key"], trace_bucket["key"]],
-                            "columns": ["_value"],
-                            "types": ["double"],
-                            "values": [[biz_bucket["count"]["value"]]],
-                        }
-                    )
-        return {"series": series}
+        assert set(query["keep_columns"]) == columns
+        assert not query["dimensions"] and not query["function"] and not query["time_aggregation"]
+        (condition,) = query["conditions"]["field_list"]
+        assert (condition["field_name"], condition["op"]) == ("trace_id", "eq")
+        return {"list": _read_rows(query["table_id"], condition["value"], params["limit"])}
 
     with (
         override_settings(APM_UNIFY_QUERY_BLACK_BIZ_LIST=[] if use_unify_query else ["*"]),
         mock.patch("monitor_web.overview.search.time.time", return_value=now),
         mock.patch.object(TraceSearchItem, "_load_precalc_table_ids", return_value=tables),
-        mock.patch(
-            "bkmonitor.data_source.unify_query.query.api.unify_query.query_reference", side_effect=_query_uq
-        ) as uq,
+        mock.patch("bkmonitor.data_source.unify_query.query.api.unify_query.query_raw", side_effect=_query_uq) as uq,
         mock.patch(
             "bkmonitor.data_source.backends.elastic_search.connection.DatabaseConnection.execute",
             autospec=True,
@@ -1004,16 +970,12 @@ def test_precalc_batch_keeps_independent_limits_and_reuses_application_lookup(
             )
         )
 
-    assert uq.call_count == (2 if use_unify_query else 0)
-    assert es.call_count == (0 if use_unify_query else 2)
-    assert Counter(trace_id for trace_id, _ in hits) == {
-        trace_id: 10 if trace_id == TRACE_ID else 2 for trace_id in trace_ids
+    assert uq.call_count == (len(tables) if use_unify_query else 0)
+    assert es.call_count == (0 if use_unify_query else len(tables))
+    assert Counter((trace_id, app.application_id) for trace_id, app in hits) == {
+        (trace_id, app.application_id): 1 for trace_id in trace_ids for app in apps
     }
-    assert {(trace_id, app.application_id) for trace_id, app in hits} == {
-        *((TRACE_ID, app.application_id) for app in apps[:5]),
-        *((trace_id, apps[0].application_id) for trace_id in trace_ids[1:]),
-    }
-    assert application_filter.call_count == 5
+    assert application_filter.call_count == len(apps)
 
 
 def test_precalc_batch_queries_all_ids_on_healthy_table_when_another_table_is_slow() -> None:

@@ -524,7 +524,9 @@ export default defineComponent({
     function handleConditionChange(item: ConditionChangeEvent, isFromDimensionFilterPanel = false) {
       const { key, method: operator, value } = item;
       const isDuration = ['trace_duration', 'elapsed_time'].includes(key);
-      const matched = value.match(/^(-?\d+)-(-?\d+)$/);
+      const matched = value.match(/^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/);
+      /** 统计图表的区间条件（耗时 / 数值分布柱子都是 between） */
+      const isRangeCondition = (isDuration || operator === 'between') && matched;
       if (filterMode.value === EMode.ui) {
         const newWhere = mergeWhereList(
           where.value,
@@ -532,7 +534,7 @@ export default defineComponent({
             {
               key,
               operator,
-              value: isDuration && matched ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
+              value: isRangeCondition ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
             },
           ],
           isFromDimensionFilterPanel
@@ -545,9 +547,8 @@ export default defineComponent({
       if (operator === EMethod.eq) {
         endStr = `${key} : "${value || ''}"`;
       }
-      if (isDuration && matched) {
-        const [start, end] = value.split('-');
-        endStr = `${key} : [${start} TO ${end}]`;
+      if (isRangeCondition) {
+        endStr = `${key} : [${matched[1]} TO ${matched[2]}]`;
       }
       handleQueryStringChange(queryString.value ? `${queryString.value} AND ${endStr}` : `${endStr}`);
     }

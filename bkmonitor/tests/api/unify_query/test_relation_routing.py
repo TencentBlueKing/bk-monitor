@@ -2,8 +2,10 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import requests
 from django.conf import settings
 
 if not settings.configured:
@@ -12,6 +14,7 @@ if not settings.configured:
         ENABLE_MULTI_TENANT_MODE=True,
         RELATION_V1BETA3_BIZ_ID_WHITE_LIST=[],
         REST_FRAMEWORK={},
+        SECRET_KEY="example-secret",
         UNIFY_QUERY_ROUTING_RULES=[],
         UNIFY_QUERY_URL="http://unify-query/",
     )
@@ -152,9 +155,7 @@ def test_managed_query_changes_url_and_preserves_body_and_identity(
         module,
         "requests",
         SimpleNamespace(
-            request=lambda **kwargs: (
-                sent.update(kwargs) or SimpleNamespace(status_code=200, json=lambda: {"ok": True})
-            )
+            request=lambda **kwargs: sent.update(kwargs) or SimpleNamespace(status_code=200, json=lambda: {"ok": True})
         ),
     )
     params = {"space_uid": space_uid, "bk_tenant_id": "tenant-a", "query_list": [{"source_type": "pod"}]}
@@ -169,3 +170,107 @@ def test_managed_query_changes_url_and_preserves_body_and_identity(
     else:
         expected_headers["X-Bk-Scope-Space-Uid"] = space_uid
     assert sent["headers"] == expected_headers
+
+
+@pytest.mark.parametrize(
+    ("strategy_ids", "strategy_tenant", "space_tenant", "request_user", "resolved", "source", "expected_user"),
+    [
+        ("1", "tenant-a", "tenant-a", "", "uid-a", "strategy:1", "uid-a"),
+        ("1,2", "tenant-a", "tenant-a", "", "uid-a", "strategy:1,2", "uid-a"),
+        ("1", "tenant-a", "tenant-a", "", None, "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "", ValueError("lookup failed"), "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "", "bad\nvalue", "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "", " 用户", "strategy:1", None),
+        ("1", None, "tenant-a", "", "uid-a", "strategy:1", None),
+        ("1", "tenant-b", "tenant-a", "", "uid-b", "strategy:1", None),
+        ("1", "tenant-a", "tenant-b", "", "uid-a", "strategy:1", None),
+        ("1", "tenant-a", None, "", "uid-a", "strategy:1", None),
+        ("1", "tenant-a", "tenant-a", "viewer", "uid-a", "username:viewer", None),
+        (None, None, "tenant-a", "", "uid-a", "backend", None),
+    ],
+)
+@pytest.mark.parametrize("explicit_tenant", [False, True])
+@override_settings(APP_CODE="", SECRET_KEY="", ENABLE_MULTI_TENANT_MODE=True)
+def test_strategy_query_username(
+    monkeypatch,
+    strategy_ids,
+    strategy_tenant,
+    space_tenant,
+    request_user,
+    resolved,
+    source,
+    expected_user,
+    explicit_tenant,
+):
+    module = load_default_module(monkeypatch)
+    monkeypatch.setattr(module, "local", SimpleNamespace(strategy_id=strategy_ids, strategy_tenant_id=strategy_tenant))
+    request = SimpleNamespace(
+        user=SimpleNamespace(username=request_user),
+        headers={"X-Bk-Query-Username": "untrusted", "X-Bk-Query-Signature": "untrusted"},
+    )
+    monkeypatch.setattr(module, "get_request", lambda **kw: request)
+    space = SimpleNamespace(bk_biz_id=1, is_global=False, bk_tenant_id=space_tenant)
+    monkeypatch.setattr(module, "SpaceApi", SimpleNamespace(get_space_detail=lambda **kw: space))
+    monkeypatch.setattr(module, "space_uid_to_bk_tenant_id", lambda uid: space_tenant)
+    monkeypatch.setattr(module, "get_unify_query_url", lambda uid: "http://unify-query/")
+    lookup = Mock(side_effect=resolved) if isinstance(resolved, Exception) else Mock(return_value=resolved)
+    transport = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {"ok": True}))
+    monkeypatch.setitem(sys.modules, "bkmonitor.utils.user", SimpleNamespace(get_backend_username=lookup))
+    monkeypatch.setattr(module.requests, "request", transport)
+
+    params = {"space_uid": "bkcc__1", "query_list": []}
+    if explicit_tenant:
+        params["bk_tenant_id"] = "tenant-a"
+    assert module.QueryDataResource().perform_request(params.copy()) == {"ok": True}
+    transport.assert_called_once()
+    sent = transport.call_args.kwargs
+    assert sent["json"] == params
+    sent_tenant = "tenant-a" if explicit_tenant else space_tenant or "tenant-a"
+    expected_headers = {"Bk-Query-Source": source, "X-Bk-Tenant-Id": sent_tenant, "X-Bk-Scope-Space-Uid": "bkcc__1"}
+    if expected_user:
+        expected_headers["X-Bk-Query-Username"] = expected_user
+    assert sent["headers"] == expected_headers
+    if strategy_ids and space_tenant and strategy_tenant == space_tenant and not request_user:
+        lookup.assert_called_once_with(bk_tenant_id=space_tenant)
+    else:
+        lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("global_space", [False, True])
+@override_settings(APP_CODE="sample-app", ENABLE_MULTI_TENANT_MODE=True)
+def test_redirect_keeps_original_query_without_forwarding_username(monkeypatch, global_space):
+    module = load_default_module(monkeypatch)
+    monkeypatch.setattr(module, "local", SimpleNamespace(strategy_id="1", strategy_tenant_id="tenant-a"))
+    monkeypatch.setattr(module, "get_unify_query_url", lambda _: "https://source.example.test/")
+    monkeypatch.setattr(module, "get_query_username", lambda _: "uid-a")
+    sent = []
+
+    def send(adapter, request, **kwargs):
+        sent.append((request.url, request.headers.copy(), request.body))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = 307 if len(sent) == 1 else 200
+        response._content = b"{}"
+        response._content_consumed = True
+        if len(sent) == 1:
+            response.headers["Location"] = "https://target.example.test/query/ts"
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    params = {"bk_tenant_id": "tenant-a", "query_list": []}
+    if global_space:
+        params["space_uid"] = "bkci__global"
+        space = SimpleNamespace(is_global=True, bk_biz_id=1, bk_tenant_id="tenant-a")
+        monkeypatch.setattr(module, "SpaceApi", SimpleNamespace(get_space_detail=lambda **kw: space))
+    assert module.QueryDataResource().perform_request(params) == {}
+    first, second = sent
+    assert first[0] == "https://source.example.test/query/ts"
+    assert first[1]["X-Bk-Query-Username"] == "uid-a"
+    assert "X-Bk-Query-Signature" not in first[1]
+    if global_space:
+        assert first[1]["X-Bk-Scope-Skip-Space"] == "sample-app"
+    assert second[0] == "https://target.example.test/query/ts"
+    assert "X-Bk-Query-Username" not in second[1]
+    assert second[1]["Bk-Query-Source"] == "strategy:1"
+    assert first[2] == second[2]

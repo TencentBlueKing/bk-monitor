@@ -46,19 +46,14 @@ export default defineComponent({
     spanType: {
       type: String,
     },
-    /** 瀑布图是否展开：只控制 WaterfallChart 的显隐 */
+    /** 整张卡片是否展开：控制展开箭头方向，点击头部切换 */
     expanded: {
-      type: Boolean,
-      default: true,
-    },
-    /** 是否有瀑布图：无瀑布图时不展示展开收起按钮，点击头部也不切换 */
-    showToggle: {
       type: Boolean,
       default: true,
     },
   },
   emits: {
-    /** 点击右上角按钮，切换瀑布图展开 / 折叠 */
+    /** 点击头部，切换整张卡片的展开 / 折叠 */
     toggle: () => true,
     /** 点击「View 详情」，打开该 View 的详情抽屉 */
     viewClick: (_view: IRumTimelineViewVM) => true,
@@ -105,12 +100,11 @@ export default defineComponent({
 
       return (
         <div
-          class={{ 'timeline-view-header': true, 'is-collapsible': props.showToggle }}
-          onClick={() => {
-            if (props.showToggle) emit('toggle');
-          }}
+          class='timeline-view-header is-collapsible'
+          onClick={() => emit('toggle')}
         >
           <div class='view-title-row'>
+            <i class={['icon-monitor icon-mc-arrow-down view-expand-icon', { expand: props.expanded }]} />
             <span
               class='view-title'
               v-overflow-tips
@@ -121,7 +115,10 @@ export default defineComponent({
             {props.spanType !== 'view' && (
               <span
                 class='view-detail-link'
-                onClick={() => emit('viewClick', data)}
+                onClick={event => {
+                  event.stopPropagation();
+                  emit('viewClick', data);
+                }}
               >
                 <i class='icon-monitor icon-xiangqing1' />
                 {t('View 详情')}
@@ -141,11 +138,6 @@ export default defineComponent({
               metric,
             ])}
           </div>
-          {props.showToggle ? (
-            <div class='view-expand-btn'>
-              <i class={['icon-monitor icon-arrow-right-copy', { expand: props.expanded }]} />
-            </div>
-          ) : null}
           <div style='display: none'>
             <div ref='hoverInfo'>
               <HoverInfo data={hoverData.value} />

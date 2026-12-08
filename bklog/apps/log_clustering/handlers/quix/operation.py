@@ -376,14 +376,31 @@ class QuixClusteringOperationRunner:
 
     def _step_metadata_set(self) -> bool:
         clustering_config = self.runtime.pending_config or self.runtime.active_config
-        params = self.operation.get_request_payload(
-            "metadata_set",
-            lambda: self._clustering_config_params(
+
+        def build_payload():
+            params = self._clustering_config_params(
                 binding=build_binding(self.runtime, clustering_config, self.quix_config.get("max_message_bytes")),
-                runtime_cluster=self.quix_config["runtime_cluster"],
                 result_mode=clustering_config.get("result_mode", "update_original"),
-            ),
-        )
+            )
+            if (
+                self.operation.operation_type == ClusteringOperationTypeEnum.ENABLE.value
+                and self.operation.request_snapshot.get("prepare_source")
+            ):
+                source = TransferApi.get_log_clustering_status(
+                    self._metadata_params(source_data_id=self.runtime.bk_data_id)
+                )
+                if source.get("databus_placement") == "ordinary":
+                    runtime_cluster = self.quix_config.get("runtime_cluster")
+                    if not runtime_cluster:
+                        raise QuixClusteringConfigInvalidException(
+                            QuixClusteringConfigInvalidException.MESSAGE.format(
+                                detail="runtime_cluster is required to move the source Databus from an ordinary cluster"
+                            )
+                        )
+                    params["runtime_cluster"] = runtime_cluster
+            return params
+
+        params = self.operation.get_request_payload("metadata_set", build_payload)
         result = TransferApi.set_log_clustering_config(params.copy())
         self._save_runtime(sink=result["sink"])
         return True

@@ -194,10 +194,12 @@ export default defineComponent({
               )}
               <StatisticsInfo
                 chartData={this.chartData}
+                fieldName={this.localField}
                 loading={this.infoLoading}
                 mode={this.mode}
                 rangeText={this.rangeText}
                 statisticsInfo={this.statisticsInfo}
+                onConditionChange={this.handleConditionChange}
               />
               <div class='top-k-list-header'>
                 <TopKListHeader
