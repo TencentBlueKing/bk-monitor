@@ -23,6 +23,7 @@ from apm.models.datasource import (
     MetricDataSource,
     ProfileDataSource,
     TraceDataSource,
+    refresh_trace_result_table_detail,
 )
 from apm.utils.report_event import EventReportHelper
 from bkmonitor.utils.cipher import (
@@ -30,6 +31,7 @@ from bkmonitor.utils.cipher import (
     transform_data_id_to_v1_token,
 )
 from bkmonitor.utils.model_manager import AbstractRecordModel
+from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from constants.apm import TelemetryDataType, normalize_app_name
 from constants.common import DEFAULT_TENANT_ID
 
@@ -55,12 +57,25 @@ class ApmApplication(AbstractRecordModel):
     class Meta:
         unique_together = ("app_name", "bk_biz_id")
 
+    def _refresh_trace_result_table_detail(self) -> None:
+        trace_datasource = TraceDataSource.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).first()
+        if not trace_datasource or not trace_datasource.result_table_id:
+            return
+        route_tenant = DEFAULT_TENANT_ID if trace_datasource.is_shared else bk_biz_id_to_bk_tenant_id(self.bk_biz_id)
+        refresh_trace_result_table_detail([(trace_datasource.result_table_id, route_tenant)])
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        self._refresh_trace_result_table_detail()
+        return result
+
     def start_trace(self):
         """开启 Trace 数据源"""
         TraceDataSource.start(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         self.is_enabled = True
         self.is_enabled_trace = True
         self.save(update_fields=["is_enabled", "is_enabled_trace"])
+        self._refresh_trace_result_table_detail()
 
     def start_metric(self):
         """开启 Metric 数据源"""
@@ -118,6 +133,7 @@ class ApmApplication(AbstractRecordModel):
         TraceDataSource.stop(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         self.is_enabled_trace = False
         self.save(update_fields=["is_enabled_trace"])
+        self._refresh_trace_result_table_detail()
 
     def stop_profiling(self):
         ProfileDataSource.stop(bk_biz_id=self.bk_biz_id, app_name=self.app_name)

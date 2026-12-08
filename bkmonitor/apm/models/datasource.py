@@ -18,7 +18,7 @@ from functools import reduce
 from typing import Any, ClassVar, Optional
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.db.transaction import atomic
 from django.utils.functional import cached_property
@@ -60,6 +60,32 @@ from constants.data_source import DataSourceLabel, DataTypeLabel
 from core.drf_resource import api, resource
 from core.errors.api import BKAPIError
 from metadata import models as metadata_models
+
+
+def refresh_trace_result_table_detail(table_routes: list[tuple[str, str]]) -> None:
+    grouped_table_ids: dict[str, list[str]] = {}
+    for table_id, route_tenant in table_routes:
+        if not table_id or not route_tenant:
+            continue
+        table_ids = grouped_table_ids.setdefault(route_tenant, [])
+        if table_id not in table_ids:
+            table_ids.append(table_id)
+
+    if not grouped_table_ids:
+        return
+
+    def _refresh() -> None:
+        from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
+
+        router = SpaceTableIDRedis()
+        for route_tenant, table_id_list in grouped_table_ids.items():
+            router.push_table_id_detail(
+                table_id_list=table_id_list,
+                bk_tenant_id=route_tenant,
+                is_publish=True,
+            )
+
+    transaction.on_commit(_refresh, using=DATABASE_CONNECTION_NAME)
 
 
 class ApmDataSourceConfigBase(models.Model):
@@ -930,16 +956,24 @@ class TraceDataSource(ApmDataSourceConfigBase):
 
     def release_for_migration(self) -> None:
         """迁出仅释放共享池占用，保留 RT 和索引集供历史查询。"""
+        old_table_id = self.result_table_id
+        old_route_tenant = (
+            (DEFAULT_TENANT_ID if self.is_shared else bk_biz_id_to_bk_tenant_id(self.bk_biz_id))
+            if old_table_id
+            else ""
+        )
         self.history_link_info = [
             *self.history_link_info,
             {
-                "table_id": self.result_table_id,
+                "table_id": old_table_id,
                 "switched_at": int(time.time()),
                 "retention": self.retention,
             },
         ]
         if self.is_shared and (shared_ds := self._get_shared_datasource()):
             shared_ds.release()
+        if old_table_id:
+            refresh_trace_result_table_detail([(old_table_id, old_route_tenant)])
 
     def reset_link_info(self) -> None:
         """重置当前数据源链路信息为未创建状态（含 Trace 特有字段）。"""
@@ -964,6 +998,7 @@ class TraceDataSource(ApmDataSourceConfigBase):
             return
 
         result_table.apply_datalink()
+        refresh_trace_result_table_detail([(self.result_table_id, bk_tenant_id)])
 
     @property
     def table_id(self) -> str:
