@@ -109,6 +109,9 @@ def migrate_system_events(*, data_bk_biz_id=None, **route_options):
         if not source.is_enable:
             return {"skipped": "数据源已停用", "table_ids": [], "spaces": []}
         table_id = GSE_SYSTEM_EVENT_TABLE_ID
+        table = models.ResultTable.objects.get(bk_tenant_id="system", table_id=table_id)
+        if table.default_storage == models.ClusterInfo.TYPE_DORIS:
+            return {"skipped": "系统事件表当前使用 Doris", "table_ids": [], "spaces": []}
         storage = models.ESStorage.objects.get(bk_tenant_id="system", table_id=table_id)
         name = f"base_{bk_biz_id}_agent_event"
         source.register_to_bkbase(

@@ -12,12 +12,12 @@ from metadata.service.upgrade_v4.metrics import migrate_metric
 def _tasks(task_ids, bk_biz_ids):
     from monitor_web.models.uptime_check import UptimeCheckTask
 
-    tasks = UptimeCheckTask.objects.filter(bk_tenant_id="system", is_deleted=False)
+    tasks = UptimeCheckTask.objects.all()
     if task_ids is not None:
-        tasks = tasks.filter(task_id__in=task_ids)
+        tasks = tasks.filter(id__in=task_ids)
     if bk_biz_ids is not None:
         tasks = tasks.filter(bk_biz_id__in=bk_biz_ids)
-    return tasks.order_by("task_id")
+    return tasks.order_by("id")
 
 
 def migrate_uptimechecks(task_ids=None, *, vm_cluster_name, bk_biz_ids=None, **route_options):
@@ -93,6 +93,8 @@ def switch_uptimecheck_tasks(task_ids, *, deploy=False):
     from monitor_web.commons.data_access import UptimecheckDataAccessor
 
     require_single_tenant()
+    if not task_ids:
+        raise ValueError("task_ids 不能为空")
     result = []
     for task in _tasks(task_ids, None):
         accessor = UptimecheckDataAccessor(task)
@@ -120,6 +122,8 @@ def deploy_uptimecheck_tasks(task_ids):
     from bk_monitor_base.uptime_check import control_task
 
     require_single_tenant()
+    if not task_ids:
+        raise ValueError("task_ids 不能为空")
     return [
         {
             "task_id": task.pk,

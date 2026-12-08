@@ -227,6 +227,30 @@ def test_plugin_partial_retry_uses_preparation_not_command_execution(mocker):
     context.publish_and_finalize.assert_not_called()
 
 
+@pytest.mark.django_db
+def test_uptime_task_selection_uses_model_fields():
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    tasks = [
+        UptimeCheckTask(bk_biz_id=biz, is_deleted=deleted, protocol="HTTP", name="test")
+        for biz, deleted in [(1, False), (2, False), (1, True), (1, False), (1, False)]
+    ]
+    for task in tasks:
+        task.save()
+
+    selected = uptimecheck._tasks([task.pk for task in reversed(tasks[:4])], [1])
+    assert list(selected.values_list("pk", flat=True)) == [tasks[0].pk, tasks[3].pk]
+
+
+@pytest.mark.parametrize("operation", [uptimecheck.switch_uptimecheck_tasks, uptimecheck.deploy_uptimecheck_tasks])
+@pytest.mark.parametrize("task_ids", [None, []])
+def test_uptime_writes_require_explicit_tasks(mocker, operation, task_ids):
+    tasks = mocker.patch.object(uptimecheck, "_tasks")
+    with pytest.raises(ValueError, match="task_ids"):
+        operation(task_ids)
+    tasks.assert_not_called()
+
+
 def test_uptime_preparation_empty_selection_has_no_side_effect(mocker):
     mocker.patch.object(uptimecheck, "_tasks", return_value=[])
     router = mocker.patch.object(routes, "UpgradeRouter").return_value
@@ -264,6 +288,23 @@ def test_containers_deduplicate_ids_and_allow_event_only(mocker):
     containers.migrate_containers(metrics=False, route_refresh="none")
     metric.assert_not_called()
     event.assert_called_once_with(12, bk_tenant_id="system")
+
+
+def test_system_event_doris_skips_historical_es_before_writes(mocker):
+    source = mocker.patch.object(builtin, "_source").return_value
+    mocker.patch.object(
+        models.ResultTable.objects, "get", return_value=Mock(default_storage=models.ClusterInfo.TYPE_DORIS)
+    )
+    historical_es = mocker.patch.object(models.ESStorage.objects, "get")
+    link = mocker.patch.object(builtin, "_link")
+
+    result = builtin.migrate_system_events(route_refresh="none")["results"][0]
+
+    assert result["success"] and "Doris" in result["skipped"]
+    assert result["table_ids"] == result["spaces"] == []
+    historical_es.assert_not_called()
+    source.register_to_bkbase.assert_not_called()
+    link.assert_not_called()
 
 
 def test_host_preparation_keeps_kafka_and_source_owner(mocker, settings):
