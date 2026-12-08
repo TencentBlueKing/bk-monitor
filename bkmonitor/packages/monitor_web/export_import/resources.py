@@ -15,10 +15,8 @@ import json
 import logging
 import os
 import shutil
-import struct
 import tarfile
 import uuid
-import zipfile
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -33,6 +31,13 @@ from rest_framework.exceptions import ValidationError
 
 from bk_dataview.api import get_or_create_org
 from bkmonitor.models import ItemModel, QueryConfigModel, StrategyModel
+from bkmonitor.utils.archive import (
+    MAX_ARCHIVE_BYTES,
+    MAX_ARCHIVE_MEMBERS,
+    MAX_ARCHIVE_METADATA_BYTES,
+    ArchiveLimitError,
+    iter_archive_files,
+)
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.text import convert_filename
 from bkmonitor.utils.time_tools import now
@@ -918,117 +923,24 @@ class UploadPackageResource(Resource):
         self.parse_strategy_config(strategy_configs)
         self.parse_view_config(view_configs)
 
-    MAX_PACKAGE_BYTES = 500 * 1024 * 1024
-    MAX_PACKAGE_MEMBERS = 10_000
-    MAX_PACKAGE_METADATA_BYTES = 16 * 1024 * 1024
-
-    def check_zip_directory_limits(self, file):
-        # ZipFile loads the whole central directory before exposing infolist().
-        # Reuse its ZIP/ZIP64 end record parser so the preflight finds the same directory.
-        record = zipfile._EndRecData(file)
-        if record is None:
-            raise zipfile.BadZipFile("File is not a ZIP archive")
-
-        remaining = record[zipfile._ECD_SIZE]
-        if remaining > self.MAX_PACKAGE_METADATA_BYTES:
-            raise UploadPackageError({"msg": _("导入包头部大小超过限制")})
-        if record[zipfile._ECD_ENTRIES_TOTAL] > self.MAX_PACKAGE_MEMBERS:
-            raise UploadPackageError({"msg": _("导入包文件数量超过限制")})
-
-        start = record[zipfile._ECD_LOCATION] - remaining
-        if record[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
-            start -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
-        if start < 0:
-            raise zipfile.BadZipFile("Bad offset for central directory")
-
-        file.seek(start)
-        # Count actual entries. The count declared in the end record is advisory.
-        count = 0
-        header_struct = struct.Struct(zipfile.structCentralDir)
-        while remaining:
-            header_data = file.read(header_struct.size)
-            if len(header_data) != header_struct.size:
-                raise zipfile.BadZipFile("Truncated central directory")
-            header = header_struct.unpack(header_data)
-            if header[zipfile._CD_SIGNATURE] != zipfile.stringCentralDir:
-                raise zipfile.BadZipFile("Bad magic number for central directory")
-            extra_size = (
-                header[zipfile._CD_FILENAME_LENGTH]
-                + header[zipfile._CD_EXTRA_FIELD_LENGTH]
-                + header[zipfile._CD_COMMENT_LENGTH]
-            )
-            remaining -= header_struct.size + extra_size
-            if remaining < 0:
-                raise zipfile.BadZipFile("Truncated central directory entry")
-            count += 1
-            if count > self.MAX_PACKAGE_MEMBERS:
-                raise UploadPackageError({"msg": _("导入包文件数量超过限制")})
-            file.seek(extra_size, os.SEEK_CUR)
+    MAX_PACKAGE_BYTES = MAX_ARCHIVE_BYTES
+    MAX_PACKAGE_MEMBERS = MAX_ARCHIVE_MEMBERS
+    MAX_PACKAGE_METADATA_BYTES = MAX_ARCHIVE_METADATA_BYTES
 
     def parse_package_without_decompress(self, file: FieldFile) -> dict[str, bytes]:
         """在包大小和条目数限制内，将配置文件解压到内存。"""
-        remaining_bytes = self.MAX_PACKAGE_BYTES
-        file_list: dict[str, bytes] = {}
-
-        def check_member_limit(index: int):
-            if index > self.MAX_PACKAGE_MEMBERS:
-                raise UploadPackageError({"msg": _("导入包文件数量超过限制")})
-
-        def store_member(name, size, open_member):
-            nonlocal remaining_bytes
-            if size < 0 or size > remaining_bytes:
-                raise UploadPackageError({"msg": _("导入包解压大小超过限制")})
-            with open_member() as member_file:
-                file_list[name] = member_file.read(size)
-            # 同名成员也要计入总量，防止反复解压同一路径。
-            remaining_bytes -= size
-
-        if file.name.endswith(".zip"):
-            self.check_zip_directory_limits(file.file)
-            with zipfile.ZipFile(file.file, "r") as package_file:
-                for member in package_file.infolist():
-                    store_member(member.filename, member.file_size, lambda: package_file.open(member))
-        else:
-            remaining_metadata_bytes = self.MAX_PACKAGE_METADATA_BYTES
-
-            class ConfigTarInfo(tarfile.TarInfo):
-                @classmethod
-                def frombuf(cls, buf, encoding, errors):
-                    nonlocal remaining_metadata_bytes
-                    member = super().frombuf(buf, encoding, errors)
-                    # tarfile 会在返回普通成员前读取 PAX 和 GNU 长路径记录。
-                    if member.type in {
-                        tarfile.XHDTYPE,
-                        tarfile.XGLTYPE,
-                        tarfile.SOLARIS_XHDTYPE,
-                        tarfile.GNUTYPE_LONGNAME,
-                        tarfile.GNUTYPE_LONGLINK,
-                    }:
-                        if member.size < 0 or member.size + tarfile.BLOCKSIZE > remaining_metadata_bytes:
-                            raise UploadPackageError({"msg": _("导入包头部大小超过限制")})
-                        remaining_metadata_bytes -= member.size + tarfile.BLOCKSIZE
-                    elif member.type == tarfile.GNUTYPE_SPARSE:
-                        raise UploadPackageError({"msg": _("导入包不支持稀疏文件")})
-                    elif not member.isreg():
-                        member.check_skipped_size()
-                    return member
-
-                def check_skipped_size(self):
-                    if self.size:
-                        raise UploadPackageError({"msg": _("导入包非普通文件不能包含数据")})
-
-                def _proc_gnusparse_10(self, next_member, archive, pax_headers):
-                    # 该格式在数据流中额外保存稀疏映射，配置包无需解析它。
-                    raise UploadPackageError({"msg": _("导入包不支持稀疏文件")})
-
-            with tarfile.open(fileobj=file.file, tarinfo=ConfigTarInfo) as package_file:
-                for index, member in enumerate(package_file, 1):
-                    check_member_limit(index)
-                    if member.isreg():
-                        store_member(member.name, member.size, lambda: package_file.extractfile(member))
-                    else:
-                        # PAX 扩展头可能更新大小，遍历下一项前再检查一次。
-                        member.check_skipped_size()
+        try:
+            file_list = dict(
+                iter_archive_files(
+                    file.file,
+                    is_zip=file.name.endswith(".zip"),
+                    max_bytes=self.MAX_PACKAGE_BYTES,
+                    max_members=self.MAX_PACKAGE_MEMBERS,
+                    max_metadata_bytes=self.MAX_PACKAGE_METADATA_BYTES,
+                )
+            )
+        except ArchiveLimitError as error:
+            raise UploadPackageError({"msg": str(error)}) from error
 
         # 校验包目录结构
         if not any(

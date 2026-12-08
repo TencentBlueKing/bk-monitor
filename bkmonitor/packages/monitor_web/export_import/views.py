@@ -18,10 +18,12 @@ class ExportImportViewSet(ResourceViewSet):
     def get_permissions(self):
         if self.action in ["get_all_config_list", "export_package"]:
             return [BusinessActionPermission([ActionEnum.EXPORT_CONFIG])]
-        if self.action in ["upload_package"]:
-            # 仅用于解析配置，无需鉴权
-            return []
         return [BusinessActionPermission([ActionEnum.IMPORT_CONFIG])]
+
+    def check_permissions(self, request):
+        if self.action == "upload_package" and not getattr(request, "biz_id", None):
+            self.permission_denied(request)
+        super().check_permissions(request)
 
     resource_routes = [
         # 获取所有采集配置、策略配置、视图配置列表
