@@ -349,3 +349,133 @@ def test_gateway_routes_and_http_create(public_context):
     assert response.status_code == 200
     assert response.data["saved"]
     assert response.data["execution"] is None
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_preview_binds_self_and_resolves_external_selector(public_context, existing):
+    value = group()
+    params = {}
+    output = "<recording_rule_output>"
+    if existing:
+        rule = call(api.CreateConfigResource, config=value, apply=True)["rule"]
+        output = rule["dst_vm_table_id"]
+        params["id"] = rule["id"]
+    public_context.apply_data_link.reset_mock()
+    public_context.check_promql.reset_mock()
+    public_context.check_promql.return_value = build_check_result(
+        metricql="sample_external_value or max_over_time(sample_shared_value[2h])"
+    )
+    value["rules"][0]["expr"] = 'sample_input or max_over_time(cpu_avg{zone="west"}[2h] offset 1m)'
+    with CaptureQueriesContext(connections[config.DATABASE_CONNECTION_NAME]) as queries:
+        result = call(api.PreviewConfigResource, config=value, **params)
+    preview = result["records"][0]
+    assert result["deployment_check"]["source_count"] == 2
+    assert preview["self_reference"]
+    assert preview["self_reference_source"] == output
+    assert preview["metricql"] == public_context.check_promql.return_value["data"][0]["metricql"]
+    assert set(preview["src_vm_table_ids"]) == ({SOURCE_VM_TABLE_ID, output} if existing else {SOURCE_VM_TABLE_ID})
+    assert public_context.check_promql.call_args.kwargs["promql"] == value["rules"][0]["expr"]
+    assert all(not q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for q in queries)
+    public_context.apply_data_link.assert_not_called()
+
+
+def test_preview_self_selector_identity_and_errors(public_context):
+    value = group()
+    entry = value["rules"][0]
+    entry["expr"] = 'cpu_avg_other{label="cpu_avg"}'
+    assert not call(api.PreviewConfigResource, config=value)["records"][0]["self_reference"]
+    entry["expr"] = 'max_over_time({__name__="cpu_avg"}[1h])'
+    result = call(api.PreviewConfigResource, config=value)["records"][0]
+    assert result["self_reference"] and result["src_vm_table_ids"] == [SOURCE_VM_TABLE_ID]
+    entry["expr"] += " or missing_input"
+    public_context.check_promql.side_effect = RuntimeError("unknown input")
+    with pytest.raises(api.RecordingRulePreviewError, match=r"config.rules\[0\].*unknown input"):
+        call(api.PreviewConfigResource, config=value)
+
+
+@pytest.mark.parametrize("reported", ["external", "both", "self", "edit"])
+def test_apply_self_reference_keeps_external_sources_and_metricql(public_context, reported):
+    value = group()
+    existing_id = call(api.CreateConfigResource, config=value, apply=True)["rule"]["id"] if reported == "edit" else None
+    value["rules"][0]["expr"] = "sample_input or max_over_time(cpu_avg[2h])"
+
+    # 新建后资源名才确定，模拟 check 返回的空间路由，可同时包含同名外部来源。
+    def check(**params):
+        output = RecordRuleV4.objects.get().dst_vm_table_id
+        tables = {
+            "external": [SOURCE_VM_TABLE_ID],
+            "both": [SOURCE_VM_TABLE_ID, output],
+            "self": [output],
+            "edit": [SOURCE_VM_TABLE_ID, output],
+        }
+        return build_check_result("resolved_expression", tables[reported])
+
+    public_context.check_promql.side_effect = check
+    if existing_id:
+        created = call(api.UpdateConfigResource, id=existing_id, config=value, apply=True)
+    else:
+        created = call(api.CreateConfigResource, config=value, apply=True)
+    assert created["execution"]["succeeded"]
+    output = created["rule"]["dst_vm_table_id"]
+    flow = public_context.apply_data_link.call_args.kwargs["config"][0]
+    sources = [node for node in flow["spec"]["nodes"] if node["kind"] == "VmSourceNode"]
+    recording = next(node for node in flow["spec"]["nodes"] if node["kind"] == "RecordingRuleNode")
+    assert recording["output"] == output
+    assert recording["config"][0]["expr"] == "resolved_expression"
+    assert set(recording["inputs"]) == {node["name"] for node in sources}
+    assert len(sources) == (1 if reported == "self" else 2)
+    assert (flow["metadata"]["namespace"], output.split("_", 1)[1]) in {
+        (node["data"]["namespace"], node["data"]["name"]) for node in sources
+    }
+
+
+@pytest.mark.parametrize(
+    ("output", "storage", "external", "error"),
+    [
+        ("", "vm", False, "src vm table ids is empty"),
+        ("", "vm", True, "incomplete self-reference output binding"),
+        ("1_output", "", False, "incomplete self-reference output binding"),
+        ("invalid", "vm", True, "incomplete self-reference output binding"),
+    ],
+)
+def test_resolve_rejects_incomplete_self_source(public_context, output, storage, external, error):
+    rule = api.RecordRuleV4(dst_vm_table_id=output, dst_vm_storage_name=storage, bk_tenant_id=TENANT_ID)
+    spec = api.RecordRuleV4Spec(rule=rule)
+    record = api.RecordRuleV4SpecRecord(
+        spec=spec, record_key="example", metric_name="sample", input_type="promql", input_config={"promql": "sample"}
+    )
+    public_context.check_promql.return_value = build_check_result(
+        result_table_id=[SOURCE_VM_TABLE_ID] if external else []
+    )
+    with pytest.raises(ValueError, match=error):
+        api.RecordRuleV4Resolver(rule).resolve_record(record)
+
+
+def test_preview_extended_syntax_warns_and_uses_external_result(public_context, mocker):
+    warning = mocker.patch("metadata.models.record_rule.v4.resolver.logger.warning")
+    value = group()
+    value["rules"][0]["expr"] = "WITH (local = cpu_avg) local"
+    result = call(api.PreviewConfigResource, config=value)["records"][0]
+    warning.assert_called_once()
+    assert not result["self_reference"]
+    assert result["src_vm_table_ids"] == [SOURCE_VM_TABLE_ID]
+    assert result["metricql"] == "promql_metricql"
+
+
+@pytest.mark.parametrize("operation", ["parse", "walk"])
+def test_preview_keeps_query_result_on_local_parser_error(public_context, mocker, operation):
+    mocker.patch(f"metadata.models.record_rule.v4.resolver.promql.{operation}", side_effect=RuntimeError("AST error"))
+    value = group()
+    value["rules"][0]["expr"] = "sample_input or cpu_avg"
+    result = call(api.PreviewConfigResource, config=value)["records"][0]
+    assert not result["self_reference"]
+    assert result["metricql"] == "promql_metricql"
+    assert result["src_vm_table_ids"] == [SOURCE_VM_TABLE_ID]
+
+
+def test_preview_sibling_reference_does_not_request_self_source(public_context):
+    value = group()
+    value["rules"].append({"record": "derived", "expr": "max_over_time(cpu_avg[1h])"})
+    result = call(api.PreviewConfigResource, config=value)["records"][1]
+    assert not result["self_reference"]
+    assert result["self_reference_source"] is None
