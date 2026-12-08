@@ -8,6 +8,9 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import tarfile
+import zipfile
+from io import BytesIO
 from types import SimpleNamespace
 from unittest import mock
 
@@ -16,10 +19,60 @@ import pytest
 from bkmonitor.models import ActionConfig, ActionPlugin
 from constants.action import GLOBAL_BIZ_ID, ActionPluginType
 from constants.strategy import TargetFieldType
-from core.errors.export_import import ExportImportError
+from core.errors.export_import import ExportImportError, UploadPackageError
 from monitor_web.export_import.constant import ImportDetailStatus
 from monitor_web.export_import.import_config import import_strategy
-from monitor_web.export_import.resources import ExportPackageResource, GetAllConfigListResource
+from monitor_web.export_import.resources import (
+    ExportPackageRequestSerializer,
+    ExportPackageResource,
+    GetAllConfigListResource,
+    UploadPackageResource,
+)
+
+
+def test_export_local_data_without_business():
+    serializer = ExportPackageRequestSerializer(data={"json_list_data": [{"id": 1, "name": "example"}]})
+    assert serializer.is_valid(), serializer.errors
+
+
+def test_export_business_configs_need_business_even_with_local_data():
+    serializer = ExportPackageRequestSerializer(
+        data={"strategy_config_ids": [1], "json_list_data": [{"id": 1, "name": "example"}]}
+    )
+    assert not serializer.is_valid()
+
+
+def test_read_configuration_archive_within_limits(monkeypatch):
+    monkeypatch.setattr(UploadPackageResource, "MAX_PACKAGE_BYTES", 4)
+    contents = BytesIO()
+    with zipfile.ZipFile(contents, "w") as package:
+        package.writestr("strategy_config_directory/example.json", "{}")
+    file = SimpleNamespace(name="example.zip", file=contents)
+    assert UploadPackageResource().parse_package_without_decompress(file) == {
+        "strategy_config_directory/example.json": b"{}"
+    }
+
+
+def test_read_configuration_archive_rejects_oversized_entries(monkeypatch):
+    monkeypatch.setattr(UploadPackageResource, "MAX_PACKAGE_BYTES", 1)
+    contents = BytesIO()
+    with zipfile.ZipFile(contents, "w") as package:
+        package.writestr("strategy_config_directory/example.json", "{}")
+    file = SimpleNamespace(name="example.zip", file=contents)
+    with pytest.raises(UploadPackageError):
+        UploadPackageResource().parse_package_without_decompress(file)
+
+
+def test_read_configuration_tar_preserves_pax_paths():
+    contents = BytesIO()
+    name = "strategy_config_directory/" + "example" * 15 + ".json"
+    with tarfile.open(fileobj=contents, mode="w:gz", format=tarfile.PAX_FORMAT) as package:
+        member = tarfile.TarInfo(name)
+        member.size = 2
+        package.addfile(member, BytesIO(b"{}"))
+    contents.seek(0)
+    file = SimpleNamespace(name="example.tar.gz", file=contents)
+    assert UploadPackageResource().parse_package_without_decompress(file) == {name: b"{}"}
 
 
 @pytest.fixture

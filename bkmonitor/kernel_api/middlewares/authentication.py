@@ -124,9 +124,6 @@ class BkJWTClient:
         except Exception as e:  # pylint: disable=broad-except
             return False, f"jwt content parse header error: {e}"
 
-        # jwt算法
-        algorithm = headers.get("alg") or self.ALGORITHM
-
         # 根据app_code获取公钥
         public_key = self.public_keys.get(headers.get("kid", ""))
         if not public_key:
@@ -134,7 +131,7 @@ class BkJWTClient:
 
         # jwt内容解析
         try:
-            result = jwt.decode(raw_content, public_key, algorithms=algorithm)
+            result = jwt.decode(raw_content, public_key, algorithms=[self.ALGORITHM])
         except Exception as e:  # pylint: disable=broad-except
             return False, f"jwt content decode error: {e}"
 

@@ -91,7 +91,7 @@ class RetrieveChatSessionResource(Resource):
 
         if session_code:  # 若指定session_code,则拉取单个会话详情
             logger.info("RetrieveChatSessionResource: try to retrieve session with session_code->[%s]", session_code)
-            res = aidev_interface.retrieve_chat_session(session_code=session_code, username=username)
+            res = aidev_interface.retrieve_owned_chat_session(session_code=session_code, username=username)
         else:  # 当前仅支持拉取主Agent的历史会话
             logger.info("RetrieveChatSessionResource: try to list user sessions,username->[%s]", username)
             pagination = {
@@ -120,7 +120,9 @@ class DestroyChatSessionResource(Resource):
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
         logger.info("DestroyChatSessionResource: try to destroy session with session_code->[%s]", session_code)
-        return agui_api.response_data(aidev_interface.destroy_chat_session(session_code=session_code))
+        return agui_api.response_data(
+            aidev_interface.destroy_chat_session(session_code=session_code, username=get_request_username())
+        )
 
 
 class UpdateChatSessionResource(Resource):
@@ -139,7 +141,9 @@ class UpdateChatSessionResource(Resource):
         session_code = validated_request_data.get("session_code")
         logger.info("UpdateChatSessionResource: try to modify session with session_code->[%s]", session_code)
         return agui_api.response_data(
-            aidev_interface.update_chat_session(session_code=session_code, params=validated_request_data)
+            aidev_interface.update_chat_session(
+                session_code=session_code, params=validated_request_data, username=get_request_username()
+            )
         )
 
 
@@ -156,12 +160,14 @@ class RenameChatSessionResource(Resource):
         session_code = validated_request_data.get("session_code")
         logger.info("RenameChatSessionResource: try to rename session->[%s]", session_code)
 
+        username = get_request_username()
         if settings.ENABLE_AI_RENAME:
-            return agui_api.response_data(aidev_interface.rename_chat_session(session_code=session_code))
-        else:
             return agui_api.response_data(
-                aidev_interface.rename_chat_session_by_user_question(session_code=session_code)
+                aidev_interface.rename_chat_session(session_code=session_code, username=username)
             )
+        return agui_api.response_data(
+            aidev_interface.rename_chat_session_by_user_question(session_code=session_code, username=username)
+        )
 
 
 class GetFeedbackReasonsResource(Resource):
@@ -232,8 +238,10 @@ class CreateChatSessionContentResource(Resource):
             session_code,
             property_data,
         )
+        username = get_request_username()
+        aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         return agui_api.response_data(
-            aidev_interface.create_chat_session_content(params=validated_request_data, username=get_request_username())
+            aidev_interface.create_chat_session_content(params=validated_request_data, username=username)
         )
 
 
@@ -249,8 +257,10 @@ class GetChatSessionContentsResource(Resource):
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
         logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
+        username = get_request_username()
+        aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         return agui_api.frontend_history(
-            aidev_interface.get_chat_session_contents(session_code=session_code, username=get_request_username())
+            aidev_interface.get_chat_session_contents(session_code=session_code, username=username)
         )
 
 
@@ -266,7 +276,9 @@ class DestroyChatSessionContentResource(Resource):
     def perform_request(self, validated_request_data):
         id = validated_request_data.get("id")
         logger.info("DestroyChatSessionContentResource: try to delete content,id->[%s]", id)
-        return agui_api.response_data(aidev_interface.destroy_chat_session_content(id=id))
+        return agui_api.response_data(
+            aidev_interface.destroy_chat_session_content(id=id, username=get_request_username())
+        )
 
 
 class BatchDeleteSessionContentResource(Resource):
@@ -282,7 +294,11 @@ class BatchDeleteSessionContentResource(Resource):
         logger.info(
             "BatchDeleteSessionContentResource: try to batch delete content with params->[%s]", validated_request_data
         )
-        return agui_api.response_data(aidev_interface.batch_delete_session_contents(params=validated_request_data))
+        return agui_api.response_data(
+            aidev_interface.batch_delete_session_contents(
+                params=validated_request_data, username=get_request_username()
+            )
+        )
 
 
 class UpdateChatSessionContentResource(Resource):
@@ -297,7 +313,9 @@ class UpdateChatSessionContentResource(Resource):
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
         logger.info("UpdateChatSessionContentResource: try to update content with session_code->[%s]", session_code)
-        return agui_api.response_data(aidev_interface.update_chat_session_content(params=validated_request_data))
+        return agui_api.response_data(
+            aidev_interface.update_chat_session_content(params=validated_request_data, username=get_request_username())
+        )
 
 
 # -------------------- Agent管理 -------------------- #

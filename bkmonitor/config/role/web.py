@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import logging
 import os
+import typing
 
 from blueapps.conf.log import get_logging_config_dict
 from blueapps.patch.log import get_paas_v2_logging_config_dict
@@ -22,6 +23,14 @@ from ..tools.environment import (
     PAAS_VERSION,
     ROLE,
 )
+
+if typing.TYPE_CHECKING:
+    # Runtime values are populated by the environment configuration below.
+    from .. import BASE_DIR
+    from ..default import APP_CODE, GRAFANA_URL, LOG_LEVEL_MAP, LOG_PATH, PROJECT_ROOT, SITE_URL, STATIC_URL
+    from ..tools.environment import BKAPP_DEPLOY_PLATFORM
+
+    LOG_LEVEL = ""
 
 # fmt: off
 for k, v in os.environ.items():
@@ -470,8 +479,15 @@ AUTHENTICATION_BACKENDS = (
 
 INGESTER_HOST = os.getenv("BKAPP_INGESTER_HOST", "http://ingester.bkfta.service.consul")
 
-# CORS配置
-CORS_ALLOW_ALL_ORIGINS = True
+# 跨站请求继续使用部署中已声明的可信站点。
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", "")).split(
+        "|"
+    )
+    if origin.strip()
+]
 
 CSRF_USE_SESSIONS = True
 

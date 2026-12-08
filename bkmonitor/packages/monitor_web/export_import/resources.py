@@ -265,8 +265,11 @@ class ExportPackageRequestSerializer(serializers.Serializer):
     json_list_data = serializers.ListField(required=False, allow_empty=True, label="需转为json的列表数据")
 
     def validate(self, attrs):
-        # 如果不是需要列表转csv/json，则必须传业务ID
-        if not (attrs.get("list_data") or attrs.get("json_list_data")) and not attrs.get("bk_biz_id"):
+        has_business_configs = any(
+            attrs.get(field) for field in ("collect_config_ids", "strategy_config_ids", "view_config_ids")
+        )
+        has_local_data = attrs.get("list_data") or attrs.get("json_list_data")
+        if (has_business_configs or not has_local_data) and not attrs.get("bk_biz_id"):
             raise ValidationError(_("业务ID不可为空"))
         return attrs
 
@@ -360,7 +363,7 @@ class ExportPackageResource(Resource):
         strategy_config_file = len(self.strategy_config_ids)
         view_config_file = len(self.view_config_ids)
 
-        strategy_config_list = StrategyModel.objects.filter(id__in=self.strategy_config_ids)
+        strategy_config_list = StrategyModel.objects.filter(bk_biz_id=self.bk_biz_id, id__in=self.strategy_config_ids)
         for strategy_config in strategy_config_list:
             item_instances = ItemModel.objects.filter(strategy_id=strategy_config.id)
             query_configs = QueryConfigModel.objects.filter(item_id__in=list({item.id for item in item_instances}))
@@ -479,7 +482,7 @@ class ExportPackageResource(Resource):
             issue_file_path = os.path.join(
                 self.package_path,
                 "issue_directory",
-                f"{convert_filename(data['name'])}_{data['id']}.json",
+                convert_filename(f"{data['name']}_{data['id']}.json"),
             )
             with open(issue_file_path, "w", encoding="utf-8") as fs:
                 fs.write(json.dumps(data, indent=2))
@@ -914,26 +917,65 @@ class UploadPackageResource(Resource):
         self.parse_strategy_config(strategy_configs)
         self.parse_view_config(view_configs)
 
-    def parse_package_without_decompress(self, file: FieldFile) -> None:
-        """
-        针对zip 和tar相关的压缩包进行处理
-        """
+    MAX_PACKAGE_BYTES = 500 * 1024 * 1024
+    MAX_PACKAGE_MEMBERS = 10_000
 
-        # 解压到内存中，获取文件的路径已经对应的内容
+    def parse_package_without_decompress(self, file: FieldFile) -> dict[str, bytes]:
+        """在包大小和条目数限制内，将配置文件解压到内存。"""
+        remaining_bytes = self.MAX_PACKAGE_BYTES
         file_list: dict[str, bytes] = {}
+
+        def check_member_limit(index: int):
+            if index > self.MAX_PACKAGE_MEMBERS:
+                raise UploadPackageError({"msg": _("导入包文件数量超过限制")})
+
+        def store_member(name, size, open_member):
+            nonlocal remaining_bytes
+            if size < 0 or size > remaining_bytes:
+                raise UploadPackageError({"msg": _("导入包解压大小超过限制")})
+            with open_member() as member_file:
+                file_list[name] = member_file.read(size)
+            # 同名成员也要计入总量，防止反复解压同一路径。
+            remaining_bytes -= size
+
         if file.name.endswith(".zip"):
             with zipfile.ZipFile(file.file, "r") as package_file:
-                for file_info in package_file.infolist():
-                    with package_file.open(file_info) as f:
-                        file_list[file_info.filename] = f.read()
+                members = package_file.infolist()
+                check_member_limit(len(members))
+                for member in members:
+                    store_member(member.filename, member.file_size, lambda: package_file.open(member))
         else:
-            with tarfile.open(fileobj=file.file) as package_file:
-                for member in package_file.getmembers():
-                    # 取代 tarfile.extractall 的 filter="data"
-                    if not member.isreg():
-                        continue
-                    with package_file.extractfile(member) as f:
-                        file_list[member.name] = f.read()
+            remaining_metadata_bytes = 16 * 1024 * 1024
+
+            class ConfigTarInfo(tarfile.TarInfo):
+                @classmethod
+                def frombuf(cls, buf, encoding, errors):
+                    nonlocal remaining_metadata_bytes
+                    member = super().frombuf(buf, encoding, errors)
+                    # tarfile 会在返回普通成员前读取 PAX 和 GNU 长路径记录。
+                    if member.type in {
+                        tarfile.XHDTYPE,
+                        tarfile.XGLTYPE,
+                        tarfile.SOLARIS_XHDTYPE,
+                        tarfile.GNUTYPE_LONGNAME,
+                        tarfile.GNUTYPE_LONGLINK,
+                    }:
+                        if member.size < 0 or member.size + tarfile.BLOCKSIZE > remaining_metadata_bytes:
+                            raise UploadPackageError({"msg": _("导入包头部大小超过限制")})
+                        remaining_metadata_bytes -= member.size + tarfile.BLOCKSIZE
+                    elif member.type == tarfile.GNUTYPE_SPARSE:
+                        raise UploadPackageError({"msg": _("导入包不支持稀疏文件")})
+                    return member
+
+                def _proc_gnusparse_10(self, next_member, archive, pax_headers):
+                    # 该格式在数据流中额外保存稀疏映射，配置包无需解析它。
+                    raise UploadPackageError({"msg": _("导入包不支持稀疏文件")})
+
+            with tarfile.open(fileobj=file.file, tarinfo=ConfigTarInfo) as package_file:
+                for index, member in enumerate(package_file, 1):
+                    check_member_limit(index)
+                    if member.isreg():
+                        store_member(member.name, member.size, lambda: package_file.extractfile(member))
 
         # 校验包目录结构
         if not any(
@@ -974,7 +1016,7 @@ class UploadPackageResource(Resource):
         try:
             file_data = validated_request_data["file_data"]
             file_name = file_data.name
-            if file_data.size > 500 * 1024 * 1024:
+            if file_data.size > self.MAX_PACKAGE_BYTES:
                 raise UploadPackageError({"msg": _("插件包不能大于500M")})
 
             upload_file_ids = set(UploadedFileInfo.objects.values_list("id", flat=True))
@@ -984,7 +1026,7 @@ class UploadPackageResource(Resource):
 
             if self.file_id not in upload_file_ids:
                 file = self.file_manager.file_obj.file_data
-                file_list: dict[str, str] = self.parse_package_without_decompress(file)
+                file_list = self.parse_package_without_decompress(file)
                 self.parse_package(file_list)
 
             config_list = list(map(self.handle_return_data, ImportParse.objects.filter(file_id=self.file_id)))

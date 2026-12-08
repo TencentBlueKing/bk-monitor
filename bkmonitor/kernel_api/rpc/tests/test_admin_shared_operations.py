@@ -44,16 +44,26 @@ def test_discovery_and_dispatch_share_source_contract(monkeypatch, operation, so
     assert result["warnings"] == []
 
 
-def test_admin_info_through_v4_post_route():
+@pytest.mark.parametrize("verified", [True, False])
+def test_admin_info_through_v4_post_route(verified, settings):
     from core.drf_resource.routers import ResourceRouter
     from kernel_api.views.v4 import kernel_rpc
 
+    settings.REST_FRAMEWORK = {
+        **settings.REST_FRAMEWORK,
+        "EXCEPTION_HANDLER": "kernel_api.exceptions.api_exception_handler",
+    }
     router = ResourceRouter()
     router.register_module(kernel_rpc)
     url = "/api/v4/kernel_rpc/call/"
     match = resolve(url, urlconf=(path("api/v4/", include(router.urls)),))
     request = APIRequestFactory().post(url, {"func_name": "admin.environment.info"}, format="json")
+    request.jwt = SimpleNamespace(is_valid=True, app={"verified": verified, "app_code": "demo"})
     response = match.func(request, **match.kwargs)
+    if not verified:
+        assert response.data["result"] is False
+        assert response.data["code"] == 403
+        return
     assert response.status_code == 200
     assert response.data["protocol"] == "call"
     assert response.data["result"]["data"] == call("info")

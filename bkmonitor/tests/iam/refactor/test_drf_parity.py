@@ -273,6 +273,14 @@ class TestBusinessActionPermission:
         perm = BusinessActionPermission([ActionEnum.VIEW_EVENT])
         assert perm.has_permission(_make_request(biz_id=None), view=None) is True
 
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_declared_business_needs_matching_request_scope(self, method):
+        """资源声明业务时不能使用无业务的权限豁免。"""
+        request = _make_request(biz_id=None, data={"bk_biz_id": 2}, query={"bk_biz_id": 2})
+        request.method = method
+        perm = BusinessActionPermission([ActionEnum.VIEW_EVENT])
+        assert perm.has_permission(request, view=None) is False
+
     def test_biz_id_uses_space_resource(self, fake_permission):
         fw, provider = fake_permission
         scripted = _ScriptedProvider([True])
@@ -436,6 +444,7 @@ class TestInsertPermissionField:
 
     def _decorated_view(self, fw, provider, pairs, actions, resource_meta, **kwargs):
         from bkmonitor.iam.action import canonicalize_action_id
+
         provider.batch_result = _batch_result_for(pairs, action_id=canonicalize_action_id(actions[0].id))
 
         def view_func(request):
