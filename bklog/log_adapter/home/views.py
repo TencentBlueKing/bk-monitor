@@ -279,7 +279,7 @@ def external(request):
     external_user_info = RequestProcessor.get_gateway_user_info(request)
     external_user = external_user_info.get("username", "")
     if not external_user:
-        return HttpResponseForbidden("外部访问需要已认证的网关用户")
+        return HttpResponseForbidden(_("外部访问需要已认证的网关用户"))
     space_uid_list = ExternalPermission.get_authorized_user_space_list(authorized_user=external_user)
     if space_uid:
         try:
@@ -305,7 +305,7 @@ def external(request):
             return HttpResponseForbidden(f"空间ID:{space_uid}无对应授权人")
         user = auth.authenticate(username=authorizer)
         if user is None:
-            return HttpResponseForbidden("空间授权人不可用")
+            return HttpResponseForbidden(_("空间授权人不可用"))
         request.user = user
         setattr(request, "COOKIES", {k: v for k, v in request.COOKIES.items() if k != "bk_token"})
     response = render(request, settings.VUE_INDEX, get_toggle_data(request))
@@ -324,7 +324,7 @@ def dispatch_list_user_spaces(request):
     external_user_info = RequestProcessor.get_gateway_user_info(request)
     external_user = external_user_info.get("username", "")
     if not external_user:
-        return HttpResponseForbidden("外部访问需要已认证的网关用户")
+        return HttpResponseForbidden(_("外部访问需要已认证的网关用户"))
 
     external_user_permission = ExternalPermission.get_authorizer_permission(authorizer=external_user)
     if not external_user_permission:
@@ -373,7 +373,7 @@ def dispatch_external_proxy(request):
 
     external_user_info = RequestProcessor.get_gateway_user_info(request)
     if not external_user_info:
-        return HttpResponseForbidden("外部访问需要已认证的网关用户")
+        return HttpResponseForbidden(_("外部访问需要已认证的网关用户"))
 
     try:
         params = json.loads(request.body)
@@ -492,7 +492,7 @@ def dispatch_external_proxy(request):
             user = auth.authenticate(username=authorizer)
             if user is None:
                 audit_recorder.set_result(403, "invalid space authorizer")
-                return HttpResponseForbidden("空间授权人不可用")
+                return HttpResponseForbidden(_("空间授权人不可用"))
             fake_request.user = user
         else:
             fake_request.user = request.user
