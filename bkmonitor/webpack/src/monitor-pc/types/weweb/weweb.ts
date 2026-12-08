@@ -24,12 +24,13 @@
  * IN THE SOFTWARE.
  */
 
-import type { AIBluekingShortcut } from '../../components/ai-whale/types';
+import type { AiWhaleHandle } from '../../components/ai-whale/types';
 import type { ISPaceIntroduceData } from '../common/common';
 
 export type Vue3WewebData = {
+  /** 与主站共用的小鲸调用入口 */
+  aiWhale?: AiWhaleHandle;
   enableAiAssistant?: boolean;
-  handleAIBluekingShortcut?: (shortcut: AIBluekingShortcut) => void;
   host: string;
   parentRoute: string;
   setIntroduceData?: (callback: (data: ISPaceIntroduceData) => void) => void;

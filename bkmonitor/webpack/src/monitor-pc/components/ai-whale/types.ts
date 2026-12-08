@@ -40,6 +40,70 @@ export interface AIBluekingShortcut {
 // AI 快捷方式数组类型
 export type AIBluekingShortcuts = AIBluekingShortcut[];
 
+export interface AiWhaleDockHandle {
+  undock: () => void;
+}
+
+/** 告警详情里内嵌小鲸时的停靠参数 */
+export interface AiWhaleDockOptions {
+  alarmId: string;
+  bizId: number;
+  /** 告警详情里的占位节点，小鲸窗口贴合到它的位置上；用户拖动左边缘时小鲸会调整它的宽度 */
+  el: HTMLElement;
+  /** 用户关闭内嵌窗口或切到悬浮、全屏，宿主收起占位节点 */
+  onClose?: () => void;
+}
+
+export interface AiWhaleAlertOptions {
+  alarmId: string;
+  bizId: number;
+}
+
+/** 告警详情提供的侧边栏位置：注册后小鲸的模式菜单才出现「侧边栏」 */
+export interface AiWhaleSidebarTarget extends AiWhaleAlertOptions {
+  /** 用户选择侧边栏模式，宿主渲染占位节点后调用 dock */
+  onOpen: () => void;
+}
+
+export interface AiWhaleSidebarHandle {
+  unregister: () => void;
+}
+
+/** 主站与各子应用共用同一个小鲸实例的调用入口 */
+export interface AiWhaleHandle {
+  close: () => void;
+  /** 打开小鲸，在当前会话发送告警诊断提问；正在回复时只填入输入框 */
+  diagnoseAlert: (options: AiWhaleAlertOptions) => void;
+  dock: (options: AiWhaleDockOptions) => AiWhaleDockHandle;
+  open: () => void;
+  registerSidebar: (target: AiWhaleSidebarTarget) => AiWhaleSidebarHandle;
+  sendMessage: (content: string) => void;
+  sendShortcut: (shortcut: AIBluekingShortcut) => void;
+  toggle: () => void;
+}
+
+/** 挂载方持有的小鲸实例 */
+export interface AiWhaleInstance extends AiWhaleHandle {
+  /** 切换业务后清空会话 */
+  reset: () => void;
+  /** 宿主是否展示小鲸入口：控制划词弹窗，关闭时一并收起浮窗，不影响内嵌的 AI 诊断 */
+  setEntryEnabled: (enabled: boolean) => void;
+  unmount: () => void;
+}
+
+/** 挂载小鲸时由宿主提供的上下文 */
+export interface AiWhaleMountOptions {
+  /** 挂载时是否已展示小鲸入口 */
+  entryEnabled?: boolean;
+  /** 当前业务 ID */
+  getBizId: () => number | string;
+  /** 当前路由名 */
+  getRouteName?: () => string;
+  onVisibleChange?: (visible: boolean) => void;
+  /** 打包给宿主用时传入改写后的 bkui-vue 类名前缀 */
+  prefix?: string;
+}
+
 // 组件配置类型
 export interface ComponentConfig {
   default?: number | string;

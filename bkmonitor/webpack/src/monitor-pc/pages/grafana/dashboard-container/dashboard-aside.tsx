@@ -42,6 +42,7 @@ import {
 import bus from 'monitor-common/utils/event-bus';
 import { Debounce, deepClone, random } from 'monitor-common/utils/utils';
 
+import aiWhale from '../../../components/ai-whale/ai-whale-bridge';
 import BizSelect from '../../../components/biz-select/biz-select';
 import Collapse from '../../../components/collapse/collapse';
 import EmptyStatus from '../../../components/empty-status/empty-status';
@@ -580,7 +581,7 @@ export default class DashboardAside extends tsc<IProps, IEvents> {
         AI_BLUEKING_SHORTCUTS.find(shortcut => shortcut.id === AI_BLUEKING_SHORTCUTS_ID.GENERATE_DASHBOARD)
       );
       if (shortcutItem) {
-        aiWhaleStore.setCustomFallbackShortcut({
+        aiWhale.sendShortcut({
           ...shortcutItem,
           components: shortcutItem.components.map(component => {
             let defaultVal = '';

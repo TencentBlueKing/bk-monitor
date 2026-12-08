@@ -1,0 +1,569 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+import { computed, shallowRef, watch } from 'vue';
+
+import { type IMessage, type IUserMessage, MessageRole, MessageStatus } from '@blueking/chat-helper';
+import { type Message, type Shortcut, type TagSchema, MessageStatus as ChatStatus } from '@blueking/chat-x';
+import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS } from 'monitor-pc/components/ai-whale/types';
+import { useI18n } from 'vue-i18n';
+
+import { createAiWhaleChatHelper, createSessionCode } from './chat-client';
+import {
+  type ShortcutValues,
+  buildShortcutMessage,
+  getShortcutValues,
+  isTemporarySessionShortcut,
+  toChatShortcut,
+  withPageDefaults,
+} from './shortcuts';
+
+/** 内嵌到告警详情时，追问需要带上当前告警 */
+export interface AiWhaleAlertContext {
+  alarmId: string;
+  bizId: number | string;
+}
+
+export interface UseAiWhaleChatOptions {
+  getBizId: () => number | string;
+  getRouteName?: () => string;
+  onError: (message: string) => void;
+}
+
+type MessageProperty = IUserMessage['property'];
+
+const LIKE_RATE = 5;
+const UNLIKE_RATE = 0;
+const noop = () => undefined;
+
+const hasTag = (docSchema?: TagSchema) => Boolean(docSchema?.some(line => line.some(node => node.type === 'tag')));
+
+const buildAlertExtraContext = ({ alarmId, bizId }: AiWhaleAlertContext) =>
+  [
+    ['alert_id', String(alarmId)],
+    ['bk_biz_id', String(bizId)],
+  ].map(([key, value]) => ({ [key]: value, __key: key, __label: key, __value: value, context_type: 'input' }));
+
+/** 重发时去掉后端写入的轮次字段 */
+const toResendProperty = (property?: MessageProperty): MessageProperty => {
+  if (!property) return undefined;
+  const { turn_id: _turnId, builtin_property: _builtin, ...rest } = property;
+  return rest;
+};
+
+export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
+  const { t } = useI18n();
+  const alertContext = shallowRef<AiWhaleAlertContext | null>(null);
+  const helper = createAiWhaleChatHelper({
+    getBizId: () => alertContext.value?.bizId || options.getBizId(),
+    getRouteName: options.getRouteName,
+  });
+  const { agent, message, session } = helper;
+  // 流式接口的错误会作为消息出现在对话里，不再额外提示
+  helper.onError(error => options.onError(error.message), { ignoreErrors: ['chat_completion/'] });
+
+  const inputValue = shallowRef<string | TagSchema>('');
+  const cite = shallowRef('');
+  const selectedShortcut = shallowRef<null | Shortcut>(null);
+  const sending = shallowRef(false);
+  const stopping = shallowRef(false);
+  const switching = shallowRef(false);
+
+  /** 正在填写表单的指令 */
+  let activeShortcut: AIBluekingShortcut | null = null;
+  /** 临时会话结束后回到的常规会话 */
+  let persistentSessionCode = '';
+  /** 首轮回答完成后需要自动命名的会话 */
+  const pendingRename = new Set<string>();
+  let cancelRequested = false;
+  let initPromise: null | Promise<void> = null;
+  let sessionQueue: Promise<unknown> = Promise.resolve();
+
+  /** 会话的创建、切换、删除按顺序执行，避免消息列表被过期请求覆盖 */
+  const enqueue = <T>(task: () => Promise<T>) => {
+    const result = sessionQueue.then(task);
+    sessionQueue = result.catch(noop);
+    return result;
+  };
+
+  const messages = computed(() => message.list.value as unknown as Message[]);
+  const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
+  const currentSession = computed(
+    () => session.list.value.find(item => item.sessionCode === currentSessionCode.value) || session.current.value
+  );
+  const sessions = computed(() => session.list.value.filter(item => !item.isTemporary));
+  const isLastUserMessage = () => message.list.value.at(-1)?.role === MessageRole.User;
+  const isGenerating = computed(() => sending.value || agent.isChatting.value || isLastUserMessage());
+  const messageStatus = computed(() => {
+    if (stopping.value) return ChatStatus.StopLoading;
+    if (agent.isChatting.value) return ChatStatus.Streaming;
+    return sending.value ? ChatStatus.Pending : ChatStatus.Complete;
+  });
+  const loading = computed(() => switching.value || message.isListLoading.value);
+
+  const conversationSettings = computed(() => agent.info.value?.conversationSettings);
+  const agentName = computed(() => agent.info.value?.agentName || '');
+  /** 站点配置的指令与内置指令合并，同名以内置为准 */
+  const shortcuts = computed<AIBluekingShortcut[]>(() => [
+    ...AI_BLUEKING_SHORTCUTS,
+    ...((conversationSettings.value?.commands || []) as unknown as AIBluekingShortcut[]).filter(
+      command => !AI_BLUEKING_SHORTCUTS.some(item => item.id === command.id)
+    ),
+  ]);
+  const chatShortcuts = computed(() => shortcuts.value.map(toChatShortcut));
+
+  /** 本轮没有拿到任何回复时补一条提示，否则界面会一直处于等待状态 */
+  const markUnanswered = () => {
+    if (agent.isChatting.value || !isLastUserMessage()) return;
+    message.plusMessage({
+      content: t('暂未收到回复，可重新发送'),
+      role: MessageRole.Assistant,
+      sessionCode: currentSessionCode.value,
+      status: MessageStatus.Error,
+    } as IMessage);
+  };
+
+  const openSession = async (sessionCode: string) => {
+    await session.chooseSession(sessionCode, { loadMessages: false });
+    await message.getMessages(sessionCode);
+    markUnanswered();
+  };
+
+  const init = () => {
+    initPromise ||= enqueue(async () => {
+      switching.value = true;
+      try {
+        const [, loaded] = await Promise.all([
+          agent.getAgentInfo()?.catch(noop),
+          session.getSessions()?.then(
+            () => true,
+            () => false
+          ),
+        ]);
+        if (!loaded) {
+          initPromise = null;
+          return;
+        }
+        const latest = sessions.value[0];
+        if (!latest) return;
+        await openSession(latest.sessionCode);
+        persistentSessionCode = latest.sessionCode;
+      } finally {
+        switching.value = false;
+      }
+    }).catch(() => {
+      initPromise = null;
+    });
+    return initPromise;
+  };
+
+  /** 清空当前视图，下一次发送时再创建或恢复会话 */
+  const resetView = () => {
+    agent.abortChat();
+    session.current.value = null;
+    message.list.value = [];
+  };
+
+  const createSession = async (isTemporary: boolean) => {
+    const sessionCode = createSessionCode();
+    await session.createSession({ isTemporary, sessionCode, sessionName: t('新会话') });
+    if (!isTemporary) {
+      persistentSessionCode = sessionCode;
+      pendingRename.add(sessionCode);
+    }
+    return sessionCode;
+  };
+
+  const ensureSession = (isTemporary: boolean) =>
+    enqueue(async () => {
+      if (isTemporary) return createSession(true);
+      const current = session.current.value;
+      if (current && !current.isTemporary) return current.sessionCode;
+      if (session.list.value.some(item => item.sessionCode === persistentSessionCode)) {
+        await openSession(persistentSessionCode);
+        return persistentSessionCode;
+      }
+      return createSession(false);
+    });
+
+  const stop = async () => {
+    // 用户消息还在保存时无法停止，等流开始后立即停止
+    if (sending.value) {
+      cancelRequested = true;
+      return;
+    }
+    const sessionCode = currentSessionCode.value;
+    if (!sessionCode || stopping.value) return;
+    stopping.value = true;
+    try {
+      await agent.stopChat(sessionCode);
+    } catch {
+      // 错误已由全局处理器提示，界面上本轮已经封口
+    } finally {
+      stopping.value = false;
+      markUnanswered();
+    }
+  };
+
+  /** 保存用户消息并开始生成回答；prepare 返回本次使用的会话 */
+  const dispatch = async (content: string, property: MessageProperty, prepare: () => Promise<string>) => {
+    if (sending.value) return false;
+    sending.value = true;
+    cancelRequested = false;
+    try {
+      await init();
+      const sessionCode = await prepare();
+      await agent.chat(content, sessionCode, undefined, undefined, property);
+    } catch {
+      sending.value = false;
+      markUnanswered();
+      return false;
+    }
+    sending.value = false;
+    if (cancelRequested) await stop();
+    return true;
+  };
+
+  /** 输入框发送 */
+  const send = async (content: unknown, docSchema?: TagSchema) => {
+    if (typeof content !== 'string' || !content.trim() || isGenerating.value) return;
+    const extra: Record<string, unknown> = {};
+    if (cite.value) extra.cite = cite.value;
+    if (alertContext.value) extra.context = buildAlertExtraContext(alertContext.value);
+    const property: Record<string, unknown> = {};
+    if (Object.keys(extra).length) property.extra = extra;
+    if (hasTag(docSchema)) property.docSchema = docSchema;
+    const draft = inputValue.value;
+    const quoted = cite.value;
+    inputValue.value = '';
+    cite.value = '';
+    const sent = await dispatch(content, Object.keys(property).length ? property : undefined, () =>
+      ensureSession(false)
+    );
+    if (!sent && !inputValue.value) {
+      inputValue.value = draft;
+      cite.value = quoted;
+    }
+  };
+
+  /** 页面其他位置直接发起提问，会打断正在生成的回答 */
+  const sendExternal = async (content: string) => {
+    await init();
+    if (isGenerating.value) await stop();
+    const context = alertContext.value;
+    await dispatch(content, context ? { extra: { context: buildAlertExtraContext(context) } } : undefined, () =>
+      ensureSession(false)
+    );
+  };
+
+  /**
+   * 业务侧发起提问，在当前会话继续对话：正在回复时只把内容填进输入框，
+   * 不打断本轮回答，也不创建会话。
+   */
+  const ask = async (content: string, context: AiWhaleAlertContext | null = alertContext.value) => {
+    await init();
+    if (isGenerating.value) {
+      inputValue.value = content;
+      return;
+    }
+    await dispatch(content, context ? { extra: { context: buildAlertExtraContext(context) } } : undefined, () =>
+      ensureSession(false)
+    );
+  };
+
+  const sendShortcut = async (shortcut: AIBluekingShortcut, values?: ShortcutValues) => {
+    await init();
+    if (isGenerating.value) await stop();
+    const { content, property } = buildShortcutMessage(shortcut, values);
+    await dispatch(content, property, () => ensureSession(isTemporarySessionShortcut(shortcut)));
+  };
+
+  const closeShortcut = async () => {
+    activeShortcut = null;
+    selectedShortcut.value = null;
+    if (!currentSessionCode.value && persistentSessionCode) {
+      switching.value = true;
+      try {
+        await enqueue(() => openSession(persistentSessionCode));
+      } finally {
+        switching.value = false;
+      }
+    }
+  };
+
+  /** 打开指令表单；没有可填项的指令直接发送 */
+  const openShortcut = async (shortcut: AIBluekingShortcut) => {
+    await init();
+    if (isGenerating.value) await stop();
+    const target = withPageDefaults(shortcut);
+    const chatShortcut = toChatShortcut(target);
+    if (!chatShortcut.components?.length) {
+      await sendShortcut(target);
+      return;
+    }
+    // 一次性分析在空白的临时会话里进行
+    if (isTemporarySessionShortcut(target)) resetView();
+    activeShortcut = target;
+    selectedShortcut.value = chatShortcut;
+  };
+
+  const selectShortcut = (shortcut: Shortcut) => {
+    const target = shortcuts.value.find(item => item.id === shortcut.id);
+    return target ? openShortcut(target) : undefined;
+  };
+
+  const submitShortcut = async (values: ShortcutValues) => {
+    const shortcut = activeShortcut;
+    if (!shortcut) return;
+    activeShortcut = null;
+    selectedShortcut.value = null;
+    await sendShortcut(shortcut, values);
+  };
+
+  const indexOfMessage = (target: Message) =>
+    messages.value.findIndex(
+      item =>
+        item === target ||
+        (target.messageId && item.messageId === target.messageId) ||
+        (target.id && item.id === target.id)
+    );
+
+  /** 回复消息组所属的用户提问 */
+  const findTurnUser = (group: Message[]) => {
+    const index = group.length ? indexOfMessage(group[0]) : -1;
+    for (let i = index; i >= 0; i--) {
+      if (messages.value[i].role === MessageRole.User) return message.list.value[i] as IUserMessage;
+    }
+    return undefined;
+  };
+
+  /** 删除该提问及之后的消息后重新发送 */
+  const resend = async (target: IUserMessage, content: IUserMessage['content'], property?: MessageProperty) => {
+    if (isGenerating.value || typeof content !== 'string') return;
+    const index = message.list.value.indexOf(target);
+    const sessionCode = currentSessionCode.value;
+    if (index < 0 || !sessionCode) return;
+    await dispatch(content, property, async () => {
+      await message.deleteMessages(message.list.value.slice(index));
+      return sessionCode;
+    });
+  };
+
+  const deleteTurn = async (target: IUserMessage) => {
+    const list = message.list.value;
+    const start = list.indexOf(target);
+    if (start < 0 || isGenerating.value) return;
+    let end = start + 1;
+    while (end < list.length && list[end].role !== MessageRole.User) end++;
+    try {
+      await message.deleteMessages(list.slice(start, end));
+    } catch {
+      // 删除失败时 chat-helper 会恢复列表
+    }
+  };
+
+  const handleAgentAction = async (tool: { id?: string }, group: Message[]) => {
+    if (tool.id === 'like' || tool.id === 'unlike') {
+      return session.getSessionFeedbackReasons(tool.id === 'like' ? LIKE_RATE : UNLIKE_RATE)?.catch(() => []);
+    }
+    const user = findTurnUser(group);
+    if (!user) return;
+    if (tool.id === 'rebuild') await resend(user, user.content, toResendProperty(user.property));
+    if (tool.id === 'delete') await deleteTurn(user);
+  };
+
+  const handleAgentFeedback = (tool: { id?: string }, group: Message[], labels: string[], comment: string) => {
+    const user = findTurnUser(group);
+    if (!user?.id || !currentSessionCode.value) return;
+    session
+      .postSessionFeedback({
+        comment,
+        labels,
+        rate: tool.id === 'like' ? LIKE_RATE : UNLIKE_RATE,
+        sessionCode: currentSessionCode.value,
+        sessionContentIds: [user.id as unknown as number],
+      })
+      ?.catch(noop);
+  };
+
+  const handleUserAction = async (tool: { id?: string }, target: Message) => {
+    if (tool.id !== 'delete') return;
+    const user = message.list.value[indexOfMessage(target)];
+    if (user?.role === MessageRole.User) await deleteTurn(user);
+  };
+
+  const editMessage = async (target: Message, content: unknown, docSchema?: TagSchema) => {
+    const user = message.list.value[indexOfMessage(target)];
+    if (user?.role !== MessageRole.User) return;
+    await resend(user, content as string, {
+      ...toResendProperty(user.property),
+      docSchema: hasTag(docSchema) ? docSchema : undefined,
+    });
+  };
+
+  const editShortcutMessage = async (target: Message, values: ShortcutValues) => {
+    const user = message.list.value[indexOfMessage(target)];
+    if (user?.role !== MessageRole.User) return;
+    const shortcut = shortcuts.value.find(item => item.id === user.property?.extra?.command);
+    if (!shortcut) return;
+    const { content, property } = buildShortcutMessage(shortcut, { ...getShortcutValues(user.property), ...values });
+    await resend(user, content, property);
+  };
+
+  const newChat = async () => {
+    await init();
+    if (isGenerating.value) await stop();
+    activeShortcut = null;
+    selectedShortcut.value = null;
+    persistentSessionCode = '';
+    resetView();
+  };
+
+  const switchSession = async (sessionCode: string) => {
+    if (sessionCode === currentSessionCode.value) return;
+    activeShortcut = null;
+    selectedShortcut.value = null;
+    switching.value = true;
+    try {
+      await enqueue(async () => {
+        await openSession(sessionCode);
+        persistentSessionCode = sessionCode;
+      });
+    } catch {
+      // 错误已由全局处理器提示
+    } finally {
+      switching.value = false;
+    }
+  };
+
+  const deleteSession = (sessionCode: string) =>
+    enqueue(async () => {
+      const isCurrent = sessionCode === currentSessionCode.value;
+      // 先离开当前会话，否则 chat-helper 会自动选中并续传下一个会话
+      if (isCurrent) resetView();
+      if (persistentSessionCode === sessionCode) persistentSessionCode = '';
+      await session.deleteSession(sessionCode);
+      const next = sessions.value[0];
+      if (!isCurrent || !next) return;
+      await openSession(next.sessionCode);
+      persistentSessionCode = next.sessionCode;
+    }).catch(noop);
+
+  const renameSession = (sessionCode: string, sessionName: string) =>
+    session.updateSession({ sessionCode, sessionName })?.catch(noop);
+
+  const clearSessionData = () => {
+    agent.info.value = null;
+    session.reset();
+    message.reset();
+    persistentSessionCode = '';
+    pendingRename.clear();
+  };
+
+  /** 切换业务后清空会话状态，下次打开时重新加载 */
+  const reset = () => {
+    agent.abortChat();
+    initPromise = null;
+    activeShortcut = null;
+    selectedShortcut.value = null;
+    inputValue.value = '';
+    cite.value = '';
+    clearSessionData();
+    // 进行中的会话请求返回后会写回旧业务的数据，排在它后面再清一次
+    enqueue(async () => clearSessionData());
+  };
+
+  const autoRename = async (sessionCode: string) => {
+    try {
+      await session.renameSession(sessionCode);
+    } catch {
+      // 命名失败保留默认名称
+    }
+    await session.getSessions()?.catch(noop);
+  };
+
+  watch(
+    () => agent.isChatting.value,
+    (chatting, wasChatting) => {
+      const sessionCode = currentSessionCode.value;
+      if (chatting || !wasChatting || !sessionCode || !message.list.value.length) return;
+      // 连接中断且没有收到结束事件时，消息会停在生成中
+      for (const item of message.list.value) {
+        const unfinished = item.status === MessageStatus.Streaming || item.status === MessageStatus.Pending;
+        if (unfinished && item.role !== MessageRole.Interrupt) item.status = MessageStatus.Error;
+      }
+      markUnanswered();
+      // 删除、反馈都需要平台消息记录 ID
+      if (message.list.value.some(item => item.role === MessageRole.User && !item.id)) {
+        message.syncMessageIds(sessionCode)?.catch(noop);
+      }
+      if (pendingRename.delete(sessionCode)) autoRename(sessionCode);
+    }
+  );
+
+  return {
+    agentName,
+    alertContext,
+    ask,
+    /** 按会话内容重新生成会话名称 */
+    autoRenameSession: autoRename,
+    chatShortcuts,
+    cite,
+    closeShortcut,
+    conversationSettings,
+    currentSession,
+    currentSessionCode,
+    deleteSession,
+    editMessage,
+    editShortcutMessage,
+    handleAgentAction,
+    handleAgentFeedback,
+    handleUserAction,
+    hasMoreSessions: session.hasMore,
+    init,
+    inputValue,
+    isLoadingMoreSessions: session.isLoadingMore,
+    loading,
+    loadMoreSessions: () => session.loadMoreSessions()?.catch(noop),
+    messages,
+    messageStatus,
+    newChat,
+    openShortcut,
+    renameSession,
+    reset,
+    selectedShortcut,
+    selectShortcut,
+    send,
+    sendExternal,
+    sendShortcut,
+    sessions,
+    shortcuts,
+    stop,
+    submitShortcut,
+    switchSession,
+  };
+};
+
+export type AiWhaleChat = ReturnType<typeof useAiWhaleChat>;
