@@ -888,6 +888,8 @@ class AuthenticationMiddleware(MiddlewareMixin):
             username = get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, bk_tenant_id=record.bk_tenant_id)
             auth.login(request, user)
+            if token_type == "grafana":
+                request.grafana_query_tenant_id = record.bk_tenant_id
             request.skip_check = True
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
@@ -993,6 +995,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
         if "/grafana/" in request.path and not app_code:
             bk_tenant_id = request.META.get("HTTP_X_BK_TENANT_ID") or DEFAULT_TENANT_ID
             request.user = auth.authenticate(username="admin", bk_tenant_id=bk_tenant_id)
+            request.grafana_query_tenant_id = bk_tenant_id
             return
 
         # 校验app_code权限范围
