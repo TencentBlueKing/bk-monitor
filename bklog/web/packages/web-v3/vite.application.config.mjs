@@ -40,6 +40,7 @@ import { legacyRefsVitePlugin, legacyRefsEsbuildPlugin } from './migration-runti
 import { tdesignVueCompatVitePlugin, tdesignVueCompatEsbuildPlugin } from './tools/tdesign-vue-compat.mjs';
 import { nativeSdkVueVitePlugin, nativeSdkVueEsbuildPlugin } from './tools/native-sdk-vue.mjs';
 import { runtimeWarningPatchesVitePlugin, runtimeWarningPatchesEsbuildPlugin } from './tools/runtime-warning-patches.mjs';
+import { ipSelectorVue2HostPlugin } from './tools/ip-selector-vue2-host.mjs';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const require = createRequire(import.meta.url);
 const plugins = native.plugins
@@ -52,7 +53,7 @@ export default {
   cacheDir: resolve(here, 'node_modules/.vite-application'),
   optimizeDeps: {
     ...native.optimizeDeps,
-    exclude: [...(native.optimizeDeps?.exclude || []), '@blueking/log-web'],
+    exclude: [...(native.optimizeDeps?.exclude || []), '@blueking/log-web', '@blueking/ip-selector/dist/vue2.6.x.esm.js'],
     noDiscovery: false,
     entries: ['index.html'],
     esbuildOptions: {
@@ -62,6 +63,7 @@ export default {
     },
   },
   plugins: [
+    ipSelectorVue2HostPlugin(),
     {
       name: 'application-dev-cache',
       apply: 'serve',
@@ -164,6 +166,8 @@ export default {
   build: {
     ...native.build,
     outDir: productionOutput,
+    // vue2 host 通过 top-level await + native import(asset) 加载 webpack ESM，需 es2022+
+    target: 'es2022',
     // @blueking/ip-selector 的 vue2.6.x.esm 是 webpack 打包产物，错误 tree-shake 会导致内部组件变成 undefined
     commonjsOptions: {
       ...(native.build?.commonjsOptions || {}),

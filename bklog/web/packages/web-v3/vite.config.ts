@@ -31,7 +31,10 @@ import { fileURLToPath } from 'node:url';
 import application from './vite.application.config.mjs';
 
 const require = createRequire(import.meta.url);
-const { allowedHosts } = require(resolve(dirname(fileURLToPath(import.meta.url)), '../../dev-env.js'));
+const { allowedHosts, loadLocalEnv } = require(resolve(dirname(fileURLToPath(import.meta.url)), '../../dev-env.js'));
+
+loadLocalEnv();
+const hosts = allowedHosts();
 
 export default {
   ...application,
@@ -40,6 +43,10 @@ export default {
     host: '0.0.0.0',
     port: 4175,
     strictPort: true,
-    allowedHosts: allowedHosts(),
+    allowedHosts: hosts,
+  },
+  preview: {
+    host: '0.0.0.0',
+    allowedHosts: hosts,
   },
 };
