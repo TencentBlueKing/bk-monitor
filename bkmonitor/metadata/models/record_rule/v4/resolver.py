@@ -205,13 +205,6 @@ class RecordRuleV4Resolver:
         expression = record.input_config.get("promql", "")
         if record.input_type != RecordRuleV4InputType.PROMQL.value or record.metric_name not in expression:
             return False
-        try:
-            tree = promql.parse(expression)
-        except ValueError:
-            logger.warning(
-                "Skipping PromQL self-reference detection after parse failure, record_key: %s", record.record_key
-            )
-            return False
 
         def is_external(node):
             if not isinstance(node, promql.VectorSelector):
@@ -225,7 +218,15 @@ class RecordRuleV4Resolver:
                 for m in group
             )
 
-        return not promql.walk(tree, is_external)
+        try:
+            return not promql.walk(promql.parse(expression), is_external)
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning(
+                "Skipping PromQL self-reference detection, record_key: %s, error type: %s",
+                record.record_key,
+                type(err).__name__,
+            )
+            return False
 
     def resolve_record(self, spec_record: RecordRuleV4SpecRecord, *, preview: bool = False) -> dict[str, Any]:
         check_result = self.run_check(spec_record)

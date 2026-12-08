@@ -462,6 +462,17 @@ def test_preview_extended_syntax_warns_and_uses_external_result(public_context, 
     assert result["metricql"] == "promql_metricql"
 
 
+@pytest.mark.parametrize("operation", ["parse", "walk"])
+def test_preview_keeps_query_result_on_local_parser_error(public_context, mocker, operation):
+    mocker.patch(f"metadata.models.record_rule.v4.resolver.promql.{operation}", side_effect=RuntimeError("AST error"))
+    value = group()
+    value["rules"][0]["expr"] = "sample_input or cpu_avg"
+    result = call(api.PreviewConfigResource, config=value)["records"][0]
+    assert not result["self_reference"]
+    assert result["metricql"] == "promql_metricql"
+    assert result["src_vm_table_ids"] == [SOURCE_VM_TABLE_ID]
+
+
 def test_preview_sibling_reference_does_not_request_self_source(public_context):
     value = group()
     value["rules"].append({"record": "derived", "expr": "max_over_time(cpu_avg[1h])"})
