@@ -112,7 +112,7 @@ paths:
                 params:
                   type: object
                   additionalProperties: false
-                  description: 'Type-specific variable query parameters. For dimension: data_source_label, data_type_label, field, metric_field, result_table_id (optional: data_label, where, start_time, end_time, interval, index_set_id). For CMDB/Kubernetes types: label_field, value_field (optional: where). For prometheus: promql, start_time, end_time. For collect: {}. 按变量类型传入的查询参数。dimension 必填 data_source_label、data_type_label、field、metric_field、result_table_id；CMDB/Kubernetes 类型必填 label_field、value_field；prometheus 必填 promql、start_time、end_time；collect 传 {}。'
+                  description: 'Type-specific variable query parameters. For dimension: data_source_label, data_type_label, field, metric_field, result_table_id (optional: data_label, where, start_time, end_time, interval, index_set_id). For CMDB/Kubernetes types: label_field, value_field (optional: where). For prometheus: promql, start_time, end_time. For collect: {}. When start_time and end_time are provided, the maximum time span is 86400 seconds (24 hours). 按变量类型传入的查询参数。dimension 必填 data_source_label、data_type_label、field、metric_field、result_table_id；CMDB/Kubernetes 类型必填 label_field、value_field；prometheus 必填 promql、start_time、end_time；collect 传 {}。传入 start_time 与 end_time 时最大时间跨度不超过 86400 秒（24 小时）。'
                   properties:
                     data_source_label:
                       type: string
@@ -172,10 +172,10 @@ paths:
                             description: 'Logical connector with previous condition (and or or). 与前一条条件的逻辑关系（and 或 or）。'
                     start_time:
                       type: integer
-                      description: 'Start timestamp in Unix seconds (required for type=prometheus; optional pair with end_time for type=dimension, defaults to recent 30 minutes). 开始时间（Unix 秒时间戳；type=prometheus 必填，type=dimension 可与 end_time 成对选填，默认最近 30 分钟）。'
+                      description: 'Start timestamp in Unix seconds (required for type=prometheus; optional pair with end_time for type=dimension, defaults to recent 30 minutes; max time span with end_time is 86400 seconds). 开始时间（Unix 秒时间戳；type=prometheus 必填，type=dimension 可与 end_time 成对选填，默认最近 30 分钟；与 end_time 跨度上限 86400 秒）。'
                     end_time:
                       type: integer
-                      description: 'End timestamp in Unix seconds, must be greater than start_time (required for type=prometheus; optional pair with start_time for type=dimension). 结束时间（Unix 秒时间戳，须大于 start_time；type=prometheus 必填，type=dimension 可与 start_time 成对选填）。'
+                      description: 'End timestamp in Unix seconds, must be greater than start_time and within 86400 seconds of start_time (required for type=prometheus; optional pair with start_time for type=dimension). 结束时间（Unix 秒时间戳，须大于 start_time 且跨度不超过 86400 秒；type=prometheus 必填，type=dimension 可与 start_time 成对选填）。'
                     interval:
                       type: integer
                       description: 'Optional query step interval in seconds for type=dimension. type=dimension 时可选的查询步长（秒）。'

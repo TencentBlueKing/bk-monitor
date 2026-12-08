@@ -4,6 +4,7 @@ import math
 import re
 from typing import Any
 
+from django.conf import settings
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
@@ -80,6 +81,23 @@ def _require_strict_int(value: Any, field_name: str, *, min_value: int | None = 
     if min_value is not None and value < min_value:
         raise ValidationError({field_name: f"{field_name} must be >= {min_value}."})
     return value
+
+
+def _validate_time_range(start_time: int, end_time: int) -> None:
+    if end_time <= start_time:
+        raise ValidationError({"params": {"end_time": "end_time must be greater than start_time."}})
+    max_time_span = getattr(settings, "MCP_MAX_TIME_SPAN_SECONDS", 86400)
+    if end_time - start_time > max_time_span:
+        raise ValidationError(
+            {
+                "params": {
+                    "time_span": (
+                        "Query time span exceeds the limit. To avoid LLM context overflow, "
+                        f"please split into batch queries. The limit is {max_time_span} seconds."
+                    )
+                }
+            }
+        )
 
 
 def _require_string(value: Any, field_name: str, *, allow_blank: bool = False) -> str:
@@ -384,8 +402,7 @@ class GetDashboardVariableValueResource(Resource):
             promql = _require_string(params.get("promql"), "promql")
             start_time = _require_strict_int(params.get("start_time"), "start_time", min_value=1)
             end_time = _require_strict_int(params.get("end_time"), "end_time", min_value=1)
-            if end_time <= start_time:
-                raise ValidationError({"params": {"end_time": "end_time must be greater than start_time."}})
+            _validate_time_range(start_time, end_time)
             return {"promql": promql, "start_time": start_time, "end_time": end_time}
 
         if scenario == OS_SCENARIO and scope_type == "dimension":
@@ -420,8 +437,7 @@ class GetDashboardVariableValueResource(Resource):
             if has_start and has_end:
                 start_time = _require_strict_int(params["start_time"], "start_time", min_value=1)
                 end_time = _require_strict_int(params["end_time"], "end_time", min_value=1)
-                if end_time <= start_time:
-                    raise ValidationError({"params": {"end_time": "end_time must be greater than start_time."}})
+                _validate_time_range(start_time, end_time)
                 validated["start_time"] = start_time
                 validated["end_time"] = end_time
             if "interval" in params and params["interval"] is not None:

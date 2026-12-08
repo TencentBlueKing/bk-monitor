@@ -1045,3 +1045,80 @@ def test_metric_result_table_ownership_checks_rt_group_platform_and_cache(monkey
         dv._ensure_metric_result_table_belongs_to_biz(
             2, "missing.table", data_source_label="bk_monitor", data_type_label="time_series"
         )
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "extra_params"),
+    [
+        ("prometheus", {"promql": "label_values(up, instance)"}),
+        (
+            "dimension",
+            {
+                "data_source_label": "bk_monitor",
+                "data_type_label": "time_series",
+                "field": "device_name",
+                "metric_field": "usage",
+                "result_table_id": "system.cpu_summary",
+            },
+        ),
+    ],
+)
+def test_time_span_limit_enforced_for_prometheus_and_dimension(monkeypatch, settings, scope_type, extra_params):
+    settings.MCP_MAX_TIME_SPAN_SECONDS = 86400
+    _patch_basic_env(monkeypatch)
+    monkeypatch.setattr(dv, "_ensure_metric_result_table_belongs_to_biz", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        dv.GetVariableValue, "query_promql", lambda self, *args, **kwargs: [{"label": "a", "value": "a"}]
+    )
+    monkeypatch.setattr(
+        dv.GetVariableValue,
+        "resolve_dimension_target",
+        lambda bk_biz_id, params: {
+            "data_source_label": "bk_monitor",
+            "data_type_label": "time_series",
+            "fields": ["device_name"],
+            "index_set_id": None,
+            "params": dict(params),
+        },
+    )
+    monkeypatch.setattr(
+        dv.GetVariableValue,
+        "query_dimension_from_resolved",
+        lambda self, *args, **kwargs: [{"label": "cpu0", "value": "cpu0"}],
+    )
+
+    # Exact limit (86400s) is accepted
+    ok_payload = {
+        "bk_biz_id": 2,
+        "type": scope_type,
+        "params": {**extra_params, "start_time": 1700000000, "end_time": 1700086400},
+    }
+    assert dv.GetDashboardVariableValueResource().request(**ok_payload)
+
+    # Exceeding limit by 1s is rejected with 400
+    bad_payload = {
+        "bk_biz_id": 2,
+        "type": scope_type,
+        "params": {**extra_params, "start_time": 1700000000, "end_time": 1700086401},
+    }
+    with pytest.raises(ValidationError, match="86400 seconds"):
+        dv.GetDashboardVariableValueResource().request(**bad_payload)
+
+    # Custom settings.MCP_MAX_TIME_SPAN_SECONDS is honored dynamically
+    settings.MCP_MAX_TIME_SPAN_SECONDS = 3600
+    custom_bad = {
+        "bk_biz_id": 2,
+        "type": scope_type,
+        "params": {**extra_params, "start_time": 1700000000, "end_time": 1700003601},
+    }
+    with pytest.raises(ValidationError, match="3600 seconds"):
+        dv.GetDashboardVariableValueResource().request(**custom_bad)
+
+
+def test_unified_catalog_extracts_dashboard_variable_time_span_limit():
+    from kernel_api.unified_mcp.registry import get_tool_registry
+
+    registry = get_tool_registry()
+    spec = registry.get("get_dashboard_variable_value")
+    payload = spec.schema_payload(registry.catalog_version)
+    assert payload["limits"].get("max_time_span_seconds") == 86400

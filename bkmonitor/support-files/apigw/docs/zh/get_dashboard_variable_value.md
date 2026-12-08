@@ -29,14 +29,14 @@
 
 - `scenario=os` 且 `type=dimension`：
   - 必填：`data_source_label`、`data_type_label`、`field`、`metric_field`、`result_table_id`
-  - 可选：`data_label`（若传入须与已授权的 `result_table_id` 匹配）、`where`（默认 `[]`，结构化过滤条件）、`start_time` 与 `end_time`（Unix 秒，须成对传入且 `end_time > start_time`，默认最近 30 分钟）、`interval`（正整数秒）、`index_set_id`（日志索引集正整数 ID）
+  - 可选：`data_label`（若传入须与已授权的 `result_table_id` 匹配）、`where`（默认 `[]`，结构化过滤条件）、`start_time` 与 `end_time`（Unix 秒，须成对传入、`end_time > start_time` 且跨度不超过 `86400` 秒，默认最近 30 分钟）、`interval`（正整数秒）、`index_set_id`（日志索引集正整数 ID）
   - 注意：`data_source_label=prometheus` 请改用 `type=prometheus`；维度查询仅支持结构化 `where` 过滤，不支持自由文本 `query_string`
 - `scenario=os` 且 `type=host|module|set|service_instance`，或 `scenario=kubernetes`：
   - 必填：`label_field`（可为空字符串，空时回退使用 `value_field`）、`value_field`（非空，支持 `|` 拼接）
   - 可选：`where`（默认 `[]`）
   - 字段须属于对应 CMDB 对象属性或 `KUBERNETES_VARIABLE_FIELDS`
 - `scenario=os` 且 `type=prometheus`：
-  - 必填：`promql`、`start_time`（Unix 秒）、`end_time`（Unix 秒，须大于 `start_time`）
+  - 必填：`promql`、`start_time`（Unix 秒）、`end_time`（Unix 秒，须大于 `start_time` 且跨度不超过 `86400` 秒）
   - 注意：`query_result` 分支固定查询最近 15 分钟
 - `scenario=os` 且 `type=collect`：
   - 传 `{}`
