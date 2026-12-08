@@ -92,6 +92,48 @@ def test_backend_promql_uses_only_the_resource_tenant(settings, lookup, mocker):
     assert lookup.call_count == 2
 
 
+@pytest.mark.parametrize(
+    ("render_tenant", "user_tenant", "cached_username", "expected"),
+    [
+        ("tenant-a", "tenant-a", "uid-a", "uid-a"),
+        ("tenant-a", "tenant-a", None, None),
+        ("tenant-a", "tenant-a", TimeoutError(), None),
+        ("tenant-b", "tenant-a", "uid-a", None),
+        ("tenant-a", "tenant-b", "uid-a", None),
+        (None, "tenant-a", "uid-a", None),
+    ],
+)
+def test_grafana_query_uses_only_same_tenant_cached_account(
+    settings, mocker, render_tenant, user_tenant, cached_username, expected
+):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    settings.UNIFY_QUERY_ROUTING_RULES = []
+    settings.UNIFY_QUERY_URL = "https://query.example.test/"
+    request = SimpleNamespace(user=SimpleNamespace(username="admin", tenant_id=user_tenant))
+    if render_tenant:
+        request.grafana_query_tenant_id = render_tenant
+    mocker.patch("api.unify_query.default.get_request", return_value=request)
+    mocker.patch("api.unify_query.default.SpaceApi.get_space_detail", return_value=SimpleNamespace(is_global=False))
+    mocker.patch("api.unify_query.default.space_uid_to_bk_tenant_id", return_value="tenant-a")
+    cached = mocker.patch.object(user, "get_cached_backend_username", return_value=cached_username)
+    if isinstance(cached_username, Exception):
+        cached.side_effect = cached_username
+    warm = mocker.patch.object(query_user, "_warm_username")
+    transport = mocker.patch("api.unify_query.default.requests.request")
+    transport.return_value.status_code = 200
+    transport.return_value.json.return_value = {"series": []}
+
+    for _ in range(2):
+        api.unify_query.query_data_by_promql(bk_biz_ids=[1], promql="up", start="100", end="200", step="100s")
+    assert transport.call_count == 2
+    headers = transport.call_args.kwargs["headers"]
+    assert headers["Bk-Query-Source"] == "username:admin"
+    assert headers["X-Bk-Tenant-Id"] == "tenant-a"
+    assert headers.get("X-Bk-Query-Username") == expected
+    assert cached.call_count == int(render_tenant == user_tenant == "tenant-a")
+    assert warm.call_count == int(cached_username is None)
+
+
 @pytest.mark.parametrize("space_uid", [None, "bkcc__0"])
 def test_cross_business_statistics_only_send_a_cached_account_with_its_tenant(space_uid, settings, mocker):
     settings.ENABLE_MULTI_TENANT_MODE = True
@@ -176,6 +218,44 @@ def test_cluster_query_threads_inherit_only_an_active_backend_batch(mocker):
     with backend_query_batch():
         assert resource.request_performance_data({}) == ["uid-a", "uid-b"]
     assert resource.request_performance_data({}) == [None, None]
+
+
+def test_cluster_query_threads_only_forward_page_source(settings, mocker):
+    from django.utils import timezone
+
+    from api.kubernetes.default import FetchK8sNodePerformanceResource
+    from bkmonitor.utils.local import local
+
+    settings.UNIFY_QUERY_ROUTING_RULES = []
+    settings.UNIFY_QUERY_URL = "https://query.example.test/"
+    request = SimpleNamespace(
+        user=SimpleNamespace(username="viewer", tenant_id="tenant-a"),
+        META={"HTTP_KEEPCOOKIES": "[namespace]"},
+        COOKIES={"namespace": "foo"},
+    )
+    mocker.patch.object(local, "current_request", None, create=True)
+    mocker.patch("api.unify_query.default.SpaceApi.get_space_detail", return_value=SimpleNamespace(is_global=False))
+    mocker.patch("api.unify_query.default.space_uid_to_bk_tenant_id", return_value="tenant-a")
+    transport = mocker.patch("api.unify_query.default.requests.request")
+    transport.return_value.status_code = 200
+    transport.return_value.json.return_value = {"series": []}
+
+    resource = FetchK8sNodePerformanceResource()
+    params = {"bk_biz_id": 1, "bcs_cluster_id": "test", "start_time": 1700000000, "end_time": 1700000600}
+    resource.request_performance_data(params)
+    original = {call.kwargs["json"]["promql"]: call.kwargs for call in transport.call_args_list}
+    assert len(original) == 5
+
+    transport.reset_mock()
+    local.current_request = request
+    with timezone.override("America/New_York"):
+        resource.request_performance_data(params)
+    assert transport.call_count == len(original)
+    for call in transport.call_args_list:
+        before = original[call.kwargs["json"]["promql"]]
+        assert call.kwargs["json"] == before["json"]
+        assert call.kwargs["headers"] == {**before["headers"], "Bk-Query-Source": "username:viewer"}
+        assert "X-Bk-Query-Username" not in call.kwargs["headers"]
 
 
 def test_metric_discovery_never_waits_for_account_lookup(settings, lookup, mocker):
