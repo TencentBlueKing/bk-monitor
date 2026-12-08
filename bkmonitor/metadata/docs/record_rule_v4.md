@@ -252,7 +252,9 @@ DELETE /v4/namespaces/bkbase/flows/{flow_name}/
 - Flow 必须指定 `metadata.annotations.task_stopped`，字符串 `"false"` 表示期望运行，`"true"` 表示期望停止；不下发 `spec.desired_status`。
 - `VmSourceNode` 的源 RT 必须已有 VM storage。
 - 外部来源的 `VmSourceNode.data` 的 namespace 和 name 来自源表对应的 `ResultTableConfig`，不按 VMRT 推导资源名。
-- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。同名外部指标仍沿用查询服务返回的来源和 MetricQL。 自引用按单条 record 的指标名识别。同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
+- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。设置组 data_label 后，预览和下发均按 `bkmonitor:<本组 data_label>:<record>` 解析裸名自引用，其他组的同名指标可显式限定来源。未设置 data_label 时沿用空间裸名路由。 自引用按单条 record 的指标名识别。正式执行时，若本次刚为输出表发布新的非空 data_label 且配置含自引用，整组等待 1 秒再解析。未匹配到本组输出路由的自引用再等 1 秒重试一次；仍未匹配时返回错误并提示稍后重试。预览无需等待。沿用已有标签时，包括用户手动重试，直接检查本次解析结果；自引用未命中本组输出表即报错，本次不下发。
+
+同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
 - `RecordingRuleNode.inputs` 指向一个或多个 `VmSourceNode.name`。
 - `RecordingRuleNode.output` 使用 group 创建时分配并固定的 VMRT；BKBase 的 ResultTable / VmStorageBinding 由 Flow 自动创建，监控侧不创建或下发对应 Config。
 - `interval` 当前支持 `1min`、`2min`、`5min`、`10min`。

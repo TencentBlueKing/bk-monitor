@@ -100,6 +100,7 @@ class PreviewConfigResource(RecordingRuleResource):
             rule = RecordRuleV4(
                 bk_tenant_id=space.bk_tenant_id, space_type=space.space_type_id, space_id=space.space_id
             )
+        rule.data_label = declaration["data_label"]
         # 只构造内存对象，复用 Resolver 的读取路径，不调用任何声明或快照保存方法。
         spec = RecordRuleV4Spec(rule=rule, interval=declaration["interval"], labels=declaration["labels"])
         resolver = RecordRuleV4Resolver(rule)
