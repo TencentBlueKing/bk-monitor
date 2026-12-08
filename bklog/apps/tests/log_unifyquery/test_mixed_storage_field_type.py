@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """混挂索引组字段类型规范化的集成与接口层回归测试。
 
 使用真实 Django model 构造等效索引组结构，覆盖字段类型规范化、
@@ -14,6 +13,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
+from apps.iam.handlers.drf import PlatformAwareIndexSearchPermission
 from apps.log_databus.constants import DORIS_CLUSTER_TYPE, STORAGE_CLUSTER_TYPE
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import ExportSearchType, OPERATORS
@@ -349,13 +349,9 @@ class TestMixedStorageFinalFields(MixedStorageFixtureMixin, TestCase):
                         )
                     )
 
-        expected_default = {
-            f"bklog_index_set_{GROUP_ID}_{table}.__doris__" for table in DORIS_TABLES
-        }
+        expected_default = {f"bklog_index_set_{GROUP_ID}_{table}.__doris__" for table in DORIS_TABLES}
         expected_default.add(f"bklog_index_set_{GROUP_ID}_100915_bklog_lobby.__default__")
-        expected_analysis = {
-            f"bklog_index_set_{GROUP_ID}_{table}.__analysis__" for table in DORIS_TABLES
-        }
+        expected_analysis = {f"bklog_index_set_{GROUP_ID}_{table}.__analysis__" for table in DORIS_TABLES}
         expected_analysis.add(f"bklog_index_set_{GROUP_ID}_{LOBBY_DORIS_TABLE}.__analysis__")
         self.assertEqual({item["table_id"] for item in default_items}, expected_default)
         self.assertEqual(len(default_items), len(expected_default))
@@ -369,9 +365,7 @@ class TestMixedStorageFinalFields(MixedStorageFixtureMixin, TestCase):
                 self.assertEqual(item["cluster_id"], DORIS_CLUSTER_ID)
 
         # 带 Doris 标签的子集在默认路由只返回 Doris 项，ES 断言只作用于默认后缀的项。
-        es_default_items = [
-            item for item in default_items if item["table_id"].endswith(".__default__")
-        ]
+        es_default_items = [item for item in default_items if item["table_id"].endswith(".__default__")]
         self.assertEqual(len(es_default_items), 1)
         for item in es_default_items:
             with self.subTest(table_id=item["table_id"]):
@@ -452,9 +446,7 @@ class TestMixedStorageFinalFields(MixedStorageFixtureMixin, TestCase):
                     {"field_name": "thedate", "field_type": thedate_type, "es_doc_values": True},
                 ],
                 "display_fields": ["dtEventTimeStamp"],
-                "config": [
-                    {"name": "context_and_realtime", "is_active": False, "extra": {"reason": ""}}
-                ],
+                "config": [{"name": "context_and_realtime", "is_active": False, "extra": {"reason": ""}}],
             }
 
         multi_result = {
@@ -481,9 +473,7 @@ class TestMixedStorageFinalFields(MixedStorageFixtureMixin, TestCase):
 
     def _statistics_request(self, payload, action):
         """构造字段统计视图的请求；直接调用视图方法以绕过权限中间件。"""
-        raw_request = APIRequestFactory().post(
-            f"/api/v1/field/index_set/{action}/", data=payload, format="json"
-        )
+        raw_request = APIRequestFactory().post(f"/api/v1/field/index_set/{action}/", data=payload, format="json")
         request = Request(raw_request, parsers=[JSONParser()])
         view = FieldViewSet(format_kwarg=None)
         view.request = request
@@ -511,12 +501,14 @@ class TestMixedStorageFinalFields(MixedStorageFixtureMixin, TestCase):
         }
         multi_result = {"distinct_count_thedate": 7, "distinct_count_localTime": 3}
         with (
+            patch.object(PlatformAwareIndexSearchPermission, "has_index_permission", return_value=True) as check,
             patch("apps.log_search.views.field_views.UnionSearchHandler") as mock_union,
             patch("apps.log_search.views.field_views.UnifyQueryFieldHandler"),
             patch("apps.utils.thread.MultiExecuteFunc.run", return_value=multi_result),
         ):
             mock_union.return_value.unifyquery_union_search_fields.return_value = fields_result
             response = view.fetch_distinct_count_list(request)
+        check.assert_called_once_with(request, GROUP_ID)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.data,
@@ -547,11 +539,17 @@ class TestMixedStorageFinalFields(MixedStorageFixtureMixin, TestCase):
         for payload, called, args, not_called in cases:
             with self.subTest(distinct_count=payload["distinct_count"]):
                 view, request = self._statistics_request(payload, "fetch_statistics_graph")
-                with patch("apps.log_search.views.field_views.UnifyQueryFieldHandler") as mock_cls:
+                with (
+                    patch.object(
+                        PlatformAwareIndexSearchPermission, "has_index_permission", return_value=True
+                    ) as check,
+                    patch("apps.log_search.views.field_views.UnifyQueryFieldHandler") as mock_cls,
+                ):
                     handler = mock_cls.return_value
                     handler.get_topk_list.return_value = [{"_value": 1, "_count": 2}]
                     handler.get_bucket_data.return_value = [[0, 2]]
                     response = view.fetch_statistics_graph(request)
+                check.assert_called_once_with(request, GROUP_ID)
                 getattr(handler, called).assert_called_once_with(*args)
                 getattr(handler, not_called).assert_not_called()
                 self.assertEqual(response.status_code, 200)
@@ -617,9 +615,7 @@ class TestMixedStorageFieldsEndpoint(MixedStorageFixtureMixin, TestCase):
 
         # 这组字段不命中上下文检索的字段组合，字段能力位在校验阶段提前返回。
         # 接口层据此固化基线；按规范化后类型判定的完整双场景由集成用例覆盖。
-        config_item = next(
-            item for item in data["config"] if item["name"] == "context_and_realtime"
-        )
+        config_item = next(item for item in data["config"] if item["name"] == "context_and_realtime")
         self.assertFalse(config_item["is_active"])
         # 请求初始化时快照为空会先同步一次字段，业务字段接口再取一次，共两次。
         self.assertEqual(self.mock_field_map.call_count, 2)
