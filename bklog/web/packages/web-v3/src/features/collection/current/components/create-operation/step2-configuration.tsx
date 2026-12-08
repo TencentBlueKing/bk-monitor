@@ -1628,9 +1628,11 @@ export default defineComponent({
       >
         {cardRender(cardConfig, loadingSave.value)}
         {/*
-          BkIpSelector 内含独立 Vue2 子应用，依赖关闭态同步挂载写好 rootRef。
-          不可再对 LogIpSelector 做动态 import/按需挂载，否则会出现 appendChild/getTagNamespace 空引用。
-          IP 选择器仍随 Step2 chunk 懒加载（进入 Step2 才拉），不影响 Step1 首屏。
+          临时策略（优先功能可用）：LogIpSelector 在 Step2 内同步挂载。
+          原因：@blueking/ip-selector 的 vue3.x 入口内部仍 new Vue2() 挂载子应用，
+          依赖关闭态同步挂载写好 rootRef；动态 import/按需挂载会触发 appendChild/getTagNamespace 空引用。
+          仍随 Step2 chunk 懒加载（进入 Step2 才拉），不影响 Step1 首屏。
+          后续：替换为真正的 Vue3 IP 选择器后，再恢复「打开弹窗时懒加载」。
         */}
         <LogIpSelector
           key={bkBizId.value}
