@@ -29,10 +29,10 @@ import { Component as tsc } from 'vue-tsx-support';
 import { loadApp, mount, unmount } from '@blueking/bk-weweb';
 
 import introduce from '../../common/introduce';
+import { getAiWhaleHandle } from '@/components/ai-whale/ai-whale-bridge';
 import aiWhaleStore from '@/store/modules/ai-whale';
 import '@blueking/bk-weweb';
 
-import type { AIBluekingShortcut } from '@/components/ai-whale/types';
 import type { Vue3WewebData } from '@/types/weweb/weweb';
 
 import './rum.scss';
@@ -68,9 +68,7 @@ export default class Rum extends tsc<object> {
       setUnmountCallback: (callback: () => void) => {
         this.unmountCallback = callback;
       },
-      handleAIBluekingShortcut: (shortcut: AIBluekingShortcut) => {
-        aiWhaleStore.setCustomFallbackShortcut(shortcut);
-      },
+      aiWhale: getAiWhaleHandle(),
       setIntroduceData: (setData: (data) => void) => {
         setData(introduce.data.rum.introduce);
       },

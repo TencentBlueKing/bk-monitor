@@ -1,0 +1,541 @@
+/* stylelint-disable selector-class-pattern */
+.ai-whale-window {
+  position: fixed;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 12px;
+  color: #4d4f56;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #dcdee5;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px 0 rgb(0 0 0 / 16%);
+
+  &.is-full-screen {
+    border: 0;
+    border-radius: 0;
+  }
+
+  &.is-docked {
+    border: 0;
+    border-left: 1px solid #e9edf5;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  &__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+
+    .ai-chat-container {
+      height: 100%;
+      min-height: 0;
+    }
+
+    .ai-chat-container-resize-layout,
+    .ai-chat-container-resize-layout > main {
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .ai-chat-container-resize-layout {
+      flex: 1;
+    }
+
+    .ai-chat-container-resize-layout > main {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+  }
+
+  &__resize-hint {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    z-index: 3;
+    width: 14px;
+    height: 14px;
+    color: #a7adb9;
+    pointer-events: none;
+
+    svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  }
+
+  &__resize {
+    position: absolute;
+    z-index: 3;
+
+    &.is-left,
+    &.is-right {
+      top: 0;
+      bottom: 10px;
+      width: 4px;
+      cursor: ew-resize;
+    }
+
+    &.is-left {
+      left: 0;
+    }
+
+    // 内嵌时左边缘铺满高度，拖动改变小鲸宽度
+    &.is-dock {
+      bottom: 0;
+      width: 6px;
+
+      &:hover {
+        background: #3a84ff;
+        opacity: 0.4;
+      }
+    }
+
+    &.is-right {
+      right: 0;
+    }
+
+    &.is-bottom {
+      right: 10px;
+      bottom: 0;
+      left: 10px;
+      height: 4px;
+      cursor: ns-resize;
+    }
+
+    &.is-bottom-left,
+    &.is-bottom-right {
+      bottom: 0;
+      width: 10px;
+      height: 10px;
+    }
+
+    &.is-bottom-left {
+      left: 0;
+      cursor: nesw-resize;
+    }
+
+    &.is-bottom-right {
+      right: 0;
+      cursor: nwse-resize;
+    }
+  }
+
+  // 告警详情内嵌时铺满面板，输入框更醒目
+  &.is-docked {
+    .ai-message-container {
+      max-width: none;
+    }
+
+    .ai-assistant-message-content .ai-generative-ui-spec {
+      width: 100%;
+    }
+
+    .ai-chat-input-container {
+      flex-shrink: 0;
+      margin: 0;
+
+      .chat-input-wrapper {
+        min-width: 0;
+      }
+
+      .chat-input {
+        min-height: 120px;
+        border: 1px solid #6cbaff;
+        border-radius: 12px;
+
+        &::before {
+          content: none;
+        }
+
+        &:focus-within {
+          border-color: #6cbaff;
+        }
+      }
+
+      .ai-slash-input {
+        min-height: 78px;
+        padding: 8px 12px;
+      }
+
+      .send-message-icon {
+        width: 32px;
+        height: 32px;
+        background: #646df1;
+        border-radius: 8px;
+
+        &::before {
+          display: inline-block;
+          width: 16px;
+          height: 16px;
+          font-family: icon-monitor, sans-serif !important;
+          font-size: 16px;
+          font-style: normal;
+          line-height: 16px;
+          color: #fff;
+          content: '\e89b';
+          background: none;
+        }
+
+        svg {
+          display: none;
+        }
+      }
+
+      .send-message-icon__disabled {
+        background: #f0f1f5;
+
+        &::before {
+          color: #c4c6cc;
+        }
+      }
+    }
+  }
+}
+
+.ai-whale-header {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-shrink: 0;
+  gap: 12px;
+  align-items: center;
+  height: 48px;
+  padding: 0 14px;
+  cursor: move;
+  user-select: none;
+  background: #f7f7ff;
+
+  &.is-docked {
+    cursor: default;
+  }
+
+  &__main {
+    display: flex;
+    flex: 1;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+  }
+
+  &__logo {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+  }
+
+  &__title {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 500;
+    color: #313238;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__rename {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 12px;
+    align-items: center;
+  }
+
+  // 历史会话与模式切换之间的间距是其他按钮的两倍
+  &__gap {
+    width: 0;
+  }
+
+  &__divider {
+    width: 1px;
+    height: 8px;
+    background: #dcdee5;
+  }
+
+  &__button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    color: #63656e;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 3px;
+
+    &:hover,
+    &.is-active {
+      background: #eaebef;
+    }
+
+    &:disabled {
+      color: #c4c6cc;
+      cursor: not-allowed;
+      background: transparent;
+    }
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+  }
+}
+
+// 模式切换、更多菜单；浮层渲染在窗口内
+.ai-whale-window .ai-whale-menu-popover.ai-whale-menu-popover[data-theme] {
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #e5e6eb;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px 0 rgb(0 0 0 / 10%);
+}
+
+.ai-whale-menu {
+  min-width: 96px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+
+  &.is-mode {
+    width: 144px;
+  }
+
+  &__item {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+    color: #313238;
+    white-space: nowrap;
+    cursor: pointer;
+    border-radius: 4px;
+
+    &:hover {
+      background: #f5f7fa;
+    }
+
+    &.is-active {
+      font-weight: 500;
+      color: #3a84ff;
+      background: #eaf2ff;
+    }
+
+    &.is-disabled {
+      color: #a8acb5;
+      cursor: not-allowed;
+      background: transparent;
+    }
+
+    svg {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      color: #636b7c;
+    }
+
+    &.is-active svg {
+      color: #3a84ff;
+    }
+
+    &.is-disabled svg {
+      color: #a8acb5;
+    }
+  }
+}
+
+.ai-whale-nimbus {
+  position: fixed;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  cursor: pointer;
+  user-select: none;
+  background: #fff;
+  border-radius: 50%;
+  outline: none;
+  box-shadow: 0 0 4px #1919291f;
+  transition:
+    right 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &.is-dragging {
+    cursor: grabbing;
+    transition: none;
+  }
+
+  &__wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    pointer-events: none;
+    background: #f0f5ff;
+    border-radius: 50%;
+
+    img {
+      width: 32px;
+      height: 32px;
+    }
+  }
+
+  &__mini {
+    position: absolute;
+    top: 0;
+    right: -6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    color: #979ba5;
+    pointer-events: none;
+    cursor: pointer;
+    background: #fff;
+    border: 0;
+    border-radius: 50%;
+    box-shadow: 0 2px 6px #0000001a;
+    opacity: 0;
+    transition: opacity 0.3s;
+
+    svg {
+      width: 12px;
+      height: 12px;
+    }
+  }
+
+  &:hover &__mini,
+  &:focus-visible &__mini {
+    pointer-events: auto;
+    opacity: 1;
+  }
+
+  // 最小化后贴到右边缘，只露出一部分，悬停时滑出
+  &.is-minimize {
+    right: 0;
+    transform: translateX(26px);
+
+    &:hover {
+      transform: translateX(-5px);
+    }
+  }
+}
+
+.ai-whale-history {
+  position: absolute;
+  top: 48px;
+  right: 8px;
+  z-index: 4;
+  width: 260px;
+  max-height: 60%;
+  padding: 4px 0;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid #dcdee5;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px 0 rgb(0 0 0 / 12%);
+
+  &__list {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  &__item {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 8px;
+
+    &:hover {
+      background: #f5f7fa;
+    }
+
+    &.is-active {
+      background: #e1ecff;
+    }
+  }
+
+  &__name {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    padding: 4px 0;
+    color: #4d4f56;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+
+    span {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    time {
+      font-size: 10px;
+      color: #979ba5;
+    }
+  }
+
+  &__actions {
+    display: none;
+  }
+
+  &__item:hover &__actions {
+    display: inline-flex;
+  }
+
+  &__actions button,
+  &__confirm button {
+    padding: 2px 4px;
+    color: #63656e;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+
+    &:hover {
+      color: #3a84ff;
+    }
+  }
+
+  &__empty {
+    padding: 12px;
+    color: #979ba5;
+    text-align: center;
+  }
+
+  &__more {
+    display: block;
+    width: 100%;
+    padding: 8px;
+    color: #3a84ff;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+  }
+}

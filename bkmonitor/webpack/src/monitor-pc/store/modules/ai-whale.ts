@@ -29,8 +29,6 @@ import { Action, getModule, Module, Mutation, VuexModule } from 'vuex-module-dec
 import GlobalConfigMixin from '../../mixins/globalConfig';
 import store from '../store';
 
-import type { AIBluekingShortcut } from '@/components/ai-whale/types';
-
 const AI_USER_LIST = 'AI_USER_LIST';
 const AI_BIZ_LIST = 'AI_BIZ_LIST';
 
@@ -39,17 +37,8 @@ const AI_BIZ_LIST = 'AI_BIZ_LIST';
 class AiWhaleStore extends VuexModule {
   aiBizList: string[] = null; // AI业务列表
   aiUserList: string[] = null; // AI用户列表
-  customFallbackShortcut: Partial<AIBluekingShortcut> = {}; // 自定义快捷方式
   enableAiAssistant = false; // 初始化 enableAiAssistant 状态
-  message = ''; // 会话内容
-  showAIBlueking = false; // AI小鲸聊天框
-
-  // Mutation: 处理发送消息
-  @Mutation
-  sendMessage(message: string) {
-    this.message = message;
-    this.showAIBlueking = true;
-  }
+  showAIBlueking = false; // AI小鲸聊天框是否可见
 
   @Mutation
   setAiBizList(value: string[]) {
@@ -59,11 +48,6 @@ class AiWhaleStore extends VuexModule {
   @Mutation
   setAiUserList(value: string[]) {
     this.aiUserList = value;
-  }
-
-  @Mutation
-  setCustomFallbackShortcut(shortcut: Partial<AIBluekingShortcut>) {
-    this.customFallbackShortcut = shortcut;
   }
 
   // Mutation: 设置 enableAiAssistant 的值

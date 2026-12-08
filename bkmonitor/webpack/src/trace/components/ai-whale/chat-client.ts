@@ -1,0 +1,144 @@
+import { type IRequestConfig, type IResponse, resolveRequestValue, useChatHelper } from '@blueking/chat-helper';
+import { getCookie, random } from 'monitor-common/utils/utils';
+
+export type AiWhaleChatHelper = ReturnType<typeof useChatHelper>;
+
+export interface AiWhaleRequestContext {
+  /** 当前请求归属的业务 ID */
+  getBizId: () => number | string;
+  /** 当前页面路由名，后端用它区分提问来源 */
+  getRouteName?: () => string;
+}
+
+type Payload = Record<string, any>;
+
+type RuntimeWindow = Window & {
+  __BK_WEWEB_DATA__?: { host?: string; token?: string };
+  csrf_token?: string;
+  token?: string;
+};
+
+const AGENT_INFO_URL = 'agent/info/';
+const CHAT_COMPLETION_URL = 'chat_completion/';
+const SESSION_CONTENT_URL = 'session_content/';
+const SESSION_URL = 'session/';
+const SESSION_DETAIL_PATTERN = /^session\/([^/]+)\/(?:ai_rename\/)?$/;
+const HEX = 'abcdef0123456789';
+
+const isRecord = (value: unknown): value is Payload =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+export const createSessionCode = () => `monitor-${random(32, HEX)}`;
+
+export const getAiWhaleUrlPrefix = () => {
+  const runtime = window as RuntimeWindow;
+  const host =
+    process.env.NODE_ENV === 'development' ? '' : String(runtime.__BK_WEWEB_DATA__?.host || '').replace(/\/$/, '');
+  const base = process.env.NODE_ENV === 'production' ? runtime.site_url || '/' : '/';
+  return `${`${host}${base}`.replace(/\/*$/, '/')}ai_whale/chat/`;
+};
+
+/**
+ * 会话状态为 running 时 chat-helper 会用 stream_mode=attach 续传，当前后端没有续传能力，
+ * 带上去会重新生成一遍回答，因此不让会话状态进入前端。
+ */
+const omitSessionStatus = (session: unknown) => {
+  if (!isRecord(session)) return session;
+  const { status: _status, ...rest } = session;
+  return rest;
+};
+
+const normalizeResponseData = (method: string, url: string, body: Payload, requestData: unknown) => {
+  const { data } = body;
+  if (url.startsWith(SESSION_URL)) {
+    if (method === 'GET' && url === SESSION_URL && Array.isArray(data)) {
+      return {
+        count: body._meta?.count ?? data.length,
+        num_pages: body._meta?.num_pages ?? 1,
+        page: body._meta?.page ?? 1,
+        results: data.map(omitSessionStatus),
+      };
+    }
+    // 改名接口只返回回执，补回会话编号和请求字段，避免 chat-helper 用空值覆盖本地会话
+    const sessionCode = method === 'GET' ? undefined : url.match(SESSION_DETAIL_PATTERN)?.[1];
+    if (sessionCode) {
+      return {
+        ...(isRecord(requestData) ? requestData : {}),
+        ...(isRecord(data) ? (omitSessionStatus(data) as Payload) : {}),
+        session_code: sessionCode,
+      };
+    }
+    return omitSessionStatus(data);
+  }
+  // 该接口只返回写入回执，消息正文以请求体为准
+  if (method === 'POST' && url === SESSION_CONTENT_URL && isRecord(requestData)) {
+    return { ...requestData, ...(isRecord(data) ? data : {}) };
+  }
+  // 指令缺少 components 时 chat-helper 的字段转换会抛错
+  if (url === AGENT_INFO_URL && isRecord(data?.conversation_settings)) {
+    const commands = data.conversation_settings.commands || [];
+    return {
+      ...data,
+      conversation_settings: {
+        ...data.conversation_settings,
+        commands: commands.map((command: Payload) => ({ ...command, components: command.components || [] })),
+      },
+    };
+  }
+  return data;
+};
+
+export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhaleChatHelper => {
+  /** 各会话本轮已保存的用户消息 ID，发起对话时带给后端 */
+  const pendingMessageIds = new Map<string, string>();
+
+  const handleRequest = (config: IRequestConfig): IRequestConfig => {
+    const url = config.url || '';
+    const method = (config.method || 'GET').toUpperCase();
+    const runtime = window as RuntimeWindow;
+    const headers: Record<string, string> = {
+      ...(resolveRequestValue(config.headers) as Record<string, string>),
+      'Source-App': runtime.source_app || '',
+      'X-CSRFToken': runtime.csrf_token || getCookie(runtime.csrf_cookie_name) || '',
+      'X-Requested-With': 'XMLHttpRequest',
+      traceparent: `00-${random(32, HEX)}-${random(16, HEX)}-01`,
+    };
+    const routeName = context.getRouteName?.();
+    if (routeName) headers['Monitor-Route-Name'] = routeName;
+    const token = runtime.__BK_WEWEB_DATA__?.token || runtime.token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    let data = config.data as Payload | undefined;
+    if (method === 'POST' && url === SESSION_CONTENT_URL && data?.role === 'user' && !data.message_id) {
+      data = { ...data, message_id: `monitor-${random(32, HEX)}` };
+      pendingMessageIds.set(data.session_code, data.message_id);
+    }
+    if (url === CHAT_COMPLETION_URL && data) {
+      // 只发 text/event-stream 时后端协商失败返回 406
+      headers.Accept = 'text/event-stream, application/json';
+      const messageId = pendingMessageIds.get(data.session_code);
+      if (messageId) {
+        data = { ...data, messageId };
+        pendingMessageIds.delete(data.session_code);
+      }
+    }
+    return { ...config, data, headers, params: { ...config.params, bk_biz_id: context.getBizId() } };
+  };
+
+  const handleResponse = (response: IResponse): IResponse => {
+    const body = response.data;
+    if (!isRecord(body)) return response;
+    const data = normalizeResponseData(
+      (response.config.method || 'GET').toUpperCase(),
+      response.config.url || '',
+      body,
+      response.config.data
+    );
+    return data === body.data ? response : { ...response, data: { ...body, data } };
+  };
+
+  return useChatHelper({
+    requestData: { urlPrefix: getAiWhaleUrlPrefix() },
+    interceptors: { request: handleRequest, response: handleResponse },
+  });
+};

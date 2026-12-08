@@ -11,9 +11,12 @@
   },
   "dependencies": {
     "@antv/g6": "^4.8.25",
+    "@blueking/ai-blueking": "3.2.1-beta.1",
+    "@blueking/ai-whale-cards": "0.1.2",
     "@blueking/bk-user-display-name": "1.0.3-beta.3",
     "@blueking/bk-user-selector": "0.1.8",
-    "@blueking/chat-x": "3.1.1",
+    "@blueking/chat-helper": "3.2.0-beta.3",
+    "@blueking/chat-x": "3.2.1-beta.1",
     "@blueking/crontab": "0.0.2-beta.7",
     "@blueking/date-picker": "4.0.2",
     "@blueking/fork-resize-detector": "^0.0.2",
@@ -71,7 +74,8 @@
     "vue-i18n": "^11.1.10",
     "vue-json-pretty": "2.4.0",
     "vue-router": "^4.5.1",
-    "vue-tippy": "^6.7.1"
+    "vue-tippy": "^6.7.1",
+    "zod": "^4.3.6"
   },
   "keywords": [
     "monitor",

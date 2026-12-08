@@ -55,7 +55,8 @@ export default defineComponent({
     },
   },
   setup(props) {
-    if (!window.__BK_WEWEB_DATA__?.handleAIBluekingShortcut || !window.__BK_WEWEB_DATA__?.enableAiAssistant) {
+    const aiWhale = window.__BK_WEWEB_DATA__?.aiWhale;
+    if (!aiWhale || !window.__BK_WEWEB_DATA__?.enableAiAssistant) {
       return () => null;
     }
     return () => (
@@ -69,7 +70,7 @@ export default defineComponent({
             if (typeof props.onGetFillBackFieldMap === 'function') {
               fillBackFieldMap = props.onGetFillBackFieldMap(props.fillBackFieldMap);
             }
-            window.__BK_WEWEB_DATA__?.handleAIBluekingShortcut?.({
+            aiWhale.sendShortcut({
               ...shortcut,
               components: shortcut.components?.map(component => {
                 return {

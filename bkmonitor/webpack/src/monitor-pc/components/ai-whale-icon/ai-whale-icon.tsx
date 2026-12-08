@@ -27,7 +27,7 @@
 import { Component, Prop } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
-import aiWhaleStore from '../../store/modules/ai-whale';
+import aiWhale from '../ai-whale/ai-whale-bridge';
 
 import './ai-whale-icon.scss';
 
@@ -50,23 +50,22 @@ export default class AIWhaleIcon extends tsc<AIWhaleIconProps> {
   /* 图标点击事件 */
   handleClick() {
     if (!this.enableAiAssistant) return;
-    aiWhaleStore.setShowAIBlueking(true);
     if (this.type === 'guideline') {
       // 操作指引
-      aiWhaleStore.sendMessage(`操作指引文案：“${this.content}”
+      aiWhale.sendMessage(`操作指引文案：“${this.content}”
 当前页面：“策略配置”
 请问为什么会触发当前的操作指引文案，后续可能出现什么情况，分别应该做什么操作`);
       return;
     }
     if (this.type === 'explanation') {
       // 名词解释
-      aiWhaleStore.sendMessage(`我在“策略配置”页，需要解释“${this.content}”的含义
+      aiWhale.sendMessage(`我在“策略配置”页，需要解释“${this.content}”的含义
 请帮忙参照知识库进行介绍`);
       return;
     }
     if (this.type === 'description') {
       // 功能说明
-      aiWhaleStore.sendMessage(`功能说明文案：“${this.content}”
+      aiWhale.sendMessage(`功能说明文案：“${this.content}”
 当前页面：“策略配置”
 请结合知识库内容和当前场景，详细介绍功能说明文案中的内容`);
       return;

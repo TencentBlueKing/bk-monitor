@@ -84,6 +84,7 @@ export default defineComponent({
     previous: () => true,
     next: () => true,
     blank: () => true,
+    /** 点击「AI 诊断」：由详情发送诊断提问 */
     aiAnalysisShowChange: () => true,
   },
   setup(props, { emit }) {

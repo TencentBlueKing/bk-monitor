@@ -130,6 +130,7 @@ if (hasRouteHash) {
         const bizId = initializeSpaceEntry(data);
         if (bizId === false) return;
         userDisplayNameConfigure();
+        window.enable_ai_assistant = true;
         // document.title = window.page_title;
         store.commit('app/SET_APP_STATE', {
           userName: window.user_name,

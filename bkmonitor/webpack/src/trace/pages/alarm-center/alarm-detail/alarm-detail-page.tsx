@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, onMounted, onUnmounted, provide, shallowReactive, shallowRef, watch } from 'vue';
+import { defineComponent, onMounted, onUnmounted, provide, shallowReactive, watch } from 'vue';
 
 import * as authMap from 'monitor-pc/pages/event-center/authority-map';
 import { storeToRefs } from 'pinia';
@@ -31,6 +31,7 @@ import { storeToRefs } from 'pinia';
 import { AlarmType } from '../typings';
 import DetailCommon from '../common-detail/common-detail';
 import DiagnosticAnalysis from './components/diagnostic-analysis/diagnostic-analysis';
+import { useAiWhaleSidebar } from './components/diagnostic-analysis/use-ai-whale-sidebar';
 import EventDetailHead from './components/event-detail-head';
 import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
 import { getAuthorityMap, useAuthorityStore } from '@/store/modules/authority';
@@ -57,7 +58,7 @@ export default defineComponent({
       showDetail: authorityStore.getAuthorityDetail,
     });
 
-    const showAiAnalysis = shallowRef(false);
+    const aiWhaleSidebar = useAiWhaleSidebar(true);
 
     provide('authority', authority);
 
@@ -80,18 +81,13 @@ export default defineComponent({
       authority.auth = await getAuthorityMap(authMap);
     };
 
-    const handleAiAnalysisShowChange = (show: boolean) => {
-      showAiAnalysis.value = show;
-    };
-
     onMounted(() => {
       init();
     });
 
     return {
       alarmDetail,
-      showAiAnalysis,
-      handleAiAnalysisShowChange,
+      aiWhaleSidebar,
     };
   },
   render() {
@@ -102,11 +98,11 @@ export default defineComponent({
           showBlankBtn={false}
           showFullScreenBtn={false}
           showStepBtn={false}
-          onAiAnalysisShowChange={() => this.handleAiAnalysisShowChange(!this.showAiAnalysis)}
+          onAiAnalysisShowChange={this.aiWhaleSidebar.diagnose}
         />
         <div class='alarm-center-detail-page-content'>
           <DetailCommon />
-          {this.showAiAnalysis && <DiagnosticAnalysis onClose={() => this.handleAiAnalysisShowChange(false)} />}
+          {this.aiWhaleSidebar.docked.value && <DiagnosticAnalysis onClose={this.aiWhaleSidebar.closeSidebar} />}
         </div>
       </div>
     );
