@@ -441,7 +441,7 @@ def apply_graph_relation_v4_datalink(bk_tenant_id: str, table_id: str) -> None:
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
-def apply_log_datalink(bk_tenant_id: str, table_id: str):
+def apply_log_datalink(bk_tenant_id: str, table_id: str, attach_clustering_cluster: dict | None = None):
     """创建/更新日志V4数据链路
 
     Args:
@@ -588,7 +588,10 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str):
         bkbase_rt.status = DataLinkResourceStatus.CREATING.value
         bkbase_rt.save()
 
-    datalink.apply_data_link(bk_biz_id=rt.bk_biz_id, data_source=ds, table_id=table_id, consumer_group=consumer_group)
+    apply_options = {"attach_clustering_cluster": attach_clustering_cluster} if attach_clustering_cluster else {}
+    datalink.apply_data_link(
+        bk_biz_id=rt.bk_biz_id, data_source=ds, table_id=table_id, consumer_group=consumer_group, **apply_options
+    )
 
     # 回填 BkBaseResultTable 的 bkbase_rt_name / bkbase_table_id / bkbase_data_name 等。
     # 当 ES / Doris 两种存储同时存在时，按 ResultTable.default_storage 选择记录的存储类型；

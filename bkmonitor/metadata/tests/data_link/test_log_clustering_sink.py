@@ -94,7 +94,6 @@ def test_compose_config_outputs_raw_sink_and_clustering(default_biz):
             "clustering": {
                 "kafka_resource": KAFKA_RESOURCE,
                 "pattern_store": PATTERN_STORE,
-                "runtime_cluster": RUNTIME_CLUSTER,
                 "recovery_resource": RECOVERY_RESOURCE,
                 "result": {"mode": "update_original"},
                 "binding": BINDING,
@@ -350,7 +349,7 @@ def test_compose_log_configs_with_attached_sink_only_replaces_databus_sinks(log_
     assert {key: value for key, value in databus_config["spec"].items() if key not in ("sinks", "preferCluster")} == {
         key: value for key, value in plain_databus_config["spec"].items() if key not in ("sinks", "preferCluster")
     }
-    # preferCluster 由 apply_data_link 统一读取已接入 Sink 的专用集群。
+    # 原文消费者身份继续随 Databus 下发。
     assert databus_config["spec"]["consumerGroup"] == "raw_consumer_group"
     assert databus_config["metadata"] == plain_databus_config["metadata"]
 
@@ -468,7 +467,7 @@ def test_explicit_clustering_switch_overrides_remote_value(default_biz):
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=False)
 @pytest.mark.django_db(databases="__all__")
-def test_attached_clustering_runtime_overrides_table_option(log_datalink):
+def test_attached_clustering_does_not_take_the_ordinary_table_option(log_datalink):
     datalink = models.DataLink.objects.get(data_link_name=LOG_DATA_LINK_NAME)
     datalink.table_ids = [LOG_TABLE_ID]
     models.ResultTableOption.create_option(
@@ -479,10 +478,6 @@ def test_attached_clustering_runtime_overrides_table_option(log_datalink):
         creator="system",
     )
     sink = create_clustering_sink()
-    assert datalink._get_databus_prefer_cluster() == RUNTIME_CLUSTER
-
-    sink.runtime_cluster = {}
-    sink.save()
     assert datalink._get_databus_prefer_cluster() is None
     assert "runtime_cluster" not in sink.compose_config(RAW_SINK)["spec"]["clustering"]
 
