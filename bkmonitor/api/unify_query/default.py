@@ -204,7 +204,20 @@ class UnifyQueryAPIResource(Resource):
         if not result:
             raise BKAPIError(system_name="unify-query", url=url, result=r.text)
 
-        return r.json()
+        data = r.json()
+        if self.path in ("/query/ts", "/query/ts/promql", "/query/ts/reference"):
+            # 命名输出各自携带状态，顶层状态仅汇总其中一项。
+            for output in data.get("outputs", [data]):
+                status = output.get("status") or {}
+                if status.get("code") == "QUERY_TS_PARTIAL":
+                    logger.warning(
+                        "unify-query partial result: path=%s trace_id=%s reference=%s reason=%s",
+                        self.path,
+                        data.get("trace_id", ""),
+                        output.get("reference_name", ""),
+                        status.get("message", ""),
+                    )
+        return data
 
 
 class QueryDataResource(UnifyQueryAPIResource):
