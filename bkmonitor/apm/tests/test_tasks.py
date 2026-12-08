@@ -247,17 +247,18 @@ def _mock_tail_sampling_es_sync(mocker: MockerFixture, settings, *, should_sync=
 
 def test_sync_tail_sampling_es_storage_reports_switched_flow(mocker: MockerFixture, settings) -> None:
     trace, flow_cls, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
-    flow.sync_v4_es_storage.return_value = True
+    flow.sync_v4_es_storage.return_value = ("es-old(10)", "es-new(20)")
 
     tasks.sync_tail_sampling_es_storage(2, "demo")
 
     flow_cls.assert_called_once_with(trace, {})
-    assert "已切换到当前存储集群" in report.call_args.args[0]
+    # 通知中带切换前后的集群，便于确认切换结果
+    assert report.call_args.args[0] == "应用：(2)demo 尾部采样 Flow 已切换存储集群：es-old(10) -> es-new(20)"
 
 
 def test_sync_tail_sampling_es_storage_unchanged_flow_does_not_report(mocker: MockerFixture, settings) -> None:
     _, _, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
-    flow.sync_v4_es_storage.return_value = False
+    flow.sync_v4_es_storage.return_value = None
 
     tasks.sync_tail_sampling_es_storage(2, "demo")
 

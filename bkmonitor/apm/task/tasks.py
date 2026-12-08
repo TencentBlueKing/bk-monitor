@@ -337,8 +337,10 @@ def sync_tail_sampling_es_storage(bk_biz_id, app_name):
 
     flow = TailSamplingFlow(trace_datasource, {})
     try:
-        if flow.sync_v4_es_storage():
-            EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 已切换到当前存储集群")
+        switched = flow.sync_v4_es_storage()
+        if switched:
+            before, after = switched
+            EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 已切换存储集群：{before} -> {after}")
     except Exception as e:  # noqa
         flow.logger.exception(f"sync tail sampling es storage failed: {e}")
         EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 切换存储集群失败")
