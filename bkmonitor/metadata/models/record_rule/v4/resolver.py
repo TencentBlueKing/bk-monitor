@@ -15,6 +15,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from time import sleep
 from typing import Any, cast
 
 import promql_parser as promql
@@ -74,7 +75,7 @@ class RecordRuleV4Resolver:
         self.rule = queryset.get(pk=self.rule.pk)
         return self.rule
 
-    def resolve_current(self, force: bool = False) -> RecordRuleV4Resolved | None:
+    def resolve_current(self, force: bool = False, *, new_data_label: bool = False) -> RecordRuleV4Resolved | None:
         """解析当前 spec，语义变化时创建新的 resolved 快照。"""
 
         self.reload_rule()
@@ -90,9 +91,8 @@ class RecordRuleV4Resolver:
 
         try:
             # 外部 check 可能耗时或失败，先在事务外完成，避免长时间持有行锁。
-            runtime_records = [
-                self.build_runtime_record(record) for record in spec.records.order_by("source_index", "id")
-            ]
+            records = list(spec.records.order_by("source_index", "id"))
+            runtime_records = self.resolve_runtime_records(records, new_data_label=new_data_label)
         except Exception as err:
             if not self.is_spec_current(spec):
                 # 用户在 check 过程中更新了 spec，本次结果已经过期，直接丢弃。
@@ -190,16 +190,46 @@ class RecordRuleV4Resolver:
         self.reload_rule()
         return self.rule.current_spec_id == spec.pk and self.rule.generation == spec.generation
 
-    def build_runtime_record(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
-        """将一条 spec record 解析成运行时 record payload。"""
+    def resolve_runtime_records(
+        self, records: list[RecordRuleV4SpecRecord], *, new_data_label: bool
+    ) -> list[dict[str, Any]]:
+        bindings = [self.prepare_self_reference(record) for record in records]
+        cold = [i for i, (self_reference, _) in enumerate(bindings) if self_reference] if new_data_label else []
+        if cold:
+            sleep(1)
+        results = [self.run_check(record, expression=expr) for record, (_, expr) in zip(records, bindings)]
 
-        resolved_payload = self.resolve_record(spec_record)
-        return {
-            "spec_record": spec_record,
-            **resolved_payload,
-            "resolved_payload": resolved_payload,
-            "content_hash": stable_hash(resolved_payload),
-        }
+        # route_info 将指标与逻辑 RT 关联起来；只看整条表达式的来源列表会误认同表其他指标。
+        missing = [i for i in cold if not self.has_output_route(records[i], results[i])]
+        if missing:
+            sleep(1)
+            for i in missing:
+                results[i] = self.run_check(records[i], expression=bindings[i][1])
+                if not self.has_output_route(records[i], results[i]):
+                    raise ValueError(
+                        f"自引用指标 {records[i].metric_name} 在 data_label={self.rule.data_label} "
+                        "的输出路由尚未就绪，请稍后重试"
+                    )
+
+        runtime_records = []
+        for record, (self_reference, _), result in zip(records, bindings, results):
+            payload = self.resolved_payload(record, self_reference, result)
+            runtime_records.append(
+                {
+                    "spec_record": record,
+                    **payload,
+                    "resolved_payload": payload,
+                    "content_hash": stable_hash(payload),
+                }
+            )
+        return runtime_records
+
+    def has_output_route(self, record: RecordRuleV4SpecRecord, result: dict[str, Any]) -> bool:
+        source_ids = self.extract_src_vm_table_ids(result.get("data") or [])
+        return self.rule.dst_vm_table_id in source_ids and any(
+            row.get("metric_name") == record.metric_name and row.get("table_id") == self.rule.table_id
+            for row in result.get("route_info") or []
+        )
 
     def prepare_self_reference(self, record: RecordRuleV4SpecRecord) -> tuple[bool, str | None]:
         """识别选择器并为本次 check 限定本组指标，保留声明中的原始 PromQL。"""
@@ -266,6 +296,16 @@ class RecordRuleV4Resolver:
     def resolve_record(self, spec_record: RecordRuleV4SpecRecord, *, preview: bool = False) -> dict[str, Any]:
         self_reference, expression = self.prepare_self_reference(spec_record)
         check_result = self.run_check(spec_record, expression=expression)
+        return self.resolved_payload(spec_record, self_reference, check_result, preview=preview)
+
+    def resolved_payload(
+        self,
+        spec_record: RecordRuleV4SpecRecord,
+        self_reference: bool,
+        check_result: dict[str, Any],
+        *,
+        preview: bool = False,
+    ) -> dict[str, Any]:
         data = check_result.get("data") or []
         if not data:
             raise ValueError(f"unify-query check data is empty, record_key: {spec_record.record_key}")
