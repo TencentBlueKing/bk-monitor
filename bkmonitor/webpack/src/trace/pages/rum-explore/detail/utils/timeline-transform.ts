@@ -136,9 +136,11 @@ export function buildViewVM(
   const loadingTypeValue = String(attributes['view.loading_type'] ?? '');
   const loadingTypeText = formatField('attributes.view.loading_type', loadingTypeValue);
   const loadingTypeAlias = RUM_VIEW_LOADING_TYPE_ALIAS[loadingTypeValue];
+  /** 页面标题优先取路径模板，参数化路由下比 Span 名称更准确；缺失时回退 Span 名称 */
+  const urlTemplate = String(attributes['view.url_template'] ?? '').trim();
   return {
     spanId: viewNode.span_id,
-    title: record?.origin_data?.span_name || viewNode.span_id,
+    title: urlTemplate || record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
     status,
     timeText: formatViewTime(attributes, record?.origin_data),
