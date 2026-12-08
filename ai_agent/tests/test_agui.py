@@ -246,19 +246,14 @@ def test_history_preparation_binds_the_saved_user_message(storage):
     interface = SimpleNamespace(
         api_client=SimpleNamespace(api=storage),
         retrieve_owned_chat_session=Mock(),
-        get_chat_session_contents=Mock(
-            return_value={
-                "result": True,
-                "data": [
-                    {"id": 10, "role": "user", "message_id": "user-1", "property": {"turn_id": "turn-1"}},
-                ],
-            }
+        iter_chat_session_contents=Mock(
+            return_value=[{"id": 10, "role": "user", "message_id": "user-1", "property": {"turn_id": "turn-1"}}]
         ),
     )
     history, run = prepare_history(interface, "session-a", "alice", "user-1")
     assert history.turn_id == "turn-1"
     interface.retrieve_owned_chat_session.assert_called_once_with("session-a", username="alice")
-    interface.get_chat_session_contents.assert_called_once_with("session-a", username="alice")
+    interface.iter_chat_session_contents.assert_called_once_with("session-a", username="alice")
     run.close()
     with pytest.raises(ValueError):
         prepare_history(interface, "session-a", "alice", "another-message")

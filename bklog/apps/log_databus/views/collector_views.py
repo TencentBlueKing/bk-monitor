@@ -2247,6 +2247,10 @@ class CollectorViewSet(ModelViewSet):
         if rule is None:
             raise PermissionDenied(_("采集规则归属无法确认"))
 
+        # A collector created before this rule belongs to an earlier use of its ID.
+        if collectors.filter(created_at__lt=rule.created_at).exists():
+            raise PermissionDenied(_("采集规则与子采集项归属不一致"))
+
         if rule.bk_app_code:
             owner_app, biz_id, cluster_id = rule.bk_app_code, rule.bk_biz_id, rule.bcs_cluster_id
             if collectors.exclude(bk_app_code=owner_app, bk_biz_id=biz_id, bcs_cluster_id=cluster_id).exists():
@@ -2256,7 +2260,9 @@ class CollectorViewSet(ModelViewSet):
             scope_fields = ("bk_app_code", "bk_biz_id", "bcs_cluster_id")
             owners = list(collectors.order_by().values_list(*scope_fields).distinct()[:2])
             if not owners:
-                previous_collectors = CollectorConfig.origin_objects.filter(rule_id=rule_id)
+                previous_collectors = CollectorConfig.origin_objects.filter(
+                    rule_id=rule_id, created_at__gte=rule.created_at, is_deleted=True
+                )
                 owners = list(previous_collectors.order_by().values_list(*scope_fields).distinct()[:2])
             if len(owners) != 1:
                 raise PermissionDenied(_("采集规则归属无法确认"))

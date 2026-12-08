@@ -1900,10 +1900,6 @@ class StorageHandler:
             try:
                 info = es_client_ping(es_client, fetch_info=True)
                 number = self.dump_version_info(info, domain_name, port)
-                if not number:
-                    raise StorageUnKnowEsVersionException(
-                        StorageUnKnowEsVersionException.MESSAGE.format(ip=domain_name, port=port)
-                    )
                 return True, number if version_info else ""
             finally:
                 es_client.transport.close()
@@ -1924,19 +1920,12 @@ class StorageHandler:
             return True, version_number
 
     def dump_version_info(self, info_dict: dict, domain_name: str, port: int) -> str:
-        if info_dict:
-            version = info_dict.get("version")
-            if version:
-                number = version.get("number")
-            else:
-                raise StorageUnKnowEsVersionException(
-                    StorageUnKnowEsVersionException.MESSAGE.format(ip=domain_name, port=port)
-                )
-        else:
+        version = info_dict.get("version") if isinstance(info_dict, dict) else None
+        number = version.get("number") if isinstance(version, dict) else None
+        if not isinstance(number, str) or not number:
             raise StorageUnKnowEsVersionException(
                 StorageUnKnowEsVersionException.MESSAGE.format(ip=domain_name, port=port)
             )
-
         return number
 
     def get_cluster_info_by_id(self):

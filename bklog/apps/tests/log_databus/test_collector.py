@@ -27,6 +27,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.test import TestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.test import APIRequestFactory
 
 from apps.exceptions import ApiResultError
 from apps.log_databus.constants import (
@@ -1747,5 +1748,43 @@ class TestBcsRuleScope(TestCase):
     def test_legacy_rule_without_owner_evidence_cannot_be_changed(self):
         rule = BcsRule.objects.create(rule_name="synthetic", bcs_project_id="example-project")
         request = SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="example-app"))
+        with self.assertRaises(PermissionDenied):
+            CollectorViewSet()._check_bcs_rule_access(request, rule.pk)
+
+    def test_archived_legacy_child_preserves_rule_retry(self):
+        rule = BcsRule.objects.create(rule_name="synthetic", bcs_project_id="example-project")
+        CollectorConfig.objects.create(
+            collector_config_name="historical",
+            bk_app_code="example-app",
+            bk_biz_id=42,
+            bcs_cluster_id="example-cluster",
+            rule_id=rule.pk,
+        ).delete()
+        request = APIRequestFactory().post("/", {}, format="json")
+        request.app = SimpleNamespace(verified=True, bk_app_code="example-app")
+
+        response = CollectorViewSet.as_view({"post": "retry_bcs_collector"})(request, collector_config_id=rule.pk)
+
+        self.assertTrue(response.data["result"])
+        self.assertEqual(response.data["data"], {"rule_id": rule.pk})
+
+    def test_earlier_rule_use_is_not_ownership_evidence(self):
+        rule = BcsRule.objects.create(rule_name="synthetic", bcs_project_id="example-project")
+        collector = CollectorConfig.objects.create(
+            collector_config_name="historical",
+            bk_app_code="example-app",
+            bk_biz_id=42,
+            bcs_cluster_id="example-cluster",
+            rule_id=rule.pk,
+        )
+        CollectorConfig.origin_objects.filter(pk=collector.pk).update(
+            created_at=rule.created_at - datetime.timedelta(days=1)
+        )
+        request = SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="example-app"))
+
+        with self.assertRaises(PermissionDenied):
+            CollectorViewSet()._check_bcs_rule_access(request, rule.pk)
+        collector.refresh_from_db()
+        collector.delete()
         with self.assertRaises(PermissionDenied):
             CollectorViewSet()._check_bcs_rule_access(request, rule.pk)
