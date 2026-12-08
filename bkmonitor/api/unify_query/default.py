@@ -17,7 +17,12 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
-from api.unify_query.query_user import QUERY_USERNAME_HEADER, get_query_username, strip_query_user_on_redirect
+from api.unify_query.query_user import (
+    QUERY_USERNAME_HEADER,
+    get_backend_query_username,
+    get_query_username,
+    strip_query_user_on_redirect,
+)
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -146,18 +151,22 @@ class UnifyQueryAPIResource(Resource):
         if bk_tenant_id:
             headers["X-Bk-Tenant-Id"] = bk_tenant_id
 
-        # 记录查询来源
+        # 查询来源与执行账号独立。后台取数由任务上下文开启。
         headers["Bk-Query-Source"] = "backend"
+        query_username = None
         if username:
             headers["Bk-Query-Source"] = f"username:{username}"
         elif getattr(local, "strategy_id", None):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
-            # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
                 query_username = get_query_username(resource_tenant_id)
-                if query_username:
-                    headers[QUERY_USERNAME_HEADER] = query_username
-                    requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+        elif resource_tenant_id:
+            query_username = get_backend_query_username(resource_tenant_id)
+
+        if query_username:
+            headers[QUERY_USERNAME_HEADER] = query_username
+            requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
         elif self.method in ["GET", "HEAD", "DELETE"]:
