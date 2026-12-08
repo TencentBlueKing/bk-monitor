@@ -21,10 +21,12 @@ the project delivered to anyone in the future.
 
 import copy
 import datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.conf import settings
 from django.test import TestCase, override_settings
+from rest_framework.exceptions import PermissionDenied
 
 from apps.exceptions import ApiResultError
 from apps.log_databus.constants import (
@@ -39,7 +41,8 @@ from apps.log_databus.exceptions import CollectorConfigNotExistException
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.collector import HostCollectorHandler
 from apps.log_databus.handlers.collector import K8sCollectorHandler
-from apps.log_databus.models import CollectorConfig, ContainerCollectorConfig, DataLinkConfig
+from apps.log_databus.models import BcsRule, CollectorConfig, ContainerCollectorConfig, DataLinkConfig
+from apps.log_databus.views.collector_views import CollectorViewSet
 from apps.log_search.models import Space
 from bkm_space.define import SpaceTypeEnum
 
@@ -1710,3 +1713,39 @@ class TestCollectorDeleteAndStatus(TestCase):
         result = CollectorHandler().get_subscription_status_by_list([active.pk])
         self.assertEqual(result[0]["status"], CollectStatus.FAILED)
         self.assertEqual(result[0]["total"], 0)
+
+
+class TestBcsRuleScope(TestCase):
+    def test_parent_stores_owner_even_without_children(self):
+        rule = BcsRule.objects.create(
+            rule_name="synthetic",
+            bcs_project_id="example-project",
+            bk_app_code="example-app",
+            bk_biz_id=42,
+            bcs_cluster_id="example-cluster",
+        )
+        request = SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="example-app"))
+        target = {"bk_biz_id": 42, "bcs_cluster_id": "example-cluster", "project_id": "example-project"}
+
+        self.assertEqual(CollectorViewSet()._check_bcs_rule_access(request, rule.pk, target), "example-app")
+        with self.assertRaises(PermissionDenied):
+            CollectorViewSet()._check_bcs_rule_access(request, rule.pk, {**target, "project_id": "other-project"})
+
+    def test_legacy_owner_is_recovered_from_duplicate_child_scopes(self):
+        rule = BcsRule.objects.create(rule_name="synthetic", bcs_project_id="example-project")
+        for name in ("first", "second"):
+            CollectorConfig.objects.create(
+                collector_config_name=name,
+                bk_app_code="example-app",
+                bk_biz_id=42,
+                bcs_cluster_id="example-cluster",
+                rule_id=rule.pk,
+            )
+        request = SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="example-app"))
+        self.assertEqual(CollectorViewSet()._check_bcs_rule_access(request, rule.pk), "example-app")
+
+    def test_legacy_rule_without_owner_evidence_cannot_be_changed(self):
+        rule = BcsRule.objects.create(rule_name="synthetic", bcs_project_id="example-project")
+        request = SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="example-app"))
+        with self.assertRaises(PermissionDenied):
+            CollectorViewSet()._check_bcs_rule_access(request, rule.pk)

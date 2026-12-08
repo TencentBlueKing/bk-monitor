@@ -263,10 +263,7 @@ class TGPATaskViewSet(APIViewSet):
         下载客户端日志文件（下载、解压、解密、重新打包后流式返回）
         """
         params = self.params_valid(DownloadFileSerializer)
-        matches = TGPASearchHandler.get_merged_task_list(
-            {"bk_biz_id": params["bk_biz_id"], "file_name": params["file_name"]}
-        )["list"]
-        if not any(item["file_name"] == params["file_name"] for item in matches):
+        if not TGPASearchHandler.has_download_file_in_business(params["bk_biz_id"], params["file_name"]):
             raise Http404
         file_iterator, file_name, file_size = TGPATaskHandler.stream_download_file(
             bk_biz_id=params["bk_biz_id"],

@@ -58,7 +58,8 @@ def test_session_update_is_authorized_for_the_owner(owner_field):
     api.update_chat_session.assert_not_called()
 
 
-def test_legacy_session_without_owner_is_checked_against_user_session_list():
+def test_legacy_session_without_owner_is_checked_against_user_session_list(monkeypatch):
+    monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
     interface = AIDevInterface.__new__(AIDevInterface)
     interface.api_client = Mock()
     api = interface.api_client.api
@@ -74,6 +75,31 @@ def test_legacy_session_without_owner_is_checked_against_user_session_list():
     with pytest.raises(NotFound):
         interface.retrieve_owned_chat_session("s1", username="bob")
     assert api.list_chat_session.call_args.kwargs["headers"] == {"X-BKAIDEV-USER": "bob"}
+    assert api.list_chat_session.call_args.kwargs["params"] == {"page": 1, "page_size": 100}
+
+
+def test_session_content_update_checks_the_owned_history():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {"result": True, "data": {"username": "alice"}}
+    api.get_chat_session_contents.return_value = {"result": True, "data": [{"id": 17}]}
+    params = {"session_code": "s1", "id": "17", "content": "Updated"}
+
+    interface.update_chat_session_content(params, username="alice")
+
+    api.get_chat_session_contents.assert_called_once_with(
+        params={"session_code": "s1"}, headers={"X-BKAIDEV-USER": "alice"}
+    )
+    api.update_chat_session_content.assert_called_once_with(
+        path_params={"id": "17"}, json=params, headers={"X-BKAIDEV-USER": "alice"}
+    )
+
+    api.update_chat_session_content.reset_mock()
+    api.get_chat_session_contents.return_value = {"result": True, "data": []}
+    with pytest.raises(NotFound):
+        interface.update_chat_session_content(params, username="alice")
+    api.update_chat_session_content.assert_not_called()
 
 
 def test_session_update_preserves_old_host_call_and_rejects_empty_actor():

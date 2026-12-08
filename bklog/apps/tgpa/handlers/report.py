@@ -38,6 +38,7 @@ from apps.tgpa.constants import (
     TGPA_OPENID_SUGGEST_LIMIT,
     TGPAReportSyncStatusEnum,
 )
+from apps.tgpa.exceptions import TGPAFileOwnershipLookupError
 from apps.tgpa.handlers.base import TGPAFileHandler
 from apps.tgpa.models import TGPAReport, TGPAReportSyncRecord
 
@@ -189,6 +190,37 @@ class TGPAReportHandler:
         items = [hit["_source"] for hit in raw_hits if "_source" in hit]
 
         return total, items
+
+    @classmethod
+    def has_file_in_business(cls, bk_biz_id, file_name):
+        recorded_names = TGPAReport.objects.filter(bk_biz_id=bk_biz_id, file_name=file_name).values_list(
+            "file_name", flat=True
+        )
+        if file_name in recorded_names:
+            return True
+
+        # Downloads can outlive the dashboard's default seven-day search range.
+        # Check only the requested business and file across the retained indices.
+        result_table_id = cls._get_result_table_id()
+        if not result_table_id:
+            raise TGPAFileOwnershipLookupError()
+        body = {
+            "query": {"bool": {"filter": [{"term": {"cc_id": bk_biz_id}}, {"term": {"file_name": file_name}}]}},
+            "size": 1,
+            "_source": ["cc_id", "file_name"],
+        }
+        result = QueryClientBkData().query(index=f"{result_table_id}_*", body=body)
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("hits"), dict)
+            or result.get("timed_out")
+            or (result.get("_shards") or {}).get("failed")
+        ):
+            raise TGPAFileOwnershipLookupError()
+        _, records = cls._parse_es_response(result)
+        return any(
+            str(record.get("cc_id")) == str(bk_biz_id) and record.get("file_name") == file_name for record in records
+        )
 
     @classmethod
     def get_report_count(cls, bk_biz_id, openid=None, start_time=None, end_time=None):

@@ -2210,12 +2210,10 @@ class CollectorViewSet(ModelViewSet):
 
     @list_route(methods=["POST"], url_path="create_bcs_collector")
     def create_bcs_collector(self, request):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
+        app_code = self._get_verified_bcs_app(request)
         data = self.params_valid(BCSCollectorSerializer)
         handler = K8sCollectorHandler()
-        result = handler.create_bcs_container_config(data=data, bk_app_code=auth_info["bk_app_code"])
+        result = handler.create_bcs_container_config(data=data, bk_app_code=app_code)
         handler.sync_bcs_container_bkdata_id(result)
         handler.sync_bcs_container_task(result)
         return Response(result)
@@ -2229,24 +2227,49 @@ class CollectorViewSet(ModelViewSet):
             K8sCollectorHandler().update_bcs_container_config(data=data, rule_id=rule_id, bk_app_code=app_code)
         )
 
-    def _check_bcs_rule_access(self, request, rule_id, target=None):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info or not getattr(getattr(request, "app", None), "verified", False):
+    @staticmethod
+    def _get_verified_bcs_app(request):
+        app = getattr(request, "app", None)
+        if not getattr(app, "verified", False) or not app.bk_app_code:
             raise BkJwtVerifyException()
+        return app.bk_app_code
+
+    def _check_bcs_rule_access(self, request, rule_id, target=None):
+        app_code = self._get_verified_bcs_app(request)
         if rule_id <= 0:
             raise ValidationError(_("采集规则编号无效"))
 
-        app_code = auth_info["bk_app_code"]
         collectors = CollectorConfig.objects.filter(rule_id=rule_id)
-        if collectors.exclude(bk_app_code=app_code).exists():
+        rule = BcsRule.objects.filter(pk=rule_id).first()
+        if rule is None and target is None and not collectors.exists():
+            # Preserve the existing no-op for an already removed rule.
+            return app_code
+        if rule is None:
+            raise PermissionDenied(_("采集规则归属无法确认"))
+
+        if rule.bk_app_code:
+            owner_app, biz_id, cluster_id = rule.bk_app_code, rule.bk_biz_id, rule.bcs_cluster_id
+            if collectors.exclude(bk_app_code=owner_app, bk_biz_id=biz_id, bcs_cluster_id=cluster_id).exists():
+                raise PermissionDenied(_("采集规则与子采集项归属不一致"))
+        else:
+            # Older rules stored their owner on the child collectors only.
+            scope_fields = ("bk_app_code", "bk_biz_id", "bcs_cluster_id")
+            owners = list(collectors.order_by().values_list(*scope_fields).distinct()[:2])
+            if not owners:
+                previous_collectors = CollectorConfig.origin_objects.filter(rule_id=rule_id)
+                owners = list(previous_collectors.order_by().values_list(*scope_fields).distinct()[:2])
+            if len(owners) != 1:
+                raise PermissionDenied(_("采集规则归属无法确认"))
+            owner_app, biz_id, cluster_id = owners[0]
+
+        if owner_app != app_code:
             raise PermissionDenied(_("采集规则不属于调用方应用"))
-        if target is not None:
-            rule = get_object_or_404(BcsRule, pk=rule_id)
-            if (
-                rule.bcs_project_id != target["project_id"]
-                or collectors.exclude(bk_biz_id=target["bk_biz_id"], bcs_cluster_id=target["bcs_cluster_id"]).exists()
-            ):
-                raise PermissionDenied(_("采集规则不属于目标项目和集群"))
+        if target is not None and (rule.bcs_project_id, biz_id, cluster_id) != (
+            target["project_id"],
+            target["bk_biz_id"],
+            target["bcs_cluster_id"],
+        ):
+            raise PermissionDenied(_("采集规则不属于目标项目和集群"))
         return app_code
 
     @detail_route(methods=["POST"], url_path="retry_bcs_collector")

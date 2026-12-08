@@ -124,11 +124,11 @@ class AIDevInterface:
                 return response
             raise NotFound("会话不存在或无权访问")
 
-        # Older session responses may omit the owner. Use the same user-scoped
-        # list as the session picker to establish ownership for those records.
+        # Older session responses may omit the owner. Search the user's sessions
+        # without the UI protocol filter, which can hide legacy sessions.
         page, page_size = 1, 100
         while True:
-            listing = self.list_chat_sessions(username, page=page, page_size=page_size)
+            listing = self.list_chat_sessions(username, page=page, page_size=page_size, filter_protocol=False)
             data = listing.get("data") if isinstance(listing, dict) and listing.get("result") is not False else None
             records = data.get("results") if isinstance(data, dict) else data
             if not isinstance(records, list):
@@ -143,12 +143,12 @@ class AIDevInterface:
             page += 1
         raise NotFound("会话不存在或无权访问")
 
-    def list_chat_sessions(self, username, page=None, page_size=None):
+    def list_chat_sessions(self, username, page=None, page_size=None, *, filter_protocol=True):
         """按「用户」粒度拉取会话列表"""
         from ai_agent.services.agui_api import enabled
 
         params = {key: value for key, value in (("page", page), ("page_size", page_size)) if value is not None}
-        if enabled():
+        if filter_protocol and enabled():
             params.update(protocol_version="v2", session_type="agent")
         return self.api_client.api.list_chat_session(
             headers={"X-BKAIDEV-USER": username}, **({"params": params} if params else {})
@@ -290,9 +290,17 @@ class AIDevInterface:
     def update_chat_session_content(self, params, *, username=_LEGACY_CALLER):
         """更新单条会话内容"""
         id = params.get("id")
-        return self.api_client.api.update_chat_session_content(
-            path_params={"id": id}, json=params, **_chat_user_headers(username)
-        )
+        headers = _chat_user_headers(username)
+        if headers and (session_code := params.get("session_code")):
+            self.retrieve_owned_chat_session(session_code, username=username)
+            history = self.get_chat_session_contents(session_code, username=username)
+            records = history.get("data") if isinstance(history, dict) and history.get("result") is not False else None
+            if not isinstance(records, list) or not any(
+                isinstance(record, dict) and record.get("id") is not None and str(record["id"]) == str(id)
+                for record in records
+            ):
+                raise NotFound("会话内容不存在或无权访问")
+        return self.api_client.api.update_chat_session_content(path_params={"id": id}, json=params, **headers)
 
     # ==================== 发起对话 ====================
     def create_chat_completion(

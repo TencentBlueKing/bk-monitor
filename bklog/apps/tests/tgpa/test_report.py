@@ -16,9 +16,13 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR TH
 SOFTWARE.
 """
 
-from django.test import SimpleTestCase
+from unittest.mock import patch
 
+from django.test import SimpleTestCase, TestCase
+
+from apps.tgpa.exceptions import TGPAFileOwnershipLookupError
 from apps.tgpa.handlers.report import TGPAReportHandler
+from apps.tgpa.models import TGPAReport
 
 
 class TestTGPAReportHandler(SimpleTestCase):
@@ -86,3 +90,32 @@ class TestTGPAReportHandler(SimpleTestCase):
             query["bool"]["must"][1],
             {"wildcard": {"extend_info": {"value": r"*foo\*bar\?*"}}},
         )
+
+
+class TestTGPAReportDownloadOwnership(TestCase):
+    def test_stored_report_ownership_needs_no_catalog_query(self):
+        TGPAReport.objects.create(bk_biz_id=42, file_name="synthetic.zip", record_id=1)
+        with patch("apps.tgpa.handlers.report.QueryClientBkData") as catalog:
+            self.assertTrue(TGPAReportHandler.has_file_in_business(42, "synthetic.zip"))
+        catalog.assert_not_called()
+
+    @patch.object(TGPAReportHandler, "_get_result_table_id", return_value="synthetic")
+    @patch("apps.tgpa.handlers.report.QueryClientBkData")
+    def test_exact_catalog_lookup_is_independent_of_dashboard_period(self, catalog, _table):
+        query = catalog.return_value.query
+        query.return_value = {"hits": {"total": 1, "hits": [{"_source": {"cc_id": 42, "file_name": "synthetic.zip"}}]}}
+        self.assertTrue(TGPAReportHandler.has_file_in_business(42, "synthetic.zip"))
+        self.assertEqual(query.call_args.kwargs["index"], "synthetic_*")
+        self.assertEqual(
+            query.call_args.kwargs["body"]["query"],
+            {"bool": {"filter": [{"term": {"cc_id": 42}}, {"term": {"file_name": "synthetic.zip"}}]}},
+        )
+        query.return_value = {"hits": {"total": 0, "hits": []}}
+        self.assertFalse(TGPAReportHandler.has_file_in_business(42, "synthetic.zip"))
+
+    @patch.object(TGPAReportHandler, "_get_result_table_id", return_value="synthetic")
+    @patch("apps.tgpa.handlers.report.QueryClientBkData")
+    def test_incomplete_catalog_lookup_is_distinct_from_absence(self, catalog, _table):
+        catalog.return_value.query.return_value = {"timed_out": True, "hits": {"hits": []}}
+        with self.assertRaises(TGPAFileOwnershipLookupError):
+            TGPAReportHandler.has_file_in_business(42, "synthetic.zip")

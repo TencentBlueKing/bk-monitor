@@ -66,6 +66,7 @@ from apps.log_databus.exceptions import (
 )
 from apps.log_databus.models import CollectorConfig, StorageCapacity, StorageUsed
 from apps.log_databus.utils.es_config import get_es_config
+from apps.log_esquery.exceptions import EsClientHostPortException
 from apps.log_esquery.utils.es_client import (
     es_client_ping,
     es_socket_ping,
@@ -221,7 +222,7 @@ class StorageHandler:
             # _match_biz_attr 的基线判定，异常一律按不可见处理，避免打挂整批。
             if not bk_biz_labels.get(SpacePropertyEnum.SPACE_TYPE.value):
                 for label_values in bk_biz_labels.values():
-                    if not isinstance(label_values, (list, tuple)) or not label_values:
+                    if not isinstance(label_values, list | tuple) or not label_values:
                         return False
             try:
                 return cls._match_biz_attr(bk_biz_id, bk_biz_labels)
@@ -710,10 +711,9 @@ class StorageHandler:
 
             # 不再为未配置可见范围的存量公共集群回填 all_biz：
             # 要求“未明确指定开放目标即不可选”，回填会让默认策略退化为 fail-open
-            if (
-                (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get("visible_type", "")
-                == VisibleEnum.MULTI_BIZ.value
-            ):
+            if (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get(
+                "visible_type", ""
+            ) == VisibleEnum.MULTI_BIZ.value:
                 index_sets = IndexSetHandler.get_index_set_for_storage(cluster_obj["cluster_config"]["cluster_id"])
                 cluster_obj["cluster_config"]["custom_option"]["visible_config"]["visible_bk_biz"] = [
                     {
@@ -782,10 +782,9 @@ class StorageHandler:
         # 不再为未配置可见范围的私有集群回填 current_biz：
         # 要求归属业务同样必须有显式开放目标才可见
         # 如果可见范围是多业务可见，则补充业务使用情况
-        elif (
-            (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get("visible_type", "")
-            == VisibleEnum.MULTI_BIZ.value
-        ):
+        elif (cluster_obj["cluster_config"]["custom_option"].get("visible_config") or {}).get(
+            "visible_type", ""
+        ) == VisibleEnum.MULTI_BIZ.value:
             cluster_obj["cluster_config"]["custom_option"]["visible_config"]["visible_bk_biz"] = [
                 {
                     "bk_biz_id": bk_biz_id,
@@ -1336,9 +1335,12 @@ class StorageHandler:
 
             version = cluster_config.get("version", "")
 
-        es_client = get_es_client(
-            version=version, hosts=[domain_name], username=username, password=password, scheme=schema, port=port
-        )
+        if self.cluster_id:
+            es_client = get_es_client(
+                version=version, hosts=[domain_name], username=username, password=password, scheme=schema, port=port
+            )
+        else:
+            es_client = self._new_es_probe_client(domain_name, port, username, password, schema)
         # 数据节点
         datanode_list = []
         filter_datanode_list = []
@@ -1360,13 +1362,15 @@ class StorageHandler:
                 datanode_list.extend(self.flatten_json(attr, additional_params))
         except Exception as e:
             raise NodeSettingException(NodeSettingException.MESSAGE.format(error_info=e))
-        else:
-            # 筛选节点
-            for node in datanode_list:
-                # 对节点属性进行过滤，有些是内置的，需要忽略
-                if any(node["attr"].startswith(prefix) for prefix in NODE_ATTR_PREFIX_BLACKLIST):
-                    continue  # 如果以黑名单前缀开头则跳过
-                filter_datanode_list.append(node)
+        finally:
+            if not self.cluster_id:
+                es_client.transport.close()
+        # 筛选节点
+        for node in datanode_list:
+            # 对节点属性进行过滤，有些是内置的，需要忽略
+            if any(node["attr"].startswith(prefix) for prefix in NODE_ATTR_PREFIX_BLACKLIST):
+                continue  # 如果以黑名单前缀开头则跳过
+            filter_datanode_list.append(node)
         return filter_datanode_list
 
     @staticmethod
@@ -1849,6 +1853,38 @@ class StorageHandler:
         except (TypeError, ValueError):
             return 0
 
+    @staticmethod
+    def _new_es_probe_client(domain_name, port, username, password, schema):
+        # The form supplies the protocol and port independently of the host.
+        # Keep both private and public addresses, and reject URL components.
+        schema = schema or DEFAULT_ES_SCHEMA
+        host = domain_name or ""
+        if host.startswith("[") and host.endswith("]") and ":" in host:
+            host = host[1:-1]
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                host = host.encode("idna").decode("ascii")
+            except UnicodeError:
+                host = ""
+            if not re.fullmatch(r"[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]{0,252}[a-zA-Z0-9_.])?", host):
+                raise EsClientHostPortException(EsClientHostPortException.MESSAGE.format(host=domain_name, port=port))
+        if not port or not 1 <= port <= 65535 or schema not in {"http", "https"}:
+            raise EsClientHostPortException(EsClientHostPortException.MESSAGE.format(host=domain_name, port=port))
+
+        return get_es_client(
+            version="",
+            hosts=[host],
+            username=username,
+            password=password,
+            port=port,
+            scheme=schema,
+            timeout=10,
+            max_retries=0,
+            sniffer_timeout=None,
+        )
+
     def _send_detective(
         self,
         version: str,
@@ -1859,7 +1895,20 @@ class StorageHandler:
         version_info=False,
         schema=DEFAULT_ES_SCHEMA,
     ) -> bool | tuple:
-        # socket ping
+        if not self.cluster_id:
+            es_client = self._new_es_probe_client(domain_name, port, username, password, schema)
+            try:
+                info = es_client_ping(es_client, fetch_info=True)
+                number = self.dump_version_info(info, domain_name, port)
+                if not number:
+                    raise StorageUnKnowEsVersionException(
+                        StorageUnKnowEsVersionException.MESSAGE.format(ip=domain_name, port=port)
+                    )
+                return True, number if version_info else ""
+            finally:
+                es_client.transport.close()
+
+        # Keep the existing check for registered storage.
         es_socket_ping(host=domain_name, port=port)
         # 利用es_client对用户名和密码的连通性进行验证, version默认走es7
         es_client = get_es_client(
