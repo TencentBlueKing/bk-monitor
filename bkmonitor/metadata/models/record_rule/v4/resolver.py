@@ -15,11 +15,12 @@ import logging
 from collections.abc import Mapping
 from typing import Any, cast
 
+import promql_parser as promql
 from django.db import models, transaction
 
 from core.drf_resource import api
 from metadata import config
-from metadata.models.record_rule.constants import RecordRuleV4InputType
+from metadata.models.record_rule.constants import RECORD_RULE_V4_BKBASE_NAMESPACE, RecordRuleV4InputType
 from metadata.models.record_rule.v4.models import (
     CONDITION_FALSE,
     CONDITION_RESOLVED,
@@ -198,9 +199,33 @@ class RecordRuleV4Resolver:
             "content_hash": stable_hash(resolved_payload),
         }
 
-    def resolve_record(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
-        """只读取查询和来源信息；同时供未落库配置预览与正式解析使用。"""
+    @staticmethod
+    def references_output(record: RecordRuleV4SpecRecord) -> bool:
+        """仅匹配明确的 PromQL 指标选择器，避免把标签值或相似指标计入来源。"""
+        expression = record.input_config.get("promql", "")
+        if record.input_type != RecordRuleV4InputType.PROMQL.value or record.metric_name not in expression:
+            return False
+        try:
+            tree = promql.parse(expression)
+        except ValueError:
+            # 扩展语法继续交给 unify-query 解析。
+            return False
 
+        def is_external(node):
+            if not isinstance(node, promql.VectorSelector):
+                return True
+            if node.name:
+                return node.name != record.metric_name
+            groups = node.matchers.or_matchers or [node.matchers.matchers]
+            return not any(
+                m.name == "__name__" and m.op == promql.MatchOp.Equal and m.value == record.metric_name
+                for group in groups
+                for m in group
+            )
+
+        return not promql.walk(tree, is_external)
+
+    def resolve_record(self, spec_record: RecordRuleV4SpecRecord, *, preview: bool = False) -> dict[str, Any]:
         check_result = self.run_check(spec_record)
         data = check_result.get("data") or []
         if not data:
@@ -209,12 +234,27 @@ class RecordRuleV4Resolver:
         self.validate_storage_type(data, spec_record.record_key)
         metricql = self.extract_metricql(data, spec_record.record_key)
         src_vm_table_ids = self.normalize_src_vm_table_ids(self.extract_src_vm_table_ids(data))
-        if not src_vm_table_ids:
+        self_reference = self.references_output(spec_record)
+        if not src_vm_table_ids and not self_reference:
             raise ValueError(f"unify-query check src vm table ids is empty, record_key: {spec_record.record_key}")
         src_result_table_configs = self.resolve_src_result_table_configs(src_vm_table_ids)
+        output = self.rule.dst_vm_table_id
+        if self_reference and output:
+            # BKBase 在处理调度任务前以 Flow namespace 和 output.table_name 创建输出 RT。
+            # 首次下发时该 RT 尚未同步到 ResultTableConfig，来源可直接使用声明的资源名。
+            src_vm_table_ids.append(output)
+            src_result_table_configs.append(
+                {
+                    "result_table_id": self.rule.table_id,
+                    "vm_result_table_id": output,
+                    "bkbase_result_table_name": output.split("_", 1)[1],
+                    "bkbase_result_table_namespace": RECORD_RULE_V4_BKBASE_NAMESPACE,
+                    "vm_storage_name": self.rule.dst_vm_storage_name,
+                }
+            )
         labels = merge_labels(spec_record.spec.labels, spec_record.labels)
 
-        return {
+        result = {
             "record_key": spec_record.record_key,
             "metricql": metricql,
             "labels": labels,
@@ -222,6 +262,10 @@ class RecordRuleV4Resolver:
             "src_vm_table_ids": src_vm_table_ids,
             "src_result_table_configs": src_result_table_configs,
         }
+        if preview:
+            result["self_reference"] = self_reference
+            result["self_reference_source"] = (output or "<recording_rule_output>") if self_reference else None
+        return result
 
     def run_check(self, spec_record: RecordRuleV4SpecRecord) -> dict[str, Any]:
         """根据输入类型调用 unify-query 的预览接口。"""
@@ -460,7 +504,7 @@ class RecordRuleV4Resolver:
         return table_ids
 
     def normalize_src_vm_table_ids(self, table_ids: list[str]) -> list[str]:
-        """把源 RT 统一转换成 VM RT，并排除当前预计算自己的输出表。"""
+        """归一外部源 VMRT。当前组输出由 resolve_record 根据表达式单独加入。"""
 
         from metadata import models as metadata_models
 
@@ -489,8 +533,7 @@ class RecordRuleV4Resolver:
                 missing.append(table_id)
                 continue
             if vm_table_id in exclude_table_ids:
-                # 解析结果可能因为已有预计算链路而包含自身输出；这里必须跳过，
-                # 否则会生成自引用的 VmSourceNode。
+                # 普通路由也可能返回组内其他指标所在的输出表。
                 logger.info(
                     "RecordRuleV4 normalize_src_vm_table_ids: skip self reference table_id->[%s], "
                     "vm_table_id->[%s], rule_table_id->[%s]",

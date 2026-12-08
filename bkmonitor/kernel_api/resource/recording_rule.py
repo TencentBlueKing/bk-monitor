@@ -107,7 +107,7 @@ class PreviewConfigResource(RecordingRuleResource):
         for index, record in enumerate(declaration["records"]):
             spec_record = RecordRuleV4SpecRecord(spec=spec, record_key=f"rules[{index}]", **record)
             try:
-                resolved = resolver.resolve_record(spec_record)
+                resolved = resolver.resolve_record(spec_record, preview=True)
             except Exception as error:
                 raise RecordingRulePreviewError("RESOLVE_FAILED", str(error), f"config.rules[{index}]") from error
             resolved.pop("record_key")
@@ -119,10 +119,14 @@ class PreviewConfigResource(RecordingRuleResource):
             for config in record["src_result_table_configs"]
             if config.get("bkbase_result_table_name")
         }
+        # 首次预览尚未分配输出 RT，同组多条自引用规则共享一个待创建的 source。
+        pending_output = not rule.dst_vm_table_id and any(record["self_reference"] for record in records)
         return {
             "config": declaration["raw_config"],
             "records": records,
-            "deployment_check": check_deployment_limits(source_count=len(sources), rule_count=len(records)),
+            "deployment_check": check_deployment_limits(
+                source_count=len(sources) + int(pending_output), rule_count=len(records)
+            ),
         }
 
 

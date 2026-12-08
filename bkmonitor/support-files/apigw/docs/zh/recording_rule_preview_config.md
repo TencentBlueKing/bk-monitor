@@ -4,7 +4,7 @@
 
 `POST /app/recording_rule/preview_config/`
 
-调用查询服务解析 MetricQL、来源 VMRT 和 BKBase 来源资源信息。不会写入规则、版本、事件、输出资源或下发 Flow。编辑预览可传 id，以排除已有规则自身的输出；名称不可修改。
+调用查询服务解析 MetricQL、来源 VMRT 和 BKBase 来源资源信息。不会写入规则、版本、事件、输出资源或下发 Flow。编辑预览可传 id，以复用已有规则的输出绑定；名称不可修改。
 
 返回 data.config（规范化单 group）和 data.records。每条结果包含 record、metricql、labels、interval、src_vm_table_ids、src_result_table_configs。解析失败会定位到 config.rules[index]。
 
@@ -46,6 +46,10 @@ bk_biz_id 与 space_uid 至少提供一个。租户取认证上下文，配置�
 ```
 
 ### 返回结果
+
+每条 `data.records[]` 返回布尔字段 `self_reference`。PromQL 选择器明确引用当前 record 时为 `true`。`self_reference_source` 返回自引用的输出 VMRT，首次预览未分配输出表时返回 `<recording_rule_output>`，普通规则返回 null。占位值仅用于预览，实际来源列表只包含已知 VMRT。
+
+自引用只能读取求值时 VM 中已可查询的样本。首次运行时历史分支可能为空；例如 `sample_input or max_over_time(sample_output[1h])` 可以由输入指标提供首个值。后续样本的可见时间取决于调度间隔与写入延迟，没有固定一个周期的保证。正式下发保留查询服务生成的完整 MetricQL 和全部外部来源，并将本组输出 RT 加入 Flow 的读取范围。同名指标可以来自多张表。
 
 沿用网关标准的 result、code、message、data 响应结构。请求处理成功不等于下发成功；有 execution 的接口需同时检查 execution.succeeded。
 
