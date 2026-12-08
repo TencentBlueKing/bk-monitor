@@ -281,6 +281,7 @@ def test_redirect_keeps_original_query_without_forwarding_username(monkeypatch, 
     [
         ({"status": {"code": "QUERY_TS_PARTIAL", "message": "missing A"}}, [("", "missing A")]),
         ({"outputs": None}, []),
+        ({"outputs": [], "status": {"code": "QUERY_TS_PARTIAL", "message": "missing A"}}, [("", "missing A")]),
         ({"outputs": None, "status": {"code": "QUERY_TS_PARTIAL", "message": "missing B"}}, [("", "missing B")]),
         (
             {

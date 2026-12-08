@@ -208,7 +208,7 @@ class UnifyQueryAPIResource(Resource):
         if isinstance(data, dict) and self.path in ("/query/ts", "/query/ts/promql", "/query/ts/reference"):
             # 命名输出各自携带状态，顶层状态仅汇总其中一项。
             outputs = data.get("outputs")
-            if not isinstance(outputs, list):
+            if not isinstance(outputs, list) or not outputs:
                 outputs = [data]
             for output in outputs:
                 if not isinstance(output, dict):
