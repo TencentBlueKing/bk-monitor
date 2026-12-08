@@ -14,13 +14,13 @@
      ```sh
      node .aafe/scripts/check-aafe-update.mjs
      ```
-     脚本会自动检测当前是否已初始化以及 `@aafe/agent-runtime` 是否为最新版本：
+     脚本会自动检测当前是否已初始化以及 `@bkagents/agent-runtime` 是否为最新版本：
      - 若**已是最新且已初始化**：直接跳过，零副作用；
-     - 若**尚未初始化或不是最新版本**：脚本自动拉取最新版 `@aafe/agent-runtime` 并以默认选项执行 `update-ai`（无需向用户逐项确认），同时将 `last-update-time` 与当前运行时版本写入被 Git 忽略的 `.aafe/config.json`（不修改本文件，不产生多余 Git 提交）。
-   - **若不存在**（说明尚未初始化，或存量环境安装的 `@aafe/agent-runtime` 还不是最新版本）：
-     先安装/拉取最新版本的 `@aafe/agent-runtime` 包并执行 `update-ai`（禁止回退执行本地旧版 `aafe`），在 `bklog/web` 目录下运行：
+     - 若**尚未初始化或不是最新版本**：脚本自动拉取最新版 `@bkagents/agent-runtime` 并以默认选项执行 `update-ai`（无需向用户逐项确认），同时将 `last-update-time` 与当前运行时版本写入被 Git 忽略的 `.aafe/config.json`（不修改本文件，不产生多余 Git 提交）。
+   - **若不存在**（说明尚未初始化，或存量环境安装的 `@bkagents/agent-runtime` 还不是最新版本）：
+     先安装/拉取最新版本的 `@bkagents/agent-runtime` 包并执行 `update-ai`（禁止回退执行本地旧版 `aafe`），在 `bklog/web` 目录下运行：
      ```sh
-     npx --yes @aafe/agent-runtime@latest update-ai
+     npx --yes @bkagents/agent-runtime@latest update-ai
      ```
      该命令会拉取最新版本并内置全默认非交互选项（**AI 执行时直接使用默认选项，无需向用户逐项确认**），同时自动生成 `.aafe/scripts/check-aafe-update.mjs` 并将 `last-update-time` 写入 `.aafe/config.json`。
 2. **完成输出格式**：
