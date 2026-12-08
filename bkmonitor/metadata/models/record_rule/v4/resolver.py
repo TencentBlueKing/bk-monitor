@@ -194,22 +194,25 @@ class RecordRuleV4Resolver:
         self, records: list[RecordRuleV4SpecRecord], *, new_data_label: bool
     ) -> list[dict[str, Any]]:
         bindings = [self.prepare_self_reference(record) for record in records]
-        cold = [i for i, (self_reference, _) in enumerate(bindings) if self_reference] if new_data_label else []
-        if cold:
+        self_references = [
+            i for i, (self_reference, _) in enumerate(bindings) if self_reference and self.rule.data_label
+        ]
+        if new_data_label and self_references:
             sleep(1)
         results = [self.run_check(record, expression=expr) for record, (_, expr) in zip(records, bindings)]
 
         # route_info 将指标与逻辑 RT 关联起来；只看整条表达式的来源列表会误认同表其他指标。
-        missing = [i for i in cold if not self.has_output_route(records[i], results[i])]
-        if missing:
+        missing = [i for i in self_references if not self.has_output_route(records[i], results[i])]
+        if new_data_label and missing:
             sleep(1)
             for i in missing:
                 results[i] = self.run_check(records[i], expression=bindings[i][1])
-                if not self.has_output_route(records[i], results[i]):
-                    raise ValueError(
-                        f"自引用指标 {records[i].metric_name} 在 data_label={self.rule.data_label} "
-                        "的输出路由尚未就绪，请稍后重试"
-                    )
+            missing = [i for i in missing if not self.has_output_route(records[i], results[i])]
+        if missing:
+            raise ValueError(
+                f"自引用指标 {records[missing[0]].metric_name} 在 data_label={self.rule.data_label} "
+                "的输出路由尚未就绪，请稍后重试"
+            )
 
         runtime_records = []
         for record, (self_reference, _), result in zip(records, bindings, results):

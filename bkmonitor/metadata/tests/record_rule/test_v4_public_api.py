@@ -576,7 +576,7 @@ def test_existing_label_and_preview_do_not_wait(public_context, mocker):
     assert result["execution"]["succeeded"]
     rule_id = result["rule"]["id"]
     value["rules"][0]["expr"] = "seed or cpu_avg"
-    assert call(api.UpdateConfigResource, id=rule_id, config=value, apply=True)["execution"]["succeeded"]
+    assert not call(api.UpdateConfigResource, id=rule_id, config=value, apply=True)["execution"]["succeeded"]
     value["bkmonitor"]["data_label"] = "renamed"
     call(api.PreviewConfigResource, config=value, id=rule_id)
     wait.assert_not_called()
@@ -584,3 +584,32 @@ def test_existing_label_and_preview_do_not_wait(public_context, mocker):
     result = call(api.UpdateConfigResource, id=rule_id, config=value, apply=True)
     assert not result["execution"]["succeeded"]
     assert [args.args for args in wait.call_args_list] == [(1,), (1,)]
+
+
+def test_manual_retry_after_cold_failure_checks_route_without_sleep(public_context, mocker):
+    wait = mocker.patch("metadata.models.record_rule.v4.resolver.sleep")
+    config = group()
+    config["bkmonitor"]["data_label"] = "retry_test"
+    config["rules"][0]["expr"] = "seed or cpu_avg"
+    created = call(api.CreateConfigResource, config=config, apply=True)
+    assert not created["execution"]["succeeded"]
+    assert [c.args for c in wait.call_args_list] == [(1,), (1,)]
+    rule = RecordRuleV4.objects.get(pk=created["rule"]["id"])
+    wait.reset_mock()
+    public_context.check_promql.reset_mock()
+
+    retry = call(api.ApplyConfigResource, id=rule.pk)
+    assert not retry["execution"]["succeeded"]
+    assert "请稍后重试" in retry["execution"]["error"]
+    public_context.check_promql.assert_called_once()
+    public_context.apply_data_link.assert_not_called()
+    assert not rule.resolved.exists()
+
+    public_context.check_promql.return_value = {
+        **build_check_result(result_table_id=[SOURCE_VM_TABLE_ID, rule.dst_vm_table_id]),
+        "route_info": [{"metric_name": "cpu_avg", "table_id": rule.table_id}],
+    }
+    assert call(api.ApplyConfigResource, id=rule.pk)["execution"]["succeeded"]
+    assert public_context.check_promql.call_count == 2
+    public_context.apply_data_link.assert_called_once()
+    wait.assert_not_called()
