@@ -366,6 +366,70 @@ def test_space_refresh_can_be_deferred_to_one_explicit_call(mocker):
     assert router.push_table_id_detail.call_count == 2
 
 
+def test_custom_format_finalize_registers_prepared_source_before_cleanup(mocker):
+    source = Mock(bk_data_id=1, etl_config="bk_custom_format", created_from=DataIdCreatedFromSystem.BKGSE.value)
+    rt = Mock(default_storage=models.ClusterInfo.TYPE_ES)
+    rt.get_target_bk_biz_id.return_value = 2
+    mocker.patch.object(models.ResultTable.objects, "get", return_value=rt)
+    relations = mocker.patch.object(models.DataSourceResultTable.objects, "filter")
+    relations.return_value.values_list.return_value = [source.bk_data_id]
+    mocker.patch.object(models.DataSource.objects, "get", return_value=source)
+    mocker.patch.object(
+        models.ResultTableOption.objects, "filter"
+    ).return_value.first.return_value.get_value.return_value = True
+    mocker.patch.object(models.ResultTableOption.objects, "get")
+    mocker.patch.object(
+        datalink.CustomFormatV4DataLinkOption,
+        "from_option_value",
+        return_value=Mock(target_storage_type=models.ClusterInfo.TYPE_ES),
+    )
+    mocker.patch.object(models.BkBaseResultTable.objects, "filter", return_value=[])
+    mocker.patch.object(models.DataLink.objects, "update_or_create", return_value=(Mock(), False))
+    mocker.patch.object(models.ESStorage.objects, "filter")
+    mocker.patch.object(datalink, "find_registered_bkdata_data_id_name", return_value="prepared")
+    mocker.patch.object(datalink, "get_registered_bkdata_data_id_name", return_value="prepared")
+
+    datalink.apply_custom_format_datalink(bk_tenant_id="system", table_id="example.rt", finalize=True)
+
+    assert source.method_calls == [
+        mocker.call.register_to_bkbase(
+            bk_biz_id=2, namespace=datalink.BKBASE_NAMESPACE_BK_LOG, update_created_from=True
+        ),
+        mocker.call.delete_consul_config(),
+    ]
+
+
+def test_uptime_preparation_selects_tasks_once_and_keeps_group_order(mocker, django_db_blocker):
+    tasks = [
+        Mock(pk=1, bk_biz_id=2, protocol="HTTP"),
+        Mock(pk=2, bk_biz_id=2, protocol="TCP"),
+        Mock(pk=3, bk_biz_id=2, protocol="HTTP"),
+        Mock(pk=4, bk_biz_id=3, protocol="HTTP"),
+    ]
+    select = mocker.patch.object(uptimecheck, "_tasks", return_value=tasks)
+    accessor = mocker.patch("monitor_web.commons.data_access.UptimecheckDataAccessor")
+    mocker.patch.object(models.DataSource.objects, "filter")
+    mocker.patch.object(models.DataSource.objects, "get")
+    group = Mock(is_enable=True, is_delete=False)
+    mocker.patch.object(models.TimeSeriesGroup.objects, "filter").return_value.first.return_value = group
+    mocker.patch.object(models.ResultTable.objects, "filter").return_value.exists.return_value = True
+    mocker.patch.object(uptimecheck, "set_source_options")
+    mocker.patch.object(uptimecheck, "migrate_metric", side_effect=lambda *args, **kwargs: {})
+
+    with django_db_blocker.unblock():
+        batch = uptimecheck.migrate_uptimechecks(
+            [4, 3, 2, 1], bk_biz_ids=[2, 3], vm_cluster_name="vm", route_refresh="none"
+        )
+
+    select.assert_called_once_with([4, 3, 2, 1], [2, 3])
+    assert accessor.call_args_list == [mocker.call(tasks[i]) for i in (0, 1, 3)]
+    assert [(row["item"], row["task_ids"]) for row in batch["results"]] == [
+        ((2, "HTTP"), [1, 3]),
+        ((2, "TCP"), [2]),
+        ((3, "HTTP"), [4]),
+    ]
+
+
 def test_uptime_partial_prepare_reuses_group_and_never_deploys(mocker, django_db_blocker):
     task = Mock(pk=1, bk_biz_id=2, protocol="HTTP", indepentent_dataid=False)
     mocker.patch.object(uptimecheck, "_tasks", return_value=[task])

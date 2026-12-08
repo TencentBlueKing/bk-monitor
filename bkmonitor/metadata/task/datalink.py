@@ -108,7 +108,7 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str, *, finalize: 
     data_source = DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=relations[0])
     if data_source.etl_config != EtlConfigs.BK_CUSTOM_FORMAT.value:
         raise ValueError(f"DataSource({data_source.bk_data_id}) 不是 bk_custom_format 类型")
-    data_source_created_from = data_source.created_from
+    switch_created_from = finalize and data_source.created_from != DataIdCreatedFromSystem.BKDATA.value
 
     enabled = ResultTableOption.objects.filter(
         bk_tenant_id=bk_tenant_id,
@@ -175,7 +175,7 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str, *, finalize: 
     inner_kafka_channel_name = ""
     storage_cluster_id: int | None = None
     try:
-        if not data_id_name or not finalize:
+        if not data_id_name or not finalize or switch_created_from:
             data_source.register_to_bkbase(
                 bk_biz_id=target_bk_biz_id, namespace=namespace, update_created_from=finalize
             )
@@ -233,7 +233,7 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str, *, finalize: 
                 "vm_result_table_id": bkbase_rt.bkbase_table_id,
             },
         )
-    if finalize and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    if switch_created_from:
         data_source.delete_consul_config()
 
 

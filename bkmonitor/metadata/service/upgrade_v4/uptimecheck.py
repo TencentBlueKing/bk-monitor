@@ -25,8 +25,11 @@ def migrate_uptimechecks(task_ids=None, *, vm_cluster_name, bk_biz_ids=None, **r
     from monitor_web.commons.data_access import UptimecheckDataAccessor
 
     tasks = {}
+    task_ids_by_key = {}
     for task in _tasks(task_ids, bk_biz_ids):
-        tasks.setdefault((task.bk_biz_id, task.protocol), task)
+        key = (task.bk_biz_id, task.protocol)
+        tasks.setdefault(key, task)
+        task_ids_by_key.setdefault(key, []).append(task.pk)
 
     def migrate(key):
         task = tasks[key]
@@ -78,9 +81,7 @@ def migrate_uptimechecks(task_ids=None, *, vm_cluster_name, bk_biz_ids=None, **r
         source = models.DataSource.objects.get(bk_tenant_id="system", bk_data_id=data_id)
         set_source_options(source, group.get_datasource_options())
         result = migrate_metric(data_id, vm_cluster_name=vm_cluster_name)
-        result["task_ids"] = [
-            item.pk for item in _tasks(task_ids, bk_biz_ids) if (item.bk_biz_id, item.protocol) == key
-        ]
+        result["task_ids"] = task_ids_by_key[key]
         return result
 
     return run_batch(tasks, migrate, **route_options)
