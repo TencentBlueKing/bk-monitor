@@ -103,11 +103,7 @@ export default defineComponent({
 
       return (
         <div
-          class={{
-            'timeline-view-header': true,
-            'is-collapsible': true,
-            'is-current': data.isCurrent,
-          }}
+          class={['timeline-view-header', 'is-collapsible', { 'is-current': data.isCurrent }]}
           onClick={() => emit('toggle')}
         >
           <div class='view-main'>
