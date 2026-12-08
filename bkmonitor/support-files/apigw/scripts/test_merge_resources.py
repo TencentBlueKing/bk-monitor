@@ -943,6 +943,11 @@ def test_shared_read_backends_move_only_mcp_resources(tmp_path):
             "/app/dashboard/get_dashboard_detail/",
             "/api/v4/grafana/get_dashboard_detail/",
         ),
+        "get_dashboard_variable_value": (
+            "post",
+            "/app/data_query/get_variable_value/",
+            "/api/v4/grafana/get_variable_value/",
+        ),
         "list_apm_services": ("post", "/app/apm/service/service_list/", "/api/v4/service_web/service_list/"),
         "calculate_by_range": ("post", "/app/apm/calculate_by_range/", "/api/v4/apm_metric_web/calculate_by_range/"),
         "llm_search_traces": ("post", "/app/apm/list_llm_traces/", "/api/v4/apm_llm_web/list_traces/"),

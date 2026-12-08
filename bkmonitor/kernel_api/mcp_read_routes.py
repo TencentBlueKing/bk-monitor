@@ -15,6 +15,7 @@ APPLICATION_READ_BACKENDS = {
     "search_spaces": ("GET", "/api/v3/meta/list_spaces/"),
     "get_dashboard_tree_list": ("GET", "/api/v4/grafana/get_directory_tree/"),
     "get_dashboard_detail_by_uid": ("GET", "/api/v4/grafana/get_dashboard_detail/"),
+    "get_dashboard_variable_value": ("POST", "/api/v4/grafana/get_variable_value/"),
     "list_apm_services": ("POST", "/api/v4/service_web/service_list/"),
     "calculate_by_range": ("POST", "/api/v4/apm_metric_web/calculate_by_range/"),
     "llm_mcp_search_traces": ("POST", "/api/v4/apm_llm_web/list_traces/"),

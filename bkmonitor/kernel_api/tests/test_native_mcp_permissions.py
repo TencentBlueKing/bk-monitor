@@ -323,8 +323,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 147
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 139
+    assert len(native) == 148
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 140
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -410,7 +410,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     )
     # Active profiling follows the Profiling page: business access for both queries and collection.
     add(registry.ACTIVE_PROFILING_TOOL_NAMES, "view_business_v2")
-    add(("get_dashboard_tree_list",), "view_dashboard_v2")
+    add(("get_dashboard_tree_list", "get_dashboard_variable_value"), "view_dashboard_v2")
     add(
         ("get_dashboard_detail_by_uid",),
         "view_single_dashboard",
@@ -3571,6 +3571,7 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
             auth=NS(authenticate=lambda **kw: user),
             is_match_api_token=ordinary,
             get_admin_username=lambda *a: "admin",
+            get_backend_username=lambda **kw: "admin",
             **common,
         )
         middleware = NS(
@@ -4140,6 +4141,7 @@ MIGRATED_READ_ARGS = {
     "search_spaces": {"space_name": "demo"},
     "get_dashboard_tree_list": {"bk_biz_id": "2"},
     "get_dashboard_detail_by_uid": {"bk_biz_id": "2", "dashboard_uid": "dash-1"},
+    "get_dashboard_variable_value": {"bk_biz_id": "2", "type": "collect", "scenario": "os", "params": {}},
     "list_apm_services": {"bk_biz_id": "2", "app_name": "demo"},
     "calculate_by_range": {
         "bk_biz_id": "2",
@@ -4394,6 +4396,7 @@ def test_mcp_read_viewset_registers_only_the_shared_read_resources():
         ListSpacesResource="spaces",
         GetDirectoryTree="dashboard-tree",
         GetDashboardDetail="dashboard-detail",
+        GetDashboardVariableValueResource="dashboard-variable",
         ServiceListResource="apm-services",
         CalculateByRangeResource="apm-calculation",
         LLMListTracesResource="llm-traces",
@@ -4410,6 +4413,7 @@ def test_mcp_read_viewset_registers_only_the_shared_read_resources():
         "spaces",
         "dashboard-tree",
         "dashboard-detail",
+        "dashboard-variable",
         "apm-services",
         "apm-calculation",
         "llm-traces",
@@ -4516,8 +4520,13 @@ def test_mcp_read_routes_resolve_through_real_drf_router():
         ListSpacesResource=Resource,
         GetDirectoryTree=Resource,
         GetDashboardDetail=Resource,
+        GetDashboardVariableValueResource=Resource,
         ServiceListResource=Resource,
         CalculateByRangeResource=Resource,
+        LLMListTracesResource=Resource,
+        LLMListFlowsResource=Resource,
+        LLMListSpansResource=Resource,
+        LLMCalculateByRangeResource=Resource,
     )
     endpoint.generate_endpoint()
     basename = source_method(

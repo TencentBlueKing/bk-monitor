@@ -60,14 +60,14 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 147
+    assert len(registry) == 148
     expected_category_counts = {
         "metrics": 5,
         "log": 10,
         "alert": 12,
         "event": 3,
         "apm": 32,
-        "dashboard": 4,
+        "dashboard": 5,
         "relation": 2,
         "alert_handling": 18,
         "log_collection": 20,
@@ -323,6 +323,11 @@ def test_alert_dispatcher_derives_backend_biz_array(monkeypatch):
             "get_dashboard_detail_by_uid",
             dispatcher.GetDashboardDetail,
             {"bk_biz_id": "789", "dashboard_uid": "demo-dashboard"},
+        ),
+        (
+            "get_dashboard_variable_value",
+            dispatcher.GetDashboardVariableValueResource,
+            {"bk_biz_id": "789", "type": "collect", "scenario": "os", "params": {}},
         ),
         (
             "find_relations",
