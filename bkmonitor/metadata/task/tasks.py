@@ -661,10 +661,12 @@ def _manage_es_storage(es_storage: models.ESStorage, skip_snapshot: RotationBatc
             f"manage_es_storage:es_storage index lifecycle failed,table_id->{es_storage.table_id},error->{e.__cause__}"
         )
         logger.exception(e)
+        skipped_rotation = False
     except Exception as e:  # pylint: disable=broad-except
         # 记录异常集群的信息
         logger.error(f"manage_es_storage:es_storage index lifecycle failed,table_id->{es_storage.table_id}")
         logger.exception(e)
+        skipped_rotation = False
 
     cost_time = time.time() - start_time
 

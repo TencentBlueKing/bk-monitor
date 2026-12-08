@@ -355,6 +355,28 @@ def test_cluster_lock_skip_mode_skips_only_rotation_and_keeps_cleanup_and_sleep(
     assert [call.args[0] for call in sleep.call_args_list] == [3, 3]
 
 
+@pytest.mark.parametrize("error", [tasks.RetryError(Mock()), RuntimeError()])
+def test_skip_mode_lifecycle_error_does_not_count_as_skipped(rotation, mocker, error):
+    storage, _, _ = rotation
+    _stub_lifecycle_methods(storage)
+    storage.create_snapshot.side_effect = error
+    mocker.patch.object(tasks, "get_rotation_batch_mode", return_value=BATCH_MODE_SKIP)
+    mocker.patch.object(tasks.models.ESStorage.objects, "filter", return_value=[storage])
+    result_tables = mocker.patch.object(tasks.models.ResultTable.objects, "filter")
+    result_tables.return_value.exclude.return_value.exists.return_value = False
+    mocker.patch.object(tasks.metrics, "report_all")
+    mocker.patch.object(tasks.time, "sleep")
+    info_log = mocker.patch.object(tasks.logger, "info")
+
+    tasks._manage_es_storage_with_cluster_lock([1], cluster_id=1)
+
+    storage.index_exist.assert_not_called()
+    storage.create_snapshot.assert_called_once_with()
+    summary = next(call for call in info_log.call_args_list if "would_skip->[%s]" in call.args[0])
+    assert summary.args[4:6] == (1, 0)
+    assert not any("skip rotation" in call.args[0] for call in info_log.call_args_list)
+
+
 def test_skip_mode_falls_back_if_snapshot_expires_during_result_table_query(rotation, mocker):
     storage, _, _ = rotation
     _stub_lifecycle_methods(storage)
