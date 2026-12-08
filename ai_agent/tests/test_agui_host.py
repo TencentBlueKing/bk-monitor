@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from django.conf import settings
+from rest_framework.exceptions import NotFound
 
 from ai_agent.core.aidev_interface import AIDevInterface
 from ai_agent.services.agui import ChatRun, stream_events
@@ -35,6 +36,44 @@ def test_session_create_and_list_share_v2_protocol_without_mutating_input(monkey
         "headers": {"X-BKAIDEV-USER": "alice"},
         "params": {"protocol_version": "v2", "session_type": "agent", "page": 2, "page_size": 10},
     }
+
+
+@pytest.mark.parametrize("owner_field", ["username", "bk_username"])
+def test_session_update_is_authorized_for_the_owner(owner_field):
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.retrieve_chat_session.return_value = {"data": {owner_field: "alice"}, "result": True}
+
+    payload = {"session_code": "s1", "session_name": "New name"}
+    interface.update_chat_session("s1", payload, username="alice")
+    api.update_chat_session.assert_called_once_with(
+        path_params={"session_code": "s1"}, json=payload, headers={"X-BKAIDEV-USER": "alice"}
+    )
+    api.list_chat_session.assert_not_called()
+
+    api.update_chat_session.reset_mock()
+    with pytest.raises(NotFound):
+        interface.update_chat_session("s1", payload, username="bob")
+    api.update_chat_session.assert_not_called()
+
+
+def test_legacy_session_without_owner_is_checked_against_user_session_list():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    response = {"data": {"is_temporary": False}, "result": True}
+    api.retrieve_chat_session.return_value = response
+    api.list_chat_session.side_effect = [
+        {"data": {"results": [{"session_code": "s2"}], "count": 101}},
+        {"data": {"results": [{"session_code": "s1"}], "count": 101}},
+        {"data": []},
+    ]
+
+    assert interface.retrieve_owned_chat_session("s1", username="alice") == response
+    with pytest.raises(NotFound):
+        interface.retrieve_owned_chat_session("s1", username="bob")
+    assert api.list_chat_session.call_args.kwargs["headers"] == {"X-BKAIDEV-USER": "bob"}
 
 
 @pytest.mark.parametrize("failure", ["sdk", "save"])

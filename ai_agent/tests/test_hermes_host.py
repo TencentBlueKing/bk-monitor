@@ -87,7 +87,7 @@ def test_entrypoint_matches_mcp_token_and_tenant_to_current_user(monkeypatch, ba
     monkeypatch.setattr(custom_config_manager, "_create_access_token_open", create_token)
     interface = aidev_interface.AIDevInterface.__new__(aidev_interface.AIDevInterface)
     interface.api_client = agent_client
-    interface.retrieve_chat_session = Mock(return_value={"data": {}})
+    interface.retrieve_owned_chat_session = Mock(return_value={"data": {}})
     captured = []
 
     def capture(config_manager):
@@ -118,7 +118,9 @@ def test_entrypoint_matches_mcp_token_and_tenant_to_current_user(monkeypatch, ba
             )
             assert result == {"ok": True}
             assert captured[-1]["X-Bk-Tenant-Id"] == tenant_id
-            assert json.loads(captured[-1]["X-Bkapi-Authorization"]) == {"access_token": f"token-{username}-{tenant_id}"}
+            assert json.loads(captured[-1]["X-Bkapi-Authorization"]) == {
+                "access_token": f"token-{username}-{tenant_id}"
+            }
     assert agent_client.retrieve_agent_config.call_count == 4
     assert create_token.call_count == 3
 

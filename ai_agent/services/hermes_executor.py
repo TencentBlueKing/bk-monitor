@@ -343,7 +343,7 @@ def create_chat_completion(
     require_runtime()
 
     config_manager = CustomConfigManager.for_request()
-    session = interface.retrieve_chat_session(session_code)
+    session = interface.retrieve_owned_chat_session(session_code, username=username)
     factory = AgentInstanceFactory(
         agent_code=agent_code,
         session_code=session_code,
