@@ -45,6 +45,7 @@ from apm.models import (
     MetricDataSource,
     ProfileDataSource,
     QpsConfig,
+    TraceDataSource,
 )
 from apm.task import DISCOVERY_SCHEDULED_AT, TOPO_DISCOVER_TASK_NAME
 from apm.utils.report_event import EventReportHelper
@@ -320,6 +321,24 @@ def create_or_update_tail_sampling(trace_datasource, data, operator=None):
         )
     except Exception as e:  # noqa
         EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 开启尾部采样失败，操作人：{operator_display_name}")
+
+
+@app.task(ignore_result=True, queue="celery_cron")
+def sync_tail_sampling_es_storage(bk_biz_id, app_name):
+    """存储配置变更后，让尾部采样 Flow 的 ES 写入目标跟随 Trace 结果表当前集群"""
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        set_local_tenant_id(bk_biz_id_to_bk_tenant_id(bk_biz_id))
+    trace_datasource = TraceDataSource.objects.filter(bk_biz_id=bk_biz_id, app_name=app_name).first()
+    if not trace_datasource or not TailSamplingFlow.should_sync_v4_es_storage(bk_biz_id, app_name):
+        return
+
+    flow = TailSamplingFlow(trace_datasource, {})
+    try:
+        if flow.sync_v4_es_storage():
+            EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 已切换到当前存储集群")
+    except Exception as e:  # noqa
+        flow.logger.exception(f"sync tail sampling es storage failed: {e}")
+        EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 切换存储集群失败")
 
 
 @app.task(ignore_result=True, queue="celery_cron")
