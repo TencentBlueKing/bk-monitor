@@ -465,7 +465,7 @@ class TestSpanRecordDetail:
             {
                 "span_id": "end",
                 "end_time": 400000,
-                "attributes": {"span_type": "view", "view.version": 3, "view.started_at": 100},
+                "attributes": {"span_type": "view", "view.started_at": 100},
             },
             {"span_id": "lcp", "attributes": {"span_type": "vital", "vital.metric": "LCP", "vital.value": 2840}},
         ]
