@@ -26,6 +26,16 @@ class TestPlatformJobAuthentication(SimpleTestCase):
         self.assertEqual(params["bk_scope_type"], "tenant_set")
         self.assertFalse(fast_transfer_file.call_args.kwargs["request_cookies"])
 
+        with override_settings(ENABLE_MULTI_TENANT_MODE=False):
+            FileServer.file_distribution([], "/logs", [], 42, "operator", "account", "task")
+
+        params = fast_transfer_file.call_args.args[0]
+        self.assertTrue(params["no_request"])
+        self.assertEqual(params["bk_username"], "operator")
+        self.assertEqual(params["bk_biz_id"], 42)
+        self.assertNotIn("bk_scope_type", params)
+        self.assertFalse(fast_transfer_file.call_args.kwargs["request_cookies"])
+
     @patch("apps.log_extract.fileserver.JobApi.get_job_instance_status")
     def test_task_query_uses_application_credentials_for_platform_scope(self, get_job_instance_status):
         FileServer.query_task_result(1, "operator", 42, is_platform=True)
@@ -39,8 +49,30 @@ class TestPlatformJobAuthentication(SimpleTestCase):
         FileServer.query_task_result(1, "operator", 42)
 
         params = get_job_instance_status.call_args.kwargs["params"]
-        self.assertNotIn("no_request", params)
+        self.assertTrue(params["no_request"])
+        self.assertEqual(params["bk_username"], "operator")
         self.assertEqual(params["bk_biz_id"], 42)
+        self.assertNotIn("bk_tenant_id", get_job_instance_status.call_args.kwargs)
+        self.assertFalse(get_job_instance_status.call_args.kwargs["request_cookies"])
+
+    @patch("apps.log_extract.fileserver.JobApi.batch_get_job_instance_ip_log")
+    def test_get_host_list_log_uses_operator_credentials_when_provided(self, batch_get_job_instance_ip_log):
+        FileServer.get_host_list_log(
+            [{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_host_id": 100}], 1, 2, 42, operator="operator"
+        )
+
+        params = batch_get_job_instance_ip_log.call_args.kwargs["params"]
+        self.assertTrue(params["no_request"])
+        self.assertEqual(params["bk_username"], "operator")
+        self.assertEqual(params["bk_biz_id"], 42)
+        self.assertEqual(params["host_id_list"], [100])
+        self.assertFalse(batch_get_job_instance_ip_log.call_args.kwargs["request_cookies"])
+
+        FileServer.get_host_list_log([{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_host_id": 100}], 1, 2, 42)
+
+        params = batch_get_job_instance_ip_log.call_args.kwargs["params"]
+        self.assertNotIn("no_request", params)
+        self.assertNotIn("bk_username", params)
 
 
 class TestBKRepoTransitServerAccount(TestCase):

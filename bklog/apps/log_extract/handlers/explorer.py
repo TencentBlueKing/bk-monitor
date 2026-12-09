@@ -119,7 +119,7 @@ class ExplorerHandler:
             for ip in success_step.get("step_ip_result_list", [])
         ]
         host_logs = self.get_all_host_logs(
-            host_list, task_result["job_instance_id"], success_step["step_instance_id"], bk_biz_id
+            host_list, task_result["job_instance_id"], success_step["step_instance_id"], bk_biz_id, operator=operator
         )
         res = self.job_log_to_file_list(host_logs, allowed_dir_file_list)
         res = sorted(res, key=lambda k: k["mtime"], reverse=True)
@@ -149,11 +149,13 @@ class ExplorerHandler:
         raise exceptions.ExplorerException(_("文件预览异常({})".format(",".join(ip_status))))
 
     @staticmethod
-    def get_all_host_logs(ip_list, job_instance_id, step_instance_id, bk_biz_id):
+    def get_all_host_logs(ip_list, job_instance_id, step_instance_id, bk_biz_id, operator=None):
         ip_list_group = array_chunk(ip_list, BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE)
         ip_logs = []
         for ip_list in ip_list_group:
-            ip_list_log = FileServer.get_host_list_log(ip_list, job_instance_id, step_instance_id, bk_biz_id)
+            ip_list_log = FileServer.get_host_list_log(
+                ip_list, job_instance_id, step_instance_id, bk_biz_id, operator=operator
+            )
             ip_logs.extend(ip_list_log.get("script_task_logs", []))
         return ip_logs
 
