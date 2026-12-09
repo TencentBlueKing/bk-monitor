@@ -98,8 +98,15 @@ INSTALLED_APPS = (
 MIDDLEWARE += ()  # noqa
 
 # 跨域配置
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", "")).split(
+        "|"
+    )
+    if origin.strip()
+]
 
 # 默认数据库AUTO字段类型
 DEFAULT_AUTO_FIELD = "django.db.models.AutoField"

@@ -14,6 +14,7 @@ from rest_framework.request import Request
 
 from bkmonitor.middlewares import authentication
 from bkmonitor.models import ApiAuthToken
+from config import default as default_config
 from config.role.web import REST_FRAMEWORK
 from monitor_adapter.home.views import external_callback, report_callback
 from monitor_web.grafana.views import GrafanaViewSet
@@ -114,3 +115,8 @@ def test_grafana_distinguishes_writes_from_legacy_queries(browser_request, monke
 @pytest.mark.parametrize("callback", [external_callback, report_callback])
 def test_explicitly_token_authenticated_webhooks_keep_their_csrf_exemption(callback):
     assert callback.csrf_exempt
+
+
+def test_default_cors_disables_wildcard_origins():
+    assert default_config.CORS_ALLOW_ALL_ORIGINS is False
+    assert isinstance(default_config.CORS_ALLOWED_ORIGINS, list)
