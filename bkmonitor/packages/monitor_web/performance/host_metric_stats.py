@@ -1,5 +1,6 @@
 """主机卡片统计：在一次 instant 查询中聚合，返回计数和身份完整性标志。"""
 
+import logging
 import math
 import time
 from collections import defaultdict
@@ -8,6 +9,8 @@ from bkmonitor.data_source import UnifyQuery, load_data_source
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from core.drf_resource import api
 from monitor_web.cc.resources.cmdb import MAX_PUSH_HOST_TARGET_COUNT
+
+logger = logging.getLogger(__name__)
 
 HOST_STATS_METRICS = {
     "cpu": ("system.cpu_summary", "usage"),
@@ -119,7 +122,17 @@ def _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts,
         filter_dict={},
     )
     query = UnifyQuery(data_sources=[data_source], bk_biz_id=bk_biz_id, expression="a")
+    started_at = time.monotonic()
     records = query.query_data(start_time=(query_end - 180) * 1000, end_time=query_end * 1000, instant=True)
+    duration_ms = round((time.monotonic() - started_at) * 1000, 1)
+    logger.info(
+        "host_metric_stats unpushed fallback: bk_biz_id=%s, category=%s, host_count=%s, record_count=%s, duration_ms=%s",
+        bk_biz_id,
+        category,
+        len(hosts),
+        len(records),
+        duration_ms,
+    )
     unknown = {"category": category, "value": None, "complete": False}
     if query.is_partial:
         return {**unknown, "reason": "partial"}
@@ -135,8 +148,10 @@ def _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts,
 
     for record in records:
         val = record.get("_result_")
-        if val is None or not isinstance(val, int | float):
+        if val is None:
             continue
+        if isinstance(val, bool) or not isinstance(val, int | float):
+            return {**unknown, "reason": "invalid_result"}
         raw_id = str(record.get("bk_host_id") or "")
         if raw_id:
             if raw_id not in target_ids:
@@ -145,7 +160,7 @@ def _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts,
                 has_duplicate = True
             else:
                 id_seen.add(raw_id)
-            if math.isfinite(val) and val >= 79.995:
+            if val >= 79.995:
                 abnormal_count += 1
         else:
             raw_ip = str(record.get("bk_target_ip") or "")
@@ -157,7 +172,7 @@ def _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts,
                 has_duplicate = True
             else:
                 ip_seen.add(ip_key)
-            if math.isfinite(val) and val >= 79.995:
+            if val >= 79.995:
                 abnormal_count += 1
 
     if has_duplicate or (id_seen and ip_seen) or (ip_seen and has_dup_ip):

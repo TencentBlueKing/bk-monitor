@@ -284,3 +284,39 @@ def test_large_scoped_node_detects_in_scope_ambiguity_without_pushdown(mocker):
     result = stats.query_host_metric_stats(2, "cpu", HOSTS, start_time=100, end_time=400)
 
     assert result == {"category": "cpu", "value": None, "complete": False, "reason": "ambiguous_identity"}
+
+
+def test_large_scoped_node_fallback_matches_promql_inf_nan_and_rejects_non_numeric(mocker):
+    mocker.patch.object(stats, "MAX_PUSH_HOST_TARGET_COUNT", 2)
+    biz_query = mocker.Mock(is_partial=False)
+    biz_query.query_data.return_value = [
+        {"stat": "value", "_result_": 1},
+        {"stat": "id_count", "_result_": 2},
+        {"stat": "ip_count", "_result_": 1},
+        {"stat": "duplicates", "_result_": 0},
+        {"stat": "abnormal", "bk_host_id": "1", "_result_": 1},
+    ]
+    mocker.patch.object(stats, "build_host_stats_query", return_value=biz_query)
+    fallback_uq = mocker.patch.object(stats, "UnifyQuery")
+    fallback_uq.return_value.is_partial = False
+    # +Inf 按 PromQL (>= 79.995) 计入异常，NaN 不计入
+    fallback_uq.return_value.query_data.return_value = [
+        {"bk_host_id": "1", "bk_target_ip": "host-a", "bk_target_cloud_id": "0", "_result_": float("inf")},
+        {"bk_host_id": "2", "bk_target_ip": "host-a", "bk_target_cloud_id": "1", "_result_": float("nan")},
+    ]
+    assert stats.query_host_metric_stats(2, "cpu", HOSTS, start_time=100, end_time=400) == {
+        "category": "cpu",
+        "value": 1,
+        "complete": True,
+    }
+
+    # 非数值脏结果对齐阈值内路径返回 invalid_result
+    fallback_uq.return_value.query_data.return_value = [
+        {"bk_host_id": "1", "bk_target_ip": "host-a", "bk_target_cloud_id": "0", "_result_": "bad"},
+    ]
+    assert stats.query_host_metric_stats(2, "cpu", HOSTS, start_time=100, end_time=400) == {
+        "category": "cpu",
+        "value": None,
+        "complete": False,
+        "reason": "invalid_result",
+    }

@@ -37,8 +37,9 @@ def topo_tree(bk_biz_id):
     return to_dict(result)
 
 
-# 单次 UnifyQuery 允许线性下推的主机数上限；超过时改由无目标过滤的全业务查询 + Python 白名单收口，
-# 避免数千至数万主机地址编进单条 statement 导致编译超时或请求体超限。
+# 单次 UnifyQuery 允许线性下推的主机数上限；IPv4 的 bk_target_ip 与 IPv6 的 bk_host_id
+# 均为 O(N) 线性展开，超过时统一改由无目标过滤的全业务查询 + Python 白名单收口，
+# 避免数千至数万主机地址/ID 编进单条 statement 导致编译超时或请求体超限。
 MAX_PUSH_HOST_TARGET_COUNT = 500
 
 
