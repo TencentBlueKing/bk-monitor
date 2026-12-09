@@ -31,7 +31,7 @@ import arrow
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection, models
-from django.db.models import Q, Value
+from django.db.models import Exists, OuterRef, Q, Value
 from django.db.models.fields.json import KeyTransform, KeyTransformExact
 from django.db.models.functions import Cast
 from django.db.transaction import atomic
@@ -2233,24 +2233,13 @@ class SpaceApi(AbstractSpaceApi):
         if not space_uids:
             return {}
 
-        # 与单查 filter(space_uid=xxx).first() 对齐：space_uid 无唯一约束，重复记录取主键最小的那条；
-        # 请求侧 uid 可能来自外部参数（如 current_space_uid），大小写与库中不一致时靠 lower() 归一，
-        # 等价于 utf8mb4_general_ci 对 ASCII 的判等方式
-        spaces_by_folded_uid = {}
-        for space in Space.objects.filter(space_uid__in=space_uids).order_by("pk"):
-            spaces_by_folded_uid.setdefault(space.space_uid.lower(), space)
-
-        space_detail_map = {}
-        for space_uid in space_uids:
-            space = spaces_by_folded_uid.get(space_uid.lower())
-            if space is not None:
-                space_detail_map[space_uid] = cls._init_space(space)
+        # 由数据库判断 UID 是否等价，并与单查一致地保留主键最小的记录。
+        earlier_spaces = Space.objects.filter(space_uid=OuterRef("space_uid"), pk__lt=OuterRef("pk"))
+        spaces = Space.objects.filter(space_uid__in=space_uids).filter(~Exists(earlier_spaces))
+        space_detail_map = {space.space_uid: cls._init_space(space) for space in spaces if space.space_uid in space_uids}
 
         for space_uid in space_uids - space_detail_map.keys():
-            space_type, space_id = cls.parse_space_uid(space_uid)
-            space_detail_map[space_uid] = SpaceDefine.from_dict(
-                TransferApi.get_space_detail({"space_type_id": space_type, "space_id": space_id, "no_request": True})
-            )
+            space_detail_map[space_uid] = cls.get_space_detail(space_uid=space_uid)
 
         return space_detail_map
 

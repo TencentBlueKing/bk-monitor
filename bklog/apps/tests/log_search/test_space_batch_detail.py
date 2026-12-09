@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from unittest.mock import call, patch
 
 from django.db import connection
@@ -30,14 +31,14 @@ class SpaceBatchDetailTest(TestCase):
         metadata.assert_not_called()
 
     @patch("apps.log_search.models.TransferApi.get_space_detail")
-    def test_batch_misses_use_metadata_without_single_row_queries(self, metadata):
+    def test_batch_misses_fall_back_to_single_lookup_and_metadata(self, metadata):
         expected = {"bkci__first": 10, "bkci__second": 12}
         metadata.side_effect = lambda params: {
             "id": expected[f"bkci__{params['space_id']}"],
             "space_type_id": "bkci",
         }
 
-        with self.assertNumQueries(1):
+        with self.assertNumQueries(3):
             details = SpaceApi.batch_get_space_detail(set(expected))
 
         self.assertEqual({uid: detail.id for uid, detail in details.items()}, expected)
@@ -58,10 +59,26 @@ class SpaceBatchDetailTest(TestCase):
 
 
 class SpaceBatchDetailCollationTest(TransactionTestCase):
+    def test_case_sensitive_uids_resolve_to_distinct_rows_in_one_batch(self):
+        collation = {"sqlite": "binary", "mysql": "utf8mb4_bin"}.get(connection.vendor)
+        with self._space_uid_collation(collation):
+            create_space("bkci__Project", 10)
+            create_space("bkci__project", 12)
+
+            with self.assertNumQueries(1):
+                ids = batch_space_uid_to_bk_biz_id({"bkci__Project", "bkci__project"})
+
+        self.assertEqual(ids, {"bkci__Project": -10, "bkci__project": -12})
+
     def test_case_variants_match_single_lookup_and_iam_path(self):
         collation = {"sqlite": "nocase", "mysql": "utf8mb4_general_ci"}.get(connection.vendor)
+        with self._space_uid_collation(collation):
+            self._check_case_variants()
+
+    @contextmanager
+    def _space_uid_collation(self, collation):
         if collation is None:
-            self.skipTest("当前数据库未配置大小写不敏感的测试排序规则")
+            self.skipTest("当前数据库未配置所需的测试排序规则")
 
         original_field = Space._meta.get_field("space_uid")
         test_field = original_field.clone()
@@ -72,7 +89,7 @@ class SpaceBatchDetailCollationTest(TransactionTestCase):
         with connection.schema_editor() as editor:
             editor.alter_field(Space, original_field, test_field)
         try:
-            self._check_case_variants()
+            yield
         finally:
             with connection.schema_editor() as editor:
                 editor.alter_field(Space, test_field, original_field)
@@ -80,13 +97,15 @@ class SpaceBatchDetailCollationTest(TransactionTestCase):
     def _check_case_variants(self):
         create_space("bkci__Project", 10)
         create_space("bkci__project", 12)
-        requested_uids = {"bkci__project", "bkci__PROJECT"}
+        requested_uids = {"bkci__Project", "bkci__project", "bkci__PROJECT"}
+        if connection.vendor == "mysql":
+            requested_uids.add("bkci__próject")
         self.assertEqual(SpaceApi.get_space_detail("bkci__project").id, 10)
 
-        with self.assertNumQueries(1):
+        with self.assertNumQueries(len(requested_uids)):
             ids = batch_space_uid_to_bk_biz_id(requested_uids)
 
-        self.assertEqual(ids, {"bkci__project": -10, "bkci__PROJECT": -10})
+        self.assertEqual(ids, dict.fromkeys(requested_uids, -10))
         resource = Indices.create_simple_instance(
             "1", {"space_uid": "bkci__project", "bk_biz_id": ids["bkci__project"]}, path_bk_biz_id=ids["bkci__project"]
         )
