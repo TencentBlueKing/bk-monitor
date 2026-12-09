@@ -61,28 +61,36 @@ class MetricUtils(object):
         if self._biz_info is None:
             # 需经由 objects.all() 触发 SoftDeleteModelManager 的 is_deleted=False 过滤
             spaces = Space.objects.all().values("bk_biz_id", "space_name")
-            self._biz_info = {}
+            biz_info = {}
+            biz_name_cache = {}
             for space in spaces:
                 bk_biz_id = space["bk_biz_id"]
                 space_name = space["space_name"]
-                self._biz_info[bk_biz_id] = {"bk_biz_id": bk_biz_id, "bk_biz_name": space_name}
-                self._biz_name_cache[bk_biz_id] = space_name
+                biz_info[bk_biz_id] = {"bk_biz_id": bk_biz_id, "bk_biz_name": space_name}
+                biz_name_cache[bk_biz_id] = space_name
+            self._biz_info = biz_info
+            self._biz_name_cache.update(biz_name_cache)
         return self._biz_info
 
     @property
     def space_info(self):
         if self._space_info is None:
             spaces = Space.objects.all().values("bk_biz_id", "space_uid", "space_name")
-            self._space_info = {}
+            space_info = {}
+            space_info_cache = {}
+            biz_name_cache = {}
             for space in spaces:
                 info = SpaceInfo(
                     bk_biz_id=space["bk_biz_id"],
                     space_uid=space["space_uid"],
                     space_name=space["space_name"],
                 )
-                self._space_info[info.space_uid] = info
-                self._space_info_cache[info.space_uid] = info
-                self._biz_name_cache[info.bk_biz_id] = info.space_name
+                space_info[info.space_uid] = info
+                space_info_cache[info.space_uid] = info
+                biz_name_cache[info.bk_biz_id] = info.space_name
+            self._space_info = space_info
+            self._space_info_cache.update(space_info_cache)
+            self._biz_name_cache.update(biz_name_cache)
         return self._space_info
 
     @property
@@ -135,14 +143,13 @@ class MetricUtils(object):
 
         for chunk in array_chunk(missing_ids, SPACE_QUERY_BATCH_SIZE):
             rows = Space.objects.filter(bk_biz_id__in=chunk).values("bk_biz_id", "space_name")
-            found_ids = set()
+            chunk_cache = {}
             for row in rows:
-                biz_id = row["bk_biz_id"]
-                self._biz_name_cache[biz_id] = row["space_name"]
-                found_ids.add(biz_id)
+                chunk_cache[row["bk_biz_id"]] = row["space_name"]
             for biz_id in chunk:
-                if biz_id not in found_ids:
-                    self._biz_name_cache[biz_id] = _MISSING
+                if biz_id not in chunk_cache:
+                    chunk_cache[biz_id] = _MISSING
+            self._biz_name_cache.update(chunk_cache)
 
     def get_biz_names(self, bk_biz_ids) -> dict:
         """
@@ -194,19 +201,21 @@ class MetricUtils(object):
         missing_uids = [uid for uid in normalized_uids if uid not in self._space_info_cache]
         for chunk in array_chunk(missing_uids, SPACE_QUERY_BATCH_SIZE):
             rows = Space.objects.filter(space_uid__in=chunk).values("bk_biz_id", "space_uid", "space_name")
-            found_uids = set()
+            chunk_space_cache = {}
+            chunk_biz_cache = {}
             for row in rows:
                 info = SpaceInfo(
                     bk_biz_id=row["bk_biz_id"],
                     space_uid=row["space_uid"],
                     space_name=row["space_name"],
                 )
-                self._space_info_cache[info.space_uid] = info
-                self._biz_name_cache[info.bk_biz_id] = info.space_name
-                found_uids.add(info.space_uid)
+                chunk_space_cache[info.space_uid] = info
+                chunk_biz_cache[info.bk_biz_id] = info.space_name
             for uid in chunk:
-                if uid not in found_uids:
-                    self._space_info_cache[uid] = _MISSING
+                if uid not in chunk_space_cache:
+                    chunk_space_cache[uid] = _MISSING
+            self._space_info_cache.update(chunk_space_cache)
+            self._biz_name_cache.update(chunk_biz_cache)
 
         return {
             uid: self._space_info_cache[uid]

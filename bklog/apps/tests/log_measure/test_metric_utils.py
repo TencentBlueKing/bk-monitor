@@ -313,3 +313,129 @@ class TestMetricUtilsOnDemandSpaceQuery(TestCase):
         self.assertEqual(len(space_queries), 1)
         self.assertIn("bk_biz_id", space_queries[0])
         self.assertNotIn("properties", space_queries[0])
+
+    def test_clean_biz_usage_deduplicates_multiple_collectors_per_biz(self):
+        c1 = CollectorConfig.objects.create(
+            collector_config_name="c1",
+            bk_biz_id=2,
+            collector_scenario_id="row",
+            category_id="os",
+            index_set_id=3001,
+            etl_config=EtlConfig.BK_LOG_JSON,
+            table_id="2_bklog.c1",
+            bk_data_id=3001,
+        )
+        c2 = CollectorConfig.objects.create(
+            collector_config_name="c2",
+            bk_biz_id=2,
+            collector_scenario_id="row",
+            category_id="os",
+            index_set_id=3002,
+            etl_config=EtlConfig.BK_LOG_JSON,
+            table_id="2_bklog.c2",
+            bk_data_id=3002,
+        )
+        # 显式制造不同 updated_at，验证默认 -updated_at 排序不会破坏 bk_biz_id 去重
+        CollectorConfig.objects.filter(collector_config_id=c1.collector_config_id).update(
+            updated_at="2026-12-08 10:00:00+00:00"
+        )
+        CollectorConfig.objects.filter(collector_config_id=c2.collector_config_id).update(
+            updated_at="2026-12-08 11:00:00+00:00"
+        )
+
+        # 场景 1：高级清洗开关关闭
+        with patch("apps.log_measure.handlers.metric_collectors.business.FeatureToggleObject.switch", return_value=False):
+            with CaptureQueriesContext(connection) as ctx:
+                count_switch_off = BusinessMetricCollector.get_clean_biz_usage()
+        self.assertEqual(count_switch_off, 1)
+        collector_sql = next(q["sql"] for q in ctx if "log_databus_collectorconfig" in q["sql"])
+        self.assertNotIn("updated_at", collector_sql)
+
+        # 场景 2：高级清洗开关开启但无 BKDataClean 记录
+        MetricUtils.del_instance()
+        with patch("apps.log_measure.handlers.metric_collectors.business.FeatureToggleObject.switch", return_value=True):
+            count_no_bkdata = BusinessMetricCollector.get_clean_biz_usage()
+        self.assertEqual(count_no_bkdata, 1)
+
+    def test_lazy_space_properties_do_not_poison_cache_on_query_failure(self):
+        util = MetricUtils.get_instance()
+
+        def _failing_iter():
+            raise RuntimeError("transient db error")
+            yield  # pragma: no cover
+
+        with patch("apps.log_measure.utils.metric.Space.objects.all") as mock_all:
+            mock_all.return_value.values.return_value = _failing_iter()
+            with self.assertRaises(RuntimeError):
+                _ = util.biz_info
+
+        # 查询恢复后同一实例应能正常重新加载而非命中空缓存
+        self.assertIsNone(util._biz_info)
+        self.assertEqual(util.get_biz_name(2), "蓝鲸")
+        self.assertEqual(len(util.biz_info), 3)
+
+        MetricUtils.del_instance()
+        util2 = MetricUtils.get_instance()
+        with patch("apps.log_measure.utils.metric.Space.objects.all") as mock_all2:
+            mock_all2.return_value.values.return_value = _failing_iter()
+            with self.assertRaises(RuntimeError):
+                _ = util2.space_info
+
+        self.assertIsNone(util2._space_info)
+        self.assertEqual(len(util2.space_info), 3)
+
+    @patch("apps.log_measure.handlers.metric_collectors.business.FeatureToggleObject.switch", return_value=True)
+    @patch("apps.log_measure.handlers.metric_collectors.log_databus.FeatureToggleObject.switch", return_value=True)
+    def test_bkdata_clean_collector_lookup_is_batched_and_narrow(self, _mock_databus_switch, _mock_biz_switch):
+        collectors = []
+        for idx, biz_id in enumerate([2, -101, 3], start=1):
+            c = CollectorConfig.objects.create(
+                collector_config_name=f"batch_c_{idx}",
+                bk_biz_id=biz_id,
+                collector_scenario_id="row",
+                category_id="os",
+                index_set_id=4000 + idx,
+                etl_config=EtlConfig.BK_LOG_TEXT,
+                table_id=f"{biz_id}_bklog.c_{idx}",
+                bk_data_id=4000 + idx,
+            )
+            collectors.append(c)
+            BKDataClean.objects.create(
+                bk_biz_id=biz_id,
+                collector_config_id=c.collector_config_id,
+                raw_data_id=4000 + idx,
+                result_table_id=f"{biz_id}_bklog_bkdata_{idx}",
+                log_index_set_id=5000 + idx,
+                status="started",
+                status_en="started",
+                result_table_name=f"c_{idx}",
+                result_table_name_alias=f"c_{idx}",
+                data_name=f"data_{idx}",
+                data_type="clean",
+                storage_type="es",
+                storage_cluster="es_default",
+                is_authorized=True,
+            )
+
+        with patch("apps.log_measure.handlers.metric_collectors.business.SPACE_QUERY_BATCH_SIZE", 2):
+            with CaptureQueriesContext(connection) as ctx_biz:
+                biz_count = BusinessMetricCollector.get_clean_biz_usage()
+        self.assertEqual(biz_count, 3)
+        biz_in_queries = [
+            q["sql"]
+            for q in ctx_biz
+            if "log_databus_collectorconfig" in q["sql"] and "collector_config_id" in q["sql"] and "IN (" in q["sql"]
+        ]
+        self.assertEqual(len(biz_in_queries), 2)
+
+        MetricUtils.del_instance()
+        with patch("apps.log_measure.handlers.metric_collectors.log_databus.SPACE_QUERY_BATCH_SIZE", 2):
+            with CaptureQueriesContext(connection) as ctx_cfg:
+                cleans = CleanMetricCollector.get_clean_config()
+        self.assertEqual(set(cleans.keys()), {2, -101, 3})
+        cfg_collector_queries = [q["sql"] for q in ctx_cfg if "log_databus_collectorconfig" in q["sql"]]
+        cfg_in_queries = [q for q in cfg_collector_queries if "collector_config_id" in q and "IN (" in q]
+        self.assertEqual(len(cfg_in_queries), 2)
+        for sql in cfg_collector_queries:
+            self.assertNotIn("params", sql)
+

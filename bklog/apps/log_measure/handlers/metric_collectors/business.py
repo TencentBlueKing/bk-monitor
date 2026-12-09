@@ -37,8 +37,9 @@ from apps.log_databus.models import (
 )
 from apps.log_extract.models import Tasks
 from apps.log_measure.constants import INDEX_SCENARIO, TIME_RANGE
-from apps.log_measure.utils.metric import MetricUtils
+from apps.log_measure.utils.metric import SPACE_QUERY_BATCH_SIZE, MetricUtils
 from apps.log_search.models import LogIndexSet, Scenario, UserIndexSetSearchHistory
+from apps.utils.db import array_chunk
 from bk_monitor.constants import TimeFilterEnum
 from bk_monitor.utils.metric import Metric, register_metric
 
@@ -257,10 +258,12 @@ class BusinessMetricCollector(object):
 
     @staticmethod
     def get_clean_biz_usage():
+        # 清除 CollectorConfig 默认的 -updated_at 排序，确保 SQL 仅按 bk_biz_id 去重
         etl_biz_ids = list(
             CollectorConfig.objects.exclude(index_set_id__isnull=True)
             .exclude(etl_config__isnull=True)
             .exclude(etl_config=EtlConfig.BK_LOG_TEXT)
+            .order_by()
             .values_list("bk_biz_id", flat=True)
             .distinct()
         )
@@ -271,25 +274,27 @@ class BusinessMetricCollector(object):
             candidate_biz_ids.update(item["bk_biz_id"] for item in bk_data_cleans)
 
         valid_biz_ids = set(MetricUtils.get_instance().get_biz_names(candidate_biz_ids).keys())
-        clean_biz_list = [biz_id for biz_id in etl_biz_ids if biz_id in valid_biz_ids]
+        clean_biz_set = {biz_id for biz_id in etl_biz_ids if biz_id in valid_biz_ids}
 
         if not bk_data_cleans:
-            return len(clean_biz_list)
+            return len(clean_biz_set)
 
-        valid_collector_config_ids = {
-            item["collector_config_id"] for item in bk_data_cleans if item["bk_biz_id"] in valid_biz_ids
-        }
-        collector_biz_map = dict(
-            CollectorConfig.objects.filter(collector_config_id__in=valid_collector_config_ids).values_list(
-                "collector_config_id", "bk_biz_id"
-            )
+        valid_collector_config_ids = sorted(
+            {item["collector_config_id"] for item in bk_data_cleans if item["bk_biz_id"] in valid_biz_ids}
         )
+        collector_biz_map = {}
+        for chunk in array_chunk(valid_collector_config_ids, SPACE_QUERY_BATCH_SIZE):
+            collector_biz_map.update(
+                CollectorConfig.objects.filter(collector_config_id__in=chunk).values_list(
+                    "collector_config_id", "bk_biz_id"
+                )
+            )
         for bk_data_clean in bk_data_cleans:
             if bk_data_clean["bk_biz_id"] not in valid_biz_ids:
                 continue
             collector_biz_id = collector_biz_map.get(bk_data_clean["collector_config_id"])
             if collector_biz_id is None:
                 continue
-            clean_biz_list.append(collector_biz_id)
+            clean_biz_set.add(collector_biz_id)
 
-        return len(set(clean_biz_list))
+        return len(clean_biz_set)
