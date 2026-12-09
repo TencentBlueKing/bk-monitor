@@ -35,11 +35,14 @@ def space_uid_to_bk_biz_id(space_uid: str, id: int = None) -> int:
     return -int(space.id)
 
 
-def batch_space_uid_to_bk_biz_id(space_uids: Iterable[str]) -> dict[str, int]:
+def batch_space_uid_to_bk_biz_id(space_uids: Iterable[str | None]) -> dict[str | None, int]:
     """批量转换空间唯一标识，非业务空间统一查询空间自增 ID。"""
     bk_biz_ids = {}
     non_bkcc_space_uids = set()
     for space_uid in set(space_uids):
+        if not isinstance(space_uid, str) or not space_uid:
+            bk_biz_ids[space_uid] = 0
+            continue
         try:
             space_type, space_id = parse_space_uid(space_uid)
         except ValueError:

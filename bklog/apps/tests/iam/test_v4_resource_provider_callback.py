@@ -24,7 +24,7 @@ class ProductInstanceConstructionTest(SimpleTestCase):
         row = SimpleNamespace(bk_biz_id=-5423, space_type_id="bcs", space_name="cluster")
         with patch("apps.iam.views.resources.Space.objects.get", return_value=row) as query:
             with patch("apps.log_search.models.SpaceType.get_name_by_id", return_value="容器"):
-                resource = Business.create_simple_instance("bcs__cluster", {"custom": "kept"})
+                resource = Business.create_simple_instance("bcs__cluster", {"custom": "kept"}, path_bk_biz_id=-99)
         query.assert_called_once_with(space_uid="bcs__cluster")
         self.assertEqual(resource.id, "-5423")
         self.assertEqual(resource.attribute, {"id": "-5423", "name": "[容器] cluster", "custom": "kept"})
@@ -49,6 +49,16 @@ class ProductInstanceConstructionTest(SimpleTestCase):
         self.assertEqual(
             resource.attribute, {"id": "12", "name": "index", "bk_biz_id": "2", "_bk_iam_path_": "/space,2/"}
         )
+
+    @patch("apps.iam.handlers.resources.space_uid_to_bk_biz_id")
+    def test_collection_and_es_source_accept_resolved_iam_path(self, resolve_bk_biz_id):
+        for resource_meta in (Collection, EsSource):
+            with self.subTest(resource_type=resource_meta.id):
+                resource = resource_meta.create_simple_instance(
+                    "12", {"space_uid": "bcs__cluster"}, path_bk_biz_id=-5423
+                )
+                self.assertEqual(resource.attribute["_bk_iam_path_"], "/space,-5423/")
+        resolve_bk_biz_id.assert_not_called()
 
     def test_supplied_attributes_skip_lookup_and_lookup_errors_keep_original_contract(self):
         from apps.log_databus.models import CollectorConfig

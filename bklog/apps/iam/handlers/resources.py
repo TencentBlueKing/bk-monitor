@@ -90,11 +90,12 @@ class Business(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "space_list"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         """
         创建简单资源实例
         :param instance_id: 实例ID
         :param attribute: 属性kv对
+        :param path_bk_biz_id: 兼容基类签名，空间资源使用自身 ID
         """
         from apps.iam.views.resources import SpaceResourceProvider
 
@@ -117,10 +118,10 @@ class Collection(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "collection_list_v2"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         from apps.iam.views.resources import CollectionResourceProvider
 
-        resource = super().create_simple_instance(instance_id, attribute)
+        resource = super().create_simple_instance(instance_id, attribute, path_bk_biz_id=path_bk_biz_id)
         if not resource.attribute:
             resource.attribute = CollectionResourceProvider.get_instance_attributes(instance_id)
         return resource
@@ -134,10 +135,10 @@ class EsSource(ResourceMeta):
     related_instance_selections = [{"system_id": system_id, "id": "es_source_list_v2"}]
 
     @classmethod
-    def create_simple_instance(cls, instance_id: str, attribute=None) -> Resource:
+    def create_simple_instance(cls, instance_id: str, attribute=None, *, path_bk_biz_id: int | None = None) -> Resource:
         from apps.iam.views.resources import EsSourceResourceProvider
 
-        resource = super().create_simple_instance(instance_id, attribute)
+        resource = super().create_simple_instance(instance_id, attribute, path_bk_biz_id=path_bk_biz_id)
         if not resource.attribute:
             resource.attribute = EsSourceResourceProvider.get_instance_attributes(instance_id)
         return resource

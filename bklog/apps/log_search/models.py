@@ -31,7 +31,7 @@ import arrow
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection, models
-from django.db.models import Q, Value
+from django.db.models import Min, Q, Value
 from django.db.models.fields.json import KeyTransform, KeyTransformExact
 from django.db.models.functions import Cast
 from django.db.transaction import atomic
@@ -2192,6 +2192,8 @@ class SpaceApi(AbstractSpaceApi):
     空间的API实现
     """
 
+    BATCH_GET_SPACE_SIZE = 100
+
     @classmethod
     def _init_space(cls, space: Space) -> SpaceDefine:
         # 补充 space_type 描述
@@ -2233,15 +2235,26 @@ class SpaceApi(AbstractSpaceApi):
         if not space_uids:
             return {}
 
-        # 存在重复空间记录时，与单查 first() 一样取主键最小的记录。
-        objs = Space.objects.filter(space_uid__in=space_uids).order_by("pk")
         space_detail_map = {}
-        for obj in objs:
-            space_detail_map.setdefault(obj.space_uid, cls._init_space(obj))
+        uid_list = list(space_uids)
+        for start in range(0, len(uid_list), cls.BATCH_GET_SPACE_SIZE):
+            batch = uid_list[start : start + cls.BATCH_GET_SPACE_SIZE]
+            requested_uids = {f"uid_{index}": uid for index, uid in enumerate(batch)}
+            # 由数据库按单查的比较规则匹配每个请求 UID，取主键最小的记录。
+            matching_ids = Space.objects.filter(space_uid__in=batch).aggregate(
+                **{key: Min("pk", filter=Q(space_uid=uid)) for key, uid in requested_uids.items()}
+            )
+            spaces_by_id = Space.objects.all().in_bulk({pk for pk in matching_ids.values() if pk is not None})
+            for key, uid in requested_uids.items():
+                space = spaces_by_id.get(matching_ids[key])
+                if space is not None:
+                    space_detail_map[uid] = cls._init_space(space)
 
-        # 批量结果按库中 UID 建键，未命中时沿用单查的比较规则和 metadata 回退。
         for space_uid in space_uids - space_detail_map.keys():
-            space_detail_map[space_uid] = cls.get_space_detail(space_uid=space_uid)
+            space_type, space_id = cls.parse_space_uid(space_uid)
+            space_detail_map[space_uid] = SpaceDefine.from_dict(
+                TransferApi.get_space_detail({"space_type_id": space_type, "space_id": space_id, "no_request": True})
+            )
 
         return space_detail_map
 
