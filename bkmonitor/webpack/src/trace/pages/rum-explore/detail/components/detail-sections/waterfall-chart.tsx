@@ -131,6 +131,9 @@ export default defineComponent({
     /** complex（View）风格开关：与请求时序共用表格结构，仅容器与表头样式不同 */
     const isComplex = computed(() => props.data?.behavior === 'complex');
 
+    /** 是否有指标时间点（TTFB / FCP / LCP 等）：无时间点时评级图例无可指向对象，不展示 */
+    const hasMarkers = computed(() => Boolean(props.data?.markers?.length));
+
     /** 观察元素实际宽度：标签防溢出布局与刻度分布都依赖它 */
     const createWidthRef = (getEl: () => HTMLDivElement | null) => {
       const width = shallowRef(0);
@@ -458,17 +461,19 @@ export default defineComponent({
               {props.showTitle ? (
                 <div class='complex-behavior-header'>
                   <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
-                  <div class='waterfall-chart-status'>
-                    {Object.entries(RATING_META).map(([key, meta]) => (
-                      <div
-                        key={key}
-                        style={{ '--status-color': meta.color }}
-                        class='waterfall-chart-status-item'
-                      >
-                        {meta.alias}
-                      </div>
-                    ))}
-                  </div>
+                  {hasMarkers.value ? (
+                    <div class='waterfall-chart-status'>
+                      {Object.entries(RATING_META).map(([key, meta]) => (
+                        <div
+                          key={key}
+                          style={{ '--status-color': meta.color }}
+                          class='waterfall-chart-status-item'
+                        >
+                          {meta.alias}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               {renderWaterfall()}
