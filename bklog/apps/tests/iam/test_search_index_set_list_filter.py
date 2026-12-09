@@ -9,7 +9,7 @@ from rest_framework.test import APIRequestFactory
 
 from apps.iam.handlers.actions import ActionEnum
 from apps.log_search.constants import PLATFORM_INDEX_OWNER_SPACE_UID_FIELD
-from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario, Space
+from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario, Space, SpaceApi
 from apps.log_search.views.search_views import SearchViewSet
 
 
@@ -146,4 +146,19 @@ class SearchIndexSetListSpaceQueryTest(TestCase):
 
         space_table = connection.ops.quote_name(Space._meta.db_table)
         space_queries = [query["sql"] for query in queries if space_table in query["sql"]]
-        self.assertLessEqual(len(space_queries), 9)
+        self.assertLessEqual(len(space_queries), 8)
+
+        SpaceApi.clear_space_detail_cache()
+        self.addCleanup(SpaceApi.clear_space_detail_cache)
+        with patch.object(SpaceApi, "SPACE_DETAIL_CACHE_TTL", 60):
+            with CaptureQueriesContext(connection) as cold_queries:
+                cold_response = SearchViewSet.as_view({"get": "list"})(request)
+            self.assertEqual(cold_response.status_code, 200)
+            cold_space_queries = [query["sql"] for query in cold_queries if space_table in query["sql"]]
+            self.assertLessEqual(len(cold_space_queries), 2)
+
+            with CaptureQueriesContext(connection) as warm_queries:
+                warm_response = SearchViewSet.as_view({"get": "list"})(request)
+            self.assertEqual(warm_response.status_code, 200)
+            warm_space_queries = [query["sql"] for query in warm_queries if space_table in query["sql"]]
+            self.assertEqual(len(warm_space_queries), 0)

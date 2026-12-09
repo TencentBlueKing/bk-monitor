@@ -31,14 +31,14 @@ class SpaceBatchDetailTest(TestCase):
         metadata.assert_not_called()
 
     @patch("apps.log_search.models.TransferApi.get_space_detail")
-    def test_batch_misses_fall_back_to_single_lookup_and_metadata(self, metadata):
+    def test_batch_misses_go_directly_to_metadata_without_redundant_single_queries(self, metadata):
         expected = {"bkci__first": 10, "bkci__second": 12}
         metadata.side_effect = lambda params: {
             "id": expected[f"bkci__{params['space_id']}"],
             "space_type_id": "bkci",
         }
 
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(1):
             details = SpaceApi.batch_get_space_detail(set(expected))
 
         self.assertEqual({uid: detail.id for uid, detail in details.items()}, expected)
@@ -50,6 +50,41 @@ class SpaceBatchDetailTest(TestCase):
             any_order=True,
         )
         self.assertEqual(metadata.call_count, 2)
+
+    def test_space_detail_cache_hits_and_isolates_mutations(self):
+        create_space("bkci__first", 10, properties={"resources": []})
+        create_space("bkci__second", 12, properties={"resources": []})
+
+        SpaceApi.clear_space_detail_cache()
+        self.addCleanup(SpaceApi.clear_space_detail_cache)
+        with patch.object(SpaceApi, "SPACE_DETAIL_CACHE_TTL", 60):
+            with self.assertNumQueries(1):
+                first = SpaceApi.get_space_detail(space_uid="bkci__first")
+            first.extend["mutated"] = True
+
+            with self.assertNumQueries(0):
+                cached_first = SpaceApi.get_space_detail(space_uid="bkci__first")
+            self.assertEqual(cached_first.id, 10)
+            self.assertNotIn("mutated", cached_first.extend)
+
+            with self.assertNumQueries(1):
+                details = SpaceApi.batch_get_space_detail({"bkci__first", "bkci__second"})
+            self.assertEqual({uid: detail.id for uid, detail in details.items()}, {"bkci__first": 10, "bkci__second": 12})
+
+            with self.assertNumQueries(0):
+                self.assertEqual(SpaceApi.get_space_detail(space_uid="bkci__second").id, 12)
+
+            with self.assertNumQueries(1):
+                self.assertEqual(SpaceApi.get_space_detail(id=10).space_uid, "bkci__first")
+            with self.assertNumQueries(0):
+                self.assertEqual(SpaceApi.get_space_detail(id=10).space_uid, "bkci__first")
+
+            with patch.object(SpaceApi, "_get_space_detail_from_metadata", return_value=None) as metadata:
+                with self.assertNumQueries(1):
+                    self.assertIsNone(SpaceApi.get_space_detail(space_uid="bkci__missing"))
+                with self.assertNumQueries(1):
+                    self.assertIsNone(SpaceApi.get_space_detail(space_uid="bkci__missing"))
+                self.assertEqual(metadata.call_count, 2)
 
     def test_empty_uid_maps_to_zero_without_space_queries(self):
         with self.assertNumQueries(0):
