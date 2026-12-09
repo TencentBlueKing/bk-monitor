@@ -22,7 +22,9 @@ the project delivered to anyone in the future.
 from unittest.mock import call, patch
 
 from django.conf import settings
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from apps.feature_toggle.models import FeatureToggle
 from apps.feature_toggle.plugins.constants import (
@@ -321,3 +323,44 @@ class TestBkdataSyncToggle(TestCase):
         miss.refresh_from_db()
         self.assertIsNone(miss.bkdata_data_id)
         self.assertEqual(miss.bkdata_data_id_sync_times, 0)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_skips_collector_query_when_switch_on(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(status="on")
+        collectors = []
+        for index in range(3):
+            collectors.append(self.create_collector(f"review_on_{index}", 2, sync_times=1, bk_data_id=100 + index))
+
+        with CaptureQueriesContext(connection) as context:
+            bkdata.review_bkdata_data_id()
+
+        create_data_id.assert_not_called()
+        toggle_queries = [
+            query for query in context.captured_queries if FEATURE_BKBASE_V4_DATA_SYNC in query["sql"]
+        ]
+        self.assertEqual(len(toggle_queries), 1)
+        collector_queries = [
+            query for query in context.captured_queries if "log_databus_collectorconfig" in query["sql"]
+        ]
+        self.assertFalse(collector_queries)
+        for collector in collectors:
+            collector.refresh_from_db()
+            self.assertEqual(collector.bkdata_data_id_sync_times, 1)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_reads_toggle_once_when_switch_off(self, create_data_id):
+        collectors = []
+        for index in range(3):
+            collectors.append(self.create_collector(f"review_off_{index}", 2, sync_times=1, bk_data_id=200 + index))
+
+        with CaptureQueriesContext(connection) as context:
+            bkdata.review_bkdata_data_id()
+
+        self.assertEqual(create_data_id.call_count, 3)
+        toggle_queries = [
+            query for query in context.captured_queries if FEATURE_BKBASE_V4_DATA_SYNC in query["sql"]
+        ]
+        self.assertEqual(len(toggle_queries), 1)
+        for collector in collectors:
+            collector.refresh_from_db()
+            self.assertEqual(collector.bkdata_data_id_sync_times, 0)

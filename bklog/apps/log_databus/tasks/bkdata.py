@@ -198,10 +198,20 @@ def review_bkdata_data_id():
     """
     if not FeatureToggleObject.switch(name=FEATURE_BKDATA_DATAID):
         return
-    collector_configs = CollectorConfig.objects.filter(bkdata_data_id__isnull=True)
+    toggle = FeatureToggleObject.toggle(FEATURE_BKBASE_V4_DATA_SYNC)
+    status = toggle.status if toggle else None
+    # on/off 与业务无关，循环外读一次状态；on 用 none() 避免扫描采集项
+    collector_configs = (
+        CollectorConfig.objects.none()
+        if status == "on"
+        else CollectorConfig.objects.filter(bkdata_data_id__isnull=True)
+    )
+    need_business_toggle = status not in ("off", None)
     for collector_config in collector_configs:
         # 命中 V4 数据同步方式的业务不参与 V3 补偿注册，支持按业务灰度
-        if FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC, collector_config.get_bk_biz_id()):
+        if need_business_toggle and FeatureToggleObject.switch(
+            FEATURE_BKBASE_V4_DATA_SYNC, collector_config.get_bk_biz_id()
+        ):
             continue
 
         if collector_config.bkdata_data_id_sync_times >= MAX_CREATE_BKDATA_DATA_ID_FAIL_COUNT:
