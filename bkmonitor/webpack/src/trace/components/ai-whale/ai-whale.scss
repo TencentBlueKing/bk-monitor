@@ -41,6 +41,11 @@
     text-shadow: none !important;
   }
 
+  // chat-x 的输入提示按行拼接，保留换行
+  .ai-slash-input-wrapper [contenteditable='true']:empty::before {
+    white-space: pre-line;
+  }
+
   &.is-full-screen {
     border: 0;
     border-radius: 0;
