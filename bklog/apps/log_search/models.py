@@ -119,7 +119,12 @@ from bkm_ipchooser.constants import CommonEnum
 from bkm_space.api import AbstractSpaceApi
 from bkm_space.define import Space as SpaceDefine
 from bkm_space.define import SpaceTypeEnum
-from bkm_space.utils import bk_biz_id_to_space_uid, parse_space_uid, space_uid_to_bk_biz_id
+from bkm_space.utils import (
+    batch_space_uid_to_bk_biz_id,
+    bk_biz_id_to_space_uid,
+    parse_space_uid,
+    space_uid_to_bk_biz_id,
+)
 
 
 class GlobalConfig(models.Model):
@@ -758,7 +763,6 @@ class LogIndexSet(SoftDeleteModel):
                 # 拿到的是 filters 为空的全量路由，数据隔离形同虚设
                 index_set[PLATFORM_INDEX_OWNER_SPACE_UID_FIELD] = index_set["space_uid"]
                 index_set["space_uid"] = current_space_uid
-            index_set["bk_biz_id"] = space_uid_to_bk_biz_id(index_set["space_uid"])
             # 排除场景化检索路由标签（tag_type=scene），仅后端使用，不暴露给前端
             index_set["tags"] = [
                 tag
@@ -773,6 +777,10 @@ class LogIndexSet(SoftDeleteModel):
             for del_field in ["tag_ids"]:
                 index_set.pop(del_field)
             result.append(index_set)
+
+        bk_biz_ids = batch_space_uid_to_bk_biz_id(index_set["space_uid"] for index_set in result)
+        for index_set in result:
+            index_set["bk_biz_id"] = bk_biz_ids[index_set["space_uid"]]
 
         return sorted(result, key=lambda i: i["is_favorite"], reverse=True)
 
@@ -2225,17 +2233,15 @@ class SpaceApi(AbstractSpaceApi):
         if not space_uids:
             return {}
 
-        objs = Space.objects.filter(space_uid__in=space_uids)
+        # 存在重复空间记录时，与单查 first() 一样取主键最小的记录。
+        objs = Space.objects.filter(space_uid__in=space_uids).order_by("pk")
+        space_detail_map = {}
+        for obj in objs:
+            space_detail_map.setdefault(obj.space_uid, cls._init_space(obj))
 
-        space_detail_map = {obj.space_uid: cls._init_space(obj) for obj in objs}
-
-        need_http_space_uids = space_uids - set(space_detail_map.keys())
-
-        for space_uid in need_http_space_uids:
-            space_type, space_id = cls.parse_space_uid(space_uid)
-            space_detail_map[space_uid] = SpaceDefine.from_dict(
-                TransferApi.get_space_detail({"space_type_id": space_type, "space_id": space_id, "no_request": True})
-            )
+        # 批量结果按库中 UID 建键，未命中时沿用单查的比较规则和 metadata 回退。
+        for space_uid in space_uids - space_detail_map.keys():
+            space_detail_map[space_uid] = cls.get_space_detail(space_uid=space_uid)
 
         return space_detail_map
 
