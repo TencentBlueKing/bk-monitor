@@ -63,8 +63,12 @@ interface RumDetailDrawerState {
   context: IRumDetailContext;
   /** 打开详情时的来源行标识，旧链接可能缺失。 */
   detailRowKey?: string;
+  /** 是否提供「定位当前」：从 Session 列表页进入为 false，从其他层级跳转进入为 true。 */
+  showLocate: boolean;
   /** 是否按当前结果列表切换上一条和下一条。 */
   showRecordNavigation: boolean;
+  /** 进入会话详情时来源行在时间轴树里的 span_id，作为「定位当前」的高亮对象。 */
+  sourceSpanId: string;
 }
 
 type RumDetailUrlContext = {
@@ -72,8 +76,12 @@ type RumDetailUrlContext = {
   detailRowKey?: string;
   /** 旧关联 Session 链接保存的来源行标识，解码时兼容。 */
   sessionSourceRowKey?: string;
+  /** URL 保存的「定位当前」开关。 */
+  showLocate?: boolean;
   /** URL 保存的记录导航开关。 */
   showRecordNavigation?: boolean;
+  /** URL 保存的来源行 span_id。 */
+  sourceSpanId?: string;
 } & IRumDetailContext;
 
 /**
@@ -96,6 +104,10 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
   );
   /** 当前详情的记录导航能力，与来源行标识独立。 */
   const showRecordNavigation = computed(() => detail.value?.showRecordNavigation ?? true);
+  /** 是否展示「定位当前」悬浮按钮：从 Session 列表页进入不显示，从其他层级跳转进入才显示。 */
+  const showLocate = computed(() => detail.value?.showLocate ?? false);
+  /** 会话时间轴用于定位当前行的高亮对象。 */
+  const sourceSpanId = computed(() => detail.value?.sourceSpanId ?? '');
   /** 恢复来源行高亮，旧普通详情链接按记录 ID 反查。 */
   const detailRowKey = computed(() => {
     const current = detail.value;
@@ -116,7 +128,9 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
     const urlContext = current && {
       ...current.context,
       detailRowKey: current.detailRowKey,
+      showLocate: current.showLocate,
       showRecordNavigation: current.showRecordNavigation,
+      sourceSpanId: current.sourceSpanId,
     };
     options.setUrlParams({
       detailShow: String(isShow.value),
@@ -152,7 +166,11 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
         end_time: endSeconds ?? queryEnd,
       },
       detailRowKey: rowKey,
+      /** Session 列表页进入时无来源层级，不展示「定位当前」；Span / View 行跳转进入才展示 */
+      showLocate: tableMode !== RumModeEnum.SESSION,
       showRecordNavigation: !isRelatedSession,
+      /** 来源行标识即时间轴树里的 span_id，作为「定位当前」的高亮对象 */
+      sourceSpanId: rowKey,
     };
     options.onOpen(rowKey);
     syncDetailQuery();
@@ -217,7 +235,9 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
       const {
         detailRowKey: savedRowKey,
         sessionSourceRowKey,
+        showLocate: savedShowLocate,
         showRecordNavigation: savedNavigation,
+        sourceSpanId: savedSourceSpanId,
         ...savedContext
       } = JSON.parse(decodeURIComponent(initialDetailContext)) as RumDetailUrlContext;
       if (typeof savedContext.app_name !== 'string' || typeof savedContext.record_id !== 'string') return;
@@ -225,7 +245,9 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
       detail.value = {
         context: savedContext,
         detailRowKey: typeof savedRowKey === 'string' ? savedRowKey : legacyRowKey,
+        showLocate: typeof savedShowLocate === 'boolean' ? savedShowLocate : false,
         showRecordNavigation: typeof savedNavigation === 'boolean' ? savedNavigation : legacyRowKey === undefined,
+        sourceSpanId: typeof savedSourceSpanId === 'string' ? savedSourceSpanId : '',
       };
     } catch {
       // 无法解码的详情参数跳过恢复，检索页照常打开。
@@ -237,7 +259,9 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
     detailRowKey,
     isShow,
     mode,
+    showLocate,
     showRecordNavigation,
+    sourceSpanId,
     handleNextDetail,
     handleOpenDetail,
     handlePreviousDetail,

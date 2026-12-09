@@ -1149,7 +1149,9 @@ export default defineComponent({
           isShow={detailDrawer.isShow.value}
           mode={detailDrawer.mode.value}
           retrievalFieldNames={this.retrievalFieldNames}
+          showLocate={detailDrawer.showLocate.value}
           showRecordNavigation={detailDrawer.showRecordNavigation.value}
+          sourceSpanId={detailDrawer.sourceSpanId.value}
           onConditionAdd={(key, value) =>
             this.handleRumSpanDetailConditionAdd({ key, method: EMethod.eq, value }, false)
           }
