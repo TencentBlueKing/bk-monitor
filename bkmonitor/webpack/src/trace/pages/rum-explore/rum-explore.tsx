@@ -86,6 +86,7 @@ import RumSpanDetailSlider from './detail';
 import { OVERVIEW_ISOLATED_LINK_FIELDS } from './detail/constants';
 import { getApplicationList } from './services/rum-application';
 import EmptyStatus from '@/components/empty-status/empty-status';
+import { useLatch } from '@/hooks/use-latch';
 
 import type { TimeRangeType } from '../../components/time-range/utils';
 import type { ConditionChangeEvent } from '../trace-explore/typing';
@@ -128,6 +129,8 @@ export default defineComponent({
     const isCollapsed = shallowRef(false);
     /** 表格 Trace 抽屉使用全局检索命中的应用和业务，空值时关闭。 */
     const activeTraceInfo = shallowRef<IRumTraceInfo | null>(null);
+    /** Trace 抽屉首次打开后保持挂载，关闭只隐藏，避免 isShow 变化前被父级卸载 */
+    const traceSliderOpened = useLatch(() => activeTraceInfo.value !== null);
     const applicationLoading = shallowRef(true);
     const applicationError = shallowRef(false);
     let disposed = false;
@@ -854,6 +857,7 @@ export default defineComponent({
       applicationLoading,
       activeRowCtx,
       activeTraceInfo,
+      traceSliderOpened,
       eventsDrawerCtx,
       applicationError,
       initialize,
@@ -1154,12 +1158,12 @@ export default defineComponent({
           onUpdate:isShow={detailDrawer.handleShowChange}
         />
 
-        {this.activeTraceInfo && (
+        {this.traceSliderOpened && (
           <TraceSlider
-            appName={this.activeTraceInfo.app_name}
-            bizId={this.activeTraceInfo.bk_biz_id ?? window.cc_biz_id}
-            isShow={true}
-            traceId={this.activeTraceInfo.trace_id}
+            appName={this.activeTraceInfo?.app_name ?? ''}
+            bizId={this.activeTraceInfo?.bk_biz_id ?? window.cc_biz_id}
+            isShow={!!this.activeTraceInfo}
+            traceId={this.activeTraceInfo?.trace_id ?? ''}
             onSliderClose={() => (this.activeTraceInfo = null)}
           />
         )}

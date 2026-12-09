@@ -27,10 +27,9 @@ import { type MaybeRef, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { get } from '@vueuse/core';
 
+import { fetchTraceSliderDetail } from '../services/trace-detail';
 import { DEFAULT_TRACE_DATA, QUERY_TRACE_RELATION_APP } from '@/store/constant';
 import { useTraceStore } from '@/store/modules/trace';
-
-import { fetchTraceSliderDetail } from '../services/trace-detail';
 
 import type { TraceSliderDetailExpose } from '../typings';
 
@@ -57,7 +56,7 @@ const resolveBizId = (bizId: number | string | undefined): number => {
 export const useTraceSlider = (options: UseTraceSliderOptions) => {
   const store = useTraceStore();
   const fullscreen = shallowRef(false);
-  const traceDetailRef = shallowRef<TraceSliderDetailExpose | null>(null);
+  const traceDetailRef = shallowRef<null | TraceSliderDetailExpose>(null);
   let searchCancelFn: (() => void) | null = null;
 
   const cancelPending = () => {
@@ -119,6 +118,7 @@ export const useTraceSlider = (options: UseTraceSliderOptions) => {
       const wasShow = previous?.[0];
       // 仅从「打开」切到「关闭」时复位，避免组件以 isShow=false 挂载时冲掉宿主的 trace store
       if (!isShow && wasShow) {
+        fullscreen.value = false;
         resetTraceStore();
       }
     },
