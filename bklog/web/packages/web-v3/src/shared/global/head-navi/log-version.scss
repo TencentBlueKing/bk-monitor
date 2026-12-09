@@ -1,13 +1,52 @@
+// 无标题全铺分栏：去掉 default dialog 统一 padding，关闭钮放到内容层避免 0 高 header 点不中。
+:root .bklog-log-version-dialog.t-dialog--default {
+  padding: 0;
+  overflow: hidden;
+
+  > .t-dialog__header {
+    display: none;
+  }
+
+  > .t-dialog__body {
+    padding: 0;
+    overflow: hidden;
+  }
+}
+
 .bklog-v3-version {
+  position: relative;
   display: flex;
-  margin: -33px -24px -26px;
+  height: 560px;
+  margin: 0;
+  overflow: hidden;
   background-color: var(--bklog-surface);
-  
+
+  &-close {
+    position: absolute;
+    top: var(--bklog-space-8);
+    right: var(--bklog-space-8);
+    z-index: var(--bklog-z-local);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--bklog-space-24);
+    height: var(--bklog-space-24);
+    padding: 0;
+    color: var(--bk-text-caption);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+
+    &:hover {
+      color: var(--bk-text-strong);
+    }
+  }
+
   &-left {
     display: flex;
     flex: 0 0 180px;
     padding: 40px 0;
-    font-size: 12px;
+    font-size: var(--bklog-font-body);
     background-color: var(--bklog-surface-disabled);
     border-right: 1px solid var(--bk-border-strong);
 
@@ -15,7 +54,7 @@
       display: flex;
       flex-direction: column;
       width: 100%;
-      height: 520px;
+      height: 100%;
       overflow: auto;
       border-top: 1px solid var(--bk-border-strong);
       border-bottom: 1px solid var(--bk-border-strong);
@@ -35,7 +74,7 @@
         }
 
         .item-title {
-          font-size: 16px;
+          font-size: var(--bklog-font-large);
           color: var(--bk-text-strong);
         }
 
@@ -62,8 +101,8 @@
 
           &::before {
             position: absolute;
-            top: 0px;
-            bottom: 0px;
+            top: 0;
+            bottom: 0;
             left: 0;
             width: 6px;
             content: ' ';
@@ -75,12 +114,83 @@
   }
 
   &-right {
+    position: relative;
+    display: flex;
     flex: 1;
-    padding: 25px 30px 50px 45px;
+    flex-direction: column;
+    min-width: 0;
+    padding: 25px 30px 30px 45px;
+    overflow: hidden;
 
     .detail-container {
-      max-height: 525px;
+      flex: 1;
+      min-height: 0;
       overflow: auto;
     }
+
+    .detail-skeleton {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+
+      &__title {
+        flex: 0 0 auto;
+        padding-bottom: var(--bklog-space-16);
+        margin-bottom: var(--bklog-space-8);
+        border-bottom: 1px solid var(--bk-border-strong);
+      }
+
+      &__content {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: var(--bklog-space-16);
+        min-height: 0;
+        padding-top: var(--bklog-space-12);
+        overflow: hidden;
+      }
+
+      &__bar {
+        display: block;
+        max-width: 100%;
+        background: linear-gradient(
+          90deg,
+          var(--bklog-surface-disabled) 25%,
+          var(--bklog-surface) 37%,
+          var(--bklog-surface-disabled) 63%
+        );
+        background-size: 400% 100%;
+        border-radius: var(--bklog-standard-control-radius);
+        animation: bklog-log-version-shimmer 1.4s ease infinite;
+
+        &--title {
+          width: 42%;
+          height: 28px;
+        }
+
+        &--line {
+          flex: 0 0 16px;
+          height: 16px;
+        }
+
+        &--line.detail-skeleton__bar--section {
+          width: 22%;
+          height: 20px;
+          margin-top: var(--bklog-space-8);
+        }
+      }
+    }
+  }
+}
+
+@keyframes bklog-log-version-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+
+  100% {
+    background-position: 0 0;
   }
 }
