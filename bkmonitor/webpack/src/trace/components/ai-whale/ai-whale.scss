@@ -46,13 +46,6 @@
     border-radius: 0;
   }
 
-  &.is-docked {
-    border: 0;
-    border-left: 1px solid #e9edf5;
-    border-radius: 0;
-    box-shadow: none;
-  }
-
   &__body {
     display: flex;
     flex: 1;
@@ -155,8 +148,18 @@
     }
   }
 
+  // 生成式卡片节点本身没有间距，贴住上下正文。与 Markdown 段落的下边距对齐。
+  .ai-assistant-message-content .ai-generative-ui-spec {
+    margin: 10px 0;
+  }
+
   // 告警详情内嵌时铺满面板，输入框更醒目
   &.is-docked {
+    border: 0;
+    border-left: 1px solid #e9edf5;
+    border-radius: 0;
+    box-shadow: none;
+
     .ai-message-container {
       max-width: none;
     }
@@ -209,10 +212,6 @@
           color: #fff;
           content: '\e89b';
           background: none;
-        }
-
-        svg {
-          display: none;
         }
       }
 
@@ -414,64 +413,22 @@
   box-shadow: 0 2px 6px 0 rgb(0 0 0 / 10%);
 }
 
+.ai-whale-nimbus__mini svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ai-whale-history__action svg {
+  width: 14px;
+  height: 14px;
+}
+
 // 更多菜单，与 ai-blueking 一致
 .ai-whale-window .ai-whale-menu-popover.is-more-menu.is-more-menu[data-theme] {
   padding: 0;
   border-color: #dcdee5;
   border-radius: 2px;
   box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
-}
-
-.ai-whale-menu.is-more {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 140px;
-  padding: 4px 0;
-
-  .ai-whale-menu__item {
-    gap: 8px;
-    height: 32px;
-    padding: 6px 12px;
-    font-size: 12px;
-    color: #4d4f56;
-    border-radius: 0;
-
-    &:hover {
-      color: #3a84ff;
-      background: #f5f7fa;
-    }
-
-    &.is-disabled,
-    &.is-disabled:hover {
-      color: #c4c6cc;
-      cursor: not-allowed;
-      background: transparent;
-    }
-  }
-
-  .ai-whale-menu__icon {
-    display: inline-flex;
-    font-size: 14px;
-    color: #979ba5;
-
-    svg {
-      width: 14px;
-      height: 14px;
-    }
-  }
-
-  .ai-whale-menu__item:hover .ai-whale-menu__icon {
-    color: #3a84ff;
-  }
-
-  .ai-whale-menu__item.is-disabled .ai-whale-menu__icon {
-    color: #c4c6cc;
-  }
-
-  .ai-whale-menu__loading {
-    width: 14px;
-  }
 }
 
 .ai-whale-menu {
@@ -587,11 +544,6 @@
     box-shadow: 0 2px 6px #0000001a;
     opacity: 0;
     transition: opacity 0.3s;
-
-    svg {
-      width: 12px;
-      height: 12px;
-    }
   }
 
   &:hover &__mini,
@@ -724,11 +676,6 @@
     &:hover {
       color: #3a84ff;
     }
-
-    svg {
-      width: 14px;
-      height: 14px;
-    }
   }
 
   &__loading {
@@ -760,4 +707,60 @@
     opacity: 1;
     transform: translateY(-3px) scale(1);
   }
+}
+
+.ai-whale-menu.is-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+  padding: 4px 0;
+
+  .ai-whale-menu__item {
+    gap: 8px;
+    height: 32px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: #4d4f56;
+    border-radius: 0;
+
+    &:hover {
+      color: #3a84ff;
+      background: #f5f7fa;
+    }
+
+    &.is-disabled,
+    &.is-disabled:hover {
+      color: #c4c6cc;
+      cursor: not-allowed;
+      background: transparent;
+    }
+  }
+
+  .ai-whale-menu__icon {
+    display: inline-flex;
+    font-size: 14px;
+    color: #979ba5;
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+  }
+
+  .ai-whale-menu__item:hover .ai-whale-menu__icon {
+    color: #3a84ff;
+  }
+
+  .ai-whale-menu__item.is-disabled .ai-whale-menu__icon {
+    color: #c4c6cc;
+  }
+
+  .ai-whale-menu__loading {
+    width: 14px;
+  }
+}
+
+.ai-whale-window.is-docked .ai-chat-input-container .send-message-icon svg {
+  display: none;
 }

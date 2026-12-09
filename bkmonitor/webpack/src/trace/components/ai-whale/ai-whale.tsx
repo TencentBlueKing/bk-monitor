@@ -47,6 +47,7 @@ import {
   whaleCardsServicesKey,
   zhCnMessages,
 } from '@blueking/ai-whale-cards';
+import { createWhaleCardsGenerativeUi } from '@blueking/ai-whale-cards/generative-ui/vue';
 import {
   type IToolBtn,
   type MessageSlotProps,
@@ -76,7 +77,6 @@ import {
 import { useI18n } from 'vue-i18n';
 
 import whaleLogo from '../../static/img/ai-whale/whale-logo.svg';
-import { createWhaleGenerativeUI } from './generative-ui/runtime';
 import {
   AsideIcon,
   CloseIcon,
@@ -180,18 +180,19 @@ export default defineComponent({
       if (!params) return source;
       return source.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match));
     };
-    provide(whaleCardsServicesKey, {
+    const cardServices = {
       ...createDefaultServices(),
       formatTime: createFormatTime(getTimezone()),
       t: formatCardText,
-    });
+    };
+    provide(whaleCardsServicesKey, cardServices);
 
     const windowRef = shallowRef<HTMLElement>();
     const visible = shallowRef(false);
     /** 首次打开前不渲染对话组件 */
     const rendered = shallowRef(false);
     const historyVisible = shallowRef(false);
-    const entryEnabled = shallowRef(props.entryEnabled);
+    const isEntryEnabled = shallowRef(props.entryEnabled);
     const selectionVisible = shallowRef(false);
     const selectionText = shallowRef('');
     const dock = shallowRef<DockState | null>(null);
@@ -314,23 +315,24 @@ export default defineComponent({
       if (target) sendShortcut(fillSelectedText(target, text));
     };
 
-    const generativeUi = createWhaleGenerativeUI({
-      addToChat: (event: AddToChatEvent) => {
+    const generativeUi = createWhaleCardsGenerativeUi({
+      onAddToChat: (event: AddToChatEvent) => {
         chat.inputValue.value = appendDiagnosisReference(
           toChatDraft(chat.inputValue.value),
           event
         ) as unknown as TagSchema;
       },
-      detail: ({ interaction }: DetailEvent) => {
+      onDetail: ({ interaction }: DetailEvent) => {
         if (interaction.type === 'link') {
           if (SAFE_LINK.test(interaction.target)) window.open(interaction.target, '_blank', 'noopener,noreferrer');
           return;
         }
         if (interaction.type === 'error') BkMessage({ message: interaction.message, theme: 'error' });
       },
-      prompt: (event: PromptEvent) => {
+      onPrompt: (event: PromptEvent) => {
         if (chat.messageStatus.value === MessageStatus.Complete) chat.sendExternal(event.text);
       },
+      services: cardServices,
     });
 
     const handleSelectSession = (sessionCode: string) => {
@@ -460,7 +462,8 @@ export default defineComponent({
       window.clearTimeout(renameListenTimer);
       document.removeEventListener('click', handleRenameOutside);
       // 推迟注册，避免打开浮层的这次点击把它关掉
-      if (value) renameListenTimer = window.setTimeout(() => document.addEventListener('click', handleRenameOutside), 100);
+      if (value)
+        renameListenTimer = window.setTimeout(() => document.addEventListener('click', handleRenameOutside), 100);
     });
 
     /** 自动命名期间菜单保持打开显示加载，完成后自动收起 */
@@ -487,7 +490,7 @@ export default defineComponent({
     });
 
     const setEntryEnabled = (enabled: boolean) => {
-      entryEnabled.value = enabled;
+      isEntryEnabled.value = enabled;
       if (enabled) {
         chat.init();
         return;
@@ -504,12 +507,12 @@ export default defineComponent({
       if (!dock.value) visible.value = false;
       chat.reset();
       // 划词弹窗依赖智能体配置，清空后重新拉取
-      if (entryEnabled.value) chat.init();
+      if (isEntryEnabled.value) chat.init();
     };
 
     onMounted(() => {
       // 划词弹窗是否可用取决于智能体配置
-      if (entryEnabled.value) chat.init();
+      if (isEntryEnabled.value) chat.init();
     });
 
     const exposed: AiWhaleExposed = {
@@ -537,7 +540,7 @@ export default defineComponent({
       confirmRename,
       creatingChat,
       dock,
-      entryEnabled,
+      isEntryEnabled,
       frame,
       generativeUi,
       handleAsideResize,
@@ -940,13 +943,13 @@ export default defineComponent({
           </div>
         )}
         {/* 内嵌到告警详情时悬浮球会被面板挡住，点击还会收起面板，先隐藏 */}
-        {this.entryEnabled && !this.dock && (
+        {this.isEntryEnabled && !this.dock && (
           <Nimbus
             zIndex={CHAT_Z_INDEX - 1}
             onClick={this.toggle}
           />
         )}
-        {this.entryEnabled && chat.conversationSettings.value?.enableWordSelectionPopup && (
+        {this.isEntryEnabled && chat.conversationSettings.value?.enableWordSelectionPopup && (
           <AiSelection
             shortcuts={this.selectionShortcuts}
             visible={this.selectionVisible}

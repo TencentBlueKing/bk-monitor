@@ -850,8 +850,8 @@ importers:
         specifier: 3.2.1-beta.1
         version: 3.2.1-beta.1(highlight.js@11.5.1)(supports-color@8.1.1)(typescript@5.9.3)(vue@3.5.44(typescript@5.9.3))
       '@blueking/ai-whale-cards':
-        specifier: 0.1.2
-        version: 0.1.2(@blueking/bkui-library@0.0.0-beta.6)(vue@3.5.44(typescript@5.9.3))
+        specifier: 0.1.3
+        version: 0.1.3(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
       '@blueking/bk-user-display-name':
         specifier: 1.0.3-beta.3
         version: 1.0.3-beta.3
@@ -1793,14 +1793,20 @@ packages:
     peerDependencies:
       vue: ^3.5.24
 
-  '@blueking/ai-whale-cards@0.1.2':
-    resolution: {integrity: sha512-cx6rx381E0kEhdJLPgJY6b5RYoGGc4qZrrj5IvW2mqu/gfVWreU5qKMoAtFlUe7p0ia0fGe3VDnhTA9MuXR1fQ==}
+  '@blueking/ai-whale-cards@0.1.3':
+    resolution: {integrity: sha512-gPt6D8O8O4xPNlSJEf3lHK9m3vLTQAQfLRw2FvI628Vf59YjYMYObVL45tHTuk9njfHlA7wHAOMeG2R4C8gEGg==}
     engines: {node: '>=20.17'}
     peerDependencies:
       '@blueking/bkui-library': ^0.0.0-beta.5
+      '@blueking/chat-x': 3.2.1-beta.1
       vue: ^3.5.0
+      zod: ^4.3.6
     peerDependenciesMeta:
       '@blueking/bkui-library':
+        optional: true
+      '@blueking/chat-x':
+        optional: true
+      zod:
         optional: true
 
   '@blueking/aiops-topo@0.0.1-beta.6':
@@ -3699,6 +3705,7 @@ packages:
 
   '@vue-flow/core@1.46.4':
     resolution: {integrity: sha512-qswfL4acg74wAG8/+x6cryctSzmTfSAi/KOZLWlb3yyIPCK6fG+flGwB2VqDQrlYvZEY8HClJOWQty+T2UpWXg==}
+    deprecated: This package moved to a new home. Please use @xyflow/vue from now on https://vueflow.dev/learn/troubleshooting/migrate-to-v2
     peerDependencies:
       vue: ^3.3.0
 
@@ -3817,26 +3824,17 @@ packages:
   '@vue/devtools-shared@7.7.9':
     resolution: {integrity: sha512-iWAb0v2WYf0QWmxCGy0seZNDPdO3Sp5+u78ORnyeonS6MT4PC7VPrryX2BpMJrwlDeaZ6BD4vP4XKjK0SZqaeA==}
 
-  '@vue/reactivity@3.5.30':
-    resolution: {integrity: sha512-179YNgKATuwj9gB+66snskRDOitDiuOZqkYia7mHKJaidOMo/WJxHKF8DuGc4V4XbYTJANlfEKb0yxTQotnx4Q==}
-
   '@vue/reactivity@3.5.44':
     resolution: {integrity: sha512-u+QJdKeBBEADkPdevsL+6E12QlYVfBD8Zcw5qjDQKtamI6l14KyqazJMobhCKelhWN5zpyKUiEDoTyHE93cqWw==}
 
   '@vue/reactivity@3.5.47':
     resolution: {integrity: sha512-6iuspHOyn9yenqhwELQiOeBa+JX3bpLVadwg8cwNkslqcOJZHuSUsbF7EUw92nV4ifKjZzF78EQnLThHwOnfAA==}
 
-  '@vue/runtime-core@3.5.30':
-    resolution: {integrity: sha512-e0Z+8PQsUTdwV8TtEsLzUM7SzC7lQwYKePydb7K2ZnmS6jjND+WJXkmmfh/swYzRyfP1EY3fpdesyYoymCzYfg==}
-
   '@vue/runtime-core@3.5.44':
     resolution: {integrity: sha512-uEa/ndwjhrrhnOfb2p+sZy6zeoamJOISqaLSJGk/8R6nABT1ZldpzcJoPzKj+zHVomVBPcmQYyC2r4LtvDV6CQ==}
 
   '@vue/runtime-core@3.5.47':
     resolution: {integrity: sha512-hd5oji/0YlB14d4kLvma8nj9q0ltYuWLS9Oi7IBNdqhNTPNxzmMRi4iRfI6X7I6uf6a7GtD7PZYdGZb/9fvixw==}
-
-  '@vue/runtime-dom@3.5.30':
-    resolution: {integrity: sha512-2UIGakjU4WSQ0T4iwDEW0W7vQj6n7AFn7taqZ9Cvm0Q/RA2FFOziLESrDL4GmtI1wV3jXg5nMoJSYO66egDUBw==}
 
   '@vue/runtime-dom@3.5.44':
     resolution: {integrity: sha512-3fc4ARcXVhVBaJ3ujWiNZJARD6pkyRcwG+ZYhMzjKtKUp7MAY0HLwr7r3Smep3Li6ZaWT6ewdmx8XqdaD5oNZg==}
@@ -3846,9 +3844,6 @@ packages:
 
   '@vue/server-renderer@3.5.44':
     resolution: {integrity: sha512-R4S1UoH4h5Frrauv8Z5XE5TxV9oBiUSgWIC4TyVK1FK+RocRnOLwFA5Xcmo2011RlgJp+AbZCnw6afrhlgRuUQ==}
-
-  '@vue/shared@3.5.30':
-    resolution: {integrity: sha512-YXgQ7JjaO18NeK2K9VTbDHaFy62WrObMa6XERNfNOkAhD1F1oDSf3ZJ7K6GqabZ0BvSDHajp8qfS5Sa2I9n8uQ==}
 
   '@vue/shared@3.5.44':
     resolution: {integrity: sha512-H82XLH0DjmSOdbEwO15x3QTo1f5PWEtv237eLpYKc0mqLu+B8hnq16lFWmuBmNurkeiG3wr+oM1FhOll/YVFRg==}
@@ -10874,12 +10869,14 @@ snapshots:
       - supports-color
       - typescript
 
-  '@blueking/ai-whale-cards@0.1.2(@blueking/bkui-library@0.0.0-beta.6)(vue@3.5.44(typescript@5.9.3))':
+  '@blueking/ai-whale-cards@0.1.3(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)':
     dependencies:
       echarts: 5.6.0
       vue: 3.5.44(typescript@5.9.3)
     optionalDependencies:
       '@blueking/bkui-library': 0.0.0-beta.6
+      '@blueking/chat-x': 3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3)
+      zod: 4.6.7
 
   '@blueking/aiops-topo@0.0.1-beta.6(@blueking/bkui-library@0.0.0-beta.6)(vue@2.7.16)':
     dependencies:
@@ -11064,7 +11061,7 @@ snapshots:
 
   '@blueking/bkui-library@0.0.0-beta.6':
     dependencies:
-      '@vue/runtime-dom': 3.5.30
+      '@vue/runtime-dom': 3.5.44
 
   '@blueking/chat-helper@3.2.0-beta.3(vue@3.5.44(typescript@5.9.3))':
     dependencies:
@@ -13333,10 +13330,6 @@ snapshots:
     dependencies:
       rfdc: 1.4.1
 
-  '@vue/reactivity@3.5.30':
-    dependencies:
-      '@vue/shared': 3.5.30
-
   '@vue/reactivity@3.5.44':
     dependencies:
       '@vue/shared': 3.5.44
@@ -13344,11 +13337,6 @@ snapshots:
   '@vue/reactivity@3.5.47':
     dependencies:
       '@vue/shared': 3.5.47
-
-  '@vue/runtime-core@3.5.30':
-    dependencies:
-      '@vue/reactivity': 3.5.30
-      '@vue/shared': 3.5.30
 
   '@vue/runtime-core@3.5.44':
     dependencies:
@@ -13359,13 +13347,6 @@ snapshots:
     dependencies:
       '@vue/reactivity': 3.5.47
       '@vue/shared': 3.5.47
-
-  '@vue/runtime-dom@3.5.30':
-    dependencies:
-      '@vue/reactivity': 3.5.30
-      '@vue/runtime-core': 3.5.30
-      '@vue/shared': 3.5.30
-      csstype: 3.2.3
 
   '@vue/runtime-dom@3.5.44':
     dependencies:
@@ -13386,8 +13367,6 @@ snapshots:
       '@vue/compiler-ssr': 3.5.44
       '@vue/runtime-dom': 3.5.44
       '@vue/shared': 3.5.44
-
-  '@vue/shared@3.5.30': {}
 
   '@vue/shared@3.5.44': {}
 
