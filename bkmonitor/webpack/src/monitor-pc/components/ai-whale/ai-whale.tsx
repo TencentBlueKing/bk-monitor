@@ -29,8 +29,8 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { fetchRobotInfo } from 'monitor-api/modules/commons';
 import { getAlarmCenterListUrl } from 'monitor-common/utils/alarm-center-router';
-import { resolveLegacyHostHash } from 'monitor-pc/common/legacy-host-url';
 import { copyText } from 'monitor-common/utils/utils';
+import { resolveLegacyHostHash } from 'monitor-pc/common/legacy-host-url';
 import { throttle } from 'throttle-debounce';
 
 import { getEventPaths } from '../../utils';
@@ -384,9 +384,7 @@ export default class AiWhale extends tsc<{
       id: `${ip}-${bkCloudId || 0}`,
       query: { from: `now-${fetchRange}`, to: 'now' },
     });
-    const url = `${location.origin}${location.pathname}?bizId=${
-      this.$store.getters.bizId || window.cc_biz_id
-    }${hash}`;
+    const url = `${location.origin}${location.pathname}?bizId=${this.$store.getters.bizId || window.cc_biz_id}${hash}`;
     window.open(url);
   }
 

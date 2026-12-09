@@ -564,4 +564,18 @@ export default {
   恢复默认大小: 'Restore default size',
   '帮我诊断分析这个告警，告警 id: {alarmId}，业务 id: {bizId}':
     'Help me diagnose and analyze this alert. Alert ID: {alarmId}, Business ID: {bizId}',
+  新增会话: 'New chat',
+  当前已是新会话: 'Already a new chat',
+  '正在创建会话...': 'Creating chat...',
+  缩小高度: 'Reduce height',
+  恢复默认尺寸: 'Restore default size',
+  请输入新的会话名称: 'Enter a new chat name',
+  搜索会话名称: 'Search chat names',
+  '3天前': '3 days ago',
+  '5天前': '5 days ago',
+  '1周前': '1 week ago',
+  更早: 'Earlier',
+  暂无对话: 'No chats yet',
+  '确认删除会话 ?': 'Delete this chat?',
+  '删除操作无法撤回，请谨慎操作!': 'Deletion cannot be undone. Proceed with caution!',
 };
