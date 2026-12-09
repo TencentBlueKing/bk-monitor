@@ -37,11 +37,11 @@ import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox, RadioGroup as T
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { computed, defineComponent, onMounted, ref, onBeforeMount, nextTick } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBeforeMount, nextTick, watch } from 'vue';
 
-import LogIpSelector, { toTransformNode, toSelectorNode, ITarget, type INodeType } from '@/features/collection/ip-selector/log-ip-selector'; // 日志IP选择器组件
+import { toTransformNode, toSelectorNode, type ITarget, type INodeType } from '@/features/collection/ip-selector/ip-selector-nodes';
 import useLocale from '@/shared/composables/use-locale';
-
+import { loadLogIpSelector, preloadLogIpSelector } from './preload';
 import { useRoute } from 'vue-router';
 
 import { useCollectList } from '../../hook/useCollectList'; // 收集列表相关功能
@@ -78,6 +78,11 @@ import IndexConfigImportDialog from '../business-comp/step2/index-config-import-
 import { isCollectionEditRoute } from './route-utils';
 
 import './step2-configuration.scss'; // 样式文件
+
+const LogIpSelector = defineAsyncComponent({
+  loader: loadLogIpSelector,
+  delay: 0,
+});
 
 /**
  * 目标类型定义
@@ -161,6 +166,15 @@ export default defineComponent({
     const isBlacklist = ref(false);
     const logType = ref('row');
     const showSelectDialog = ref(false);
+    /** 首次打开目标弹窗后才挂载 IP 选择器，避免 Step2 首屏拉起大 chunk */
+    const hasOpenedIpSelector = ref(false);
+
+    watch(showSelectDialog, visible => {
+      if (visible) {
+        hasOpenedIpSelector.value = true;
+        void preloadLogIpSelector();
+      }
+    });
     const selectorNodes = ref<Record<string, ReturnType<typeof toSelectorNode>>>({ host_list: [] });
     const ipSelectorOriginalValue = ref(null);
     const collectorType = ref('container_log_config');
@@ -913,18 +927,29 @@ export default defineComponent({
           <div class='label-form-box'>
             <span class='label-title'>{t('采集目标')}</span>
             <div class='form-box'>
-              <TButton theme='default' variant='outline'
-                class={{
-                  'target-btn': true,
-                  error: isTargetNodesEmpty.value,
+              <span
+                class='target-btn-wrap'
+                onMouseenter={() => {
+                  void preloadLogIpSelector();
                 }}
-                icon={() => <span class={`bk-icon icon-${'plus'}`} />}
-                onClick={() => {
-                  showSelectDialog.value = true;
+                onFocusin={() => {
+                  void preloadLogIpSelector();
                 }}
               >
-                {t('选择目标')}
-              </TButton>
+                <TButton theme='default' variant='outline'
+                  class={{
+                    'target-btn': true,
+                    error: isTargetNodesEmpty.value,
+                  }}
+                  icon={() => <span class={`bk-icon icon-${'plus'}`} />}
+                  onClick={() => {
+                    hasOpenedIpSelector.value = true;
+                    showSelectDialog.value = true;
+                  }}
+                >
+                  {t('选择目标')}
+                </TButton>
+              </span>
               {formData.value.target_nodes.length > 0 && (
                 <span class='count-box'>
                   <i18n path={collectTargetTarget[formData.value.target_node_type]}>
@@ -1630,23 +1655,25 @@ export default defineComponent({
         }}
       >
         {cardRender(cardConfig, loadingSave.value)}
-        <LogIpSelector
-          key={bkBizId.value}
-          height={670}
-          mode='dialog'
-          originalValue={ipSelectorOriginalValue.value}
-          panelList={ipSelectorPanelList}
-          showDialog={showSelectDialog.value}
-          showViewDiff={isUpdate.value}
-          value={selectorNodes.value}
-          allowHostListMissHostId
-          {...{
-            'onUpdate:showDialog': (val: boolean) => {
-              showSelectDialog.value = val;
-            },
-            onChange: handleConfirm,
-          }}
-        />
+        {hasOpenedIpSelector.value && (
+          <LogIpSelector
+            key={bkBizId.value}
+            height={670}
+            mode='dialog'
+            originalValue={ipSelectorOriginalValue.value}
+            panelList={ipSelectorPanelList}
+            showDialog={showSelectDialog.value}
+            showViewDiff={isUpdate.value}
+            value={selectorNodes.value}
+            allowHostListMissHostId
+            {...{
+              'onUpdate:showDialog': (val: boolean) => {
+                showSelectDialog.value = val;
+              },
+              onChange: handleConfirm,
+            }}
+          />
+        )}
         <div class='classify-btns-fixed'>
           {!isCloneOrUpdate.value && (
             <TButton

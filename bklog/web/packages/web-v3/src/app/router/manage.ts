@@ -28,6 +28,7 @@ import type { AsyncComponentLoader, Component } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
 
 import { createVersionedAsyncView, createManageAsyncView } from './async-view';
+import { CollectionCreateRouteSkeleton } from '@/shared/ui/loading/route-view-skeleton';
 
 import { useManageVersion } from './use-manage-version';
 
@@ -125,7 +126,14 @@ const GrokManage = () => import(/* webpackChunkName: 'grok-manage' */ '@/feature
  * 使用 useManageVersion 统一判定逻辑
  */
 const createVersionedComponent = (newComponent: AsyncComponentLoader, oldComponent: AsyncComponentLoader) =>
-  createVersionedAsyncView(useManageVersion, newComponent, oldComponent);
+  createVersionedAsyncView(
+    useManageVersion,
+    newComponent,
+    oldComponent,
+    newComponent === AccessSteps
+      ? { loadingComponent: CollectionCreateRouteSkeleton, delay: 0 }
+      : undefined,
+  );
 
 /**
  * Manage 布局容器包装组件
