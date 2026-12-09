@@ -76,6 +76,16 @@ def _build_host_target_filter(bk_biz_id: int, hosts: list[Host], push_host_targe
     }
 
 
+def _build_ip_to_host_id(bk_biz_id: int, hosts: list[Host]) -> dict[tuple, int]:
+    """无 bk_host_id 记录按 IP+云区域回填主机的映射。
+
+    IPv6 业务只认 bk_host_id，与下推口径一致；否则不下推时同 IP 的无 ID 旧序列会覆盖当前读数。
+    """
+    if is_ipv6_biz(bk_biz_id):
+        return {}
+    return {(host.bk_host_innerip, int(host.bk_cloud_id or 0)): host.bk_host_id for host in hosts}
+
+
 # 主机相关的信息及数据需要支持IPv6及DHCP
 # 如果相关信息的获取需要保证兼容性，那么使用Host对象作为参数，否则直接使用特定字段作为参数
 # 如果相关信息的获取需要保证兼容性，那么使用bk_host_id作为返回值，否则直接使用特定字段作为返回值
@@ -138,9 +148,7 @@ def get_agent_status(
 
     # 统计已经存在数据的主机并设置状态为正常
     host_ids: set[int] = {host.bk_host_id for host in hosts}
-    ip_to_host_id: dict[tuple, int] = {
-        (host.bk_host_innerip, int(host.bk_cloud_id or 0)): host.bk_host_id for host in hosts
-    }
+    ip_to_host_id = _build_ip_to_host_id(bk_biz_id, hosts)
     for record in records:
         if record["_result_"] is None:
             continue
@@ -397,7 +405,7 @@ def _query_proc_metrics(
     :param push_host_target: 是否把 hosts 下推为 UQ target。全量业务路径传 False。
     :return: 生成 (bk_host_id, display_name, value) 元组，仅包含成功匹配的记录
     """
-    ip_to_host_id = {(host.bk_host_innerip, int(host.bk_cloud_id or 0)): host.bk_host_id for host in hosts}
+    ip_to_host_id = _build_ip_to_host_id(bk_biz_id, hosts)
     bk_host_ids = {host.bk_host_id for host in hosts}
 
     data_source_class = load_data_source(DataSourceLabel.BK_MONITOR_COLLECTOR, DataTypeLabel.TIME_SERIES)
@@ -646,7 +654,7 @@ def get_host_performance_data(
     if not hosts:
         return {}
 
-    ip_to_host_id = {(host.bk_host_innerip, int(host.bk_cloud_id or 0)): host.bk_host_id for host in hosts}
+    ip_to_host_id = _build_ip_to_host_id(bk_biz_id, hosts)
     bk_host_ids = {host.bk_host_id for host in hosts}
 
     data = {
