@@ -18,6 +18,7 @@ from bkmonitor.data_source import (
     BkdataTimeSeriesDataSource,
     BkMonitorLogDataSource,
     BkMonitorTimeSeriesDataSource,
+    BkRumDataSource,
     CustomEventDataSource,
     CustomTimeSeriesDataSource,
     DataSource,
@@ -51,6 +52,8 @@ def mock_get_es_data():
     query.DATA_SOURCE[DataSourceLabel.CUSTOM][DataTypeLabel.EVENT]["query"] = get_es_data
     query.DATA_SOURCE[DataSourceLabel.BK_APM][DataTypeLabel.LOG]["query"] = get_es_data
     query.DATA_SOURCE[DataSourceLabel.BK_APM][DataTypeLabel.TIME_SERIES]["query"] = get_es_data
+    query.DATA_SOURCE[DataSourceLabel.BK_RUM][DataTypeLabel.LOG]["query"] = get_es_data
+    query.DATA_SOURCE[DataSourceLabel.BK_RUM][DataTypeLabel.TIME_SERIES]["query"] = get_es_data
     return get_es_data
 
 
@@ -2169,5 +2172,57 @@ class TestBkApmTraceDataSource:
                 "status": {"code": 0},
                 "end_time": 1614334810000,
                 "attributes": {},
+            }
+        ]
+
+    def test_bk_rum_query_log_preserves_fields_and_pads_selected_object_roots(self, mock_get_es_data):
+        select: list[str] = [
+            "session_id",
+            "span_id",
+            "bk_biz_id",
+            "app_name",
+            "resource",
+            "status.code",
+            "attributes.page.url",
+        ]
+        data_source = BkRumDataSource(
+            bk_biz_id=2,
+            table="2_bkrum.rum_demo",
+            time_field="end_time",
+            select=select,
+            order_by=["end_time desc"],
+        )
+        mock_get_es_data.return_value = {
+            "hits": {
+                "total": {"value": 1, "relation": "eq"},
+                "hits": [
+                    {
+                        "_source": {
+                            "session_id": "session-1",
+                            "span_id": "span-1",
+                            "bk_biz_id": 2,
+                            "app_name": "demo",
+                            "resource": {"sdk.name": "rum-web"},
+                            "attributes": {"page.url": "https://example.com/home"},
+                            "end_time": 1614334810000,
+                        }
+                    }
+                ],
+            }
+        }
+
+        records, total = data_source.query_log(start_time=1614334800, end_time=1614334860, limit=1)
+
+        assert total == 1
+        assert records == [
+            {
+                "session_id": "session-1",
+                "span_id": "span-1",
+                "bk_biz_id": 2,
+                "app_name": "demo",
+                "resource": {"sdk.name": "rum-web"},
+                "attributes": {"page.url": "https://example.com/home"},
+                "status": {},
+                "end_time": 1614334810000,
             }
         ]

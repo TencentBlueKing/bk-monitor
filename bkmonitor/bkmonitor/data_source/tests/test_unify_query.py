@@ -842,9 +842,9 @@ class TestUnifyQuerySetScroll:
         query_scroll = mocker.patch(
             "bkmonitor.data_source.unify_query.query.api.unify_query.query_raw_with_scroll",
             side_effect=[
-                {"list": [], "done": False},
-                {"list": [{"trace_id": "t-1"}], "done": False},
-                {"list": [], "done": True},
+                {"list": [], "done": False, "result_table_id": ["2_bkapm.trace_demo"]},
+                {"list": [{"trace_id": "t-1"}], "done": False, "result_table_id": ["2_bkapm.trace_demo"]},
+                {"list": [], "done": True, "result_table_id": ["2_bkapm.trace_demo"]},
             ],
         )
 
@@ -886,6 +886,67 @@ class TestUnifyQuerySetScroll:
         assert query_scroll.call_args_list[0].kwargs["order_by"] == ["_doc"]
         assert "clear_cache" not in query_scroll.call_args_list[1].kwargs
         assert "clear_cache" not in query_scroll.call_args_list[2].kwargs
+
+    @pytest.mark.parametrize(
+        "scroll_payload,expected_done",
+        [
+            (
+                {
+                    "list": [],
+                    "done": False,
+                    "result_table_id": [],
+                    "status": {"code": "SPACE_TABLE_ID_FIELD_IS_NOT_EXISTS", "message": "empty"},
+                },
+                True,
+            ),
+            (
+                {
+                    "list": [],
+                    "done": False,
+                    "result_table_id": [],
+                    "status": {"code": "SPACE_IS_NOT_EXISTS", "message": "space missing"},
+                },
+                True,
+            ),
+            ({"list": [], "done": False, "result_table_id": []}, True),
+            ({"list": [], "done": False, "result_table_id": ["2_bkapm.trace_demo"]}, False),
+            ({"list": [], "done": False}, False),
+            ({"list": None, "done": False, "result_table_id": []}, False),
+        ],
+    )
+    def test_is_scroll_terminates_zero_route_empty_response_and_preserves_routed_empty_page(
+        self, mocker, mock_query_metrics, scroll_payload: dict[str, Any], expected_done: bool
+    ):
+        mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_bk_tenant_id", return_value="system")
+        mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
+        mocker.patch(
+            "bkmonitor.data_source.unify_query.query.tracer.start_as_current_span",
+            return_value=nullcontext(MagicMock()),
+        )
+        mocker.patch(
+            "bkmonitor.data_source.unify_query.query.api.unify_query.query_raw_with_scroll",
+            return_value=scroll_payload,
+        )
+
+        qs = (
+            UnifyQuerySet()
+            .scope(2)
+            .start_time(100_000)
+            .end_time(220_000)
+            .time_align(False)
+            .limit(1000)
+            .add_query(
+                QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM))
+                .table("2_bkapm.trace_demo")
+                .values("trace_id")
+            )
+            .is_scroll(clear_cache=True)
+        )
+
+        records: list[dict[str, Any]] = list(qs)
+
+        assert records == []
+        assert qs.done is expected_done
 
     def test_query_log_with_total_rejects_is_scroll(self):
         query_builder = QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM)).table("2_bkapm.trace_demo")

@@ -763,7 +763,10 @@ class UnifyQuery:
             records: list[dict[str, Any]] = self.process_unify_query_log(params, data)
             records = self.process_log_by_datasource(records)
         if is_scroll:
-            self.is_scroll_done = bool(data.get("done"))
+            # UQ 命中 0 条路由时 ScrollSession 无分片且 done 返回 False，无目标表空响应直接结束滚动。
+            self.is_scroll_done = bool(data.get("done")) or (
+                data.get("list") == [] and data.get("result_table_id") == []
+            )
         total = None
         if data.get("total_exact") is True and type(data.get("total")) is int and data["total"] >= 0:
             total = data["total"]

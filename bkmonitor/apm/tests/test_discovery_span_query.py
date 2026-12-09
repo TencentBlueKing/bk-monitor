@@ -42,12 +42,22 @@ def make_raw_response(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def make_scroll_response(rows: list[dict[str, Any]], *, done: bool = False) -> dict[str, Any]:
-    return {
+def make_scroll_response(
+    rows: list[dict[str, Any]],
+    *,
+    done: bool = False,
+    result_table_id: list[str] | None = None,
+    status: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    response: dict[str, Any] = {
         "list": rows,
         "total": len(rows),
         "done": done,
+        "result_table_id": [EXCLUSIVE_TABLE] if result_table_id is None else result_table_id,
     }
+    if status is not None:
+        response["status"] = status
+    return response
 
 
 def make_flat_span(
@@ -214,6 +224,42 @@ def test_list_trace_ids_continues_on_empty_retry_page_until_done_is_true(handler
     assert all("clear_cache" not in call.kwargs for call in query_scroll.call_args_list[1:])
     assert stats.requests == 4
     assert stats.scanned_hits == 2
+    assert stats.budget_exhausted is False
+
+
+@pytest.mark.parametrize(
+    "zero_route_status",
+    [
+        {"code": "SPACE_TABLE_ID_FIELD_IS_NOT_EXISTS", "message": "empty"},
+        {"code": "SPACE_IS_NOT_EXISTS", "message": "space missing"},
+        None,
+    ],
+)
+def test_list_trace_ids_stops_zero_route_slice_immediately_and_continues_next_slice(
+    handler: TopoHandler, mocker, zero_route_status: dict[str, str] | None
+) -> None:
+    handler.TRACE_ID_SCAN_SLICES = 2
+    query_scroll = mocker.patch(
+        QUERY_RAW_SCROLL_TARGET,
+        side_effect=[
+            make_scroll_response([], done=False, result_table_id=[], status=zero_route_status),
+            make_scroll_response([], done=False, result_table_id=[EXCLUSIVE_TABLE]),
+            make_scroll_response([{"trace_id": "trace-next-slice"}], done=False),
+            make_scroll_response([], done=True),
+        ],
+    )
+    stats = TracePageStats()
+
+    batches: list[list[str]] = list(handler.list_trace_ids(stats, end_time=WINDOW_END_S))
+
+    assert batches == [["trace-next-slice"]]
+    assert query_scroll.call_count == 4
+    assert query_scroll.call_args_list[0].kwargs["clear_cache"] is True
+    assert query_scroll.call_args_list[1].kwargs["clear_cache"] is True
+    assert "clear_cache" not in query_scroll.call_args_list[2].kwargs
+    assert "clear_cache" not in query_scroll.call_args_list[3].kwargs
+    assert stats.requests == 4
+    assert stats.scanned_hits == 1
     assert stats.budget_exhausted is False
 
 
