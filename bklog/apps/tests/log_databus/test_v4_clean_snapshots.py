@@ -1099,7 +1099,6 @@ EXPECTED_DELIMITER_BASIC = {
                 "delimiter": "|",
                 "max_parts": None,
                 "error_strategy": "drop",
-                "min_parts": 3,
             },
         },
         {
@@ -1336,7 +1335,6 @@ EXPECTED_DELIMITER_DELETE_SKIP = {
                 "delimiter": ",",
                 "max_parts": None,
                 "error_strategy": "drop",
-                "min_parts": 5,
             },
         },
         {
@@ -2500,7 +2498,6 @@ EXPECTED_DELIMITER_TIME_FIELD = {
                 "delimiter": "|",
                 "max_parts": None,
                 "error_strategy": "drop",
-                "min_parts": 4,
             },
         },
         {

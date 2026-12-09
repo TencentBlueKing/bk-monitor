@@ -33,7 +33,7 @@ class TestDelimiterSplitStr(TestCase):
         self.assertEqual(sep_rules[0]["operator"]["type"], "split_str")
         self.assertEqual(sep_rules[0]["operator"]["delimiter"], "|")
         self.assertIsNone(sep_rules[0]["operator"]["max_parts"])
-        self.assertEqual(sep_rules[0]["operator"]["min_parts"], 1)
+        self.assertNotIn("min_parts", sep_rules[0]["operator"])
         self.assertEqual(sep_rules[0]["operator"]["error_strategy"], "drop")
 
     def test_comma_separator(self):
@@ -45,19 +45,6 @@ class TestDelimiterSplitStr(TestCase):
         rules = result["clean_rules"]
         sep_rules = find_rules_by_output(rules, "bk_separator_object")
         self.assertEqual(sep_rules[0]["operator"]["delimiter"], ",")
-
-    def test_min_parts_uses_highest_retained_field_index(self):
-        """最少列数取未删除字段的最大 field_index"""
-        etl_params = {"separator": "|", "retain_original_text": False}
-        fields = [
-            make_field("first", field_index=1),
-            make_field("third", field_index=3),
-            make_field("deleted", field_index=5, is_delete=True),
-        ]
-        config = get_fresh_config()
-        result = self.storage.build_log_v4_data_link(fields, etl_params, config, build_test_field_list(fields, config))
-        sep_rules = find_rules_by_output(result["clean_rules"], "bk_separator_object")
-        self.assertEqual(sep_rules[0]["operator"]["min_parts"], 3)
 
 
 class TestDelimiterErrorStrategy(TestCase):

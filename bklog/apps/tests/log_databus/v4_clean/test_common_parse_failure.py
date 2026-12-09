@@ -3,10 +3,10 @@
 
 关键约束：__parse_failure 只由 record_parse_failure 决定，不与 retain_original_text 联动。
 
-原因：分隔符 / 正则在 V3 与 V4 两条链路上都没有丢弃失败记录的能力——
+原因：分隔符 / 正则在 V3 与 V4 两条链路上都不会丢弃解析不出字段的记录——
 V3 的 TransformMapBySeparator / TransformMapByRegexp 恒返回 nil error；
-V4 规则虽已预接入 split_str / regex 的 error_strategy，但执行引擎仍需同步实现。
-在引擎能力发布前失败记录仍会入库，若此时把 __parse_failure 一起抹掉，就会退化成
+V4 split_str / regex 的 error_strategy 只在输入不是字符串时生效，列数不足、正则不匹配不算失败。
+这类记录仍会入库，若此时把 __parse_failure 一起抹掉，就会退化成
 「字段全空且无法判断失败原因」的数据，比保留标记更糟。
 """
 
