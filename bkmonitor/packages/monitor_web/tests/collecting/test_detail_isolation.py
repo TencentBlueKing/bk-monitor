@@ -356,7 +356,7 @@ def test_count_only_and_status_responses_have_distinct_cache_keys(handler_type):
     assert full_key != count_key
 
 
-def test_host_node_with_agent_status_filters_modules_and_skips_linear_target(mocker, topology):
+def test_host_node_with_agent_status_pushes_target_for_small_scope_and_skips_for_large(mocker, topology):
     extra_host = SimpleNamespace(bk_host_id=99, bk_module_ids=[999])
     mocker.patch.object(cc.api.cmdb, "get_host_by_topo_node", return_value=[*topology, extra_host])
     agent = mocker.patch.object(cc.resource.cc, "get_agent_status", return_value={1: 0, 2: 3})
@@ -369,23 +369,55 @@ def test_host_node_with_agent_status_filters_modules_and_skips_linear_target(moc
     called_biz_id, called_hosts = agent.call_args.args
     assert called_biz_id == 2
     assert [host.bk_host_id for host in called_hosts] == [1, 2]
-    assert agent.call_args.kwargs == {"push_host_target": False, "check_nodeman": False}
+    assert agent.call_args.kwargs == {"push_host_target": True, "check_nodeman": False}
     assert result["count"] == 2
     assert result["agent_error_count"] == 1
 
+    # 超过阈值时关闭线性目标下推
+    agent.reset_mock()
+    mocker.patch.object(cc.GetHostInstanceByNodeResource, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+    handler = cc.GetHostInstanceByNodeResource()
+    handler.perform_request(handler.validate_request_data(data))
+    assert agent.call_args.kwargs == {"push_host_target": False, "check_nodeman": False}
 
-def test_service_node_with_agent_status_skips_linear_target_and_nodeman(mocker, topology):
-    agent = mocker.patch.object(cc.resource.cc, "get_agent_status", return_value={1: 0, 2: 3})
 
+def test_service_node_with_agent_status_threshold_controls_uq_conditions(mocker, topology, settings):
+    settings.IPV6_SUPPORT_BIZ_LIST = []
+    hosts = [
+        SimpleNamespace(bk_host_id=1, bk_host_innerip="127.0.0.1", bk_cloud_id=0, bk_module_ids=[8]),
+        SimpleNamespace(bk_host_id=2, bk_host_innerip="127.0.0.2", bk_cloud_id=0, bk_module_ids=[8]),
+    ]
+    mocker.patch.object(cc.api.cmdb, "get_host_by_topo_node", return_value=hosts)
+    unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+    unify_query.return_value.is_partial = False
+    unify_query.return_value.query_data.return_value = [
+        {"_result_": 12.0, "bk_host_id": "1", "bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "0"},
+    ]
+    host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details")
+
+    # 小集合（<= 阈值）：保留 UQ 目标下推
     handler = cc.GetServiceInstanceByNodeResource()
     data = {"bk_biz_id": 2, "node_list": [{"bk_biz_id": 2, "bk_obj_id": "module", "bk_inst_id": 8}]}
     result = handler.perform_request(handler.validate_request_data(data))[0]
-
-    agent.assert_called_once()
-    assert [host.bk_host_id for host in agent.call_args.args[1]] == [1, 2]
-    assert agent.call_args.kwargs == {"push_host_target": False, "check_nodeman": False}
+    small_conditions = unify_query.call_args.kwargs["data_sources"][0].to_unify_query_config()[0]["conditions"]
+    assert small_conditions["field_list"] == [
+        {"field_name": "bk_target_ip", "value": ["127.0.0.1", "127.0.0.2"], "op": "contains"},
+        {"field_name": "bk_target_cloud_id", "value": ["0"], "op": "contains"},
+    ]
     assert result["count"] == 2
     assert result["agent_error_count"] == 1
+    host_details.assert_not_called()
+
+    # 大集合（> 阈值）：关闭 UQ 目标下推，生成空过滤条件
+    unify_query.reset_mock()
+    mocker.patch.object(cc.GetHostInstanceByNodeResource, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+    handler = cc.GetServiceInstanceByNodeResource()
+    result = handler.perform_request(handler.validate_request_data(data))[0]
+    large_conditions = unify_query.call_args.kwargs["data_sources"][0].to_unify_query_config()[0]["conditions"]
+    assert large_conditions == {"field_list": [], "condition_list": []}
+    assert result["count"] == 2
+    assert result["agent_error_count"] == 1
+    host_details.assert_not_called()
 
 
 def test_host_counts_fallback_to_cached_inventory_when_modules_exceed_cmdb_in_limit(mocker):

@@ -325,6 +325,7 @@ class GetHostInstanceByNodeResource(CacheResource):
 
     MAX_PAGED_MODULE_COUNT = 500
     MAX_PAGED_HOST_COUNT = 2500
+    MAX_PUSH_HOST_TARGET_COUNT = 500
 
     def get_instance_count(self, with_agent_status=True):
         if with_agent_status:
@@ -353,13 +354,14 @@ class GetHostInstanceByNodeResource(CacheResource):
                         break
                     page += 1
 
-        # 查询主机的agent状态：先按目标模块裁剪，并跳过线性 UQ target 与不影响 != ON 计数的 NodeMan 细分查询
+        # 查询主机的agent状态：先按目标模块裁剪；小集合保留 UQ 目标下推，大集合跳过线性下推；
+        # 节点异常计数仅判定 != ON，始终跳过 NodeMan 细分查询
         if with_agent_status:
             target_hosts = [host for host in host_list if set(host.bk_module_ids) & self.need_search_module_ids]
             agent_status_dict = resource.cc.get_agent_status(
                 self.bk_biz_id,
                 target_hosts,
-                push_host_target=False,
+                push_host_target=len(target_hosts) <= self.MAX_PUSH_HOST_TARGET_COUNT,
                 check_nodeman=False,
             )
         else:
@@ -479,17 +481,17 @@ class GetServiceInstanceByNodeResource(GetHostInstanceByNodeResource):
             service.bk_host_id for service in service_list if service.bk_module_id in self.need_search_module_ids
         }
 
-        # 查询主机的agent状态
-        agent_status_dict = (
-            resource.cc.get_agent_status(
+        # 查询主机的agent状态：小集合保留 UQ 目标下推，大集合跳过线性下推；跳过 NodeMan 细分查询
+        if with_agent_status:
+            target_hosts = [host for host in host_list if host.bk_host_id in need_search_host_ids]
+            agent_status_dict = resource.cc.get_agent_status(
                 self.bk_biz_id,
-                [host for host in host_list if host.bk_host_id in need_search_host_ids],
-                push_host_target=False,
+                target_hosts,
+                push_host_target=len(target_hosts) <= self.MAX_PUSH_HOST_TARGET_COUNT,
                 check_nodeman=False,
             )
-            if with_agent_status
-            else {}
-        )
+        else:
+            agent_status_dict = {}
 
         # 每个节点下的实例
         node_host = defaultdict(set)
