@@ -35,7 +35,7 @@ Pattern 字段为 index_set_id、distance_threshold、signature、pattern、patt
 
 独立结果表保留原日志字段，并追加 `__log_signature`（string）和 `__log_cluster_publish_revision`（long）；字段分词配置、轮转和保留设置沿用源日志。默认回写时，metadata 为源日志表登记这两个字段，在首次接入及重新下发时准备索引和写别名。关闭、重开不删除字段。
 
-调用方声明的 `cluster_id` 与已登记存储不同时，metadata 复用同一实体表和物理名，在目标集群登记或复用 Binding，记录新的 StorageClusterRecord，并更新 Sink 引用；旧分段保留，不复制历史数据。metadata 不跟随源日志表自动切换，也不修改或发布查询路由。查询路由和 `signature` 别名由调用方通过现有日志路由接口注册，`origin_table_id` 指向实体表即可复用其历史分段。
+调用方声明的 `cluster_id` 与已登记存储不同时，metadata 复用同一实体表、物理名和原 Binding 名称，原地更新目标集群，并记录新的 StorageClusterRecord；旧分段保留，不复制历史数据。metadata 不跟随源日志表自动切换，也不修改或发布查询路由。查询路由和 `signature` 别名由调用方通过现有日志路由接口注册，`origin_table_id` 指向实体表即可复用其历史分段。
 
 #### binding
 

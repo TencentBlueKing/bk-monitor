@@ -170,10 +170,20 @@ def test_append_registers_original_fields_and_separate_targets(log_datalink, moc
     old_config = sink.compose_config(RAW_SINK)
     switch_source(710102, timezone.now())
     declare_cluster(sink, 710102)
-    prepare_clustering_stores(sink)
+    switched_configs = prepare_clustering_stores(sink)
     assert sink.result["result_table"] == old_result["result_table"]
-    assert sink.result["es_binding"] != old_result["es_binding"]
-    assert sink.pattern_store["es_binding"] != old_pattern["es_binding"]
+    assert sink.result["es_binding"] == old_result["es_binding"]
+    assert sink.pattern_store["es_binding"] == old_pattern["es_binding"]
+    assert switched_configs[1]["spec"]["storage"]["name"] == "pattern-test-710102"
+    assert switched_configs[3]["spec"]["storage"]["name"] == "pattern-test-710102"
+    assert (
+        models.ESStorageBindingConfig.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id,
+            namespace=sink.namespace,
+            table_id=CLUSTERED_TARGET["table_id"],
+        ).count()
+        == 1
+    )
     merged = models.DataLink.merge_component_config(old_config, sink.compose_config(RAW_SINK))
     assert merged["spec"]["clustering"]["result"] == bkbase_refs(sink.result)
 
@@ -389,24 +399,82 @@ def test_switch_storage_keeps_fixed_name_and_all_history(log_datalink):
     first = prepare_clustering_stores(sink)
     storage = pattern_storage(sink)
     original_cluster = storage.storage_cluster_id
+    expected_binding_name = f"bklog_index_set_{BINDING['index_id']}_pattern"
+    assert first[1]["metadata"]["name"] == expected_binding_name
     second_time = timezone.now()
     switch_source(710102, second_time)
     declare_cluster(sink, 710102)
     second = prepare_clustering_stores(sink)
     assert second[0] == first[0]
     assert second[1]["metadata"]["annotations"] == first[1]["metadata"]["annotations"]
-    assert second[1]["metadata"]["name"] != first[1]["metadata"]["name"]
+    assert second[1]["metadata"]["name"] == first[1]["metadata"]["name"] == expected_binding_name
     assert second[1]["spec"]["storage"]["name"] == "pattern-test-710102"
+    assert (
+        models.ESStorageBindingConfig.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id,
+            namespace=sink.namespace,
+            table_id=storage.table_id,
+        ).count()
+        == 1
+    )
     prepare_clustering_stores(sink)
     third_time = second_time + datetime.timedelta(seconds=30)
     switch_source(original_cluster, third_time)
     declare_cluster(sink, original_cluster)
-    prepare_clustering_stores(sink)
+    third = prepare_clustering_stores(sink)
+    assert third[1]["metadata"]["name"] == expected_binding_name
     records = list(models.StorageClusterRecord.objects.filter(table_id=storage.table_id).order_by("enable_time"))
     assert [r.cluster_id for r in records] == [original_cluster, 710102, original_cluster]
     assert [r.is_current for r in records] == [False, False, True]
     assert all(not r.is_deleted for r in records)
     assert records[1].enable_time == second_time
+
+
+@pytest.mark.parametrize("with_declared_ref", [True, False], ids=["from_target_ref", "from_existing_db_binding"])
+def test_switch_storage_preserves_legacy_cluster_suffixed_binding_name(log_datalink, with_declared_ref):
+    sink = create_clustering_sink(result={"mode": "append"})
+    prepare_clustering_stores(sink)
+    pattern_name = f"bklog_index_set_{BINDING['index_id']}_pattern"
+    clustered_name = f"bklog_index_set_{BINDING['index_id']}_clustered"
+    legacy_pattern_binding = f"{pattern_name}_710101"
+    legacy_clustered_binding = f"{clustered_name}_710101"
+
+    models.ESStorageBindingConfig.objects.filter(name=pattern_name).update(name=legacy_pattern_binding)
+    models.ESStorageBindingConfig.objects.filter(name=clustered_name).update(name=legacy_clustered_binding)
+    if with_declared_ref:
+        sink.pattern_store["es_binding"]["name"] = legacy_pattern_binding
+        sink.result["es_binding"]["name"] = legacy_clustered_binding
+    else:
+        sink.pattern_store.pop("es_binding", None)
+        sink.result.pop("es_binding", None)
+    sink.save(update_fields=["pattern_store", "result"])
+
+    switch_source(710102, timezone.now())
+    declare_cluster(sink, 710102)
+    configs = prepare_clustering_stores(sink)
+
+    assert configs[1]["metadata"]["name"] == legacy_pattern_binding
+    assert configs[1]["spec"]["storage"]["name"] == "pattern-test-710102"
+    assert sink.pattern_store["es_binding"]["name"] == legacy_pattern_binding
+    assert configs[3]["metadata"]["name"] == legacy_clustered_binding
+    assert configs[3]["spec"]["storage"]["name"] == "pattern-test-710102"
+    assert sink.result["es_binding"]["name"] == legacy_clustered_binding
+    assert (
+        models.ESStorageBindingConfig.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id,
+            namespace=sink.namespace,
+            data_link_name=pattern_name,
+        ).count()
+        == 1
+    )
+    assert (
+        models.ESStorageBindingConfig.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id,
+            namespace=sink.namespace,
+            data_link_name=clustered_name,
+        ).count()
+        == 1
+    )
 
 
 @pytest.mark.parametrize("multi_tenant, expected_biz", [(False, 91), (True, 17)])

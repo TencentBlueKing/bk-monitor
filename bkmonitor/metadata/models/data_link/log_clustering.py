@@ -93,6 +93,30 @@ def prepare_clustering_stores(sink):
     return configs
 
 
+def _resolve_es_binding_name(tenant, namespace, name, table_id, target):
+    """解析聚类表的 ESStorageBinding 名称：优先沿用既有绑定名，新建使用固定名。
+
+    BKBase 会校验聚类任务关联的 ES Binding 身份，切换 ES 集群时必须原地更新同一 Binding 的
+    storage 配置而非按 cluster_id 换名；同时兼容存量已建成的 ``{name}_{cluster_id}`` 绑定名。
+    """
+    from metadata import models
+
+    declared_name = (target.get("es_binding") or {}).get("name")
+    if declared_name and (declared_name == name or declared_name.startswith(f"{name}_")):
+        return declared_name
+    existing_binding = (
+        models.ESStorageBindingConfig.objects.filter(
+            bk_tenant_id=tenant,
+            namespace=namespace,
+            data_link_name=name,
+            table_id=table_id,
+        )
+        .order_by("id")
+        .first()
+    )
+    return existing_binding.name if existing_binding is not None else name
+
+
 def _prepare_store(sink, suffix, fields, target, *, es_config=None):
     """按调用方声明的 table_id 与 ES 集群登记聚类结果或 Pattern 表，保留和轮转设置沿用源日志。
 
@@ -214,10 +238,11 @@ def _prepare_store(sink, suffix, fields, target, *, es_config=None):
                 for index, (field, kind) in enumerate(fields.items())
             ]
         )
+        binding_name = _resolve_es_binding_name(tenant, sink.namespace, name, table_id, target)
         binding, _ = models.ESStorageBindingConfig.objects.update_or_create(
             bk_tenant_id=tenant,
             namespace=sink.namespace,
-            name=f"{name}_{cluster.cluster_id}",
+            name=binding_name,
             defaults={
                 "data_link_name": name,
                 "bk_biz_id": sink.bk_biz_id,
