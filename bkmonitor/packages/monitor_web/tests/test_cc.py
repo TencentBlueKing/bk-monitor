@@ -365,6 +365,29 @@ class TestGetAgentStatus:
         assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.ON}
         host_details.assert_not_called()
 
+    def test_get_agent_status_skips_target_pushdown_when_hosts_exceed_cap(self, mocker, settings):
+        from monitor_web.cc.resources import cmdb as cmdb_resource
+
+        settings.IPV6_SUPPORT_BIZ_LIST = []
+        mocker.patch.object(cmdb_resource, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 12.0, "bk_host_id": str(HOSTS[0].bk_host_id)},
+            {"_result_": 20.0, "bk_host_id": str(HOSTS[2].bk_host_id)},
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details", return_value=[])
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:2], check_nodeman=False)
+
+        data_source = unify_query.call_args.kwargs["data_sources"][0]
+        assert data_source.to_unify_query_config()[0]["conditions"] == {"field_list": [], "condition_list": []}
+        assert result == {
+            HOSTS[0].bk_host_id: AGENT_STATUS.ON,
+            HOSTS[1].bk_host_id: AGENT_STATUS.NO_DATA,
+        }
+        host_details.assert_not_called()
+
     @mock.patch(
         "core.drf_resource.api.gse.get_agent_status",
         return_value={

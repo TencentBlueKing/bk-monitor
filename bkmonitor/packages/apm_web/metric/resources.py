@@ -3123,7 +3123,12 @@ class HostInstanceDetailListResource(Resource):
                 check_nodeman=False,
             )
         except Exception as exc:
-            logger.warning("HostInstanceDetailListResource.add_status failed, bk_biz_id=%s, error=%s", bk_biz_id, exc)
+            logger.warning(
+                "HostInstanceDetailListResource.add_status failed, bk_biz_id=%s, error=%s",
+                bk_biz_id,
+                exc,
+                exc_info=True,
+            )
             return
         # 根据 status 字段
         for k in hosts:

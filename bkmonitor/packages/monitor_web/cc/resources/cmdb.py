@@ -49,7 +49,15 @@ def _build_host_target_filter(bk_biz_id: int, hosts: list[Host], push_host_targe
     返回空 target，避免把大量 host 编进 statement。
     hosts 仍由调用方用于身份映射和白名单，不能靠传空 hosts 来跳过 target。
     """
-    if not push_host_target or not hosts or len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
+    if not push_host_target or not hosts:
+        return {}
+    if len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
+        logger.info(
+            "skip host target pushdown: bk_biz_id=%s, host_count=%s > %s",
+            bk_biz_id,
+            len(hosts),
+            MAX_PUSH_HOST_TARGET_COUNT,
+        )
         return {}
     if is_ipv6_biz(bk_biz_id):
         return {"targets": [{"bk_host_id": sorted(str(host.bk_host_id) for host in hosts)}]}

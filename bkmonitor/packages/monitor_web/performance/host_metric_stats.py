@@ -102,6 +102,69 @@ def _query_business_abnormal_ids(bk_biz_id, category, query_end):
     return values, abnormal_ids, None
 
 
+def _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts, query_end):
+    """无主机白名单下推的单指标 instant 查询，在 Python 端按 hosts 精确过滤与判歧义。
+
+    用于大节点/大业务在业务级存在范围外无 bk_host_id 历史序列或重复序列时的兜底：
+    既避免向 UQ 双份线性下推全量主机条件，又避免范围外脏序列导致节点卡片误判为未知。
+    """
+    table, field = HOST_STATS_METRICS[category]
+    data_source_class = load_data_source(DataSourceLabel.BK_MONITOR_COLLECTOR, DataTypeLabel.TIME_SERIES)
+    data_source = data_source_class(
+        bk_biz_id=bk_biz_id,
+        interval=180,
+        table=table,
+        metrics=[{"field": field, "method": "MAX", "alias": "a"}],
+        group_by=["bk_host_id", "bk_target_ip", "bk_target_cloud_id"],
+        filter_dict={},
+    )
+    query = UnifyQuery(data_sources=[data_source], bk_biz_id=bk_biz_id, expression="a")
+    records = query.query_data(start_time=(query_end - 180) * 1000, end_time=query_end * 1000, instant=True)
+    unknown = {"category": category, "value": None, "complete": False}
+    if query.is_partial:
+        return {**unknown, "reason": "partial"}
+
+    target_ids = {str(host["bk_host_id"]) for host in hosts}
+    target_ips = {(host.get("bk_host_innerip") or "", str(int(host.get("bk_cloud_id") or 0))) for host in hosts}
+    has_dup_ip = any(host.get("has_duplicate_ip") for host in hosts)
+
+    id_seen: set[str] = set()
+    ip_seen: set[tuple[str, str]] = set()
+    has_duplicate = False
+    abnormal_count = 0
+
+    for record in records:
+        val = record.get("_result_")
+        if val is None or not isinstance(val, int | float):
+            continue
+        raw_id = str(record.get("bk_host_id") or "")
+        if raw_id:
+            if raw_id not in target_ids:
+                continue
+            if raw_id in id_seen:
+                has_duplicate = True
+            else:
+                id_seen.add(raw_id)
+            if math.isfinite(val) and val >= 79.995:
+                abnormal_count += 1
+        else:
+            raw_ip = str(record.get("bk_target_ip") or "")
+            raw_cloud = str(record.get("bk_target_cloud_id") or "") or "0"
+            ip_key = (raw_ip, raw_cloud)
+            if ip_key not in target_ips:
+                continue
+            if ip_key in ip_seen:
+                has_duplicate = True
+            else:
+                ip_seen.add(ip_key)
+            if math.isfinite(val) and val >= 79.995:
+                abnormal_count += 1
+
+    if has_duplicate or (id_seen and ip_seen) or (ip_seen and has_dup_ip):
+        return {**unknown, "reason": "ambiguous_identity"}
+    return {"category": category, "value": abnormal_count, "complete": True}
+
+
 def query_host_metric_stats(bk_biz_id, category, hosts, start_time=None, end_time=None):
     if not hosts:
         return {"category": category, "value": 0, "complete": True}
@@ -109,12 +172,13 @@ def query_host_metric_stats(bk_biz_id, category, hosts, start_time=None, end_tim
     unknown = {"category": category, "value": None, "complete": False}
     if len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
         # 大集群/大模块避免在单条 UQ 中双份线性下推全量 bk_host_id + bk_target_ip，
-        # 改走业务级无下推异常 ID 查询，再与当前节点主机集求交。
+        # 优先走业务级无下推异常 ID 查询并与当前节点主机集求交；
+        # 若业务存在范围外历史无 ID 或重复序列，则回退无下推单指标查询在 Python 端按节点白名单精确收口。
         values, abnormal_ids, error_response = _query_business_abnormal_ids(bk_biz_id, category, query_end)
         if error_response is not None:
             return error_response
         if values["ip_count"] or values["duplicates"]:
-            return {**unknown, "reason": "ambiguous_identity"}
+            return _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts, query_end)
         if len(abnormal_ids) != values["value"] or values["id_count"] < values["value"]:
             return {**unknown, "reason": "invalid_result"}
         target_host_ids = {str(host["bk_host_id"]) for host in hosts}
@@ -152,11 +216,11 @@ def query_business_host_metric_stats(bk_biz_id, category, start_time=None, end_t
     if error_response is not None:
         return error_response
     if values["ip_count"] or values["duplicates"]:
-        # 范围外的 IP/重复身份也可能触发标志。仅在主机规模处于下推阈值内时回退白名单校验，
-        # 避免大业务回退时把全量主机双份下推给 UQ。
+        # 范围外的 IP/重复身份也可能触发标志。小业务复用原白名单下推路径，
+        # 大业务走无下推单指标查询在 Python 端按 CMDB 主机集精确收口，避免双份全量下推。
         hosts = api.cmdb.get_host_identities(bk_biz_id=bk_biz_id)
         if len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
-            return {**unknown, "reason": "ambiguous_identity"}
+            return _query_scoped_host_metric_stats_without_pushdown(bk_biz_id, category, hosts, query_end)
         return query_host_metric_stats(bk_biz_id, category, hosts, query_end - 180, query_end)
     if len(abnormal_ids) != values["value"] or values["id_count"] < values["value"]:
         return {**unknown, "reason": "invalid_result"}
