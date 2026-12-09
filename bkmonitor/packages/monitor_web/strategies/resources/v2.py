@@ -63,7 +63,12 @@ from bkmonitor.strategy.new_strategy import (
 )
 from bkmonitor.strategy.partial_update import StrategyConfigPatch, StrategyConfigPatchSerializer, StrategyConfigUpdater
 from bkmonitor.utils.cache import CacheType
-from bkmonitor.utils.metric_id import build_metric_id_filter_queries
+from bkmonitor.utils.metric_id import (
+    DEFAULT_RESULT_TABLE_DATA_SOURCES,
+    build_default_result_table_id,
+    build_metric_id_default_table_query,
+    build_metric_id_filter_queries,
+)
 from bkmonitor.utils.request import get_request_tenant_id, get_request_username, get_source_app
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.time_format import duration_string, parse_duration
@@ -1572,6 +1577,174 @@ class GetMetricListV2Resource(Resource):
         return metrics.none()
 
     @classmethod
+    def _supports_default_table_fallback(cls, params: dict | None) -> bool:
+        """判断当前请求范围是否可能命中缓存折叠为 <db>.__default__ 的时序表。"""
+        if not params:
+            return True
+
+        data_type_label = params.get("data_type_label")
+        if data_type_label and data_type_label not in (DataTypeLabel.TIME_SERIES, "grafana"):
+            return False
+
+        data_source_label = params.get("data_source_label")
+        if data_source_label and not set(data_source_label).intersection(DEFAULT_RESULT_TABLE_DATA_SOURCES):
+            return False
+
+        data_source = params.get("data_source")
+        if data_source and not any(
+            ds in DEFAULT_RESULT_TABLE_DATA_SOURCES and dt == DataTypeLabel.TIME_SERIES for ds, dt in data_source
+        ):
+            return False
+
+        return True
+
+    @classmethod
+    def filter_by_direct_fields(cls, metrics: QuerySet, filter_dict: dict, params: dict | None = None) -> QuerySet:
+        """
+        按直接过滤字段查询指标；当 result_table_id 精确未命中时，按缓存折叠规则对称回查 <db>.__default__。
+
+        注：精确查询有任意命中时直接返回，不做多表混查补齐，保证真实分表查询语义不变。
+        """
+        search_fields = [
+            "result_table_id",
+            "result_table_name",
+            "data_label",
+            "metric_field",
+            "metric_field_name",
+            "related_id",
+            "related_name",
+        ]
+
+        direct_filters = {}
+        for field in search_fields:
+            values = filter_dict.get(field)
+            if field == "data_label" and values:
+                # 过滤为空的data_label条件
+                values = [label for label in values if label]
+            if values:
+                direct_filters[f"{field}__in"] = values
+
+        filtered_metrics = metrics.filter(**direct_filters)
+
+        result_table_ids = filter_dict.get("result_table_id")
+        if not result_table_ids or not cls._supports_default_table_fallback(params):
+            return filtered_metrics
+
+        # 先在内存中筛选可回退的 <db>.<measurement>，避免对已是 __default__ 或单段表多发一次 exists()
+        fallback_table_ids = list(
+            dict.fromkeys(
+                default_table_id
+                for table_id in result_table_ids
+                if (default_table_id := build_default_result_table_id(table_id))
+            )
+        )
+        if not fallback_table_ids or filtered_metrics.exists():
+            return filtered_metrics
+
+        # 与缓存折叠范围对称：仅回查监控采集与自定义上报的时序指标默认表
+        fallback_filters = {
+            **direct_filters,
+            "result_table_id__in": fallback_table_ids,
+            "data_source_label__in": list(DEFAULT_RESULT_TABLE_DATA_SOURCES),
+            "data_type_label": DataTypeLabel.TIME_SERIES,
+        }
+        fallback_metrics = metrics.filter(**fallback_filters)
+        if fallback_metrics.exists():
+            return fallback_metrics
+
+        if "data_label__in" in fallback_filters:
+            # 缓存行上的 data_label 可能为空串；仅在带 data_label 的 __default__ 回查为空时，
+            # 补查同一 __default__ 表上 data_label 为空的记录，避免跨表或跨不同非空 data_label 串表。
+            empty_data_label_filters = {k: v for k, v in fallback_filters.items() if k != "data_label__in"}
+            empty_data_label_filters["data_label"] = ""
+            fallback_metrics = metrics.filter(**empty_data_label_filters)
+            if fallback_metrics.exists():
+                return fallback_metrics
+
+        return filtered_metrics
+
+    @classmethod
+    def filter_by_metric_ids(cls, metrics: QuerySet, filter_dict: dict) -> QuerySet:
+        """
+        按 metric_id 查询指标；精确未命中的时序 metric_id 按缓存折叠规则对称回查 <db>.__default__。
+        """
+        metric_ids = list(dict.fromkeys(filter_dict.get("metric_id") or []))
+        parsed_entries: list[tuple[dict, Q | None]] = []
+        exact_queries: list[Q] = []
+        for metric_id in metric_ids:
+            metric: dict = parse_metric_id(metric_id)
+            if not metric:
+                continue
+            fallback_query = build_metric_id_default_table_query(metric)
+            parsed_entries.append((metric, fallback_query))
+            exact_queries.extend(build_metric_id_filter_queries(metric))
+
+        if not exact_queries:
+            return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+        exact_metrics = metrics.filter(reduce(lambda x, y: x | y, exact_queries))
+        has_fallback_candidate = any(fallback_query is not None for _, fallback_query in parsed_entries)
+        if not has_fallback_candidate:
+            if exact_metrics.exists():
+                return exact_metrics
+            return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+        if len(parsed_entries) == 1:
+            if exact_metrics.exists():
+                return exact_metrics
+            fallback_query = parsed_entries[0][1]
+            if fallback_query is not None:
+                fallback_metrics = metrics.filter(fallback_query)
+                if fallback_metrics.exists():
+                    return fallback_metrics
+            return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+        # 批量 metric_id 且存在可回退项：仅对精确查未命中的项补查 <db>.__default__，
+        # 避免已精确命中的真表再额外命中默认表
+        matched_rows = list(
+            exact_metrics.values_list(
+                "data_source_label", "data_type_label", "result_table_id", "data_label", "metric_field"
+            )
+        )
+        matched_exact_keys = {(ds, dt, rt, mf) for ds, dt, rt, _dl, mf in matched_rows}
+        matched_data_label_keys = {(ds, dt, dl, mf) for ds, dt, _rt, dl, mf in matched_rows if dl}
+
+        fallback_queries: list[Q] = []
+        seen_fallback_keys: set[tuple[str | None, str | None, str | None]] = set()
+        for metric, fallback_query in parsed_entries:
+            if fallback_query is None:
+                continue
+            key = (
+                metric.get("data_source_label"),
+                metric.get("data_type_label"),
+                metric.get("result_table_id"),
+                metric.get("metric_field"),
+            )
+            if key in matched_exact_keys or key in matched_data_label_keys:
+                continue
+            dedup_key = (
+                metric.get("data_source_label"),
+                build_default_result_table_id(metric.get("result_table_id", "")),
+                metric.get("metric_field"),
+            )
+            if dedup_key in seen_fallback_keys:
+                continue
+            seen_fallback_keys.add(dedup_key)
+            fallback_queries.append(fallback_query)
+
+        if matched_rows:
+            if fallback_queries:
+                return metrics.filter(reduce(lambda x, y: x | y, exact_queries + fallback_queries))
+            return exact_metrics
+
+        if fallback_queries:
+            fallback_metrics = metrics.filter(reduce(lambda x, y: x | y, fallback_queries))
+            if fallback_metrics.exists():
+                return fallback_metrics
+
+        return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+    @classmethod
     def filter_by_conditions(cls, metrics: QuerySet, params: dict) -> QuerySet:
         """
         按查询条件过滤指标
@@ -1586,24 +1759,8 @@ class GetMetricListV2Resource(Resource):
                 value = [value]
             filter_dict[key].extend(value)
 
-        search_fields = [
-            "result_table_id",
-            "result_table_name",
-            "data_label",
-            "metric_field",
-            "metric_field_name",
-            "related_id",
-            "related_name",
-        ]
-
-        # 过滤为空的data_label条件
-        if "data_label" in filter_dict:
-            filter_dict["data_label"] = [label for label in filter_dict["data_label"] if label]
-
-        # 直接过滤字段
-        metrics = metrics.filter(
-            **{f"{field}__in": filter_dict[field] for field in search_fields if filter_dict[field]}
-        )
+        # 直接过滤字段（result_table_id 精确未命中时对称回查 <db>.__default__）
+        metrics = cls.filter_by_direct_fields(metrics, filter_dict, params)
 
         # 过滤告警名称
         if filter_dict["alert_name"]:
@@ -1627,17 +1784,7 @@ class GetMetricListV2Resource(Resource):
 
         # 支持metric_id查询
         if filter_dict["metric_id"]:
-            queries: list[Q] = []
-            for metric_id in filter_dict["metric_id"]:
-                metric: dict = parse_metric_id(metric_id)
-                queries.extend(build_metric_id_filter_queries(metric))
-
-            found_metric = False
-            if queries:
-                metric_filter = metrics.filter(reduce(lambda x, y: x | y, queries))
-                found_metric = metric_filter.exists()
-
-            metrics = metric_filter if found_metric else cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+            metrics = cls.filter_by_metric_ids(metrics, filter_dict)
         # 模糊搜索
         if filter_dict["query"]:
             # 尝试解析指标ID格式的query字符串
@@ -2105,11 +2252,11 @@ class GetMetricListV2Resource(Resource):
                 Q(data_type_label=DataTypeLabel.ALERT) | Q(data_source_label=DataSourceLabel.BK_FTA)
             )
 
+        # 先按指标数据类型过滤，避免非目标类型的同名表影响条件过滤中的 __default__ 回退判断
+        metrics = self.data_type_filter(metrics, params)
+
         # 按查询条件过滤指标
         metrics = self.filter_by_conditions(metrics, params)
-
-        # 区分指标/事件/日志关键字选择器或Grafana选择器
-        metrics = self.data_type_filter(metrics, params)
 
         # 按标签过滤
         tag_metrics = self.tag_filter(metrics, params)
