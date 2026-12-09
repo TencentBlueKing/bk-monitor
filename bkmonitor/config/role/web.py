@@ -478,16 +478,6 @@ AUTHENTICATION_BACKENDS = (
 
 INGESTER_HOST = os.getenv("BKAPP_INGESTER_HOST", "http://ingester.bkfta.service.consul")
 
-# 跨站请求继续使用部署中已声明的可信站点。
-CORS_ALLOW_ALL_ORIGINS = False
-CORS_ALLOWED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", "")).split(
-        "|"
-    )
-    if origin.strip()
-]
-
 CSRF_USE_SESSIONS = True
 
 # 设置最大请求大小

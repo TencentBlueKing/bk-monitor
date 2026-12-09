@@ -14,9 +14,10 @@ import importlib
 import json
 import ntpath
 import os
+import re
 import sys
 import warnings
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bkcrypto import constants
 from bkcrypto.symmetric.options import AESSymmetricOptions, SM4SymmetricOptions
@@ -100,13 +101,8 @@ MIDDLEWARE += ()  # noqa
 # 跨域配置
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOWED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", "")).split(
-        "|"
-    )
-    if origin.strip()
-]
+CORS_ALLOWED_ORIGINS = []
+CORS_ALLOWED_ORIGIN_REGEXES = []
 
 # 默认数据库AUTO字段类型
 DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
@@ -1437,6 +1433,63 @@ BK_CI_URL = os.getenv("BK_CI_URL") or os.getenv("BKAPP_BK_CI_URL", "")
 BKCI_APP_CODE = os.getenv("BKCI_APP_CODE")
 BKCI_APP_SECRET = os.getenv("BKCI_APP_SECRET")
 BK_MONITOR_HOST = os.getenv("BK_MONITOR_HOST", "{}/o/bk_monitorv3/".format(BK_PAAS_HOST.rstrip("/")))
+
+
+def build_cors_origin_settings(*candidate_sources: str) -> tuple[list[str], list[str]]:
+    """Build normalized exact origins and anchored wildcard regexes for django-cors-headers."""
+    origins: list[str] = []
+    origin_regexes: list[str] = []
+    seen_origins: set[str] = set()
+    seen_regexes: set[str] = set()
+
+    for source in candidate_sources:
+        if not source:
+            continue
+        for raw_item in str(source).split("|"):
+            candidate = raw_item.strip()
+            if not candidate:
+                continue
+            parsed = urlsplit(candidate)
+            scheme = parsed.scheme.lower()
+            netloc = parsed.netloc.strip()
+            if scheme not in ("http", "https") or not netloc:
+                continue
+            if "@" in netloc or parsed.username is not None or parsed.password is not None:
+                continue
+            try:
+                port = parsed.port
+            except ValueError:
+                continue
+
+            if "*" in netloc:
+                host = (parsed.hostname or "").lower()
+                if not host.startswith("*."):
+                    continue
+                suffix = host[2:]
+                if not suffix or "*" in suffix or "." not in suffix or suffix.startswith(".") or suffix.endswith("."):
+                    continue
+                port_part = f":{port}" if port is not None else ""
+                pattern = rf"^{re.escape(scheme)}://(?:[^/.]+\.)+{re.escape(suffix)}{port_part}$"
+                if pattern not in seen_regexes:
+                    seen_regexes.add(pattern)
+                    origin_regexes.append(pattern)
+                continue
+
+            origin = f"{scheme}://{netloc}"
+            if origin not in seen_origins:
+                seen_origins.add(origin)
+                origins.append(origin)
+
+    return origins, origin_regexes
+
+
+CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGIN_REGEXES = build_cors_origin_settings(
+    BK_PAAS_HOST,
+    BK_MONITOR_HOST,
+    BKLOGSEARCH_HOST,
+    os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", ""),
+    os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", ""),
+)
 ACTION_DETAIL_URL = f"{BK_MONITOR_HOST}?bizId={{bk_biz_id}}#/event-center/action-detail/{{action_id}}"
 EVENT_CENTER_URL = urljoin(
     BK_MONITOR_HOST,

@@ -1,3 +1,4 @@
+import re
 from base64 import b64encode
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -120,3 +121,31 @@ def test_explicitly_token_authenticated_webhooks_keep_their_csrf_exemption(callb
 def test_default_cors_disables_wildcard_origins():
     assert default_config.CORS_ALLOW_ALL_ORIGINS is False
     assert isinstance(default_config.CORS_ALLOWED_ORIGINS, list)
+    assert isinstance(default_config.CORS_ALLOWED_ORIGIN_REGEXES, list)
+
+
+def test_build_cors_origin_settings_appends_and_normalizes():
+    origins, regexes = default_config.build_cors_origin_settings(
+        "https://paas.example.com/o/bk_paas/",
+        "https://monitor.example.com/o/bk_monitorv3/?bizId=2",
+        "https://bklog.example.com/",
+        "https://paas.example.com|https://*.example.com|https://*.example.com:8443",
+        "https://grafana.example.com/d/1|*|https://*|https://*.com|ftp://ftp.example.com|https://user:pwd@bad.example.com",
+    )
+
+    assert origins == [
+        "https://paas.example.com",
+        "https://monitor.example.com",
+        "https://bklog.example.com",
+        "https://grafana.example.com",
+    ]
+    assert len(regexes) == 2
+
+    wildcard_pattern, port_pattern = (re.compile(pattern) for pattern in regexes)
+    assert wildcard_pattern.match("https://sub.example.com")
+    assert wildcard_pattern.match("https://a.b.example.com")
+    assert not wildcard_pattern.match("https://evil-example.com")
+    assert not wildcard_pattern.match("https://example.com.evil.com")
+    assert not wildcard_pattern.match("http://sub.example.com")
+    assert port_pattern.match("https://sub.example.com:8443")
+    assert not port_pattern.match("https://sub.example.com")
