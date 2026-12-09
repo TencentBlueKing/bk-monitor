@@ -90,9 +90,8 @@ export default class SharePage extends tsc<object> {
       // trace 处理
       const host = has_permission ? location.origin + location.pathname : data.weWebData.host;
       const path = !has_permission && process.env.NODE_ENV === 'production' ? `${location.pathname}trace/` : '';
-      if (data.name === ALARM_CENTER_DETAIL_ROUTE_NAME && data.params?.alarmId) {
-        // 告警详情：历史分享的 path 存的是路由模板（/trace/alarm-center/detail/:alarmId），
-        // 统一按命名路由 + params 还原实际路径，兼容新旧分享数据
+      if (data.name === 'host' || (data.name === ALARM_CENTER_DETAIL_ROUTE_NAME && data.params?.alarmId)) {
+        // 主机和告警详情的分享记录可能保存路由模板，按命名路由还原实际路径。
         const { route } = this.$router.resolve({
           name: data.name,
           params: data.params,
