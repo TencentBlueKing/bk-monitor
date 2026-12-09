@@ -143,10 +143,20 @@ class ExplorerHandler:
     @staticmethod
     def get_success_step(query_result):
         step_result = FileServer.get_step_instance(query_result)
-        ip_status = step_result["status"]
-        if ip_status == constants.JOB_SUCCESS_STATUS:
+        step_status = step_result["status"]
+        if step_status == constants.JOB_SUCCESS_STATUS:
             return step_result
-        raise exceptions.ExplorerException(_("文件预览异常({})".format(",".join(ip_status))))
+        ip_statuses = []
+        for ip_result in step_result.get("step_ip_result_list") or []:
+            host = ip_result.get("ip") or ip_result.get("bk_host_id") or ""
+            status = ip_result.get("status")
+            error_code = ip_result.get("error_code")
+            item = f"{host}:{status}" if host else str(status)
+            if error_code:
+                item = f"{item}(error_code={error_code})"
+            ip_statuses.append(item)
+        detail = ",".join(ip_statuses) if ip_statuses else str(step_status)
+        raise exceptions.ExplorerException(_("文件预览异常({})").format(detail))
 
     @staticmethod
     def get_all_host_logs(ip_list, job_instance_id, step_instance_id, bk_biz_id, operator=None):
