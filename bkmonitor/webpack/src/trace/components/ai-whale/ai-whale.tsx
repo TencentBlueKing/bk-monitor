@@ -28,6 +28,8 @@ import {
   type PropType,
   computed,
   defineComponent,
+  nextTick,
+  onBeforeUnmount,
   onMounted,
   provide,
   shallowRef,
@@ -53,10 +55,13 @@ import {
   AiSelection,
   CHAT_Z_INDEX,
   ChatContainer,
+  EditIcon,
   MessageRender,
   MessageStatus,
+  RebuildIcon,
 } from '@blueking/chat-x';
-import { Message as BkMessage, Input, Popover } from 'bkui-vue';
+import { Message as BkMessage, Input, Loading, Popover } from 'bkui-vue';
+import { Close as CloseLineIcon, Done as DoneIcon } from 'bkui-vue/lib/icon';
 import { getTimezone } from 'monitor-common/utils/timezone';
 import {
   type AIBluekingShortcut,
@@ -75,6 +80,7 @@ import { createWhaleGenerativeUI } from './generative-ui/runtime';
 import {
   AsideIcon,
   CloseIcon,
+  CompressIcon,
   FloatModeIcon,
   FullScreenModeIcon,
   HistoryIcon,
@@ -82,6 +88,7 @@ import {
   MoreIcon,
   NewChatIcon,
   ResizeHintIcon,
+  RestoreSizeIcon,
   SidebarModeIcon,
 } from './icons';
 import Nimbus from './nimbus';
@@ -109,9 +116,22 @@ type WindowMode = 'float' | 'fullScreen' | 'sidebar';
 
 const CITE_SHORTCUT_ID = 'ai-whale-cite';
 const RESIZE_EDGES: ResizeEdge[] = ['left', 'right', 'bottom', 'bottom-left', 'bottom-right'];
-/** 对话侧栏（文件产物等）展开时的宽度，与 ai-blueking 一致 */
-const ASIDE_WIDTH = 560;
-const ASIDE_RESIZE_PROPS = { initialDivide: ASIDE_WIDTH, min: 400 };
+/** 对话侧栏（文件产物等）的默认宽度与最小宽度，与 ai-blueking 一致 */
+const ASIDE_RESIZE_PROPS = { initialDivide: 560, min: 400 };
+/** 提示浮层挂在 body 上，需要盖在小鲸窗口之上 */
+const TOOLTIP_Z_INDEX = CHAT_Z_INDEX + 1;
+/** 历史面板与图标之间的间距，与 ai-blueking 一致 */
+const HISTORY_OFFSET = 8;
+
+/** 与 ai-blueking 的 v-bk-tooltips 外观一致的深色提示 */
+const tooltip = (content: string, options: Record<string, unknown> = {}) => ({
+  content,
+  theme: 'ai-whale-tooltip',
+  zIndex: TOOLTIP_Z_INDEX,
+  // 内容为空时不弹出
+  onShow: (instance: { props: { content: unknown } }) => Boolean(instance.props.content),
+  ...options,
+});
 /** 当前后端没有分享和分叉接口 */
 const HIDDEN_AGENT_TOOLS = [
   { hidden: true, id: 'share' },
@@ -178,9 +198,14 @@ export default defineComponent({
     const asideCollapsed = shallowRef(true);
     const modeMenuVisible = shallowRef(false);
     const moreMenuVisible = shallowRef(false);
-    const editingTitle = shallowRef(false);
-    const titleDraft = shallowRef('');
+    const moreMenuRef = shallowRef<{ hide: () => void }>();
+    const renameVisible = shallowRef(false);
+    const renameDraft = shallowRef('');
+    const renameInputRef = shallowRef<{ $el?: HTMLElement }>();
     const autoRenaming = shallowRef(false);
+    const creatingChat = shallowRef(false);
+    /** 历史面板位置：右边缘与历史图标对齐，显示在图标下方 */
+    const historyPosition = shallowRef({ right: 0, top: 0 });
     /** 告警详情注册的侧边栏位置，有它时模式菜单才出现「侧边栏」 */
     const sidebar = shallowRef<null | { target: AiWhaleSidebarTarget; token: symbol }>(null);
     // 浮层挂到 body，避免被窗口裁剪
@@ -237,7 +262,7 @@ export default defineComponent({
     const close = () => {
       releaseStaleDock();
       historyVisible.value = false;
-      editingTitle.value = false;
+      renameVisible.value = false;
       if (dock.value) exitDock(false);
       else visible.value = false;
     };
@@ -313,10 +338,48 @@ export default defineComponent({
       chat.switchSession(sessionCode);
     };
 
-    const handleNewChat = () => {
+    const hasSessionContents = computed(() => Boolean(chat.currentSessionCode.value && chat.messages.value.length));
+
+    /** 当前已是新会话或正在创建时不再新建 */
+    const handleNewChat = async () => {
+      if (creatingChat.value || !hasSessionContents.value) return;
       historyVisible.value = false;
-      chat.newChat();
+      creatingChat.value = true;
+      try {
+        await chat.newChat();
+      } finally {
+        creatingChat.value = false;
+      }
     };
+
+    const toggleHistory = (event: MouseEvent) => {
+      if (historyVisible.value) {
+        historyVisible.value = false;
+        return;
+      }
+      const trigger = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      const frameRect = windowRef.value?.getBoundingClientRect();
+      if (frameRect) {
+        historyPosition.value = {
+          right: Math.max(0, frameRect.right - trigger.right),
+          top: trigger.bottom - frameRect.top + HISTORY_OFFSET,
+        };
+      }
+      moreMenuRef.value?.hide();
+      historyVisible.value = true;
+    };
+
+    /** 点击历史面板、触发按钮和面板里的确认框、提示以外的地方时收起 */
+    const handleHistoryOutside = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target?.closest) return;
+      if (target.closest('.ai-whale-history, [data-history-trigger], [class*="pop-confirm"], .tippy-box')) return;
+      historyVisible.value = false;
+    };
+    watch(historyVisible, value => {
+      if (value) document.addEventListener('pointerdown', handleHistoryOutside, true);
+      else document.removeEventListener('pointerdown', handleHistoryOutside, true);
+    });
 
     const windowMode = computed<WindowMode>(() => {
       if (dock.value) return 'sidebar';
@@ -339,32 +402,68 @@ export default defineComponent({
       exitDock(true);
     };
 
+    /** 与 ai-blueking 一致：展开时侧栏随窗口加宽同时出现，收起时侧栏先消失再缩窄 */
     const setAsideCollapsed = (collapsed: boolean) => {
       if (asideCollapsed.value === collapsed) return;
-      asideCollapsed.value = collapsed;
-      if (collapsed) frame.collapseAside();
-      else frame.expandAside(ASIDE_WIDTH);
+      const apply = () => {
+        asideCollapsed.value = collapsed;
+      };
+      if (collapsed) frame.collapseAside(apply);
+      else frame.expandAside(apply);
     };
 
-    const hasSessionContents = computed(() => Boolean(chat.currentSessionCode.value && chat.messages.value.length));
+    /** 用户拖动侧栏分隔线时记住宽度 */
+    const handleAsideResize = (collapsed: boolean, width: number) => {
+      if (!collapsed) frame.setAsideWidth(width);
+    };
+
     const sessionTitle = computed(
       () => `${chat.agentName.value || t('AI 小鲸')}-${chat.currentSession.value?.sessionName || t('新会话')}`
     );
 
+    const cancelRename = () => {
+      renameVisible.value = false;
+      renameDraft.value = '';
+    };
+
+    /** 重命名浮层显示在标题下方，打开后聚焦并选中原名称 */
     const startRename = () => {
       if (!hasSessionContents.value) return;
-      titleDraft.value = chat.currentSession.value?.sessionName || '';
-      editingTitle.value = true;
+      moreMenuRef.value?.hide();
+      renameDraft.value = chat.currentSession.value?.sessionName || '';
+      renameVisible.value = true;
+      nextTick(() => {
+        const input = renameInputRef.value?.$el?.querySelector('input');
+        input?.focus();
+        input?.select();
+      });
     };
 
-    const submitRename = () => {
-      if (!editingTitle.value) return;
-      editingTitle.value = false;
+    const confirmRename = () => {
+      const name = renameDraft.value.trim();
       const session = chat.currentSession.value;
-      const name = titleDraft.value.trim();
-      if (session && name && name !== session.sessionName) chat.renameSession(session.sessionCode, name);
+      if (!name || !session) {
+        cancelRename();
+        return;
+      }
+      if (name !== session.sessionName) chat.renameSession(session.sessionCode, name);
+      cancelRename();
     };
 
+    const handleRenameOutside = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('.ai-whale-rename')) return;
+      cancelRename();
+    };
+    let renameListenTimer = 0;
+    watch(renameVisible, value => {
+      window.clearTimeout(renameListenTimer);
+      document.removeEventListener('click', handleRenameOutside);
+      // 推迟注册，避免打开浮层的这次点击把它关掉
+      if (value) renameListenTimer = window.setTimeout(() => document.addEventListener('click', handleRenameOutside), 100);
+    });
+
+    /** 自动命名期间菜单保持打开显示加载，完成后自动收起 */
     const autoRename = async () => {
       const sessionCode = chat.currentSessionCode.value;
       if (!hasSessionContents.value || autoRenaming.value || !sessionCode) return;
@@ -373,11 +472,18 @@ export default defineComponent({
         await chat.autoRenameSession(sessionCode);
       } finally {
         autoRenaming.value = false;
+        moreMenuRef.value?.hide();
       }
     };
 
-    watch(chat.currentSessionCode, () => {
-      editingTitle.value = false;
+    watch([chat.currentSessionCode, hasSessionContents], () => {
+      if (!hasSessionContents.value) cancelRename();
+    });
+
+    onBeforeUnmount(() => {
+      window.clearTimeout(renameListenTimer);
+      document.removeEventListener('click', handleRenameOutside);
+      document.removeEventListener('pointerdown', handleHistoryOutside, true);
     });
 
     const setEntryEnabled = (enabled: boolean) => {
@@ -424,30 +530,37 @@ export default defineComponent({
       asideCollapsed,
       autoRename,
       autoRenaming,
+      cancelRename,
       chat,
       close,
       commonTippyOptions,
+      confirmRename,
+      creatingChat,
       dock,
-      editingTitle,
       entryEnabled,
       frame,
       generativeUi,
+      handleAsideResize,
       handleNewChat,
       handleSelectSession,
       handleSelectionShortcut,
       hasSessionContents,
+      historyPosition,
       historyVisible,
       modeMenuVisible,
+      moreMenuRef,
       moreMenuVisible,
+      renameDraft,
+      renameInputRef,
+      renameVisible,
       rendered,
       sessionTitle,
       setAsideCollapsed,
       sidebarAvailable,
       startRename,
-      submitRename,
       switchMode,
-      titleDraft,
       toggle,
+      toggleHistory,
       windowMode,
       selectionShortcuts,
       selectionText,
@@ -463,181 +576,210 @@ export default defineComponent({
 
     const renderIconButton = (options: {
       active?: boolean;
+      dataAttrs?: Record<string, string>;
       disabled?: boolean;
       icon: FunctionalComponent;
-      label: string;
-      onClick?: () => void;
+      onClick?: (event: MouseEvent) => void;
+      tips?: string;
     }) => {
       const Icon = options.icon;
       return (
         <button
-          class={['ai-whale-header__button', { 'is-active': options.active }]}
-          aria-label={options.label}
-          disabled={options.disabled}
-          title={options.label}
+          class={['ai-whale-header__button', { 'is-active': options.active, 'is-disabled': options.disabled }]}
+          v-tippy={tooltip(options.tips || '')}
+          aria-disabled={options.disabled}
+          aria-label={options.tips}
           type='button'
-          onClick={options.onClick}
+          {...options.dataAttrs}
+          onClick={(event: MouseEvent) => {
+            if (!options.disabled) options.onClick?.(event);
+          }}
         >
           <Icon />
         </button>
       );
     };
 
-    /** 菜单浮层渲染在窗口内，避免被窗口层级盖住 */
-    const renderMenu = (options: {
-      content: () => unknown;
-      offset: { crossAxis?: number; mainAxis: number };
-      onVisibleChange: (visible: boolean) => void;
-      placement: 'bottom-end' | 'bottom-start';
-      trigger: () => unknown;
+    const renderMenuItem = (options: {
+      active?: boolean;
+      disabled?: boolean;
+      icon?: unknown;
+      label: string;
+      onClick: () => void;
+      tips?: string;
     }) => (
+      <li
+        class={['ai-whale-menu__item', { 'is-active': options.active, 'is-disabled': options.disabled }]}
+        v-tippy={tooltip(options.tips || '', { delay: [300, 0] })}
+        onClick={() => {
+          if (!options.disabled) options.onClick();
+        }}
+      >
+        {options.icon}
+        <span>{options.label}</span>
+      </li>
+    );
+
+    const renderModeMenu = () => (
       <Popover
         extCls='ai-whale-menu-popover'
         arrow={false}
         clickContentAutoHide={true}
         disableTeleport={true}
-        offset={options.offset}
-        placement={options.placement}
+        offset={{ crossAxis: 75, mainAxis: 12 }}
+        placement='bottom-end'
         theme='light'
         trigger='click'
-        onAfterHidden={() => options.onVisibleChange(false)}
-        onAfterShow={() => options.onVisibleChange(true)}
+        onAfterHidden={() => {
+          this.modeMenuVisible = false;
+        }}
+        onAfterShow={() => {
+          this.modeMenuVisible = true;
+        }}
       >
-        {{ default: options.trigger, content: options.content }}
+        {{
+          default: () =>
+            renderIconButton({
+              active: this.modeMenuVisible,
+              icon: ModeIcon,
+              tips: this.t('模式切换'),
+            }),
+          content: () => (
+            <ul
+              class='ai-whale-menu is-mode'
+              data-no-drag
+            >
+              {this.sidebarAvailable &&
+                renderMenuItem({
+                  active: this.windowMode === 'sidebar',
+                  icon: <SidebarModeIcon />,
+                  label: this.t('侧边栏'),
+                  onClick: () => this.switchMode('sidebar'),
+                })}
+              {renderMenuItem({
+                active: this.windowMode === 'float',
+                icon: <FloatModeIcon />,
+                label: this.t('悬浮'),
+                onClick: () => this.switchMode('float'),
+              })}
+              {renderMenuItem({
+                active: this.windowMode === 'fullScreen',
+                icon: <FullScreenModeIcon />,
+                label: this.t('全屏'),
+                onClick: () => this.switchMode('fullScreen'),
+              })}
+            </ul>
+          ),
+        }}
       </Popover>
     );
 
-    const renderMenuItem = (options: {
-      active?: boolean;
-      disabled?: boolean;
-      icon?: FunctionalComponent;
-      label: string;
-      onClick: () => void;
-      tips?: string;
-    }) => {
-      const Icon = options.icon;
+    /** 更多菜单：自动命名期间保持打开，完成后由 setup 收起 */
+    const renderMoreMenu = () => {
+      const tips = this.hasSessionContents ? '' : this.t('请先发起会话');
       return (
-        <li
-          class={['ai-whale-menu__item', { 'is-active': options.active, 'is-disabled': options.disabled }]}
-          title={options.tips}
-          onClick={() => {
-            if (!options.disabled) options.onClick();
+        <Popover
+          ref='moreMenuRef'
+          extCls='ai-whale-menu-popover is-more-menu'
+          arrow={false}
+          clickContentAutoHide={false}
+          disableTeleport={true}
+          offset={{ mainAxis: 4 }}
+          placement='bottom-start'
+          theme='light'
+          trigger='click'
+          onAfterHidden={() => {
+            this.moreMenuVisible = false;
+          }}
+          onAfterShow={() => {
+            this.moreMenuVisible = true;
           }}
         >
-          {Icon && <Icon />}
-          <span>{options.label}</span>
-        </li>
+          {{
+            default: () => (
+              <button
+                class={['ai-whale-header__button', 'is-more', { 'is-active': this.moreMenuVisible }]}
+                aria-label={this.t('更多')}
+                type='button'
+              >
+                <MoreIcon />
+              </button>
+            ),
+            content: () => (
+              <ul
+                class='ai-whale-menu is-more'
+                data-no-drag
+              >
+                {renderMenuItem({
+                  disabled: !this.hasSessionContents,
+                  icon: <span class='ai-whale-menu__icon'>{EditIcon}</span>,
+                  label: this.t('重命名'),
+                  tips,
+                  onClick: this.startRename,
+                })}
+                {renderMenuItem({
+                  disabled: !this.hasSessionContents || this.autoRenaming,
+                  icon: this.autoRenaming ? (
+                    <Loading
+                      class='ai-whale-menu__loading'
+                      mode='spin'
+                      size='mini'
+                      theme='primary'
+                    />
+                  ) : (
+                    <span class='ai-whale-menu__icon'>{RebuildIcon}</span>
+                  ),
+                  label: this.t('自动生成命名'),
+                  tips,
+                  onClick: this.autoRename,
+                })}
+              </ul>
+            ),
+          }}
+        </Popover>
       );
     };
 
-    const renderModeMenu = () =>
-      renderMenu({
-        offset: { crossAxis: 75, mainAxis: 12 },
-        placement: 'bottom-end',
-        onVisibleChange: visible => {
-          this.modeMenuVisible = visible;
-        },
-        trigger: () =>
-          renderIconButton({
-            active: this.modeMenuVisible,
-            icon: ModeIcon,
-            label: this.t('模式切换'),
-          }),
-        content: () => (
-          <ul
-            class='ai-whale-menu is-mode'
-            data-no-drag
-          >
-            {this.sidebarAvailable &&
-              renderMenuItem({
-                active: this.windowMode === 'sidebar',
-                icon: SidebarModeIcon,
-                label: this.t('侧边栏'),
-                onClick: () => this.switchMode('sidebar'),
-              })}
-            {renderMenuItem({
-              active: this.windowMode === 'float',
-              icon: FloatModeIcon,
-              label: this.t('悬浮'),
-              onClick: () => this.switchMode('float'),
-            })}
-            {renderMenuItem({
-              active: this.windowMode === 'fullScreen',
-              icon: FullScreenModeIcon,
-              label: this.t('全屏'),
-              onClick: () => this.switchMode('fullScreen'),
-            })}
-          </ul>
-        ),
-      });
-
-    const renderMoreMenu = () => {
-      const tips = this.hasSessionContents ? undefined : this.t('请先发起会话');
-      return renderMenu({
-        offset: { mainAxis: 4 },
-        placement: 'bottom-start',
-        onVisibleChange: visible => {
-          this.moreMenuVisible = visible;
-        },
-        trigger: () =>
-          renderIconButton({
-            active: this.moreMenuVisible,
-            icon: MoreIcon,
-            label: this.t('更多'),
-          }),
-        content: () => (
-          <ul
-            class='ai-whale-menu'
-            data-no-drag
-          >
-            {renderMenuItem({
-              disabled: !this.hasSessionContents,
-              label: this.t('重命名'),
-              tips,
-              onClick: this.startRename,
-            })}
-            {renderMenuItem({
-              disabled: !this.hasSessionContents || this.autoRenaming,
-              label: this.autoRenaming ? this.t('生成中...') : this.t('自动生成命名'),
-              tips,
-              onClick: this.autoRename,
-            })}
-          </ul>
-        ),
-      });
-    };
-
-    const renderTitle = () => {
-      if (this.editingTitle) {
-        return (
+    /** 重命名浮层：标题下方的输入框，✓ 确认、✕ 取消，Enter / Esc 同效 */
+    const renderRename = () =>
+      this.renameVisible && (
+        <div
+          class='ai-whale-rename'
+          data-no-drag
+        >
           <Input
-            class='ai-whale-header__rename'
-            v-model={this.titleDraft}
-            maxlength={128}
-            size='small'
-            // 组件内部支持自动聚焦，但类型里没有声明
-            {...{ autofocus: true }}
-            onBlur={this.submitRename}
-            onEnter={this.submitRename}
-            onKeydown={(_value: string, event: KeyboardEvent) => {
-              if (event?.key === 'Escape') this.editingTitle = false;
+            ref='renameInputRef'
+            class='ai-whale-rename__input'
+            v-model={this.renameDraft}
+            placeholder={this.t('请输入新的会话名称')}
+            onKeyup={(_value: string, event: KeyboardEvent) => {
+              if (event?.key === 'Enter') this.confirmRename();
+              else if (event?.key === 'Escape') this.cancelRename();
             }}
           />
-        );
-      }
-      return (
-        <span
-          class='ai-whale-header__title'
-          title={this.sessionTitle}
-        >
-          {this.sessionTitle}
-        </span>
+          <span
+            class='ai-whale-rename__button is-confirm'
+            onClick={this.confirmRename}
+          >
+            <DoneIcon />
+          </span>
+          <span
+            class='ai-whale-rename__button is-cancel'
+            onClick={this.cancelRename}
+          >
+            <CloseLineIcon />
+          </span>
+        </div>
       );
+
+    const newChatTips = () => {
+      if (this.creatingChat) return this.t('正在创建会话...');
+      return this.hasSessionContents ? this.t('新增会话') : this.t('当前已是新会话');
     };
 
     const renderHeader = () => (
       <header
-        class={['ai-whale-header', { 'is-docked': Boolean(this.dock) }]}
+        class={['ai-whale-header', { 'is-docked': Boolean(this.dock), 'is-aside-expanded': !this.asideCollapsed }]}
         onPointerdown={this.dock ? undefined : frame.startDrag}
       >
         <div class='ai-whale-header__main'>
@@ -647,34 +789,44 @@ export default defineComponent({
             draggable={false}
             src={whaleLogo}
           />
-          {renderTitle()}
+          <span
+            class='ai-whale-header__title'
+            title={this.sessionTitle}
+          >
+            {this.sessionTitle}
+          </span>
           {renderMoreMenu()}
+          {renderRename()}
         </div>
         <div
           class='ai-whale-header__actions'
           data-no-drag
         >
           {renderIconButton({
-            disabled: !chat.messages.value.length,
+            disabled: this.creatingChat || !this.hasSessionContents,
             icon: NewChatIcon,
-            label: this.t('新会话'),
+            tips: newChatTips(),
             onClick: this.handleNewChat,
           })}
           {renderIconButton({
             active: this.historyVisible,
+            dataAttrs: { 'data-history-trigger': '' },
             icon: HistoryIcon,
-            label: this.t('历史会话'),
-            onClick: () => {
-              this.historyVisible = !this.historyVisible;
-            },
+            tips: this.t('历史会话'),
+            onClick: this.toggleHistory,
           })}
-          <span class='ai-whale-header__gap' />
+          {this.windowMode === 'float' &&
+            renderIconButton({
+              icon: frame.compressed.value ? RestoreSizeIcon : CompressIcon,
+              tips: frame.compressed.value ? this.t('恢复默认尺寸') : this.t('缩小高度'),
+              onClick: frame.toggleCompression,
+            })}
           {renderModeMenu()}
-          {renderIconButton({ icon: CloseIcon, label: this.t('关闭'), onClick: this.close })}
+          {renderIconButton({ icon: CloseIcon, tips: this.t('关闭'), onClick: this.close })}
           <span class='ai-whale-header__divider' />
           {renderIconButton({
             icon: AsideIcon,
-            label: this.asideCollapsed ? this.t('展开侧栏') : this.t('收起侧栏'),
+            tips: this.asideCollapsed ? this.t('展开侧栏') : this.t('收起侧栏'),
             onClick: () => this.setAsideCollapsed(!this.asideCollapsed),
           })}
         </div>
@@ -689,7 +841,15 @@ export default defineComponent({
           <div
             ref='windowRef'
             style={frame.style.value}
-            class={['ai-whale-window', { 'is-docked': this.dock, 'is-full-screen': !this.dock && fullScreen }]}
+            class={[
+              'ai-whale-window',
+              {
+                'has-messages': chat.messages.value.length > 0,
+                'is-animating': frame.animating.value,
+                'is-docked': this.dock,
+                'is-full-screen': !this.dock && fullScreen,
+              },
+            ]}
             v-show={this.visible}
           >
             {renderHeader()}
@@ -715,6 +875,7 @@ export default defineComponent({
                 supportUpload={false}
                 onAgentAction={chat.handleAgentAction}
                 onAgentFeedback={chat.handleAgentFeedback}
+                onCollapseChange={this.handleAsideResize}
                 onDeleteShortcut={chat.closeShortcut}
                 onSelectShortcut={chat.selectShortcut}
                 onSendMessage={chat.send}
@@ -739,10 +900,15 @@ export default defineComponent({
             </div>
             {this.historyVisible && (
               <SessionHistory
+                style={{ right: `${this.historyPosition.right}px`, top: `${this.historyPosition.top}px` }}
+                currentHasContents={this.hasSessionContents}
                 currentSessionCode={chat.currentSessionCode.value}
                 hasMore={chat.hasMoreSessions.value}
                 loadingMore={chat.isLoadingMoreSessions.value}
                 sessions={chat.sessions.value}
+                onClose={() => {
+                  this.historyVisible = false;
+                }}
                 onLoadMore={chat.loadMoreSessions}
                 onRemove={chat.deleteSession}
                 onRename={chat.renameSession}

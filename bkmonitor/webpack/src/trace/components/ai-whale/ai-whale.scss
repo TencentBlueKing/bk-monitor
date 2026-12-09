@@ -8,10 +8,33 @@
   font-size: 12px;
   color: #4d4f56;
   text-align: left;
-  background: #fff;
-  border: 1px solid #dcdee5;
-  border-radius: 8px;
-  box-shadow: 0 4px 16px 0 rgb(0 0 0 / 16%);
+
+  // 与 ai-blueking 一致：未开始对话时为渐变背景，有消息后为白色
+  background:
+    linear-gradient(
+      154deg,
+      rgb(163 150 234 / 16%) 0%,
+      rgb(187 176 234 / 12%) 8%,
+      rgb(95 107 246 / 8%) 13%,
+      rgb(35 93 250 / 4%) 35%,
+      transparent 50%
+    ),
+    #fff;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px 0 rgb(0 0 0 / 20%);
+
+  &.has-messages {
+    background: #fff;
+  }
+
+  // 展开收起侧栏、缩小高度时的过渡，与 ai-blueking 一致
+  &.is-animating {
+    transition:
+      left 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      top 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      width 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      height 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
 
   code,
   pre {
@@ -215,13 +238,19 @@
   padding: 0 14px;
   cursor: move;
   user-select: none;
-  background: #f7f7ff;
+  border-bottom: 1px solid transparent;
+
+  // 侧栏展开时与下方内容分隔
+  &.is-aside-expanded {
+    border-bottom-color: #eaebf0;
+  }
 
   &.is-docked {
     cursor: default;
   }
 
   &__main {
+    position: relative;
     display: flex;
     flex: 1;
     gap: 4px;
@@ -240,14 +269,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: 14px;
-    font-weight: 500;
-    color: #313238;
+    font-weight: 600;
+    line-height: 20px;
+    color: #4d4f56;
     white-space: nowrap;
-  }
-
-  &__rename {
-    flex: 1;
-    min-width: 0;
   }
 
   &__actions {
@@ -257,12 +282,8 @@
     align-items: center;
   }
 
-  // 历史会话与模式切换之间的间距是其他按钮的两倍
-  &__gap {
-    width: 0;
-  }
-
   &__divider {
+    flex-shrink: 0;
     width: 1px;
     height: 8px;
     background: #dcdee5;
@@ -280,14 +301,16 @@
     cursor: pointer;
     background: transparent;
     border: 0;
-    border-radius: 3px;
+    border-radius: 2px;
 
     &:hover,
     &.is-active {
-      background: #eaebef;
+      color: #4d4f56;
+      background: #eaebf0;
     }
 
-    &:disabled {
+    &.is-disabled,
+    &.is-disabled:hover {
       color: #c4c6cc;
       cursor: not-allowed;
       background: transparent;
@@ -300,6 +323,88 @@
   }
 }
 
+// 重命名浮层：标题下方，与 ai-blueking 一致
+.ai-whale-rename {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 300px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  cursor: default;
+  background: #fff;
+  border: 1px solid #dcdee5;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
+
+  &__input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    font-size: 20px;
+    cursor: pointer;
+    background: #fff;
+    border: 1px solid #c4c6cc;
+    border-radius: 2px;
+    transition: all 0.2s ease;
+
+    &:hover {
+      border-color: #979ba5;
+    }
+
+    &.is-confirm {
+      color: #2caf5e;
+    }
+
+    &.is-cancel {
+      color: #979ba5;
+    }
+  }
+}
+
+// 与 ai-blueking 的 v-bk-tooltips 深色提示一致
+.tippy-box[data-theme~='ai-whale-tooltip'] {
+  font-size: 12px;
+  line-height: 18px;
+  color: #fff;
+  background-color: #333;
+  border-radius: 4px;
+
+  .tippy-content {
+    padding: 7px 14px;
+  }
+
+  .tippy-arrow {
+    color: #333;
+  }
+}
+
+/*
+ * 主站加载 @blueking/ip-selector 的样式后，其 `[data-tippy-root] .tippy-box`（特异性 0,2,0）
+ * 会把页面上所有 tippy 6 气泡改成灰字（#63656e）、浅色描边和阴影，
+ * chat-x 消息工具栏（点赞、复制等）的深色提示与小鲸标题栏提示都会被影响。
+ * 带上 [data-tippy-root] 抬高特异性，还原 tippy 默认的深色提示外观。
+ */
+[data-tippy-root] .tippy-box[data-theme~='ai-chat-box'],
+[data-tippy-root] .tippy-box[data-theme~='ai-whale-tooltip'] {
+  font-size: 12px;
+  color: #fff;
+  border: 0;
+  box-shadow: none;
+}
+
 // 模式切换、更多菜单；浮层渲染在窗口内
 .ai-whale-window .ai-whale-menu-popover.ai-whale-menu-popover[data-theme] {
   padding: 4px;
@@ -307,6 +412,66 @@
   border: 1px solid #e5e6eb;
   border-radius: 6px;
   box-shadow: 0 2px 6px 0 rgb(0 0 0 / 10%);
+}
+
+// 更多菜单，与 ai-blueking 一致
+.ai-whale-window .ai-whale-menu-popover.is-more-menu.is-more-menu[data-theme] {
+  padding: 0;
+  border-color: #dcdee5;
+  border-radius: 2px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
+}
+
+.ai-whale-menu.is-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+  padding: 4px 0;
+
+  .ai-whale-menu__item {
+    gap: 8px;
+    height: 32px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: #4d4f56;
+    border-radius: 0;
+
+    &:hover {
+      color: #3a84ff;
+      background: #f5f7fa;
+    }
+
+    &.is-disabled,
+    &.is-disabled:hover {
+      color: #c4c6cc;
+      cursor: not-allowed;
+      background: transparent;
+    }
+  }
+
+  .ai-whale-menu__icon {
+    display: inline-flex;
+    font-size: 14px;
+    color: #979ba5;
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+  }
+
+  .ai-whale-menu__item:hover .ai-whale-menu__icon {
+    color: #3a84ff;
+  }
+
+  .ai-whale-menu__item.is-disabled .ai-whale-menu__icon {
+    color: #c4c6cc;
+  }
+
+  .ai-whale-menu__loading {
+    width: 14px;
+  }
 }
 
 .ai-whale-menu {
@@ -448,99 +613,151 @@
 
 .ai-whale-history {
   position: absolute;
-  top: 48px;
-  right: 8px;
-  z-index: 4;
-  width: 260px;
-  max-height: 60%;
-  padding: 4px 0;
-  overflow: auto;
+  z-index: 7;
+  box-sizing: border-box;
+  width: 245px;
+  height: 507px;
+  max-height: calc(100% - 56px);
+  padding: 8px 4px;
+  overflow-y: auto;
+  cursor: default;
   background: #fff;
   border: 1px solid #dcdee5;
   border-radius: 4px;
-  box-shadow: 0 2px 8px 0 rgb(0 0 0 / 12%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
+
+  &__header {
+    display: flex;
+    flex-direction: column;
+    padding: 0 8px;
+  }
+
+  &__title {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 22px;
+    color: #313238;
+  }
+
+  &__search {
+    height: 22px;
+  }
+
+  &__search-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    color: #979ba5;
+  }
+
+  &__content {
+    margin-top: 10px;
+  }
+
+  &__group-title {
+    padding: 0 8px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #979ba5;
+  }
 
   &__list {
-    padding: 0;
-    margin: 0;
-    list-style: none;
+    display: flex;
+    flex-direction: column;
   }
 
   &__item {
     display: flex;
-    gap: 4px;
     align-items: center;
-    min-height: 40px;
+    justify-content: space-between;
+    height: 28px;
     padding: 0 8px;
+    font-size: 12px;
+    color: #4d4f56;
+    cursor: pointer;
+    border-radius: 2px;
 
     &:hover {
-      background: #f5f7fa;
+      background: #f0f1f5;
     }
 
     &.is-active {
+      font-weight: 700;
+      color: #3a84ff;
       background: #e1ecff;
+    }
+
+    &.is-editing {
+      cursor: default;
+      background: transparent;
     }
   }
 
-  &__name {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
-    padding: 4px 0;
-    color: #4d4f56;
-    text-align: left;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
-
-    span {
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    time {
-      font-size: 10px;
-      color: #979ba5;
-    }
+  &__input {
+    width: 100%;
+    height: 28px;
   }
 
   &__actions {
-    display: none;
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    color: #979ba5;
+    opacity: 0;
+    transition: opacity 0.1s ease;
   }
 
   &__item:hover &__actions {
-    display: inline-flex;
+    opacity: 1;
   }
 
-  &__actions button,
-  &__confirm button {
-    padding: 2px 4px;
-    color: #63656e;
+  &__action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
     cursor: pointer;
-    background: transparent;
-    border: 0;
 
     &:hover {
       color: #3a84ff;
     }
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
   }
 
-  &__empty {
-    padding: 12px;
-    color: #979ba5;
-    text-align: center;
+  &__loading {
+    display: flex;
+    gap: 3px;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 0;
   }
 
-  &__more {
-    display: block;
-    width: 100%;
-    padding: 8px;
-    color: #3a84ff;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
+  &__dot {
+    width: 5px;
+    height: 5px;
+    background: #c4c6cc;
+    border-radius: 50%;
+    animation: ai-whale-history-dot 1.2s ease-in-out infinite;
+    animation-delay: calc(var(--dot-index, 0) * 0.16s);
+  }
+}
+
+@keyframes ai-whale-history-dot {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0) scale(0.85);
+  }
+
+  40% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1);
   }
 }
