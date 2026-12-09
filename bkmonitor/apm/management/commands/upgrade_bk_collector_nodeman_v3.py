@@ -151,7 +151,7 @@ class Command(BaseCommand):
     help = "upgrade bk-collector from nodeman V2 to V3 smoothly, and ensure V3 sub configs of deploy policies"
 
     DEFAULT_BATCH_SIZE = 10
-    DEFAULT_HOST_BATCH_SIZE = 10
+    DEFAULT_HOST_BATCH_SIZE = 1000
     DEFAULT_BATCH_INTERVAL = 30
     DEFAULT_TIMEOUT = 900
     POLL_INTERVAL = 5
