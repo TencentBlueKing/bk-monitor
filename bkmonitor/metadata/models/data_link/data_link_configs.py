@@ -1351,9 +1351,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
                 "clustering": {
                     "kafka_resource": {{kafka_resource}},
                     "pattern_store": {{pattern_store}},
-                    {% if runtime_cluster %}
-                    "runtime_cluster": {{runtime_cluster}},
-                    {% endif %}
                     {% if recovery_resource %}
                     "recovery_resource": {{recovery_resource}},
                     {% endif %}
@@ -1371,7 +1368,6 @@ class LogClusteringSinkConfig(DataLinkResourceConfigBase):
             "kafka_resource": json.dumps(self.kafka_resource),
             "pattern_store": json.dumps(self._bkbase_refs(self.pattern_store)),
             "result": json.dumps(self._bkbase_refs(self.result or {"mode": "update_original"})),
-            "runtime_cluster": json.dumps(self.runtime_cluster) if self.runtime_cluster else None,
             "recovery_resource": json.dumps(self.recovery_resource) if self.recovery_resource else None,
             "binding": json.dumps(self.binding),
         }

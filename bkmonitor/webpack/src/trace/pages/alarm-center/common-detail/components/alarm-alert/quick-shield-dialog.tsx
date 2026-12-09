@@ -322,7 +322,7 @@ export default defineComponent({
         <Loading loading={loading.value}>
           <div class='quick-alarm-shield-form'>
             {!loading.value ? (
-              <div class={['stratrgy-item shield-time', { error: Boolean(ruleErrMsg.customTime) }]}>
+              <div class={['strategy-item shield-time', { error: Boolean(ruleErrMsg.customTime) }]}>
                 <div class='item-label item-before'> {t('屏蔽时间')} </div>
                 <VerifyInput errMsg={ruleErrMsg.customTime}>
                   <div class='item-time'>
@@ -352,7 +352,7 @@ export default defineComponent({
               </div>
             ) : undefined}
             {timeValue.value <= 0 && (
-              <div class={['stratrgy-item', 'custom-time', !timeValue.value ? 'left-custom' : 'left-next-day']}>
+              <div class={['strategy-item', 'custom-time', !timeValue.value ? 'left-custom' : 'left-next-day']}>
                 {timeValue.value === -1 && [
                   t('至次日'),
                   <Input
@@ -384,15 +384,15 @@ export default defineComponent({
                 ]}
               </div>
             )}
-            <div class='stratrgy-item m0'>
+            <div class='strategy-item shield-content'>
               <div class='item-label'> {t('屏蔽内容')} </div>
               <div class='item-tips'>
                 <i class='icon-monitor icon-hint' />{' '}
                 {t('屏蔽的是告警内容的这类事件，不仅仅当前的事件还包括后续屏蔽时间内产生的事件。')}{' '}
               </div>
-              {getInfoComponent()}
+              <div class='item-content-list'>{getInfoComponent()}</div>
             </div>
-            <div class='stratrgy-item'>
+            <div class='strategy-item'>
               <div class='item-label'> {t('屏蔽原因')} </div>
               <div class='item-desc'>
                 <Input
@@ -410,7 +410,6 @@ export default defineComponent({
     };
 
     const getInfoComponent = () => {
-      console.info(backupDetails.value);
       return backupDetails.value.map((detail, idx) => (
         <div
           key={idx}

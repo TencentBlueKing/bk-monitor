@@ -43,5 +43,4 @@ VIEW_STARTED_AT = FieldSpec(
     field_unit=FieldUnit.MS.value,
     field_display_type=FieldDisplayType.DATETIME.value,
 )
-VIEW_VERSION = FieldSpec(field_name="view.version", field_alias=_("页面快照版本"))
 VIEW_END_REASON = FieldSpec(field_name="view.end_reason", field_alias=_("页面结束原因"))

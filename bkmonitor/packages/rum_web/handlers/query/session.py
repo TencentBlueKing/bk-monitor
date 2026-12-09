@@ -24,8 +24,6 @@ class SessionQuery(BaseFallbackRumQuery):
     SPEC = SessionSpec
     ANALYSIS_PHASE = SessionPhase.START.value
 
-    COUNT_FIELD_NAMES = (*BaseFallbackRumQuery.COUNT_FIELD_NAMES, "view_count")
-
     def _add_summary_tasks(self, ids: list[str], q: QueryConfigBuilder, tasks: SummaryTasks) -> None:
         tasks.append(partial(self._query_views, ids, q))
 
@@ -36,12 +34,12 @@ class SessionQuery(BaseFallbackRumQuery):
             .order_by("start_time")
         )
         records = self._query_list(self._get_summary_queries(q), None, None, 0, self.QUERY_MAX_LIMIT)
-        result: Summaries = {}
+        result: Summaries = {record_id: {"view_count": 0} for record_id in ids}
         view_ids: dict[str, set[str]] = {}
         for record_id, record in sorted(
             self._group_records(records, ids), key=lambda item: get_safe_number(item[1].get("start_time"))
         ):
-            summary: Record = result.setdefault(record_id, {})
+            summary: Record = result[record_id]
             session_view_ids: set[str] = view_ids.setdefault(record_id, set())
             view_id = record.get("attributes.view.id")
             if isinstance(view_id, str):

@@ -411,8 +411,8 @@ class TailSamplingFlow(ApmFlow):
             .exists()
         )
 
-    def sync_v4_es_storage(self) -> bool:
-        """将 Flow 的 ES 写入目标对齐到 Trace 结果表当前的存储集群，返回是否更新了 Flow。
+    def sync_v4_es_storage(self) -> tuple[str, str] | None:
+        """将 Flow 的 ES 写入目标对齐到 Trace 结果表当前的存储集群，返回切换前、后的集群描述，无需切换时返回 None。
 
         metadata 切换存储集群时只切换结果表、索引与查询路由，Flow 的 ES 节点仍指向创建时的集群，需由 APM 同步。
         目标 ES 资源沿用 metadata 下发日志直写链路的规则：bklog 命名空间下与当前存储集群同名的资源。
@@ -427,7 +427,7 @@ class TailSamplingFlow(ApmFlow):
                 f"Flow({flow_namespace}/{flow_name}) es storage {current_storage.get('name')} "
                 f"already on cluster {cluster.cluster_id}, skip"
             )
-            return False
+            return None
         self._ensure_v4_flow_updatable(flow_namespace, flow_name, phase)
 
         target_storage = {
@@ -448,17 +448,40 @@ class TailSamplingFlow(ApmFlow):
             "TimeBased": {"format": f"write_%Y%m%d_{index_name}", "timezone": es_storage.time_zone}
         }
         self._prepare_v4_flow_spec(spec, flow_name)
+        # 下发前确定切换前后的集群描述，避免下发成功后查询异常被当作切换失败上报。
+        before, after = self._describe_v4_es_storage(current_storage), self._describe_es_cluster(cluster)
         self.logger.info(
             f"Flow({flow_namespace}/{flow_name}) switch es storage "
-            f"{current_storage.get('namespace')}/{current_storage.get('name')} -> "
-            f"{BKBASE_NAMESPACE_BK_LOG}/{cluster.cluster_name}(host: {target_spec.get('host')})"
+            f"{current_storage.get('namespace')}/{current_storage.get('name')}({before}) -> "
+            f"{BKBASE_NAMESPACE_BK_LOG}/{cluster.cluster_name}({after}, host: {target_spec.get('host')})"
         )
 
         # ES 节点只在作业提交时生效：运行中的 Flow 带新节点停启一次；已停止的 Flow 只更新配置，保持停止。
         self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=True)])
         if not self._is_v4_flow_stopped(metadata):
             self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=False)])
-        return True
+        return before, after
+
+    @staticmethod
+    def _describe_es_cluster(cluster: ClusterInfo) -> str:
+        """集群描述：优先用页面展示的集群名称，附集群 ID 便于定位。"""
+        return f"{cluster.display_name or cluster.cluster_name}({cluster.cluster_id})"
+
+    def _describe_v4_es_storage(self, storage: dict) -> str:
+        """将 Flow 的 ES 资源还原为监控侧集群描述，对应不上时返回 BKBase 资源名。"""
+        name = storage.get("name") or ""
+        clusters = ClusterInfo.objects.filter(cluster_type=ClusterInfo.TYPE_ES)
+        cluster_id_prefix = self._BKDATA_ES_CLUSTER_ID_FORMAT.format(cluster_id="")
+        cluster_id = name[len(cluster_id_prefix) :] if name.startswith(cluster_id_prefix) else ""
+        if cluster_id.isdigit():
+            # V3 迁移的 Flow 使用 APM 注册的 apm_storage_id_{集群 ID}
+            cluster = clusters.filter(cluster_id=int(cluster_id)).first()
+        else:
+            # metadata 注册的资源与集群同名
+            cluster = clusters.filter(bk_tenant_id=self.bk_tenant_id, cluster_name=name).first()
+        if cluster:
+            return self._describe_es_cluster(cluster)
+        return f"{storage.get('namespace')}/{name}"
 
     def _get_existing_v4_flow(self) -> tuple[str, str, dict, dict]:
         """读取已有 V4 Flow，返回命名空间、名称及可重新下发的 metadata 与 spec 副本；Flow 非 Ok 时不允许更新。"""

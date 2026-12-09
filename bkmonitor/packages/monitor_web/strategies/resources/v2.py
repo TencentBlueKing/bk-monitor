@@ -15,6 +15,7 @@ from typing import Any
 import arrow
 import pytz
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, ExpressionWrapper, F, Q, QuerySet, fields
 from django.utils.translation import gettext_lazy as _
@@ -108,6 +109,8 @@ class GetStrategyListV2Resource(Resource):
     # 避免超大 terms 请求；需对比阈值两侧的 ES took 后调整
     ALERT_SUMMARY_TERMS_LIMIT = 1000
     ALERT_SUMMARY_PAGE_SIZE = 10000
+    ALERT_SUMMARY_CACHE_TTL = 30
+    ALERT_SUMMARY_CACHE_KEY_PREFIX = "strategy:alert_summary"
 
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
@@ -778,20 +781,50 @@ class GetStrategyListV2Resource(Resource):
         return list(strategy_ids)
 
     @classmethod
-    def get_alert_summary(cls, bk_biz_id: int | None, strategy_ids: list[int] | set[int] | None = None) -> dict:
+    def _get_alert_summary_cache_key(cls, bk_biz_id: int, bk_tenant_id: str | None = None) -> str:
+        tenant_id = bk_tenant_id or get_request_tenant_id(peaceful=True) or "system"
+        return f"{cls.ALERT_SUMMARY_CACHE_KEY_PREFIX}:{tenant_id}:{bk_biz_id}"
+
+    @staticmethod
+    def _filter_alert_summary(alert_summary: dict, strategy_ids: set[int] | None) -> dict:
+        if strategy_ids is None:
+            return {sid: dict(counts) for sid, counts in alert_summary.items()}
+        return {sid: dict(alert_summary[sid]) for sid in strategy_ids if sid in alert_summary}
+
+    @classmethod
+    def get_alert_summary(
+        cls,
+        bk_biz_id: int | None,
+        strategy_ids: list[int] | set[int] | None = None,
+        bk_tenant_id: str | None = None,
+    ) -> dict:
         """
-        按策略统计未恢复告警数量，屏蔽状态告警生成时未写入值，可能为null，按未屏蔽统计
+        按策略统计未恢复告警数量，屏蔽状态告警生成时未写入值，可能为null，按未屏蔽统计。
+        按业务维度缓存全业务未恢复告警计数（与用户无关），减少 bkfta_alert_*_read 全索引通配扇出压力。
         :return: {strategy_id: {"alert_count": 未屏蔽告警数, "shield_alert_count": 已屏蔽告警数}}
         """
+        candidate_ids = None
+        if strategy_ids is not None:
+            candidate_ids = set(strategy_ids)
+            if not candidate_ids:
+                return {}
+
+        cache_key = None
+        if bk_biz_id is not None and cls.ALERT_SUMMARY_CACHE_TTL > 0:
+            cache_key = cls._get_alert_summary_cache_key(bk_biz_id, bk_tenant_id=bk_tenant_id)
+            try:
+                cached = cache.get(cache_key)
+            except Exception as err:
+                logger.warning("get alert summary cache failed, bk_biz_id=%s, error=%s", bk_biz_id, err)
+                cached = None
+            if cached is not None:
+                return cls._filter_alert_summary(cached, candidate_ids)
+
         search = AlertDocument.search(all_indices=True).filter("term", status=EventStatus.ABNORMAL)
         if bk_biz_id is not None:
             search = search.filter("term", **{"event.bk_biz_id": bk_biz_id})
-        if strategy_ids is not None:
-            strategy_ids = set(strategy_ids)
-            if not strategy_ids:
-                return {}
-            if len(strategy_ids) <= cls.ALERT_SUMMARY_TERMS_LIMIT:
-                search = search.filter("terms", strategy_id=list(strategy_ids))
+        elif candidate_ids is not None and len(candidate_ids) <= cls.ALERT_SUMMARY_TERMS_LIMIT:
+            search = search.filter("terms", strategy_id=list(candidate_ids))
 
         search = search.params(track_total_hits=False).extra(size=0)
         composite = search.aggs.bucket(
@@ -802,22 +835,28 @@ class GetStrategyListV2Resource(Resource):
         )
         composite.bucket("shielded", "filter", term={"is_shielded": True})
 
-        alert_summary = {}
+        full_alert_summary = {}
         while True:
             result = search.execute(ignore_cache=True).to_dict().get("aggregations", {}).get("strategy_id", {})
             buckets = result.get("buckets", [])
             for bucket in buckets:
                 strategy_id = int(bucket["key"]["strategy_id"])
-                if strategy_ids is not None and strategy_id not in strategy_ids:
-                    continue
                 shield_alert_count = bucket["shielded"]["doc_count"]
-                alert_summary[strategy_id] = {
+                full_alert_summary[strategy_id] = {
                     "alert_count": bucket["doc_count"] - shield_alert_count,
                     "shield_alert_count": shield_alert_count,
                 }
             if len(buckets) < cls.ALERT_SUMMARY_PAGE_SIZE or "after_key" not in result:
-                return alert_summary
+                break
             composite.after = result["after_key"]
+
+        if cache_key is not None:
+            try:
+                cache.set(cache_key, full_alert_summary, cls.ALERT_SUMMARY_CACHE_TTL)
+            except Exception as err:
+                logger.warning("set alert summary cache failed, bk_biz_id=%s, error=%s", bk_biz_id, err)
+
+        return cls._filter_alert_summary(full_alert_summary, candidate_ids)
 
     @staticmethod
     def get_shield_info(filter_strategy_ids: list = None, bk_biz_id: int = None):
@@ -1266,7 +1305,11 @@ class GetStrategyListV2Resource(Resource):
         alert_summary = context.get("alert_summary")
         alert_summary_future = None
         if alert_summary is None and params["with_alert_summary"]:
-            alert_summary_future = executor.submit(db_safe_wrapper(self.get_alert_summary), bk_biz_id, strategy_ids)
+            # 线程池子线程无请求上下文，提前取出租户 ID 传入以保证与请求线程共用同一缓存键
+            bk_tenant_id = get_request_tenant_id(peaceful=True)
+            alert_summary_future = executor.submit(
+                db_safe_wrapper(self.get_alert_summary), bk_biz_id, strategy_ids, bk_tenant_id
+            )
         alert_level_list_future = executor.submit(db_safe_wrapper(self.get_alert_level_list), strategy_ids)
         invalid_type_list_future = executor.submit(db_safe_wrapper(self.get_invalid_type_list), strategy_ids)
         algorithm_type_list_future = executor.submit(db_safe_wrapper(self.get_algorithm_type_list), strategy_ids)
@@ -3116,6 +3159,7 @@ class GetTargetDetailWithCache(CacheResource):
             params["bk_obj_id"] = target_type_map[field]
             params["bk_inst_type"] = obj_type_map[field]
             params["bk_inst_ids"] = [inst["bk_inst_id"] for inst in target["value"]]
+            params["with_agent_status"] = False
         elif field == TargetFieldType.dynamic_group:
             params["dynamic_group_ids"] = [x["dynamic_group_id"] for x in target["value"]]
         else:
@@ -3124,6 +3168,7 @@ class GetTargetDetailWithCache(CacheResource):
                 if "bk_biz_id" not in target_item:
                     target_item.update(bk_biz_id=bk_biz_id)
             params["node_list"] = node_list
+            params["with_agent_status"] = False
 
         target_detail = info_func_map[field](params)
 
@@ -3243,7 +3288,9 @@ class GetTargetDetail(Resource):
                 continue
 
             merged_nodes = [node for _, nodes in entries for node in nodes]
-            target_details = info_func_map[field]({"bk_biz_id": bk_biz_id, "node_list": merged_nodes})
+            target_details = info_func_map[field](
+                {"bk_biz_id": bk_biz_id, "node_list": merged_nodes, "with_agent_status": False}
+            )
 
             # resolver 逐节点处理且保持顺序，按偏移切回各策略
             offset = 0

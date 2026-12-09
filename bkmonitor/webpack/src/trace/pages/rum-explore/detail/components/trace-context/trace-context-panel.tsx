@@ -95,6 +95,8 @@ export default defineComponent({
     const activeTab = shallowRef<RumTimelineViewTabType>(RumTimelineViewTabEnum.EVENTS);
     /** 是否有页面加载时序数据：无数据时不展示该 tab */
     const hasWaterfall = computed(() => Boolean(props.view?.waterfall?.rows?.length));
+    /** 瀑布图是否带指标时间点（TTFB / FCP / LCP 等）：无时间点时评级图例无可指向对象，不展示 */
+    const hasWaterfallMarkers = computed(() => Boolean(props.view?.waterfall?.markers?.length));
     /** 无瀑布图数据时只保留事件列表 tab */
     const tabs = computed(() =>
       hasWaterfall.value ? TAB_OPTIONS : TAB_OPTIONS.filter(tab => tab.name !== RumTimelineViewTabEnum.WATERFALL)
@@ -130,8 +132,10 @@ export default defineComponent({
               <span class='tab-label'>{t(tab.label)}</span>
             </div>
           ))}
-          {/* 页面加载时序 tab 右侧的等级标识，仅在选中该 tab 时展示 */}
-          {activeTab.value === RumTimelineViewTabEnum.WATERFALL ? renderRatingLegend() : null}
+          {/* 页面加载时序 tab 右侧的等级标识：选中该 tab 且存在指标时间点时展示 */}
+          {activeTab.value === RumTimelineViewTabEnum.WATERFALL && hasWaterfallMarkers.value
+            ? renderRatingLegend()
+            : null}
         </div>
       );
     }

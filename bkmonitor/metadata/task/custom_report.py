@@ -282,7 +282,7 @@ def check_custom_event_group_sleep():
 
     need_clean_es_storages: list[models.ESStorage] = []
     for event_group in event_groups:
-        if event_group.table_id in table_ids_with_strategy:
+        if event_group.table_id in table_ids_with_strategy or not event_group.manages_result_table:
             continue
 
         try:

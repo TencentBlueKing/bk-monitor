@@ -25,12 +25,19 @@
  */
 
 /**
- * bk-select 只按 option.name 做包含匹配。
- * 把别名和英文结果表 ID 拼进 name，输入别名、完整 ID 或 ID 片段都能命中同一张表。
+ * bk-select 只按 option.name 做包含匹配，且下拉项展示默认槽位内容。
+ * name 与槽位都用「描述(RT ID)」，输入别名、完整 ID 或 ID 片段都能命中，
+ * 下拉里也能核对选中的就是按 RT ID 检索的那张表；描述为空时只展示 RT ID。
  */
 function getBkdataIndexOptionName(item) {
-  const alias = item?.result_table_name_alias ?? '';
-  const resultTableId = item?.result_table_id ?? '';
+  const alias = String(item?.result_table_name_alias ?? '').trim();
+  const resultTableId = String(item?.result_table_id ?? '').trim();
+  if (!alias) {
+    return resultTableId;
+  }
+  if (!resultTableId) {
+    return alias;
+  }
   return `${alias}(${resultTableId})`;
 }
 
