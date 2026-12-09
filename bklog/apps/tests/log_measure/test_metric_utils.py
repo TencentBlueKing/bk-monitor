@@ -80,6 +80,7 @@ class TestMetricUtilsLazyLoad(TestCase):
         self.assertEqual(set(biz_info.keys()), {2, -101, 3})
         self.assertEqual(set(space_info.keys()), {"bkcc__2", "bkci__proj_a", "bkcc__3"})
         self.assertEqual(space_info["bkcc__2"].bk_biz_id, 2)
+        self.assertEqual(space_info["bkcc__2"].space_uid, "bkcc__2")
         self.assertEqual(space_info["bkcc__2"].space_name, "蓝鲸")
         self.assertEqual(len(ctx), 1)
         self.assertIn("is_deleted", ctx[0]["sql"])
@@ -106,7 +107,7 @@ class TestMetricUtilsLazyLoad(TestCase):
             yield  # pragma: no cover
 
         with patch("apps.log_measure.utils.metric.Space.objects.all") as mock_all:
-            mock_all.return_value.values.return_value = _failing_iter()
+            mock_all.return_value.values_list.return_value = _failing_iter()
             with self.assertRaises(RuntimeError):
                 _ = util.biz_info
 

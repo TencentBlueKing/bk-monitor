@@ -19,8 +19,6 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
-from collections import namedtuple
-
 import arrow
 
 from apps.api import TransferApi
@@ -30,8 +28,6 @@ from apps.log_measure.exceptions import EsConnectFailException
 from apps.log_search.models import Space
 from apps.utils.cache import cache_one_hour
 from bk_monitor.utils.metric import Metric
-
-SpaceInfo = namedtuple("SpaceInfo", ["bk_biz_id", "space_uid", "space_name"])
 
 
 class MetricUtils(object):
@@ -52,16 +48,14 @@ class MetricUtils(object):
         self._cluster_clients = {}
 
     def _load_space_data(self):
-        # 需经由 objects.all() 触发 SoftDeleteModelManager 的 is_deleted=False 过滤，并仅取必要列跳过 properties 大字段
-        spaces = Space.objects.all().values("bk_biz_id", "space_uid", "space_name")
+        # objects.all() 会过滤软删除空间。
+        spaces = Space.objects.all().values_list("bk_biz_id", "space_uid", "space_name", named=True)
         biz_info = {}
         space_info = {}
         for space in spaces:
-            bk_biz_id = space["bk_biz_id"]
-            space_uid = space["space_uid"]
-            space_name = space["space_name"]
-            biz_info[bk_biz_id] = {"bk_biz_id": bk_biz_id, "bk_biz_name": space_name}
-            space_info[space_uid] = SpaceInfo(bk_biz_id=bk_biz_id, space_uid=space_uid, space_name=space_name)
+            bk_biz_id = space.bk_biz_id
+            biz_info[bk_biz_id] = {"bk_biz_id": bk_biz_id, "bk_biz_name": space.space_name}
+            space_info[space.space_uid] = space
         self._biz_info = biz_info
         self._space_info = space_info
 
