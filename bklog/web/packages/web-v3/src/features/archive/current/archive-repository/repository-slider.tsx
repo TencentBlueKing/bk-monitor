@@ -138,10 +138,11 @@ export default defineComponent({
 
     // 表单验证规则
     const basicRules = reactive({
-      cluster_id: [requiredRules],
+      cluster_id: [{ required: true, trigger: 'change' }],
       snapshot_repository_name: [
+        requiredRules,
         {
-          regex: /^[A-Za-z0-9_]+$/,
+          pattern: /^[A-Za-z0-9_]+$/,
           trigger: 'blur',
         },
       ],
@@ -405,7 +406,7 @@ export default defineComponent({
         <div key='hdfs'>
           <bk-form-item
             label={t('归档目录')}
-            property={formData.hdfsFormData.path}
+            property='hdfsFormData.path'
             rules={basicRules.path}
             required
           >
@@ -417,7 +418,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label={t('HDFS地址')}
-            property={formData.hdfsFormData.uri}
+            property='hdfsFormData.uri'
             rules={basicRules.uri}
             required
           >
@@ -429,7 +430,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label='Principal'
-            property={formData.hdfsFormData.security.principal}
+            property='hdfsFormData.security.principal'
             rules={basicRules.principal}
             required
           >
@@ -462,7 +463,7 @@ export default defineComponent({
           <bk-form-item
             data-test-id='addNewStorehouse_input_archiveCatalog'
             label={t('归档目录')}
-            property={formData.fsFormData.location}
+            property='fsFormData.location'
             rules={basicRules.location}
             required
           >
@@ -485,7 +486,7 @@ export default defineComponent({
         <div key='cos'>
           <bk-form-item
             label={t('归档目录')}
-            property={formData.cosFormData.base_path}
+            property='cosFormData.base_path'
             rules={basicRules.base_path}
             required
           >
@@ -497,7 +498,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label={t('区域')}
-            property={formData.cosFormData.region}
+            property='cosFormData.region'
             rules={basicRules.region}
             required
           >
@@ -509,7 +510,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label='Secretld'
-            property={formData.cosFormData.access_key_id}
+            property='cosFormData.access_key_id'
             rules={basicRules.access_key_id}
             required
           >
@@ -521,7 +522,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label='SecretKey'
-            property={formData.cosFormData.access_key_secret}
+            property='cosFormData.access_key_secret'
             rules={basicRules.access_key_secret}
             required
           >
@@ -534,7 +535,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label='APPID'
-            property={formData.cosFormData.app_id}
+            property='cosFormData.app_id'
             rules={basicRules.app_id}
             required
           >
@@ -546,7 +547,7 @@ export default defineComponent({
           </bk-form-item>
           <bk-form-item
             label={t('Bucket名字')}
-            property={formData.cosFormData.bucket}
+            property='cosFormData.bucket'
             rules={basicRules.bucket}
             required
           >
