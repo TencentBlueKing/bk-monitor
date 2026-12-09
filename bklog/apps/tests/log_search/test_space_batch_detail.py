@@ -86,6 +86,24 @@ class SpaceBatchDetailTest(TestCase):
                     self.assertIsNone(SpaceApi.get_space_detail(space_uid="bkci__missing"))
                 self.assertEqual(metadata.call_count, 2)
 
+    @patch("apps.log_search.models.TransferApi.get_space_detail")
+    def test_space_detail_with_both_parameters_bypasses_cache(self, metadata):
+        local = create_space("bkci__local", 10)
+        fallback = create_space("bkci__fallback", 11)
+        remote_uid = "bkci__remote"
+        metadata.return_value = {"id": 12, "space_type_id": "bkci", "space_id": "remote", "space_uid": remote_uid}
+
+        SpaceApi.clear_space_detail_cache()
+        self.addCleanup(SpaceApi.clear_space_detail_cache)
+        with patch.object(SpaceApi, "SPACE_DETAIL_CACHE_TTL", 60):
+            self.assertEqual(SpaceApi.get_space_detail(space_uid=local.space_uid, id=fallback.id).id, local.id)
+            self.assertEqual(SpaceApi.get_space_detail(space_uid=remote_uid, id=fallback.id).id, fallback.id)
+            self.assertEqual(SpaceApi.batch_get_space_detail({remote_uid})[remote_uid].id, 12)
+            self.assertEqual(SpaceApi.get_space_detail(space_uid=remote_uid).id, 12)
+            self.assertEqual(SpaceApi.get_space_detail(space_uid=remote_uid, id=fallback.id).id, fallback.id)
+
+        metadata.assert_called_once_with({"space_type_id": "bkci", "space_id": "remote", "no_request": True})
+
     def test_empty_uid_maps_to_zero_without_space_queries(self):
         with self.assertNumQueries(0):
             result = batch_space_uid_to_bk_biz_id([None, "", "bkcc__7"])

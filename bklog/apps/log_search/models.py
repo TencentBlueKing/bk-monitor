@@ -2203,6 +2203,9 @@ class SpaceApi(AbstractSpaceApi):
 
     @classmethod
     def _space_detail_cache_key(cls, space_uid: str = "", id: int = 0) -> str:
+        if space_uid and id:
+            # 双参数查询可能回退到另一空间，不能复用单参数缓存。
+            return ""
         if space_uid:
             return f"uid:{space_uid}"
         if id:
