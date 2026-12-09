@@ -96,6 +96,29 @@ export const RumTimelineSortEnum = {
   DESC: 'desc',
 } as const;
 
+/** 事件列表「事件名称」「补充信息」列文本超出时的省略位置 */
+export const RumTimelineEllipsisEnum = {
+  /** 省略尾部：保留开头，末尾省略 */
+  END: 'end',
+  /** 省略中间 */
+  MIDDLE: 'middle',
+  /** 省略头部：保留结尾，开头省略（设计稿默认） */
+  START: 'start',
+} as const;
+
+/**
+ * 事件列表标签语义色调：类型 Tag 与行内徽章统一取灰，仅异常黄 / 错误红例外。
+ * 具体色值由样式层决定。
+ */
+export const RumTimelineTagToneEnum = {
+  /** 默认灰 */
+  GRAY: 'gray',
+  /** 异常黄 */
+  WARNING: 'warning',
+  /** 错误红 */
+  DANGER: 'danger',
+} as const;
+
 /** 路由类型的默认别名，view_config 未配置枚举别名时兜底展示 */
 export const RUM_VIEW_LOADING_TYPE_ALIAS: Record<string, string> = {
   [RumViewLoadingTypeEnum.INITIAL_LOAD]: window.i18n.t('初始加载'),
@@ -313,15 +336,16 @@ export const MILESTONES_KEY_MAP = {
 /** 计入 View「请求数」的 resource.type */
 export const TIMELINE_REQUEST_RESOURCE_TYPES = new Set(['xhr', 'fetch']);
 
-/** 类型标签底色相对类型主色的透明度 */
-export const TIMELINE_TAG_BG_ALPHA = 0.2;
-
-/** 链路上下文行尾 HTTP 状态码标签配色，按状态码百位分组 */
-export const TIMELINE_STATUS_CODE_COLOR: Record<number, { bgColor: string; color: string }> = {
-  2: { bgColor: '#E1F5F0', color: '#21A380' },
-  3: { bgColor: '#E1ECFF', color: '#3A84FF' },
-  4: { bgColor: '#FFF3E1', color: '#F59500' },
-  5: { bgColor: '#FDE7E7', color: '#EA3636' },
+/**
+ * Action 异常点击枚举别名（口径同 2.12.4 徽章表），未命中直接展示原值。
+ */
+export const TIMELINE_ACTION_FRUSTRATION_ALIAS: Record<string, string> = {
+  dead_click: window.i18n.t('无响应点击'),
+  rage_click: window.i18n.t('愤怒点击'),
+  error_click: window.i18n.t('错误点击'),
 };
 
-export const TIMELINE_STATUS_CODE_FALLBACK_COLOR = { bgColor: '#F0F1F5', color: '#4D4F56' };
+/** Long Task 类型枚举别名（口径同 2.12.4 徽章表），未命中直接展示原值 */
+export const TIMELINE_LONG_TASK_ALIAS: Record<string, string> = {
+  'long-animation-frame': window.i18n.t('长动画帧'),
+};

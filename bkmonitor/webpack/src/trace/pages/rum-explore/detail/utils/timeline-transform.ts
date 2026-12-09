@@ -24,7 +24,6 @@
  * IN THE SOFTWARE.
  */
 import dayjs from 'dayjs';
-import { hexToRgba } from 'monitor-common/utils/colorHelpers';
 
 import { RumRatingEnum, SPAN_TYPE_META } from '../../constants';
 import { formatUnitValue } from '../../utils';
@@ -32,29 +31,30 @@ import { buildWaterfall, matchRating } from '../composables/use-detail-sections'
 import {
   RATING_FALLBACK_META,
   RUM_VIEW_LOADING_TYPE_ALIAS,
+  RumTimelineTagToneEnum,
   SectionKeyEnum,
+  TIMELINE_ACTION_FRUSTRATION_ALIAS,
+  TIMELINE_LONG_TASK_ALIAS,
   TIMELINE_REQUEST_RESOURCE_TYPES,
-  TIMELINE_STATUS_CODE_COLOR,
-  TIMELINE_STATUS_CODE_FALLBACK_COLOR,
-  TIMELINE_TAG_BG_ALPHA,
   VITAL_METRIC_META,
 } from '../constants';
 import { RumSectionTypeEnum } from '../constants';
-import { getTimelineSpanTypeConfig } from '../registry/timeline-span-registry';
 
 import type { IRumTraceInfo } from '../../typings';
 import type { IRumWaterfallData } from '../typings';
 import type {
+  IRumTimelineFoldTag,
   IRumTimelineNode,
   IRumTimelineRecord,
+  IRumTimelineScript,
   IRumTimelineSpanVM,
+  IRumTimelineSupplementPanel,
+  IRumTimelineSupplementSegment,
   IRumTimelineViewVM,
   IRumTimelineVitalVM,
   RumTimelineStatusType,
+  RumTimelineTagToneType,
 } from '../typings';
-
-/** 未登记类型的标签主色 */
-const FALLBACK_TAG_COLOR = '#8F9FBD';
 
 /** View 头部指标的固定展示顺序：与设计稿一致，缺失的指标保留占位 */
 const TIMELINE_VITAL_ORDER = ['lcp', 'inp', 'cls', 'fcp', 'ttfb'];
@@ -71,13 +71,29 @@ const VITAL_RATING_COLOR: Record<string, string> = {
 
 /** 构造链路上下文列表项所需的上下文 */
 export interface IRumTimelineBuildCtx {
+  /** 是否把相邻的同名同类事件合并为一个可折叠行 */
+  collapseActionChildren: boolean;
+  /** 是否把 Action 关联的子事件收进折叠 Tag */
+  collapseSameTypes: boolean;
   currentSpanId: string;
-  /** 已展开子节点的 Span */
-  expandedNodes: Set<string>;
+  /** 已就地展开的折叠 Tag，键为 `same:<spanId>` 或 `children:<spanId>` */
+  expandedFolds: Set<string>;
   recordMap: Map<string, IRumTimelineRecord>;
   /** 已检索到所属应用的关联 Trace，未命中的 trace_id 不展示入口 */
   traceInfoMap: Map<string, IRumTraceInfo>;
 }
+
+/** 折叠分组只依赖节点树、记录索引与两个折叠开关，用于遍历折叠组而不牵动展开态 */
+export type IRumTimelineFoldCtx = Omit<IRumTimelineBuildCtx, 'expandedFolds' | 'traceInfoMap'>;
+
+/** 同名同类事件折叠 Tag 的展开键 */
+export const sameFoldKey = (spanId: string) => `same:${spanId}`;
+
+/** Action 关联子事件折叠 Tag 的展开键 */
+export const childrenFoldKey = (spanId: string) => `children:${spanId}`;
+
+/** 不参与「连续同类事件」合并的类型：View / Session 始终独占一行 */
+const MERGE_EXCLUDED_TYPES = new Set(['view', 'session']);
 
 const isValidNumber = (value: unknown) => value !== null && value !== undefined && Number.isFinite(Number(value));
 
@@ -86,27 +102,105 @@ const getAttributes = (record?: IRumTimelineRecord): Record<string, any> => reco
 const getSectionData = (record: IRumTimelineRecord | undefined, key: string) =>
   record?.sections?.find(section => section.key === key)?.data as Record<string, any> | undefined;
 
+/** @description 判断一条记录是否表达错误：错误类型、error 标记或 status.code 为 2（口径同 2.12.4） */
+export function isTimelineError(record?: IRumTimelineRecord): boolean {
+  const attributes = getAttributes(record);
+  return (
+    String(attributes.span_type ?? '') === 'error' ||
+    attributes.error === true ||
+    record?.origin_data?.status?.code === 2
+  );
+}
+
 /** @description 按 span_id 索引节点详情 */
 export function buildRecordMap(records: IRumTimelineRecord[] = []) {
   return new Map(records.map(record => [record.span_id, record]));
 }
 
 /**
- * @description 把一层子节点翻译成 Span 行列表，已展开的节点递归拼接其子节点
+ * @description 判断两个相邻节点是否可合并为「连续同类事件」
  *
- * 同级 Span 全部展示，不做折叠；子级展开 / 收起由 expandedNodes 控制。
+ * 口径：span_type 与 span_name 相同、Resource 的 resource.type 也相同，且不属于 View / Session。
+ */
+function isSameEvent(a: IRumTimelineNode, b: IRumTimelineNode, recordMap: Map<string, IRumTimelineRecord>): boolean {
+  const attrA = getAttributes(recordMap.get(a.span_id));
+  const attrB = getAttributes(recordMap.get(b.span_id));
+  const type = String(attrA.span_type ?? '');
+  if (MERGE_EXCLUDED_TYPES.has(type) || type !== String(attrB.span_type ?? '')) return false;
+  const recordA = recordMap.get(a.span_id);
+  const recordB = recordMap.get(b.span_id);
+  if (String(recordA?.origin_data?.span_name ?? '') !== String(recordB?.origin_data?.span_name ?? '')) return false;
+  return String(attrA['resource.type'] ?? '') === String(attrB['resource.type'] ?? '');
+}
+
+/**
+ * @description 把一层子节点翻译成事件列表行：先按「连续同类事件」合并相邻项、按「Action 关联事件」收起子事件，
+ * 再按展开状态决定折叠内容是否就地铺开。折叠项通过 Tag 展开，展开后的子事件按 depth 逐层缩进。
  */
 export function buildTimelineItems(
   nodes: IRumTimelineNode[] | undefined,
   ctx: IRumTimelineBuildCtx,
-  level = 0
+  depth = 0
 ): IRumTimelineSpanVM[] {
   if (!nodes?.length) return [];
   const items: IRumTimelineSpanVM[] = [];
-  for (const node of nodes) {
-    const span = buildSpanVM(node, ctx, level);
-    items.push(span);
-    if (span.expanded) items.push(...buildTimelineItems(node.children, ctx, level + 1));
+  let index = 0;
+  while (index < nodes.length) {
+    const node = nodes[index];
+    const sameSiblings: IRumTimelineNode[] = [];
+    if (ctx.collapseSameTypes) {
+      let next = index + 1;
+      while (next < nodes.length && isSameEvent(node, nodes[next], ctx.recordMap)) {
+        sameSiblings.push(nodes[next]);
+        next++;
+      }
+      index = next;
+    } else {
+      index++;
+    }
+    const children = node.children ?? [];
+    const sameExpanded = ctx.expandedFolds.has(sameFoldKey(node.span_id));
+    const childrenExpanded = ctx.expandedFolds.has(childrenFoldKey(node.span_id));
+    /** 收起 Action 子事件时收进折叠 Tag；不收起时空铺平铺展示 */
+    const foldChildren = ctx.collapseActionChildren && !!children.length;
+    const folds: IRumTimelineFoldTag[] = [];
+    if (foldChildren) {
+      folds.push({
+        kind: 'children',
+        count: children.length,
+        errorCount: children.filter(child => isTimelineError(ctx.recordMap.get(child.span_id))).length,
+        expanded: childrenExpanded,
+      });
+    }
+    if (sameSiblings.length) {
+      folds.push({
+        kind: 'same',
+        count: sameSiblings.length,
+        errorCount: sameSiblings.filter(sibling => isTimelineError(ctx.recordMap.get(sibling.span_id))).length,
+        expanded: sameExpanded,
+      });
+    }
+    items.push(buildSpanVM(node, ctx, folds, depth));
+    /** 折叠的同类兄弟与 Action 子事件就地铺开，直接复用同一套行渲染 */
+    if (sameExpanded) {
+      /** 镜像 Tag 让每个兄弟行都带「收起」入口，点击统一收起组首行所辖整组 */
+      const mirrorFold: IRumTimelineFoldTag = {
+        kind: 'same',
+        count: sameSiblings.length,
+        errorCount: 0,
+        expanded: true,
+        groupSpanId: node.span_id,
+      };
+      for (const sibling of sameSiblings) {
+        items.push({
+          ...buildSpanVM(sibling, ctx, [], depth),
+          folds: [{ ...mirrorFold }],
+        });
+      }
+    }
+    if (foldChildren ? childrenExpanded : children.length) {
+      items.push(...buildTimelineItems(children, ctx, depth + 1));
+    }
   }
   return items;
 }
@@ -159,10 +253,7 @@ export function buildViewVM(
     ),
     actionCount: children.filter(child => getAttributes(recordMap.get(child.span_id)).span_type === 'action').length,
     eventCount: countSubtree(children, recordMap, () => true),
-    errorCount: countSubtree(children, recordMap, item => {
-      const attributes = getAttributes(item);
-      return attributes.span_type === 'error' || attributes.error === true || item?.origin_data?.status.code === 2;
-    }),
+    errorCount: countSubtree(children, recordMap, item => isTimelineError(item)),
     durationText: isValidNumber(duration) ? formatUnitValue(Number(duration), 'ms') : '',
   };
 }
@@ -189,52 +280,237 @@ function formatViewUrl(attributes: Record<string, any>): string {
   return url.replace(/^https?:\/\/[^/]+/i, '');
 }
 
-/** @description 查找从顶层节点到目标 Span 的路径（含目标本身），找不到时返回空数组 */
-export function findSpanPath(nodes: IRumTimelineNode[] = [], spanId: string): string[] {
-  for (const node of nodes) {
-    if (node.span_id === spanId) return [node.span_id];
-    const subPath = findSpanPath(node.children, spanId);
-    if (subPath.length) return [node.span_id, ...subPath];
-  }
-  return [];
+/**
+ * @description 遍历节点树收集折叠组：同名同类事件合并组与 Action 关联子事件组，供默认展开判断复用
+ * @returns 每个折叠组的展开键与成员 span_id
+ */
+function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx): { key: string; members: string[] }[] {
+  const groups: { key: string; members: string[] }[] = [];
+  const walk = (list: IRumTimelineNode[]) => {
+    let index = 0;
+    while (index < list.length) {
+      const node = list[index];
+      const sameSiblings: IRumTimelineNode[] = [];
+      if (ctx.collapseSameTypes) {
+        let next = index + 1;
+        while (next < list.length && isSameEvent(node, list[next], ctx.recordMap)) {
+          sameSiblings.push(list[next]);
+          next++;
+        }
+        index = next;
+      } else {
+        index++;
+      }
+      if (sameSiblings.length) {
+        groups.push({ key: sameFoldKey(node.span_id), members: sameSiblings.map(sibling => sibling.span_id) });
+      }
+      if (ctx.collapseActionChildren) {
+        const childNodes = node.children ?? [];
+        if (childNodes.length) {
+          groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
+        }
+        walk(childNodes);
+      }
+    }
+  };
+  walk(nodes);
+  return groups;
 }
 
-function buildSpanVM(node: IRumTimelineNode, ctx: IRumTimelineBuildCtx, level: number): IRumTimelineSpanVM {
-  const origin = ctx.recordMap.get(node.span_id)?.origin_data ?? {};
+/**
+ * @description 收集当前 Span 所在折叠组的展开键：当前 Span 被合并进同类折叠或收进 Action 子事件时，
+ * 默认展开所在组，保证进入详情后当前行可见。
+ */
+export function collectCurrentFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  return collectFoldGroups(nodes, ctx)
+    .filter(group => group.members.includes(ctx.currentSpanId))
+    .map(group => group.key);
+}
+
+/** @description 收集全部折叠组的展开键，筛选生效时用于就地铺开所有命中项 */
+export function collectAllFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  return collectFoldGroups(nodes, ctx).map(group => group.key);
+}
+
+/** 构造事件名称后的灰色徽章，口径同 timeline 接口协议 2.12.4 徽章表 */
+function buildChips(spanType: string, record?: IRumTimelineRecord): { label: string; tone: RumTimelineTagToneType }[] {
+  const attributes = getAttributes(record);
+  const chips: { label: string; tone: RumTimelineTagToneType }[] = [];
+  const gray = RumTimelineTagToneEnum.GRAY;
+  const isRequest = TIMELINE_REQUEST_RESOURCE_TYPES.has(String(attributes['resource.type'] ?? ''));
+  switch (spanType) {
+    case 'resource': {
+      const resourceType = attributes['resource.type'];
+      if (resourceType) chips.push({ label: String(resourceType), tone: gray });
+      if (isRequest && attributes['http.request.method'])
+        chips.push({ label: String(attributes['http.request.method']), tone: gray });
+      if (isRequest && attributes['http.response.status_code'] !== undefined)
+        chips.push({ label: String(attributes['http.response.status_code']), tone: gray });
+      break;
+    }
+    case 'action': {
+      if (attributes['action.type']) chips.push({ label: String(attributes['action.type']), tone: gray });
+      if (attributes['action.target.tag']) chips.push({ label: `<${attributes['action.target.tag']}>`, tone: gray });
+      const frustration = String(attributes['action.frustration.type'] ?? '');
+      if (frustration)
+        chips.push({
+          label: TIMELINE_ACTION_FRUSTRATION_ALIAS[frustration] ?? frustration,
+          tone: RumTimelineTagToneEnum.WARNING,
+        });
+      break;
+    }
+    case 'long_task': {
+      const entryType = String(attributes['long_task.entry_type'] ?? '');
+      if (entryType)
+        chips.push({ label: TIMELINE_LONG_TASK_ALIAS[entryType] ?? entryType, tone: RumTimelineTagToneEnum.WARNING });
+      break;
+    }
+    case 'error': {
+      const exceptionType = String(
+        getSectionData(record, SectionKeyEnum.KEY_INFO)?.error_type?.['events.attributes.exception.type'] ?? ''
+      );
+      if (exceptionType) chips.push({ label: exceptionType, tone: RumTimelineTagToneEnum.DANGER });
+      break;
+    }
+    default: {
+      /** Custom 等类型 status.code 为 2 时展示「失败」 */
+      if (record?.origin_data?.status?.code === 2)
+        chips.push({ label: window.i18n.t('失败'), tone: RumTimelineTagToneEnum.DANGER });
+      break;
+    }
+  }
+  return chips;
+}
+
+/**
+ * @description 构造「补充信息」列段：单一 KV 只展示值、多组 KV 完整展示 Key Value，口径同 2.12.4「补充信息」表。
+ * Action 的目标元素 Selector、Long Task 的脚本列表为可悬浮展开的交互段，悬浮时打开对应面板。
+ */
+function buildSupplement(spanType: string, record?: IRumTimelineRecord): IRumTimelineSupplementSegment[] {
+  const attributes = getAttributes(record);
+  switch (spanType) {
+    case 'resource': {
+      const url = attributes['url.full'] ?? attributes['resource.url'] ?? '';
+      return url ? [{ text: String(url) }] : [];
+    }
+    case 'action': {
+      const selector = String(attributes['action.target.selector'] ?? '');
+      if (!selector) return [];
+      const path = Array.isArray(attributes['action.target.path']) ? attributes['action.target.path'] : [];
+      /** Selector 与 DOM 层级数同属一个悬浮目标，整段悬浮打开 Selector 面板 */
+      const text = path.length > 1 ? `${selector} +${path.length - 1}` : selector;
+      return [{ text, panel: { kind: 'selector', selector, path } }];
+    }
+    case 'error': {
+      const segments: IRumTimelineSupplementSegment[] = [];
+      const filepath = String(attributes['code.filepath'] ?? '');
+      const lineno = attributes['code.lineno'];
+      const column = attributes['code.column'];
+      const position = filepath
+        ? `${filepath}${lineno !== undefined ? `:${lineno}` : ''}${column !== undefined ? `:${column}` : ''}`
+        : '';
+      if (position) segments.push({ label: window.i18n.t('位置'), text: position });
+      const source = String(attributes['error.source'] ?? '');
+      if (source) segments.push({ label: window.i18n.t('来源'), text: source });
+      return segments;
+    }
+    case 'long_task': {
+      const segments: IRumTimelineSupplementSegment[] = [];
+      const blocking = attributes['long_task.blocking_duration'];
+      if (isValidNumber(blocking))
+        segments.push({ label: window.i18n.t('阻塞'), text: formatUnitValue(Number(blocking), 'ms') });
+      segments.push(...buildScriptSegments(record));
+      return segments;
+    }
+    case 'custom': {
+      const message = String(record?.origin_data?.status?.message ?? '');
+      return message ? [{ text: message }] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+/** 脚本耗时（毫秒），缺失或非数值时为 null */
+const getScriptDuration = (event: any): null | number => {
+  const duration = event?.attributes?.['long_task.script.duration'];
+  return isValidNumber(duration) ? Number(duration) : null;
+};
+
+/** @description 逐条事件配对脚本 URL 与耗时，取末段文件名；无有效 source_url 的事件跳过 */
+function buildScriptList(record?: IRumTimelineRecord): { duration: null | number; name: string }[] {
+  const events = record?.origin_data?.events;
+  if (!Array.isArray(events)) return [];
+  return events
+    .map(event => {
+      const sourceUrl = String(event?.attributes?.['long_task.script.source_url'] ?? '');
+      if (!sourceUrl) return null;
+      return { name: sourceUrl.split('/').pop() || sourceUrl, duration: getScriptDuration(event) };
+    })
+    .filter((script): script is { duration: null | number; name: string } => script !== null);
+}
+
+/**
+ * @description 构造长任务的脚本补充信息段：「脚本耗时 <总耗时>」聚合段 + 「脚本 <首个文件名> +N」折叠段，
+ * 两段都悬浮打开脚本列表面板；总耗时为各条已上报耗时之和，无脚本时返回空数组。
+ */
+function buildScriptSegments(record?: IRumTimelineRecord): IRumTimelineSupplementSegment[] {
+  const list = buildScriptList(record);
+  if (!list.length) return [];
+  const total = list.reduce((sum, script) => sum + (script.duration ?? 0), 0);
+  const scripts: IRumTimelineScript[] = list.map(script => ({
+    name: script.name,
+    duration: script.duration === null ? '--' : formatUnitValue(script.duration, 'ms'),
+  }));
+  const [first, ...rest] = scripts;
+  const panel: IRumTimelineSupplementPanel = { kind: 'script', scripts };
+  return [
+    { label: window.i18n.t('脚本耗时'), text: formatUnitValue(total, 'ms'), panel },
+    { label: window.i18n.t('脚本'), text: rest.length ? `${first.name} +${rest.length}` : first.name, panel },
+  ];
+}
+
+/** 资源大小文本（字节自适应换算），非 Resource 或缺失时返回 -- */
+function buildSizeText(spanType: string, record?: IRumTimelineRecord): string {
+  if (spanType !== 'resource') return '--';
+  const size = getAttributes(record)['resource.size'];
+  return isValidNumber(size) ? formatUnitValue(Number(size), 'bytes') : '--';
+}
+
+function buildSpanVM(
+  node: IRumTimelineNode,
+  ctx: IRumTimelineBuildCtx,
+  folds: IRumTimelineFoldTag[],
+  depth: number
+): IRumTimelineSpanVM {
+  const record = ctx.recordMap.get(node.span_id);
+  const origin = record?.origin_data ?? {};
   const attributes: Record<string, unknown> = origin.attributes ?? {};
   const spanType = String(attributes.span_type ?? '');
   const meta = SPAN_TYPE_META[spanType];
-  const config = getTimelineSpanTypeConfig(spanType);
-  const statusCode = attributes['http.response.status_code'];
-  const expandable = !!node.children?.length;
+  const error = isTimelineError(record);
+  const isCurrent = node.span_id === ctx.currentSpanId;
   /** 原始关联的 trace_id 与检索结果分开：先渲染行，检索到所属应用后才展示入口 */
   const traceId = String(origin.links?.[0]?.trace_id ?? '');
   return {
     spanId: node.span_id,
     spanType,
-    level,
     title: origin.span_name || node.span_id,
-    /** 开始时间以微秒存储，按毫秒交给 dayjs */
-    timeText: isValidNumber(origin.start_time) ? dayjs.tz(Number(origin.start_time) / 1000).format('HH:mm:ss') : '--',
+    /** 开始时间以微秒存储，按毫秒交给 dayjs，展示到毫秒 */
+    timeText: isValidNumber(origin.start_time)
+      ? dayjs.tz(Number(origin.start_time) / 1000).format('HH:mm:ss.SSS')
+      : '--',
     durationText: isValidNumber(origin.elapsed_time) ? formatUnitValue(Number(origin.elapsed_time), 'us') : '--',
-    tag: {
-      label: config.tagLabel?.(attributes) || meta?.label || spanType,
-      icon: meta?.icon || '',
-      bgColor: hexToRgba(meta?.color || FALLBACK_TAG_COLOR, TIMELINE_TAG_BG_ALPHA),
-    },
-    statusCode:
-      config.showStatusCode && isValidNumber(statusCode)
-        ? {
-            text: String(statusCode),
-            ...(TIMELINE_STATUS_CODE_COLOR[Math.floor(Number(statusCode) / 100)] ||
-              TIMELINE_STATUS_CODE_FALLBACK_COLOR),
-          }
-        : undefined,
+    icon: meta?.icon || '',
+    error,
+    depth,
+    chips: buildChips(spanType, record),
+    folds,
+    supplement: buildSupplement(spanType, record),
+    sizeText: buildSizeText(spanType, record),
     traceId,
     trace: ctx.traceInfoMap.get(traceId),
-    isCurrent: node.span_id === ctx.currentSpanId,
-    expandable,
-    expanded: expandable && ctx.expandedNodes.has(node.span_id),
+    isCurrent,
   };
 }
 

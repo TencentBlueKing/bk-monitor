@@ -28,8 +28,10 @@ import type {
   RumCardToneEnum,
   RumDetailTabEnum,
   RumSectionTypeEnum,
+  RumTimelineEllipsisEnum,
   RumTimelineFilterCategoryEnum,
   RumTimelineSortEnum,
+  RumTimelineTagToneEnum,
   RumTimelineViewTabEnum,
 } from '../constants';
 
@@ -51,6 +53,12 @@ export type RumTimelineFilterCategoryType =
 
 /** 时间轴 View 卡片的排序方向取值 */
 export type RumTimelineSortType = (typeof RumTimelineSortEnum)[keyof typeof RumTimelineSortEnum];
+
+/** 事件列表「事件名称」「补充信息」列的省略位置取值 */
+export type RumTimelineEllipsisType = (typeof RumTimelineEllipsisEnum)[keyof typeof RumTimelineEllipsisEnum];
+
+/** 事件列表标签语义色调取值 */
+export type RumTimelineTagToneType = (typeof RumTimelineTagToneEnum)[keyof typeof RumTimelineTagToneEnum];
 
 /** View 的路由类型取值，取自 view.loading_type */
 export type RumViewLoadingType = (typeof RumViewLoadingTypeEnum)[keyof typeof RumViewLoadingTypeEnum];

@@ -29,13 +29,18 @@ import type { PropType } from 'vue';
 import { Exception } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import { RATING_META, RumTimelineViewTabEnum } from '../../constants';
+import { RATING_META, RumTimelineEllipsisEnum, RumTimelineViewTabEnum } from '../../constants';
 import WaterfallChart from '../detail-sections/waterfall-chart';
 import TimelineSpanRow from './timeline-span-row';
 import TimelineViewHeader from './timeline-view-header';
 
 import type { IRumTraceInfo } from '../../../typings';
-import type { IRumTimelineSpanVM, IRumTimelineViewVM, RumTimelineViewTabType } from '../../typings';
+import type {
+  IRumTimelineSpanVM,
+  IRumTimelineViewVM,
+  RumTimelineEllipsisType,
+  RumTimelineViewTabType,
+} from '../../typings';
 
 import './trace-context-panel.scss';
 
@@ -80,10 +85,20 @@ export default defineComponent({
       type: Boolean,
       default: true,
     },
+    /** 「事件名称」「补充信息」列文本超出的省略位置 */
+    ellipsis: {
+      type: String as PropType<RumTimelineEllipsisType>,
+      default: RumTimelineEllipsisEnum.START,
+    },
+    /** 是否展示当前定位标识：点击「定位当前」后才展示，默认不显示 */
+    locateActive: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     toggleExpand: () => true,
-    toggleNode: (_spanId: string) => true,
+    fold: (_spanId: string, _kind: 'children' | 'same') => true,
     spanClick: (_span: IRumTimelineSpanVM) => true,
     traceClick: (_trace: IRumTraceInfo) => true,
     viewClick: (_view: IRumTimelineViewVM) => true,
@@ -179,6 +194,20 @@ export default defineComponent({
       );
     }
 
+    /** 事件列表表头列，顺序与行内列一致 */
+    function renderTableHeader() {
+      return (
+        <div class='trace-context-table-header'>
+          <span class='col-time'>{t('时间')}</span>
+          <span class='col-name'>{t('事件名称')}</span>
+          <span class='col-fold'></span>
+          <span class='col-supplement'>{t('补充信息')}</span>
+          <span class='col-size'>{t('资源大小')}</span>
+          <span class='col-duration'>{t('耗时')}</span>
+        </div>
+      );
+    }
+
     function renderItems() {
       if (!props.items.length) {
         return (
@@ -194,8 +223,10 @@ export default defineComponent({
         <TimelineSpanRow
           key={item.spanId}
           data={item}
+          ellipsis={props.ellipsis}
+          locateActive={props.locateActive}
+          onFold={(spanId, kind) => emit('fold', spanId, kind)}
           onSpanClick={span => emit('spanClick', span)}
-          onToggle={spanId => emit('toggleNode', spanId)}
           onTraceClick={trace => emit('traceClick', trace)}
         />
       ));
@@ -243,7 +274,10 @@ export default defineComponent({
                   />
                 ) : null
               ) : (
-                <div class='trace-context-timeline'>{renderItems()}</div>
+                <div class='trace-context-timeline'>
+                  {renderTableHeader()}
+                  {renderItems()}
+                </div>
               )}
             </>
           ) : null}
@@ -251,6 +285,13 @@ export default defineComponent({
       );
     }
 
-    return () => <div class='rum-trace-context'>{renderContent()}</div>;
+    return () => (
+      <div
+        class='rum-trace-context'
+        data-span-id={props.view?.spanId}
+      >
+        {renderContent()}
+      </div>
+    );
   },
 });
