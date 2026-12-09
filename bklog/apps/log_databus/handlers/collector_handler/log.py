@@ -158,6 +158,8 @@ class LogCollectorHandler:
                     "etl_config": item.get("etl_config", ""),
                     "collect_paths": item.get("params", {}).get("paths", []),
                     "is_search": item.get("is_search", True),
+                    # 与 CollectorConfig.get_bk_biz_id() 同规则，供开关按业务灰度判定
+                    "toggle_biz_id": item.get("bkdata_biz_id") or item.get("bk_biz_id"),
                     **related_space_info,
                 }
             )
