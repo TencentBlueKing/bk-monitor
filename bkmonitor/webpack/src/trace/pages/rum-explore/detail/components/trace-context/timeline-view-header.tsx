@@ -30,6 +30,7 @@ import { Message } from 'bkui-vue';
 import { copyText } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 
+import { RUM_VIEW_LOADING_TYPE_ICONS } from '../../../constants';
 import { useHoverInfo } from '../../composables/use-hover-info';
 import HoverInfo from '../hover-info/hover-info';
 
@@ -127,7 +128,7 @@ export default defineComponent({
             </span>
             {data.loadingType ? (
               <span class='view-tag'>
-                <i class='icon-monitor icon-View' />
+                <i class={['icon-monitor', RUM_VIEW_LOADING_TYPE_ICONS[data.loadingTypeValue] ?? 'icon-View']} />
                 {data.loadingType}
               </span>
             ) : null}
