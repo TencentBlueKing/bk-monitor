@@ -287,7 +287,11 @@ class SearchViewSet(APIViewSet):
             if "space_uid" in item:
                 attribute["space_uid"] = item["space_uid"]
             resources.append(
-                [ResourceEnum.INDICES.create_simple_instance(instance_id=item["index_set_id"], attribute=attribute)]
+                [
+                    ResourceEnum.INDICES.create_simple_instance(
+                        instance_id=item["index_set_id"], attribute=attribute, path_bk_biz_id=item.get("bk_biz_id")
+                    )
+                ]
             )
 
         if not resources:
