@@ -165,6 +165,7 @@ export default defineComponent({
 
     return () => (
       <TDialog
+        attach='body'
         width={getDialogWidth.value}
         class='multiline-reg-dialog-box'
         closeOnOverlayClick={false}

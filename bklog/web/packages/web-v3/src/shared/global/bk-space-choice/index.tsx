@@ -666,6 +666,7 @@ export default defineComponent({
           )}
           {/* 设置默认弹窗内容 */}
           <TDialog
+            attach='body'
             class='confirm-dialog__set-default'
             visible={showDialog.value}
             header={isSetBizIdDefault.value ? '是否将该业务设为默认业务？' : '是否取消默认业务？'}

@@ -245,6 +245,7 @@ export default defineComponent({
       const isPermission = guideDialog.value === 'space';
       return (
         <TDialog
+          attach='body'
           visible={true}
           header={isPermission ? t('选择合适的权限申请方式') : t('日志接入指引')}
           width={720}

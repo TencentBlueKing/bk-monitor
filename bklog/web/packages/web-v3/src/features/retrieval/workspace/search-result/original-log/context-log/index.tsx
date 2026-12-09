@@ -106,6 +106,7 @@ export default defineComponent({
 
     return () => (
       <TDialog
+        attach='body'
         dialogClassName='log-context-dialog-main'
         mode='full-screen'
         zIndex={zIndex.value}
