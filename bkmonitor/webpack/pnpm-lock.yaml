@@ -624,8 +624,8 @@ importers:
         specifier: ^1.0.5
         version: 1.0.5
       '@blueking/rum-web':
-        specifier: 0.1.5
-        version: 0.1.5(supports-color@8.1.1)
+        specifier: 0.1.9
+        version: 0.1.9(supports-color@8.1.1)
       '@blueking/search-select-v3':
         specifier: 0.0.1-beta.10
         version: 0.0.1-beta.10(@blueking/bkui-library@0.0.0-beta.4)(vue@2.7.16)
@@ -1869,8 +1869,8 @@ packages:
   '@blueking/platform-config@1.0.5':
     resolution: {integrity: sha512-z88WCgnPJ1V5XzFMcftEEwDVz3Cvfn7VWv+mRlfh+LfBBDJyUrwX4uhkMYr06kP+35NPIky8ZdETFb2VWDoMyg==}
 
-  '@blueking/rum-web@0.1.5':
-    resolution: {integrity: sha512-jIyUduU/ART24p1iPY6UI2jMNO19NbPStjNep86Zb+n3tSWjsfVNfLFlCRIsAq3MHmak2MiOMNVRDeuJMIc+Og==}
+  '@blueking/rum-web@0.1.9':
+    resolution: {integrity: sha512-Ps+pTSSdUGQ/W8brUDf4U2S8MjHrzkW8ghq1CCjy6X/FAhgOtuRoKq57Xb97Pk0Ivj9M2ZJEdytrL3r7VcsVuA==}
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
     peerDependenciesMeta:
@@ -3619,6 +3619,7 @@ packages:
 
   '@vue-flow/core@1.46.4':
     resolution: {integrity: sha512-qswfL4acg74wAG8/+x6cryctSzmTfSAi/KOZLWlb3yyIPCK6fG+flGwB2VqDQrlYvZEY8HClJOWQty+T2UpWXg==}
+    deprecated: This package moved to a new home. Please use @xyflow/vue from now on https://vueflow.dev/learn/troubleshooting/migrate-to-v2
     peerDependencies:
       vue: ^3.3.0
 
@@ -10993,7 +10994,7 @@ snapshots:
     dependencies:
       xss: 1.0.15
 
-  '@blueking/rum-web@0.1.5(supports-color@8.1.1)':
+  '@blueking/rum-web@0.1.9(supports-color@8.1.1)':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/context-zone': 2.7.1(@opentelemetry/api@1.9.1)
