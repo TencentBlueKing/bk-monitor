@@ -40,6 +40,7 @@ import { legacyRefsVitePlugin, legacyRefsEsbuildPlugin } from './migration-runti
 import { tdesignVueCompatVitePlugin, tdesignVueCompatEsbuildPlugin } from './tools/tdesign-vue-compat.mjs';
 import { nativeSdkVueVitePlugin, nativeSdkVueEsbuildPlugin } from './tools/native-sdk-vue.mjs';
 import { runtimeWarningPatchesVitePlugin, runtimeWarningPatchesEsbuildPlugin } from './tools/runtime-warning-patches.mjs';
+import { ipSelectorVue3PatchesVitePlugin, ipSelectorVue3PatchesEsbuildPlugin } from './tools/ip-selector-vue3-patches.mjs';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const require = createRequire(import.meta.url);
 const plugins = native.plugins
@@ -58,10 +59,18 @@ export default {
     esbuildOptions: {
       ...native.optimizeDeps.esbuildOptions,
       loader: { ...native.optimizeDeps.esbuildOptions.loader, '.js': 'jsx' },
-      plugins: [...(native.optimizeDeps.esbuildOptions.plugins || []), legacyRefsEsbuildPlugin(), nativeSdkVueEsbuildPlugin(here), tdesignVueCompatEsbuildPlugin(here), runtimeWarningPatchesEsbuildPlugin()],
+      plugins: [
+        ...(native.optimizeDeps.esbuildOptions.plugins || []),
+        legacyRefsEsbuildPlugin(),
+        nativeSdkVueEsbuildPlugin(here),
+        tdesignVueCompatEsbuildPlugin(here),
+        runtimeWarningPatchesEsbuildPlugin(),
+        ipSelectorVue3PatchesEsbuildPlugin(),
+      ],
     },
   },
   plugins: [
+    ipSelectorVue3PatchesVitePlugin(),
     {
       name: 'ip-selector-vue3-style-font-fix',
       enforce: 'pre',

@@ -392,6 +392,19 @@
   }
 }
 
+// 结果预览「更多」菜单：保证 tippy 内容可点，不被全屏 dialog wrapper 透传
+.tippy-box[data-theme~='bk-ip-selector-extend-action'],
+.tippy-box:has(.ip-selector-extend-action-popover),
+.tippy-box:has(.ip-selector-extend-flod-box-popover) {
+  pointer-events: auto;
+
+  .tippy-content,
+  .ip-selector-extend-action-popover,
+  .ip-selector-extend-flod-box-popover {
+    pointer-events: auto;
+  }
+}
+
 .bk-ip-selector-number {
   color: var(--bklog-brand-primary);
 }

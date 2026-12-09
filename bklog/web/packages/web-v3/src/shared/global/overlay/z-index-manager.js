@@ -164,7 +164,6 @@ const publishLayerVariables = (win, layers = Z_INDEX_LAYERS) => {
 
 const OVERLAY_QUERY_SELECTOR =
   '.t-popup, .t-drawer, .t-dialog__ctx, .bk-dialog-wrapper, .t-message__list, .t-notification, [data-tippy-root]';
-const TIPPY_DEFAULT_ZINDEX = '9999';
 // @blueking/ip-selector-vue3 BkipDialog 写死 style.zIndex=2000（DROPDOWN 地板），需按 DIALOG 层重分配
 const VENDOR_DIALOG_DEFAULT_ZINDEX = Z_INDEX_LAYERS.DROPDOWN;
 
@@ -253,6 +252,23 @@ const installOverlayWatcher = (win, manager) => {
       });
     }
   };
+  // IP 选择器结果预览等 tippy 会 appendTo body；dialog wrapper 全屏抬层后必须把可见 tippy 再抬到 dialog 之上，否则点击透传。
+  const writeTippyZIndex = (el, zIndex) => {
+    if (el.style) {
+      el.style.zIndex = String(zIndex);
+      if (typeof el.style.setProperty === 'function') {
+        el.style.setProperty('--bklog-el-z', String(zIndex));
+      }
+    }
+  };
+  const bumpVisibleTippiesAbove = (floor) => {
+    win.document?.querySelectorAll?.('[data-tippy-root]').forEach((node) => {
+      if (!(node instanceof win.Element) || !ownsOverlay(node) || !isOverlayVisible(node, 'TIPPY')) return;
+      const current = Number(node.style?.zIndex) || 0;
+      if (current > floor) return;
+      writeTippyZIndex(node, allocateLayer(manager, 'DROPDOWN'));
+    });
+  };
   const syncExplicitZIndex = (el) => {
     const raw = el.style?.zIndex;
     if (raw === undefined || raw === null || raw === '') return false;
@@ -284,7 +300,15 @@ const installOverlayWatcher = (win, manager) => {
     if (wasVisible) {
       // vendor dialog 可能被 Vue 重新 patch 回 z-index:2000，可见态下继续抬回 DIALOG 层
       if (kind === 'DIALOG' && isVendorDialogDefaultZIndex(el)) {
-        writeDialogZIndex(el, allocateLayer(manager, 'DIALOG'));
+        const zIndex = allocateLayer(manager, 'DIALOG');
+        writeDialogZIndex(el, zIndex);
+        bumpVisibleTippiesAbove(zIndex);
+      } else if (kind === 'TIPPY') {
+        const tippyZ = Number(el.style?.zIndex) || 0;
+        // 仅当有更高浮层（如 dialog 重分配）超过 tippy 时再抬，避免每次 mutation 空转递增
+        if (tippyZ < manager.getCurrent()) {
+          writeTippyZIndex(el, allocateLayer(manager, 'DROPDOWN'));
+        }
       }
       return;
     }
@@ -295,18 +319,14 @@ const installOverlayWatcher = (win, manager) => {
       return;
     }
     if (kind === 'TIPPY') {
-      const raw = el.style?.zIndex;
-      const isDefaultTippy = !raw || (String(raw) === TIPPY_DEFAULT_ZINDEX && manager.getCurrent() < Number(TIPPY_DEFAULT_ZINDEX));
-      if (isDefaultTippy) {
-        const zIndex = allocateLayer(manager, 'DROPDOWN');
-        if (el.style) el.style.zIndex = String(zIndex);
-      } else {
-        syncExplicitZIndex(el);
-      }
+      // 忽略 vendor 写死的 9999/999999：统一接到 DROPDOWN 栈顶，保证压过当前 dialog wrapper
+      writeTippyZIndex(el, allocateLayer(manager, 'DROPDOWN'));
       return;
     }
     if (kind === 'DIALOG' && isVendorDialogDefaultZIndex(el)) {
-      writeDialogZIndex(el, allocateLayer(manager, 'DIALOG'));
+      const zIndex = allocateLayer(manager, 'DIALOG');
+      writeDialogZIndex(el, zIndex);
+      bumpVisibleTippiesAbove(zIndex);
       return;
     }
     // DIALOG / DRAWER / DROPDOWN：组件显式传了 :z-index 时同步全局计数器；未传时由元素级变量单调递增分配。
@@ -314,6 +334,7 @@ const installOverlayWatcher = (win, manager) => {
     const zIndex = allocateLayer(manager, kind);
     if (kind === 'DIALOG') {
       writeDialogZIndex(el, zIndex);
+      bumpVisibleTippiesAbove(zIndex);
       return;
     }
     writeElementZIndex(el, zIndex);
