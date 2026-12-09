@@ -44,16 +44,14 @@ class TestBkdataAutoSync(SimpleTestCase):
         return collector
 
     def toggle(self, name):
-        if name == "log_v4_data_link":
-            return Toggle(name=name, status="debug", biz_id_white_list=[1, -1])
         if name == FEATURE_BKBASE_V4_DATA_SYNC:
-            return Toggle(name=name, status="off")
+            return Toggle(name=name, status="debug", biz_id_white_list=[1, -1])
         return Toggle(name=name, status="on")
 
     @patch.object(FeatureToggleObject, "toggle")
     @patch.object(bkdata, "create_bkdata_data_id")
     @patch.object(CollectorConfig, "objects")
-    def test_async_sync_respects_business_rollout(self, get_collector, create_data_id, get_toggle):
+    def test_async_sync_respects_switch_rollout(self, get_collector, create_data_id, get_toggle):
         get_toggle.side_effect = self.toggle
         # 同时覆盖普通业务、非 CC 空间和数据归属业务优先级。
         cases = [(1, None, True), (2, None, False), (-1, None, True), (2, 1, True), (1, 2, False)]

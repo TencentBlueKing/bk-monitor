@@ -19,11 +19,15 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
-from django.test import TestCase
+import json
+
+from django.contrib.auth.models import AnonymousUser
+from django.test import RequestFactory, TestCase
 
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.models import FeatureToggle
 from apps.feature_toggle.plugins.constants import FEATURE_BKBASE_V4_DATA_SYNC
+from apps.utils.db import get_toggle_data
 
 
 class BkbaseV4DataSyncToggleTests(TestCase):
@@ -42,6 +46,10 @@ class BkbaseV4DataSyncToggleTests(TestCase):
 
         self.assertTrue(FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC))
 
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(status="off")
+
+        self.assertFalse(FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC))
+
     def test_switch_falls_back_to_settings_without_db_record(self):
         FeatureToggle.origin_objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).delete()
 
@@ -53,3 +61,16 @@ class BkbaseV4DataSyncToggleTests(TestCase):
         toggle = toggles[FEATURE_BKBASE_V4_DATA_SYNC]
         self.assertEqual(toggle.status, "off")
         self.assertTrue(toggle.is_viewed)
+
+    def test_toggle_data_delivers_status_and_rollout_lists(self):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[2], biz_id_black_list=[3]
+        )
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+
+        data = get_toggle_data(request)
+
+        self.assertEqual(json.loads(data["FEATURE_TOGGLE"])[FEATURE_BKBASE_V4_DATA_SYNC], "debug")
+        self.assertEqual(json.loads(data["FEATURE_TOGGLE_WHITE_LIST"])[FEATURE_BKBASE_V4_DATA_SYNC], [2])
+        self.assertEqual(json.loads(data["FEATURE_TOGGLE_BLACK_LIST"])[FEATURE_BKBASE_V4_DATA_SYNC], [3])

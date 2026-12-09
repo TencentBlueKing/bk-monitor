@@ -32,7 +32,6 @@ from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import (
     FEATURE_BKBASE_V4_DATA_SYNC,
     FEATURE_BKDATA_DATAID,
-    FEATURE_LOG_V4_DATA_LINK,
     SCENARIO_BKDATA,
 )
 from apps.log_clustering.exceptions import CreateBkdataDataIdException
@@ -60,10 +59,8 @@ from apps.utils.task import high_priority_task
 @high_priority_task(ignore_result=True)
 def async_create_bkdata_data_id(collector_config_id: int, platform_username: str = None):
     collector_config = CollectorConfig.objects.get(collector_config_id=collector_config_id)
-    # 全局启用 V4 同步方式或业务已迁 V4 时不自动注册 V3 Data ID，聚类仍可直接调用同步函数按需注册。
-    if FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC) or FeatureToggleObject.switch(
-        FEATURE_LOG_V4_DATA_LINK, collector_config.get_bk_biz_id()
-    ):
+    # 命中 V4 数据同步方式的业务不自动注册 V3 Data ID，聚类仍可直接调用同步函数按需注册。
+    if FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC, collector_config.get_bk_biz_id()):
         return
     create_bkdata_data_id(collector_config, platform_username)
 
@@ -199,14 +196,12 @@ def review_bkdata_data_id():
     """
     检测采集项bkdata_id: 处理未同步到数据平台的data_id
     """
-    if FeatureToggleObject.switch(name=FEATURE_BKBASE_V4_DATA_SYNC):
-        return
     if not FeatureToggleObject.switch(name=FEATURE_BKDATA_DATAID):
         return
     collector_configs = CollectorConfig.objects.filter(bkdata_data_id__isnull=True)
     for collector_config in collector_configs:
-        # 已迁 V4 的业务不参与 V3 补偿注册
-        if FeatureToggleObject.switch(FEATURE_LOG_V4_DATA_LINK, collector_config.get_bk_biz_id()):
+        # 命中 V4 数据同步方式的业务不参与 V3 补偿注册，支持按业务灰度
+        if FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC, collector_config.get_bk_biz_id()):
             continue
 
         if collector_config.bkdata_data_id_sync_times >= MAX_CREATE_BKDATA_DATA_ID_FAIL_COUNT:
@@ -225,7 +220,7 @@ def review_bkdata_data_id():
         else:
             collector_config.bkdata_data_id_sync_times = 0
 
-        collector_config.save()
+        collector_config.save(update_fields=["bkdata_data_id_sync_times"])
 
 
 @periodic_task(run_every=crontab(minute="*/30"))

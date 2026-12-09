@@ -19,7 +19,7 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from django.conf import settings
 from django.test import TestCase
@@ -35,7 +35,7 @@ from apps.log_databus.tasks import bkdata
 
 
 class TestBkdataSyncToggle(TestCase):
-    """V3 Data ID 注册入口在全局开关与按业务开关下的行为。"""
+    """V3 Data ID 注册入口在新开关下的行为。"""
 
     def setUp(self):
         # 测试库使用 --keepdb，开关状态可能受残留数据影响，三个开关都显式复位
@@ -66,50 +66,72 @@ class TestBkdataSyncToggle(TestCase):
         )
 
     @staticmethod
-    def create_collector(name, bk_biz_id, sync_times=0, bk_data_id=100):
+    def create_collector(name, bk_biz_id, sync_times=0, bk_data_id=100, bkdata_biz_id=None):
         return CollectorConfig.objects.create(
             collector_config_name=name,
             collector_scenario_id="row",
             bk_biz_id=bk_biz_id,
             category_id="os",
             bk_data_id=bk_data_id,
+            bkdata_biz_id=bkdata_biz_id,
             bkdata_data_id=None,
             bkdata_data_id_sync_times=sync_times,
         )
 
     @patch.object(bkdata, "create_bkdata_data_id")
-    def test_async_sync_skipped_when_global_switch_on(self, create_data_id):
-        FeatureToggle.objects.update_or_create(name=FEATURE_BKBASE_V4_DATA_SYNC, defaults={"status": "on"})
-        collector = self.create_collector("global_on", 2)
+    def test_async_sync_skipped_when_switch_on(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(status="on")
+        collector = self.create_collector("switch_on", 2)
 
         bkdata.async_create_bkdata_data_id(collector.collector_config_id)
 
         create_data_id.assert_not_called()
 
     @patch.object(bkdata, "create_bkdata_data_id")
-    def test_async_sync_skipped_when_business_on_v4_link(self, create_data_id):
-        FeatureToggle.objects.update_or_create(
-            name=FEATURE_LOG_V4_DATA_LINK,
-            defaults={"status": "debug", "biz_id_white_list": [2]},
+    def test_async_sync_ignores_business_toggle(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_LOG_V4_DATA_LINK).update(
+            status="debug", biz_id_white_list=[2]
         )
-        collector = self.create_collector("business_v4", 2)
-
-        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
-
-        create_data_id.assert_not_called()
-
-    @patch.object(bkdata, "create_bkdata_data_id")
-    def test_async_sync_runs_when_both_switches_off(self, create_data_id):
-        collector = self.create_collector("both_off", 2)
+        collector = self.create_collector("business_only", 2)
 
         bkdata.async_create_bkdata_data_id(collector.collector_config_id)
 
         create_data_id.assert_called_once_with(collector, None)
 
     @patch.object(bkdata, "create_bkdata_data_id")
-    def test_review_skipped_when_global_switch_on(self, create_data_id):
-        FeatureToggle.objects.update_or_create(name=FEATURE_BKBASE_V4_DATA_SYNC, defaults={"status": "on"})
-        collector = self.create_collector("review_global_on", 2, sync_times=1)
+    def test_async_sync_runs_when_switch_off(self, create_data_id):
+        collector = self.create_collector("switch_off", 2)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_called_once_with(collector, None)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_skipped_when_debug_whitelist_hit(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("debug_hit", 2)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_not_called()
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_runs_when_debug_whitelist_miss(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("debug_miss", 3)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_called_once_with(collector, None)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_skipped_when_switch_on(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(status="on")
+        collector = self.create_collector("review_switch_on", 2, sync_times=1)
 
         bkdata.review_bkdata_data_id()
 
@@ -119,13 +141,31 @@ class TestBkdataSyncToggle(TestCase):
         self.assertEqual(collector.bkdata_data_id_sync_times, 1)
 
     @patch.object(bkdata, "create_bkdata_data_id")
-    def test_review_skips_v4_business(self, create_data_id):
-        FeatureToggle.objects.update_or_create(
-            name=FEATURE_LOG_V4_DATA_LINK,
-            defaults={"status": "debug", "biz_id_white_list": [2]},
+    def test_review_ignores_business_toggle(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_LOG_V4_DATA_LINK).update(
+            status="debug", biz_id_white_list=[2]
         )
-        v4_collector = self.create_collector("review_v4", 2, bk_data_id=200)
-        v3_collector = self.create_collector("review_v3", 3, bk_data_id=300)
+        v4_collector = self.create_collector("review_business_only_v4", 2, bk_data_id=200)
+        v3_collector = self.create_collector("review_business_only_v3", 3, bk_data_id=300)
+
+        bkdata.review_bkdata_data_id()
+
+        self.assertEqual(create_data_id.call_count, 2)
+        create_data_id.assert_has_calls(
+            [
+                call(v4_collector, raise_exception=True),
+                call(v3_collector, raise_exception=True),
+            ],
+            any_order=True,
+        )
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_skips_debug_whitelist_hit(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[2]
+        )
+        v4_collector = self.create_collector("review_debug_hit", 2, bk_data_id=200)
+        v3_collector = self.create_collector("review_debug_miss", 3, bk_data_id=300)
 
         bkdata.review_bkdata_data_id()
 
@@ -160,3 +200,124 @@ class TestBkdataSyncToggle(TestCase):
         succeeding.refresh_from_db()
         self.assertEqual(failing.bkdata_data_id_sync_times, 2)
         self.assertEqual(succeeding.bkdata_data_id_sync_times, 0)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_uses_data_business_for_debug_whitelist(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[1]
+        )
+        collector = self.create_collector("async_data_biz_hit", 2, bkdata_biz_id=1)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_not_called()
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_ignores_self_business_when_data_business_misses(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("async_data_biz_miss", 2, bkdata_biz_id=1)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_called_once_with(collector, None)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_skipped_when_switch_on_with_whitelist(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="on", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("async_on_with_list", 3)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_not_called()
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_skipped_when_debug_blacklist_miss(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_black_list=[2]
+        )
+        collector = self.create_collector("async_blacklist_miss", 3)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_not_called()
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_async_sync_runs_when_debug_blacklist_hit(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_black_list=[2]
+        )
+        collector = self.create_collector("async_blacklist_hit", 2)
+
+        bkdata.async_create_bkdata_data_id(collector.collector_config_id)
+
+        create_data_id.assert_called_once_with(collector, None)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_uses_data_business_for_debug_whitelist(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[1]
+        )
+        hit = self.create_collector("review_data_biz_hit", 2, bk_data_id=200, bkdata_biz_id=1)
+        miss = self.create_collector("review_data_biz_miss", 3, bk_data_id=300)
+
+        bkdata.review_bkdata_data_id()
+
+        create_data_id.assert_called_once_with(miss, raise_exception=True)
+        hit.refresh_from_db()
+        self.assertIsNone(hit.bkdata_data_id)
+        self.assertEqual(hit.bkdata_data_id_sync_times, 0)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_runs_when_data_business_misses(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("review_data_biz_only", 2, bk_data_id=200, bkdata_biz_id=1)
+
+        bkdata.review_bkdata_data_id()
+
+        create_data_id.assert_called_once_with(collector, raise_exception=True)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_skipped_when_switch_on_with_whitelist(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="on", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("review_on_with_list", 3, sync_times=1)
+
+        bkdata.review_bkdata_data_id()
+
+        create_data_id.assert_not_called()
+        collector.refresh_from_db()
+        self.assertIsNone(collector.bkdata_data_id)
+        self.assertEqual(collector.bkdata_data_id_sync_times, 1)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_runs_when_switch_off_with_whitelist(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="off", biz_id_white_list=[2]
+        )
+        collector = self.create_collector("review_off_with_list", 2)
+
+        bkdata.review_bkdata_data_id()
+
+        create_data_id.assert_called_once_with(collector, raise_exception=True)
+
+    @patch.object(bkdata, "create_bkdata_data_id")
+    def test_review_skips_debug_blacklist_miss(self, create_data_id):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(
+            status="debug", biz_id_black_list=[2]
+        )
+        hit = self.create_collector("review_blacklist_hit", 2, bk_data_id=200)
+        miss = self.create_collector("review_blacklist_miss", 3, bk_data_id=300)
+
+        bkdata.review_bkdata_data_id()
+
+        create_data_id.assert_called_once_with(hit, raise_exception=True)
+        miss.refresh_from_db()
+        self.assertIsNone(miss.bkdata_data_id)
+        self.assertEqual(miss.bkdata_data_id_sync_times, 0)

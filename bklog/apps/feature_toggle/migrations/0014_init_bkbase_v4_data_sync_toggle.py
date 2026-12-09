@@ -8,7 +8,8 @@ DEFAULTS = {
     "is_viewed": True,
     "description": """
         【环境级开关】
-        与按业务的 log_v4_data_link 不同维度，仅配 on/off；
+        与按业务的 log_v4_data_link 不同维度，默认按环境生效；
+        支持 debug + 业务白名单按业务灰度；
         开启：展示采集列表数据加工入口，并停止 BKBase V3 DataID 自动注册；
         关闭：隐藏入口，V3 自动注册照旧。
     """,
