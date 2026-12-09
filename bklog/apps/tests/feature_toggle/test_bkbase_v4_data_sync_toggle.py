@@ -20,7 +20,9 @@ the project delivered to anyone in the future.
 """
 
 import json
+from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory, TestCase
 
@@ -36,6 +38,7 @@ class BkbaseV4DataSyncToggleTests(TestCase):
     def test_default_status_is_off(self):
         toggle = FeatureToggle.objects.get(name=FEATURE_BKBASE_V4_DATA_SYNC)
 
+        self.assertNotIn(FEATURE_BKBASE_V4_DATA_SYNC, settings.FEATURE_TOGGLE)
         self.assertEqual(toggle.status, "off")
         self.assertTrue(toggle.is_viewed)
         self.assertEqual(toggle.biz_id_white_list, [])
@@ -50,7 +53,14 @@ class BkbaseV4DataSyncToggleTests(TestCase):
 
         self.assertFalse(FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC))
 
-    def test_switch_falls_back_to_settings_without_db_record(self):
+    def test_db_record_overrides_settings(self):
+        FeatureToggle.objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).update(status="on")
+
+        with patch.dict(settings.FEATURE_TOGGLE, {FEATURE_BKBASE_V4_DATA_SYNC: "off"}):
+            self.assertTrue(FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC))
+
+    def test_switch_falls_back_to_default_without_db_record(self):
+        # 无 DB 行时按 switch 的默认关闭处理
         FeatureToggle.origin_objects.filter(name=FEATURE_BKBASE_V4_DATA_SYNC).delete()
 
         self.assertFalse(FeatureToggleObject.switch(FEATURE_BKBASE_V4_DATA_SYNC))
