@@ -24,7 +24,7 @@ class ProductInstanceConstructionTest(SimpleTestCase):
         row = SimpleNamespace(bk_biz_id=-5423, space_type_id="bcs", space_name="cluster")
         with patch("apps.iam.views.resources.Space.objects.get", return_value=row) as query:
             with patch("apps.log_search.models.SpaceType.get_name_by_id", return_value="容器"):
-                resource = Business.create_simple_instance("bcs__cluster", {"custom": "kept"}, path_bk_biz_id=-99)
+                resource = Business.create_simple_instance("bcs__cluster", {"custom": "kept"})
         query.assert_called_once_with(space_uid="bcs__cluster")
         self.assertEqual(resource.id, "-5423")
         self.assertEqual(resource.attribute, {"id": "-5423", "name": "[容器] cluster", "custom": "kept"})
@@ -50,15 +50,25 @@ class ProductInstanceConstructionTest(SimpleTestCase):
             resource.attribute, {"id": "12", "name": "index", "bk_biz_id": "2", "_bk_iam_path_": "/space,2/"}
         )
 
-    @patch("apps.iam.handlers.resources.space_uid_to_bk_biz_id")
-    def test_collection_and_es_source_accept_resolved_iam_path(self, resolve_bk_biz_id):
-        for resource_meta in (Collection, EsSource):
+    @patch("apps.iam.handlers.resources.space_uid_to_bk_biz_id", return_value=-5423)
+    def test_resource_meta_prefers_valid_attribute_bk_biz_id_and_falls_back_to_space_uid(self, resolve_bk_biz_id):
+        for resource_meta in (Collection, EsSource, Indices):
             with self.subTest(resource_type=resource_meta.id):
                 resource = resource_meta.create_simple_instance(
-                    "12", {"space_uid": "bcs__cluster"}, path_bk_biz_id=-5423
+                    "12", {"space_uid": "bcs__cluster", "bk_biz_id": -5423}
                 )
                 self.assertEqual(resource.attribute["_bk_iam_path_"], "/space,-5423/")
         resolve_bk_biz_id.assert_not_called()
+
+        for placeholder in (None, "", 0, True, False):
+            with self.subTest(placeholder=placeholder):
+                resource = Indices.create_simple_instance("12", {"space_uid": "bcs__cluster", "bk_biz_id": placeholder})
+                self.assertEqual(resource.attribute["_bk_iam_path_"], "/space,-5423/")
+        self.assertEqual(resolve_bk_biz_id.call_count, 5)
+
+        zero_only = Indices.create_simple_instance("12", {"bk_biz_id": 0})
+        self.assertEqual(zero_only.attribute["_bk_iam_path_"], "/space,0/")
+        self.assertEqual(resolve_bk_biz_id.call_count, 5)
 
     def test_supplied_attributes_skip_lookup_and_lookup_errors_keep_original_contract(self):
         from apps.log_databus.models import CollectorConfig

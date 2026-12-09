@@ -106,7 +106,8 @@ class SpaceBatchDetailCollationTest(TransactionTestCase):
             ids = batch_space_uid_to_bk_biz_id(requested_uids)
 
         self.assertEqual(ids, dict.fromkeys(requested_uids, -10))
-        resource = Indices.create_simple_instance(
-            "1", {"space_uid": "bkci__project", "bk_biz_id": ids["bkci__project"]}, path_bk_biz_id=ids["bkci__project"]
-        )
+        with self.assertNumQueries(0):
+            resource = Indices.create_simple_instance(
+                "1", {"space_uid": "bkci__project", "bk_biz_id": ids["bkci__project"]}
+            )
         self.assertEqual(resource.attribute["_bk_iam_path_"], "/space,-10/")
