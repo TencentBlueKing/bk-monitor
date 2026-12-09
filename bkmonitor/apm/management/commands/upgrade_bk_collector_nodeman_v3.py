@@ -25,6 +25,7 @@ from metadata.models.bk_collector import BkCollectorDeployPolicy
 PLUGIN_NAME = BkCollectorDeployPolicy.PLUGIN_NAME
 PAGE_SIZE = 500
 WORKFLOW_TERMINAL_STATUSES = {"success", "failed", "partial_failed"}
+WORKFLOW_NOT_FOUND = "not_found"
 # V2 进程只有这两种状态可视为已停止，unknown 等状态不能当作已停止
 V2_STOPPED_STATUSES = {"stopped", "unregister"}
 # 节点管理子配置的 set 字段：deploy_policy_<部署策略ID>；文件名格式随节点管理版本变化（如追加 _host_<主机ID>），不用于识别
@@ -33,6 +34,9 @@ SUB_CONFIG_SET_PATTERN = re.compile(r"^deploy_policy_(\d+)$")
 ACTION_UPGRADE = "upgrade"
 ACTION_SUB_CONFIG = "sub_config"
 ACTION_SKIP = "skip"
+
+# stop_v2 中 GSE 报告 V2 未运行时节点管理直接结束任务的动作：未托管的遗留进程也会走到这里，需上机确认
+ACTION_V2_NOT_ALIVE = "finish_if_plugin_process_not_alive_v2"
 
 # 只读查询的重试：网关 502/504、节点管理滚动重启等临时错误，按次数线性退避，最多等待约 100 秒
 QUERY_RETRY_TIMES = 5
@@ -91,7 +95,10 @@ class HostState:
     action: str = ""
     result: str = ""
     error: str = ""
-    v2_stopped: bool = False  # 本次已执行 stop_v2 成功
+    warnings: list[str] = field(default_factory=list)
+    v2_stopped: bool = False  # 本次 stop_v2 任务成功，且未确认 V2 仍在运行
+    stage: str = ""  # 最后确认完成的步骤，中断时用于判断主机实际状态
+    workflows: dict[str, str] = field(default_factory=dict)  # 步骤 -> 节点管理任务 ID，供人工核实
 
     def plan(self):
         # 目标主机以监控部署策略为准（Proxy 与 CUSTOM_REPORT_DEFAULT_PROXY_IP），不依赖节点管理的 V2 记录
@@ -113,21 +120,25 @@ class HostState:
 
 
 class Command(BaseCommand):
-    """bk-collector 节点管理 V3 平滑升级：V2 机器上先装 V3 不启动，补齐子配置后再切换进程
+    """bk-collector 节点管理 V3 平滑升级：V2 机器上先装 V3 不启动，下发全部子配置后再切换进程
 
     主线（每个租户依次执行）：
-    1. --refresh 时先同步执行各场景的定时下发逻辑，按当前 Proxy 与 CUSTOM_REPORT_DEFAULT_PROXY_IP 新建或更新策略
+    1. --refresh 时先同步执行各场景的定时下发逻辑，按当前 Proxy 与 CUSTOM_REPORT_DEFAULT_PROXY_IP 新建或更新策略。
+       打开开关后立即迁移时定时任务可能尚未建全策略，需带上该参数
     2. 盘点主机：以监控部署策略覆盖的主机为准，按 V3 进程状态生成计划；节点管理中 V2 运行但不在任何策略内的主机
        只列出不处理。默认只打印计划（dry run），加 --confirm 才执行后续步骤
     3. 无 V3 进程的主机调用 install_no_start 安装 V3（不启动，进程记录为 stopped）
-    4. 执行主机上缺少子配置的部署策略（已存在的跳过）：节点管理对未运行的 V3 进程用 NoReload 流程写入子配置，对运行中的进程写入并 reload；
-       等待子任务结束后按主机核对每条策略的子配置都已存在
-    5. stop_v2 停止 V2 进程：节点管理直接查询 GSE 上的 V2 进程，未运行时跳过，不依赖 V2 进程数据迁移
+    4. 下发主机应有的全部子配置：先等覆盖它的策略最近一次执行结束，再执行主机上还没有、或最近一次执行未成功
+       下发到该主机的策略（重跑时已下发的跳过）；节点管理对未运行的 V3 进程用 NoReload 流程写入子配置，
+       对运行中的进程写入并 reload。等待子任务结束后按主机核对每条策略的子配置都已存在
+    5. stop_v2 停止 V2 进程：节点管理直接查询 GSE 上的 V2 进程，未运行时跳过，不依赖 V2 进程数据迁移；
+       GSE 报告未运行而跳过停止时在结果中提示上机确认（未托管的遗留进程也会如此）
     6. start 拉起 V3 进程，确认节点管理记录为 running 且 auto_start=true
 
     主机按 --host_batch_size 分批执行第 3~6 步，某批有失败主机时停止后续批次。
-    任一步骤失败的主机不进入后续步骤；重复执行会按当前状态续跑：已装 V3 不重装、已有子配置的策略不重复执行、
-    V2 已停止时 stop_v2 直接结束，V3 已运行的主机只补齐子配置，可用于 collector 后装或重装后立即下发。
+    任一步骤失败的主机不进入后续步骤；查询接口重试耗尽等异常不中断命令，结果中给出每台主机最后确认的步骤
+    与节点管理任务 ID。重复执行会按当前状态续跑：已装 V3 不重装、已下发的策略不重复执行、
+    V2 已停止时 stop_v2 直接结束，V3 已运行的主机只下发子配置，可用于 collector 后装或重装后立即下发。
     节点管理的进程状态是同步快照，切换后需在主机上确认端口已由 V3 进程监听。
     第 5、6 步之间该主机不上报数据，属于预期停机窗口。
     --prepare_only 只执行到第 4 步，V2 保持运行、V3 保持停止，便于先在机器上对比两边配置；
@@ -385,6 +396,24 @@ class Command(BaseCommand):
         return processes
 
     def _upgrade(self, bk_tenant_id: str, hosts: list[HostState], policies: dict[int, BkCollectorDeployPolicy]):
+        try:
+            self._upgrade_steps(bk_tenant_id, hosts, policies)
+        except Exception as e:  # noqa
+            # 查询重试耗尽等异常不中断命令：按主机记录最后确认的步骤与任务 ID，输出结果供运维核实与恢复
+            for host in hosts:
+                if host.action != ACTION_SKIP:
+                    host.fail(f"interrupted after {host.stage or 'plan'}: {e}")
+
+        for host in hosts:
+            if host.action == ACTION_SKIP:
+                continue
+            if host.error and host.v2_stopped:
+                # V2 已停而 V3 未拉起时该主机不上报数据，需尽快处理后重跑
+                host.error = f"V2 STOPPED BUT V3 NOT RUNNING, {host.error}"
+            elif not host.error:
+                host.result = self._success_result(host.action)
+
+    def _upgrade_steps(self, bk_tenant_id: str, hosts: list[HostState], policies: dict[int, BkCollectorDeployPolicy]):
         to_install = [host for host in hosts if host.action == ACTION_UPGRADE and not host.v3_status]
         installed = self._run_plugin_workflow(
             bk_tenant_id, "install_no_start", api.node_man_v3.install_plugin_no_start, to_install
@@ -393,20 +422,19 @@ class Command(BaseCommand):
 
         active = [host for host in hosts if host.action != ACTION_SKIP and not host.error]
         self._ensure_sub_configs(bk_tenant_id, active, policies)
+        for host in active:
+            if not host.error:
+                host.stage = "sub_config"
         if not self.prepare_only:
             self._switch(bk_tenant_id, active)
-
-        for host in active:
-            if host.error and host.v2_stopped:
-                # V2 已停而 V3 未拉起时该主机不上报数据，需尽快处理后重跑
-                host.error = f"V2 STOPPED BUT V3 NOT RUNNING, {host.error}"
-            elif not host.error:
-                host.result = self._success_result(host.action)
 
     def _switch(self, bk_tenant_id: str, hosts: list[HostState]):
         """停止 V2 后拉起 V3，V2 未确认停止的主机不拉起 V3"""
         to_stop = [host for host in hosts if host.action == ACTION_UPGRADE and not host.error]
         stopped = self._run_plugin_workflow(bk_tenant_id, "stop_v2", api.node_man_v3.stop_plugin_v2, to_stop)
+        for host in stopped:
+            # 先标记，后续核对查询失败中断时也能识别出 V2 已停、需尽快处理的主机
+            host.v2_stopped = True
         self._verify_v2_stopped(bk_tenant_id, stopped)
 
         to_start = [host for host in hosts if host.action == ACTION_UPGRADE and not host.error]
@@ -441,6 +469,8 @@ class Command(BaseCommand):
             return []
 
         self.stdout.write(f"[{name}] workflow {workflow_id}, hosts: {host_ids}")
+        for host in hosts:
+            host.workflows[name] = workflow_id
         workflow = self._wait_workflows(name, api.node_man_v3.list_plugin_workflows, bk_tenant_id, [workflow_id])
         workflow_status = (workflow.get(workflow_id) or {}).get("status") or "unfinished"
         operations = self._host_operations(bk_tenant_id, workflow_id, host_ids)
@@ -449,6 +479,12 @@ class Command(BaseCommand):
         for host in hosts:
             states = operations.get(host.bk_host_id) or []
             if states and all(state == "success" for _, state in states):
+                host.stage = name
+                if any(action == ACTION_V2_NOT_ALIVE for action, _ in states):
+                    host.warnings.append(
+                        "GSE reported V2 not running and stop_v2 skipped stopping, "
+                        "check on the host that no unmanaged V2 process holds the ports"
+                    )
                 succeeded.append(host)
                 continue
             detail = ", ".join(f"{action}={state}" for action, state in states) or "no operation"
@@ -471,33 +507,39 @@ class Command(BaseCommand):
                 )
 
     def _verify_v2_stopped(self, bk_tenant_id: str, hosts: list[HostState]):
-        """stop_v2 成功即表示 GSE 上 V2 已停止或本就未运行；有 V2 记录时再核对一次记录状态"""
+        """stop_v2 成功表示 GSE 上 V2 已停止或 GSE 报告其未运行；有 V2 记录时再核对一次记录状态"""
         host_ids = [host.bk_host_id for host in hosts]
         processes = self._list_processes(api.node_man_v3.list_v2_processes, bk_tenant_id, host_ids) if hosts else {}
         for host in hosts:
             host.v2_status = _process_info(processes.get(host.bk_host_id)).get("status") or ""
             if _v2_alive(host.v2_status):
+                host.v2_stopped = False
                 host.fail(f"V2 process is still {host.v2_status} after stop_v2, V3 not started")
-            else:
-                host.v2_stopped = True
 
     def _ensure_sub_configs(
         self, bk_tenant_id: str, hosts: list[HostState], policies: dict[int, BkCollectorDeployPolicy]
     ):
-        """只执行主机上缺少子配置的部署策略，等待子任务结束后核对每台主机的子配置
+        """下发主机应有的全部子配置，等待子任务结束后核对每台主机的子配置
 
-        已存在的子配置不重复执行：策略内容变更由定时任务或 --refresh 执行下发，节点管理对未运行的进程同样写入，
-        这里只补齐缺失的部分，重跑时也只处理上次未补齐的策略
+        首次执行时主机上没有子配置，覆盖它的策略全部执行；重跑时跳过已下发的策略。
+        策略刚被 --refresh 或定时任务更新时新内容仍在异步下发，已有的同名子配置可能是旧内容：
+        先等这些策略最近一次执行结束，未成功下发到主机的策略同样重新执行。
         """
+        if not hosts:
+            return
+        failed_latest = self._latest_execution_failures(bk_tenant_id, hosts)
         missing = {
             host.bk_host_id: host.policy_ids - self._deployed_policy_ids(bk_tenant_id, host.bk_host_id)
             for host in hosts
         }
-        policy_ids = sorted(set().union(*missing.values())) if missing else []
         total = sum(len(host.policy_ids) for host in hosts)
         self.stdout.write(
-            f"[sub_config] {total - sum(len(ids) for ids in missing.values())}/{total} sub configs already delivered"
+            f"[sub_config] {total - sum(len(ids) for ids in missing.values())}/{total} sub configs already delivered, "
+            f"{sum(len(ids) for ids in failed_latest.values())} need re-execution as latest execution not succeeded"
         )
+        for host in hosts:
+            missing[host.bk_host_id] |= failed_latest.get(host.bk_host_id, set())
+        policy_ids = sorted(set().union(*missing.values()))
         if not policy_ids:
             return
         hosts = [host for host in hosts if missing[host.bk_host_id]]
@@ -546,6 +588,64 @@ class Command(BaseCommand):
             if errors:
                 host.fail(f"sub config not ready: {'; '.join(errors[:5])}" + (" ..." if len(errors) > 5 else ""))
 
+    def _latest_execution_failures(self, bk_tenant_id: str, hosts: list[HostState]) -> dict[int, set[int]]:
+        """等待覆盖这些主机的策略最近一次执行结束，返回 主机 -> 最近一次执行未成功下发到该主机的策略
+
+        最近一次执行的任务 ID 由策略执行时写入；节点管理已清理的任务不再等待。
+        派发失败或等待超时的策略按未成功处理，由调用方重新执行并核对。
+        """
+        policy_ids = {policy_id for host in hosts for policy_id in host.policy_ids}
+        latest = dict(
+            BkCollectorDeployPolicy.objects.filter(bk_tenant_id=bk_tenant_id, deploy_policy_id__in=policy_ids)
+            .exclude(last_workflow_id="")
+            .values_list("last_workflow_id", "deploy_policy_id")
+        )
+        parents = self._wait_workflows(
+            "latest execution dispatch",
+            api.node_man_v3.list_deploy_policy_workflows,
+            bk_tenant_id,
+            list(latest),
+            skip_not_found=True,
+        )
+        unsettled: set[int] = set()
+        child_policies: dict[str, int] = {}
+        for workflow_id, policy_id in latest.items():
+            parent = parents.get(workflow_id)
+            if parent is None:
+                # 等待超时仍未结束
+                unsettled.add(policy_id)
+                continue
+            if parent.get("status") == WORKFLOW_NOT_FOUND:
+                continue
+            if parent.get("status") != "success":
+                unsettled.add(policy_id)
+            for child in parent.get("children") or []:
+                if child.get("type") == "plugin":
+                    child_policies[child["workflow_id"]] = policy_id
+        children = self._wait_workflows(
+            "latest execution",
+            api.node_man_v3.list_plugin_workflows,
+            bk_tenant_id,
+            list(child_policies),
+            skip_not_found=True,
+        )
+
+        failures: dict[int, set[int]] = defaultdict(set)
+        host_ids = [host.bk_host_id for host in hosts]
+        for child_id, policy_id in child_policies.items():
+            child = children.get(child_id)
+            if child is None:
+                unsettled.add(policy_id)
+                continue
+            if child.get("status") in ("success", WORKFLOW_NOT_FOUND):
+                continue
+            for host_id, states in self._host_operations(bk_tenant_id, child_id, host_ids).items():
+                if any(state != "success" for _, state in states):
+                    failures[host_id].add(policy_id)
+        for host in hosts:
+            failures[host.bk_host_id] |= host.policy_ids & unsettled
+        return {host_id: policy_ids for host_id, policy_ids in failures.items() if policy_ids}
+
     @staticmethod
     def _deployed_policy_ids(bk_tenant_id: str, host_id: int) -> set[int]:
         data = _query(
@@ -580,8 +680,14 @@ class Command(BaseCommand):
                 result[int(operation["plugin_deployment_info"]["bk_host_id"])].append((action, state))
         return result
 
-    def _wait_workflows(self, name: str, func: Callable, bk_tenant_id: str, workflow_ids: list[str]) -> dict[str, dict]:
-        """轮询任务流直到全部结束或超时，返回已结束的任务流；超时只停止等待，不终止任务"""
+    def _wait_workflows(
+        self, name: str, func: Callable, bk_tenant_id: str, workflow_ids: list[str], skip_not_found: bool = False
+    ) -> dict[str, dict]:
+        """轮询任务流直到全部结束或超时，返回已结束的任务流；超时只停止等待，不终止任务
+
+        skip_not_found 时节点管理查不到的任务（已清理）不再等待，以 not_found 状态返回，用于历史任务；
+        本次提交的任务一律等待
+        """
         pending = set(filter(None, workflow_ids))
         if not pending:
             return {}
@@ -589,11 +695,17 @@ class Command(BaseCommand):
         finished: dict[str, dict] = {}
         deadline = time.monotonic() + self.timeout
         while True:
+            found = set()
             for chunk in _chunks(sorted(pending), PAGE_SIZE):
                 for workflow in _list_all(func, bk_tenant_id, exact_include_conditions={"workflow_id": chunk}):
+                    found.add(workflow["workflow_id"])
                     if workflow.get("status") in WORKFLOW_TERMINAL_STATUSES:
                         finished[workflow["workflow_id"]] = workflow
                         pending.discard(workflow["workflow_id"])
+            if skip_not_found:
+                for workflow_id in pending - found:
+                    finished[workflow_id] = {"workflow_id": workflow_id, "status": WORKFLOW_NOT_FOUND}
+                pending &= found
             if not pending:
                 return finished
             if time.monotonic() >= deadline:
@@ -606,7 +718,11 @@ class Command(BaseCommand):
         self.stdout.write(f"[{title}] {len(hosts)} hosts, {dict(Counter(host.action for host in hosts))}{mode}")
         for host in hosts:
             scenes = Counter(policies[policy_id].scene for policy_id in host.policy_ids)
-            outcome = f"FAILED: {host.error}" if host.error else host.result
+            if host.error:
+                workflows = ", ".join(f"{step}={workflow_id}" for step, workflow_id in host.workflows.items())
+                outcome = f"FAILED: {host.error} [last confirmed: {host.stage or '-'}; workflows: {workflows or '-'}]"
+            else:
+                outcome = " ".join([host.result, *(f"WARN: {warning}" for warning in host.warnings)])
             self.stdout.write(
                 f"  host={host.bk_host_id} biz={host.bk_biz_id} v2={host.v2_status or '-'} "
                 f"v3={host.v3_status or '-'} policies={dict(scenes)} action={host.action} {outcome}".rstrip()

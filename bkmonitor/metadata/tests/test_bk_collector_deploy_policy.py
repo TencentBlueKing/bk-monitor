@@ -494,11 +494,13 @@ class FakeNodemgr:
     def list_processes(self, bk_tenant_id, page, exact_include_conditions):
         return self._processes(self.v3, exact_include_conditions)
 
-    def _plugin_workflow(self, step, host_ids, apply):
+    def _plugin_workflow(self, step, host_ids, apply, action_name=None):
         workflow_id = f"wf-{len(self.workflows) + 1}"
         operations = []
         for host_id in host_ids:
             state = self.failures.get((step, host_id), "success")
+            # 操作结束时停在的动作名，默认与步骤同名
+            action = action_name(host_id) if action_name else step
             if state == "success":
                 apply(host_id)
             operations.append(
@@ -506,7 +508,7 @@ class FakeNodemgr:
                     "plugin_deployment_info": {"bk_host_id": host_id},
                     "latest_oper_inst_brief_data": {
                         "life_cycle": {"state": state},
-                        "latest_action_inst_brief_data": {"name": step},
+                        "latest_action_inst_brief_data": {"name": action},
                     },
                 }
             )
@@ -523,7 +525,15 @@ class FakeNodemgr:
         return self._plugin_workflow("install", [p["bk_host_id"] for p in plugin], self._set_v3("stopped"))
 
     def stop_plugin_v2(self, bk_tenant_id, plugin):
-        return self._plugin_workflow("stop_v2", [p["bk_host_id"] for p in plugin], self._set_v2("stopped"))
+        # 与节点管理一致：GSE 上 V2 未运行时直接结束任务，操作停在提前结束的动作上
+        return self._plugin_workflow(
+            "stop_v2",
+            [p["bk_host_id"] for p in plugin],
+            self._set_v2("stopped"),
+            action_name=lambda host_id: (
+                "stop_v2" if self.v2.get(host_id) == "running" else "finish_if_plugin_process_not_alive_v2"
+            ),
+        )
 
     def start_plugin(self, bk_tenant_id, plugin):
         return self._plugin_workflow("start", [p["bk_host_id"] for p in plugin], self._set_v3("running"))
@@ -798,6 +808,88 @@ def test_upgrade_stops_next_host_batches_after_failure_then_resumes(nodeman_v3, 
     ]
     assert nodemgr.v3 == {101: "running", 102: "running", 103: "running"}
     assert "[host batch 2/2] hosts: [103]" in out
+
+
+def test_upgrade_reexecutes_policy_when_latest_execution_failed_on_host(nodeman_v3, nodemgr):
+    # 策略刚被刷新，最近一次执行在 101 上失败：主机上已有的同名子配置可能还是旧内容
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, last_workflow_id="dp-latest", host_ids=[101])
+    nodemgr.workflows["wf-latest"] = {
+        "workflow_id": "wf-latest",
+        "status": "partial_failed",
+        "operations": [
+            {
+                "plugin_deployment_info": {"bk_host_id": 101},
+                "latest_oper_inst_brief_data": {
+                    "life_cycle": {"state": "failed"},
+                    "latest_action_inst_brief_data": {"name": "sub_config"},
+                },
+            }
+        ],
+    }
+    nodemgr.workflows["dp-latest"] = {
+        "workflow_id": "dp-latest",
+        "status": "success",
+        "children": [{"type": "plugin", "workflow_id": "wf-latest"}],
+    }
+    nodemgr.v2[101] = "running"
+    nodemgr.v3[101] = "stopped"
+    nodemgr.configs[101] = {1}
+
+    out = _upgrade("--confirm")
+
+    # 停 V2 之前重新执行该策略并核对
+    assert [c.kwargs["deploy_policy_id"] for c in nodeman_v3["execute_deploy_policy"].call_args_list] == [1]
+    assert "1/1 sub configs already delivered, 1 need re-execution" in out
+    assert [step for step, _ in nodemgr.calls] == ["sub_config", "stop_v2", "start"]
+    assert nodemgr.v3 == {101: "running"}
+
+
+def test_upgrade_warns_when_stop_v2_skipped_as_v2_not_running(nodeman_v3, nodemgr):
+    # GSE 上 V2 未运行时节点管理直接结束 stop_v2，未托管的遗留进程也会如此，需提示上机确认
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101])
+
+    out = _upgrade("--confirm")
+
+    assert nodemgr.v3 == {101: "running"}
+    assert "upgraded: V2 stopped, V3 started WARN: GSE reported V2 not running" in out
+
+
+def test_upgrade_keeps_recovery_info_when_interrupted_after_stop_v2(nodeman_v3, nodemgr):
+    from io import StringIO
+
+    from django.core.management import CommandError, call_command
+
+    _policy(BkCollectorDeployScene.APM_PLATFORM, "platform", 1, host_ids=[101, 102])
+    nodemgr.v2.update({101: "running", 102: "running"})
+    list_v2_processes = api.node_man_v3.list_v2_processes.side_effect
+
+    def list_v2_after_stop(**kwargs):
+        # stop_v2 成功后核对 V2 状态的查询持续失败
+        if any(step == "stop_v2" for step, _ in nodemgr.calls):
+            raise RuntimeError("502 Bad Gateway")
+        return list_v2_processes(**kwargs)
+
+    api.node_man_v3.list_v2_processes.side_effect = list_v2_after_stop
+    out = StringIO()
+    with mock.patch("apm.management.commands.upgrade_bk_collector_nodeman_v3.time.sleep"):
+        with pytest.raises(CommandError):
+            call_command(
+                "upgrade_bk_collector_nodeman_v3",
+                "--bk_tenant_id",
+                TENANT,
+                "--confirm",
+                "--host_batch_size",
+                "1",
+                stdout=out,
+                stderr=out,
+            )
+
+    # 不中断结果输出：标出断数主机、最后确认的步骤和任务 ID，后续批次不执行
+    output = out.getvalue()
+    assert nodemgr.v2 == {101: "stopped", 102: "running"}
+    assert "host=101" in output and "FAILED: V2 STOPPED BUT V3 NOT RUNNING, interrupted after stop_v2" in output
+    assert "[last confirmed: stop_v2; workflows: install_no_start=wf-1, stop_v2=wf-4]" in output
+    assert "not executed: previous host batch failed" in output
 
 
 def test_upgrade_reports_data_gap_when_v3_start_fails(nodeman_v3, nodemgr):
