@@ -31,6 +31,7 @@ import { PropType, computed, defineComponent, onBeforeUnmount, ref, watch } from
 
 // 版本日志对话框（Composition API + TSX）
 import { Dialog as TDialog } from 'tdesign-vue-next';
+import { CloseIcon } from 'tdesign-icons-vue-next';
 
 import { axiosInstance } from '@/platform/http/index';
 
@@ -61,7 +62,9 @@ export default defineComponent({
     const current = ref<number>(0);
     const active = ref<number>(0);
     const logList = ref<VersionItem[]>([]);
-    const loading = ref<boolean>(false);
+    // 仅右侧详情 Loading，左侧 TAB 切换时不整层刷新
+    const detailLoading = ref<boolean>(false);
+    let detailRequestId = 0;
 
     const isExternal = computed<boolean>(() => store.isExternal);
     const spaceUid = computed<string>(() => store.spaceUid);
@@ -78,12 +81,12 @@ export default defineComponent({
       async v => {
         show.value = !!v;
         if (v) {
-          loading.value = true;
-          logList.value = await getVersionLogsList();
-          if (logList.value.length) {
-            await handleItemClick();
+          if (!logList.value.length) {
+            logList.value = await getVersionLogsList();
           }
-          loading.value = false;
+          if (logList.value.length) {
+            await handleItemClick(active.value);
+          }
         }
       },
       { immediate: true },
@@ -101,13 +104,27 @@ export default defineComponent({
     async function handleItemClick(v = 0) {
       active.value = v;
       const currentItem = logList.value[active.value];
-      if (currentItem && !currentItem.detail) {
-        loading.value = true;
+      if (currentItem?.detail) {
+        detailLoading.value = false;
+        return;
+      }
+      if (!currentItem) {
+        return;
+      }
+      const requestId = ++detailRequestId;
+      detailLoading.value = true;
+      try {
         const detail = await getVersionLogsDetail();
-        if (logList.value[active.value]) {
+        if (requestId !== detailRequestId) {
+          return;
+        }
+        if (logList.value[active.value]?.title === currentItem.title) {
           logList.value[active.value].detail = detail as string;
         }
-        loading.value = false;
+      } finally {
+        if (requestId === detailRequestId) {
+          detailLoading.value = false;
+        }
       }
     }
 
@@ -159,14 +176,23 @@ export default defineComponent({
       <TDialog
         attach='body'
         width='1105'
+        dialogClassName='bklog-log-version-dialog'
+        header={false}
         footer={false}
+        closeBtn={false}
         visible={show.value}
+        onClose={() => handleValueChange(false)}
         onVisibleChange={(visible: boolean) => handleValueChange(visible)}
       >
-        <div
-          class='bklog-v3-version'
-          v-loading={{ loading: loading.value }}
-        >
+        <div class='bklog-v3-version'>
+          <button
+            type='button'
+            class='bklog-v3-version-close'
+            aria-label={t('关闭')}
+            onClick={() => handleValueChange(false)}
+          >
+            <CloseIcon size='20px' />
+          </button>
           <div class='bklog-v3-version-left'>
             <ul class='left-list'>
               {logList.value.map((item, index) => (
@@ -185,14 +211,40 @@ export default defineComponent({
             </ul>
           </div>
           <div class='bklog-v3-version-right'>
-            <div
-              class='detail-container'
-              innerHTML={
-                (window as any).$xss
-                  ? (window as any).$xss(currentLog.value.detail)
-                  : (currentLog.value.detail as string)
-              }
-            />
+            {detailLoading.value ? (
+              <div
+                class='detail-skeleton'
+                role='status'
+                aria-label={t('加载中')}
+              >
+                {/* 仅骨架占位，不预填真实标题/更新时间，避免详情回填后高度跳动 */}
+                <div class='detail-skeleton__title'>
+                  <span class='detail-skeleton__bar detail-skeleton__bar--title' />
+                </div>
+                <div class='detail-skeleton__content'>
+                  {[96, 88, 92, 74, 90, 82, 94, 68, 86, 78, 91, 70].map((width, index) => (
+                    <span
+                      key={index}
+                      class={[
+                        'detail-skeleton__bar',
+                        'detail-skeleton__bar--line',
+                        index % 4 === 0 ? 'detail-skeleton__bar--section' : null,
+                      ]}
+                      style={{ width: `${width}%` }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div
+                class='detail-container'
+                innerHTML={
+                  (window as any).$xss
+                    ? (window as any).$xss(currentLog.value.detail)
+                    : (currentLog.value.detail as string)
+                }
+              />
+            )}
           </div>
         </div>
       </TDialog>
