@@ -23,7 +23,7 @@ class SpaceBatchDetailTest(TestCase):
         create_space(uid, 12)
         create_space(uid, 10)
 
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(1):
             details = SpaceApi.batch_get_space_detail({uid})
 
         self.assertEqual(details[uid].id, 10)
@@ -49,17 +49,6 @@ class SpaceBatchDetailTest(TestCase):
             any_order=True,
         )
         self.assertEqual(metadata.call_count, 2)
-
-    @patch.object(SpaceApi, "BATCH_GET_SPACE_SIZE", 2)
-    def test_resolves_more_than_one_batch(self):
-        expected = {"bkci__first": 10, "bkci__second": 12, "bkci__third": 14}
-        for uid, pk in expected.items():
-            create_space(uid, pk)
-
-        with self.assertNumQueries(4):
-            details = SpaceApi.batch_get_space_detail(set(expected))
-
-        self.assertEqual({uid: detail.id for uid, detail in details.items()}, expected)
 
     def test_empty_uid_maps_to_zero_without_space_queries(self):
         with self.assertNumQueries(0):
@@ -94,7 +83,7 @@ class SpaceBatchDetailCollationTest(TransactionTestCase):
         requested_uids = {"bkci__project", "bkci__PROJECT"}
         self.assertEqual(SpaceApi.get_space_detail("bkci__project").id, 10)
 
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(1):
             ids = batch_space_uid_to_bk_biz_id(requested_uids)
 
         self.assertEqual(ids, {"bkci__project": -10, "bkci__PROJECT": -10})

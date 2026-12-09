@@ -146,4 +146,4 @@ class SearchIndexSetListSpaceQueryTest(TestCase):
 
         space_table = connection.ops.quote_name(Space._meta.db_table)
         space_queries = [query["sql"] for query in queries if space_table in query["sql"]]
-        self.assertLessEqual(len(space_queries), 10)
+        self.assertLessEqual(len(space_queries), 9)
