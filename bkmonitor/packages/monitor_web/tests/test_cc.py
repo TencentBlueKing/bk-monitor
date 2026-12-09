@@ -365,6 +365,22 @@ class TestGetAgentStatus:
         assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.ON}
         host_details.assert_not_called()
 
+    def test_ipv6_biz_ignores_records_without_host_id(self, mocker, settings):
+        settings.IPV6_SUPPORT_BIZ_LIST = [2]
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {
+                "_result_": 12.0,
+                "bk_target_ip": HOSTS[0].bk_host_innerip,
+                "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+            },
+        ]
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:1], push_host_target=False, check_nodeman=False)
+
+        assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.NO_DATA}
+
     def test_get_agent_status_skips_target_pushdown_when_hosts_exceed_cap(self, mocker, settings):
         from monitor_web.cc.resources import cmdb as cmdb_resource
 
@@ -520,6 +536,30 @@ class TestGetHostPerformanceData:
 
         assert result[HOSTS[0].bk_host_id]["cpu_usage"] == 25.0
 
+    @pytest.mark.parametrize("stale_first", [True, False])
+    def test_ipv6_biz_stale_record_without_host_id_does_not_override(self, mocker, settings, stale_first):
+        settings.IPV6_SUPPORT_BIZ_LIST = [2]
+        current = {
+            "_result_": 42.5,
+            "bk_host_id": str(HOSTS[0].bk_host_id),
+            "bk_target_ip": HOSTS[0].bk_host_innerip,
+            "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+        }
+        stale = {
+            "_result_": 99.0,
+            "bk_host_id": "",
+            "bk_target_ip": HOSTS[0].bk_host_innerip,
+            "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+        }
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[stale, current] if stale_first else [current, stale],
+        )
+
+        result = resource.cc.get_host_performance_data(bk_biz_id=2, hosts=HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id]["cpu_usage"] == 42.5
+
     def test_build_host_target_filter_enforces_max_host_count_cap(self, mocker, settings):
         from monitor_web.cc.resources import cmdb as cmdb_resource
 
@@ -655,6 +695,32 @@ class TestGetProcessStatus:
         result = resource.cc.get_process_status(2, HOSTS[0:1], push_host_target=False)
 
         assert result[HOSTS[0].bk_host_id] == {"ok": AGENT_STATUS.ON}
+
+    def test_ipv6_biz_ignores_records_without_host_id(self, mocker, settings):
+        settings.IPV6_SUPPORT_BIZ_LIST = [2]
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[
+                {
+                    "_result_": 0,
+                    "bk_host_id": str(HOSTS[0].bk_host_id),
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+                    "display_name": "nginx",
+                },
+                {
+                    "_result_": 1.0,
+                    "bk_host_id": "",
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+                    "display_name": "nginx",
+                },
+            ],
+        )
+
+        result = resource.cc.get_process_status(2, HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id] == {"nginx": AGENT_STATUS.OFF}
 
 
 class TestGetProcessMetrics:
