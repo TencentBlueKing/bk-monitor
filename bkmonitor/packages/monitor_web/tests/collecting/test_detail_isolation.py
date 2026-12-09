@@ -354,3 +354,150 @@ def test_count_only_and_status_responses_have_distinct_cache_keys(handler_type):
         handler._cache_target_func, ({**params, "with_agent_status": False},), {}
     )
     assert full_key != count_key
+
+
+def test_host_node_with_agent_status_filters_modules_and_skips_linear_target(mocker, topology):
+    extra_host = SimpleNamespace(bk_host_id=99, bk_module_ids=[999])
+    mocker.patch.object(cc.api.cmdb, "get_host_by_topo_node", return_value=[*topology, extra_host])
+    agent = mocker.patch.object(cc.resource.cc, "get_agent_status", return_value={1: 0, 2: 3})
+
+    handler = cc.GetHostInstanceByNodeResource()
+    data = {"bk_biz_id": 2, "node_list": [{"bk_biz_id": 2, "bk_obj_id": "module", "bk_inst_id": 8}]}
+    result = handler.perform_request(handler.validate_request_data(data))[0]
+
+    agent.assert_called_once()
+    called_biz_id, called_hosts = agent.call_args.args
+    assert called_biz_id == 2
+    assert [host.bk_host_id for host in called_hosts] == [1, 2]
+    assert agent.call_args.kwargs == {"push_host_target": False, "check_nodeman": False}
+    assert result["count"] == 2
+    assert result["agent_error_count"] == 1
+
+
+def test_service_node_with_agent_status_skips_linear_target_and_nodeman(mocker, topology):
+    agent = mocker.patch.object(cc.resource.cc, "get_agent_status", return_value={1: 0, 2: 3})
+
+    handler = cc.GetServiceInstanceByNodeResource()
+    data = {"bk_biz_id": 2, "node_list": [{"bk_biz_id": 2, "bk_obj_id": "module", "bk_inst_id": 8}]}
+    result = handler.perform_request(handler.validate_request_data(data))[0]
+
+    agent.assert_called_once()
+    assert [host.bk_host_id for host in agent.call_args.args[1]] == [1, 2]
+    assert agent.call_args.kwargs == {"push_host_target": False, "check_nodeman": False}
+    assert result["count"] == 2
+    assert result["agent_error_count"] == 1
+
+
+def test_host_counts_fallback_to_cached_inventory_when_modules_exceed_cmdb_in_limit(mocker):
+    child_modules = [
+        {"bk_obj_id": "module", "bk_inst_id": idx, "bk_inst_name": f"m-{idx}", "child": []} for idx in range(501)
+    ]
+    mocker.patch.object(
+        cc.resource.cc,
+        "topo_tree",
+        return_value={"bk_obj_id": "biz", "bk_inst_id": 2, "bk_inst_name": "biz-2", "child": child_modules},
+    )
+    hosts = [SimpleNamespace(bk_host_id=1, bk_module_ids=[0]), SimpleNamespace(bk_host_id=2, bk_module_ids=[500])]
+    all_hosts = mocker.patch.object(cc.api.cmdb, "get_host_by_topo_node", return_value=hosts)
+    get_page = mocker.patch.object(
+        cc.api.cmdb, "get_host_page", side_effect=AssertionError("should not page >500 modules")
+    )
+    mocker.patch.object(cc.api.cmdb, "get_module", return_value=[])
+
+    handler = cc.GetHostInstanceByNodeResource()
+    data = {
+        "bk_biz_id": 2,
+        "node_list": [{"bk_biz_id": 2, "bk_obj_id": "biz", "bk_inst_id": 2}],
+        "with_agent_status": False,
+        "with_service_category": False,
+    }
+    result = handler.perform_request(handler.validate_request_data(data))[0]
+
+    assert result["count"] == 2
+    assert set(result["all_host"]) == {1, 2}
+    all_hosts.assert_called_once_with(bk_biz_id=2)
+    get_page.assert_not_called()
+
+
+def test_host_counts_fallback_to_cached_inventory_when_first_page_reports_large_total(mocker, topology):
+    hosts = [SimpleNamespace(bk_host_id=ident, bk_module_ids=[8]) for ident in range(2501)]
+    all_hosts = mocker.patch.object(cc.api.cmdb, "get_host_by_topo_node", return_value=hosts)
+    get_page = mocker.patch.object(
+        cc.api.cmdb,
+        "get_host_page",
+        return_value={"items": hosts[:500], "total": 2501},
+    )
+
+    handler = cc.GetHostInstanceByNodeResource()
+    data = {
+        "bk_biz_id": 2,
+        "node_list": [{"bk_biz_id": 2, "bk_obj_id": "set", "bk_inst_id": 1}],
+        "with_agent_status": False,
+    }
+    result = handler.perform_request(handler.validate_request_data(data))[0]
+
+    assert result["count"] == 2501
+    get_page.assert_called_once()
+    all_hosts.assert_called_once_with(bk_biz_id=2)
+
+
+def test_get_template_with_count_skips_agent_status(mocker):
+    mocker.patch.object(
+        cc.api.cmdb,
+        "get_dynamic_query",
+        return_value={"children": [{"id": 10, "name": "tpl-a"}]},
+    )
+    get_nodes = mocker.patch.object(
+        cc.resource.commons,
+        "get_nodes_by_template",
+        return_value=[{"SERVICE_TEMPLATE": 10, "count": 4}],
+    )
+
+    handler = cc.GetTemplateResource()
+    result = handler.perform_request(
+        handler.validate_request_data(
+            {
+                "bk_biz_id": 2,
+                "bk_obj_id": TargetNodeType.SERVICE_TEMPLATE,
+                "bk_inst_type": TargetObjectType.HOST,
+                "with_count": True,
+            }
+        )
+    )
+
+    get_nodes.assert_called_once_with(
+        {
+            "bk_biz_id": 2,
+            "bk_obj_id": TargetNodeType.SERVICE_TEMPLATE,
+            "bk_inst_type": TargetObjectType.HOST,
+            "bk_inst_ids": [10],
+            "with_agent_status": False,
+        }
+    )
+    assert result["children"][0]["nodes_count"] == 1
+    assert result["children"][0]["instances_count"] == 4
+
+
+def test_host_agent_status_skips_linear_target(mocker):
+    from monitor_web.commons.cc.resources import frontend_resources as cc_frontend
+
+    host = SimpleNamespace(
+        bk_host_id=1,
+        bk_host_innerip="127.0.0.1",
+        bk_host_innerip_v6="",
+        bk_cloud_id=0,
+        bk_os_type="1",
+        bk_os_type_name="linux",
+        bk_os_name="Linux",
+        bk_cloud_name="default",
+        display_name="127.0.0.1",
+    )
+    mocker.patch.object(cc_frontend.api.cmdb, "get_host_by_topo_node", return_value=[host])
+    agent = mocker.patch.object(cc_frontend.resource.cc, "get_agent_status", return_value={1: 0})
+
+    handler = cc_frontend.HostAgentStatusResource()
+    result = handler.perform_request(handler.validate_request_data({"bk_biz_id": 2}))
+
+    agent.assert_called_once_with(bk_biz_id=2, hosts=[host], push_host_target=False)
+    assert len(result) == 1
+    assert result[0]["agent_status"] == 0

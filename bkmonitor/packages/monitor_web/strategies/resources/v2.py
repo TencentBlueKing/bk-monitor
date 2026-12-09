@@ -3159,6 +3159,7 @@ class GetTargetDetailWithCache(CacheResource):
             params["bk_obj_id"] = target_type_map[field]
             params["bk_inst_type"] = obj_type_map[field]
             params["bk_inst_ids"] = [inst["bk_inst_id"] for inst in target["value"]]
+            params["with_agent_status"] = False
         elif field == TargetFieldType.dynamic_group:
             params["dynamic_group_ids"] = [x["dynamic_group_id"] for x in target["value"]]
         else:
@@ -3167,6 +3168,7 @@ class GetTargetDetailWithCache(CacheResource):
                 if "bk_biz_id" not in target_item:
                     target_item.update(bk_biz_id=bk_biz_id)
             params["node_list"] = node_list
+            params["with_agent_status"] = False
 
         target_detail = info_func_map[field](params)
 
@@ -3286,7 +3288,9 @@ class GetTargetDetail(Resource):
                 continue
 
             merged_nodes = [node for _, nodes in entries for node in nodes]
-            target_details = info_func_map[field]({"bk_biz_id": bk_biz_id, "node_list": merged_nodes})
+            target_details = info_func_map[field](
+                {"bk_biz_id": bk_biz_id, "node_list": merged_nodes, "with_agent_status": False}
+            )
 
             # resolver 逐节点处理且保持顺序，按偏移切回各策略
             offset = 0
