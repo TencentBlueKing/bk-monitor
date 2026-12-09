@@ -26,7 +26,7 @@
 
 import { defineComponent, onBeforeUnmount, onMounted, ref, nextTick, watch, computed, type PropType } from 'vue';
 import { useRouter, useRoute } from 'vue-router/composables';
-import { isFeatureToggleOn } from '@/hooks/use-feature-toggle';
+import { getFeatureToggleStatus, isFeatureToggleOn } from '@/hooks/use-feature-toggle';
 import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import * as authorityMap from '@/common/authority-map';
@@ -98,6 +98,7 @@ interface ITableRowData {
   /** 数据名（采集项英文名） */
   name_en?: string;
   bk_data_id?: number | string;
+  toggle_biz_id?: number | null;
   parent_index_sets?: Array<{ index_set_id?: number | string; index_set_name: string; [key: string]: unknown }>;
   parent_index_set_ids?: Array<number | string>;
   scenario_id?: string;
@@ -609,8 +610,6 @@ export default defineComponent({
       return row.status ? <span class={`table-status ${row.status}`}>{row.status_name}</span> : <span>--</span>;
     };
 
-    const isDataProcessingEnabled = computed(() => isFeatureToggleOn('bkbase_v4_data_sync', bkBizId.value));
-
     /**
      * 根据行数据渲染菜单列表
      * @param row - 表格行数据
@@ -620,10 +619,15 @@ export default defineComponent({
       const type = row?.log_access_type || 'linux';
       // status 是异步获取的，可能暂时为空，默认按非 terminated 状态处理
       const excludeKey = row?.status === 'terminated' ? 'stop' : 'start';
+      const toggleKey = 'bkbase_v4_data_sync';
+      const syncBizId = row?.toggle_biz_id ?? undefined;
+      const isDataProcessingEnabled =
+        (getFeatureToggleStatus(toggleKey) !== 'debug' || syncBizId !== undefined) &&
+        isFeatureToggleOn(toggleKey, syncBizId);
       const menuItems = MENU_LIST.filter(
         item =>
           (item.key !== 'masking' || isShowMaskingTemplate.value) &&
-          (item.key !== 'data_processing' || isDataProcessingEnabled.value),
+          (item.key !== 'data_processing' || isDataProcessingEnabled),
       );
 
       if (type === 'custom_report') {
