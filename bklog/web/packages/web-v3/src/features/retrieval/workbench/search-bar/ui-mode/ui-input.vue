@@ -273,6 +273,13 @@ import { set } from "@/shared/lib/reactivity";
     getTippyUtil()?.setProps?.({ maxWidth: isFuzzyMatch ? 1000 : 800 });
   };
 
+  // IP 选择器打开时强制收起 UI Option，避免与 dialog 叠层
+  watch(showIpSelector, visible => {
+    if (visible) {
+      hideTippyInstanceImmediate();
+    }
+  });
+
   watch(
     () => refPopInstance.value?.isFuzzyMatchAvailable?.value,
     () => {
@@ -318,6 +325,8 @@ import { set } from "@/shared/lib/reactivity";
 
   const handleTagItemClick = (e, item, index) => {
     if (item.field === '_ip-select_') {
+      // 先收起 UI Option，避免与 IP 选择器弹层叠在一起（V3 tippy 层高于 vendor dialog 默认 2000）
+      hideTippyInstanceImmediate();
       showIpSelector.value = true;
       return;
     }
@@ -361,12 +370,12 @@ import { set } from "@/shared/lib/reactivity";
         modelValue.value.push({ ...copyValue, disabled: false });
       }
 
-      repositionTippyInstance();
+      // 对齐模态交互：先收起 Option 面板；延迟打开 dialog，避免 tippy teardown 与弹层竞态
+      // 不 focus 检索框，否则 tippy 会被再次唤起并与 IP 选择器重叠
+      hideTippyInstanceImmediate();
       setTimeout(() => {
         showIpSelector.value = true;
       }, 100);
-
-      refSearchInput.value?.focus();
       return;
     }
 

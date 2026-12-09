@@ -162,18 +162,21 @@ const publishLayerVariables = (win, layers = Z_INDEX_LAYERS) => {
   });
 };
 
-const OVERLAY_QUERY_SELECTOR = '.t-popup, .t-drawer, .t-dialog__ctx, .t-message__list, .t-notification, [data-tippy-root]';
+const OVERLAY_QUERY_SELECTOR =
+  '.t-popup, .t-drawer, .t-dialog__ctx, .bk-dialog-wrapper, .t-message__list, .t-notification, [data-tippy-root]';
 const TIPPY_DEFAULT_ZINDEX = '9999';
+// @blueking/ip-selector-vue3 BkipDialog 写死 style.zIndex=2000（DROPDOWN 地板），需按 DIALOG 层重分配
+const VENDOR_DIALOG_DEFAULT_ZINDEX = Z_INDEX_LAYERS.DROPDOWN;
 
 const getOverlayKind = (el) => {
   const cl = el.classList;
   if (cl && typeof cl.contains === 'function') {
-    if (cl.contains('t-dialog__ctx')) return 'DIALOG';
+    if (cl.contains('t-dialog__ctx') || cl.contains('bk-dialog-wrapper')) return 'DIALOG';
     if (cl.contains('t-drawer')) return 'DRAWER';
     if (cl.contains('t-popup')) return 'DROPDOWN';
     if (cl.contains('t-message__list') || cl.contains('t-notification')) return 'MESSAGE';
   } else if (typeof el.matches === 'function') {
-    if (el.matches('.t-dialog__ctx')) return 'DIALOG';
+    if (el.matches('.t-dialog__ctx, .bk-dialog-wrapper')) return 'DIALOG';
     if (el.matches('.t-drawer')) return 'DRAWER';
     if (el.matches('.t-popup')) return 'DROPDOWN';
     if (el.matches('.t-message__list, .t-notification')) return 'MESSAGE';
@@ -222,6 +225,34 @@ const installOverlayWatcher = (win, manager) => {
     const traceBuild = typeof __BKLOG_TRACE_EMBEDDED__ !== 'undefined' && __BKLOG_TRACE_EMBEDDED__;
     return !(traceBuild || win.__IS_MONITOR_TRACE__) || el.closest?.('.monitor-trace-log, .bklog-text-tooltip') !== null;
   };
+  const isVendorDialogDefaultZIndex = (el) => {
+    const raw = el.style?.zIndex;
+    if (raw === undefined || raw === null || raw === '') return true;
+    const numeric = Number(raw);
+    return numeric === VENDOR_DIALOG_DEFAULT_ZINDEX || numeric === 1000;
+  };
+  const writeDialogZIndex = (el, zIndex) => {
+    writeElementZIndex(el, zIndex);
+    if (el.style) {
+      el.style.zIndex = String(zIndex);
+    }
+    // mask 与 wrapper 是兄弟节点，抬升父级可让整棵弹层（含遮罩）压过 tippy
+    const host = el.classList?.contains('bk-native-dialog')
+      ? el
+      : el.closest?.('.bk-native-dialog');
+    if (host?.style) {
+      host.style.zIndex = String(zIndex);
+      if (typeof host.style.setProperty === 'function') {
+        host.style.setProperty('--bklog-el-z', String(zIndex));
+      }
+      host.querySelectorAll?.('.bk-dialog-mask, .bk-dialog-wrapper').forEach((node) => {
+        if (node.style) node.style.zIndex = String(zIndex);
+        if (typeof node.style?.setProperty === 'function') {
+          node.style.setProperty('--bklog-el-z', String(zIndex));
+        }
+      });
+    }
+  };
   const syncExplicitZIndex = (el) => {
     const raw = el.style?.zIndex;
     if (raw === undefined || raw === null || raw === '') return false;
@@ -250,7 +281,13 @@ const installOverlayWatcher = (win, manager) => {
       openState.set(el, false);
       return;
     }
-    if (wasVisible) return;
+    if (wasVisible) {
+      // vendor dialog 可能被 Vue 重新 patch 回 z-index:2000，可见态下继续抬回 DIALOG 层
+      if (kind === 'DIALOG' && isVendorDialogDefaultZIndex(el)) {
+        writeDialogZIndex(el, allocateLayer(manager, 'DIALOG'));
+      }
+      return;
+    }
     openState.set(el, true);
 
     if (kind === 'MESSAGE') {
@@ -268,9 +305,17 @@ const installOverlayWatcher = (win, manager) => {
       }
       return;
     }
+    if (kind === 'DIALOG' && isVendorDialogDefaultZIndex(el)) {
+      writeDialogZIndex(el, allocateLayer(manager, 'DIALOG'));
+      return;
+    }
     // DIALOG / DRAWER / DROPDOWN：组件显式传了 :z-index 时同步全局计数器；未传时由元素级变量单调递增分配。
     if (syncExplicitZIndex(el)) return;
     const zIndex = allocateLayer(manager, kind);
+    if (kind === 'DIALOG') {
+      writeDialogZIndex(el, zIndex);
+      return;
+    }
     writeElementZIndex(el, zIndex);
   };
   const scan = (node) => {

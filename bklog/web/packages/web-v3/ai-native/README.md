@@ -32,3 +32,11 @@ pnpm --ignore-workspace build
 - **机器可读 Token 标准**：[design-tokens-standard.json](design-tokens-standard.json)
 - **组件与页面主题规范**：[V3 组件主题规范](theme-design-spec.md)
 - **增量门禁命令**：`pnpm --ignore-workspace check:design-tokens:diff`（业务样式改动必跑）、`pnpm --ignore-workspace check:theme`（公共主题改动必跑）
+
+## 弹出层与 z-index
+
+维护 Dialog / Drawer / Popup / Tippy / 第三方选择器或排查浮层叠层时，统一遵循：
+- **AI 实施 Skill**：[overlay-z-index/SKILL.md](skills/overlay-z-index/SKILL.md)
+- **源码出口**：`src/shared/global/overlay/`（`z-index-manager`、`overlay-registry`、tippy/dialog adapters）
+- **CSS 分层兜底**：`src/shared/styles/theme/overlay.scss`
+- **硬约束**：禁止业务写死 `9999` / `99999` 等静态高层 z-index；层号只从统一 manager / Registry 分配
