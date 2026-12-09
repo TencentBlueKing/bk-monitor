@@ -40,8 +40,7 @@ class LogExtractMetricCollector(object):
         "log_extract_strategy", description=_("日志提取策略"), data_name="metric", time_filter=TimeFilterEnum.MINUTE5
     )
     def log_extract_strategy():
-        groups = list(Strategies.objects.all().values("bk_biz_id").order_by().annotate(count=Count("strategy_id")))
-        MetricUtils.get_instance().prefetch_biz_names([group["bk_biz_id"] for group in groups])
+        groups = Strategies.objects.all().values("bk_biz_id").order_by().annotate(count=Count("strategy_id"))
 
         metrics = [
             Metric(
@@ -79,13 +78,12 @@ class LogExtractMetricCollector(object):
             datetime.datetime.strptime(end_time, "%Y-%m-%d %H:%M:%S%z") - datetime.timedelta(minutes=timedelta_v)
         ).strftime("%Y-%m-%d %H:%M:%S%z")
 
-        groups = list(
+        groups = (
             Tasks.objects.filter(created_at__range=[start_time, end_time])
             .values("bk_biz_id", "created_by")
             .order_by("bk_biz_id", "created_by")
             .annotate(count=Count("task_id"))
         )
-        MetricUtils.get_instance().prefetch_biz_names([group["bk_biz_id"] for group in groups])
 
         metrics = [
             # 各个业务, 各个用户使用量

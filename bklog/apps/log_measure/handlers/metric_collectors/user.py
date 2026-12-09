@@ -134,7 +134,7 @@ class UserMetricCollector(object):
             datetime.datetime.strptime(end_time, "%Y-%m-%d %H:%M:%S%z") - datetime.timedelta(minutes=2)
         ).strftime("%Y-%m-%d %H:%M:%S%z")
 
-        history_objs = list(
+        history_objs = (
             UserIndexSetSearchHistory.objects.filter(
                 is_deleted=False,
                 search_type="default",
@@ -147,13 +147,6 @@ class UserMetricCollector(object):
         index_set_list = [history_obj["index_set_id"] for history_obj in history_objs]
         index_sets = array_group(
             LogIndexSet.get_index_set(index_set_ids=index_set_list, show_indices=False), "index_set_id", group=True
-        )
-        MetricUtils.get_instance().prefetch_biz_names(
-            [
-                index_sets[history_obj["index_set_id"]]["bk_biz_id"]
-                for history_obj in history_objs
-                if history_obj["index_set_id"] in index_sets
-            ]
         )
 
         metrics = [

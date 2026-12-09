@@ -38,13 +38,11 @@ class GrafanaMetricCollector(object):
     def grafana_dashboard():
         metrics = []
         all_organization = grafana_client.get_all_organization().json()
-        org_biz_ids = {int(org["name"]) for org in all_organization if org["name"].isdigit()}
-        valid_biz_names = MetricUtils.get_instance().get_biz_names(org_biz_ids)
         for org in all_organization:
             org_name = org["name"]
             if not org_name.isdigit():
                 continue
-            if int(org_name) not in valid_biz_names:
+            if int(org_name) not in MetricUtils.get_instance().biz_info:
                 continue
 
             try:

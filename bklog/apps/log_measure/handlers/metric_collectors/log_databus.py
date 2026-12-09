@@ -40,7 +40,7 @@ from apps.log_measure.constants import (
     TABLE_BKUNIFYBEAT_TASK,
     TIME_WAIT_QUERY_SUBSCRIPTION_EXCEPTION,
 )
-from apps.log_measure.utils.metric import SPACE_QUERY_BATCH_SIZE, MetricUtils
+from apps.log_measure.utils.metric import MetricUtils
 from apps.log_search.constants import CollectorScenarioEnum, TimeEnum
 from apps.log_search.models import LogIndexSet
 from apps.utils.db import array_chunk, array_group
@@ -59,13 +59,12 @@ class CollectMetricCollector:
         "collector_config", description=_("采集配置"), data_name="metric", time_filter=TimeFilterEnum.MINUTE5
     )
     def collector_config():
-        groups = list(
+        groups = (
             CollectorConfig.objects.filter()
             .values("bk_biz_id", "is_active", "collector_scenario_id")
             .order_by("bk_biz_id", "is_active", "collector_scenario_id")
             .annotate(count=Count("collector_config_id"))
         )
-        MetricUtils.get_instance().prefetch_biz_names([group["bk_biz_id"] for group in groups])
         metrics = [
             Metric(
                 metric_name="count",
@@ -102,13 +101,12 @@ class CollectMetricCollector:
         custom_collector_config
         @return:
         """
-        groups = list(
+        groups = (
             CollectorConfig.objects.filter(collector_scenario_id=CollectorScenarioEnum.CUSTOM.value)
             .values("bk_biz_id", "custom_type")
             .order_by("bk_biz_id", "custom_type")
             .annotate(count=Count("collector_config_id"))
         )
-        MetricUtils.get_instance().prefetch_biz_names([group["bk_biz_id"] for group in groups])
         metrics = [
             Metric(
                 metric_name="count",
@@ -336,10 +334,7 @@ class CleanMetricCollector:
         clean_config_count = defaultdict(int)
         bk_data_clean_config_count = defaultdict(int)
 
-        clean_configs_by_biz = CleanMetricCollector.get_clean_config()
-        MetricUtils.get_instance().prefetch_biz_names(clean_configs_by_biz.keys())
-
-        for bk_biz_id, clean_configs in clean_configs_by_biz.items():
+        for bk_biz_id, clean_configs in CleanMetricCollector.get_clean_config().items():
             aggregation_datas = defaultdict(lambda: defaultdict(int))
             index_set_list = [i["index_set_id"] for i in clean_configs]
             index_sets = array_group(
@@ -397,78 +392,47 @@ class CleanMetricCollector:
         @return:
         """
         cleans = defaultdict(list)
-        collector_configs = list(
-            CollectorConfig.objects.exclude(index_set_id__isnull=True)
+        collector_configs = (
+            CollectorConfig.objects.filter(
+                bk_biz_id__in=[bk_biz_id for bk_biz_id in MetricUtils.get_instance().biz_info]
+            )
+            .exclude(index_set_id__isnull=True)
             .exclude(etl_config__isnull=True)
             .exclude(etl_config=EtlConfig.BK_LOG_TEXT)
-            .values(
-                "bk_biz_id",
-                "bk_data_id",
-                "collector_config_name",
-                "table_id",
-                "collector_config_id",
-                "etl_config",
-                "index_set_id",
-            )
         )
-        bk_data_cleans = []
-        candidate_biz_ids = {config["bk_biz_id"] for config in collector_configs}
-        if FeatureToggleObject.switch(name=SCENARIO_BKDATA):
-            bk_data_cleans = list(
-                BKDataClean.objects.all().values(
-                    "bk_biz_id",
-                    "collector_config_id",
-                    "raw_data_id",
-                    "result_table_id",
-                    "log_index_set_id",
-                )
-            )
-            candidate_biz_ids.update(item["bk_biz_id"] for item in bk_data_cleans)
-
-        valid_biz_ids = set(MetricUtils.get_instance().get_biz_names(candidate_biz_ids).keys())
         for collector_config in collector_configs:
-            if collector_config["bk_biz_id"] not in valid_biz_ids:
-                continue
-            cleans[collector_config["bk_biz_id"]].append(
+            cleans[collector_config.bk_biz_id].append(
                 {
-                    "bk_data_id": collector_config["bk_data_id"],
-                    "collector_config_name": collector_config["collector_config_name"],
-                    "result_table_id": collector_config["table_id"].replace(".", "_"),
-                    "collector_config_id": collector_config["collector_config_id"],
-                    "etl_config": collector_config["etl_config"],
-                    "index_set_id": collector_config["index_set_id"],
+                    "bk_data_id": collector_config.bk_data_id,
+                    "collector_config_name": collector_config.collector_config_name,
+                    "result_table_id": collector_config.table_id.replace(".", "_"),
+                    "collector_config_id": collector_config.collector_config_id,
+                    "etl_config": collector_config.etl_config,
+                    "index_set_id": collector_config.index_set_id,
                 }
             )
 
-        if not bk_data_cleans:
+        if not FeatureToggleObject.switch(name=SCENARIO_BKDATA):
             return cleans
-
-        valid_collector_config_ids = sorted(
-            {item["collector_config_id"] for item in bk_data_cleans if item["bk_biz_id"] in valid_biz_ids}
+        bk_data_cleans = BKDataClean.objects.filter(
+            bk_biz_id__in=[bk_biz_id for bk_biz_id in MetricUtils.get_instance().biz_info]
         )
-        collector_config_map = {}
-        for chunk in array_chunk(valid_collector_config_ids, SPACE_QUERY_BATCH_SIZE):
-            for item in CollectorConfig.objects.filter(collector_config_id__in=chunk).values(
-                "collector_config_id", "bk_biz_id", "collector_config_name"
-            ):
-                collector_config_map[item["collector_config_id"]] = item
-
         for bk_data_clean in bk_data_cleans:
-            if bk_data_clean["bk_biz_id"] not in valid_biz_ids:
-                continue
-            collector_config = collector_config_map.get(bk_data_clean["collector_config_id"])
+            collector_config = CollectorConfig.objects.filter(
+                collector_config_id=bk_data_clean.collector_config_id
+            ).first()
             if not collector_config:
-                logger.error(f"can not find this collector_config {bk_data_clean['collector_config_id']}")
+                logger.error(f"can not find this collector_config {bk_data_clean.collector_config_id}")
                 continue
 
-            cleans[collector_config["bk_biz_id"]].append(
+            cleans[collector_config.bk_biz_id].append(
                 {
-                    "bk_data_id": bk_data_clean["raw_data_id"],
-                    "collector_config_name": collector_config["collector_config_name"],
-                    "result_table_id": bk_data_clean["result_table_id"],
-                    "collector_config_id": bk_data_clean["collector_config_id"],
+                    "bk_data_id": bk_data_clean.raw_data_id,
+                    "collector_config_name": collector_config.collector_config_name,
+                    "result_table_id": bk_data_clean.result_table_id,
+                    "collector_config_id": bk_data_clean.collector_config_id,
                     "etl_config": DEFAULT_ETL_CONFIG,
-                    "index_set_id": bk_data_clean["log_index_set_id"],
+                    "index_set_id": bk_data_clean.log_index_set_id,
                 }
             )
 
@@ -510,9 +474,6 @@ class CleanMetricCollector:
             instance_count = len(group["instances"])
             biz_collector_dict[subscription_id_dict[group["subscription_id"]]] += instance_count
             total += instance_count
-        MetricUtils.get_instance().prefetch_biz_names(
-            [collector_config_dict[collector_config_id]["bk_biz_id"] for collector_config_id in biz_collector_dict]
-        )
         metrics = [
             Metric(
                 metric_name="count",
