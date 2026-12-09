@@ -166,4 +166,5 @@ pnpm verify                  # 完整验证：native-state + boundaries + theme 
 - V3 组件主题规范：`packages/web-v3/ai-native/theme-design-spec.md`
 - V3 设计系统 AI Skill：`packages/web-v3/ai-native/skills/design-system/SKILL.md`
 - 本地开发与 GPG 提交环境配置：`README.md`
+- 仓库级数据保护红线：`../../AGENTS.md`
 - 独立外部 E2E 工具与规范：用户级全局 Skill `bklog-e2e`（通过本机 gitignored `.aafe.config.json` 绑定仓库外 `dataRoot`）

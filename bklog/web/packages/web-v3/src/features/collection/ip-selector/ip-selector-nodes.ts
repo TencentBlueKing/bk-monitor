@@ -71,7 +71,7 @@ export interface ITarget {
 }
 
 /**
- * 转换成标准的 IP 选择器选中数据
+ * 转换成标准的IP选择器的选中数据
  */
 export function toSelectorNode(
   nodes: { bk_host_id?: number; ip?: string; bk_cloud_id?: number; bk_obj_id?: string; bk_inst_id?: number }[],
@@ -84,11 +84,11 @@ export function toSelectorNode(
   switch (nodeType) {
     case 'INSTANCE':
       return nodes.map(item => {
-        // 增量数据只需使用 host_id
+        // 增量数据只需使用host_id
         if (item.bk_host_id) {
           return { host_id: item.bk_host_id };
         }
-        // 兼容旧数据：没有 bk_host_id 时把 ip 和 cloud_id 传给组件，供组件内部定位 host_id
+        // 兼容旧数据 没有bk_host_id的情况下 把ip和cloud_id传给组件 提供组件内部定位host_id
         return { host_id: undefined, ip: item.ip, cloud_area: { id: item.bk_cloud_id } };
       });
     case 'TOPO':
@@ -109,7 +109,7 @@ export function toSelectorNode(
 
 /**
  * 转换为具体场景需要的选中数据
- * needIpAndCloudArea 需要同时返回 ip 和 cloud_id
+ * needIpAndCloudArea 需要同时返回ip和cloud_id
  */
 export function toTransformNode(nodes: Array<IHost | INode>, nodeType: INodeType, needIpAndCloudArea = false) {
   if (!nodeType) {
@@ -120,7 +120,7 @@ export function toTransformNode(nodes: Array<IHost | INode>, nodeType: INodeType
     case 'INSTANCE':
       return nodes.map((item: IHost) => {
         if (needIpAndCloudArea) {
-          // 部分场景需要同时返回 host_id、ip、cloud_id，其中 ip、cloud_id 用于展示
+          // 部分场景 需要同时返回host_id、ip、cloud_id 其中ip、cloud_id用于展示
           return {
             bk_host_id: item.host_id,
             ip: item.ip,

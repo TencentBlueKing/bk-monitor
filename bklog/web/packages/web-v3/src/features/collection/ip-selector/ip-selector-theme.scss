@@ -1,4 +1,4 @@
-// Overlay for @blueking/ip-selector vendor chrome. Do not edit node_modules.
+// Overlay for @blueking/ip-selector-vue3 vendor chrome. Do not edit node_modules.
 .bk-ip-selector-box,
 .bk-ip-selector,
 .bk-ip-selector-preview-dialog,
@@ -36,6 +36,34 @@
     border-top-right-radius: 0;
     border-bottom-left-radius: var(--bklog-panel-radius);
     border-bottom-right-radius: var(--bklog-panel-radius);
+  }
+
+  // 选择器没有标题。宿主 TDesign 弹层仍会渲染空标题行，再叠加正文上内边距，页签就被顶下去。
+  &.t-dialog__ctx .t-dialog--default:not(.t-dialog__fullscreen) {
+    padding-top: 0;
+
+    > .t-dialog__header:not(.t-dialog__header--fullscreen) {
+      height: 0;
+      min-height: 0;
+      margin: 0;
+      padding: 0;
+      overflow: visible;
+      font-size: 0;
+      line-height: 0;
+    }
+
+    > .t-dialog__header .t-dialog__header-content {
+      display: none;
+    }
+
+    > .t-dialog__header > .t-dialog__close {
+      inset-block-start: var(--bklog-space-8);
+      inset-inline-end: var(--bklog-space-8);
+    }
+
+    > .t-dialog__body {
+      padding-top: 0;
+    }
   }
 
   .ip-selector-type-tab {

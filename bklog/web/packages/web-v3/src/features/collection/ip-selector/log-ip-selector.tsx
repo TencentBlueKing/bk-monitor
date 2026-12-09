@@ -35,10 +35,11 @@ import { Component, Prop } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import create from './bk-ip-selector-vue3';
-import type { VNode } from 'vue';
+import { h, type VNode } from 'vue';
 import type { ICloudArea, IHost, IMeta, INode, INodeType, ITarget } from './ip-selector-nodes';
 
-import '@blueking/ip-selector/dist/styles/vue2.6.x.css';
+import '@blueking/ip-selector-vue3/dist/styles/child-components.css';
+import '@blueking/ip-selector-vue3/dist/styles/index.css';
 import './ip-selector-theme.scss';
 
 export {
@@ -561,27 +562,26 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps> {
   closeDialog() {
     this.$emit('update:show-dialog', false);
   }
-  render() {
-    return (
-      <BkIpSelector
-        height={this.height ?? '100%'}
-        allowHostListMissHostId={this.allowHostListMissHostId}
-        config={this.ipSelectorConfig}
-        disableDialogSubmitMethod={this.disableDialogSubmitMethod}
-        disableHostMethod={this.disableHostMethod}
-        keepHostFieldOutput={this.keepHostFieldOutput}
-        mode={this.mode}
-        originalValue={this.originalValue}
-        readonly={this.readonly}
-        service={this.ipSelectorServices}
-        showDialog={this.showDialog}
-        showView={this.showView}
-        showViewDiff={this.showViewDiff}
-        value={this.value}
-        viewSearchKey={this.viewSearchKey}
-        onChange={this.change}
-        onCloseDialog={this.closeDialog}
-      />
-    );
+  render(): VNode {
+    // 生产构建下类组件 JSX 会走 Vue2 `_c`；对 setup 组件使用 Vue3 `h()`，避免 undefined tag → getTagNamespace 崩溃
+    return h(BkIpSelector as any, {
+      ...(typeof this.height === 'number' ? { height: this.height } : {}),
+      allowHostListMissHostId: this.allowHostListMissHostId,
+      config: this.ipSelectorConfig,
+      disableDialogSubmitMethod: this.disableDialogSubmitMethod,
+      disableHostMethod: this.disableHostMethod,
+      keepHostFieldOutput: this.keepHostFieldOutput,
+      mode: this.mode,
+      originalValue: this.originalValue,
+      readonly: this.readonly,
+      service: this.ipSelectorServices,
+      showDialog: this.showDialog,
+      showView: this.showView,
+      showViewDiff: this.showViewDiff,
+      value: this.value,
+      viewSearchKey: this.viewSearchKey,
+      onChange: this.change,
+      onCloseDialog: this.closeDialog,
+    });
   }
 }

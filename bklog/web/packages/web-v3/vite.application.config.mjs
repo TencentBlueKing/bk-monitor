@@ -63,6 +63,18 @@ export default {
   },
   plugins: [
     {
+      name: 'ip-selector-vue3-style-font-fix',
+      enforce: 'pre',
+      transform(code, id) {
+        // @blueking/ip-selector-vue3/dist/styles/index.css 中的 @font-face 写了 url(iconcool.*)，
+        // 实际字体文件发布在上一级 dist/ 目录，这里修正为相对路径 ../iconcool.*。
+        if (String(id).replaceAll('\\', '/').endsWith('@blueking/ip-selector-vue3/dist/styles/index.css')) {
+          return code.replaceAll('url(iconcool.', 'url(../iconcool.');
+        }
+        return null;
+      },
+    },
+    {
       name: 'application-dev-cache',
       apply: 'serve',
       config(config) {
@@ -161,5 +173,13 @@ export default {
     ),
   },
   server: { ...native.server, port: 4176, strictPort: true },
-  build: { ...native.build, outDir: productionOutput },
+  build: {
+    ...native.build,
+    outDir: productionOutput,
+    target: 'es2022',
+    commonjsOptions: {
+      ...(native.build?.commonjsOptions || {}),
+      transformMixedEsModules: true,
+    },
+  },
 };

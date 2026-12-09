@@ -25,6 +25,7 @@
  */
 
 let createViewPreloadPromise: Promise<unknown> | null = null;
+let logIpSelectorPreloadPromise: Promise<unknown> | null = null;
 const stepPreloadCache = new Map<string, Promise<unknown>>();
 
 export const loadStepConfiguration = () => import('./step2-configuration');
@@ -34,6 +35,8 @@ export const loadStepClean = () => import('./step3-clean');
 export const loadStepStorage = () => import('./step4-storage');
 export const loadMaskingOperation = () => import('../masking-operation/index');
 export const loadCollectIssuedSlider = () => import('../business-comp/step3/collect-issued-slider');
+/** IP 选择器大 chunk：仅在打开目标弹窗 / 悬停「选择目标」时加载 */
+export const loadLogIpSelector = () => import('@/features/collection/ip-selector/log-ip-selector');
 /** Step3 重型编辑器 / 抽屉：按交互加载 */
 export const loadGrokInput = () => import('@/features/grok/current/components/grok-input');
 export const loadReportLogSlider = () => import('../business-comp/step3/report-log-slider');
@@ -42,7 +45,7 @@ export const loadCleanResultPreviewDialog = () => import('../business-comp/step3
 
 /**
  * 预热新建采集项向导壳与 Step 1（仅含轻量级分类卡片，避免点击时首次加载白屏）
- * 不预热 Step2（含 IP 选择器），避免列表页 hover 误拉大 chunk。
+ * 不预热 Step2 / IP 选择器，避免列表页 hover 误拉 ~3MB chunk。
  */
 export function preloadCollectionCreateView(): Promise<unknown> {
   if (!createViewPreloadPromise) {
@@ -51,6 +54,18 @@ export function preloadCollectionCreateView(): Promise<unknown> {
     });
   }
   return createViewPreloadPromise;
+}
+
+/**
+ * 预热 IP 选择器（目标选择弹窗打开前）
+ */
+export function preloadLogIpSelector(): Promise<unknown> {
+  if (!logIpSelectorPreloadPromise) {
+    logIpSelectorPreloadPromise = loadLogIpSelector().catch(() => {
+      logIpSelectorPreloadPromise = null;
+    });
+  }
+  return logIpSelectorPreloadPromise;
 }
 
 /**

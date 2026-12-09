@@ -37,12 +37,13 @@ import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox, RadioGroup as T
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { computed, defineComponent, onMounted, ref, onBeforeMount, nextTick } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBeforeMount, nextTick, watch } from 'vue';
 
-import LogIpSelector from '@/features/collection/ip-selector/log-ip-selector';
 import { toTransformNode, toSelectorNode, type ITarget, type INodeType } from '@/features/collection/ip-selector/ip-selector-nodes';
 import useLocale from '@/shared/composables/use-locale';
+import { loadLogIpSelector, preloadLogIpSelector } from './preload';
 import { useRoute } from 'vue-router';
+
 import { useCollectList } from '../../hook/useCollectList'; // 收集列表相关功能
 import { useOperation } from '../../hook/useOperation'; // 操作相关功能
 import {
@@ -58,7 +59,9 @@ import {
   getContainerNameList,
   formatExcludeFiles,
 } from '../../utils'; // 工具函数
+
 import BaseInfo from '../business-comp/step2/base-info';
+
 import type { IFormData, IValueItem, IContainerConfigItem, ISubmitOptions, ITargetNode, ICollectionParams, IPathItem, IExtraLabel } from '../../type'; // 基础信息组件
 import DeviceMetadata from '../business-comp/step2/device-metadata'; // 设备元数据组件
 import EventFilter from '../business-comp/step2/event-filter'; // 事件过滤器组件
@@ -75,6 +78,11 @@ import IndexConfigImportDialog from '../business-comp/step2/index-config-import-
 import { isCollectionEditRoute } from './route-utils';
 
 import './step2-configuration.scss'; // 样式文件
+
+const LogIpSelector = defineAsyncComponent({
+  loader: loadLogIpSelector,
+  delay: 0,
+});
 
 /**
  * 目标类型定义
@@ -158,6 +166,15 @@ export default defineComponent({
     const isBlacklist = ref(false);
     const logType = ref('row');
     const showSelectDialog = ref(false);
+    /** 首次打开目标弹窗后才挂载 IP 选择器，避免 Step2 首屏拉起大 chunk */
+    const hasOpenedIpSelector = ref(false);
+
+    watch(showSelectDialog, visible => {
+      if (visible) {
+        hasOpenedIpSelector.value = true;
+        void preloadLogIpSelector();
+      }
+    });
     const selectorNodes = ref<Record<string, ReturnType<typeof toSelectorNode>>>({ host_list: [] });
     const ipSelectorOriginalValue = ref(null);
     const collectorType = ref('container_log_config');
@@ -910,18 +927,29 @@ export default defineComponent({
           <div class='label-form-box'>
             <span class='label-title'>{t('采集目标')}</span>
             <div class='form-box'>
-              <TButton theme='default' variant='outline'
-                class={{
-                  'target-btn': true,
-                  error: isTargetNodesEmpty.value,
+              <span
+                class='target-btn-wrap'
+                onMouseenter={() => {
+                  void preloadLogIpSelector();
                 }}
-                icon={() => <span class={`bk-icon icon-${'plus'}`} />}
-                onClick={() => {
-                  showSelectDialog.value = true;
+                onFocusin={() => {
+                  void preloadLogIpSelector();
                 }}
               >
-                {t('选择目标')}
-              </TButton>
+                <TButton theme='default' variant='outline'
+                  class={{
+                    'target-btn': true,
+                    error: isTargetNodesEmpty.value,
+                  }}
+                  icon={() => <span class={`bk-icon icon-${'plus'}`} />}
+                  onClick={() => {
+                    hasOpenedIpSelector.value = true;
+                    showSelectDialog.value = true;
+                  }}
+                >
+                  {t('选择目标')}
+                </TButton>
+              </span>
               {formData.value.target_nodes.length > 0 && (
                 <span class='count-box'>
                   <i18n path={collectTargetTarget[formData.value.target_node_type]}>
@@ -1627,30 +1655,25 @@ export default defineComponent({
         }}
       >
         {cardRender(cardConfig, loadingSave.value)}
-        {/*
-          临时策略（优先功能可用）：LogIpSelector 在 Step2 内同步挂载。
-          原因：@blueking/ip-selector 的 vue3.x 入口内部仍 new Vue2() 挂载子应用，
-          依赖关闭态同步挂载写好 rootRef；动态 import/按需挂载会触发 appendChild/getTagNamespace 空引用。
-          仍随 Step2 chunk 懒加载（进入 Step2 才拉），不影响 Step1 首屏。
-          后续：替换为真正的 Vue3 IP 选择器后，再恢复「打开弹窗时懒加载」。
-        */}
-        <LogIpSelector
-          key={bkBizId.value}
-          height={670}
-          mode='dialog'
-          originalValue={ipSelectorOriginalValue.value}
-          panelList={ipSelectorPanelList}
-          showDialog={showSelectDialog.value}
-          showViewDiff={isUpdate.value}
-          value={selectorNodes.value}
-          allowHostListMissHostId
-          {...{
-            'onUpdate:showDialog': (val: boolean) => {
-              showSelectDialog.value = val;
-            },
-            onChange: handleConfirm,
-          }}
-        />
+        {hasOpenedIpSelector.value && (
+          <LogIpSelector
+            key={bkBizId.value}
+            height={670}
+            mode='dialog'
+            originalValue={ipSelectorOriginalValue.value}
+            panelList={ipSelectorPanelList}
+            showDialog={showSelectDialog.value}
+            showViewDiff={isUpdate.value}
+            value={selectorNodes.value}
+            allowHostListMissHostId
+            {...{
+              'onUpdate:showDialog': (val: boolean) => {
+                showSelectDialog.value = val;
+              },
+              onChange: handleConfirm,
+            }}
+          />
+        )}
         <div class='classify-btns-fixed'>
           {!isCloneOrUpdate.value && (
             <TButton

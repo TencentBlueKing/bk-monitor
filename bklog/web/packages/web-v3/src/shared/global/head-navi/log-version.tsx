@@ -157,6 +157,7 @@ export default defineComponent({
 
     return () => (
       <TDialog
+        attach='body'
         width='1105'
         footer={false}
         visible={show.value}

@@ -1,71 +1,45 @@
-import { h, type Ref, type SetupContext, type ComponentOptions } from 'vue';
-import createIpSelector from '@blueking/ip-selector/dist/vue3.x';
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 
-type IpSelectorSdkState = {
-  rootRef: Ref<HTMLElement | null>;
-  app: { $el?: Node | null } | null;
-};
+import type { ComponentOptions } from 'vue';
+import createIpSelector from '@blueking/ip-selector-vue3/dist/index.js';
 
 /**
- * Official Vue3 factory wrapper.
+ * 原生 Vue3 IP 选择器工厂封装。
  *
- * SDK `vue3.x` 内部仍 `new Vue2()`，并在 onMounted 里执行 `rootRef.value.appendChild(app.$el)`。
- * 生产构建 + compat / 类组件 TSX 路径下，Options `render` 的 `this.mountRoot` 回调 ref
- * 经常晚于（甚至赶不上）SDK onMounted，导致线上 appendChild 空引用；本地 dev 时序碰巧可用。
- *
- * 策略：
- * 1. sdkSetup 返回后立刻用占位 DOM 填好 rootRef，保证 SDK onMounted 不崩
- * 2. setup 直接返回渲染函数（闭包 callback ref），不依赖 Options `this.mountRoot`
- * 3. 真实宿主节点就绪后，把 Vue2 `$el` 从占位节点挪到宿主
+ * `@blueking/ip-selector-vue3/dist/index.esm.js` 是带 webpack 异步 chunk 与 miniCss 动态加载的产物，
+ * 经 Vite 打包后相对路径 `chunks/*.js` 与 `styles/*.css` 会 404；
+ * 这里统一导入完整单文件产物 `dist/index.js`，并显式声明 Vue3 `compatConfig.MODE = 3`。
  */
 export default (options: Record<string, unknown>) => {
   const definition = createIpSelector(options);
-  const sdkSetup = definition.setup!;
-  const { render: _sdkRender, ...definitionWithoutRender } = definition;
 
   return {
-    ...definitionWithoutRender,
+    ...definition,
+    name: definition.name || 'bk-ip-selector',
     compatConfig: { ...definition.compatConfig, MODE: 3 },
-    setup(props: Record<string, unknown>, context: SetupContext) {
-      const state = sdkSetup(props, context) as IpSelectorSdkState;
-
-      // 在 SDK onMounted 触发前预填，避免生产环境 rootRef 仍为 undefined。
-      const placeholder =
-        typeof document !== 'undefined' ? document.createElement('div') : null;
-      if (placeholder) {
-        placeholder.setAttribute('data-bk-ip-selector-placeholder', '');
-        state.rootRef.value = placeholder;
-      }
-
-      const relocateVue2App = (host: HTMLElement) => {
-        const appEl = state.app?.$el ?? null;
-        if (!appEl) {
-          state.rootRef.value = host;
-          return;
-        }
-        if (appEl.parentNode !== host) {
-          host.appendChild(appEl);
-        }
-        state.rootRef.value = host;
-      };
-
-      const mountRoot = (element: Element | null) => {
-        // 生产/测试环境勿依赖 instanceof HTMLElement（跨 realm / 无 DOM 原型时会误判）
-        if (!element || element.nodeType !== 1 || typeof (element as HTMLElement).appendChild !== 'function') {
-          return;
-        }
-        relocateVue2App(element as HTMLElement);
-      };
-
-      // setup 返回渲染函数：callback ref 走闭包，避开生产态 Options this 绑定问题
-      return () =>
-        h('div', {
-          role: 'bk-ip-selector',
-          ref: mountRoot,
-          style: {
-            height: props.mode === 'dialog' ? 'auto' : 'inherit',
-          },
-        });
-    },
   } satisfies ComponentOptions;
 };
