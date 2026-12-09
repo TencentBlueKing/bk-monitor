@@ -116,6 +116,8 @@ export interface IRumTimelineViewVM {
   loadingText: string;
   /** 路由类型（loading_type 的枚举别名） */
   loadingType: string;
+  /** 加载类型原始值（view.loading_type），用于匹配加载类型图标 */
+  loadingTypeValue: string;
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;

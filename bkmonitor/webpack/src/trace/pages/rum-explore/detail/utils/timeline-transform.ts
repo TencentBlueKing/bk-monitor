@@ -148,6 +148,7 @@ export function buildViewVM(
     url: String(attributes['view.url'] ?? ''),
     urlText: formatViewUrl(attributes),
     loadingType: loadingTypeText === loadingTypeValue && loadingTypeAlias ? loadingTypeAlias : loadingTypeText,
+    loadingTypeValue,
     loadingText: isValidNumber(loadingTime) ? formatUnitValue(Number(loadingTime), 'ms') : '',
     vitalMetrics: buildVitalMetricsVM(getSectionData(record, SectionKeyEnum.WEB_VITALS)),
     waterfall: waterfallData?.groups?.some(group => group.phases?.length)
