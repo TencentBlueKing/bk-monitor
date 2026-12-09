@@ -152,3 +152,20 @@ def test_only_business_root_resource_uses_candidate_path(mocker, scope):
     assert result == {"value": 2}
     identities.assert_not_called()
     query.assert_called_once_with(2, "cpu", 100, 400)
+
+
+@pytest.mark.parametrize("flags", [{"ip_count": 1}, {"duplicates": 1}])
+def test_business_ambiguity_skips_whitelist_pushdown_when_hosts_exceed_cap(mocker, flags):
+    mocker.patch.object(stats, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+    business_query(mocker, [1], **flags)
+    hosts = [{"bk_host_id": 1}, {"bk_host_id": 2}]
+    mocker.patch.object(stats.api.cmdb, "get_host_identities", return_value=hosts)
+    fallback = mocker.patch.object(stats, "query_host_metric_stats")
+
+    assert stats.query_business_host_metric_stats(2, "cpu") == {
+        "category": "cpu",
+        "value": None,
+        "complete": False,
+        "reason": "ambiguous_identity",
+    }
+    fallback.assert_not_called()

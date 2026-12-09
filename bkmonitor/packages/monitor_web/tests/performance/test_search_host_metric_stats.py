@@ -207,3 +207,43 @@ def test_stats_rejects_different_business_root():
         SearchHostMetricStatsResource.RequestSerializer().validate(
             {"bk_biz_id": 2, "bk_obj_id": "biz", "bk_inst_id": 3}
         )
+
+
+def test_large_scoped_node_uses_unpushed_abnormal_ids_intersection(mocker):
+    mocker.patch.object(stats, "MAX_PUSH_HOST_TARGET_COUNT", 2)
+    query = mocker.Mock(is_partial=False)
+    query.query_data.return_value = [
+        {"stat": "value", "_result_": 3},
+        {"stat": "id_count", "_result_": 10},
+        {"stat": "ip_count", "_result_": 0},
+        {"stat": "duplicates", "_result_": 0},
+        {"stat": "abnormal", "bk_host_id": "1", "_result_": 1},
+        {"stat": "abnormal", "bk_host_id": "3", "_result_": 1},
+        {"stat": "abnormal", "bk_host_id": "99", "_result_": 1},
+    ]
+    build_query = mocker.patch.object(stats, "build_host_stats_query", return_value=query)
+
+    result = stats.query_host_metric_stats(2, "cpu", HOSTS, start_time=100, end_time=400)
+
+    build_query.assert_called_once_with(2, "cpu")
+    query.query_data.assert_called_once_with(start_time=220000, end_time=400000, instant=True)
+    assert result == {"category": "cpu", "value": 2, "complete": True}
+
+
+@pytest.mark.parametrize("flags", [{"ip_count": 1}, {"duplicates": 1}])
+def test_large_scoped_node_with_ambiguous_identity_returns_unknown_without_pushdown(mocker, flags):
+    mocker.patch.object(stats, "MAX_PUSH_HOST_TARGET_COUNT", 2)
+    query = mocker.Mock(is_partial=False)
+    query.query_data.return_value = [
+        {"stat": "value", "_result_": 1},
+        {"stat": "id_count", "_result_": 10},
+        {"stat": "ip_count", "_result_": flags.get("ip_count", 0)},
+        {"stat": "duplicates", "_result_": flags.get("duplicates", 0)},
+        {"stat": "abnormal", "bk_host_id": "1", "_result_": 1},
+    ]
+    build_query = mocker.patch.object(stats, "build_host_stats_query", return_value=query)
+
+    result = stats.query_host_metric_stats(2, "cpu", HOSTS, start_time=100, end_time=400)
+
+    build_query.assert_called_once_with(2, "cpu")
+    assert result == {"category": "cpu", "value": None, "complete": False, "reason": "ambiguous_identity"}

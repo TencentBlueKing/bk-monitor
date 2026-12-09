@@ -7,6 +7,7 @@ from collections import defaultdict
 from bkmonitor.data_source import UnifyQuery, load_data_source
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from core.drf_resource import api
+from monitor_web.cc.resources.cmdb import MAX_PUSH_HOST_TARGET_COUNT
 
 HOST_STATS_METRICS = {
     "cpu": ("system.cpu_summary", "usage"),
@@ -74,15 +75,54 @@ def build_host_stats_query(bk_biz_id, category, hosts=None):
     return UnifyQuery(data_sources=sources, bk_biz_id=bk_biz_id, expression=expression)
 
 
+def _query_business_abnormal_ids(bk_biz_id, category, query_end):
+    """执行无主机白名单下推的业务级查询，返回 (values, abnormal_ids, error_response)。"""
+    query = build_host_stats_query(bk_biz_id, category)
+    records = query.query_data(start_time=(query_end - 180) * 1000, end_time=query_end * 1000, instant=True)
+    unknown = {"category": category, "value": None, "complete": False}
+    if query.is_partial:
+        return None, None, {**unknown, "reason": "partial"}
+    values = {}
+    abnormal_ids = set()
+    for record in records:
+        name, value = record.get("stat"), record.get("_result_")
+        if not isinstance(value, int | float) or not math.isfinite(value) or value < 0 or int(value) != value:
+            return None, None, {**unknown, "reason": "invalid_result"}
+        if name == "abnormal":
+            host_id = str(record.get("bk_host_id") or "")
+            if not host_id or host_id in abnormal_ids or value != 1:
+                return None, None, {**unknown, "reason": "invalid_result"}
+            abnormal_ids.add(host_id)
+        else:
+            if name in values:
+                return None, None, {**unknown, "reason": "invalid_result"}
+            values[name] = value
+    if set(values) != {"value", "id_count", "ip_count", "duplicates"}:
+        return None, None, {**unknown, "reason": "invalid_result"}
+    return values, abnormal_ids, None
+
+
 def query_host_metric_stats(bk_biz_id, category, hosts, start_time=None, end_time=None):
     if not hosts:
         return {"category": category, "value": 0, "complete": True}
+    query_end = int(end_time if end_time is not None and start_time is not None else time.time())
+    unknown = {"category": category, "value": None, "complete": False}
+    if len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
+        # 大集群/大模块避免在单条 UQ 中双份线性下推全量 bk_host_id + bk_target_ip，
+        # 改走业务级无下推异常 ID 查询，再与当前节点主机集求交。
+        values, abnormal_ids, error_response = _query_business_abnormal_ids(bk_biz_id, category, query_end)
+        if error_response is not None:
+            return error_response
+        if values["ip_count"] or values["duplicates"]:
+            return {**unknown, "reason": "ambiguous_identity"}
+        if len(abnormal_ids) != values["value"] or values["id_count"] < values["value"]:
+            return {**unknown, "reason": "invalid_result"}
+        target_host_ids = {str(host["bk_host_id"]) for host in hosts}
+        return {"category": category, "value": len(abnormal_ids & target_host_ids), "complete": True}
     query = build_host_stats_query(bk_biz_id, category, hosts)
     # 与列表复用 instant 时间对齐、设备过滤和 180 秒窗口。
     # 多数据源表达式必走 UQ；标准查询路径会将异常上抛。
-    query_end = int(end_time if end_time is not None and start_time is not None else time.time()) * 1000
-    records = query.query_data(start_time=query_end - 180000, end_time=query_end, instant=True)
-    unknown = {"category": category, "value": None, "complete": False}
+    records = query.query_data(start_time=(query_end - 180) * 1000, end_time=query_end * 1000, instant=True)
     if query.is_partial:
         return {**unknown, "reason": "partial"}
     values = {}
@@ -106,33 +146,17 @@ def query_host_metric_stats(bk_biz_id, category, hosts, start_time=None, end_tim
 
 def query_business_host_metric_stats(bk_biz_id, category, start_time=None, end_time=None):
     """先查询业务异常 ID，仅对候选查询 CMDB；复杂身份复用原白名单语义。"""
-    query = build_host_stats_query(bk_biz_id, category)
     query_end = int(end_time if end_time is not None and start_time is not None else time.time())
-    records = query.query_data(start_time=(query_end - 180) * 1000, end_time=query_end * 1000, instant=True)
     unknown = {"category": category, "value": None, "complete": False}
-    if query.is_partial:
-        return {**unknown, "reason": "partial"}
-    values = {}
-    abnormal_ids = set()
-    for record in records:
-        name, value = record.get("stat"), record.get("_result_")
-        if not isinstance(value, int | float) or not math.isfinite(value) or value < 0 or int(value) != value:
-            return {**unknown, "reason": "invalid_result"}
-        if name == "abnormal":
-            host_id = str(record.get("bk_host_id") or "")
-            if not host_id or host_id in abnormal_ids or value != 1:
-                return {**unknown, "reason": "invalid_result"}
-            abnormal_ids.add(host_id)
-        else:
-            if name in values:
-                return {**unknown, "reason": "invalid_result"}
-            values[name] = value
-    if set(values) != {"value", "id_count", "ip_count", "duplicates"}:
-        return {**unknown, "reason": "invalid_result"}
+    values, abnormal_ids, error_response = _query_business_abnormal_ids(bk_biz_id, category, query_end)
+    if error_response is not None:
+        return error_response
     if values["ip_count"] or values["duplicates"]:
-        # 范围外的 IP/重复身份也可能触发标志。仅白名单过滤后才能决定
-        # 当前 CMDB 集合是否有歧义，不能直接返回未知或仅对异常身份去重。
+        # 范围外的 IP/重复身份也可能触发标志。仅在主机规模处于下推阈值内时回退白名单校验，
+        # 避免大业务回退时把全量主机双份下推给 UQ。
         hosts = api.cmdb.get_host_identities(bk_biz_id=bk_biz_id)
+        if len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
+            return {**unknown, "reason": "ambiguous_identity"}
         return query_host_metric_stats(bk_biz_id, category, hosts, query_end - 180, query_end)
     if len(abnormal_ids) != values["value"] or values["id_count"] < values["value"]:
         return {**unknown, "reason": "invalid_result"}

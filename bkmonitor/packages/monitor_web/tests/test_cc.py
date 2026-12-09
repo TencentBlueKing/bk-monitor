@@ -484,6 +484,28 @@ class TestGetHostPerformanceData:
         # io_util 配置了 ratio=100，最终结果应放大
         assert result[HOSTS[0].bk_host_id]["io_util"] == 4250.0
 
+    def test_ignores_invalid_cloud_id_and_handles_empty_cloud_id(self, mocker):
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[
+                {"_result_": 11.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": "invalid"},
+                {"_result_": 25.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": ""},
+            ],
+        )
+
+        result = resource.cc.get_host_performance_data(bk_biz_id=2, hosts=HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id]["cpu_usage"] == 25.0
+
+    def test_build_host_target_filter_enforces_max_host_count_cap(self, mocker, settings):
+        from monitor_web.cc.resources import cmdb as cmdb_resource
+
+        settings.IPV6_SUPPORT_BIZ_LIST = []
+        mocker.patch.object(cmdb_resource, "MAX_PUSH_HOST_TARGET_COUNT", 1)
+
+        assert cmdb_resource._build_host_target_filter(2, HOSTS[0:1]) != {}
+        assert cmdb_resource._build_host_target_filter(2, HOSTS[0:2]) == {}
+
     def test_empty_hosts_skip_metric_queries(self, mocker):
         unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
 
@@ -587,6 +609,29 @@ class TestGetProcessStatus:
         assert result[HOSTS[1].bk_host_id]["redis"] == AGENT_STATUS.OFF
         # _result_ 为 None 的记录被跳过，不写入任何状态
         assert "nginx" not in result.get(HOSTS[1].bk_host_id, {})
+
+    def test_ignores_invalid_cloud_id_and_handles_empty_cloud_id(self, mocker):
+        mocker.patch(
+            "bkmonitor.data_source.UnifyQuery.query_data",
+            return_value=[
+                {
+                    "_result_": 1.0,
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": "invalid",
+                    "display_name": "bad",
+                },
+                {
+                    "_result_": 1.0,
+                    "bk_target_ip": HOSTS[0].bk_host_innerip,
+                    "bk_target_cloud_id": "",
+                    "display_name": "ok",
+                },
+            ],
+        )
+
+        result = resource.cc.get_process_status(2, HOSTS[0:1], push_host_target=False)
+
+        assert result[HOSTS[0].bk_host_id] == {"ok": AGENT_STATUS.ON}
 
 
 class TestGetProcessMetrics:
