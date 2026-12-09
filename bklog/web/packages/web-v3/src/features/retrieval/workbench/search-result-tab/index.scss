@@ -22,12 +22,10 @@
   .retrieve2-tab-right {
     display: flex;
     align-items: center;
-
-    .btn-spacing:first-child {
-      margin-right: var(--bklog-space-16);
-    }
+    gap: var(--bklog-space-16);
   }
 
+  .btn-log-color,
   .btn-alert-dashboard,
   .btn-alert-policy {
     display: inline-flex;
@@ -37,15 +35,20 @@
     line-height: var(--bklog-line-height-body);
     color: var(--bklog-text-strong);
     cursor: pointer;
+    user-select: none;
 
     .bklog-icon {
       font-size: var(--bklog-space-16);
       line-height: 1;
     }
+
+    &:hover {
+      color: var(--bklog-brand-primary);
+    }
   }
 
-  .btn-alert-dashboard {
-    margin-right: var(--bklog-space-16);
+  .btn-log-color.is-v2 {
+    color: var(--bklog-brand-primary);
   }
 
   .retrieve-panel {

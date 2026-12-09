@@ -41,6 +41,13 @@ body .t-dialog__ctx.t-dialog__ctx--modeless {
   z-index: var(--bklog-el-z, var(--bklog-z-dialog));
 }
 
+// @blueking/ip-selector-vue3 自带 BkipDialog：mask/wrapper 默认 1000/2000，低于 tippy，需走统一 dialog 层
+body .bk-native-dialog .bk-dialog-mask,
+body .bk-native-dialog .bk-dialog-wrapper,
+body .bk-dialog-wrapper {
+  z-index: var(--bklog-el-z, var(--bklog-z-dialog)) !important;
+}
+
 body .t-message__list,
 body .t-notification {
   z-index: var(--bklog-el-z, var(--bklog-z-message-current));

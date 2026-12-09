@@ -72,7 +72,7 @@
       font-family: var(--table-fount-family);
       font-size: var(--table-fount-size);
       line-height: 32px;
-      color: var(--bk-text-body);
+      color: var(--bklog-retrieve-log-text);
 
       .bklog-row-cell {
         align-self: flex-start;
@@ -136,7 +136,7 @@
           font-family: var(--table-fount-family);
           font-size: var(--table-fount-size);
           line-height: 32px;
-          color: var(--bk-text-strong);
+          color: var(--bklog-retrieve-log-strong);
           text-align: left;
           text-overflow: ellipsis;
           vertical-align: middle;
@@ -150,7 +150,7 @@
             font-family: Roboto-Regular;
             font-weight: 500;
             line-height: 1;
-            color: var(--bk-text-strong);
+            color: var(--bklog-retrieve-log-strong);
 
             .bk-table-caret-wrapper {
               position: relative;

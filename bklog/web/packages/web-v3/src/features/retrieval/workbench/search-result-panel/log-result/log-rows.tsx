@@ -924,7 +924,7 @@ export default defineComponent({
           return (
             <span class={['bklog-expand-icon', { 'is-expaned': config.expand }]}>
               <i
-                style={{ color: 'var(--bk-text-body)', fontSize: '9px' }}
+                style={{ color: 'var(--bklog-retrieve-log-text)', fontSize: '9px' }}
                 class='bk-icon icon-play-shape'
               />
             </span>

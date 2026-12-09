@@ -132,6 +132,10 @@ pnpm verify                  # 完整验证：native-state + boundaries + theme 
    - 机器可读 Token 标准为 `packages/web-v3/ai-native/design-tokens-standard.json`，组件规范为 `packages/web-v3/ai-native/theme-design-spec.md`，AI 自动实施闭环见 `packages/web-v3/ai-native/skills/design-system/SKILL.md`。
    - 业务样式统一使用 `--bk-*` / `--bklog-*` / `--td-*` 变量，禁止新增 MagicBox 遗留硬编码 hex；Chrome/表头/Tab/Popconfirm 强调字重统一 `500`，标准控件圆角 `4px`、面板 `6px`。
    - 不使用未定义 token，不随意以全局样式污染组件库；业务样式改动后必须运行 `pnpm check:design-tokens:diff`，公共主题改动同步运行 `pnpm check:theme`。
+2b. **弹出层与 z-index（统一 Overlay 管理）**：
+   - AI Skill：`packages/web-v3/ai-native/skills/overlay-z-index/SKILL.md`；源码出口 `packages/web-v3/src/shared/global/overlay/`，CSS 兜底 `packages/web-v3/src/shared/styles/theme/overlay.scss`。
+   - Dialog / Drawer / Popup / Tippy / Message 禁止业务写死高层静态 `z-index`（如 `9999` / `99999`）；层号只从 `__bk_zIndex_manager` / `overlayRegistry` / `useOverlayZIndex` 分配。
+   - 打开模态前应收起同锚点 tippy/下拉；第三方控件写死层号时优先扩 watcher + theme 变量兜底，禁止再用更大魔法数覆盖。
 3. **国际化（i18n）**：
    - 用户可见文案统一走 `@/platform/i18n`（Paraglide + 历史 key 兼容层），禁止硬编码裸中文文案；增改文案后运行 `pnpm i18n:compile` 校验。
 4. **命名与代码质量**：
@@ -165,6 +169,7 @@ pnpm verify                  # 完整验证：native-state + boundaries + theme 
 - V3 设计系统 Token SSOT：`packages/web-v3/ai-native/design-tokens-standard.json`
 - V3 组件主题规范：`packages/web-v3/ai-native/theme-design-spec.md`
 - V3 设计系统 AI Skill：`packages/web-v3/ai-native/skills/design-system/SKILL.md`
+- V3 弹出层 / z-index AI Skill：`packages/web-v3/ai-native/skills/overlay-z-index/SKILL.md`
 - 本地开发与 GPG 提交环境配置：`README.md`
 - 仓库级数据保护红线：`../../AGENTS.md`
 - 独立外部 E2E 工具与规范：用户级全局 Skill `bklog-e2e`（通过本机 gitignored `.aafe.config.json` 绑定仓库外 `dataRoot`）
