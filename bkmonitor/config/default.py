@@ -159,7 +159,8 @@ else:
 # Kernel RPC uses verified gateway application identities. Doris SQL writes need
 # a separate deployment-level grant in addition to the Admin application's grant.
 _default_internal_admin_app_codes = (
-    f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_log_search,log-search-4,bkm-cli,bklog-cli"
+    f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_monitorv3,bk_bkmonitorv3,bkmonitorv3,"
+    "bk_log_search,log-search-4,bkm-cli,bklog-cli"
 )
 KERNEL_RPC_ADMIN_APP_CODES = frozenset(
     code.strip()
