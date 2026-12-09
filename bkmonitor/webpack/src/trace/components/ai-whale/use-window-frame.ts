@@ -66,10 +66,10 @@ const STORAGE_KEY = 'monitor-ai-whale-frame';
 interface StoredFrame {
   /** 用户拖过的对话侧栏宽度 */
   asideWidth?: number;
+  /** 是否处于缩小高度状态 */
   compressed?: boolean;
   /** 内嵌到告警详情时的主聊天区宽度 */
   dockWidth?: number;
-  heightBeforeCompression?: null | number;
   /** 浮窗位置与尺寸，按对话侧栏收起时的状态保存 */
   rect?: Rect;
   /** 保存时的视口尺寸，视口没变就原样恢复 */
@@ -185,7 +185,7 @@ export const useWindowFrame = () => {
   const dockRect = shallowRef<null | Rect>(null);
   const dockLayer = shallowRef(0);
   const docked = shallowRef(false);
-  /** 是否处于缩小高度状态 */
+  /** 是否处于缩小高度状态，只由「缩小高度 / 恢复默认尺寸」切换 */
   const compressed = shallowRef(stored.compressed === true);
   /** 展开、收起侧栏和缩小高度时开启过渡 */
   const animating = shallowRef(false);
@@ -205,9 +205,6 @@ export const useWindowFrame = () => {
   let widenedBy = 0;
   /** 最近一次程序调整后的浮窗位置，用来区分手抖和真的挪窗 */
   let committedRect: null | Rect = null;
-  /** 缩小高度前的窗口高度，恢复时还原 */
-  let heightBeforeCompression: null | number =
-    compressed.value && isFiniteNumber(stored.heightBeforeCompression) ? stored.heightBeforeCompression : null;
   let animationTimer = 0;
   let dockAnimationTimer = 0;
   let frame = 0;
@@ -339,7 +336,6 @@ export const useWindowFrame = () => {
       asideWidth: nextAsideWidth,
       compressed: compressed.value,
       dockWidth,
-      heightBeforeCompression,
       rect: fitViewport(collapsedFloatRect()),
       viewport: { height: window.innerHeight, width: window.innerWidth },
     });
@@ -473,23 +469,29 @@ export const useWindowFrame = () => {
   };
 
   /**
-   * 缩小高度：保持当前位置和宽度，高度缩到 800；再次点击恢复缩小前的高度。
-   * 只有窗口超出视口时才往回挪
+   * 缩小高度与恢复默认尺寸是两个固定尺寸，与用户拖出来的尺寸无关：
+   * - 缩小高度：宽 DEFAULT_WIDTH，高 COMPRESSED_HEIGHT，保持当前位置
+   * - 恢复默认尺寸：与首次打开一致，宽 DEFAULT_WIDTH，从 DEFAULT_TOP 铺到视口底部，保持横向位置
+   * 对话侧栏展开时宽度再加上侧栏宽度；只有超出视口时才往回挪
    */
   const toggleCompression = () => {
     const current = floatRect.value;
-    let height: number;
-    if (compressed.value) {
-      height = heightBeforeCompression ?? defaultRect(current.width).height;
-      heightBeforeCompression = null;
-    } else {
-      heightBeforeCompression = current.height;
-      height = Math.min(COMPRESSED_HEIGHT, current.height, window.innerHeight - EDGE_GAP * 2);
-    }
+    const width = Math.min(DEFAULT_WIDTH + asideWidth.value, window.innerWidth);
+    const defaultHeight = defaultRect().height;
+    // 视口太矮时不超过默认高度，避免「缩小」后反而变高、盖住顶部导航
+    const next = compressed.value
+      ? { ...current, height: defaultHeight, top: DEFAULT_TOP, width }
+      : { ...current, height: Math.min(COMPRESSED_HEIGHT, defaultHeight), width };
     playAnimation();
-    floatRect.value = fitInside({ ...current, height: Math.max(MIN_HEIGHT, height) });
+    floatRect.value = fitInside(next);
     compressed.value = !compressed.value;
-    if (asideWidth.value) committedRect = { ...floatRect.value };
+    if (asideWidth.value) {
+      // 侧栏收起时回到 DEFAULT_WIDTH，且不再按展开前的位置归位
+      collapsedRect = null;
+      shiftedForAside = false;
+      widenedBy = Math.max(0, floatRect.value.width - DEFAULT_WIDTH);
+      committedRect = { ...floatRect.value };
+    }
     saveFrame();
   };
 
