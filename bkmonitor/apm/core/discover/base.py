@@ -482,8 +482,7 @@ class TopoHandler:
             limit=self.TRACE_ID_SCAN_PAGE_SIZE,
         )
         batch_size: int = self.PER_ROUND_TRACE_ID_MAX_SIZE
-        batch: list[str] = []
-        buffered: set[str] = set()
+        batch: dict[str, None] = {}
         sample_sent: bool = False
         is_done: bool = False
         page_index: int = 0
@@ -499,11 +498,12 @@ class TopoHandler:
             try:
                 rows: list[dict[str, Any]] = list(queryset)
             except (requests.Timeout, BKAPIError) as exc:
-                is_timeout: bool = isinstance(exc, requests.Timeout) or any(
-                    token in str(exc).lower() for token in ("timeout", "timed out", "deadline exceeded")
-                )
-                if not is_timeout or time.monotonic() < slice_deadline:
+                if time.monotonic() < slice_deadline:
                     raise
+                if not isinstance(exc, requests.Timeout):
+                    exc_message: str = str(exc).lower()
+                    if not any(token in exc_message for token in ("timeout", "timed out", "deadline exceeded")):
+                        raise
                 page_stats.budget_exhausted = True
                 return
             finally:
@@ -515,10 +515,9 @@ class TopoHandler:
 
             for row in rows:
                 trace_id: Any = row.get(OtlpKey.TRACE_ID)
-                if not isinstance(trace_id, str) or not trace_id or trace_id in seen or trace_id in buffered:
+                if not isinstance(trace_id, str) or not trace_id or trace_id in seen or trace_id in batch:
                     continue
-                batch.append(trace_id)
-                buffered.add(trace_id)
+                batch[trace_id] = None
                 if len(seen) + len(batch) >= slice_limit:
                     break
 
@@ -529,9 +528,9 @@ class TopoHandler:
                 if time.monotonic() >= slice_deadline:
                     page_stats.budget_exhausted = True
                     return
-                chunk: list[str] = batch[:batch_size]
-                batch = batch[batch_size:]
-                buffered.difference_update(chunk)
+                chunk: list[str] = list(itertools.islice(batch, batch_size))
+                for tid in chunk:
+                    del batch[tid]
                 seen.update(chunk)
                 if len(seen) >= slice_limit:
                     page_stats.limit_reached = True
@@ -633,7 +632,7 @@ class TopoHandler:
             heavy_trace_ids = set(batch_trace_ids)
         else:
             trace_counts: Counter[str] = Counter(
-                str(row[OtlpKey.TRACE_ID]) for row in batch_spans if row.get(OtlpKey.TRACE_ID)
+                str(trace_id) for row in batch_spans if (trace_id := row.get(OtlpKey.TRACE_ID))
             )
             ratio_threshold: float = len(batch_spans) * self.HEAVY_TRACE_MIN_RATIO
             heavy_trace_ids = {tid for tid in batch_trace_ids if trace_counts[tid] >= ratio_threshold}
@@ -739,18 +738,10 @@ class TopoHandler:
             self._skipped_trace_ids += skipped_count
         return recovered_spans
 
-    def _discover_handle(self, discover, spans, handle_type, remain_data) -> bool:
-        def _topo_handle():
-            instance = discover(self.bk_biz_id, self.app_name) if isinstance(discover, type) else discover
-            instance.discover(spans, remain_data)
-
-        def _pre_calculate_handle():
-            discover.handle(spans)
-
+    def _discover_handle(self, discoverer: DiscoverBase, spans: list[dict[str, Any]], remain_data: Any) -> bool:
         start: float = time.monotonic()
-        discover_name: str = getattr(discover, "__name__", type(discover).__name__)
         try:
-            {"topo": _topo_handle, "pre_calculate": _pre_calculate_handle}[handle_type]()
+            discoverer.discover(spans, remain_data)
         except Exception:
             logger.exception(
                 "[trace_discovery] event=discoverer_failed bk_biz_id=%s app_name=%s "
@@ -758,7 +749,7 @@ class TopoHandler:
                 self.bk_biz_id,
                 self.app_name,
                 self.task_id,
-                discover_name,
+                type(discoverer).__name__,
                 len(spans),
                 time.monotonic() - start,
             )
@@ -776,30 +767,28 @@ class TopoHandler:
         if not spans and not is_fallback:
             return True
         filter_spans: list[dict[str, Any]] = [span for span in spans if span[OtlpKey.KIND] in self.FILTER_KIND]
-        topo_params: list[tuple[DiscoverBase, list[dict[str, Any]], str, Any]] = []
+        topo_params: list[tuple[DiscoverBase, list[dict[str, Any]], Any]] = []
         for discoverer, remain_data in template:
-            if is_fallback and discoverer.DISCOVERY_REQUIRES_TRACE_CONTEXT:
-                continue
             if is_fallback:
+                if discoverer.DISCOVERY_REQUIRES_TRACE_CONTEXT:
+                    continue
                 # 常规轮已完成写入，不能继续用轮次开始前的快照判断是否需要创建。
-                discoverer = type(discoverer)(
-                    self.bk_biz_id, self.app_name, getattr(discoverer, "_rule_instances", None)
-                )
+                discoverer = type(discoverer)(self.bk_biz_id, self.app_name, discoverer._rule_instances)
                 remain_data = discoverer.get_remain_data()
             selected_spans: list[dict[str, Any]] = spans if discoverer.DISCOVERY_ALL_SPANS else filter_spans
-            topo_params.append((discoverer, selected_spans, "topo", remain_data))
+            topo_params.append((discoverer, selected_spans, remain_data))
         pool = ThreadPool()
         results: list[bool] = pool.map_ignore_exception(self._discover_handle, topo_params)
         return len(results) == len(topo_params) and all(results)
 
     def discover(self) -> bool:
         """常规发现后按服务折叠补齐稀疏服务，并记录所选 Span 的 Trace 心跳。"""
-        start: datetime.datetime = datetime.datetime.now()
+        start = datetime.datetime.now()
         end_time: int = int(start.timestamp())
         round_deadline: float = time.monotonic() + self.ROUND_BUDGET_SECONDS
         success: bool = True
-        trace_id_count: int = 0
-        span_count: int = 0
+        trace_id_count = 0
+        span_count = 0
 
         self._span_fetch_requests = 0
         self._partial_batches = 0
@@ -807,7 +796,6 @@ class TopoHandler:
         self._budget_exhausted = False
 
         # 同一轮仅加载一次规则快照，字段投影、常规发现与兜底发现共用。
-        discover_classes = DiscoverContainer.list_discovers(TelemetryDataType.TRACE.value)
         rule_instances: list[ApmTopoDiscoverRule] = ApmTopoDiscoverRule.get_application_rule(
             self.bk_biz_id, self.app_name, _type="all"
         )
@@ -815,18 +803,18 @@ class TopoHandler:
 
         # 提前读取各发现器的已有对象。
         topo_params_template: list[tuple[DiscoverBase, Any]] = []
-        for discover_cls in discover_classes:
+        for discover_cls in DiscoverContainer.list_discovers(TelemetryDataType.TRACE.value):
             discoverer = discover_cls(self.bk_biz_id, self.app_name, rule_instances)
             remain_data = discoverer.get_remain_data()
             if isinstance(discoverer, CachedDiscoverMixin):
                 discoverer.begin_cache_batch()
             topo_params_template.append((discoverer, remain_data))
 
-        cache_flush_success: bool = True
-        page_stats: TracePageStats = TracePageStats()
-        span_fetch_duration_s: float = 0.0
-        discovery_duration_s: float = 0.0
-        trace_pages: Generator[list[str], None, None] = self.list_trace_ids(page_stats, end_time, round_deadline)
+        cache_flush_success = True
+        page_stats = TracePageStats()
+        span_fetch_duration_s = 0.0
+        discovery_duration_s = 0.0
+        trace_pages = self.list_trace_ids(page_stats, end_time, round_deadline)
         try:
             for trace_ids in trace_pages:
                 if not trace_ids:
@@ -834,7 +822,7 @@ class TopoHandler:
 
                 trace_id_count += len(trace_ids)
 
-                span_fetch_started: float = time.monotonic()
+                span_fetch_started = time.monotonic()
                 all_spans: list[dict[str, Any]] = self.list_span_by_trace_ids(
                     trace_ids,
                     end_time=end_time,
@@ -843,7 +831,7 @@ class TopoHandler:
                 )
                 span_fetch_duration_s += time.monotonic() - span_fetch_started
                 span_count += len(all_spans)
-                discovery_started: float = time.monotonic()
+                discovery_started = time.monotonic()
                 success = self._discover_spans(all_spans, topo_params_template) and success
                 discovery_duration_s += time.monotonic() - discovery_started
                 if self._budget_exhausted:
@@ -851,7 +839,7 @@ class TopoHandler:
         finally:
             trace_pages.close()
             # 一个发现器刷新失败时，其余发现器仍需发布已完成页面的心跳。
-            for discoverer, _remain in topo_params_template:
+            for discoverer, _ in topo_params_template:
                 if not isinstance(discoverer, CachedDiscoverMixin):
                     continue
                 try:

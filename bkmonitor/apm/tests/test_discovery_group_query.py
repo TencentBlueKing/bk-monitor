@@ -9,10 +9,14 @@ from pytest_mock import MockerFixture
 from apm.constants import ApmCacheType
 from apm.core.discover.base import TopoHandler
 from apm.core.discover.cached_mixin import CachedDiscoverMixin
+from apm.core.discover.endpoint import EndpointDiscover
 from apm.core.discover.host import HostDiscover
+from apm.core.discover.instance import InstanceDiscover
 from apm.core.discover.log.service import ServiceDiscover as LogDiscover
 from apm.core.discover.node import NodeDiscover
 from apm.core.discover.relation import RelationDiscover
+from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
+from apm.core.discover.root_endpoint import RootEndpointDiscover
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.core.handlers.query.span_query import SpanQuery
 from apm.models import (
@@ -536,11 +540,6 @@ def _clean_apm_cache(cache_type: str):
 def test_uq_regular_discovery_end_to_end_restores_projected_spans_for_all_discoverers(
     trace_discovery: tuple[TopoHandler, mock.MagicMock], mocker: MockerFixture, settings: Any
 ) -> None:
-    from apm.core.discover.endpoint import EndpointDiscover
-    from apm.core.discover.instance import InstanceDiscover
-    from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
-    from apm.core.discover.root_endpoint import RootEndpointDiscover
-
     settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
     handler, query = trace_discovery
     query.query_group_list.return_value = []
@@ -656,9 +655,6 @@ def test_uq_regular_discovery_end_to_end_restores_projected_spans_for_all_discov
 def test_black_biz_es_fallback_pads_empty_attributes_for_endpoint_discover(
     trace_discovery: tuple[TopoHandler, mock.MagicMock], mocker: MockerFixture, settings: Any
 ) -> None:
-    from apm.core.discover.endpoint import EndpointDiscover
-    from apm.core.discover.root_endpoint import RootEndpointDiscover
-
     handler, query = trace_discovery
     settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = [handler.bk_biz_id]
     query.query_group_list.return_value = []
@@ -731,9 +727,6 @@ def test_black_biz_es_fallback_pads_empty_attributes_for_endpoint_discover(
 def test_discover_shares_single_rule_snapshot_between_projection_and_discoverers(
     trace_discovery: tuple[TopoHandler, mock.MagicMock], mocker: MockerFixture, settings: Any
 ) -> None:
-    from apm.core.discover.endpoint import EndpointDiscover
-    from apm.core.discover.root_endpoint import RootEndpointDiscover
-
     settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
     handler, query = trace_discovery
     custom_rules = build_rules()
@@ -811,8 +804,6 @@ def test_remote_service_relation_isolates_parent_span_by_trace_id(
     trace_discovery: tuple[TopoHandler, mock.MagicMock],
     mocker: MockerFixture,
 ) -> None:
-    from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
-
     _patch_all_rules(mocker)
 
     trace_a = "d3100000000000000000000000000000"
@@ -861,8 +852,6 @@ def test_remote_service_relation_isolates_parent_span_by_trace_id(
 def test_remote_service_relation_preserves_colliding_peers_and_rejects_cross_trace_or_empty_trace(
     trace_discovery: tuple[TopoHandler, mock.MagicMock],
 ) -> None:
-    from apm.core.discover.remote_service_relation import RemoteServiceRelationDiscover
-
     trace_a = "trace-a"
     trace_b = "trace-b"
     trace_c = "trace-c"

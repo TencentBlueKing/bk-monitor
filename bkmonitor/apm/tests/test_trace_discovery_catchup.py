@@ -13,11 +13,13 @@ from celery.signals import before_task_publish
 from django.db import OperationalError
 from redis.lock import Lock
 
+from alarm_backends.core.lock import service_lock
 from alarm_backends.service.scheduler.tasks import cron
 from apm.core.discover.base import TopoHandler
 from apm.constants import ApmCacheType
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.task import tasks
+from core.errors.alarm_backends import CronLeaseLost
 
 
 @pytest.fixture
@@ -174,17 +176,28 @@ def test_single_collapse_uses_kind_priority_and_selected_span_heartbeat(discover
 
 def test_discoverer_failure_is_not_logged_as_success(discovery, mocker, caplog):
     class FailingDiscoverer:
-        def __init__(self, *args):
-            pass
-
         def discover(self, *args):
             raise RuntimeError("write failed")
 
     with caplog.at_level(logging.INFO, logger="apm"):
-        assert discovery.handler._discover_handle(FailingDiscoverer, [], "topo", {}) is False
+        assert discovery.handler._discover_handle(FailingDiscoverer(), [], {}) is False
     assert "event=discoverer_failed" in caplog.text
+    assert "discoverer=FailingDiscoverer" in caplog.text
     assert "task_id=task-1" in caplog.text
     assert "event=discoverer_finished" not in caplog.text
+
+
+@pytest.fixture
+def task_lock_redis(mocker):
+    redis = fakeredis.FakeRedis()
+    mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis)
+
+    def release(lock, token):
+        assert lock.redis.get(lock.name) == token
+        lock.redis.delete(lock.name)
+
+    mocker.patch.object(Lock, "do_release", release)
+    return redis
 
 
 @pytest.fixture
@@ -340,7 +353,7 @@ def test_overlapping_parent_rounds(dispatch_round, minutes_apart, expected_sends
 
 
 @pytest.mark.parametrize("result, status", [(True, "success"), (False, "partial"), (None, "partial")])
-def test_task_lifecycle_logs_result_and_queue_time(mocker, caplog, result, status):
+def test_task_lifecycle_logs_result_and_queue_time(task_lock_redis, mocker, caplog, result, status):
     topo = mocker.patch.object(tasks, "TopoHandler").return_value
     topo.discover.return_value = result
     mocker.patch.object(tasks.time, "time", return_value=105.0)
@@ -350,6 +363,7 @@ def test_task_lifecycle_logs_result_and_queue_time(mocker, caplog, result, statu
             tasks.handler.run(2, "app")
         finally:
             tasks.handler.pop_request()
+    topo.discover.assert_called_once_with()
     assert "event=started" in caplog.text
     assert "queue_delay_s=5.0" in caplog.text
     assert f"status={status}" in caplog.text
@@ -357,7 +371,7 @@ def test_task_lifecycle_logs_result_and_queue_time(mocker, caplog, result, statu
     assert "task_id=task-1" in caplog.text
 
 
-def test_legacy_task_without_headers_and_failure_logs(mocker, caplog):
+def test_legacy_task_without_headers_and_failure_logs(task_lock_redis, mocker, caplog):
     topo = mocker.patch.object(tasks, "TopoHandler").return_value
     topo.discover.side_effect = RuntimeError("failed")
     with caplog.at_level(logging.INFO, logger="apm"), pytest.raises(RuntimeError):
@@ -366,6 +380,88 @@ def test_legacy_task_without_headers_and_failure_logs(mocker, caplog):
     assert "event=failed" in caplog.text
     assert "event=finished" in caplog.text
     assert "status=failed" in caplog.text
+    assert task_lock_redis.keys("*") == []
+
+
+def test_same_application_handler_skips_when_lock_is_held(task_lock_redis, mocker, caplog):
+    entered, release_first = Event(), Event()
+    calls: list[tuple[int, str]] = []
+    check_key = ApmCacheHandler.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, 2, "app")
+    task_lock_redis.set(check_key, b"7000")
+    contended_topo = SimpleNamespace(
+        is_valid=lambda: True,
+        discover=mocker.Mock(side_effect=AssertionError("contended round must not run discover")),
+    )
+    created = 0
+
+    def make_topo(bk_biz_id: int, app_name: str, task_id: str | None = None):
+        nonlocal created
+        created += 1
+        if created == 2:
+            return contended_topo
+        topo = SimpleNamespace()
+        topo.is_valid = lambda: True
+
+        def run_discover():
+            calls.append((bk_biz_id, app_name))
+            if not entered.is_set():
+                entered.set()
+                assert release_first.wait(timeout=5)
+            return True
+
+        topo.discover = run_discover
+        return topo
+
+    mocker.patch.object(tasks, "TopoHandler", side_effect=make_topo)
+    with caplog.at_level(logging.INFO, logger="apm"), ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(tasks.handler, 2, "app")
+        try:
+            assert entered.wait(timeout=5)
+            tasks.handler(2, "app")
+            contended_topo.discover.assert_not_called()
+            assert task_lock_redis.get(check_key) == b"7000"
+        finally:
+            release_first.set()
+        first.result(timeout=5)
+        tasks.handler(2, "app")
+
+    assert calls == [(2, "app"), (2, "app")]
+    assert "event=skipped bk_biz_id=2 app_name=app" in caplog.text
+    assert "reason=app_lock_held" in caplog.text
+    assert "status=skipped" in caplog.text
+
+
+def test_different_applications_do_not_block_each_other(task_lock_redis, mocker):
+    entered, release_first = Event(), Event()
+    completed: list[tuple[int, str]] = []
+
+    def make_topo(bk_biz_id: int, app_name: str, task_id: str | None = None):
+        topo = SimpleNamespace()
+        topo.is_valid = lambda: True
+
+        def run_discover():
+            if (bk_biz_id, app_name) == (2, "app-a"):
+                entered.set()
+                assert release_first.wait(timeout=5)
+            completed.append((bk_biz_id, app_name))
+            return True
+
+        topo.discover = run_discover
+        return topo
+
+    mocker.patch.object(tasks, "TopoHandler", side_effect=make_topo)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(tasks.handler, 2, "app-a")
+        try:
+            assert entered.wait(timeout=5)
+            tasks.handler(2, "app-b")
+            tasks.handler(3, "app-a")
+            assert completed == [(2, "app-b"), (3, "app-a")]
+        finally:
+            release_first.set()
+        first.result(timeout=5)
+
+    assert completed == [(2, "app-b"), (3, "app-a"), (2, "app-a")]
 
 
 def test_collapse_keeps_kind_then_time_order_and_application_guard(mocker):
@@ -444,7 +540,8 @@ def test_regular_discovery_reuses_instances_and_flushes_before_fallback(discover
         DISCOVERY_ALL_SPANS = True
         DISCOVERY_REQUIRES_TRACE_CONTEXT = False
 
-        def __init__(self, *args):
+        def __init__(self, bk_biz_id, app_name, rule_instances=None):
+            self._rule_instances = rule_instances
             self.pages = 0
 
         @classmethod
@@ -504,3 +601,19 @@ def test_regular_discovery_reuses_instances_and_flushes_before_fallback(discover
         fallback_reads = [i for i, (event, _) in enumerate(events) if event == "read"][2:]
         assert all(i > next(j for j, (event, _) in enumerate(events) if event == "other_flush") for i in fallback_reads)
     assert discovery.client.get(discovery.key) == ("7000" if fail_scan or fail_flush else "10000")
+
+
+def test_handler_marks_failed_when_lock_lease_expires_before_exit(task_lock_redis, mocker, caplog):
+    base_now: float = service_lock.time.monotonic()
+    topo = mocker.patch.object(tasks, "TopoHandler").return_value
+    topo.is_valid.return_value = True
+
+    def run_discover() -> bool:
+        mocker.patch.object(service_lock.time, "monotonic", return_value=base_now + 61)
+        return True
+
+    topo.discover.side_effect = run_discover
+    with caplog.at_level(logging.INFO, logger="apm"), pytest.raises(CronLeaseLost):
+        tasks.handler(2, "app")
+    assert "event=failed" in caplog.text
+    assert "status=failed" in caplog.text

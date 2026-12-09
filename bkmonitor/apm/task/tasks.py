@@ -78,7 +78,22 @@ def handler(self, bk_biz_id, app_name):
         if not topo_handler.is_valid():
             status = "skipped"
             return
-        status = "success" if topo_handler.discover() else "partial"
+        lock_key: str = (
+            f"apm.tasks.topo.discover.app.{settings.PLATFORM}.{settings.ENVIRONMENT}.{bk_biz_id}.{app_name}.lock"
+        )
+        lock = ApmCacheHandler.get_redis_client().lock(lock_key, timeout=60, thread_local=False)
+        with renewing_redis_lock(lock, lock.timeout) as lease:
+            if lease is None:
+                logger.info(
+                    "[trace_discovery] event=skipped bk_biz_id=%s app_name=%s task_id=%s reason=app_lock_held",
+                    bk_biz_id,
+                    app_name,
+                    task_id,
+                )
+                status = "skipped"
+                return
+            discover_ok = topo_handler.discover()
+        status = "success" if discover_ok else "partial"
     except Exception:
         logger.exception(
             "[trace_discovery] event=failed bk_biz_id=%s app_name=%s task_id=%s",
