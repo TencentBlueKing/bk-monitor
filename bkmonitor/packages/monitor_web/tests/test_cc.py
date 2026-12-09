@@ -299,6 +299,72 @@ class TestGetAgentStatus:
         assert query_data.call_args.kwargs == {"start_time": 820_000, "end_time": 1_000_000, "instant": True}
         node_man.assert_called_once()
 
+    def test_push_disabled_skips_uq_target_and_filters_to_requested_hosts(self, mocker):
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 12.0, "bk_host_id": str(HOSTS[0].bk_host_id)},
+            {"_result_": 34.0, "bk_host_id": str(HOSTS[1].bk_host_id)},
+            {
+                "_result_": 56.0,
+                "bk_target_ip": HOSTS[2].bk_host_innerip,
+                "bk_target_cloud_id": str(HOSTS[2].bk_cloud_id),
+            },
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details", return_value=[])
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:1], push_host_target=False)
+
+        data_source = unify_query.call_args.kwargs["data_sources"][0]
+        query_config = data_source.to_unify_query_config()[0]
+        assert query_config["conditions"] == {"field_list": [], "condition_list": []}
+        assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.ON}
+        host_details.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("is_partial", "expected_missing_status"),
+        [(False, AGENT_STATUS.NO_DATA), (True, AGENT_STATUS.UNKNOWN)],
+    )
+    def test_check_nodeman_disabled_skips_nodeman_in_realtime_mode(self, mocker, is_partial, expected_missing_status):
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = is_partial
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 10.5, "bk_host_id": str(HOSTS[0].bk_host_id)},
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details")
+
+        result = resource.cc.get_agent_status(
+            bk_biz_id=2,
+            hosts=HOSTS[:2],
+            push_host_target=False,
+            check_nodeman=False,
+        )
+
+        assert result == {
+            HOSTS[0].bk_host_id: AGENT_STATUS.ON,
+            HOSTS[1].bk_host_id: expected_missing_status,
+        }
+        host_details.assert_not_called()
+
+    def test_push_disabled_ignores_empty_or_invalid_cloud_id(self, mocker):
+        unify_query = mocker.patch("monitor_web.cc.resources.cmdb.UnifyQuery")
+        unify_query.return_value.is_partial = False
+        unify_query.return_value.query_data.return_value = [
+            {"_result_": 12.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": ""},
+            {"_result_": 15.0, "bk_target_ip": HOSTS[0].bk_host_innerip, "bk_target_cloud_id": "invalid"},
+            {
+                "_result_": 20.0,
+                "bk_target_ip": HOSTS[0].bk_host_innerip,
+                "bk_target_cloud_id": str(HOSTS[0].bk_cloud_id),
+            },
+        ]
+        host_details = mocker.patch("monitor_web.cc.resources.cmdb.host_queries.details", return_value=[])
+
+        result = resource.cc.get_agent_status(bk_biz_id=2, hosts=HOSTS[:1], push_host_target=False)
+
+        assert result == {HOSTS[0].bk_host_id: AGENT_STATUS.ON}
+        host_details.assert_not_called()
+
     @mock.patch(
         "core.drf_resource.api.gse.get_agent_status",
         return_value={

@@ -71,6 +71,7 @@ def get_agent_status(
     end_time: int = None,
     fail_on_incomplete: bool = False,
     push_host_target: bool = True,
+    check_nodeman: bool = True,
 ) -> dict[int, int]:
     """
     :summary 获取主机Agent状态及数据状态
@@ -81,6 +82,8 @@ def get_agent_status(
     :param end_time: 查询结束时间（秒级 Unix 时间戳，可选）。不传或仅传一个时退化为默认"最近三分钟"实时查询。
     :param fail_on_incomplete: UQ 返回部分结果时是否抛出异常。默认保持历史降级行为。
     :param push_host_target: 是否把 hosts 下推为 UQ target。全量业务路径传 False。
+    :param check_nodeman: 是否对无指标上报的主机继续查询 NodeMan 实时存活状态以细分 NO_DATA / NOT_EXIST。
+                          仅需判定是否为 AGENT_STATUS.ON 的计数场景可传 False 跳过 NodeMan 批量请求。
     :return {bk_host_id: AGENT_STATUS}
     """
     if not hosts:
@@ -119,6 +122,7 @@ def get_agent_status(
         logger.warning("unify query returned partial data for agent status, keep available records")
 
     # 统计已经存在数据的主机并设置状态为正常
+    host_ids: set[int] = {host.bk_host_id for host in hosts}
     ip_to_host_id: dict[tuple, int] = {
         (host.bk_host_innerip, int(host.bk_cloud_id or 0)): host.bk_host_id for host in hosts
     }
@@ -133,16 +137,18 @@ def get_agent_status(
             except ValueError:
                 pass
         if not bk_host_id:
-            if record.get("bk_target_ip") and record.get("bk_target_cloud_id") is not None:
-                bk_host_id = ip_to_host_id.get((record["bk_target_ip"], int(record["bk_target_cloud_id"])))
+            if record.get("bk_target_ip") and record.get("bk_target_cloud_id") not in (None, ""):
+                try:
+                    bk_host_id = ip_to_host_id.get((record["bk_target_ip"], int(record["bk_target_cloud_id"])))
+                except (TypeError, ValueError):
+                    pass
 
-        if bk_host_id:
+        if bk_host_id in host_ids:
             status[bk_host_id] = AGENT_STATUS.ON
 
-    if is_historical:
-        # 历史查询：node_man 只提供实时 Agent 存活状态，对历史时间段无意义；
-        # 改为依赖 TSDB 数据上报推断：历史窗口内有数据 → ON；完整结果无数据 → NO_DATA。
-        # UQ partial 时无法证明缺失主机确实无数据，因此保留 UNKNOWN。
+    if is_historical or not check_nodeman:
+        # 历史查询或仅判定是否有数据上报（AGENT_STATUS.ON）的场景跳过 node_man 实时查询：
+        # 窗口内有数据 → ON；完整结果无数据 → NO_DATA；UQ partial 时无法证明缺失主机无数据，保留 UNKNOWN。
         for host in hosts:
             if host.bk_host_id not in status:
                 status[host.bk_host_id] = AGENT_STATUS.UNKNOWN if query.is_partial else AGENT_STATUS.NO_DATA
