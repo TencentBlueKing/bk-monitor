@@ -89,6 +89,7 @@ class LogSearchMetricCollector(object):
             aggregation_datas[target_biz_id][target_username] += history_obj["count"]
             search_count_total += history_obj["count"]
 
+        MetricUtils.get_instance().prefetch_biz_names(aggregation_datas.keys())
         # 带标签数据
         metrics = [
             Metric(
@@ -139,6 +140,7 @@ class LogSearchMetricCollector(object):
             if favorite_obj["index_set_id"] not in index_sets:
                 continue
             aggregation_datas[favorite_obj["space_uid"]][favorite_obj["index_set_id"]] += 1
+        space_info_map = MetricUtils.get_instance().get_space_info_by_uids(aggregation_datas.keys())
         # 收藏带标签数据
         metrics = [
             Metric(
@@ -147,12 +149,13 @@ class LogSearchMetricCollector(object):
                 dimensions={
                     "index_set_id": index_set_id,
                     "index_set_name": index_sets[index_set_id],
-                    "bk_biz_id": MetricUtils.get_instance().space_info[space_uid].bk_biz_id,
-                    "bk_biz_name": MetricUtils.get_instance().space_info[space_uid].space_name,
+                    "bk_biz_id": space_info_map[space_uid].bk_biz_id,
+                    "bk_biz_name": space_info_map[space_uid].space_name,
                 },
                 timestamp=MetricUtils.get_instance().report_ts,
             )
             for space_uid in aggregation_datas
+            if space_uid in space_info_map
             for index_set_id in aggregation_datas[space_uid]
         ]
         # 收藏总数
@@ -178,7 +181,7 @@ class LogExportMetricCollector(object):
             datetime.datetime.strptime(end_time, "%Y-%m-%d %H:%M:%S%z") - datetime.timedelta(minutes=60)
         ).strftime("%Y-%m-%d %H:%M:%S%z")
 
-        history_objs = (
+        history_objs = list(
             AsyncTask.objects.filter(
                 created_at__range=[start_time, end_time],
             )
@@ -190,6 +193,7 @@ class LogExportMetricCollector(object):
         index_sets = array_group(
             LogIndexSet.get_index_set(index_set_ids=index_set_list, show_indices=False), "index_set_id", group=True
         )
+        MetricUtils.get_instance().prefetch_biz_names([history_obj["bk_biz_id"] for history_obj in history_objs])
         # 带标签数据
         metrics = [
             Metric(
@@ -211,7 +215,7 @@ class LogExportMetricCollector(object):
         metrics.append(
             Metric(
                 metric_name="total",
-                metric_value=history_objs.count(),
+                metric_value=len(history_objs),
                 dimensions={},
                 timestamp=MetricUtils.get_instance().report_ts,
             )
@@ -232,26 +236,35 @@ class IndexSetMetricCollector(object):
         index_set_count_total = 0
         # 活跃索引集总数
         index_set_active_count_total = 0
+        # 先按 space_uid 流式聚合，再按实际出现的 space_uid 批量反查空间表，避免全表扫描空间表
+        raw_aggregation = defaultdict(int)
         # 获取索引集列表
         index_sets: List[Dict[str, Any]] = LogIndexSet.objects.values(
             "space_uid", "scenario_id", "is_active", "tag_ids"
         ).iterator()
         for index_set in index_sets:
             space_uid = index_set["space_uid"]
-            if not MetricUtils.get_instance().space_info.get(space_uid):
+            if not space_uid:
                 continue
-            bk_biz_id = MetricUtils.get_instance().space_info[space_uid].bk_biz_id
-            # agg_key为一个四元组 (bk_biz_id, scenario_id, is_active, has_data)
-            agg_key = (
-                bk_biz_id,
+            raw_key = (
+                space_uid,
                 index_set["scenario_id"],
                 index_set["is_active"],
-                no_data_tag_id not in index_set["tag_ids"],
+                no_data_tag_id not in (index_set["tag_ids"] or []),
             )
-            aggregation[agg_key] += 1
-            index_set_count_total += 1
-            if index_set["is_active"]:
-                index_set_active_count_total += 1
+            raw_aggregation[raw_key] += 1
+
+        space_info_map = MetricUtils.get_instance().get_space_info_by_uids({key[0] for key in raw_aggregation})
+        for raw_key, count in raw_aggregation.items():
+            space_uid, scenario_id, is_active, has_data = raw_key
+            space_info = space_info_map.get(space_uid)
+            if not space_info:
+                continue
+            agg_key = (space_info.bk_biz_id, scenario_id, is_active, has_data)
+            aggregation[agg_key] += count
+            index_set_count_total += count
+            if is_active:
+                index_set_active_count_total += count
 
         # 遍历聚合数据
         for agg_key in aggregation:

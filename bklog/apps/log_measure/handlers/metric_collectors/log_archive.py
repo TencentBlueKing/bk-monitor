@@ -38,12 +38,13 @@ class ArchiveMetricCollector(object):
     @register_metric("log_archive", description=_("日志归档"), data_name="metric", time_filter=TimeFilterEnum.MINUTE60)
     def archive_config():
         metrics = []
-        groups = (
+        groups = list(
             ArchiveConfig.objects.filter()
             .values("bk_biz_id")
             .order_by("bk_biz_id", "archive_config_id")
             .annotate(count=Count("archive_config_id"))
         )
+        MetricUtils.get_instance().prefetch_biz_names([group["bk_biz_id"] for group in groups])
         for group in groups:
             metrics.append(
                 # 各个业务业务归档配置数量
@@ -87,6 +88,7 @@ class ArchiveMetricCollector(object):
             repository_count[bk_biz_id] += 1
 
         # 获取各个业务归档仓库列表
+        MetricUtils.get_instance().prefetch_biz_names(repository_count.keys())
         for bk_biz_id, count in repository_count.items():
             metrics.append(
                 # 各个业务业务归档配置数量
@@ -116,12 +118,13 @@ class ArchiveMetricCollector(object):
     @register_metric("log_restore", description=_("日志回溯"), data_name="metric", time_filter=TimeFilterEnum.MINUTE60)
     def restore_config():
         metrics = []
-        groups = (
+        groups = list(
             RestoreConfig.objects.filter()
             .values("bk_biz_id")
             .order_by("bk_biz_id", "restore_config_id")
             .annotate(count=Count("restore_config_id"))
         )
+        MetricUtils.get_instance().prefetch_biz_names([group["bk_biz_id"] for group in groups])
         for group in groups:
             metrics.append(
                 # 各个业务业务回溯配置数量

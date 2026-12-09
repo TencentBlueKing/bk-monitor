@@ -35,7 +35,15 @@ class ClusterMetricCollector(object):
     @register_metric("cluster_health", description=_("集群健康度"), data_name="metric", time_filter=TimeFilterEnum.MINUTE10)
     def cluster_health():
         metrics = []
-        for cluster_info in MetricUtils.get_instance().cluster_infos.values():
+        cluster_infos = list(MetricUtils.get_instance().cluster_infos.values())
+        MetricUtils.get_instance().prefetch_biz_names(
+            [
+                cluster_info.get("cluster_config", {}).get("custom_option", {}).get("bk_biz_id")
+                or settings.BLUEKING_BK_BIZ_ID
+                for cluster_info in cluster_infos
+            ]
+        )
+        for cluster_info in cluster_infos:
             try:
                 es_client = MetricUtils.get_instance().get_es_client(cluster_info)
                 if not es_client:
@@ -95,7 +103,15 @@ class ClusterMetricCollector(object):
     def cluster_node():
         metrics = []
         cluster_count = defaultdict(int)
-        for cluster_info in MetricUtils.get_instance().cluster_infos.values():
+        cluster_infos = list(MetricUtils.get_instance().cluster_infos.values())
+        MetricUtils.get_instance().prefetch_biz_names(
+            [
+                cluster_info.get("cluster_config", {}).get("custom_option", {}).get("bk_biz_id")
+                or settings.BLUEKING_BK_BIZ_ID
+                for cluster_info in cluster_infos
+            ]
+        )
+        for cluster_info in cluster_infos:
             try:
                 es_client = MetricUtils.get_instance().get_es_client(cluster_info)
                 if not es_client:

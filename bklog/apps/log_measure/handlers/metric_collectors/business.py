@@ -81,19 +81,20 @@ class BusinessMetricCollector(object):
             LogIndexSet.objects.filter(index_set_id__in=set(history_ids)).values_list("space_uid", flat=True)
         )
 
+        space_info_map = MetricUtils.get_instance().get_space_info_by_uids(space_uids)
         metrics = [
             Metric(
                 metric_name="count",
                 metric_value=1,
                 dimensions={
-                    "bk_biz_id": MetricUtils.get_instance().space_info[space_uid].bk_biz_id,
-                    "bk_biz_name": MetricUtils.get_instance().space_info[space_uid].space_name,
+                    "bk_biz_id": space_info_map[space_uid].bk_biz_id,
+                    "bk_biz_name": space_info_map[space_uid].space_name,
                     "time_range": timedelta,
                 },
                 timestamp=MetricUtils.get_instance().report_ts,
             )
             for space_uid in space_uids
-            if MetricUtils.get_instance().space_info.get(space_uid)
+            if space_uid in space_info_map
         ]
         metrics.append(
             Metric(
@@ -118,14 +119,14 @@ class BusinessMetricCollector(object):
                 timestamp=MetricUtils.get_instance().report_ts,
             )
         ]
-        for bk_biz_id in MetricUtils.get_instance().biz_info:
+        for bk_biz_id, info in biz_info.items():
             metrics.append(
                 Metric(
                     metric_name="bk_biz_info",
                     metric_value=1,
                     dimensions={
                         "bk_biz_id": bk_biz_id,
-                        "bk_biz_name": MetricUtils.get_instance().get_biz_name(bk_biz_id),
+                        "bk_biz_name": info["bk_biz_name"],
                     },
                     timestamp=MetricUtils.get_instance().report_ts,
                 )
@@ -138,9 +139,10 @@ class BusinessMetricCollector(object):
         "business_collector", description=_("有配置日志采集业务"), data_name="metric", time_filter=TimeFilterEnum.MINUTE5
     )
     def business_collector():
-        collector_config_group = (
+        collector_config_group = list(
             CollectorConfig.objects.all().values("bk_biz_id").annotate(total=Count("bk_biz_id")).order_by()
         )
+        MetricUtils.get_instance().prefetch_biz_names([item["bk_biz_id"] for item in collector_config_group])
         metrics = []
         total = 0
         for collector_config in collector_config_group:
@@ -255,30 +257,39 @@ class BusinessMetricCollector(object):
 
     @staticmethod
     def get_clean_biz_usage():
-        etl_biz = (
-            CollectorConfig.objects.filter(
-                bk_biz_id__in=[bk_biz_id for bk_biz_id in MetricUtils.get_instance().biz_info]
-            )
-            .distinct()
-            .exclude(index_set_id__isnull=True)
+        etl_biz_ids = list(
+            CollectorConfig.objects.exclude(index_set_id__isnull=True)
             .exclude(etl_config__isnull=True)
             .exclude(etl_config=EtlConfig.BK_LOG_TEXT)
-            .values("bk_biz_id")
-            .order_by("bk_biz_id")
+            .values_list("bk_biz_id", flat=True)
+            .distinct()
         )
-        clean_biz_list = [i["bk_biz_id"] for i in etl_biz]
+        bk_data_cleans = []
+        candidate_biz_ids = set(etl_biz_ids)
+        if FeatureToggleObject.switch(name=SCENARIO_BKDATA):
+            bk_data_cleans = list(BKDataClean.objects.all().values("bk_biz_id", "collector_config_id"))
+            candidate_biz_ids.update(item["bk_biz_id"] for item in bk_data_cleans)
 
-        if not FeatureToggleObject.switch(name=SCENARIO_BKDATA):
+        valid_biz_ids = set(MetricUtils.get_instance().get_biz_names(candidate_biz_ids).keys())
+        clean_biz_list = [biz_id for biz_id in etl_biz_ids if biz_id in valid_biz_ids]
+
+        if not bk_data_cleans:
             return len(clean_biz_list)
-        bk_data_cleans = BKDataClean.objects.filter(
-            bk_biz_id__in=[bk_biz_id for bk_biz_id in MetricUtils.get_instance().biz_info]
+
+        valid_collector_config_ids = {
+            item["collector_config_id"] for item in bk_data_cleans if item["bk_biz_id"] in valid_biz_ids
+        }
+        collector_biz_map = dict(
+            CollectorConfig.objects.filter(collector_config_id__in=valid_collector_config_ids).values_list(
+                "collector_config_id", "bk_biz_id"
+            )
         )
         for bk_data_clean in bk_data_cleans:
-            collector_config = CollectorConfig.objects.filter(
-                collector_config_id=bk_data_clean.collector_config_id
-            ).first()
-            if not collector_config:
+            if bk_data_clean["bk_biz_id"] not in valid_biz_ids:
                 continue
-            clean_biz_list.append(collector_config.bk_biz_id)
+            collector_biz_id = collector_biz_map.get(bk_data_clean["collector_config_id"])
+            if collector_biz_id is None:
+                continue
+            clean_biz_list.append(collector_biz_id)
 
         return len(set(clean_biz_list))

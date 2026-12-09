@@ -19,6 +19,8 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+from collections import namedtuple
+
 import arrow
 
 from apps.api import TransferApi
@@ -27,21 +29,22 @@ from apps.log_esquery.utils.es_client import es_socket_ping, get_es_client
 from apps.log_measure.exceptions import EsConnectFailException
 from apps.log_search.models import Space
 from apps.utils.cache import cache_one_hour
+from apps.utils.db import array_chunk
 from bk_monitor.utils.metric import Metric
+
+SpaceInfo = namedtuple("SpaceInfo", ["bk_biz_id", "space_uid", "space_name"])
+SPACE_QUERY_BATCH_SIZE = 1000
+_MISSING = object()
 
 
 class MetricUtils(object):
     _instance = None
 
     def __init__(self, collect_interval=300):
-        # 业务缓存
-        spaces = Space.objects.all()
-        # 业务缓存
-        self.biz_info = {
-            space.bk_biz_id: {"bk_biz_id": space.bk_biz_id, "bk_biz_name": space.space_name} for space in spaces
-        }
-
-        self.space_info = {space.space_uid: space for space in spaces}
+        self._biz_info = None
+        self._space_info = None
+        self._biz_name_cache = {}
+        self._space_info_cache = {}
         # 上报时间
         self.collect_interval = collect_interval
         timestamp = int(arrow.now().timestamp())
@@ -49,22 +52,167 @@ class MetricUtils(object):
         if collect_interval:
             self.report_ts = timestamp // self.collect_interval * self.collect_interval
 
-        # 将原本的MetricCollector方法上移
-        self.cluster_infos = {
-            cluster_info["cluster_config"]["cluster_id"]: cluster_info for cluster_info in self.list_cluster_info()
-        }
+        # 集群信息按需加载，避免仅使用 report_ts 等轻量属性时触发外部接口查询
+        self._cluster_infos = None
         self._cluster_clients = {}
+
+    @property
+    def biz_info(self):
+        if self._biz_info is None:
+            # 需经由 objects.all() 触发 SoftDeleteModelManager 的 is_deleted=False 过滤
+            spaces = Space.objects.all().values("bk_biz_id", "space_name")
+            self._biz_info = {}
+            for space in spaces:
+                bk_biz_id = space["bk_biz_id"]
+                space_name = space["space_name"]
+                self._biz_info[bk_biz_id] = {"bk_biz_id": bk_biz_id, "bk_biz_name": space_name}
+                self._biz_name_cache[bk_biz_id] = space_name
+        return self._biz_info
+
+    @property
+    def space_info(self):
+        if self._space_info is None:
+            spaces = Space.objects.all().values("bk_biz_id", "space_uid", "space_name")
+            self._space_info = {}
+            for space in spaces:
+                info = SpaceInfo(
+                    bk_biz_id=space["bk_biz_id"],
+                    space_uid=space["space_uid"],
+                    space_name=space["space_name"],
+                )
+                self._space_info[info.space_uid] = info
+                self._space_info_cache[info.space_uid] = info
+                self._biz_name_cache[info.bk_biz_id] = info.space_name
+        return self._space_info
+
+    @property
+    def cluster_infos(self):
+        if self._cluster_infos is None:
+            self._cluster_infos = {
+                cluster_info["cluster_config"]["cluster_id"]: cluster_info for cluster_info in self.list_cluster_info()
+            }
+        return self._cluster_infos
 
     @property
     def time_range(self):
         # 取整
         return arrow.get(self.report_ts - self.collect_interval).datetime, arrow.get(self.report_ts).datetime
 
+    @staticmethod
+    def _normalize_biz_ids(bk_biz_ids):
+        normalized = []
+        seen = set()
+        for bk_biz_id in bk_biz_ids or []:
+            if bk_biz_id is None or isinstance(bk_biz_id, bool):
+                continue
+            try:
+                int_biz_id = int(bk_biz_id)
+            except (TypeError, ValueError):
+                continue
+            if int_biz_id not in seen:
+                seen.add(int_biz_id)
+                normalized.append(int_biz_id)
+        return normalized
+
+    def prefetch_biz_names(self, bk_biz_ids):
+        """
+        按需批量加载业务名称到当前实例缓存
+        """
+        normalized_ids = self._normalize_biz_ids(bk_biz_ids)
+        if not normalized_ids:
+            return
+
+        if self._biz_info is not None:
+            for biz_id in normalized_ids:
+                if biz_id not in self._biz_name_cache:
+                    info = self._biz_info.get(biz_id)
+                    self._biz_name_cache[biz_id] = info["bk_biz_name"] if info is not None else _MISSING
+            return
+
+        missing_ids = [biz_id for biz_id in normalized_ids if biz_id not in self._biz_name_cache]
+        if not missing_ids:
+            return
+
+        for chunk in array_chunk(missing_ids, SPACE_QUERY_BATCH_SIZE):
+            rows = Space.objects.filter(bk_biz_id__in=chunk).values("bk_biz_id", "space_name")
+            found_ids = set()
+            for row in rows:
+                biz_id = row["bk_biz_id"]
+                self._biz_name_cache[biz_id] = row["space_name"]
+                found_ids.add(biz_id)
+            for biz_id in chunk:
+                if biz_id not in found_ids:
+                    self._biz_name_cache[biz_id] = _MISSING
+
+    def get_biz_names(self, bk_biz_ids) -> dict:
+        """
+        按需批量获取存在的业务 ID -> 业务名称映射
+        """
+        normalized_ids = self._normalize_biz_ids(bk_biz_ids)
+        if not normalized_ids:
+            return {}
+        self.prefetch_biz_names(normalized_ids)
+        return {
+            biz_id: self._biz_name_cache[biz_id]
+            for biz_id in normalized_ids
+            if self._biz_name_cache.get(biz_id, _MISSING) is not _MISSING
+        }
+
     def get_biz_name(self, bk_biz_id):
         """
         根据业务ID获取业务名称
         """
-        return self.biz_info[int(bk_biz_id)]["bk_biz_name"] if int(bk_biz_id) in self.biz_info else bk_biz_id
+        if bk_biz_id is None or isinstance(bk_biz_id, bool):
+            return bk_biz_id
+        try:
+            int_biz_id = int(bk_biz_id)
+        except (TypeError, ValueError):
+            return bk_biz_id
+
+        if int_biz_id not in self._biz_name_cache:
+            self.prefetch_biz_names([int_biz_id])
+        biz_name = self._biz_name_cache.get(int_biz_id, _MISSING)
+        return biz_name if biz_name is not _MISSING else bk_biz_id
+
+    def get_space_info_by_uids(self, space_uids) -> dict:
+        """
+        按需批量获取 space_uid -> SpaceInfo(bk_biz_id, space_uid, space_name) 映射
+        """
+        normalized_uids = []
+        seen = set()
+        for uid in space_uids or []:
+            if not uid or uid in seen:
+                continue
+            seen.add(uid)
+            normalized_uids.append(uid)
+        if not normalized_uids:
+            return {}
+
+        if self._space_info is not None:
+            return {uid: self._space_info[uid] for uid in normalized_uids if uid in self._space_info}
+
+        missing_uids = [uid for uid in normalized_uids if uid not in self._space_info_cache]
+        for chunk in array_chunk(missing_uids, SPACE_QUERY_BATCH_SIZE):
+            rows = Space.objects.filter(space_uid__in=chunk).values("bk_biz_id", "space_uid", "space_name")
+            found_uids = set()
+            for row in rows:
+                info = SpaceInfo(
+                    bk_biz_id=row["bk_biz_id"],
+                    space_uid=row["space_uid"],
+                    space_name=row["space_name"],
+                )
+                self._space_info_cache[info.space_uid] = info
+                self._biz_name_cache[info.bk_biz_id] = info.space_name
+                found_uids.add(info.space_uid)
+            for uid in chunk:
+                if uid not in found_uids:
+                    self._space_info_cache[uid] = _MISSING
+
+        return {
+            uid: self._space_info_cache[uid]
+            for uid in normalized_uids
+            if self._space_info_cache.get(uid, _MISSING) is not _MISSING
+        }
 
     # 将原本MetricCollector常用工具方法上移
     @staticmethod

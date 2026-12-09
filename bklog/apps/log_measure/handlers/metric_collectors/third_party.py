@@ -44,6 +44,7 @@ class ThirdPartyMetricCollector(object):
                 continue
             groups[bk_biz_id] += 1
 
+        MetricUtils.get_instance().prefetch_biz_names(groups.keys())
         metrics = [
             Metric(
                 metric_name="count",

@@ -32,12 +32,13 @@ class ClusteringMetricCollector(object):
     @staticmethod
     @register_metric("clustering", description=_("聚类计数"), data_name="metric", time_filter=TimeFilterEnum.MINUTE5)
     def clustering_count():
-        clustering_query_set = (
+        clustering_query_set = list(
             ClusteringConfig.objects.filter(signature_enable=True, access_finished=True)
             .values("bk_biz_id")
             .annotate(total=Count("bk_biz_id"))
             .order_by()
         )
+        MetricUtils.get_instance().prefetch_biz_names([item["bk_biz_id"] for item in clustering_query_set])
         metrics = []
         total = 0
         for clustering_obj in clustering_query_set:
