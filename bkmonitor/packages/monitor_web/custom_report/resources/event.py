@@ -254,7 +254,7 @@ class GetCustomEventGroup(Resource):
 
         label_display_dict = get_label_display_dict()
         data["scenario_display"] = label_display_dict.get(data["scenario"], [data["scenario"]])
-        data["access_token"] = self.get_token(event_info_list, data["bk_data_id"])
+        data["access_token"] = "" if data["is_readonly"] else self.get_token(event_info_list, data["bk_data_id"])
 
         event_info_num: int = len(data["event_info_list"])
         if event_info_num:
