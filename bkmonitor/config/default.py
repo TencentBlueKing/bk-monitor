@@ -158,28 +158,31 @@ else:
 
 # Kernel RPC uses verified gateway application identities. Doris SQL writes need
 # a separate deployment-level grant in addition to the Admin application's grant.
+_default_internal_admin_app_codes = (
+    f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_log_search,log-search-4,bkm-cli,bklog-cli"
+)
 KERNEL_RPC_ADMIN_APP_CODES = frozenset(
     code.strip()
-    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor").split(",")
+    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", _default_internal_admin_app_codes).split(",")
     if code.strip()
 )
 KERNEL_RPC_GSE_READ_APP_CODES = frozenset(
     code.strip()
-    for code in os.getenv("BKAPP_KERNEL_RPC_GSE_READ_APP_CODES", "bk_log_search").split(",")
+    for code in os.getenv("BKAPP_KERNEL_RPC_GSE_READ_APP_CODES", "bk_log_search,log-search-4").split(",")
     if code.strip()
 )
 KERNEL_RPC_DORIS_WRITE_APP_CODES = frozenset(
     code.strip() for code in os.getenv("BKAPP_KERNEL_RPC_DORIS_WRITE_APP_CODES", "").split(",") if code.strip()
 )
-# The shared CLI preset is read-only. Monitor service identities retain their
-# existing bridge access; other management identities require an explicit grant.
+# Verified monitor, log, and CLI identities share default management access;
+# deployments can still restrict or expand them via environment variables.
 BKM_CLI_ADMIN_APP_CODES = frozenset(
     code.strip()
-    for code in os.getenv("BKAPP_BKM_CLI_ADMIN_APP_CODES", f"{APP_CODE},{BACKEND_APP_CODE}").split(",")
+    for code in os.getenv("BKAPP_BKM_CLI_ADMIN_APP_CODES", _default_internal_admin_app_codes).split(",")
     if code.strip()
 )
 BKM_CLI_READ_APP_CODES = frozenset(
-    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli").split(",") if code.strip()
+    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli,bklog-cli").split(",") if code.strip()
 )
 
 # 项目配置

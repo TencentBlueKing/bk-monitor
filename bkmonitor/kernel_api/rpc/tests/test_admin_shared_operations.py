@@ -83,6 +83,26 @@ def test_kernel_rpc_app_access_through_v4_post_route(verified, app_code, func_na
     assert response.data["result"] == {"executed": func_name}
 
 
+def test_default_internal_rpc_and_cli_admin_whitelists():
+    from config import default as default_config
+
+    expected = {
+        default_config.APP_CODE,
+        default_config.BACKEND_APP_CODE,
+        "bk_monitor",
+        "bk_log_search",
+        "log-search-4",
+        "bkm-cli",
+        "bklog-cli",
+    }
+    assert expected <= default_config.KERNEL_RPC_ADMIN_APP_CODES
+    assert expected <= default_config.BKM_CLI_ADMIN_APP_CODES
+    assert "bk_bklog" not in default_config.KERNEL_RPC_ADMIN_APP_CODES
+    assert "bk_bklog" not in default_config.BKM_CLI_ADMIN_APP_CODES
+    assert {"bk_log_search", "log-search-4"} <= default_config.KERNEL_RPC_GSE_READ_APP_CODES
+    assert default_config.KERNEL_RPC_DORIS_WRITE_APP_CODES == frozenset()
+
+
 def test_environment_and_catalogs_through_kernel():
     assert call("admin.environment.info")["data"] == call("info")
     assert {"bkdata", "gse", "cmdb", "grafana", "nodeman"} <= {
