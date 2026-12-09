@@ -601,6 +601,10 @@ export default {
 
   // RUM 检索--详情--链路上下文
   '当前 Span': 'Current Span',
+  存活中: 'Active',
+  已结束: 'Ended',
+  '该 View 含有 {0} 个事件，其中有 {1} 个异常': 'This View contains {0} events, {1} of which are exceptions',
+  '加载 {0}': 'Load {0}',
   '{0} 个请求': '{0} requests',
   '{0} 个操作': '{0} actions',
   '停留 {0}': 'Stayed {0}',
