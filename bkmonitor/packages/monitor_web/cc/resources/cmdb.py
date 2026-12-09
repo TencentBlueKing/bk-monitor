@@ -37,13 +37,28 @@ def topo_tree(bk_biz_id):
     return to_dict(result)
 
 
+# 单次 UnifyQuery 允许线性下推的主机数上限；IPv4 的 bk_target_ip 与 IPv6 的 bk_host_id
+# 均为 O(N) 线性展开，超过时统一改由无目标过滤的全业务查询 + Python 白名单收口，
+# 避免数千至数万主机地址/ID 编进单条 statement 导致编译超时或请求体超限。
+MAX_PUSH_HOST_TARGET_COUNT = 500
+
+
 def _build_host_target_filter(bk_biz_id: int, hosts: list[Host], push_host_target: bool = True) -> dict:
     """按主机身份构造 UQ 目标过滤条件。
 
-    全量业务路径传 push_host_target=False，返回空 target，避免把上万 host 编进 statement。
+    全量业务路径传 push_host_target=False，或传入主机数超过 MAX_PUSH_HOST_TARGET_COUNT 时，
+    返回空 target，避免把大量 host 编进 statement。
     hosts 仍由调用方用于身份映射和白名单，不能靠传空 hosts 来跳过 target。
     """
     if not push_host_target or not hosts:
+        return {}
+    if len(hosts) > MAX_PUSH_HOST_TARGET_COUNT:
+        logger.info(
+            "skip host target pushdown: bk_biz_id=%s, host_count=%s > %s",
+            bk_biz_id,
+            len(hosts),
+            MAX_PUSH_HOST_TARGET_COUNT,
+        )
         return {}
     if is_ipv6_biz(bk_biz_id):
         return {"targets": [{"bk_host_id": sorted(str(host.bk_host_id) for host in hosts)}]}
@@ -134,7 +149,7 @@ def get_agent_status(
         if record.get("bk_host_id"):
             try:
                 bk_host_id = int(record["bk_host_id"])
-            except ValueError:
+            except (TypeError, ValueError):
                 pass
         if not bk_host_id:
             if record.get("bk_target_ip") and record.get("bk_target_cloud_id") not in (None, ""):
@@ -409,11 +424,18 @@ def _query_proc_metrics(
     for record in records:
         if record.get("_result_") is None:
             continue
+        bk_host_id = None
         if record.get("bk_host_id"):
-            bk_host_id = int(record["bk_host_id"])
-        else:
+            try:
+                bk_host_id = int(record["bk_host_id"])
+            except (TypeError, ValueError):
+                pass
+        if not bk_host_id:
             record_cloud_id = record.get("bk_target_cloud_id")
-            cloud_id = int(record_cloud_id) if record_cloud_id is not None else 0
+            try:
+                cloud_id = 0 if record_cloud_id in (None, "") else int(record_cloud_id)
+            except (TypeError, ValueError):
+                continue
             bk_host_id = ip_to_host_id.get((record.get("bk_target_ip"), cloud_id))
         if bk_host_id in bk_host_ids and record.get("display_name"):
             yield bk_host_id, record["display_name"], record.get("_result_")
@@ -671,12 +693,19 @@ def get_host_performance_data(
             if record["_result_"] is None:
                 continue
 
+            bk_host_id = None
             if record.get("bk_host_id"):
-                bk_host_id = int(record["bk_host_id"])
-            else:
+                try:
+                    bk_host_id = int(record["bk_host_id"])
+                except (TypeError, ValueError):
+                    pass
+            if not bk_host_id:
                 record_cloud_id = record.get("bk_target_cloud_id")
-                record_cloud_id = int(record_cloud_id) if record_cloud_id is not None else 0
-                bk_host_id = ip_to_host_id.get((record["bk_target_ip"], int(record_cloud_id)))
+                try:
+                    cloud_id = 0 if record_cloud_id in (None, "") else int(record_cloud_id)
+                except (TypeError, ValueError):
+                    continue
+                bk_host_id = ip_to_host_id.get((record.get("bk_target_ip"), cloud_id))
 
             if bk_host_id in bk_host_ids:
                 local[bk_host_id] = round(record["_result_"] * metric.get("ratio", 1), 2)

@@ -26,6 +26,7 @@ from core.drf_resource import api, resource
 from core.drf_resource.base import Resource
 from core.drf_resource.contrib.cache import CacheResource
 from monitor_web.commons.cc.utils import ServiceCategorySearcher, topo_tree_tools
+from monitor_web.cc.resources.cmdb import MAX_PUSH_HOST_TARGET_COUNT as DEFAULT_MAX_PUSH_HOST_TARGET_COUNT
 from monitor_web.commons.cc.utils.cmdb import CmdbUtil
 
 logger = logging.getLogger(__name__)
@@ -325,7 +326,7 @@ class GetHostInstanceByNodeResource(CacheResource):
 
     MAX_PAGED_MODULE_COUNT = 500
     MAX_PAGED_HOST_COUNT = 2500
-    MAX_PUSH_HOST_TARGET_COUNT = 500
+    MAX_PUSH_HOST_TARGET_COUNT = DEFAULT_MAX_PUSH_HOST_TARGET_COUNT
 
     def get_instance_count(self, with_agent_status=True):
         if with_agent_status:
