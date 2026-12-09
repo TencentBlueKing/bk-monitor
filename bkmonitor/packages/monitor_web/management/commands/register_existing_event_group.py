@@ -35,21 +35,29 @@ class Command(BaseCommand):
         biz_id = options["bk_biz_id"]
         data_id = options["bk_data_id"]
         table_id = options["table_id"]
-        name = options["name"]
-        operator = options["operator"]
-        if (
-            biz_id <= 0
-            or data_id <= 0
-            or not name.strip()
-            or len(name) > 128
-            or not operator.strip()
-            or len(operator) > 32
-        ):
+        name = options["name"].strip()
+        operator = options["operator"].strip()
+        if biz_id <= 0 or data_id <= 0 or not name or len(name) > 128 or not operator or len(operator) > 32:
             raise CommandError("Invalid business ID, data ID, event group name or operator.")
 
         identity = {"bk_tenant_id": tenant_id, "bk_biz_id": biz_id, "bk_data_id": data_id, "table_id": table_id}
         related = Q(bk_data_id=data_id) | Q(table_id=table_id)
         web_groups = CustomEventGroup.origin_objects.filter(related, bk_tenant_id=tenant_id)
+        web_names = CustomEventGroup.objects.filter(
+            bk_tenant_id=tenant_id, bk_biz_id=biz_id, type=EVENT_TYPE.CUSTOM_EVENT
+        )
+        web_identity = dict(identity, type=EVENT_TYPE.CUSTOM_EVENT)
+
+        def check_saas_conflicts(group, web_group):
+            if web_groups.exclude(pk=group.pk).exists():
+                raise CommandError("The data source or table has a conflicting SaaS event group.")
+            if web_names.filter(name=group.event_group_name).exclude(pk=group.pk).exists():
+                raise CommandError("The SaaS event group name already exists in the owning business.")
+            if web_group and (
+                any(getattr(web_group, key) != value for key, value in web_identity.items())
+                or (not web_group.is_enable and not web_group.is_deleted)
+            ):
+                raise CommandError("The SaaS group does not match the existing Metadata event group.")
 
         # Serialize registration for the same source. Commit Metadata first so SaaS
         # never publishes a group backed by an uncommitted Metadata row.
@@ -87,16 +95,26 @@ class Command(BaseCommand):
             if not models.ESStorage.objects.filter(bk_tenant_id=tenant_id, table_id=table_id).exists():
                 raise CommandError("The target table has no ES storage binding.")
 
-            existing = list(models.EventGroup.objects.filter(related, bk_tenant_id=tenant_id))
+            existing = list(models.EventGroup.objects.select_for_update().filter(related, bk_tenant_id=tenant_id)[:2])
             if existing:
+                group = existing[0]
                 if (
                     len(existing) != 1
-                    or not models.EventGroup.objects.filter(
-                        pk=existing[0].pk, is_delete=False, is_enable=True, **identity
-                    ).exists()
+                    or any(getattr(group, key) != value for key, value in identity.items())
+                    or group.is_need_deploy_collector_config
+                    or (not group.is_enable and not group.is_delete)
                 ):
                     raise CommandError("The data source or table has a conflicting Metadata event group.")
-                group = existing[0]
+                if (
+                    group.is_delete
+                    and models.EventGroup.objects.filter(
+                        bk_tenant_id=tenant_id,
+                        bk_biz_id=biz_id,
+                        event_group_name=group.event_group_name,
+                        is_delete=False,
+                    ).exists()
+                ):
+                    raise CommandError("The Metadata event group name already exists in the owning business.")
             else:
                 if web_groups.exists():
                     raise CommandError("The data source or table already has a SaaS event group.")
@@ -114,23 +132,39 @@ class Command(BaseCommand):
                     is_need_deploy_collector_config=False,
                 )
 
+            # A known SaaS conflict must leave the Metadata group as it was.
+            check_saas_conflicts(group, CustomEventGroup.origin_objects.filter(pk=group.pk).first())
+
+            # The owner detail already falls back to the DataSource credential. Use that
+            # lookup instead of retaining a generated group token or copying a credential.
+            if group.token or group.is_delete:
+                group.token = ""
+                group.is_delete = False
+                group.is_enable = True
+                group.last_modify_user = operator
+                group.save(update_fields=["token", "is_delete", "is_enable", "last_modify_user", "last_modify_time"])
+
         with transaction.atomic():
-            if web_groups.exclude(pk=group.pk).exists():
-                raise CommandError("The data source or table has a conflicting SaaS event group.")
-            web_identity = dict(
-                identity, is_platform=True, type=EVENT_TYPE.CUSTOM_EVENT, is_enable=True, is_deleted=False
-            )
-            web_group, _ = CustomEventGroup.origin_objects.get_or_create(
+            web_group, created = CustomEventGroup.origin_objects.select_for_update().get_or_create(
                 pk=group.pk,
                 defaults=dict(
                     web_identity,
+                    is_platform=True,
                     name=group.event_group_name,
                     scenario=group.label,
                     data_label=table.data_label or "",
                     create_user=operator,
                 ),
             )
-            if any(getattr(web_group, key) != value for key, value in web_identity.items()):
-                raise CommandError("The SaaS group does not match the existing Metadata event group.")
+            check_saas_conflicts(group, web_group)
+            if created or not web_group.is_platform or web_group.is_deleted:
+                web_group.is_platform = True
+                web_group.is_deleted = False
+                web_group.is_enable = True
+                web_group.update_user = operator
+                web_group.save(
+                    not_update_user=True,
+                    update_fields=["is_platform", "is_deleted", "is_enable", "update_user", "update_time"],
+                )
 
         self.stdout.write(f"Registered event group {group.pk} for {table_id}.")

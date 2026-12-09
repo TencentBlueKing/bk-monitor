@@ -22,7 +22,9 @@ from elasticsearch6 import Elasticsearch as Elasticsearch6
 
 from bkmonitor.utils.db.fields import JsonField
 from metadata import config
+from metadata.models.data_source import DataSource
 from metadata.models.result_table import ResultTableField, ResultTableOption
+from metadata.models.space.constants import EtlConfigs
 from metadata.models.storage import ClusterInfo, ESStorage
 from metadata.utils.default_cluster import get_scene_default_cluster
 
@@ -392,6 +394,22 @@ class EventGroup(CustomGroupBase):
             metric_info_list=event_info_list,
             data_label=data_label,
         )
+
+    @property
+    def manages_result_table(self) -> bool:
+        """登记已有外部事件数据时，结果表的生命周期由原数据链路管理。"""
+        return (
+            self.is_need_deploy_collector_config
+            or not DataSource.objects.filter(
+                bk_tenant_id=self.bk_tenant_id,
+                bk_data_id=self.bk_data_id,
+                etl_config=EtlConfigs.BK_CUSTOM_FORMAT.value,
+            ).exists()
+        )
+
+    def set_table_id_disable(self):
+        if self.manages_result_table:
+            super().set_table_id_disable()
 
     @atomic(config.DATABASE_CONNECTION_NAME)
     def delete_event_group(self, operator):

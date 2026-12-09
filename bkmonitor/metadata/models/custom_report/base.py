@@ -546,11 +546,8 @@ class CustomGroupBase(models.Model):
         self.is_delete = True
         self.save()
 
-        # 需要标记对应的结果表也是清除的状态
+        # 各类型按结果表归属处理其生命周期。
         self.set_table_id_disable()
-        logger.info(
-            f"{self.__class__.__name__}->[{self.custom_group_id}] set result_table->[{self.table_id}] and mark it delete."
-        )
 
         logger.info(f"{self.__class__.__name__}->[{self.custom_group_id}] now is delete.")
 
