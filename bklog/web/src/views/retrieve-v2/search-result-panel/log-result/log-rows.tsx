@@ -46,7 +46,7 @@ import RetrieveHelper, { RetrieveEvent } from '../../../retrieve-helper';
 import ExpandView from '../../components/result-cell-element/expand-view.vue';
 import OperatorTools from '../../components/result-cell-element/operator-tools.vue';
 import RetrieveLoader from '@/skeleton/retrieve-loader.vue';
-import { retrieveFieldCacheService, retrieveRowCacheService } from '@/storage';
+import { isIndexedDBUnavailableMessage, retrieveFieldCacheService, retrieveRowCacheService } from '@/storage';
 import FullRowViewer from './full-row-viewer.vue';
 import ScrollTop from '../../components/scroll-top/index';
 import useSelectionSearch from '../../hooks/use-selection-search';
@@ -2364,6 +2364,10 @@ export default defineComponent({
           return 'index-set-field-not-found';
         }
 
+        if (isIndexedDBUnavailableMessage(exceptionMsg.value)) {
+          return 'indexeddb-unsupported';
+        }
+
         return exceptionMsg.value.length ? 'error' : 'empty';
       }
 
@@ -2379,6 +2383,7 @@ export default defineComponent({
         <LogResultException
           message={exceptionMsg.value}
           type={exceptionType.value}
+          onRetry={() => store.dispatch('requestIndexSetQuery')}
         />
       );
     };

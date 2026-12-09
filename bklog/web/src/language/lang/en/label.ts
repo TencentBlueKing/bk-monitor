@@ -1090,4 +1090,11 @@ export default {
   恢复原日志存储: 'Restore log storage',
   清理告警与订阅: 'Clean up alerts and subscriptions',
   释放聚类资源: 'Release clustering resources',
+  优先排查: 'Check first',
+  当前浏览器检测结果: 'Current browser detection result',
+  安全上下文: 'Secure context',
+  嵌套环境: 'Embedding mode',
+  'iframe 嵌入': 'Embedded in iframe',
+  独立窗口: 'Standalone window',
+  错误类型: 'Error type',
 };

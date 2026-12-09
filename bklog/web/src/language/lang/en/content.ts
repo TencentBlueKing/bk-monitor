@@ -1660,4 +1660,52 @@ export default {
   '停止后台聚类任务，完成后页面回到未接入状态。':
     'Stops the background clustering task. This page then returns to the not-connected state.',
   日志聚类已停用: 'Log clustering disabled',
+  复制失败: 'Copy failed',
+  '当前浏览器 IndexedDB 不可用，无法缓存并展示日志结果':
+    'IndexedDB is unavailable in the current browser, so log results cannot be cached or displayed',
+  '日志检索结果依赖浏览器 IndexedDB 进行本地流式缓存与分页展示（上方趋势统计不受影响）。请按下方排查方案检查当前浏览器环境后重试。':
+    'Log search results rely on browser IndexedDB for local streaming cache and pagination (the trend chart above is unaffected). Follow the browser troubleshooting steps below and retry.',
+  '当前浏览器 IndexedDB 仍不可用，请参考下方排查方案处理后重试':
+    'IndexedDB is still unavailable in this browser. Follow the troubleshooting steps below and try again.',
+  '浏览器未提供或已禁用 IndexedDB 接口': 'Browser does not expose or has disabled the IndexedDB API',
+  '当前浏览器环境未暴露 window.indexedDB 接口或内核版本过旧，建议在控制台验证后更新或改用最新版 Chrome / Edge。':
+    'The current browser does not expose window.indexedDB or uses an outdated engine. Verify in Console, then update or switch to the latest Chrome / Edge.',
+  '隐私/无痕模式或站点存储权限受限': 'Private / Incognito mode or site storage permission restricted',
+  '常见于无痕浏览模式、站点被禁止保存本地数据、第三方 iframe 存储受限或浏览器隐私插件拦截了存储访问。':
+    'Commonly caused by Incognito/Private mode, blocked site storage permissions, restricted third-party iframe storage, or privacy extensions.',
+  浏览器本地存储配额已满或磁盘空间不足: 'Browser storage quota exceeded or insufficient disk space',
+  '当前站点本地存储配额耗尽或系统磁盘可用空间不足，建议清理该站点的 IndexedDB 缓存并释放空间后重试。':
+    'Site local storage quota is full or available disk space is low. Clear site IndexedDB cache or free disk space and retry.',
+  多标签页连接阻塞或数据库版本冲突: 'Multi-tab connection blocked or database version conflict',
+  '可能存在其他标签页占用旧版本数据库升级，请关闭同站点的其他标签页或清理站点存储后刷新重试。':
+    'Another tab may be holding an older database connection. Close other tabs on the same origin or clear site storage and refresh.',
+  本地数据库打开失败或存储文件异常: 'Failed to open local database or corrupted storage files',
+  '浏览器本地数据库文件可能损坏或内核目录无写入权限，建议在开发者工具清理站点数据后重新加载。':
+    'Local database files may be corrupted or lack write permission. Clear site data in DevTools and reload.',
+  '当前浏览器环境下 IndexedDB 不可用': 'IndexedDB is unavailable in the current browser environment',
+  '请按顺序排查浏览器的无痕模式与站点存储权限、本地存储配额以及开发者工具控制台报错信息。':
+    'Check Private/Incognito mode and site storage permissions, local storage quota, and DevTools Console errors in order.',
+  检查无痕模式与站点存储权限: 'Check Incognito mode and site storage permissions',
+  '确认未使用浏览器的无痕 / 隐私浏览窗口；部分浏览器在该模式下会禁止或限制 IndexedDB 写入。':
+    'Confirm you are not using a Private/Incognito window; some browsers block or restrict IndexedDB writes in private mode.',
+  '点击浏览器地址栏左侧图标，检查「网站设置 → Cookie 和网站数据」，确认未阻止当前站点保存本地数据。':
+    'Click the icon to the left of the address bar, inspect "Site settings -> Cookies and site data", and ensure this site is allowed to save local data.',
+  '若页面通过 iframe 嵌入其他系统访问，请确认未拦截第三方 Cookie 与存储分区，或尝试在新标签页独立打开。':
+    'If embedded inside an iframe, check whether third-party cookies or storage partitioning are blocked, or open the page in a standalone tab.',
+  '若启用了隐私保护、脚本拦截或广告过滤插件，可尝试对当前域名暂时关闭后重试。':
+    'If privacy, script-blocking, or ad-blocking extensions are active, temporarily disable them for this domain and retry.',
+  清理站点缓存并检查配额与标签页: 'Clear site cache and check quota and open tabs',
+  '确认本机磁盘可用空间充足，避免存储空间耗尽触发配额限制（QuotaExceededError）。':
+    'Ensure sufficient free disk space on your device to avoid triggering QuotaExceededError.',
+  '若同时打开了多个日志平台标签页，请关闭其余同源标签页后重试，避免触发数据库版本阻塞（BlockedError）。':
+    'If multiple log platform tabs are open, close the other tabs on the same origin to avoid BlockedError during database upgrades.',
+  '按 F12 打开开发者工具 → Application（应用）→ Storage（存储），清理站点数据（Clear site data）或删除 bklog-web-storage 数据库后刷新。':
+    'Press F12 to open DevTools -> Application -> Storage, run Clear site data or delete the bklog-web-storage database, then refresh.',
+  控制台命令定位与浏览器核验: 'Inspect Console and verify browser support',
+  '打开浏览器 Console（控制台），排查是否存在 [bklog-storage]、SecurityError、UnknownError 或 QuotaExceededError 等具体报错。':
+    'Open DevTools Console and check for [bklog-storage], SecurityError, UnknownError, or QuotaExceededError messages.',
+  '在控制台执行下方检测命令，确认当前上下文是否允许创建并打开本地数据库：':
+    'Run the probe command below in Console to verify whether this context can create and open a local database:',
+  '若接口返回 false 或报错 NotSupportedError / 内部内核异常，建议升级或改用最新版 Chrome / Edge 浏览器。':
+    'If it returns false or throws NotSupportedError / internal storage errors, update or switch to the latest Chrome / Edge browser.',
 };
