@@ -1,7 +1,33 @@
 # AGENTS.md — `bklog/web` 项目入口、架构与基础规范
 
-本文件面向进入 `bklog/web` 的 AI Agent 与开发者，提供项目入口索引、模块架构分层、常用命令与开发红线。
-冲突优先级：**用户当次明确指令 > 仓库根目录 `../../AGENTS.md`（数据安全红线） > 本文件 > 模块子文档与 Skills**。
+本文件面向进入 `bklog/web` 的 AI Agent 与开发者，是 `bklog/web` 模块的统一项目约束入口（涵盖初始化与定期更新、多包边界、架构分层、设计系统、高频命令、数据保护红线与外部 E2E 边界）。
+冲突优先级：**用户当次明确指令 > 本文件（含数据安全红线） > 模块子文档与 Skills**。
+
+---
+
+## 0. AI 初始化与任务前自动更新检查（`npx aafe update-ai`）
+
+进入 `bklog/web` 开始新的开发任务（含存量任务与新初始化项目）前，AI 必须先执行一次 AAFE 初始化与最新版本检查：
+
+1. **检查 `bklog/web/.aafe/scripts/check-aafe-update.mjs` 是否存在**：
+   - **若已存在**：在 `bklog/web` 目录下直接运行：
+     ```sh
+     node .aafe/scripts/check-aafe-update.mjs
+     ```
+     脚本会自动检测当前是否已初始化以及 `@bkagents/agent-runtime` 是否为最新版本：
+     - 若**已是最新且已初始化**：直接跳过，零副作用；
+     - 若**尚未初始化或不是最新版本**：脚本自动拉取最新版 `@bkagents/agent-runtime` 并以默认选项执行 `update-ai`（无需向用户逐项确认），同时将 `last-update-time` 与当前运行时版本写入被 Git 忽略的 `.aafe/config.json`（不修改本文件，不产生多余 Git 提交）。
+   - **若不存在**（说明尚未初始化，或存量环境安装的 `@bkagents/agent-runtime` 还不是最新版本）：
+     先安装/拉取最新版本的 `@bkagents/agent-runtime` 包并执行 `update-ai`（禁止回退执行本地旧版 `aafe`），在 `bklog/web` 目录下运行：
+     ```sh
+     npx --yes @bkagents/agent-runtime@latest update-ai
+     ```
+     该命令会拉取最新版本并内置全默认非交互选项（**AI 执行时直接使用默认选项，无需向用户逐项确认**），同时自动生成 `.aafe/scripts/check-aafe-update.mjs` 并将 `last-update-time` 写入 `.aafe/config.json`。
+2. **完成输出格式**：
+   - 若本次触发了初始化或更新，AI 必须在回复中向用户输出如下固定格式的完成说明：
+     ```text
+     bklog/web 已经完成AGENTS更新
+     ```
 
 ---
 
@@ -117,12 +143,15 @@ pnpm verify                  # 完整验证：native-state + boundaries + theme 
 
 ---
 
-## 6. 数据保护、本地环境与 E2E 边界
+## 6. 数据保护红线、本地环境与 E2E 边界
 
-1. **严格遵守 `../../AGENTS.md` 数据保护规则**：
-   - 严禁向仓库写入或提交任何凭据（`.cookie`、`.env.local`、Token、Session、`Authorization` 头）、内网域名、真实业务/空间/索引标识、生产日志正文、接口抓包快照、HAR 文件或真实业务截图。
-2. **本地代理与登录态**：
-   - V3 本地开发仅从 `.env.local`（复制自 `.env.example`）和 `.cookie` 读取配置与会话，二者已忽略且禁止提交；不得在对话、代码或提交信息中回显 Cookie / Token 原文。
+1. **禁止写入和提交的内容（私有仓库同样适用）**：
+   - **Mock 与抓包数据**：严禁将任何本地录制的 Mock 数据、接口抓包响应、Mock 场景目录（如 `**/architecture-chema/mock/**`、本地 E2E Mock JSON、HAR 文件、浏览器快照、网络录制导出等）写入仓库或提交到 Git / GitHub。
+   - **线上与真实业务数据**：严禁提交任何生产或测试环境导出数据、真实业务/空间/索引/资源标识与名称、日志正文、查询条件、接口请求/响应或真实用户账号信息。
+   - **敏感凭据与业务截图**：严禁写入或提交密码、密钥、Token、Cookie、认证头、会话信息、`.cookie`、`.env.local` 或真实业务页面截图/录屏/视觉基线图；禁止通过部分脱敏、编码、Base64 或 `git add -f` 绕过。
+2. **本地验证与合成数据**：
+   - 本地开发仅从已忽略的 `.env.local`（复制自 `.env.example`）和 `.cookie` 读取配置与会话，禁止在对话、代码或提交信息中回显凭据原文。
+   - 仓库内单元测试仅允许从零构造极简合成数据；提交、推送或创建 PR 前必须检查待提交差异、暂存区与新增文件。
 3. **E2E 统一仓库外收口**：
    - 所有 E2E 运行时、Mock 业务数据与测试 Case 统一维护在独立外部仓库 `bklog-e2e`，通过用户级全局 Skills 与本地 gitignored 的 `.aafe.config.json` 绑定执行。
    - 严禁在 `bklog/web` 内写入或提交任何 E2E 运行时代码、Mock 录制数据、YAML/spec 用例、`.aafe.config.json` 或测试报告；MCP 远端同步仅在用户明确指令下执行。
@@ -138,3 +167,4 @@ pnpm verify                  # 完整验证：native-state + boundaries + theme 
 - V3 设计系统 AI Skill：`packages/web-v3/ai-native/skills/design-system/SKILL.md`
 - 本地开发与 GPG 提交环境配置：`README.md`
 - 仓库级数据保护红线：`../../AGENTS.md`
+- 独立外部 E2E 工具与规范：用户级全局 Skill `bklog-e2e`（通过本机 gitignored `.aafe.config.json` 绑定仓库外 `dataRoot`）

@@ -195,8 +195,6 @@ export default defineComponent({
       }
     };
 
-    const hasNoClusters = computed(() => !isEdit.value && esClusterList.value.length === 0);
-
     // 集群变更处理
     const handleChangeCluster = (_value: string) => {
       // const curCluster = esClusterList.value.find(cluster => cluster.cluster_config.cluster_id === value);
@@ -612,16 +610,16 @@ export default defineComponent({
                   aria-busy={sliderLoading.value}
                   v-loading={{ loading: sliderLoading.value, indicator: renderDrawerFormSkeleton }}
                 >
-                  {!sliderLoading.value && (clusterListFailed.value || hasNoClusters.value) && (
+                  {!sliderLoading.value && clusterListFailed.value && (
                     <div class='bklog-table-empty-region'>
                       <EmptyStatus
-                        emptyType={clusterListFailed.value ? '500' : 'empty'}
-                        showOperation={clusterListFailed.value}
+                        emptyType='500'
+                        showOperation
                         onOperation={getEsClusterList}
                       />
                     </div>
                   )}
-                  {!sliderLoading.value && !clusterListFailed.value && !hasNoClusters.value && (
+                  {!sliderLoading.value && !clusterListFailed.value && (
                     <bk-form
                       ref={validateForm}
                       class='king-form bklog-form--drawer-compact'

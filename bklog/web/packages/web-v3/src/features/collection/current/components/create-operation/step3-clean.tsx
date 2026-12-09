@@ -1,8 +1,3 @@
-import { cloneDeep } from 'lodash-es';
-import { renderCleaningFormSkeleton } from './form-skeleton';
-import { renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
-import { DropdownLoadingSkeleton } from '@/shared/ui/loading/skeleton';
-import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -29,24 +24,28 @@ import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
  * IN THE SOFTWARE.
  */
 
+import { cloneDeep } from 'lodash-es';
+import { defineAsyncComponent, defineComponent, ref, onMounted, computed, onBeforeUnmount, watch } from 'vue';
+import { Alert as TAlert, Select as TSelect } from 'tdesign-vue-next';
+import { Switch as TSwitch, RadioGroup as TRadioGroup, Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next';
+import { Button as TButton, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
-
-
-import { Alert as TAlert, Select as TSelect } from 'tdesign-vue-next';
-
-import { Switch as TSwitch, RadioGroup as TRadioGroup, Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next';
-
-import { Button as TButton, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
+import { renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
+import { DropdownLoadingSkeleton } from '@/shared/ui/loading/skeleton';
+import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import type { EtlParams, EtlField, EtlConfigInput, CleanFormState, CleanTemplate, TemplateConfigSnapshot } from './clean-form.type';
-
-import { defineComponent, ref, onMounted, computed, onBeforeUnmount } from 'vue';
-
+import { renderCleaningFormSkeleton } from './form-skeleton';
+import {
+  loadCleanResultPreviewDialog,
+  loadCleanTemplateDialog,
+  loadGrokInput,
+  loadReportLogSlider,
+} from './preload';
 import useLocale from '@/shared/composables/use-locale';
-
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 import { LocationQueryValue, useRoute } from 'vue-router';
 import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
@@ -56,16 +55,11 @@ import { showCollectSaveFailure, showMessage, showUnshownRequestError, visibleSc
 import { deepClone, deepEqual, judgeNumber, MAX_INT_VALUE } from '@/shared/lib/util';
 import { resolveCleanTemplateDraft } from '@/features/management/manage-v2/utils/clean-template';
 import FieldList from '../business-comp/step3/field-list';
-import ReportLogSlider from '../business-comp/step3/report-log-slider';
-import CleanTemplateDialog from '../business-comp/step3/clean-template-dialog';
-import CleanResultPreviewDialog from '../business-comp/step3/clean-result-preview-dialog';
 import InfoTips from '../common-comp/info-tips';
 import BklogPopover from '@/shared/ui/bklog-popover/index';
 import GrokModeSwitch from '@/features/grok/current/components/grok-mode-switch';
-import GrokInput from '@/features/grok/current/components/grok-input';
 import { useSpaceSelector } from '@/shared/composables/use-space-selector';
 import * as authorityMap from '@/shared/lib/authority-map';
-
 import {
   DEFAULT_EXPAND_DEPTH,
   EXT_JSON_EXPAND_DEPTH_TOGGLE,
@@ -81,10 +75,26 @@ import {
 import { getCleanTypeLabel, getCleanTypeIcon } from '../business-comp/step3/clean-type';
 import { isCollectionEditRoute } from './route-utils';
 import { normalizeTimestampTimeZones, useLogTimeZone, type TimeFormat, type TimeZoneOption } from './log-timezone';
-
 import type { ISelectItem, ISubmitOptions } from '../../type';
 
 import './step3-clean.scss';
+
+const GrokInput = defineAsyncComponent({
+  loader: loadGrokInput,
+  delay: 0,
+});
+const ReportLogSlider = defineAsyncComponent({
+  loader: loadReportLogSlider,
+  delay: 0,
+});
+const CleanTemplateDialog = defineAsyncComponent({
+  loader: loadCleanTemplateDialog,
+  delay: 0,
+});
+const CleanResultPreviewDialog = defineAsyncComponent({
+  loader: loadCleanResultPreviewDialog,
+  delay: 0,
+});
 
 export default defineComponent({
   name: 'StepClean',
@@ -139,6 +149,7 @@ export default defineComponent({
     const { cardRender } = useOperation();
     const { goListPage } = useCollectList();
     const showReportLogSlider = ref(false);
+    const hasOpenedReportLogSlider = ref(false);
     const jsonText = ref({});
     const fieldListRef = ref();
     const grokModeEnabled = ref(true);
@@ -224,10 +235,28 @@ export default defineComponent({
     const isValueRefresh = ref(false);
     /** 选择清洗模板弹窗 */
     const cleanTemplateDialogVisible = ref(false);
+    const hasOpenedCleanTemplateDialog = ref(false);
     /** 清洗结果预览弹窗 */
     const cleanResultPreviewDialogVisible = ref(false);
+    const hasOpenedCleanResultPreviewDialog = ref(false);
     /** 当前选中的清洗模板（用于预览弹窗） */
     const currentSelectedTemplate = ref<CleanTemplate | null>(null);
+
+    watch(showReportLogSlider, visible => {
+      if (visible) {
+        hasOpenedReportLogSlider.value = true;
+      }
+    });
+    watch(cleanTemplateDialogVisible, visible => {
+      if (visible) {
+        hasOpenedCleanTemplateDialog.value = true;
+      }
+    });
+    watch(cleanResultPreviewDialogVisible, visible => {
+      if (visible) {
+        hasOpenedCleanResultPreviewDialog.value = true;
+      }
+    });
     /** 正在预览、尚未确认应用的清洗模板 */
     const pendingSelectedTemplate = ref<CleanTemplate | null>(null);
     /** 当前采集项已经确认关联的清洗模板 ID */
@@ -2594,60 +2623,67 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         }}
       >
         {cardRender(showCardConfig.value, loading.value)}
-        <CleanTemplateDialog
-          visible={cleanTemplateDialogVisible.value}
-          bkBizId={bkBizId.value}
-          onClose={() => {
-            cleanTemplateDialogVisible.value = false;
-          }}
-          onPreview={template => {
-            // "浏览清洗结果"：关闭选择模板弹窗，打开预览弹窗
-            pendingSelectedTemplate.value = template;
-            cleanTemplateDialogVisible.value = false;
-            cleanResultPreviewDialogVisible.value = true;
-          }}
-        />
-        <CleanResultPreviewDialog
-          visible={cleanResultPreviewDialogVisible.value}
-          bkBizId={bkBizId.value}
-          template={pendingSelectedTemplate.value ?? currentSelectedTemplate.value}
-          collectorConfigId={curCollect.value?.collector_config_id || ''}
-          logExample={logOriginal.value}
-          logExampleLoading={logOriginalLoading.value}
-          isTempField={props.isTempField}
-          originalTextTokenizeOnChars={defaultParticipleStr.value}
-          collectStatus={props.collectStatus}
-          onClose={() => {
-            pendingSelectedTemplate.value = null;
-            cleanResultPreviewDialogVisible.value = false;
-          }}
-          onRefresh={() => {
-            getDataLog('refresh');
-          }}
-          onConfirm={(templateData, logExample, isTemplateConfigModified) => {
-            const appliedTemplate = applyEtlConfigToForm(templateData);
-            if (isTemplateConfigModified) {
-              handleUnbindTemplate();
-            } else {
-              currentSelectedTemplate.value = appliedTemplate;
-              cleanTemplateId.value = appliedTemplate.clean_template_id;
-              cleanRuleMode.value = 'template';
-            }
-            // 同步弹窗中可能被修改的调试样例
-            if (typeof logExample === 'string') {
-              logOriginal.value = logExample;
-            }
-            pendingSelectedTemplate.value = null;
-            cleanResultPreviewDialogVisible.value = false;
-          }}
-        />
-        <ReportLogSlider
-          isShow={showReportLogSlider.value}
-          jsonText={jsonText.value}
-          onChange={value => {
-            showReportLogSlider.value = value;
-          }}
-        />
+        {hasOpenedCleanTemplateDialog.value && (
+          <CleanTemplateDialog
+            visible={cleanTemplateDialogVisible.value}
+            bkBizId={bkBizId.value}
+            onClose={() => {
+              cleanTemplateDialogVisible.value = false;
+            }}
+            onPreview={template => {
+              // "浏览清洗结果"：关闭选择模板弹窗，打开预览弹窗
+              pendingSelectedTemplate.value = template;
+              cleanTemplateDialogVisible.value = false;
+              hasOpenedCleanResultPreviewDialog.value = true;
+              cleanResultPreviewDialogVisible.value = true;
+            }}
+          />
+        )}
+        {hasOpenedCleanResultPreviewDialog.value && (
+          <CleanResultPreviewDialog
+            visible={cleanResultPreviewDialogVisible.value}
+            bkBizId={bkBizId.value}
+            template={pendingSelectedTemplate.value ?? currentSelectedTemplate.value}
+            collectorConfigId={curCollect.value?.collector_config_id || ''}
+            logExample={logOriginal.value}
+            logExampleLoading={logOriginalLoading.value}
+            isTempField={props.isTempField}
+            originalTextTokenizeOnChars={defaultParticipleStr.value}
+            collectStatus={props.collectStatus}
+            onClose={() => {
+              pendingSelectedTemplate.value = null;
+              cleanResultPreviewDialogVisible.value = false;
+            }}
+            onRefresh={() => {
+              getDataLog('refresh');
+            }}
+            onConfirm={(templateData, logExample, isTemplateConfigModified) => {
+              const appliedTemplate = applyEtlConfigToForm(templateData);
+              if (isTemplateConfigModified) {
+                handleUnbindTemplate();
+              } else {
+                currentSelectedTemplate.value = appliedTemplate;
+                cleanTemplateId.value = appliedTemplate.clean_template_id;
+                cleanRuleMode.value = 'template';
+              }
+              // 同步弹窗中可能被修改的调试样例
+              if (typeof logExample === 'string') {
+                logOriginal.value = logExample;
+              }
+              pendingSelectedTemplate.value = null;
+              cleanResultPreviewDialogVisible.value = false;
+            }}
+          />
+        )}
+        {hasOpenedReportLogSlider.value && (
+          <ReportLogSlider
+            isShow={showReportLogSlider.value}
+            jsonText={jsonText.value}
+            onChange={value => {
+              showReportLogSlider.value = value;
+            }}
+          />
+        )}
         <bk-dialog
           ext-cls='expand-depth-example-dialog'
           header-position='left'

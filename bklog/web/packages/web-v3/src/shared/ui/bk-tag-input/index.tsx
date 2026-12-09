@@ -547,7 +547,7 @@ export default defineComponent({
 
     expose({
       clearInput: () => {
-        setInputValue('');
+        innerInputValue.value = '';
       },
       focus: () => {
         getControlElement()?.querySelector<HTMLInputElement>('input')?.focus();

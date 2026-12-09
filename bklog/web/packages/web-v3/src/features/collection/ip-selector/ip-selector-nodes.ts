@@ -24,6 +24,11 @@
  * IN THE SOFTWARE.
  */
 
+/**
+ * IP 选择器节点转换工具（无 UI / CSS 依赖）
+ * 供 Step2 首屏与其它业务在不拉起 BkIpSelector 大 chunk 时复用。
+ */
+
 export type INodeType = 'DYNAMIC_GROUP' | 'INSTANCE' | 'SERVICE_TEMPLATE' | 'SET_TEMPLATE' | 'TOPO';
 
 export interface IMeta {
