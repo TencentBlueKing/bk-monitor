@@ -246,10 +246,8 @@ class TestSpanSpec:
         assert "status.code" in field_names
         assert field_names.isdisjoint(
             {
-                "attributes.error",
                 "attributes.outcome.type",
                 "attributes.resource.url",
-                "attributes.view.started_at",
                 "attributes.view.version",
                 "resource.url",
             }

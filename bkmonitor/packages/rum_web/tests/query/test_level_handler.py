@@ -459,13 +459,13 @@ class TestSpanRecordDetail:
             "span_id": "main",
             "start_time": 100000,
             "end_time": 100000,
-            "attributes": {"span_type": "view", "view.id": "view-1", "view.started_at": 100},
+            "attributes": {"span_type": "view", "view.id": "view-1"},
         }
         related = [
             {
                 "span_id": "end",
                 "end_time": 400000,
-                "attributes": {"span_type": "view", "view.started_at": 100},
+                "attributes": {"span_type": "view"},
             },
             {"span_id": "lcp", "attributes": {"span_type": "vital", "vital.metric": "LCP", "vital.value": 2840}},
         ]

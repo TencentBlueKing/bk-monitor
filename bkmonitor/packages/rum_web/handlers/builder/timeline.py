@@ -14,10 +14,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from semconv.rum.constants import RumSpanType
+from semconv.rum.trace import SpanSpec
 
 from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, session_time_range
 from rum_web.handlers.builder.span import build as build_span
+from rum_web.handlers.builder.span.timing.view import ViewTimingLayout
 from rum_web.handlers.builder.utils import (
+    VIEW_SNAPSHOT_PHASE_FIELD,
     flatten_rum_data,
     get_action_ids,
     get_safe_number,
@@ -27,6 +30,8 @@ from rum_web.handlers.builder.utils import (
 
 
 ACTION_MEMBER_TYPES = (RumSpanType.RESOURCE.value, RumSpanType.ERROR.value, RumSpanType.LONG_TASK.value)
+LIFECYCLE_TYPES = (RumSpanType.SESSION.value, RumSpanType.VIEW.value, RumSpanType.VITAL.value)
+EVENT_TYPES = (RumSpanType.ERROR.value, RumSpanType.LONG_TASK.value)
 
 
 def summary(
@@ -131,6 +136,7 @@ _KEY_INFO_FIELDS = {
     "loading": ("attributes.view.loading_type", "attributes.view.loading_time"),
     "error_type": ("events.attributes.exception.type",),
 }
+_RECORD_FIELDS = ("span_name", "start_time", "elapsed_time")
 
 
 def _pick(data: dict[str, Any], *fields: str, prefix: str = "") -> dict[str, Any]:
@@ -146,9 +152,8 @@ class _TimelineRecordFilter:
 
     def filter(self, span: _Span, related_spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
         flat = span.flatten_data
-        origin = _pick(flat, "span_name", "start_time", "elapsed_time")
-        origin["attributes"] = _pick(flat, "span_type", "error", *self.attributes, prefix="attributes.")
-        # 旧版时间线直接读取 origin_data.status.code。
+        origin = _pick(flat, *_RECORD_FIELDS)
+        origin["attributes"] = _pick(flat, "span_type", *self.attributes, prefix="attributes.")
         origin["status"] = _pick(flat, *self.status_fields, prefix="status.")
 
         links = span.origin_data.get("links")
@@ -246,6 +251,54 @@ _RECORD_FILTERS = {
 }
 
 
+_COMMON_FIELDS = (
+    "span_id",
+    "end_time",
+    *_RECORD_FIELDS,
+    "attributes.span_type",
+    "attributes.session.id",
+    "attributes.view.id",
+    # Doris 的 Nested 字段按根字段解码，以保留数组结构。
+    "links",
+)
+_ACTION_FIELDS = ("attributes.action.id", "attributes.action.ids")
+
+
+def _timeline_fields(extra_fields: tuple[str, ...], span_types: Sequence[str]) -> tuple[str, ...]:
+    """合并树构建依赖和指定 Span 类型的展示字段。"""
+    fields = [*_COMMON_FIELDS, *extra_fields]
+    for span_type in span_types:
+        record_filter = _RECORD_FILTERS.get(span_type, _DEFAULT_RECORD_FILTER)
+        fields.extend(f"attributes.{name}" for name in record_filter.attributes)
+        fields.extend(f"status.{name}" for name in record_filter.status_fields)
+    return tuple(dict.fromkeys(fields))
+
+
+LIFECYCLE_FIELDS = _timeline_fields(
+    (
+        "attributes.session.phase",
+        VIEW_SNAPSHOT_PHASE_FIELD,
+        "attributes.view.loading_time",
+        "attributes.view.loading_time_source",
+        "attributes.vital.id",
+        "attributes.vital.version",
+        "attributes.vital.metric",
+        "attributes.vital.value",
+        *(
+            name
+            for name in (spec.get_full_field_name() for spec in SpanSpec.fields())
+            if name.startswith(ViewTimingLayout.TIMING_PREFIX)
+        ),
+    ),
+    LIFECYCLE_TYPES,
+)
+EVENT_FIELDS = _timeline_fields((*_ACTION_FIELDS, "events"), EVENT_TYPES)
+MEMBER_FIELDS = _timeline_fields(
+    _ACTION_FIELDS,
+    [span_type for span_type in RumSpanType.values() if span_type not in (*LIFECYCLE_TYPES, *EVENT_TYPES)],
+)
+
+
 def _timeline_record(span: _Span, related_spans: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     span_type = span.flatten_data.get("attributes.span_type")
     record_filter = _RECORD_FILTERS.get(span_type, _DEFAULT_RECORD_FILTER)
@@ -272,8 +325,6 @@ def build(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
             record["origin_data"].pop("start_time", None)
         else:
             record["origin_data"]["start_time"] = start_time
-            # 现有时间线客户端使用该字段切换 View 排序。
-            record["origin_data"]["attributes"]["view.started_at"] = start_time
         records.append(record)
         records.extend(_timeline_record(item) for item in group.members)
     start_time, end_time = session_time_range([item.flatten_data for item in sessions])

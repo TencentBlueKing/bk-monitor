@@ -30,6 +30,7 @@ from rum_web.models.application import Application
 from rum_web.query.resources import RumTimelineResource
 from rum_web.query.serializers import RumTimelineRequestSerializer
 from rum_web.query.views import SearchViewSet
+from semconv.rum.trace import SpanSpec
 
 
 def _span(span_id, span_type, start_time=1_000_000, view_id="view-1", attrs=None, **root):
@@ -198,7 +199,6 @@ class TestTimelineBuilder:
             "resource",
             "resource",
             attrs={
-                "error": True,
                 "outcome.type": "failure",
                 "resource.type": "fetch",
                 "resource.url": "https://example.com/legacy",
@@ -210,7 +210,6 @@ class TestTimelineBuilder:
             status={"code": 0, "message": "ignored"},
             links=[{"trace_id": "first", "span_id": "hidden"}, {"trace_id": "second"}],
             resource={"url": "https://example.com/legacy-resource"},
-            error=True,
         )
         action = _span(
             "action",
@@ -250,16 +249,13 @@ class TestTimelineBuilder:
             events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
         )
         custom = _span("custom", "custom", status={"code": 2, "message": "Refresh failed"})
-        view = _view(attrs={"view.started_at": 123, "view.version": 42})
+        view = _view(attrs={"view.version": 42})
         spans = [view, resource, action, long_task, error, custom]
         before = deepcopy(spans)
 
         records = {record["span_id"]: record for record in build_timeline(spans)["records"]}
 
-        assert records[view["span_id"]]["origin_data"]["attributes"] == {
-            "span_type": "view",
-            "view.started_at": view["start_time"],
-        }
+        assert records[view["span_id"]]["origin_data"]["attributes"] == {"span_type": "view"}
         assert records["resource"] == {
             "span_id": "resource",
             "origin_data": {
@@ -268,7 +264,6 @@ class TestTimelineBuilder:
                 "elapsed_time": 0,
                 "attributes": {
                     "span_type": "resource",
-                    "error": True,
                     "resource.type": "fetch",
                     "url.full": "https://example.com/orders",
                     "resource.size": 0,
@@ -371,7 +366,6 @@ class TestTimelineBuilder:
             ("view-start", 500),
             ("other-view", 3000),
         ]
-        assert [record["origin_data"]["attributes"]["view.started_at"] for record in result["records"]] == [500, 3000]
 
     def test_snapshot_selection_uses_end_time_for_node_and_display(self):
         first = _view("view-first", start_time=1000, end_time=2000)
@@ -476,7 +470,7 @@ class TestTimelineBuilder:
             "span_name": canonical["span_name"],
             "start_time": canonical["start_time"],
             "elapsed_time": 0,
-            "attributes": {"span_type": "view", "view.started_at": canonical["start_time"]},
+            "attributes": {"span_type": "view"},
             "status": {},
         }
         vitals = next(section["data"] for section in record["sections"] if section["key"] == "web_vitals")
@@ -543,7 +537,7 @@ class TestTimelineHandler:
     @pytest.mark.parametrize("scope", [{}, {"session_id": ""}, {"view_id": ""}])
     def test_missing_id_does_not_query_storage(self, mocker, scope):
         handler = _handler()
-        query = mocker.patch.object(handler.query, "query_list")
+        query = mocker.patch.object(handler.query, "query_timeline")
 
         with pytest.raises(ValidationError, match="至少提供一个"):
             handler.timeline(**scope)
@@ -560,7 +554,7 @@ class TestTimelineHandler:
         first = _view(start_time=1_100_000)
         resource = _span("resource", "resource", 1_200_000)
         query = mocker.patch.object(
-            handler.query, "query_list", return_value=[start, missing_id, empty_id, first, resource, end]
+            handler.query, "query_timeline", return_value=[start, missing_id, empty_id, first, resource, end]
         )
 
         result = handler.timeline(session_id="session-1")
@@ -570,36 +564,51 @@ class TestTimelineHandler:
         query.assert_called_once()
 
     @pytest.mark.parametrize("scope", [{"session_id": "session-1"}, {"view_id": "view-1"}])
-    def test_queries_once_even_when_result_reaches_limit(self, mocker, scope):
+    def test_merges_query_groups_with_a_global_span_limit(self, mocker, scope):
         handler = _handler()
-        spans = [
-            _view(),
-            *(_span(f"resource-{index}", "resource", 1_010_000 + index) for index in range(9999)),
+        late_view_id = "view-2" if "session_id" in scope else "view-1"
+        snapshots = [_view(), _view("view-after-limit", late_view_id, start_time=1_030_000)]
+        errors = [_span("z-error-after-limit", "error", 1_030_000)]
+        members = [
+            *(_span(f"resource-{index}", "resource", 1_010_000 + index) for index in range(9998)),
+            _span("resource-at-limit", "resource", 1_030_000),
+            _span("resource-after-limit", "resource", 1_040_000),
         ]
-        query = mocker.patch.object(
-            handler.query, "query_list", side_effect=[spans, [_span("after-limit", "resource", 2_000_000)]]
-        )
+        execute = mocker.patch.object(QueryHelper, "query", side_effect=[snapshots, errors, members])
         total = mocker.patch.object(handler.query, "query_total")
 
         result = handler.timeline(**scope)
 
         assert len(result["records"]) == 10000
-        assert "after-limit" not in {record["span_id"] for record in result["records"]}
-        if "session_id" in scope:
-            filters = [{"key": "attributes.session.id", "value": ["session-1"], "operator": FilterOperator.EQUAL}]
-        else:
-            filters = [
-                {"key": "attributes.view.id", "value": ["view-1"], "operator": FilterOperator.EQUAL},
-                {"key": "attributes.span_type", "value": ["session"], "operator": FilterOperator.NOT_EQUAL},
-            ]
-        query.assert_called_once_with(
-            start_time=None,
-            end_time=None,
-            offset=0,
-            limit=10000,
-            filters=filters,
-            sort=["start_time", "span_id"],
+        span_ids = {record["span_id"] for record in result["records"]}
+        assert "resource-at-limit" in span_ids
+        assert span_ids.isdisjoint({"view-after-limit", "resource-after-limit", "z-error-after-limit"})
+        assert result["end_time"] == 1030
+        assert execute.call_count == 3
+        scope_key, scope_id = next(iter(scope.items()))
+        scope_field = "attributes.session.id" if scope_key == "session_id" else "attributes.view.id"
+        scope_filter = {f"{scope_field}__eq": [scope_id]}
+        lifecycle_types = ["session", "view", "vital"] if scope_key == "session_id" else ["view", "vital"]
+        expected_filters = (
+            {"attributes.span_type__eq": lifecycle_types},
+            {"attributes.span_type__eq": ["error", "long_task"]},
+            {
+                "__q_to_dict_or": [
+                    {"attributes.span_type__neq": ["session", "view", "vital", "error", "long_task"]},
+                    {"attributes.span_type__nexists": [""]},
+                ]
+            },
         )
+        time_ranges = set()
+        for call, type_filter in zip(execute.call_args_list, expected_filters, strict=True):
+            body = call.kwargs["query_body"]
+            (config,) = body["query_configs"]
+            assert config["filter_dict"] == {**scope_filter, **type_filter}
+            assert body["limit"] == 10000
+            assert body["offset"] == 0
+            assert body["order_by"] == ["start_time", "span_id"]
+            time_ranges.add((body["start_time"], body["end_time"]))
+        assert len(time_ranges) == 1
         total.assert_not_called()
         assert "duration" in result and "status" in result
 
@@ -623,6 +632,7 @@ class TestTimelineHandler:
             return records[kwargs["offset"] : kwargs["offset"] + kwargs["limit"]]
 
         query = mocker.patch.object(handler.query, "query_list", side_effect=query_records)
+        timeline_query = mocker.patch.object(handler.query, "query_timeline", return_value=spans)
         mocker.patch.object(handler.query, "query_detail", return_value=first)
 
         timeline = handler.timeline(session_id="session-1")
@@ -635,8 +645,9 @@ class TestTimelineHandler:
             web_vitals = next(section for section in span_record["sections"] if section["key"] == "web_vitals")
             assert web_vitals["data"]["fcp"]["attributes.vital.value"] == 25
             assert web_vitals["data"]["lcp"]["attributes.vital.value"] == 50
-        assert query.call_count == 2
-        assert [call.kwargs["offset"] for call in query.call_args_list] == [0, 0]
+        timeline_query.assert_called_once()
+        query.assert_called_once()
+        assert query.call_args.kwargs["offset"] == 0
 
     @pytest.mark.parametrize("ended", [False, True])
     def test_single_view_uses_snapshot_start_and_end(self, mocker, ended):
@@ -646,7 +657,7 @@ class TestTimelineHandler:
         middle = _view("middle", start_time=1_100_000, end_time=1_650_000, attrs={"view.phase": "update"})
         latest = _view("latest", start_time=1_800_000)
         latest["attributes"]["view.phase"] = "end" if ended else "update"
-        mocker.patch.object(handler.query, "query_list", return_value=[first, middle, latest])
+        mocker.patch.object(handler.query, "query_timeline", return_value=[first, middle, latest])
 
         result = handler.timeline(view_id="view-1")
 
@@ -659,7 +670,7 @@ class TestTimelineHandler:
     @pytest.mark.parametrize("scope", [{"session_id": "absent"}, {"view_id": "absent"}])
     def test_missing_record_returns_not_found(self, mocker, scope):
         handler = _handler()
-        mocker.patch.object(handler.query, "query_list", return_value=[])
+        mocker.patch.object(handler.query, "query_timeline", return_value=[])
         with pytest.raises(ValidationError, match="记录不存在"):
             handler.timeline(**scope)
 
@@ -668,7 +679,7 @@ class TestTimelineHandler:
         view = _view(start_time=1_500_000, end_time=1_500_000)
         view["attributes"]["view.phase"] = "end"
         member = _span("resource", "resource", start_time=1_000_000)
-        mocker.patch.object(handler.query, "query_list", return_value=[member, view])
+        mocker.patch.object(handler.query, "query_timeline", return_value=[member, view])
 
         result = handler.timeline(view_id="view-1")
 
@@ -713,7 +724,7 @@ class TestTimelineSummary:
             _view(),
             _span("vital", "vital", 1_010_000, attrs={"vital.metric": "fcp", "vital.value": 50}, end_time=1_050_000),
         ]
-        query = mocker.patch.object(handler.query, "query_list", return_value=spans)
+        query = mocker.patch.object(handler.query, "query_timeline", return_value=spans)
 
         result = handler.timeline(**scope)
 
@@ -735,7 +746,7 @@ class TestTimelineSummary:
         ]
         if ended:
             spans.append(_span("end", "session", 1_600_000, None, {"session.phase": "end"}))
-        mocker.patch.object(handler.query, "query_list", return_value=spans)
+        mocker.patch.object(handler.query, "query_timeline", return_value=spans)
 
         result = handler.timeline(session_id="session-1")
 
@@ -759,7 +770,7 @@ class TestTimelineSummary:
             else:
                 view["attributes"]["view.phase"] = "end"
                 expected_end = 1100
-        mocker.patch.object(handler.query, "query_list", return_value=spans)
+        mocker.patch.object(handler.query, "query_timeline", return_value=spans)
 
         result = handler.timeline(**scope)
 
@@ -770,34 +781,163 @@ class TestTimelineSummary:
 
 
 class TestTimelineQuery:
-    def test_session_loads_all_view_subtrees_in_one_query(self, mocker):
+    @pytest.mark.parametrize("encode_nested", [False, True])
+    def test_session_loads_view_subtrees_with_projected_spans(self, mocker, encode_nested):
         start = _span("session-start", "session", 1_000_000, None, {"session.phase": "start"})
-        first = _view(start_time=1_100_000)
-        second = _view("view-span-2", "view-2", start_time=1_500_000)
-        first_resource = _span("resource-1", "resource", start_time=1_200_000)
-        last_resource = _span("resource-2", "resource", start_time=1_600_000, view_id="view-2", end_time=1_800_000)
-        execute = mocker.patch.object(
-            QueryHelper, "query", return_value=[start, first, first_resource, second, last_resource]
+        end = _span("session-end", "session", 1_800_000, None, {"session.phase": "end"})
+        first = _view(
+            start_time=1_100_000,
+            attrs={
+                "view.url": "https://example.com",
+                "view.loading_type": "initial_load",
+                "view.loading_time": 60,
+                "timing.start_time": 0,
+                "timing.fetch_start": 5,
+                "timing.response_start": 10,
+                "timing.response_end": 25,
+                "timing.dom_interactive": 35,
+                "timing.load_event_start": 50,
+            },
+        )
+        second = _view(
+            "view-span-2",
+            "view-2",
+            start_time=1_500_000,
+            attrs={
+                "view.loading_type": "initial_load",
+                "view.loading_time": 90,
+                "timing.start_time": 0,
+                "timing.fetch_start": 5,
+                "timing.dom_complete": 80,
+            },
+        )
+        old_vital = _span(
+            "ttfb-old",
+            "vital",
+            1_650_000,
+            "view-2",
+            {"vital.id": "ttfb", "vital.version": 1, "vital.metric": "ttfb", "vital.value": 10},
+        )
+        new_vital = _span(
+            "ttfb-new",
+            "vital",
+            1_550_000,
+            "view-2",
+            {
+                "vital.id": "ttfb",
+                "vital.version": 2,
+                "vital.metric": "ttfb",
+                "vital.value": 25,
+            },
+        )
+        resource = _span(
+            "resource-1",
+            "resource",
+            start_time=1_200_000,
+            attrs={"url.full": "https://example.com/orders", "timing.response_end": 35},
+            events=[{"attributes": {"exception.stacktrace": "ignored"}}],
+            links=[{"trace_id": "related-trace"}],
+        )
+        unknown = _span("unknown-type", "unknown", 1_210_000)
+        untyped = _span("untyped", "custom", 1_220_000)
+        del untyped["attributes"]["span_type"]
+        scripts = [
+            {
+                "attributes": {
+                    "long_task.script.source_url": "https://example.com/main.js",
+                    "long_task.script.duration": 5,
+                }
+            }
+        ]
+        long_task = _span("long-task", "long_task", 1_600_000, "view-2", end_time=1_800_000, events=scripts)
+        error = _span(
+            "error",
+            "error",
+            1_700_000,
+            "view-2",
+            events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
+        )
+        spans = [start, first, second, old_vital, new_vital, resource, unknown, untyped, long_task, error, end]
+
+        def query_raw(**params):
+            (query,) = params["query_list"]
+            fields = set(query["keep_columns"])
+            conditions = query["conditions"]["field_list"]
+            type_filters = [condition for condition in conditions if condition["field_name"] == "attributes.span_type"]
+            rows = []
+            for span in spans:
+                span_type = span["attributes"].get("span_type")
+                if not any(
+                    (item["op"] == "eq" and span_type in item["value"])
+                    or (item["op"] == "ne" and span_type is not None and span_type not in item["value"])
+                    or (item["op"] == "nexisted" and span_type is None)
+                    for item in type_filters
+                ):
+                    continue
+                row = flatten_dict_data({key: value for key, value in span.items() if key not in {"events", "links"}})
+                for field in {"events", "links"} & span.keys():
+                    row[field] = json.dumps(span[field]) if encode_nested else span[field]
+                rows.append({key: value for key, value in row.items() if key in fields})
+            return {"list": rows}
+
+        execute = mocker.patch(
+            "bkmonitor.data_source.unify_query.query.api.unify_query.query_raw",
+            side_effect=query_raw,
         )
 
         result = _handler().timeline(session_id="session-1")
 
-        assert result["tree"] == [
-            {"span_id": "view-span-1", "children": [{"span_id": "resource-1"}]},
-            {"span_id": "view-span-2", "children": [{"span_id": "resource-2"}]},
+        expected = build_timeline(spans)
+        expected.update(build_timeline_summary(spans, expected["start_time"], expected["end_time"]))
+        assert result == expected
+        records = {record["span_id"]: record for record in result["records"]}
+        assert any(section["key"] == "loading_timing" for section in records["view-span-1"]["sections"])
+        view_sections = {section["key"]: section["data"] for section in records["view-span-2"]["sections"]}
+        assert view_sections["web_vitals"]["ttfb"]["attributes.vital.value"] == 25
+        assert view_sections["loading_timing"]["total_duration"] == 90
+        assert [milestone["field_name"] for milestone in view_sections["loading_timing"]["milestones"]] == [
+            "attributes.timing.dom_complete"
         ]
-        assert {record["span_id"] for record in result["records"]} == {
-            "view-span-1",
-            "view-span-2",
-            "resource-1",
-            "resource-2",
+        assert {"unknown-type", "untyped"} <= records.keys()
+        assert execute.call_count == 3
+        registered_fields = {spec.get_full_field_name() for spec in SpanSpec.fields()}
+        field_sets = []
+        for call in execute.call_args_list:
+            (query,) = call.kwargs["query_list"]
+            fields = query["keep_columns"]
+            assert len(fields) == len(set(fields))
+            assert set(fields) >= {
+                "span_id",
+                "start_time",
+                "end_time",
+                "attributes.span_type",
+                "attributes.view.id",
+                "attributes.session.id",
+                "status.code",
+                "links",
+            }
+            assert set(fields) <= registered_fields
+            assert set(fields).isdisjoint({"attributes", "resource", "status"})
+            field_sets.append(set(fields))
+        lifecycle_fields, event_fields, member_fields = field_sets
+        assert lifecycle_fields >= {
+            "attributes.view.phase",
+            "attributes.view.url",
+            "attributes.session.phase",
+            "attributes.timing.start_time",
+            "attributes.vital.metric",
         }
-        assert result["duration"] == 800
-        execute.assert_called_once()
-        body = execute.call_args.kwargs["query_body"]
-        assert body["query_configs"][0]["filter_dict"] == {"attributes.session.id__eq": ["session-1"]}
-        assert body["limit"] == 10000
-        assert body["order_by"] == ["start_time", "span_id"]
+        assert event_fields >= {"events", "attributes.action.id", "attributes.action.ids", "attributes.error.source"}
+        assert member_fields >= {
+            "attributes.action.id",
+            "attributes.action.ids",
+            "attributes.url.full",
+            "attributes.http.response.status_code",
+        }
+        assert "events" not in lifecycle_fields | member_fields
+        assert not any(
+            field.startswith(("attributes.timing.", "attributes.vital.")) for field in event_fields | member_fields
+        )
 
     def test_query_preserves_scope_filters_and_paging(self, mocker):
         query = _handler().query

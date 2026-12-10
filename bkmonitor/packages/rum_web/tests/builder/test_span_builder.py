@@ -1041,12 +1041,9 @@ class TestViewSpanBuilder:
         assert result["origin_data"] is main
         assert snapshots == before
 
-    @pytest.mark.parametrize("legacy_start", [None, 1, "invalid"])
-    def test_partial_history_uses_first_observed_update(self, legacy_start):
+    def test_partial_history_uses_first_observed_update(self):
         first = _view_snapshot(end_time=REPORT_TIME, **{"view.phase": "update"})
         last = _view_snapshot(end_time=REPORT_TIME + 2500, **{"view.phase": "end"})
-        if legacy_start is not None:
-            last["attributes"]["view.started_at"] = legacy_start
         result = build(last, [first, _vital_span("LCP", 300, end_time=REPORT_TIME - 1000)])
         assert _items(result)["start_time"] == REPORT_TIME
         assert _items(result, "badges") == {"duration": 2500, "is_active": False}
