@@ -121,7 +121,11 @@ class BKFaraGrayMixin:
 
         # 灰度开启
         if grey_to_bkfara:
-            resource = KPI_BKM if serving_config.get(BKFARA_RESOURCE) == KPI_BKM else self.name
+            resource = (
+                settings.BKFARA_AIOPS_STRICT_KPI_RESOURCE
+                if serving_config.get(BKFARA_RESOURCE) == KPI_BKM
+                else self.name
+            )
             # 不同集群走网关分发
             if settings.BKFARA_AIOPS_SERVICE_USE_APIGW:
                 base_url = settings.BKFARA_AIOPS_SERVICE_APIGW_HOST
