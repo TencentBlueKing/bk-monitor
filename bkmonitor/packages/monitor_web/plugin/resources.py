@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import subprocess
-import tarfile
 import time
 from collections import namedtuple
 from distutils.version import StrictVersion
@@ -34,6 +33,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 from rest_framework import serializers
 
+from bkmonitor.utils.archive import ArchiveLimitError, iter_archive_files
 from bkmonitor.utils.common_utils import safe_int
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.serializers import MetricJsonBaseSerializer
@@ -461,13 +461,11 @@ class PluginImportResource(Resource):
 
     def un_tar_gz_file(self, tar_obj):
         # 免解压读取文件内容到内存
-        with tarfile.open(fileobj=tar_obj) as package_file:
-            for member in package_file.getmembers():
-                # 取代 tarfile.extractall 的 filter="data"
-                if not member.isreg():
-                    continue
-                with package_file.extractfile(member) as f:
-                    self.filename_dict[Path(member.name)] = f.read()
+        try:
+            files = {Path(name): contents for name, contents in iter_archive_files(tar_obj)}
+        except ArchiveLimitError as error:
+            raise PluginParseError({"msg": str(error)}) from error
+        self.filename_dict.update(files)
 
     def get_plugin(self):
         meta_yaml_path = ""
