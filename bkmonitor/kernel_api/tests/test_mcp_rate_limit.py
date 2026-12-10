@@ -641,3 +641,57 @@ def test_dry_run_in_middleware_reports_metric_and_allows_request(monkeypatch, fa
     assert native_handler.call_count == 2
     report_metric.assert_called_once()
     assert report_metric.call_args.kwargs["status"] == "rate_limited"
+
+
+def test_blocked_users_enforced_even_under_dry_run(monkeypatch, fake_redis):
+    monkeypatch.setattr(
+        settings,
+        "MCP_RATE_LIMIT_CONFIG",
+        {
+            "enabled": True,
+            "dry_run": True,
+            "window_seconds": 60,
+            "default_tool_limit": 1,
+            "blocked_users": ["abusive_bot"],
+        },
+        raising=False,
+    )
+    req = _make_request("/api/v4/log_search/search_log/", body={"bk_biz_id": 2})
+    resp = rl.check_mcp_rate_limit(req, username="abusive_bot", tool_name="search_logs")
+    assert resp is not None
+    assert resp.status_code == 429
+    assert json.loads(resp.content)["data"]["reason"] == "user_blocked"
+    assert fake_redis.client.eval_calls == []
+
+
+def test_tenant_id_ignores_spoofed_header_in_single_tenant_and_prefers_user_in_multi_tenant(monkeypatch, fake_redis):
+    monkeypatch.setattr(
+        settings,
+        "MCP_RATE_LIMIT_CONFIG",
+        {"enabled": True, "window_seconds": 60, "default_tool_limit": 1, "user_limit": 10},
+        raising=False,
+    )
+
+    # Single-tenant mode: varying HTTP_X_BK_TENANT_ID cannot bypass rate limit.
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", False, raising=False)
+    req_1 = _make_request("/api/v4/log_search/search_log/", body={"bk_biz_id": 2})
+    req_1.META["HTTP_X_BK_TENANT_ID"] = "spoofed_a"
+    req_2 = _make_request("/api/v4/log_search/search_log/", body={"bk_biz_id": 2})
+    req_2.META["HTTP_X_BK_TENANT_ID"] = "spoofed_b"
+    assert rl.check_mcp_rate_limit(req_1, username="alice", tool_name="search_logs") is None
+    resp_2 = rl.check_mcp_rate_limit(req_2, username="alice", tool_name="search_logs")
+    assert resp_2 is not None
+    assert resp_2.status_code == 429
+
+    # Multi-tenant mode: prefers authenticated request.user.tenant_id over spoofed header.
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", True, raising=False)
+    req_mt_1 = _make_request("/api/v4/log_search/search_log/", body={"bk_biz_id": 2})
+    req_mt_1.user = NS(username="bob", tenant_id="tenant_real", is_authenticated=True)
+    req_mt_1.META["HTTP_X_BK_TENANT_ID"] = "spoofed_1"
+    req_mt_2 = _make_request("/api/v4/log_search/search_log/", body={"bk_biz_id": 2})
+    req_mt_2.user = NS(username="bob", tenant_id="tenant_real", is_authenticated=True)
+    req_mt_2.META["HTTP_X_BK_TENANT_ID"] = "spoofed_2"
+    assert rl.check_mcp_rate_limit(req_mt_1, username="bob", tool_name="search_logs") is None
+    resp_mt_2 = rl.check_mcp_rate_limit(req_mt_2, username="bob", tool_name="search_logs")
+    assert resp_mt_2 is not None
+    assert resp_mt_2.status_code == 429

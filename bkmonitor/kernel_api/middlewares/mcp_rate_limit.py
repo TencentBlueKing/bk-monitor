@@ -250,12 +250,12 @@ def evaluate_mcp_rate_limit(
     dry_run = cfg["dry_run"]
     window_seconds = cfg["window_seconds"]
 
-    # Explicit emergency block takes precedence over whitelist and exempt tools.
+    # Explicit emergency block takes precedence over dry_run, whitelist, and exempt tools.
     if normalized_user in cfg["blocked_users"]:
         return RateLimitDecision(
-            allowed=dry_run,
+            allowed=False,
             limited=True,
-            dry_run=dry_run,
+            dry_run=False,
             scope="user_blocked",
             limit=0,
             current=0,
@@ -364,6 +364,16 @@ def build_rate_limit_response(decision: RateLimitDecision, tool_name: str) -> Js
     return response
 
 
+def _resolve_tenant_id(request) -> str:
+    """Resolve authenticated tenant_id without trusting spoofed headers in single-tenant mode."""
+    if not getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
+        return DEFAULT_TENANT_ID
+    user_tenant = getattr(getattr(request, "user", None), "tenant_id", None)
+    if user_tenant:
+        return str(user_tenant)
+    return request.META.get("HTTP_X_BK_TENANT_ID") or DEFAULT_TENANT_ID
+
+
 def check_mcp_rate_limit(
     request,
     *,
@@ -374,11 +384,7 @@ def check_mcp_rate_limit(
     report_metric=None,
 ) -> JsonResponse | None:
     """Entry point invoked by AuthenticationMiddleware._handle_mcp_auth for every MCP call."""
-    tenant_id = (
-        request.META.get("HTTP_X_BK_TENANT_ID")
-        or getattr(getattr(request, "user", None), "tenant_id", None)
-        or DEFAULT_TENANT_ID
-    )
+    tenant_id = _resolve_tenant_id(request)
     effective_username = username or getattr(getattr(request, "user", None), "username", "") or ""
     decision = evaluate_mcp_rate_limit(effective_username, tool_name, tenant_id=tenant_id)
     if not decision.limited:
