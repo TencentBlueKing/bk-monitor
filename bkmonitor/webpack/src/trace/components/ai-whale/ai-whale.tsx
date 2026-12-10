@@ -217,13 +217,20 @@ export default defineComponent({
       emit('visibleChange', value);
     });
 
+    const hide = () => {
+      visible.value = false;
+      // 跨业务诊断结束，恢复页面业务的划词配置；同业务收起时仍保留会话。
+      if (chat.restoreHost() && isEntryEnabled.value) chat.session.init();
+    };
+
     const undock = (token: symbol) => {
       const current = dock.value;
       if (current?.token !== token) return;
       dock.value = null;
       chat.setDockContext(null);
       frame.stopFollow();
-      visible.value = current.previousVisible;
+      if (current.previousVisible) visible.value = true;
+      else hide();
     };
 
     /** 占位节点已不在页面上时退出内嵌，宿主销毁子应用时可能来不及通知 */
@@ -234,6 +241,7 @@ export default defineComponent({
 
     const open = () => {
       releaseStaleDock();
+      if (!visible.value) chat.restoreHost();
       visible.value = true;
       chat.session.init();
     };
@@ -256,8 +264,9 @@ export default defineComponent({
       const current = dock.value;
       if (!current) return;
       dock.value = { ...current, previousVisible: keepVisible };
-      if (current.options.onClose) current.options.onClose();
-      else undock(current.token);
+      current.options.onClose?.();
+      // 告警详情可能下一帧才卸载。此处先释放旧句柄，避免卸载回调覆盖随后打开的浮窗。
+      undock(current.token);
     };
 
     const close = () => {
@@ -265,7 +274,7 @@ export default defineComponent({
       historyVisible.value = false;
       renameVisible.value = false;
       if (dock.value) exitDock(false);
-      else visible.value = false;
+      else hide();
     };
 
     const registerSidebar = (target: AiWhaleSidebarTarget): AiWhaleSidebarHandle => {
@@ -290,13 +299,24 @@ export default defineComponent({
       else open();
     };
 
-    const sendMessage = (content: string) => {
+    // 首页提问、仪表盘指令属于页面业务。窗口里的输入和卡片追问仍属于正在查看的会话。
+    const openForPage = () => {
+      releaseStaleDock();
+      if (chat.restoreHost()) {
+        historyVisible.value = false;
+        renameVisible.value = false;
+        exitDock(true);
+      }
       open();
+    };
+
+    const sendMessage = (content: string) => {
+      openForPage();
       chat.session.sendExternal(content);
     };
 
     const sendShortcut = (shortcut: AIBluekingShortcut) => {
-      open();
+      openForPage();
       chat.session.openShortcut(shortcut);
     };
 
@@ -308,8 +328,8 @@ export default defineComponent({
     const handleSelectionShortcut = (shortcut: Shortcut, text: string) => {
       selectionVisible.value = false;
       if (shortcut.id === CITE_SHORTCUT_ID) {
-        chat.session.cite.value = text;
         open();
+        chat.session.cite.value = text;
         return;
       }
       const target = AI_BLUEKING_SHORTCUTS.find(item => item.id === shortcut.id);

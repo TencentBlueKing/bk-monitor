@@ -31,6 +31,7 @@ import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS } from 'monitor-pc/compo
 import { useI18n } from 'vue-i18n';
 
 import { createAiWhaleChatHelper, createSessionCode, getSessionBizId, normalizeBizId } from './chat-client';
+import { MAX_AUTO_HISTORY_PAGES } from './session-pagination';
 import {
   type ShortcutValues,
   buildShortcutMessage,
@@ -142,6 +143,25 @@ const createChatSession = (
   };
   const sessions = computed(() => session.list.value.filter(item => !item.isTemporary && belongsHere(item.sessionCode)));
   const latestOwned = () => sessions.value.find(item => getSessionBizId(item.sessionCode) === bizId);
+  // 调用方在会话队列中串行恢复，避免历史面板和自动恢复同时翻到同一页。
+  const findLatestOwned = async () => {
+    let latest = latestOwned();
+    for (let added = 0; active && !latest && session.hasMore.value && added < MAX_AUTO_HISTORY_PAGES; added++) {
+      const page = session.page.value;
+      await session.loadMoreSessions();
+      if (session.page.value <= page) break;
+      latest = latestOwned();
+    }
+    return latest;
+  };
+
+  const loadMoreSessions = () => {
+    const page = session.page.value;
+    return enqueue(async () => {
+      if (active && session.hasMore.value && session.page.value === page) await session.loadMoreSessions();
+    }).catch(noop);
+  };
+
   const isLastUserMessage = () => message.list.value.at(-1)?.role === MessageRole.User;
   const isGenerating = computed(() => sending.value || agent.isChatting.value || isLastUserMessage());
   const messageStatus = computed(() => {
@@ -195,7 +215,7 @@ const createChatSession = (
           initPromise = null;
           return;
         }
-        const latest = restoreLatest && latestOwned();
+        const latest = active && restoreLatest && await findLatestOwned();
         if (!active || !latest) return;
         await openSession(latest.sessionCode);
         persistentSessionCode = latest.sessionCode;
@@ -522,8 +542,15 @@ const createChatSession = (
       }
       if (persistentSessionCode === sessionCode) persistentSessionCode = '';
       await session.deleteSession(sessionCode);
-      const next = latestOwned();
-      if (!isCurrent || !next) return;
+      if (!active || !isCurrent) return;
+      let next = latestOwned();
+      if (!next && session.hasMore.value) {
+        // 删除会把后续记录向前移动一位，沿旧页码续拉会漏掉移动到上一页的会话。
+        await session.getSessions();
+        if (!active) return;
+        next = await findLatestOwned();
+      }
+      if (!active || !next) return;
       await openSession(next.sessionCode);
       persistentSessionCode = next.sessionCode;
     }).catch(noop);
@@ -584,7 +611,7 @@ const createChatSession = (
     inputValue,
     isLoadingMoreSessions: session.isLoadingMore,
     loading,
-    loadMoreSessions: () => session.loadMoreSessions()?.catch(noop),
+    loadMoreSessions,
     messages,
     messageStatus,
     newChat,
@@ -613,13 +640,20 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   let lastAlarmId = '';
 
   // 每个业务/告警持有独立的请求器、队列和响应式状态。延迟返回的旧请求无法覆盖新会话。
-  const replaceSession = (bizId: number | null) => {
+  const replaceSession = (bizId: number | null, restoreLatest = false) => {
     scope.stop();
     scope = effectScope(true);
-    active.value = create(bizId, false);
+    active.value = create(bizId, restoreLatest);
     lastAlarmId = '';
   };
   onScopeDispose(() => scope.stop());
+
+  const restoreHost = () => {
+    const hostBizId = normalizeBizId(options.getBizId());
+    if (active.value.bizId === hostBizId) return false;
+    replaceSession(hostBizId, true);
+    return true;
+  };
 
   const selectAlert = ({ alarmId, bizId }: AiWhaleAlertContext) => {
     const id = normalizeBizId(bizId);
@@ -655,6 +689,7 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     },
     ask,
     reset: () => replaceSession(normalizeBizId(options.getBizId())),
+    restoreHost,
     setDockContext,
   };
 };

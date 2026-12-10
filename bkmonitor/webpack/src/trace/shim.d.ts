@@ -62,6 +62,7 @@ declare global {
     cc_biz_id: number | string;
     csrf_cookie_name: string;
     dayjs?: Dayjs;
+    enable_ai_assistant?: boolean | 'false' | 'true';
     enable_apm_profiling: boolean;
     enable_cmdb_level?: boolean;
     enable_create_chat_group?: boolean;

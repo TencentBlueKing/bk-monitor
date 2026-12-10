@@ -26,63 +26,37 @@
 
 import { Action, getModule, Module, Mutation, VuexModule } from 'vuex-module-decorators';
 
-import GlobalConfigMixin from '../../mixins/globalConfig';
+import { getAiWhaleAccessContext, resolveAiWhaleAccess } from 'monitor-common/utils/ai-whale-access';
+
 import store from '../store';
 
-const AI_USER_LIST = 'AI_USER_LIST';
-const AI_BIZ_LIST = 'AI_BIZ_LIST';
+let accessVersion = 0;
 
 // 定义模块
 @Module({ name: 'aiWhale', dynamic: true, namespaced: true, store })
 class AiWhaleStore extends VuexModule {
-  aiBizList: string[] = null; // AI业务列表
-  aiUserList: string[] = null; // AI用户列表
-  enableAiAssistant = false; // 初始化 enableAiAssistant 状态
-  showAIBlueking = false; // AI小鲸聊天框是否可见
+  allowedContext: null | string = null;
+  showAIBlueking = false;
 
-  @Mutation
-  setAiBizList(value: string[]) {
-    this.aiBizList = value;
+  get enableAiAssistant() {
+    return this.allowedContext !== null && this.allowedContext === getAiWhaleAccessContext(store.getters.bizId)?.key;
   }
 
   @Mutation
-  setAiUserList(value: string[]) {
-    this.aiUserList = value;
+  setAllowedContext(key: null | string) {
+    this.allowedContext = key;
   }
 
-  // Mutation: 设置 enableAiAssistant 的值
-  @Mutation
-  setEnableAiAssistant(value: boolean) {
-    this.enableAiAssistant = value;
-  }
-
-  // Action: 异步设置 enableAiAssistant
   @Action
   async setEnableAiAssistantAction() {
-    if (!window.enable_ai_assistant) {
-      this.context.commit('setEnableAiAssistant', false);
-      return;
+    const version = ++accessVersion;
+    const context = getAiWhaleAccessContext(this.context.rootGetters.bizId);
+    this.context.commit('setAllowedContext', null);
+    if (!context) return;
+    const allowed = await resolveAiWhaleAccess(context);
+    if (version === accessVersion && allowed && getAiWhaleAccessContext(this.context.rootGetters.bizId)?.key === context.key) {
+      this.context.commit('setAllowedContext', context.key);
     }
-    // 获取全局配置中的 AI 用户列表
-    const globalConfigModal = new GlobalConfigMixin();
-    const list = this.aiBizList ? this.aiBizList : await globalConfigModal.handleGetGlobalConfig<string[]>(AI_BIZ_LIST);
-    !this.aiBizList && this.context.commit('setAiBizList', list);
-    let userList = [];
-    // 检查当前用户是否在 AI 用户列表中
-    let isEnabled = this.context.rootGetters.bizId && list.some(item => +item === +this.context.rootGetters.bizId);
-    if (!isEnabled) {
-      userList = this.aiUserList
-        ? this.aiUserList
-        : await globalConfigModal.handleGetGlobalConfig<string[]>(AI_USER_LIST);
-      isEnabled = userList.some(user => user === window.username || user === window.user_name);
-      !this.aiUserList && this.context.commit('setAiUserList', userList);
-    }
-    // 如果 务列表和用户列表都为空，则默认开启
-    if (!isEnabled && this.aiBizList?.length < 1 && this.aiUserList?.length < 1) {
-      isEnabled = true;
-    }
-    // 通过 Mutation 设置 enableAiAssistant 的值
-    this.context.commit('setEnableAiAssistant', isEnabled);
   }
 
   @Mutation

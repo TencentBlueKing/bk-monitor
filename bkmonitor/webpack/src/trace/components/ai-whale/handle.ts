@@ -23,43 +23,80 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { getAiWhaleAccessContext, resolveAiWhaleAccess } from 'monitor-common/utils/ai-whale-access';
+
 import type { AiWhaleHandle, AiWhaleInstance } from 'monitor-pc/components/ai-whale/types';
 
 /** 主站提供的小鲸：子应用经 weweb 数据拿到，与主站同页的组件读全局变量 */
 export const getHostAiWhale = () => window.__BK_WEWEB_DATA__?.aiWhale || window.__MONITOR_AI_WHALE__;
 
-/** 跨应用的 Vue2 状态不能被 Vue3 直接追踪。独立详情没有宿主，保留本地按需诊断。 */
+type LocalWhale = { el: HTMLElement; key: string; whale: Promise<AiWhaleInstance | null> };
+let local: LocalWhale | null = null;
+
+const getLocalContext = () => {
+  const context = window.__POWERED_BY_BK_WEWEB__ || window.__BK_WEWEB_DATA__?.enableAiAssistant === false
+    ? null
+    : getAiWhaleAccessContext(window.cc_biz_id || window.bk_biz_id);
+  if (local && (!local.el.isConnected || local.key !== context?.key)) {
+    const previous = local;
+    local = null;
+    previous.whale.then(whale => whale?.unmount());
+    previous.el.remove();
+  }
+  return context;
+};
+
+/** 跨应用开关由宿主通知。独立页先隐藏入口，基本上下文及两份名单均就绪后再显示。 */
 export const subscribeAiWhaleEntryEnabled = (listener: (enabled: boolean) => void) => {
   const host = getHostAiWhale();
   if (host?.subscribeEntryEnabled) return host.subscribeEntryEnabled(listener);
-  const configured = window.__BK_WEWEB_DATA__?.enableAiAssistant;
-  listener(configured !== false && (!window.__POWERED_BY_BK_WEWEB__ || Boolean(host && configured)));
+  if (host || window.__POWERED_BY_BK_WEWEB__) {
+    listener(Boolean(host && window.__BK_WEWEB_DATA__?.enableAiAssistant === true));
+    return;
+  }
+
+  listener(false);
+  const context = getLocalContext();
+  if (!context) return;
+  let subscribed = true;
+  void resolveAiWhaleAccess(context).then(allowed => {
+    if (subscribed && allowed && context.key === getLocalContext()?.key) listener(true);
+  });
+  return () => { subscribed = false; };
 };
 
-let local: null | { el: HTMLElement; whale: Promise<AiWhaleInstance> } = null;
+const getLocalWhale = async (mount: boolean): Promise<AiWhaleInstance | null> => {
+  const context = getLocalContext();
+  if (!context || (!mount && !local) || !(await resolveAiWhaleAccess(context))) return null;
+  if (getLocalContext()?.key !== context.key) return null;
+  if (local) return local.whale;
+  if (!mount) return null;
 
-/** 没有主站小鲸时（独立访问、分享页等）在当前应用内挂载一个 */
-const mountLocalWhale = () => {
-  // 子应用卸载后节点会脱离页面，需要重新挂载
-  if (local?.el.isConnected) return local.whale;
-  local?.whale.then(whale => whale.unmount());
   const el = document.createElement('div');
   document.body.appendChild(el);
-  const whale = import('./mount-ai-whale').then(({ mountAiWhale }) =>
-    mountAiWhale(el, { getBizId: () => window.cc_biz_id || window.bk_biz_id })
-  );
-  local = { el, whale };
+  const whale = import('./mount-ai-whale').then(({ mountAiWhale }) => {
+    if (!el.isConnected || getLocalContext()?.key !== context.key) return null;
+    return mountAiWhale(el, { getBizId: () => context.bizId });
+  }).catch(() => {
+    if (local?.el === el) local = null;
+    el.remove();
+    return null;
+  });
+  local = { el, key: context.key, whale };
   return whale;
 };
 
-export const getAiWhale = (): Promise<AiWhaleHandle> => {
+const availableHost = (host: AiWhaleHandle) =>
+  host.subscribeEntryEnabled || window.__BK_WEWEB_DATA__?.enableAiAssistant === true ? host : null;
+
+export const getAiWhale = (): Promise<AiWhaleHandle | null> => {
   const host = getHostAiWhale();
-  return host ? Promise.resolve(host) : mountLocalWhale();
+  return host ? Promise.resolve(availableHost(host)) : getLocalWhale(true);
 };
 
 /** 已有的小鲸实例；应用内还没挂载时返回 null，不触发挂载 */
-export const getExistingAiWhale = (): null | Promise<AiWhaleHandle> => {
+export const getExistingAiWhale = (): null | Promise<AiWhaleHandle | null> => {
   const host = getHostAiWhale();
-  if (host) return Promise.resolve(host);
-  return local?.el.isConnected ? local.whale : null;
+  if (host) return Promise.resolve(availableHost(host));
+  return local ? getLocalWhale(false) : null;
 };

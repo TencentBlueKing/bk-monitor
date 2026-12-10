@@ -30,6 +30,8 @@ import { Exception, Input, OverflowTitle, PopConfirm } from 'bkui-vue';
 import { Search } from 'bkui-vue/lib/icon';
 import { useI18n } from 'vue-i18n';
 
+import { MAX_AUTO_HISTORY_PAGES } from './session-pagination';
+
 import type { ISession } from '@blueking/chat-helper';
 
 /** 历史面板里的浮层需要盖在小鲸窗口之上 */
@@ -113,9 +115,14 @@ export default defineComponent({
     const panel = shallowRef<HTMLElement>();
     const searchKey = shallowRef('');
     // 历史按用户分页，过滤其他业务后可能不足一屏，此时无法通过滚动加载下一页。
+    let autoPages = 0;
     const fillPanel = () => {
       const el = panel.value;
-      if (el?.clientHeight && el.scrollHeight <= el.clientHeight && props.hasMore && !props.loadingMore) emit('loadMore');
+      if (!el?.clientHeight || el.scrollHeight > el.clientHeight || !props.hasMore || props.loadingMore) return;
+      if (autoPages < MAX_AUTO_HISTORY_PAGES) {
+        autoPages++;
+        emit('loadMore');
+      }
     };
     onMounted(fillPanel);
     watch([() => props.sessions, () => props.hasMore], fillPanel, { flush: 'post' });
@@ -304,6 +311,16 @@ export default defineComponent({
               scene='part'
               type={keyword ? 'search-empty' : 'empty'}
             />
+          )}
+          {this.hasMore && (
+            <button
+              class='ai-whale-history__load-more'
+              disabled={this.loadingMore}
+              type='button'
+              onClick={() => this.$emit('loadMore')}
+            >
+              {this.t('加载更多')}
+            </button>
           )}
         </div>
       </div>

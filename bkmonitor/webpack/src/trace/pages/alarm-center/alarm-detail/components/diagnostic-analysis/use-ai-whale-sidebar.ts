@@ -52,7 +52,7 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
     if (!entryEnabled.value || !toValue(enabled) || !alarmId.value) return;
     const current = version;
     const whale = await getAiWhale();
-    if (current !== version || !entryEnabled.value || !toValue(enabled)) return;
+    if (!whale || current !== version || !entryEnabled.value || !toValue(enabled)) return;
     whale.diagnoseAlert({ alarmId: alarmId.value, bizId: bizId.value });
     if (!registration) register();
   };

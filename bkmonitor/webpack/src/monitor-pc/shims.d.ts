@@ -127,7 +127,7 @@ declare global {
     csrf_token: string;
     default_biz_id: number | string;
     docUrlMap: Record<string, string>;
-    enable_ai_assistant?: boolean;
+    enable_ai_assistant?: boolean | 'false' | 'true';
     enable_aiops: boolean;
     /*
      * 灰度业务是否开启故障事件中心

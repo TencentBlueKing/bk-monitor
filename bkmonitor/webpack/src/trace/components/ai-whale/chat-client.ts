@@ -83,14 +83,20 @@ const omitSessionStatus = (session: unknown) => {
   return rest;
 };
 
-const normalizeResponseData = (method: string, url: string, body: Payload, requestData: unknown) => {
+const normalizeResponseData = (body: Payload, config: IRequestConfig) => {
+  const method = (config.method || 'GET').toUpperCase();
+  const { url = '', data: requestData, params } = config;
   const { data } = body;
   if (url.startsWith(SESSION_URL)) {
     if (method === 'GET' && url === SESSION_URL && Array.isArray(data)) {
+      const count = body._meta?.count ?? data.length;
+      const pageSize = Number(params?.page_size);
+      // 部分服务端只返回总数，页码和每页条数由本次列表请求提供。
+      const numPages = pageSize > 0 ? Math.max(1, Math.ceil(count / pageSize)) : 1;
       return {
-        count: body._meta?.count ?? data.length,
-        num_pages: body._meta?.num_pages ?? 1,
-        page: body._meta?.page ?? 1,
+        count,
+        num_pages: body._meta?.num_pages ?? numPages,
+        page: body._meta?.page ?? Number(params?.page ?? 1),
         results: data.map(omitSessionStatus),
       };
     }
@@ -165,12 +171,7 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
   const handleResponse = (response: IResponse): IResponse => {
     const body = response.data;
     if (!isRecord(body)) return response;
-    const data = normalizeResponseData(
-      (response.config.method || 'GET').toUpperCase(),
-      response.config.url || '',
-      body,
-      response.config.data
-    );
+    const data = normalizeResponseData(body, response.config);
     return data === body.data ? response : { ...response, data: { ...body, data } };
   };
 

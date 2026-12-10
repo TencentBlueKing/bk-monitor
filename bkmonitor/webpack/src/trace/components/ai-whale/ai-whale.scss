@@ -613,6 +613,22 @@
     margin-top: 10px;
   }
 
+  &__load-more {
+    display: block;
+    margin: 4px auto;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: #3a84ff;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+
+    &:disabled {
+      color: #979ba5;
+      cursor: default;
+    }
+  }
+
   &__group-title {
     padding: 0 8px;
     margin-bottom: 4px;

@@ -32,7 +32,7 @@ function deferred() {
 
 function setup(t, initialBiz = 12) {
   const biz = vue.shallowRef(initialBiz);
-  const state = { calls: [], history: [], chats: [], helpers: [], beforeList: null };
+  const state = { calls: [], history: [], chats: [], helpers: [], pages: [], beforeList: null };
   let nonce = 0;
   const ref = vue.shallowRef;
   const sdk = {
@@ -46,13 +46,36 @@ function setup(t, initialBiz = 12) {
         state.calls.push({ url, bizId, data });
         return bizId;
       }
+      // 与 SDK 一致：第一页替换列表，其余页按会话号去重追加。服务端先按用户分页。
+      const pageSize = 20;
+      const readPage = async page => {
+        const bizId = request('session/');
+        state.pages.push(page);
+        await state.beforeList?.(bizId, page);
+        const rows = state.history.slice((page - 1) * pageSize, page * pageSize);
+        session.page.value = page;
+        session.hasMore.value = state.history.length > page * pageSize;
+        return rows;
+      };
       const session = {
-        current: ref(null), list: ref([]), hasMore: ref(false), isLoadingMore: ref(false),
+        current: ref(null), list: ref([]), page: ref(0), hasMore: ref(false), isLoadingMore: ref(false),
         async getSessions() {
-          const bizId = request('session/');
-          await state.beforeList?.(bizId);
-          // The real history endpoint lists sessions by user, including sessions from other spaces.
-          session.list.value = state.history.slice();
+          session.list.value = await readPage(1);
+        },
+        async loadMoreSessions() {
+          if (!session.hasMore.value || session.isLoadingMore.value) return;
+          session.isLoadingMore.value = true;
+          try {
+            const rows = await readPage(session.page.value + 1);
+            const codes = new Set(session.list.value.map(row => row.sessionCode));
+            session.list.value = [...session.list.value, ...rows.filter(row => !codes.has(row.sessionCode))];
+          } finally {
+            session.isLoadingMore.value = false;
+          }
+        },
+        async deleteSession(code) {
+          state.history = state.history.filter(row => row.sessionCode !== code);
+          session.list.value = session.list.value.filter(row => row.sessionCode !== code);
         },
         async createSession(item) {
           request('session/', item, 'POST');
@@ -243,4 +266,182 @@ test('用户清空浮窗诊断草稿后，新的普通问题不会附加原告�
   await chat.session.send('普通问题');
   assert.equal(state.chats.at(-1).content, '普通问题');
   assert.equal(state.chats.at(-1).property?.extra?.context, undefined);
+});
+
+function seedHistory(state, client, bizIds) {
+  const rows = bizIds.map(id => ({ sessionCode: client.createSessionCode(id) }));
+  state.history.push(...rows);
+  return rows;
+}
+
+test('自动恢复跨页查找，找到本业务会话后不再翻页', async t => {
+  const { chat, state, client } = setup(t);
+  const rows = seedHistory(state, client, [...Array(20).fill(-42), 12, ...Array(20).fill(-42)]);
+  await chat.session.init();
+  assert.deepEqual(state.pages, [1, 2]);
+  assert.equal(chat.session.currentSessionCode.value, rows[20].sessionCode);
+});
+
+test('自动恢复最多追加五页，用户可继续加载并手工选择', async t => {
+  const { chat, state, client } = setup(t);
+  const rows = seedHistory(state, client, [...Array(120).fill(-42), 12]);
+  await chat.session.init();
+  assert.deepEqual(state.pages, [1, 2, 3, 4, 5, 6]);
+  assert.equal(chat.session.currentSessionCode.value, '');
+  await chat.session.loadMoreSessions();
+  assert.deepEqual(state.pages, [1, 2, 3, 4, 5, 6, 7]);
+  await chat.session.switchSession(rows[120].sessionCode);
+  assert.equal(chat.session.currentSessionCode.value, rows[120].sessionCode);
+});
+
+test('切换空间时保持空白，不触发跨页恢复', async t => {
+  const { biz, chat, state, client } = setup(t);
+  seedHistory(state, client, [...Array(20).fill(12), -42]);
+  biz.value = -42;
+  chat.reset();
+  await chat.session.init();
+  assert.deepEqual(state.pages, [1]);
+  assert.equal(chat.session.currentSessionCode.value, '');
+});
+
+for (const [candidateIndex, expectedPages] of [[20, [1, 1]], [21, [1, 1, 2]]]) {
+  test('删除当前会话后，从最新分页恢复原第 ' + (candidateIndex + 1) + ' 条会话', async t => {
+    const { chat, state, client } = setup(t);
+    const rows = seedHistory(state, client, [12, ...Array(candidateIndex - 1).fill(-42), 12]);
+    await chat.session.init();
+    await chat.session.deleteSession(rows[0].sessionCode);
+    assert.deepEqual(state.pages, expectedPages);
+    assert.equal(chat.session.currentSessionCode.value, rows[candidateIndex].sessionCode);
+  });
+}
+
+test('恢复过程中业务切换，迟到的分页不会触发后续请求', async t => {
+  const { biz, chat, state, client } = setup(t);
+  seedHistory(state, client, [...Array(40).fill(-42), 12]);
+  const started = deferred();
+  const release = deferred();
+  state.beforeList = (id, page) => {
+    if (id !== 12 || page !== 2) return;
+    started.resolve();
+    return release.promise;
+  };
+  const init = chat.session.init();
+  await started.promise;
+  biz.value = -42;
+  chat.reset();
+  await chat.session.init();
+  release.resolve();
+  await init;
+  assert.deepEqual(state.pages, [1, 2, 1]);
+  assert.equal(chat.session.currentSessionCode.value, '');
+});
+
+const windowComponent = ts.transpileModule(fs.readFileSync(path.join(dir, 'ai-whale.tsx'), 'utf8'), {
+  fileName: 'ai-whale.tsx',
+  compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function setupWindow(t) {
+  const { chat, state, biz } = setup(t);
+  const shortcuts = [];
+  const deps = {
+    vue: { ...vue, provide() {}, onMounted() {}, onBeforeUnmount() {} },
+    'vue-i18n': { useI18n: () => ({ t: text => text }) },
+    '@blueking/ai-whale-cards': { createDefaultServices: () => ({}), createFormatTime() {} },
+    '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi() {} },
+    'monitor-common/utils/timezone': { getTimezone() {} },
+    './use-window-frame': { useWindowFrame: () => ({ follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false) }) },
+    './use-ai-whale-chat': { useAiWhaleChat: () => ({
+      ...chat,
+      get session() {
+        const session = chat.session;
+        return { ...session, openShortcut: () => shortcuts.push(session.bizId) };
+      },
+    }) },
+  };
+  const mod = {};
+  new Function('exports', 'require', 'document', windowComponent)(mod, id => deps[id] || {}, { body: {} });
+  let handle;
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const view = scope.run(() => mod.default.setup({}, { emit() {}, expose(api) { handle = api; } }));
+  return { chat, view, handle, state, biz, shortcuts };
+}
+
+const settleWindow = () => new Promise(resolve => setImmediate(resolve));
+
+test('跨空间浮窗关闭后回到宿主，重新打开并从首页提问不会使用告警空间', async t => {
+  const { chat, view, handle, state } = setupWindow(t);
+  handle.diagnoseAlert({ alarmId: 'x', bizId: -42 });
+  await settleWindow();
+  assert.equal(state.chats.at(-1).bizId, -42);
+  handle.close();
+  assert.equal(view.visible.value, false);
+  assert.equal(chat.session.bizId, 12);
+  handle.open();
+  handle.sendMessage('首页提问');
+  await settleWindow();
+  assert.equal(state.chats.at(-1).bizId, 12);
+  assert.equal(state.chats.at(-1).property, undefined);
+});
+
+test('离开停靠仍可见时保留跨空间诊断和流，最终关闭后恢复宿主', async t => {
+  const { chat, view, handle, state } = setupWindow(t);
+  handle.diagnoseAlert({ alarmId: 'x', bizId: -42 });
+  await settleWindow();
+  const original = chat.session;
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  handle.dock({ alarmId: 'x', bizId: -42, el: { isConnected: true } });
+  view.switchMode('fullScreen');
+  assert.equal(view.visible.value, true);
+  assert.equal(chat.session, original);
+  assert.equal(stream.value, true);
+  handle.close();
+  assert.equal(stream.value, false);
+  assert.equal(chat.session.bizId, 12);
+});
+
+test('隐藏状态直接停靠再卸载时恢复实时宿主业务，过期解除停靠不影响新面板', async t => {
+  const { chat, view, handle, biz } = setupWindow(t);
+  const target = { alarmId: 'a', bizId: -42, el: { isConnected: true } };
+  const first = handle.dock(target);
+  const current = handle.dock({ ...target, alarmId: 'b' });
+  first.undock();
+  assert.equal(chat.session.bizId, -42);
+  assert.equal(view.visible.value, true);
+  biz.value = 15;
+  current.undock();
+  assert.equal(view.visible.value, false);
+  assert.equal(chat.session.bizId, 15);
+});
+
+test('外部页面消息和快捷指令从跨空间诊断主动切回宿主，迟到的侧栏卸载不关闭新浮窗', async t => {
+  const { chat, view, handle, state, shortcuts } = setupWindow(t);
+  const alert = { alarmId: 'x', bizId: -42 };
+  let closeRequests = 0;
+  const dock = handle.dock({ ...alert, el: { isConnected: true }, onClose: () => { closeRequests++; } });
+  handle.sendMessage('页面提问');
+  await settleWindow();
+  assert.equal(closeRequests, 1);
+  assert.equal(state.chats.at(-1).bizId, 12);
+  assert.equal(state.chats.at(-1).property, undefined);
+  dock.undock();
+  assert.equal(view.visible.value, true);
+  handle.diagnoseAlert(alert);
+  await settleWindow();
+  assert.equal(chat.session.bizId, -42);
+  handle.sendShortcut({ id: 'page-shortcut' });
+  assert.deepEqual(shortcuts, [12]);
+});
+
+test('关闭停靠后立即诊断另一业务，旧详情稍后卸载时不能隐藏新窗口', async t => {
+  const { chat, view, handle } = setupWindow(t);
+  const old = handle.dock({ alarmId: 'a', bizId: -42, el: { isConnected: true }, onClose() {} });
+  handle.close();
+  handle.diagnoseAlert({ alarmId: 'b', bizId: 8 });
+  old.undock();
+  await settleWindow();
+  assert.equal(view.visible.value, true);
+  assert.equal(chat.session.bizId, 8);
 });

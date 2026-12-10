@@ -49,3 +49,19 @@ test('列表、删会话、写消息和流式回答都使用相同的整数业�
     assert.deepEqual(request.params, { bk_biz_id: -42, page: 2 });
   }
 });
+
+test('按用户分页的历史列表兼容完整元数据、仅总数和旧版数组', () => {
+  const { interceptors } = client.createAiWhaleChatHelper({ getBizId: () => 10 });
+  const read = (meta, params = { page: 2, page_size: 20 }) => {
+    const response = interceptors.response({
+      config: { method: 'GET', url: 'session/', params },
+      data: { data: [{ session_code: 'example' }], _meta: meta },
+    });
+    const { page, num_pages, count } = response.data.data;
+    return [page, num_pages, count];
+  };
+  assert.deepEqual(read({ count: 45 }), [2, 3, 45]);
+  assert.deepEqual(read({ count: 0 }, { page: 1, page_size: 20 }), [1, 1, 0]);
+  assert.deepEqual(read({ count: 45, num_pages: 5, page: 3 }), [3, 5, 45]);
+  assert.deepEqual(read(undefined, {}), [1, 1, 1]);
+});
