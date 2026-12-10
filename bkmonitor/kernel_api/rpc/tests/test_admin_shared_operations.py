@@ -93,12 +93,10 @@ def test_default_internal_rpc_and_cli_admin_whitelists():
         "bk_monitorv3",
         "bk_bkmonitorv3",
         "bkmonitorv3",
-        "bk_log_search",
-        "log-search-4",
     }
     assert expected <= default_config.KERNEL_RPC_ADMIN_APP_CODES
     assert expected <= default_config.BKM_CLI_ADMIN_APP_CODES
-    for excluded in ("bk_bklog", "bkm-cli", "bklog-cli"):
+    for excluded in ("bk_bklog", "bk_log_search", "log-search-4", "bkm-cli", "bklog-cli"):
         assert excluded not in default_config.KERNEL_RPC_ADMIN_APP_CODES
         assert excluded not in default_config.BKM_CLI_ADMIN_APP_CODES
     assert "bkm-cli" in default_config.BKM_CLI_READ_APP_CODES
