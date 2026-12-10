@@ -409,9 +409,17 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
         datasource_types[data_source["type"]] = record
         datasource_uids[data_source["uid"]] = record
 
-    # 获取数据源映射，并检查uid是否存在
+    # 获取数据源映射，并检查形状及 uid 是否存在
     datasource_mapping = dashboards.pop("datasources.yaml", {})
-    for uid in datasource_mapping.values():
+    if datasource_mapping is None:
+        datasource_mapping = {}
+    if not isinstance(datasource_mapping, dict):
+        errors["grafana/datasources.yaml"] = "datasources.yaml must be an object"
+        return errors
+    for name, uid in datasource_mapping.items():
+        if not isinstance(name, str) or not isinstance(uid, str):
+            errors["grafana/datasources.yaml"] = "datasources.yaml must map datasource names to string uids"
+            return errors
         if uid not in datasource_uids:
             errors["grafana/datasources.yaml"] = f"datasource({uid}) is not exist"
             return errors
@@ -433,34 +441,52 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
             folder_id = folder_names_to_ids[folder]
         else:
             result = api.grafana.create_folder(org_id=org_id, title=folder)
-            if not isinstance(result, dict) or not result.get("result"):
+            if (
+                not isinstance(result, dict)
+                or not result.get("result")
+                or not isinstance(result.get("data"), dict)
+                or "id" not in result["data"]
+            ):
                 message = result.get("message", "unknown error") if isinstance(result, dict) else str(result)
                 errors[full_path] = f"create folder({folder}) failed: {message}"
                 continue
             folder_id = result["data"]["id"]
             folder_names_to_ids[folder] = folder_id
 
+        raw_inputs = dashboard.get("__inputs", [])
+        if raw_inputs is None:
+            raw_inputs = []
+        if not isinstance(raw_inputs, list):
+            errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs must be a list"
+            continue
+
         inputs = []
         input_error = ""
-        for input_field in dashboard.get("__inputs", []):
-            if input_field["type"] != "datasource":
-                input_error = (
-                    f"dashboard({dashboard.get('title', orig_path)}) input type({input_field['type']}) is unknown"
-                )
+        for input_field in raw_inputs:
+            if not isinstance(input_field, dict):
+                input_error = f"dashboard({dashboard.get('title', orig_path)}) __inputs item must be an object"
+                break
+            input_type = input_field.get("type")
+            input_name = input_field.get("name")
+            plugin_id = input_field.get("pluginId")
+            if input_type != "datasource":
+                input_error = f"dashboard({dashboard.get('title', orig_path)}) input type({input_type}) is unknown"
+                break
+            if not isinstance(input_name, str) or not input_name:
+                input_error = f"dashboard({dashboard.get('title', orig_path)}) input name is required"
                 break
 
-            uid = datasource_mapping.get(input_field["name"])
+            uid = datasource_mapping.get(input_name)
             if uid:
                 datasource = datasource_uids[uid]
             else:
-                if input_field["pluginId"] not in datasource_types:
+                if not isinstance(plugin_id, str) or plugin_id not in datasource_types:
                     input_error = (
-                        f"dashboard({dashboard.get('title', orig_path)}) "
-                        f"input datasource({input_field['pluginId']}) is unknown"
+                        f"dashboard({dashboard.get('title', orig_path)}) input datasource({plugin_id}) is unknown"
                     )
                     break
-                datasource = datasource_types[input_field["pluginId"]]
-            inputs.append({"name": input_field["name"], **datasource})
+                datasource = datasource_types[plugin_id]
+            inputs.append({"name": input_name, **datasource})
 
         if input_error:
             errors[full_path] = input_error
@@ -820,14 +846,21 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
 
     # 保存
     saved_assign_group_ids = set()
+    assign_save_errors: dict[str, str] = {}
     for record in assign_group_records:
         if not isinstance(record["obj"], BatchSaveAssignRulesSlz):
             continue
-        data = record["obj"].save(record["obj"].validated_data)
+        try:
+            data = record["obj"].save(record["obj"].validated_data)
+        except ValidationError as exc:
+            assign_save_errors[record["path"]] = str(exc)
+            continue
         AlertAssignGroup.objects.filter(bk_biz_id=bk_biz_id, id=data["assign_group_id"]).update(
             app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
         )
         saved_assign_group_ids.add(data["assign_group_id"])
+    if assign_save_errors:
+        return assign_save_errors
 
     if recording_import is not None:
         space, records = recording_import

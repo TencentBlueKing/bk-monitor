@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 from django.conf import settings
+from iam.exceptions import AuthAPIError
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from bk_dataview.models import Dashboard
@@ -26,11 +28,14 @@ from bkmonitor.utils.request import get_request
 from bkmonitor.utils.tenant import is_biz_in_tenant
 from core.errors.iam import PermissionDeniedError
 from iam_engine.exceptions import PermissionDenied as IAMFrameworkPermissionDenied
+from iam_engine.exceptions import ProviderError
 from monitor_web.as_code.resources import ExportConfigResource, ImportConfigResource
 from monitor_web.grafana.permissions import DashboardPermission
 from monitor_web.grafana.utils import get_org_id
 
 logger = logging.getLogger(__name__)
+
+_STRICT_INT_RE = re.compile(r"^-?[0-9]+$")
 
 SUPPORTED_IMPORT_PREFIXES = (
     "rule/",
@@ -43,8 +48,22 @@ SUPPORTED_IMPORT_PREFIXES = (
 )
 
 
+def _has_dependency_error_in_chain(exc: BaseException | None) -> bool:
+    """检查异常链（__cause__ / __context__）中是否包含 IAM 后端依赖故障。"""
+    visited: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in visited:
+        visited.add(id(current))
+        if isinstance(current, ProviderError | AuthAPIError):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def _is_permission_denied_error(exc: Exception) -> bool:
-    """区分常规权限拒绝（DRF / 监控 IAM / IAM 框架拒绝）与参数或依赖故障。"""
+    """区分常规权限拒绝（DRF / 监控 IAM / IAM 框架拒绝）与被包装的 IAM 依赖故障。"""
+    if _has_dependency_error_in_chain(exc):
+        return False
     return isinstance(exc, PermissionDenied | PermissionDeniedError | IAMFrameworkPermissionDenied)
 
 
@@ -80,7 +99,7 @@ def _audit_user_as_code(
 
 
 def _parse_strict_biz_id(value: Any) -> int:
-    """严格解析业务 ID，拒绝 bool、浮点或非法字符串。"""
+    """严格解析业务 ID，拒绝 bool、浮点、非 ASCII 数字或非法字符串。"""
     if isinstance(value, bool):
         raise ValidationError({"bk_biz_id": "A valid integer is required."})
     if isinstance(value, int):
@@ -89,8 +108,11 @@ def _parse_strict_biz_id(value: Any) -> int:
         return value
     if isinstance(value, str):
         text = value.strip()
-        if text and (text.isdigit() or (text.startswith("-") and text[1:].isdigit())):
-            parsed = int(text)
+        if _STRICT_INT_RE.fullmatch(text):
+            try:
+                parsed = int(text)
+            except ValueError as exc:
+                raise ValidationError({"bk_biz_id": "A valid integer is required."}) from exc
             if parsed == 0:
                 raise ValidationError({"bk_biz_id": "bk_biz_id must not be 0."})
             return parsed

@@ -373,23 +373,57 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
         group_id = attrs.get("assign_group_id")
         if group_id and not AlertAssignGroup.objects.filter(id=group_id, bk_biz_id=attrs["bk_biz_id"]).exists():
             raise ValidationError(detail="Assign group does not exist in target business")
+        requested_rule_ids = {rule["id"] for rule in attrs.get("rules", []) if rule.get("id")}
+        if requested_rule_ids:
+            if not group_id:
+                raise ValidationError(detail="Assign rule id is not allowed when creating a new assign group")
+            matched_rule_ids = set(
+                AlertAssignRule.objects.filter(
+                    assign_group_id=group_id, bk_biz_id=attrs["bk_biz_id"], id__in=requested_rule_ids
+                ).values_list("id", flat=True)
+            )
+            missing_rule_ids = sorted(requested_rule_ids - matched_rule_ids)
+            if missing_rule_ids:
+                raise ValidationError(
+                    detail=f"Assign rule(s) {missing_rule_ids} do not exist in target assign group({group_id})"
+                )
         # 保留哪些字段由客户端显式提交，写入时用最新的规则配置再次合并。
         super().validate(attrs)
         return attrs
 
     @staticmethod
     def save_rules(group, rules):
+        normalized_rules = BatchAssignRulesSlz.normalize_rules(rules, group.id, bk_biz_id=group.bk_biz_id, lock=True)
+        requested_rule_ids = {rule["id"] for rule in normalized_rules if rule.get("id")}
+        if requested_rule_ids:
+            matched_rule_ids = set(
+                AlertAssignRule.objects.filter(
+                    assign_group_id=group.id, bk_biz_id=group.bk_biz_id, id__in=requested_rule_ids
+                )
+                .select_for_update()
+                .values_list("id", flat=True)
+            )
+            missing_rule_ids = sorted(requested_rule_ids - matched_rule_ids)
+            if missing_rule_ids:
+                raise ValidationError(
+                    detail=f"Assign rule(s) {missing_rule_ids} do not exist in target assign group({group.id})"
+                )
+
         new_rules = []
         existed_rules = []
-        for rule in BatchAssignRulesSlz.normalize_rules(rules, group.id, bk_biz_id=group.bk_biz_id, lock=True):
+        for rule in normalized_rules:
             rule_id = rule.pop("id", None)
             rule["assign_group_id"] = group.id
             rule["bk_biz_id"] = group.bk_biz_id
             if rule_id:
+                updated = AlertAssignRule.objects.filter(
+                    id=rule_id, assign_group_id=group.id, bk_biz_id=group.bk_biz_id
+                ).update(**rule)
+                if not updated:
+                    raise ValidationError(
+                        detail=f"Assign rule({rule_id}) does not exist in target assign group({group.id})"
+                    )
                 existed_rules.append(rule_id)
-                AlertAssignRule.objects.filter(id=rule_id, assign_group_id=group.id, bk_biz_id=group.bk_biz_id).update(
-                    **rule
-                )
                 continue
             new_rules.append(AlertAssignRule(**rule))
         group_rules = AlertAssignRule.objects.filter(assign_group_id=group.id, bk_biz_id=group.bk_biz_id)
