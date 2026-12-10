@@ -360,8 +360,46 @@ class TestQuixClusteringHandlerDisable(TestCase):
 
         runtime = LogClusteringRuntime.objects.get(pk=self.runtime.pk)
         self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.ENABLING.value)
-        self.assertEqual((runtime.bkfara_task_id, runtime.active_config), ("", {}))
+        self.assertEqual(runtime.bkfara_task_id, "old-task")
+        self.assertEqual(runtime.active_config, {})
+        operation = LogClusteringOperation.objects.get(operation_id=result["operation_id"])
+        self.assertEqual(operation.operation_type, ClusteringOperationTypeEnum.ENABLE.value)
         mock_delay.assert_called_once_with(result["operation_id"])
+
+    def test_stopped_without_task_starts_new_enable(self, mock_delay):
+        LogClusteringRuntime.objects.filter(pk=self.runtime.pk).update(
+            phase=ClusteringRuntimePhaseEnum.STOPPED.value, sink={}, bkfara_task_id=""
+        )
+        collector_config = Mock(
+            collector_config_id=10,
+            collector_config_name_en="demo",
+            bk_biz_id=2,
+            table_id="2_bklog.demo",
+            bk_data_id=1,
+            storage_cluster_type="elasticsearch",
+        )
+        collector_config.get_etl_config.return_value = {"fields": []}
+        with (
+            patch("apps.log_clustering.handlers.quix.handler.get_quix_config", Mock(return_value=QUIX_CONFIG)),
+            patch(
+                "apps.log_clustering.handlers.quix.handler.CollectorConfig.objects.get",
+                Mock(return_value=collector_config),
+            ),
+            patch("apps.log_clustering.handlers.quix.handler.Space.get_tenant_id", Mock(return_value="system")),
+            patch(
+                "apps.log_clustering.handlers.quix.handler.RegexTemplateHandler.list_templates",
+                Mock(return_value=[{"id": 1, "predefined_varibles": "W10="}]),
+            ),
+        ):
+            result = QuixClusteringHandler(self.index_set).enable({"clustering_fields": "log"})
+
+        runtime = LogClusteringRuntime.objects.get(pk=self.runtime.pk)
+        self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.ENABLING.value)
+        self.assertEqual(runtime.bkfara_task_id, "")
+        self.assertEqual(
+            LogClusteringOperation.objects.get(operation_id=result["operation_id"]).operation_type,
+            ClusteringOperationTypeEnum.ENABLE.value,
+        )
 
     def test_bound_stopped_clustering_restarts_existing_task(self, mock_delay):
         LogClusteringRuntime.objects.filter(pk=self.runtime.pk).update(

@@ -60,8 +60,9 @@ BUSINESS_UPDATE_FIELDS = (
     "regex_template_id",
 )
 
-# 只用于尚未绑定聚类 Sink、或已经丢失 BKFara 任务的停用记录。
-# 任务和 Sink 都还在时，再次接入走 reopen，重开原任务，不在这里清空。
+# 停用后再次接入时重置绑定和页面配置。BKFara 按 index_id 只保留一个任务，
+# 任务号还在时不能清空，否则对同一个索引集新建任务会返回 409。
+# 任务和 Sink 都还在时，再次接入走 reopen，不经过这里。
 REACCESS_RESET_FIELDS = {
     "bkfara_task_id": "",
     "generation": None,
@@ -139,6 +140,9 @@ class QuixClusteringHandler:
             "phase": ClusteringRuntimePhaseEnum.ENABLING.value,
             "pending_config": clustering_config,
         }
+        reset_fields = dict(REACCESS_RESET_FIELDS)
+        if runtime and runtime.bkfara_task_id:
+            reset_fields.pop("bkfara_task_id")
         # 业务配置与可调度操作一起提交，保存失败时不能由定时恢复任务继续开启。
         with transaction.atomic():
             _runtime, operation = LogClusteringRuntime.start_operation(
@@ -154,7 +158,7 @@ class QuixClusteringHandler:
                     **enable_fields,
                 },
                 allowed_phases=(ClusteringRuntimePhaseEnum.STOPPED.value,) if runtime else None,
-                updates={**enable_fields, **REACCESS_RESET_FIELDS} if runtime else None,
+                updates={**enable_fields, **reset_fields} if runtime else None,
             )
             business_config = self._save_business_config(
                 collector_config, params, clustering_fields, filter_rules, reaccess=runtime is not None
