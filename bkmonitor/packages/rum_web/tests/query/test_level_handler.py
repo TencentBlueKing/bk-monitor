@@ -483,6 +483,9 @@ class TestSpanRecordDetail:
             ],
         )
         assert result["origin_data"] is span
-        assert result["overview"]["badges"] == [{"field_name": "display.view.duration", "value": 300}]
+        assert result["overview"]["badges"] == [
+            {"field_name": "duration", "value": 300000},
+            {"field_name": "is_active", "value": False},
+        ]
         vitals = next(section for section in result["sections"] if section["key"] == "web_vitals")["data"]
         assert vitals["lcp"]["attributes.vital.value"] == 2840

@@ -16,12 +16,11 @@ from typing import Any
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import RumSpanType
 
+from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, session_time_range
 from rum_web.handlers.builder.span import build as build_span
-from rum_web.handlers.builder.span.session import session_time_range
 from rum_web.handlers.builder.utils import get_action_ids, get_safe_number, view_snapshot_key, view_start_time
 
 
-MAX_DURATION_US = 4 * 60 * 60 * 1_000_000
 ACTION_MEMBER_TYPES = (RumSpanType.RESOURCE.value, RumSpanType.ERROR.value, RumSpanType.LONG_TASK.value)
 
 
@@ -31,16 +30,15 @@ def summary(
     end_time: int | float | None,
 ) -> dict[str, Any]:
     """规范会话或 View 的时间范围，再计算时长和状态。"""
-    start: int | float = start_time if start_time is not None else min(span["start_time"] for span in spans)
-    end: int | float = end_time if end_time is not None else max(span["end_time"] for span in spans)
-    status: str
-    if end_time is not None:
-        status = "ended"
-    elif time.time() * 1_000_000 - start >= MAX_DURATION_US:
-        status = "expired"
-    else:
-        status = "active"
-    return {"start_time": start / 1000, "end_time": end / 1000, "duration": (end - start) / 1000, "status": status}
+    lifecycle: Lifecycle = resolve_lifecycle(spans, start_time, end_time, now=time.time())
+    if lifecycle.start_time is None or lifecycle.end_time is None or lifecycle.duration is None:
+        return {"start_time": None, "end_time": None, "duration": None, "status": lifecycle.status}
+    return {
+        "start_time": lifecycle.start_time / 1000,
+        "end_time": lifecycle.end_time / 1000,
+        "duration": lifecycle.duration / 1000,
+        "status": lifecycle.status,
+    }
 
 
 @dataclass

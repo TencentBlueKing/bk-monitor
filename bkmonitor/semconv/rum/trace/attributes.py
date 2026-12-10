@@ -13,6 +13,7 @@ from semconv.rum.attributes import (
     blank_screen_attributes,
     browser_attributes,
     common_attributes,
+    csp_attributes,
     error_attributes,
     http_attributes,
     longtask_attributes,
@@ -22,6 +23,7 @@ from semconv.rum.attributes import (
     timing_attributes,
     view_attributes,
     vital_attributes,
+    websocket_attributes,
 )
 from semconv.rum.field import FieldSpec
 
@@ -155,9 +157,31 @@ class Attributes(FieldSpec):
     VITAL_CLS_TARGET_SELECTOR = vital_attributes.VITAL_CLS_TARGET_SELECTOR
 
     # ── blank_screen ────────────────────────────────────────────────────────
+    BLANK_SCREEN_PHASE = blank_screen_attributes.BLANK_SCREEN_PHASE
     BLANK_SCREEN_REASON = blank_screen_attributes.BLANK_SCREEN_REASON
     BLANK_SCREEN_EMPTY_RATIO = blank_screen_attributes.BLANK_SCREEN_EMPTY_RATIO
     BLANK_SCREEN_EMPTY_SAMPLE_COUNT = blank_screen_attributes.BLANK_SCREEN_EMPTY_SAMPLE_COUNT
+    BLANK_SCREEN_VALID_SAMPLE_COUNT = blank_screen_attributes.BLANK_SCREEN_VALID_SAMPLE_COUNT
+    BLANK_SCREEN_ID = blank_screen_attributes.BLANK_SCREEN_ID
+
+    # ── csp ─────────────────────────────────────────────────────────────────
+    CSP_EFFECTIVE_DIRECTIVE = csp_attributes.CSP_EFFECTIVE_DIRECTIVE
+    CSP_BLOCKED_URI = csp_attributes.CSP_BLOCKED_URI
+    CSP_DISPOSITION = csp_attributes.CSP_DISPOSITION
+    CSP_VIOLATED_DIRECTIVE = csp_attributes.CSP_VIOLATED_DIRECTIVE
+    CSP_SOURCE_FILE = csp_attributes.CSP_SOURCE_FILE
+    CSP_LINE_NUMBER = csp_attributes.CSP_LINE_NUMBER
+    CSP_COLUMN_NUMBER = csp_attributes.CSP_COLUMN_NUMBER
+    CSP_STATUS_CODE = csp_attributes.CSP_STATUS_CODE
+    CSP_ORIGINAL_POLICY = csp_attributes.CSP_ORIGINAL_POLICY
+
+    # ── websocket ───────────────────────────────────────────────────────────
+    WEBSOCKET_PHASE = websocket_attributes.WEBSOCKET_PHASE
+    WEBSOCKET_CONNECTION_ID = websocket_attributes.WEBSOCKET_CONNECTION_ID
+    WEBSOCKET_ERROR_PHASE = websocket_attributes.WEBSOCKET_ERROR_PHASE
+    WEBSOCKET_CLOSE_CODE = websocket_attributes.WEBSOCKET_CLOSE_CODE
+    WEBSOCKET_CLOSE_WAS_CLEAN = websocket_attributes.WEBSOCKET_CLOSE_WAS_CLEAN
+    WEBSOCKET_CLOSE_REASON = websocket_attributes.WEBSOCKET_CLOSE_REASON
 
     # ── long_task ───────────────────────────────────────────────────────────
     LONG_TASK_ENTRY_TYPE = longtask_attributes.LONG_TASK_ENTRY_TYPE

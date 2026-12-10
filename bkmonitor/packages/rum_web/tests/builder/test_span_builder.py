@@ -125,18 +125,25 @@ class TestSpanBuilderDispatch:
     @pytest.mark.parametrize(
         "span_type,display,sections",
         [
-            ("resource", "Resource", ["key_info", "resource_info"]),
-            ("action", "Action", ["key_info"]),
-            ("long_task", "Long Task", ["key_info"]),
-            ("error", "Error", ["key_info"]),
+            ("resource", "Resource", ["key_info_list", "key_info", "resource_info"]),
+            ("action", "Action", ["key_info_list", "key_info"]),
+            ("long_task", "Long Task", ["key_info_list", "key_info"]),
+            ("error", "Error", ["key_info_list", "key_info"]),
             ("vital", "Web Vital", ["vital_rating"]),
-            ("view", "View", ["key_info", "web_vitals"]),
-            ("websocket", "WebSocket", []),
+            ("view", "View", ["key_info_list", "key_info", "web_vitals"]),
+            ("websocket", "WebSocket", ["key_info_list"]),
             ("unknown", "unknown", []),
         ],
     )
     def test_dispatch_and_common_overview(self, span_type, display, sections):
-        span = _span(span_type)
+        span = _span(
+            span_type,
+            resource={
+                "deployment": {"environment": {"name": "prod"}},
+                "service": {"name": "bk-service", "version": "1.2.0"},
+                "user_agent": {"name": "Edge", "version": "120", "os": {"name": "Windows"}},
+            },
+        )
         before = deepcopy(span)
         result = build(span)
         items = _items(result)
@@ -145,8 +152,10 @@ class TestSpanBuilderDispatch:
         assert span == before
         assert items["display.span_type"] == display
         assert items["app_name"] == "test-app"
-        assert items["attributes.session.id"] == "sess-001"
-        assert items["attributes.view.id"] == "view-001"
+        assert items["display.service"] == "bk-service@1.2.0"
+        assert items["display.terminal"] == "Edge 120 · Windows"
+        assert "attributes.session.id" not in items
+        assert "attributes.view.id" not in items
         assert items["attributes.user.id"] == "user-001"
         assert items["resource.deployment.environment.name"] == "prod"
         assert [section["key"] for section in result["sections"]] == sections
@@ -179,6 +188,22 @@ class TestSpanBuilderDispatch:
         assert _items(result)["attributes.view.previous_url_template"] == "/product/:id/"
         fields = [item["field_name"] for item in result["overview"]["items"]]
         assert fields[fields.index("attributes.view.url_template") + 1] == "attributes.view.previous_url_template"
+
+    @pytest.mark.parametrize(
+        "resource,expected_service,expected_terminal",
+        [
+            ({}, None, None),
+            ({"service": {"name": "web-app"}}, "web-app", None),
+            ({"service": {"version": "2.0.0"}}, "2.0.0", None),
+            ({"user_agent": {"name": "Chrome"}}, None, "Chrome --"),
+            ({"user_agent": {"os": {"name": "macOS"}}}, None, "macOS"),
+            ({"user_agent": {"name": "Chrome", "version": "130", "os": {"name": "macOS"}}}, None, "Chrome 130 · macOS"),
+        ],
+    )
+    def test_service_and_terminal_display_items(self, resource, expected_service, expected_terminal):
+        items = _items(build(_span("action", resource=resource)))
+        assert items["display.service"] == expected_service
+        assert items["display.terminal"] == expected_terminal
 
 
 class TestResourceSpanBuilder:
@@ -254,13 +279,33 @@ class TestResourceSpanBuilder:
         badges = _items(result, "badges")
         if http_status_code is None:
             assert "attributes.http.response.status_code" not in badges
+            assert [item["field_name"] for item in result["overview"]["badges"]] == [
+                "attributes.http.request.method",
+                "attributes.resource.type",
+                "elapsed_time",
+            ]
         else:
             assert badges["attributes.http.response.status_code"] == http_status_code
+            assert [item["field_name"] for item in result["overview"]["badges"]] == [
+                "attributes.http.request.method",
+                "attributes.http.response.status_code",
+                "attributes.resource.type",
+                "elapsed_time",
+            ]
+        assert _section(result, "key_info_list")["items"] == [
+            {"field_name": "attributes.url.full", "value": attrs["url.full"]},
+            {"field_name": "attributes.url.template", "value": attrs["url.template"]},
+            {"field_name": "attributes.server.address", "value": attrs["server.address"]},
+        ]
         assert result["origin_data"]["attributes"]["outcome.type"] == attrs["outcome.type"]
 
     def test_others_loading_timing_has_resource_info(self):
         span = _resource_span("img")
         result = build(span, [])
+        assert _section(result, "key_info_list")["items"] == [
+            {"field_name": "attributes.url.full", "value": "https://example.com/api/orders"},
+            {"field_name": "attributes.url.template", "value": "/api/orders"},
+        ]
         resource_info = _section(result, "resource_info")
         assert resource_info is not None
         fields = {item["field_name"] for item in resource_info["items"]}
@@ -437,9 +482,30 @@ class TestResourceLoadingTiming:
         assert _phases(data)[-1] == ("download", 80, 20)
 
     def test_network_phases(self):
-        data = _timing(_timing_span(NETWORK_TIMING))
+        data = _timing(
+            _timing_span(
+                NETWORK_TIMING,
+                **{
+                    "resource.initiator_type": "script",
+                    "resource.delivery_type": "cache",
+                    "resource.protocol": "h2",
+                    "resource.render_blocking_status": "blocking",
+                    "resource.encoded_body_size": 320,
+                },
+            )
+        )
         assert data["unit"] == "ms"
         assert data["total_duration"] == 100
+        assert "phases" not in data
+        assert data["resource_transfer"] == [
+            {"field_name": "attributes.resource.initiator_type", "value": "script"},
+            {"field_name": "attributes.resource.delivery_type", "value": "cache"},
+            {"field_name": "attributes.resource.protocol", "value": "h2"},
+            {"field_name": "attributes.resource.render_blocking_status", "value": "blocking"},
+            {"field_name": "attributes.resource.transfer_size", "value": 300},
+            {"field_name": "attributes.resource.encoded_body_size", "value": 320},
+            {"field_name": "attributes.resource.size", "value": 1000},
+        ]
         scheduling, request_response = data["groups"]
         assert (scheduling["alias"], request_response["alias"]) == ("资源调度", "Request / Response")
         assert [item["key"] for item in request_response["phases"]] == [
@@ -459,14 +525,13 @@ class TestResourceLoadingTiming:
             ("download", 80, 20),
         ]
         phases = _phase_rows(data)
-        assert data["phases"] == phases
         assert all(item["alias"] for item in phases)
         _assert_hover(phases[1]["hover"])
         _assert_no_calculation_fields(data)
 
     def test_groups_preserve_phase_order(self, monkeypatch):
         span = _timing_span(NETWORK_TIMING)
-        original_phases = _timing(span)["phases"]
+        original_phases = _phase_rows(_timing(span))
         phases = {item["key"]: item for item in original_phases}
         monkeypatch.setattr(
             LoadingTimingSection,
@@ -475,7 +540,7 @@ class TestResourceLoadingTiming:
         )
 
         data = _timing(span)
-        assert data["phases"] == original_phases
+        assert "phases" not in data
         assert _phase_rows(data) == original_phases
         assert data["groups"] == [
             {"alias": "B", "phases": [phases["redirect"]]},
@@ -666,7 +731,7 @@ class TestResourceLoadingTiming:
             ("download", 50, 20),
         ]
         phases = _phase_rows(data)
-        assert data["phases"] == phases
+        assert "phases" not in data
         assert data["groups"][-1]["phases"] == phases[-2:]
         for item, alias in zip(phases, ("正在排队", "启动", "发送请求", "respondWith")):
             assert item["alias"] == item["hover"]["title"] == alias
@@ -733,14 +798,26 @@ class TestInteractionBuilders:
             _span(
                 "action",
                 {
+                    "action.id": "act-001",
                     "action.type": "click",
+                    "action.frustration.type": "dead_click",
                     "action.target.name": ".submit-btn",
                     "action.target.tag": "button",
+                    "action.target.selector": "button.submit-btn",
+                    "action.end_reason": "activity_end",
                 },
                 elapsed_time=432000,
                 **({"status": {"code": status_code}} if status_code is not None else {}),
             )
         )
+        assert _section(result, "key_info_list")["items"] == [
+            {"field_name": "attributes.action.type", "value": "click"},
+            {"field_name": "attributes.action.id", "value": "act-001"},
+            {"field_name": "attributes.action.target.name", "value": ".submit-btn"},
+            {"field_name": "attributes.action.target.tag", "value": "button"},
+            {"field_name": "attributes.action.target.selector", "value": "button.submit-btn"},
+            {"field_name": "attributes.action.end_reason", "value": "activity_end"},
+        ]
         assert _section(result, "key_info")["data"] == {
             "interaction": {"attributes.action.type": "click"},
             "target": {"attributes.action.target.name": ".submit-btn", "attributes.action.target.tag": "button"},
@@ -748,6 +825,7 @@ class TestInteractionBuilders:
         expected_badges = [
             {"field_name": "elapsed_time", "value": 432000},
             {"field_name": "attributes.action.type", "value": "click"},
+            {"field_name": "attributes.action.frustration.type", "value": "dead_click"},
         ]
         if status_code is not None:
             expected_badges.append({"field_name": "status.code", "value": status_code})
@@ -778,6 +856,12 @@ class TestInteractionBuilders:
             )
         )
         assert _items(result, "badges") == {"elapsed_time": 123500}
+        assert _section(result, "key_info_list")["items"] == [
+            {"field_name": "elapsed_time", "value": 123500},
+            {"field_name": "attributes.long_task.blocking_duration", "value": 42.5},
+            {"field_name": "attributes.long_task.entry_type", "value": expected_entry_type},
+            {"field_name": "attributes.action.ids", "value": expected_action_ids},
+        ]
         assert _section(result, "key_info")["data"] == {
             "duration": {"elapsed_time": 123500, "attributes.long_task.blocking_duration": 42.5},
             "action": {"attributes.action.ids": expected_action_ids},
@@ -795,12 +879,111 @@ class TestInteractionBuilders:
             status={"code": 2},
         )
         result = build(span)
-        assert result["overview"]["badges"] == []
+        expected_badges = [{"field_name": "events.attributes.exception.type", "value": expected}] if expected else []
+        assert result["overview"]["badges"] == expected_badges
+        assert _section(result, "key_info_list")["items"] == [
+            {"field_name": "attributes.error.source", "value": None},
+            {"field_name": "display.error.location", "field_alias": "错误位置", "value": "app.js:9:12"},
+        ]
         assert _section(result, "key_info")["data"] == {
             "error_type": {"events.attributes.exception.type": expected},
             "source": {"attributes.code.filepath": "app.js", "attributes.code.lineno": 9, "attributes.code.column": 12},
         }
         assert result["origin_data"]["events"] == span["events"]
+
+    @pytest.mark.parametrize(
+        "attrs,expected_items",
+        [
+            (
+                {"error.source": "resource", "url.full": "https://example.com/static/app.js"},
+                [
+                    {"field_name": "attributes.error.source", "value": "resource"},
+                    {"field_name": "attributes.url.full", "value": "https://example.com/static/app.js"},
+                ],
+            ),
+            (
+                {
+                    "error.source": "csp",
+                    "csp.effective_directive": "script-src",
+                    "csp.blocked_uri": "https://cdn.example.net/sdk.js",
+                    "csp.disposition": "enforce",
+                },
+                [
+                    {"field_name": "attributes.error.source", "value": "csp"},
+                    {"field_name": "attributes.csp.effective_directive", "value": "script-src"},
+                    {"field_name": "attributes.csp.blocked_uri", "value": "https://cdn.example.net/sdk.js"},
+                    {"field_name": "attributes.csp.disposition", "value": "enforce"},
+                ],
+            ),
+            (
+                {
+                    "error.source": "blank_screen",
+                    "blank_screen.reason": "empty_viewport",
+                    "blank_screen.empty_sample_count": 16,
+                    "blank_screen.valid_sample_count": 16,
+                    "blank_screen.id": "bs-001",
+                },
+                [
+                    {"field_name": "attributes.error.source", "value": "blank_screen"},
+                    {"field_name": "attributes.blank_screen.reason", "value": "empty_viewport"},
+                    {"field_name": "attributes.blank_screen.empty_sample_count", "value": 16},
+                    {"field_name": "attributes.blank_screen.valid_sample_count", "value": 16},
+                    {"field_name": "attributes.blank_screen.id", "value": "bs-001"},
+                ],
+            ),
+        ],
+    )
+    def test_error_key_info_list_branches_by_source(self, attrs, expected_items):
+        result = build(_span("error", attrs))
+        assert _section(result, "key_info_list")["items"] == expected_items
+
+    @pytest.mark.parametrize(
+        "phase,extra_attrs,expected_extra",
+        [
+            ("connect", {}, []),
+            ("open", {}, []),
+            (
+                "error",
+                {"websocket.error.phase": "connect"},
+                [{"field_name": "attributes.websocket.error.phase", "value": "connect"}],
+            ),
+            (
+                "close",
+                {
+                    "websocket.close.code": 1000,
+                    "websocket.close.was_clean": True,
+                    "websocket.close.reason": "normal closure",
+                },
+                [
+                    {"field_name": "attributes.websocket.close.code", "value": 1000},
+                    {"field_name": "attributes.websocket.close.was_clean", "value": True},
+                    {"field_name": "attributes.websocket.close.reason", "value": "normal closure"},
+                ],
+            ),
+        ],
+    )
+    def test_websocket_overview_and_key_info_list(self, phase, extra_attrs, expected_extra):
+        result = build(
+            _span(
+                "websocket",
+                {
+                    "websocket.phase": phase,
+                    "websocket.connection.id": "ws-001",
+                    "url.full": "wss://example.com/stream",
+                    **extra_attrs,
+                },
+                elapsed_time=15200,
+            )
+        )
+        assert result["overview"]["badges"] == [
+            {"field_name": "elapsed_time", "value": 15200},
+            {"field_name": "attributes.websocket.phase", "value": phase},
+        ]
+        assert _section(result, "key_info_list")["items"] == [
+            {"field_name": "attributes.url.full", "value": "wss://example.com/stream"},
+            {"field_name": "attributes.websocket.connection.id", "value": "ws-001"},
+            *expected_extra,
+        ]
 
 
 class TestVitalSpanBuilder:
@@ -853,8 +1036,8 @@ class TestViewSpanBuilder:
         result = build(main, [snapshots[2], snapshots[0], snapshots[1]])
         assert _items(result)["start_time"] == 1788451565200000
         assert _items(result)["end_time"] == 1788451576648200
-        assert _items(result, "badges") == {"display.view.duration": pytest.approx(11448.2)}
-        assert _section(result, "key_info")["data"]["duration"]["display.view.duration"] == pytest.approx(11448.2)
+        assert _items(result, "badges") == {"duration": 11448200, "is_active": False}
+        assert _section(result, "key_info")["data"]["duration"] == {"duration": 11448200, "is_active": False}
         assert result["origin_data"] is main
         assert snapshots == before
 
@@ -866,24 +1049,34 @@ class TestViewSpanBuilder:
             last["attributes"]["view.started_at"] = legacy_start
         result = build(last, [first, _vital_span("LCP", 300, end_time=REPORT_TIME - 1000)])
         assert _items(result)["start_time"] == REPORT_TIME
-        assert _items(result, "badges")["display.view.duration"] == 2.5
+        assert _items(result, "badges") == {"duration": 2500, "is_active": False}
 
     @pytest.mark.parametrize("reverse", [False, True])
-    def test_snapshots_without_version_use_latest_end_time(self, reverse):
+    def test_snapshots_without_version_use_latest_end_time(self, mocker, reverse):
+        mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=REPORT_TIME / 1_000_000 + 60)
         snapshots = [_view_snapshot(end_time=REPORT_TIME + i * 1000) for i in range(3)]
         result = build(snapshots[1], list(reversed(snapshots)) if reverse else snapshots)
         assert _items(result)["end_time"] == REPORT_TIME + 2000
-        assert _items(result, "badges")["display.view.duration"] == 2
+        assert _items(result, "badges")["duration"] == 2000
+        assert _items(result, "badges")["is_active"] is True
 
-    def test_duration_without_related_results(self):
-        assert _items(build(_base_view_span()), "badges")["display.view.duration"] == 0
+    def test_duration_without_related_results(self, mocker):
+        mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=REPORT_TIME / 1_000_000 + 60)
+        assert _items(build(_base_view_span()), "badges") == {"duration": 0, "is_active": True}
+
+    def test_view_4h_expiration_marks_inactive(self, mocker):
+        mocker.patch(
+            "rum_web.handlers.builder.lifecycle.time.time",
+            return_value=REPORT_TIME / 1_000_000 + 4 * 3600 + 1,
+        )
+        assert _items(build(_base_view_span()), "badges") == {"duration": 0, "is_active": False}
 
     def test_missing_root_start_does_not_fabricate_duration(self):
         span = _base_view_span()
         del span["start_time"]
         result = build(span)
         assert result["overview"]["badges"] == []
-        assert _section(result, "key_info")["data"]["duration"]["display.view.duration"] is None
+        assert _section(result, "key_info")["data"]["duration"] == {"duration": None, "is_active": None}
 
     def test_latest_view_snapshot_overrides_display_fields(self):
         main = _base_view_span()
@@ -974,6 +1167,7 @@ class TestViewSpanBuilder:
         timing = _section(result, "loading_timing")["data"]
         assert timing["unit"] == "ms"
         assert timing["total_duration"] == 200
+        assert "phases" not in timing
         expected = [
             ("prepare", 0, 1.2),
             ("dns", 4.2, 3.8),
@@ -983,8 +1177,9 @@ class TestViewSpanBuilder:
             ("resource_load", 140, 35),
             ("page_stable", 175, 25),
         ]
-        assert [item["key"] for item in timing["phases"]] == [key for key, _, _ in expected]
-        for item, (_, start, duration) in zip(timing["phases"], expected):
+        phase_rows = _phase_rows(timing)
+        assert [item["key"] for item in phase_rows] == [key for key, _, _ in expected]
+        for item, (_, start, duration) in zip(phase_rows, expected):
             assert item["start"] == pytest.approx(start)
             assert item["duration"] == pytest.approx(duration)
             assert item["alias"]
@@ -1017,7 +1212,7 @@ class TestViewSpanBuilder:
             )
         )
         data = _section(result, "loading_timing")["data"]
-        phases = {phase["key"]: phase for phase in data["phases"]}
+        phases = {phase["key"]: phase for phase in _phase_rows(data)}
         if stable is None:
             assert "page_stable" not in phases
             assert "page_stable" not in [item["key"] for item in data["milestones"]]
@@ -1046,7 +1241,7 @@ class TestViewSpanBuilder:
     )
     def test_invalid_phase_boundaries_are_omitted(self, attrs, omitted):
         data = _section(build(_base_view_span(**attrs)), "loading_timing")["data"]
-        assert omitted not in [phase["key"] for phase in data["phases"]]
+        assert omitted not in [phase["key"] for phase in _phase_rows(data)]
 
     @pytest.mark.parametrize("loading_type", ["route_change", "activity", None])
     def test_non_initial_load_omits_waterfall(self, loading_type):
@@ -1057,14 +1252,15 @@ class TestViewSpanBuilder:
         data = _section(result, "loading_timing")["data"]
         assert data["markers"] == []
         assert data["milestones"] == []
-        assert [phase["key"] for phase in data["phases"]] == ["dom_processing"]
+        assert [phase["key"] for phase in _phase_rows(data)] == ["dom_processing"]
         assert _section(result, "web_vitals")["data"]["lcp"]["attributes.vital.value"] is None
 
 
 @pytest.mark.parametrize("flatten", [False, True])
-def test_session_overview_without_end_uses_navigation_order(flatten):
+def test_session_overview_without_end_uses_navigation_order(mocker, flatten):
     from bkmonitor.data_source.format import flatten_dict_data
 
+    mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=REPORT_TIME / 1_000_000 + 60)
     main = _span("session", {"session.phase": "start"})
     enter = _span("view", {"view.id": "first", "view.url_template": "/enter"}, start_time=100000)
     exit_view = _span("view", {"view.id": "last", "view.url_template": "/exit"}, start_time=300000)
@@ -1080,7 +1276,17 @@ def test_session_overview_without_end_uses_navigation_order(flatten):
     assert items["end_time"] is None
     assert items["enter_url_template"] == "/enter"
     assert items["exit_url_template"] == "/exit"
-    assert result["sections"] == []
+    assert _items(result, "badges") == {"duration": 0, "is_active": True}
+    assert _section(result, "key_info")["data"] == {
+        "duration": {"duration": 0, "is_active": True},
+        "counts": {
+            "view_count": 2,
+            "action_count": None,
+            "request_count": None,
+            "request_error_count": None,
+            "js_error_count": None,
+        },
+    }
     assert result["origin_data"] == main
     assert [main, *related] == before
 
@@ -1092,3 +1298,37 @@ def test_session_overview_missing_lifecycle_and_views():
     assert items["end_time"] == REPORT_TIME
     assert items["enter_url_template"] is None
     assert items["exit_url_template"] is None
+
+
+def test_session_counts_and_4h_expiration(mocker):
+    mocker.patch(
+        "rum_web.handlers.builder.lifecycle.time.time", return_value=(REPORT_TIME + 5 * 3600 * 1_000_000) / 1_000_000
+    )
+    start = _span(
+        "session", {"session.phase": "start"}, span_id="sess-start", start_time=REPORT_TIME, end_time=REPORT_TIME
+    )
+    related = [
+        start,
+        _span("view", {"view.id": "v1"}, span_id="view-1", end_time=REPORT_TIME + 1000),
+        _span("view", {"view.id": "v1"}, span_id="view-1-upd", end_time=REPORT_TIME + 2000),
+        _span("view", {"view.id": "v2"}, span_id="view-2", end_time=REPORT_TIME + 3000),
+    ]
+    summary = {
+        "end_time": REPORT_TIME + 10000,
+        "action_count": 1,
+        "request_count": 2,
+        "request_error_count": 1,
+        "js_error_count": 2,
+    }
+    result = build(start, related, summary=summary)
+    assert _items(result, "badges") == {"duration": 10000, "is_active": False}
+    assert _section(result, "key_info")["data"] == {
+        "duration": {"duration": 10000, "is_active": False},
+        "counts": {
+            "view_count": 2,
+            "action_count": 1,
+            "request_count": 2,
+            "request_error_count": 1,
+            "js_error_count": 2,
+        },
+    }

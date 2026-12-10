@@ -32,7 +32,9 @@ from core.drf_resource import resource
 from rum_web.constants import RUM_SEARCH_PAGE_GROUPS, RumQueryMode
 from rum_web.handlers.builder.span import BUILDERS, build as build_span_detail
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
+from rum_web.handlers.query.session import SessionQuery
 from semconv.constants import FieldDisplayType, FieldUnit
+from semconv.rum.constants import RumSpanType
 from semconv.rum.trace import SpanSpec
 
 
@@ -655,9 +657,19 @@ class BaseRumLevelHandler:
         if not span:
             raise ValidationError(_("{} = {} 记录不存在").format(self.query.RECORD_ID_FIELD, record_id))
         related_spans: list[dict[str, Any]] = self._query_related_spans(span)
-        return build_span_detail(span, related_spans)
+        return build_span_detail(span, related_spans, summary=self._query_session_summary(span))
 
     RELATED_SPAN_LIMIT = 1000
+
+    def _query_session_summary(self, span: dict[str, Any]) -> dict[str, Any] | None:
+        flat = flatten_dict_data(span)
+        if flat.get("attributes.span_type") != RumSpanType.SESSION.value:
+            return None
+        session_id = flat.get("attributes.session.id")
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        session_query = self.query if isinstance(self.query, SessionQuery) else SessionQuery(self.query.data_sources)
+        return session_query.query_summary(session_id)
 
     def _query_related_spans(self, span: dict[str, Any]) -> list[dict[str, Any]]:
         """按业务 ID 补查保留期内的生命周期记录与详情所需的关联记录。"""
