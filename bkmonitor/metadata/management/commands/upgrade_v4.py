@@ -1,6 +1,8 @@
 """单租户升级分步入口：一次只执行一个步骤，结果文件不作为跳过执行的状态库。"""
 
 import json
+import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,6 +11,9 @@ from django.core.serializers.json import DjangoJSONEncoder
 
 from metadata.service import upgrade_v4 as upgrade
 from metadata.service.upgrade_v4.routes import ROUTE_MODES
+from metadata.service.upgrade_v4.migration import migrate_items, select_items
+from metadata.service.upgrade_v4.inventory import primary_scene
+from metadata.service.upgrade_v4.verification import assess, component_status, inspect_items
 
 # 函数、对象筛选参数、是否支持业务筛选、是否需要 VM。
 SCENES = {
@@ -34,8 +39,8 @@ def read_reports(paths):
     reports = []
     for path in paths:
         report = json.loads(Path(path).read_text())
-        if report.get("step") != "prepare":
-            raise CommandError(f"{path} 不是 prepare 报告，请传建链步骤的结果文件")
+        if report.get("step") not in {"prepare", "migrate"}:
+            raise CommandError(f"{path} 不是 prepare/migrate 报告，请传建链步骤的结果文件")
         reports.append(report)
     return reports
 
@@ -59,13 +64,11 @@ def run_items(ids, function):
 
 
 def check_status(ids):
-    result = run_items(ids, upgrade.check_data_link)
+    result = run_items(ids, component_status)
     for item in result["results"]:
         if item["success"]:
             state = item["result"]
-            item["components_ok"] = bool(state["links"] and state["components"]) and all(
-                component["status"] == "Ok" for component in state["components"]
-            )
+            item["components_ok"] = state["ready"]
     result["success"] = bool(result["results"]) and all(item.get("components_ok", False) for item in result["results"])
     return result
 
@@ -81,10 +84,59 @@ class Command(BaseCommand):
             child.add_argument("--output", help="保存本次 JSON 结果；建议每次使用新文件名")
             return child
 
-        check = step("check", "只读检查配置、选定集群注册和数据源")
+        check = step("check", "第一步：只读检查基础配置及 BKBase V4 查询接口")
         check.add_argument("--storage-cluster-ids", nargs="+", type=int)
         check.add_argument("--data-ids", nargs="+", type=int)
         check.add_argument("--all", action="store_true", help="显式检查全部支持集群及数据源")
+
+        for name, description in (
+            ("prepare-storage", "第二步：注册引用的 Kafka/ES，检查默认 VM 和就绪状态"),
+            ("storage-status", "只读重查存储就绪状态，不重复注册"),
+        ):
+            storage = step(name, description)
+            storage.add_argument(
+                "--storage-cluster-ids", nargs="+", type=int, help="只处理指定 Kafka/ES；默认 VM 始终检查"
+            )
+            storage.add_argument("--wait-timeout", type=float, default=60, help="状态等待秒数，0 表示只查一次")
+            storage.add_argument("--poll-interval", type=float, default=5, help="状态重查间隔秒数")
+            if name == "prepare-storage":
+                storage.add_argument("--skip-status", action="store_true", help="只注册，之后单独查状态")
+
+        inventory = step("inventory", "第三步：只读迁移前盘点，不按 created_from 跳过")
+        inventory.add_argument("--scene", choices=[*SCENES, "log", "apm"])
+        inventory.add_argument("--data-ids", nargs="+", type=int)
+        inventory.add_argument("--biz-ids", nargs="+", type=int)
+        inventory.add_argument(
+            "--capture-baseline", action="store_true", help="检查 Kafka 与 ES 样本并保存基线，须指定 --output"
+        )
+        inventory.add_argument("--skip-kafka", action="store_true")
+        inventory.add_argument("--skip-output", action="store_true")
+        inventory.add_argument("--window", type=int, default=300)
+        inventory.add_argument("--workers", type=int, default=4)
+
+        for name, description in (
+            ("migrate", "第四步：按第三步清单逐场景迁移，默认不等待、不刷新路由"),
+            ("verify", "独立验收组件、Kafka 与目标输出，引用迁移前基线"),
+        ):
+            phase = step(name, description)
+            phase.add_argument("--from-inventory", required=True)
+            phase.add_argument("--data-ids", nargs="+", type=int)
+            phase.add_argument("--biz-ids", nargs="+", type=int)
+            phase.add_argument("--scenes", nargs="+", choices=[*SCENES, "apm"])
+            phase.add_argument("--wait-timeout", type=float, default=0)
+            phase.add_argument("--poll-interval", type=float, default=5)
+            if name == "migrate":
+                phase.add_argument("--vm-cluster-name", help="默认使用默认 VM；配合筛选条件给不同批次指定不同 VM")
+                phase.add_argument("--check-status", action="store_true")
+                phase.add_argument("--route-refresh", choices=sorted(ROUTE_MODES), default="none")
+                phase.add_argument("--no-publish", action="store_true")
+            else:
+                phase.add_argument("--from-migration", help="只检查迁移报告中的成功对象及实际目标 DataID")
+                phase.add_argument("--skip-components", action="store_true")
+                phase.add_argument("--skip-kafka", action="store_true")
+                phase.add_argument("--skip-output", action="store_true")
+                phase.add_argument("--window", type=int, default=300)
+                phase.add_argument("--workers", type=int, default=4)
 
         kafka = step("register-kafka", "将选定 Kafka 注册到 GSE")
         kafka.add_argument("--storage-cluster-ids", nargs="+", type=int, required=True)
@@ -144,7 +196,11 @@ class Command(BaseCommand):
         output = None
         if options.get("output"):
             path = Path(options["output"])
-            if path.resolve() in {Path(value).resolve() for value in options.get("from_report") or []}:
+            inputs = list(options.get("from_report") or []) + [
+                options.get("from_inventory"),
+                options.get("from_migration"),
+            ]
+            if path.resolve() in {Path(value).resolve() for value in inputs if value}:
                 raise CommandError("--output 不能覆盖本次 --from-report 输入文件")
             try:
                 output = path.open("w")
@@ -171,6 +227,43 @@ class Command(BaseCommand):
         step = options["step"]
         if step == "check":
             return self.check_prerequisites(options)
+        if step in {"prepare-storage", "storage-status"}:
+            if options["wait_timeout"] < 0 or options["poll_interval"] <= 0:
+                raise CommandError("--wait-timeout 必须 >= 0，--poll-interval 必须 > 0")
+            return upgrade.prepare_storage(
+                options.get("storage_cluster_ids"),
+                register=step == "prepare-storage",
+                check_status=not options.get("skip_status", False),
+                wait_timeout=options["wait_timeout"],
+                poll_interval=options["poll_interval"],
+            )
+        if step == "inventory":
+            if options["capture_baseline"] and not options.get("output"):
+                raise CommandError("采集迁移前基线必须指定 --output，供第四步引用")
+            self.validate_inspection(options)
+            report = upgrade.inventory(options.get("data_ids"), scene=options.get("scene"))
+            report["items"] = select_items(report["items"], biz_ids=options.get("biz_ids"))
+            if "summary" in report:
+                report["summary"] = {
+                    "total": len(report["items"]),
+                    "states": dict(Counter(item["state"] for item in report["items"])),
+                    "scenes": {
+                        **dict.fromkeys(report["summary"]["scenes"], 0),
+                        **Counter(primary_scene(item["scenes"]) for item in report["items"]),
+                    },
+                }
+            if options["capture_baseline"]:
+                report["baseline"] = inspect_items(
+                    report["items"],
+                    before_migration=True,
+                    check_kafka=not options["skip_kafka"],
+                    check_output=not options["skip_output"],
+                    window=options["window"],
+                    workers=options["workers"],
+                )
+            return report
+        if step in {"migrate", "verify"}:
+            return self.migrate_or_verify(options)
         if step == "prepare":
             return self.prepare(options)
         if step == "status":
@@ -228,9 +321,118 @@ class Command(BaseCommand):
             return run_items(options["task_ids"], lambda value: upgrade.deploy_uptimecheck_tasks([value]))
         raise CommandError(f"未知步骤：{step}")
 
+    @staticmethod
+    def validate_inspection(options):
+        if options.get("window", 1) <= 0 or options.get("workers", 1) <= 0:
+            raise CommandError("--window 和 --workers 必须大于 0")
+        if options.get("wait_timeout", 0) < 0 or options.get("poll_interval", 1) <= 0:
+            raise CommandError("--wait-timeout 必须 >= 0，--poll-interval 必须 > 0")
+
+    def migrate_or_verify(self, options):
+        self.validate_inspection(options)
+        baseline = json.loads(Path(options["from_inventory"]).read_text())
+        if baseline.get("step") != "inventory":
+            raise CommandError("--from-inventory 必须是第三步 inventory 报告")
+        selected = select_items(
+            baseline["items"],
+            data_ids=options.get("data_ids"),
+            biz_ids=options.get("biz_ids"),
+            scenes=options.get("scenes"),
+        )
+        requested = set(options.get("data_ids") or [])
+        missing = requested - {item["data_id"] for item in baseline["items"]}
+        if missing:
+            raise CommandError(f"DataID 不在基线中，请重新盘点：{sorted(missing)}")
+        # 基线限定范围，执行时重读启停、表与使用方；基线不是跳过操作的完成标记。
+        live = upgrade.inventory([item["data_id"] for item in selected])["items"]
+        since = None
+        if options["step"] == "migrate":
+            if not options.get("output"):
+                raise CommandError("迁移必须指定 --output，保留部分成功与失败结果")
+            result = migrate_items(live, vm_cluster_name=options.get("vm_cluster_name"))
+            result["matched_count"] = len(live)
+            result["success"] &= bool(live)
+            result["configuration_success"] = result["success"]
+            result["ready_checked"] = options["check_status"]
+            targets = route_targets(successful_items(result))
+            result["targets"] = targets
+            if options["route_refresh"] != "none":
+                try:
+                    result["routes"] = upgrade.refresh_routes(
+                        **targets, mode=options["route_refresh"], is_publish=not options["no_publish"]
+                    )
+                except Exception as error:
+                    result.update(success=False, route_error=str(error))
+            if options["check_status"]:
+                ids = {
+                    target
+                    for item in successful_items(result)
+                    for target in item.get("target_data_ids", [item["data_id"]])
+                }
+                live = upgrade.inventory(sorted(ids))["items"]
+                result["verification"] = self.verify_wait(live, baseline, options, components_only=True)
+                result["success"] &= result["verification"]["success"]
+            if not result["configuration_success"]:
+                result["message"] = "配置未全部完成，请按 results 中的失败项重试"
+            elif result.get("route_error"):
+                result["message"] = "配置已完成，路由刷新失败；请单独重试 routes"
+            elif options["check_status"] and not result["verification"]["success"]:
+                result["message"] = "配置已完成，但组件尚未全部 Ready；请检查原因并单独运行 verify，无需再次注册或建链"
+            else:
+                result["message"] = "配置步骤已完成；实际输入与目标输出请使用独立 verify 验收"
+            return result
+        if options.get("from_migration"):
+            migration = json.loads(Path(options["from_migration"]).read_text())
+            if migration.get("step") != "migrate":
+                raise CommandError("--from-migration 必须是 migrate 报告")
+            selected_ids = {item["data_id"] for item in selected}
+            ids = {
+                target
+                for item in successful_items(migration)
+                if item["data_id"] in selected_ids
+                for target in item.get("target_data_ids", [item["data_id"]])
+            }
+            live = upgrade.inventory(sorted(ids))["items"]
+            since = datetime.fromisoformat(migration["started_at"]).timestamp()
+        return self.verify_wait(live, baseline, options, since=since)
+
+    def verify_wait(self, items, baseline, options, *, components_only=False, since=None):
+        previous = {item["data_id"]: item for item in baseline.get("baseline", {}).get("results", [])}
+        deadline = time.monotonic() + options["wait_timeout"]
+        while True:
+            report = inspect_items(
+                items,
+                check_components=not options.get("skip_components", False),
+                check_kafka=not components_only and not options.get("skip_kafka", False),
+                check_output=not components_only and not options.get("skip_output", False),
+                window=options.get("window", 300),
+                workers=options.get("workers", 4),
+                since=since,
+            )
+            for item in report["results"]:
+                item["assessment"] = assess(item, previous.get(item["data_id"]))
+            report["summary"] = dict(Counter(item["assessment"]["state"] for item in report["results"]))
+            report["success"] = bool(items) and all(item["assessment"]["success"] for item in report["results"])
+            if report["success"] or time.monotonic() >= deadline:
+                return report
+            time.sleep(min(options["poll_interval"], max(0, deadline - time.monotonic())))
+
     def check_prerequisites(self, options):
         config = upgrade.check_settings()
-        result = {"config": config, "success": config["single_tenant"] and config["v4_enabled"]}
+        connection = upgrade.check_bkbase_api()
+        runtime = upgrade.check_runtime()
+        result = {
+            "config": config,
+            "bkbase_api": connection,
+            "runtime": runtime,
+            "success": bool(
+                config["single_tenant"]
+                and config["v4_enabled"]
+                and config.get("data_bk_biz_id")
+                and connection["success"]
+                and runtime["success"]
+            ),
+        }
         for flag, function, key, id_key in (
             ("storage_cluster_ids", upgrade.check_cluster_registration, "clusters", "cluster_id"),
             ("data_ids", upgrade.check_data_sources, "data_sources", "data_id"),

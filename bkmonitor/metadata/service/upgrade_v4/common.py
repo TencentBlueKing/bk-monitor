@@ -4,8 +4,10 @@ import json
 
 from django.conf import settings
 
+from core.drf_resource import api
 from metadata import models
 from metadata.models.constants import DataIdCreatedFromSystem
+from metadata.models.data_link.constants import DataLinkKind
 from metadata.models.data_link.data_link_configs import DataIdConfig
 from metadata.service.upgrade_v4.routes import ROUTE_MODES, refresh_routes
 
@@ -16,11 +18,12 @@ def require_single_tenant():
 
 
 def set_option(table_id, name, value, *, bk_tenant_id="system"):
+    serialized, value_type = models.ResultTableOption._parse_value(value)
     models.ResultTableOption.objects.update_or_create(
         bk_tenant_id=bk_tenant_id,
         table_id=table_id,
         name=name,
-        defaults={"value": json.dumps(value), "value_type": "bool", "creator": "system"},
+        defaults={"value": serialized, "value_type": value_type, "creator": "system"},
     )
 
 
@@ -92,9 +95,19 @@ def check_data_link(data_id, *, bk_tenant_id="system"):
             )
     statuses = []
     for component in components:
-        statuses.append(
-            {"name": component.name, "kind": type(component).__name__, "status": component.component_status}
-        )
+        item = {"name": component.name, "kind": type(component).__name__, "namespace": component.namespace}
+        try:
+            remote = api.bkdata.get_data_link(
+                bk_tenant_id=bk_tenant_id,
+                kind=DataLinkKind.get_choice_value(component.kind),
+                namespace=component.namespace,
+                name=component.name,
+            )
+            state = remote.get("status") or {}
+            item.update(status=state.get("phase", "Unknown"), message=state.get("message", ""))
+        except Exception as error:
+            item.update(status="Error", message=str(error))
+        statuses.append(item)
     return {"data_id": data_id, "links": [link.data_link_name for link in links], "components": statuses}
 
 

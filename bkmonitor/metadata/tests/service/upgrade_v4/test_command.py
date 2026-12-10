@@ -1,5 +1,6 @@
 """分步命令的选择边界、失败报告和独立重试。"""
 
+import importlib
 import json
 from io import StringIO
 from pathlib import Path
@@ -9,6 +10,8 @@ from django.core.management.base import CommandError
 
 from metadata.management.commands.upgrade_v4 import Command, route_targets
 from metadata.service import upgrade_v4 as upgrade
+
+command_module = importlib.import_module("metadata.management.commands.upgrade_v4")
 
 
 def invoke(*args):
@@ -58,7 +61,7 @@ def test_prepare_only_runs_selected_scene_and_no_followup(mocker):
     migrate = mocker.patch.object(upgrade, "migrate_plugins", return_value=prepared(success()))
     routes = mocker.patch.object(upgrade, "refresh_routes")
     finalize = mocker.patch.object(upgrade, "finalize_transfer")
-    state = mocker.patch.object(upgrade, "check_data_link")
+    state = mocker.patch.object(command_module, "component_status")
     report = invoke("prepare", "plugin", "--data-ids", "1", "--vm-cluster-name", "vm")
     migrate.assert_called_once_with(data_ids=[1], vm_cluster_name="vm", route_refresh="none")
     routes.assert_not_called()
@@ -137,7 +140,9 @@ def test_merge_reports_only_refreshes_selected_space_once(mocker, tmp_path):
 
 def test_status_pending_does_not_apply_or_finalize(mocker, tmp_path):
     state = mocker.patch.object(
-        upgrade, "check_data_link", return_value={"links": ["link"], "components": [{"status": "Pending"}]}
+        command_module,
+        "component_status",
+        return_value={"ready": False, "links": ["link"], "components": [{"status": "Pending"}]},
     )
     migrate = mocker.patch.object(upgrade, "migrate_plugins")
     finalize = mocker.patch.object(upgrade, "finalize_transfer")
@@ -153,7 +158,9 @@ def test_status_pending_does_not_apply_or_finalize(mocker, tmp_path):
 def test_status_report_selects_only_successful_non_skipped_dataids(mocker, tmp_path):
     path = write_report(tmp_path, "prepare.json", success(), success(), {**success(3), "skipped": "disabled"})
     state = mocker.patch.object(
-        upgrade, "check_data_link", return_value={"links": ["l"], "components": [{"status": "Ok"}]}
+        command_module,
+        "component_status",
+        return_value={"ready": True, "links": ["l"], "components": [{"status": "Ok"}]},
     )
     assert invoke("status", "--from-report", path)["success"]
     state.assert_called_once_with(1)
@@ -190,7 +197,10 @@ def test_wrong_report_step_rejected_before_refresh(mocker, tmp_path):
 
 
 def test_check_missing_or_unregistered_cluster_is_not_reported_ready(mocker):
-    mocker.patch.object(upgrade, "check_settings", return_value={"single_tenant": True, "v4_enabled": True})
+    mocker.patch.object(upgrade, "check_bkbase_api", return_value={"success": True})
+    mocker.patch.object(
+        upgrade, "check_settings", return_value={"single_tenant": True, "v4_enabled": True, "data_bk_biz_id": 1}
+    )
     check = mocker.patch.object(
         upgrade,
         "check_cluster_registration",
@@ -218,10 +228,13 @@ def test_no_route_targets_is_empty_not_full_tenant():
 
 
 def test_real_management_execute_keeps_django_system_check_method(mocker):
+    mocker.patch.object(upgrade, "check_bkbase_api", return_value={"success": True})
     from django.core.management.base import BaseCommand
 
     checks = mocker.patch.object(BaseCommand, "check")
-    mocker.patch.object(upgrade, "check_settings", return_value={"single_tenant": True, "v4_enabled": True})
+    mocker.patch.object(
+        upgrade, "check_settings", return_value={"single_tenant": True, "v4_enabled": True, "data_bk_biz_id": 1}
+    )
     command = Command(stdout=StringIO(), stderr=StringIO())
     options = vars(command.create_parser("manage.py", "upgrade_v4").parse_args(["check"]))
     command.execute(**options)
@@ -233,7 +246,9 @@ def test_real_management_execute_keeps_django_system_check_method(mocker):
 def test_prepare_status_check_is_opt_in(mocker, check):
     mocker.patch.object(upgrade, "migrate_plugins", return_value=prepared(success()))
     state = mocker.patch.object(
-        upgrade, "check_data_link", return_value={"links": ["l"], "components": [{"status": "Ok"}]}
+        command_module,
+        "component_status",
+        return_value={"ready": True, "links": ["l"], "components": [{"status": "Ok"}]},
     )
     routes = mocker.patch.object(upgrade, "refresh_routes")
     args = ["prepare", "plugin", "--data-ids", "1", "--vm-cluster-name", "vm"]
@@ -247,11 +262,11 @@ def test_prepare_status_check_is_opt_in(mocker, check):
 
 def test_finalize_optional_check_skips_pending_but_continues_ready(mocker):
     state = mocker.patch.object(
-        upgrade,
-        "check_data_link",
+        command_module,
+        "component_status",
         side_effect=[
-            {"links": ["l1"], "components": [{"status": "Pending"}]},
-            {"links": ["l2"], "components": [{"status": "Ok"}]},
+            {"ready": False, "links": ["l1"], "components": [{"status": "Pending"}]},
+            {"ready": True, "links": ["l2"], "components": [{"status": "Ok"}]},
         ],
     )
     finalize = mocker.patch.object(upgrade, "finalize_transfer", return_value=[2])
@@ -262,7 +277,68 @@ def test_finalize_optional_check_skips_pending_but_continues_ready(mocker):
 
 
 def test_finalize_default_does_not_query_status(mocker):
-    state = mocker.patch.object(upgrade, "check_data_link")
+    state = mocker.patch.object(command_module, "component_status")
     mocker.patch.object(upgrade, "finalize_transfer", return_value=[1])
     invoke("finalize", "--data-ids", "1")
     state.assert_not_called()
+
+
+def test_storage_command_defaults_and_skip_status(mocker):
+    storage = mocker.patch.object(upgrade, "prepare_storage", return_value={"success": True})
+    invoke("prepare-storage")
+    storage.assert_called_once_with(None, register=True, check_status=True, wait_timeout=60, poll_interval=5)
+    invoke("prepare-storage", "--storage-cluster-ids", "7", "--skip-status")
+    assert storage.call_args.args == ([7],)
+    assert not storage.call_args.kwargs["check_status"]
+    invoke("storage-status", "--wait-timeout", "0")
+    assert not storage.call_args.kwargs["register"]
+
+
+@pytest.mark.parametrize("args", [("--wait-timeout", "-1"), ("--poll-interval", "0")])
+def test_storage_invalid_wait_parameters_do_not_register(mocker, args):
+    storage = mocker.patch.object(upgrade, "prepare_storage")
+    with pytest.raises(CommandError):
+        invoke("prepare-storage", *args)
+    storage.assert_not_called()
+
+
+def test_inventory_is_independent_and_supports_local_scope(mocker):
+    inventory = mocker.patch.object(upgrade, "inventory", return_value={"success": True, "items": []})
+    storage = mocker.patch.object(upgrade, "prepare_storage")
+    migrate = mocker.patch.object(upgrade, "migrate_plugins")
+    invoke("inventory", "--scene", "plugin", "--data-ids", "7")
+    inventory.assert_called_once_with([7], scene="plugin")
+    storage.assert_not_called()
+    migrate.assert_not_called()
+
+
+def test_check_api_failure_returns_nonzero_and_no_register(mocker):
+    mocker.patch.object(
+        upgrade, "check_settings", return_value={"single_tenant": True, "v4_enabled": True, "data_bk_biz_id": 1}
+    )
+    mocker.patch.object(upgrade, "check_bkbase_api", return_value={"success": False})
+    storage = mocker.patch.object(upgrade, "prepare_storage")
+    with pytest.raises(CommandError):
+        invoke("check")
+    storage.assert_not_called()
+
+
+@pytest.fixture(autouse=True)
+def runtime_is_deployed(mocker):
+    mocker.patch.object(upgrade, "check_runtime", return_value={"success": True, "results": []})
+
+
+def test_finalize_refuses_missing_components_even_when_existing_ones_are_ok(mocker):
+    verification = importlib.import_module("metadata.service.upgrade_v4.verification")
+    mocker.patch.object(
+        verification,
+        "check_data_link",
+        return_value={
+            "links": ["synthetic_link"],
+            "components": [{"kind": "DataIdConfig", "status": "Ok"}],
+        },
+    )
+    finalize = mocker.patch.object(upgrade, "finalize_transfer")
+    with pytest.raises(CommandError):
+        invoke("finalize", "--data-ids", "1", "--check-status")
+    finalize.assert_not_called()

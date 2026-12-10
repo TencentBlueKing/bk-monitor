@@ -1,8 +1,12 @@
 # 单租户 V4 升级散件
 
-用于 3.9.x 单租户原地升级。只提供检查、注册、分场景建链、路由发布和显式收尾函数，**没有跨场景自动执行总流程或定时执行入口**。数据迁移指链路及元数据接入，不搬迁历史样本，不转换 Grafana/策略，也不创建旧查询别名。
+用于 3.9.x 单租户原地升级。只提供检查、注册、分场景建链、路由发布和显式收尾函数，第四步支持按基线跨场景批量迁移，不自动串联前置准备、验收与收尾，也没有定时迁移入口。数据迁移指链路及元数据接入，不搬迁历史样本，不转换 Grafana/策略，也不创建旧查询别名。
 
-配套分步命令：`python manage.py upgrade_v4 <step>`，详见 [执行手册](RUNBOOK.md)。命令默认不查 status、不刷路由，分别通过 `--check-status`、`--route-refresh` 显式选择；原 Python 函数默认行为保持不变。
+配套分步命令：`python manage.py upgrade_v4 <step>`，详见 [执行手册](RUNBOOK.md)。建链命令默认不查 status、不刷路由，分别通过 `--check-status`、`--route-refresh` 显式选择；原 Python 函数默认行为保持不变。
+
+前三步按顺序单独执行：`check`（基础配置及 BKBase 查询）→ `prepare-storage`（Kafka/ES 注册及默认 VM 检查）→ `inventory`（迁移前盘点）。存储准备默认有限等待就绪，支持 `--skip-status` 与独立 `storage-status`；不自动进入建链。
+
+第四步推荐使用 `migrate --from-inventory ... --output ...`，独立 `verify` 检查组件、Kafka 与目标输出。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
 
 ## 调用约定
 
@@ -21,6 +25,9 @@
 
 | 函数 | 行为 |
 |---|---|
+| `check_bkbase_api()` | 实际调用 Kafka/VM/ES 所需 namespace 查询接口，逐项报告失败 |
+| `prepare_storage()` | 自动发现引用的 Kafka/ES 并注册；默认 VM 仅检查；可选有限等待或只读重查 |
+| `inventory()` | 按来源合并使用方的迁移前盘点；支持场景/DataID，明确日志跳过 |
 | `check_settings()` | 只读返回单租户、V4 开关和默认计算平台业务 |
 | `check_cluster_registration(cluster_ids=None)` | 从 BKBase 查询选中集群实际注册状态；Kafka 检查 `bkmonitor`、`bklog`，同 kind/namespace 只查询一次；不会读取或返回集群凭据 |
 | `check_data_sources(data_ids=None)` | 只读列出 ETL、启用状态、归属、Kafka 和 Topic；缺失 Topic 等异常向调用者抛出 |

@@ -446,7 +446,7 @@ def apply_graph_relation_v4_datalink(bk_tenant_id: str, table_id: str) -> None:
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
-def apply_log_datalink(bk_tenant_id: str, table_id: str):
+def apply_log_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = True):
     """创建/更新日志V4数据链路
 
     Args:
@@ -479,7 +479,7 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str):
     # 如果这次是从transfer链路切换到V4链路，则需要设置consumer_group，避免数据链路切换时消费组不一致
     consumer_group = (
         compose_transfer_consumer_group(ds)
-        if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
+        if not finalize or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
         else None
     )
 
@@ -490,7 +490,7 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str):
             bk_tenant_id,
             table_id,
         )
-        ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog")
+        ds.register_to_bkbase(bk_biz_id=rt.bk_biz_id, namespace="bklog", update_created_from=finalize)
 
     # 读取option中的日志链路配置
     datalink_option = ResultTableOption.objects.filter(
@@ -643,7 +643,7 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str):
         doris_storage.save()
 
     # 清理transfer链路配置
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    if finalize and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
         logger.info(
             "apply_log_v4_datalink: tenant(%s) %s datasource created_from change to bkdata, clean consul config for datasource->[%s]",
             bk_tenant_id,

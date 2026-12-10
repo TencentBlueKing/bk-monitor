@@ -28,7 +28,10 @@ mkdir -p ./upgrade-reports
 
 | 步骤 | 行为 | status | 路由 |
 |---|---|---|---|
-| `check` | 只读检查配置；指定范围后检查注册和来源 | 此步骤本身是显式检查，不隐式注册 | 不刷新 |
+| `check` | 第一步：基础配置及 BKBase V4 查询接口 | 实际调用 Kafka/VM/ES 所需 namespace 的查询接口 | 不刷新 |
+| `prepare-storage` | 第二步：注册使用中的 Kafka/ES，默认 VM 仅检查 | 默认有限等待，可 `--skip-status` | 不刷新 |
+| `storage-status` | 只读重查第二步的存储状态 | 默认有限等待，不重新注册 | 不刷新 |
+| `inventory` | 第三步：全量或局部迁移前盘点 | 不查远端就绪，不建链 | 不刷新 |
 | `register-kafka` | 选定 Kafka 注册到 GSE | 不额外检查 BKBase status | 不刷新 |
 | `register-clusters` | 选定存储注册到 BKBase | 不轮询就绪；需要时另跑 check | 不刷新 |
 | `prepare <scene>` | 当前场景建链/更新 | 默认不查，`--check-status` 可选 | 默认 none，可按参数刷新 |
@@ -40,49 +43,145 @@ mkdir -p ./upgrade-reports
 
 以下每个代码块是独立步骤示例，不应直接拼接成一次性脚本。
 
-## 3. 配置与注册检查
-
-只查基础开关：
+## 3. 第一步：检查基础环境
 
 ```bash
-python manage.py upgrade_v4 check --output ./upgrade-reports/check-settings.json
+python manage.py upgrade_v4 check --output ./upgrade-reports/01-check.json
 ```
 
-检查选定集群和来源：
+检查升级依赖方法签名（需完整部署 DataSource 与 task 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
+
+保留高级用法 `check --all` 或 `--storage-cluster-ids` / `--data-ids`，额外读取已有注册和来源；注册存在性不代替第二步就绪判定。
+
+## 4. 第二步：准备存储集群
 
 ```bash
-python manage.py upgrade_v4 check --storage-cluster-ids 1 2 3 --data-ids 123 124 \
-  --output ./upgrade-reports/check-batch01.json
+python manage.py upgrade_v4 prepare-storage --output ./upgrade-reports/02-storage.json
 ```
 
-`check --all` 显式检查全部支持的集群与数据源，规模较大时优先按 ID 分批。基础单租户/V4 开关不符合、指定对象缺失、集群有 namespace 未注册时返回非零。集群注册检查确认资源存在，保留其远端 status，不替代物理存储健康和写入验收。
+无需手工列集群：从全部 DataSource 的 Kafka 引用和 ESStorage 的 ES 引用去重选取，不按 created_from 或停用状态排除引用。Kafka 只在缺少有效 GSE streamToId 时先注册 GSE，然后将 Kafka/ES 注册到 BKBase 所需 namespace。默认 VM 必须已由新环境初始化，本步骤只检查，不创建或重新注册 VM。
 
-## 4. 按需补集群注册
+同名注册可重复执行；不改变默认集群。一项失败继续其他集群，报告保留逐项结果；整体失败返回非零。可通过 `--storage-cluster-ids` 指定 Kafka/ES 局部重试，默认 VM 仍检查。
 
-Kafka 注册到 BKBase 前必须有有效 `gse_stream_to_id`。原 Kafka 已正确登记到 GSE 时，无需重复执行 GSE 注册。
+默认等待 60 秒，每 5 秒查询一次状态；参数可调：
 
 ```bash
-python manage.py upgrade_v4 register-kafka --storage-cluster-ids 1 \
-  --output ./upgrade-reports/register-gse.json
+python manage.py upgrade_v4 prepare-storage --wait-timeout 30 --poll-interval 5
 ```
 
-Kafka 同时登记到两个 namespace：
+超时仍 Pending 或缺失时，`status.problems` 列出集群 ID、名称、类型、namespace、状态和远端原因，提示检查后重跑 `storage-status`，返回非零。超时控制重查等待，不中断一次正在进行的 HTTP 请求；单次请求超时由已有 API 客户端控制。
+
+大规模注册可 `--skip-status`，报告明确标记未验证就绪；之后单独查状态，不再次注册：
 
 ```bash
-python manage.py upgrade_v4 register-clusters --storage-cluster-ids 1 --namespaces bkmonitor bklog \
-  --output ./upgrade-reports/register-kafka-bkbase.json
+python manage.py upgrade_v4 prepare-storage --skip-status
+python manage.py upgrade_v4 storage-status --wait-timeout 60 --poll-interval 5
 ```
 
-其他存储按实际类型登记，默认沿用原注册函数的 namespace 映射：
+`--wait-timeout 0` 表示只查一次。`storage-status` 是只读命令，可反复执行。
+
+只读盘点可在人工明确接受某个存储 Pending 时继续，但这不使该存储通过，也不授权开始依赖它的建链。本工具不自动跳过失败继续下一步骤。
+
+低层 `register-kafka`、`register-clusters` 仍保留供单项排障，不要求普通执行者逐条调用。
+
+## 5. 第三步：迁移前盘点
 
 ```bash
-python manage.py upgrade_v4 register-clusters --storage-cluster-ids 2 3 \
-  --output ./upgrade-reports/register-storage.json
+python manage.py upgrade_v4 inventory --output ./upgrade-reports/03-inventory.json
 ```
 
-注册按集群独立记录，失败后可只传失败 ID 重跑；重复注册使用同名资源，不自动选择或修改默认存储集群。
+默认按 BKBase V4 新部署、存量尚未迁移的前提，只读遍历 DataSource，关联 RT、指标/事件组、容器集群及拨测任务。不因 `created_from=bkdata` 就跳过，也不把默认集群已注册当成数据链路已迁移。
 
-## 5. 分场景建链
+每个 DataID 只输出一项，保留多场景和全部已发现使用方，标注共享来源。展示当前 ETL、业务、Kafka、表与现有存储、目标默认 VM/事件 ES。状态为 pending（待迁移）、skipped（停用/无启用表或使用方）、blocked（缺配置或不支持）、excluded（不在本次范围），并列出原因。日志按来源名/表名的明确 bklog 前缀识别，交由日志平台正常变更流程处理，本脚本暂时跳过；不单凭 bk_flat_batch ETL 判断日志。APM Trace/预计算单独标注尚未覆盖的专用迁移入口，不混同日志。自定义格式目标沿用既有配置，不推测清洗规则。
+
+```bash
+python manage.py upgrade_v4 inventory --scene plugin
+python manage.py upgrade_v4 inventory --data-ids 123 124
+```
+
+两种筛选同时提供时取交集，但不截断选中 DataID 的其他表或使用方。来源不存在时列在 `missing_data_ids`；拨测未找到来源的任务列在 `tasks_without_source`。`success` 只表示盘点读取成功，不代表所有对象可迁移或已存在有效样本；必须阅读 summary 和各项原因。本步骤不发起注册、建链、采集部署或路由刷新，重复执行读取最新状态。
+
+## 6. 第四步：按基线分批迁移与独立验收
+
+第三步先保存可复用的基线，报告放在仓库外、容器重建后仍可找回的执行目录：
+
+```bash
+python manage.py upgrade_v4 inventory --capture-baseline --workers 4 \
+  --output /path/outside-repo/before.json
+```
+
+默认依据 GSE 实际路由读取 Kafka 每个非空分区的末尾一条样本，并检查近 5 分钟 ES 样本；可用 `--window`、`--workers` 控制窗口/并发，`--skip-kafka`、`--skip-output` 单独跳过。Kafka 使用手动分区分配，不加入业务消费组、不保存或提交 offset；路由缺失、非空分区读取超时或消息解码失败均报告 error，不能当成 no_data。stale 仅说明抽到的业务时间较旧，不能证明来源已经停止。报告仅保存状态、时间和计数，不保存消息或文档正文。InfluxDB 记录 unavailable/has_data=null，不把无法查询当作无数据。按需加 `--data-ids`、`--biz-ids`、`--scene` 限定第三步范围。
+
+每个代码块均独立执行，不自动串到后续步骤。以下 DataID 和业务数字均为合成示例，替换为实际基线对象：
+
+```bash
+python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
+  --scenes custom-metric --biz-ids 2 --output /path/outside-repo/metric-batch.json
+```
+
+默认使用默认 VM，不等待 Ready、不刷新路由、不清理 Transfer。未传筛选条件时按基线全部来源逐项执行，即第四步一口气迁移的入口。默认 VM 应在第二步确认；给其他已登记 VM 分配部分来源时，显式选择对象并指定名称：
+
+```bash
+python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
+  --data-ids 123 124 --vm-cluster-name another_vm \
+  --output /path/outside-repo/other-vm-batch.json
+```
+
+`--data-ids`、`--biz-ids`、`--scenes` 同时给出时取交集。业务筛选按来源关联表/使用方判断，选中共享 DataID 后保留其全部表；固定共享系统来源不应拆成某个业务的部分表。日志 excluded 与停用 skipped 明确跳过；不支持或缺配置的 blocked 明确失败，不用其他场景静默绕过。
+
+默认每个 DataID 只执行一次。容器优先使用其集群关联；APM 指标走标准时序到 VM，Trace 复用页面生成的清洗声明并走独立日志型 DataLink 到原 ES，保留 Transfer 到显式收尾。APM 预计算来源不等同于应用 Trace：已在 APM pre_calculate_config 中登记且仅对应这些表的来源，由应用直接写 ES，不经过 Transfer，盘点标为 excluded/unchanged；其余非 Trace 来源仍明确阻塞，不能按名称猜测清洗规则。
+
+选定批次可显式等待组件：
+
+```bash
+python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
+  --data-ids 123 --check-status --wait-timeout 60 --poll-interval 5 \
+  --output /path/outside-repo/checked-batch.json
+```
+
+不等待时先让各批配置到位，然后独立检查：
+
+```bash
+python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.json \
+  --from-migration /path/outside-repo/metric-batch.json \
+  --wait-timeout 60 --poll-interval 5 --workers 4 \
+  --output /path/outside-repo/metric-verification.json
+```
+
+`verify` 不建链、不重新注册、不刷新路由。默认检查组件记录及状态、Kafka 尾部、目标 ES/VM 输出；支持 `--skip-components`、`--skip-kafka`、`--skip-output`。`--wait-timeout 0` 只查一次；超时后明确未就绪/查询失败对象。`--from-migration` 只取成功且未跳过对象，并使用迁移开始时间限定输出窗口；也可不传迁移报告，按第三步范围或局部筛选批量检查。
+
+验收结果含义：
+
+| 结果 | 含义 |
+| --- | --- |
+| has_output | 选定窗口内目标有样本，不等于全部字段/策略已验收 |
+| no_data_before_and_after / no_input_before_and_after | 基线和当前均无数据/输入，空输出合理；不宣称真实写入已验证 |
+| not_ready | 组件缺失或非 Ok |
+| query_error | 查询失败；不能当成空结果 |
+| input_without_output | Kafka 有近期输入但目标无输出，需排查 |
+| output_lost | 基线有输出，当前无输出 |
+| inconclusive | 基线未知或缺少检查，不能宣告数据验收通过 |
+| no_records_observed | Kafka 收到进程消息，但抽样中的实际记录为空；不宣称已验证真实写入 |
+| input_time_invalid | 样本业务时间超前超过一分钟，需核对上报时区或时钟，不能据此判定链路丢数 |
+
+组件就绪后，Kafka 消费分配及存储出数仍可能需要时间；出现 input_without_output 时，先保留报告并只读复验，可增大 --wait-timeout，不要直接重复建链。
+
+配置失败与组件未就绪分别记录。重复运行原迁移命令会复用来源及组件身份再次 apply；一项失败不阻断其余项。只等待组件时重跑 verify，路由失败只重跑 routes。进程被终止时，报告可能不完整；以原第三步范围重跑该批，而不是依赖残缺报告猜测已完成对象。
+
+批量路由刷新与显式 Transfer 收尾仍分别执行：
+
+```bash
+python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
+  --mode rt_and_data_label
+# 合并多个批次后统一刷新空间
+python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
+  /path/outside-repo/other-vm-batch.json --mode space
+```
+
+### 原散件入口 prepare
+
+以下保留按场景直接调用的低层入口，适合精确排障；常规流程优先使用引用基线的 migrate/verify。
+
 
 | scene | 局部范围 | 全部范围 | VM 参数 |
 |---|---|---|---|
@@ -123,7 +222,7 @@ python manage.py upgrade_v4 prepare container --bcs-cluster-ids BCS-K8S-00001 \
 
 固定 schema 默认表、联邦拓扑等不支持按普通链路处理的对象沿用散件的范围限制；不要用其他 scene 绕过。自定义格式必须事先具备清洗配置，本命令不猜测规则。
 
-## 6. 可选的独立状态检查与数据验收
+## 7. 可选的独立状态检查与数据验收
 
 可检查明确 ID，或读取一个/多个建链报告的成功对象：
 
@@ -140,7 +239,7 @@ python manage.py upgrade_v4 status --from-report ./upgrade-reports/plugin-batch0
 
 对新数据进行查询、维度及告警验收后，再决定路由发布和旧链路收尾。DataID 共用多个表/使用方时必须整体核对；不要仅凭某个表完成就清理该 DataID 的 Transfer。
 
-## 7. 路由刷新独立执行
+## 8. 路由刷新独立执行
 
 | mode | 刷新内容 |
 |---|---|
@@ -177,7 +276,7 @@ python manage.py upgrade_v4 routes --spaces bkcc__2 bkcc__3 --mode space
 
 `--no-publish` 透传原路由接口的 `is_publish=False`，不改变 BMW 模式下原接口的发布语义。不要将本次 `--output` 指向输入的 `--from-report` 文件；命令会拒绝覆盖输入。
 
-## 8. Transfer 显式收尾
+## 9. Transfer 显式收尾
 
 没有 `--all`、不会自动读取成功报告决定收尾对象。必须明确传入已经完成交接与验收的 DataID。
 
@@ -186,7 +285,7 @@ python manage.py upgrade_v4 finalize --data-ids 123 124 \
   --output ./upgrade-reports/finalize-batch01.json
 ```
 
-需要收尾前再次查已登记组件就绪状态时加 `--check-status`。默认关闭，方便大批次复用之前的人工验收结果。
+需要收尾前再次检查组件完整性与就绪状态时加 `--check-status`。检查与 `verify` 共用入口：除已存在组件全部 Ok 外，还要求 DataLink、DataId、ResultTable、Databus 和存储绑定存在，缺失时不收尾。默认关闭，方便大批次复用之前的人工验收结果。
 
 ```bash
 python manage.py upgrade_v4 finalize --data-ids 123 124 --check-status \
@@ -195,7 +294,9 @@ python manage.py upgrade_v4 finalize --data-ids 123 124 --check-status \
 
 收尾逐 DataID 执行。一项失败会继续下一项；已经变成 BKDATA 但 Consul 清理失败时，重跑仍会执行清理，不会跳过。此步骤不刷新路由、不停止整个 Transfer 服务，也不删除 InfluxDB 历史数据。
 
-## 9. 拨测分别切换与部署
+收尾后还需再次验收新输入和输出，不能只看收尾前报告。记录 finalize 完成时间，待查询窗口完全落在收尾之后再执行 verify，例如持续上报场景使用 `--window 120`，至少经过两分钟再查；低频事件应按实际周期延长。VM 计数查询有一分钟回看，因此用于证明完全收尾后的指标写入时，再留出一分钟边界。若重跑 migrate 验证重入，继续使用新的迁移报告验收，同时回查归属仍为 BKData、Transfer 配置未恢复。
+
+## 10. 拨测分别切换与部署
 
 `prepare uptimecheck` 只准备独立链路，不修改任务标志或部署任务。验收后切换选定任务：
 
@@ -211,9 +312,9 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
   --output ./upgrade-reports/uptime-deploy-retry.json
 ```
 
-显式部署可能启动选定的停用任务，因此不要将全部停用任务纳入该清单。返回的是接口响应和请求结果，不是部署完成状态；需要另行检查实际任务运行。旧共享拨测 DataID 只有在所有使用任务都退出后才可收尾，不能用单个业务完成作为清理依据。
+显式部署可能启动选定的停用任务，因此不要将全部停用任务纳入该清单。返回的是接口响应和请求结果，不是部署完成状态；需要另行检查实际任务运行。starting/PENDING 且实例列表为空时，应进一步检查节点管理订阅任务的错误和流水线状态；不能据此持续重复下发。现场曾出现 PolicyStepAdapter 缺少 plugin_name、任务无流水线的依赖错误，应先修复节点管理侧，再继续采集链路验收。旧共享拨测 DataID 只有在所有使用任务都退出后才可收尾，不能用单个业务完成作为清理依据。
 
-## 10. 失败与重入速查
+## 11. 失败与重入速查
 
 | 情况 | 下一次执行 |
 |---|---|
@@ -230,6 +331,23 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 只在确有表、指标、维度或字段语义变化时调整相关 Grafana/告警配置；单纯替换清洗或存储不要求批量修改配置。
 
-## 11. 验证边界
+## 12. 验证边界
 
-命令解析、可选状态检查、默认无后续动作、局部失败报告、独立重试和路由聚合由隔离测试覆盖。测试使用 mock 外部接口，不代表目标环境 BKBase/GSE/Kafka/VM/ES 的真实执行结果；本手册没有执行任何线上迁移。
+隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。本轮用 API 角色加载真实模块、隔离无关父级数据库夹具后，118 项非数据库测试通过；1 项数据库筛选测试尚未运行，仓库迁移依赖引用缺失的 monitor_web 父节点。默认整仓 pytest 路径仍未通过，不能把上述结果称为完整数据库回归。
+
+| 场景 / 能力 | 已有真实验证证据 | 尚未完成 |
+| --- | --- | --- |
+| 前三步 | 查询接口、存储重复注册、Pending 非零退出、只读状态重查、基线保存 | 无法检查旧 InfluxDB 样本，只记录 unavailable |
+| 自定义指标与事件 | 两类空间迁移与输出、整批重跑、Transfer 收尾及重复收尾；已收尾后重跑迁移未恢复旧配置 | 持续观察与其他来源覆盖 |
+| APM Trace / Metric | 两类空间迁移；Ready 超时后独立 verify 通过；Transfer 收尾及重复执行成功 | 特殊尾采及预计算来源不按普通 Trace 自动处理 |
+| 中断重入 | 远端 apply 后 / VM 映射前、归属保存后 / Transfer 清理前两处注入异常，均可原范围重跑恢复 | 其他失败位置仍需继续覆盖 |
+| 主机指标 / 系统事件 | 已收尾、旧配置不存在；主机在收尾后新窗口有输出，系统事件基线和当前窗口均为空 | 系统事件收尾后的真实事件写入尚未触发 |
+| 平台内置指标 | 三来源配置完成；一个有输入且后续 VM 有输出，两个迁移前后均无输入，正确标注空基线 | 尚未收尾；空基线不等于真实写入已验证 |
+| 系统进程 | 组件 Ok | Kafka 有近期消息，但实际进程记录为空、目标无输出，真实写入验收未完成 |
+| 容器指标 / 事件 | 三来源完成收尾，旧配置不存在；收尾后新窗口 Kafka 有输入、VM/ES 有输出 | 更长时间稳定性观察；首次 VM OOM 及扩容另有独立记录 |
+| 拨测 / 插件 | 拨测准备及重复执行复用同一来源/组，独立 status 全部 Ok，任务旧链路标志未变 | 节点管理缺少 bkmonitorbeat 登记，异常分支又访问未初始化字段；适配器另有不可达初始化代码，尚无执行流水线；拨测端到端及插件样例未完成 |
+| 批量路由 | 合并测试批次，定向刷新 RT/标签及去重后的相关空间 | 共享系统数据源需显式补齐受影响空间 |
+
+组件 Ok 只证明控制面状态，不能代替写入及查询检查。VM/ES 查询失败应保留 query_error；旧基线为空也不能把当前 unavailable/unsupported 当作验收成功。
+
+如出现存储 OOM、组件持续崩溃、网络或 Databus 执行故障，应停止扩大该链路迁移范围和 Transfer 收尾，单独记录环境问题及已执行操作。恢复后先只读 verify，确认新数据连续输出，再继续收尾；无需因环境查询失败重做已成功配置。环境修复操作记录与通用手册分开保存，真实标识和原始报告不得进入代码仓库。

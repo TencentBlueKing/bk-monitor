@@ -95,6 +95,7 @@ def test_multitenant_fails_before_mutation(settings):
 
 
 def test_registration_retry_preserves_source_owner(mocker, django_db_blocker):
+    mocker.patch("metadata.models.data_source.atomic")
     source = models.DataSource(bk_tenant_id="system", bk_data_id=11, data_name="test", created_from="bkgse")
     source.save = Mock()
     mocker.patch.object(models.DataSource.objects, "select_for_update").return_value.get.return_value = source
@@ -323,6 +324,7 @@ def test_host_preparation_keeps_kafka_and_source_owner(mocker, settings):
 
 
 def test_event_partial_apply_reenters_same_link_without_cleanup(mocker, django_db_blocker):
+    mocker.patch.object(datalink.transaction, "atomic")
     rt = Mock(table_id="event", bk_biz_id=2, default_storage=models.ClusterInfo.TYPE_ES)
     source = Mock(bk_tenant_id="system", bk_data_id=11, created_from="bkgse")
     mocker.patch.object(datalink.ResultTable.objects, "get", return_value=rt)
@@ -400,6 +402,7 @@ def test_custom_format_finalize_registers_prepared_source_before_cleanup(mocker)
 
 
 def test_uptime_preparation_selects_tasks_once_and_keeps_group_order(mocker, django_db_blocker):
+    mocker.patch.object(uptimecheck.transaction, "atomic")
     tasks = [
         Mock(pk=1, bk_biz_id=2, protocol="HTTP"),
         Mock(pk=2, bk_biz_id=2, protocol="TCP"),
@@ -431,6 +434,7 @@ def test_uptime_preparation_selects_tasks_once_and_keeps_group_order(mocker, dja
 
 
 def test_uptime_partial_prepare_reuses_group_and_never_deploys(mocker, django_db_blocker):
+    mocker.patch.object(uptimecheck.transaction, "atomic")
     task = Mock(pk=1, bk_biz_id=2, protocol="HTTP", indepentent_dataid=False)
     mocker.patch.object(uptimecheck, "_tasks", return_value=[task])
     accessor = Mock(data_name="uptimecheck_http_2", data_label="uptimecheck_http,uptimecheck.http")

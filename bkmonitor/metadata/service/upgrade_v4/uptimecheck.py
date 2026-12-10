@@ -12,12 +12,17 @@ from metadata.service.upgrade_v4.metrics import migrate_metric
 def _tasks(task_ids, bk_biz_ids):
     from monitor_web.models.uptime_check import UptimeCheckTask
 
-    tasks = UptimeCheckTask.objects.all()
+    tasks = UptimeCheckTask.objects.filter(is_deleted=False)
     if task_ids is not None:
         tasks = tasks.filter(id__in=task_ids)
     if bk_biz_ids is not None:
         tasks = tasks.filter(bk_biz_id__in=bk_biz_ids)
-    return tasks.order_by("id")
+    tasks = tasks.order_by("id")
+    if task_ids is not None and bk_biz_ids is None:
+        missing = set(task_ids) - set(tasks.values_list("pk", flat=True))
+        if missing:
+            raise ValueError(f"拨测任务不存在或已删除: {sorted(missing)}")
+    return tasks
 
 
 def migrate_uptimechecks(task_ids=None, *, vm_cluster_name, bk_biz_ids=None, **route_options):
