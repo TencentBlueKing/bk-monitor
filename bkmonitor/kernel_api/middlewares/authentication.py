@@ -124,9 +124,6 @@ class BkJWTClient:
         except Exception as e:  # pylint: disable=broad-except
             return False, f"jwt content parse header error: {e}"
 
-        # jwt算法
-        algorithm = headers.get("alg") or self.ALGORITHM
-
         # 根据app_code获取公钥
         public_key = self.public_keys.get(headers.get("kid", ""))
         if not public_key:
@@ -134,7 +131,7 @@ class BkJWTClient:
 
         # jwt内容解析
         try:
-            result = jwt.decode(raw_content, public_key, algorithms=algorithm)
+            result = jwt.decode(raw_content, public_key, algorithms=[self.ALGORITHM])
         except Exception as e:  # pylint: disable=broad-except
             return False, f"jwt content decode error: {e}"
 
@@ -958,16 +955,17 @@ class AuthenticationMiddleware(MiddlewareMixin):
         is_application = is_application_read_route(request.method, backend_path)
         is_mcp_read = backend_path.startswith(MCP_READ_PREFIX)
         is_user_gateway = is_user_gateway_route(backend_path)
-        if is_application and not self.use_apigw_auth(request):
+        use_apigw_auth = self.use_apigw_auth(request)
+        if is_application and not use_apigw_auth:
             return HttpResponseForbidden("Application read APIs require an authenticated gateway application")
-        if is_user_gateway and not self.use_apigw_auth(request):
+        if is_user_gateway and not use_apigw_auth:
             return HttpResponseForbidden("User gateway APIs require an authenticated gateway user")
 
         # 登录豁免
         if not is_application and not is_mcp_read and not is_user_gateway and getattr(view, "login_exempt", False):
             return None
 
-        if self.use_apigw_auth(request):
+        if use_apigw_auth:
             request.jwt = BkJWTClient(request, self.get_apigw_public_keys())
             result, error_message = request.jwt.validate()
             if not result:
@@ -1068,6 +1066,9 @@ class AuthenticationMiddleware(MiddlewareMixin):
             request.user = auth.authenticate(username="admin", bk_tenant_id=bk_tenant_id)
             request.grafana_query_tenant_id = bk_tenant_id
             return
+
+        if not use_apigw_auth and not app_code:
+            return HttpResponseForbidden()
 
         # 校验app_code权限范围
         if not app_code or is_match_api_token(request, bk_tenant_id, app_code):

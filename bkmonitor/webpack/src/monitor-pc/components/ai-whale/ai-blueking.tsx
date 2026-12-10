@@ -28,7 +28,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import AIBlueking from '@blueking/ai-blueking/vue2';
 import { getUrlHashValue } from 'monitor-common/utils/url';
-import { random } from 'monitor-common/utils/utils';
+import { getCookie, random } from 'monitor-common/utils/utils';
 
 import aiWhaleStore from '../../store/modules/ai-whale';
 import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS, AI_BLUEKING_SHORTCUTS_ID } from './types';
@@ -128,10 +128,12 @@ export default class AiBluekingWrapper extends tsc<object> {
           ref='aiBlueking'
           requestOptions={{
             beforeRequest: data => {
+              const csrfToken = window.csrf_token || getCookie(window.csrf_cookie_name);
               return {
                 ...data,
                 headers: {
                   ...(data?.headers || {}),
+                  ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
                   Traceparent: `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`,
                   'Monitor-Route-Name': this.$route.name,
                 },

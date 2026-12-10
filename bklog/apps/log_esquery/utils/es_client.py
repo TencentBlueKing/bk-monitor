@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -26,11 +25,13 @@ from copy import deepcopy
 
 from django.utils.translation import gettext_lazy as _
 from elasticsearch import Elasticsearch as Elasticsearch
+from elasticsearch import Urllib3HttpConnection
 from elasticsearch import exceptions as ElasticsearchExceptions
 from elasticsearch5 import Elasticsearch as Elasticsearch5
 from elasticsearch5 import exceptions as Elasticsearch5Exceptions
 from elasticsearch6 import Elasticsearch as Elasticsearch6
 from elasticsearch6 import exceptions as Elasticsearch6Exceptions
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 
 from apps.log_esquery.exceptions import (
     EsClientAuthenticatorException,
@@ -172,6 +173,31 @@ def adapt_es_query_body(body: dict, es_version: str | None) -> dict:
     return body
 
 
+class PinnedAddressESConnection(Urllib3HttpConnection):
+    """Connect only to vetted addresses while preserving the HTTP and TLS hostname."""
+
+    def __init__(self, *args, resolved_addresses, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        class PinnedConnection(self.pool.ConnectionCls):
+            def _new_conn(self):
+                dns_host = self._dns_host
+                try:
+                    for address in resolved_addresses[:-1]:
+                        self._dns_host = address
+                        try:
+                            return super()._new_conn()
+                        except (ConnectTimeoutError, NewConnectionError):
+                            continue
+                    self._dns_host = resolved_addresses[-1]
+                    return super()._new_conn()
+                finally:
+                    # urllib3 performs the TLS handshake after opening the socket.
+                    self._dns_host = dns_host
+
+        self.pool.ConnectionCls = PinnedConnection
+
+
 def get_es_client(
     *,
     version: str,
@@ -241,9 +267,9 @@ def es_socket_ping(host: str, port: int):
     cs.close()
 
 
-def es_client_ping(es_client):
+def es_client_ping(es_client, *, fetch_info=False):
     try:
-        result = es_client.transport.perform_request("HEAD", "/", params=None)
+        result = es_client.transport.perform_request("GET" if fetch_info else "HEAD", "/", params=None)
     except (
         ElasticsearchExceptions.AuthenticationException,
         Elasticsearch5Exceptions.AuthenticationException,

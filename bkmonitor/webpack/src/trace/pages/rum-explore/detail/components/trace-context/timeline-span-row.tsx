@@ -234,7 +234,7 @@ export default defineComponent({
               class='supplement-value'
               mode={props.ellipsis}
               text={text}
-              v-overflow-tips
+              v-overflow-tips={{ placement: 'bottom' }}
             />
           </span>
         );
@@ -281,7 +281,7 @@ export default defineComponent({
               class='supplement-text'
               mode={props.ellipsis}
               text={getSupplementText()}
-              v-overflow-tips
+              v-overflow-tips={{ placement: 'bottom' }}
             />
           ) : (
             <span class='supplement-segments'>
@@ -339,7 +339,7 @@ export default defineComponent({
               class='row-title'
               mode={props.ellipsis}
               text={data.title}
-              v-overflow-tips
+              v-overflow-tips={{ placement: 'bottom' }}
             />
             {renderChips()}
             {trace ? (

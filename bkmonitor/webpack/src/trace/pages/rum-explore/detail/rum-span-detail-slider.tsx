@@ -257,7 +257,6 @@ export default defineComponent({
       () =>
         props.isShow &&
         activeTab.value === RumDetailTabEnum.TRACE_CONTEXT &&
-        !props.nested &&
         !!locateSpanId.value &&
         timeline.value.cards.value.length > 0 &&
         timeline.value.hasCurrentSpan.value &&

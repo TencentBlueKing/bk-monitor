@@ -99,7 +99,7 @@ class WebGatewayAuthenticationTest(SimpleTestCase):
             self.web_hooks = runpy.run_path(api_utils.__file__)
 
         request = RequestFactory().post("/", HTTP_COOKIE="bk_token=tenant-a-token")
-        request.user = SimpleNamespace(username="web-user", tenant_id="tenant-a")
+        request.user = SimpleNamespace(username="web-user", tenant_id="tenant-a", is_authenticated=True)
         self.enterContext(patch.object(request_local, "_local", local()))
         request_local.activate_request(request)
 

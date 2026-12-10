@@ -345,6 +345,10 @@ grant_permissions:
     # resource_names:
     #   - resource_name_1
     #   - resource_name_2
+  - bk_app_code: bk_monitor
+    grant_dimension: "resource"
+    resource_names:
+      - kernel_rpc_call
   - bk_app_code: bk_log_search
     grant_dimension: "gateway"
   - bk_app_code: bk-incident

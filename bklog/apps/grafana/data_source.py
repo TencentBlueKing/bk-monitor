@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
+from django.shortcuts import get_object_or_404
+from rest_framework.exceptions import PermissionDenied
 
 from apps.api import BkDataMetaApi, BkDataQueryApi
 from apps.api.modules.utils import result_table_id_to_bk_biz_id, update_bkdata_auth_info
@@ -65,7 +67,9 @@ class CustomIndexSetESDataSource:
     @classmethod
     def get_token(cls, space_uid: str):
         """获取token"""
-        token_obj, __ = ApiAuthToken.objects.get_or_create(space_uid=space_uid, type=ApiTokenAuthType.GRAFANA.value)
+        token_obj, __ = ApiAuthToken.objects.get_or_create(
+            space_uid=space_uid, type=ApiTokenAuthType.GRAFANA.value, params={}
+        )
         return token_obj.token
 
     @classmethod
@@ -170,9 +174,9 @@ class CustomESDataSourceTemplate:
     自定义ES数据源模板模板, 各个Scenario的数据源都继承这个模板
     """
 
-    def __init__(self, index_set_id: int):
+    def __init__(self, index_set_id: int, index_set: LogIndexSet | None = None):
         self.index_set_id = index_set_id
-        self.data: LogIndexSet = LogIndexSet.objects.filter(pk=index_set_id).first()
+        self.data = index_set if index_set is not None else LogIndexSet.objects.filter(pk=index_set_id).first()
         self.scenario_id: str = self.data.scenario_id
         self.storage_cluster_id: int = self.data.storage_cluster_id
         self.index: str = self.get_index()
@@ -315,13 +319,15 @@ class BkDataCustomESDataSource(CustomESDataSourceTemplate):
 class CustomESDataSourceHandler:
     """自定义es数据源"""
 
-    def __init__(self, index_set_id: int = None, sql_list: list[dict[str, Any]] = None):
+    def __init__(self, space_uid: str, index_set_id: int = None, sql_list: list[dict[str, Any]] = None):
+        if not space_uid:
+            raise PermissionDenied("Grafana data source token required")
         self.index_set_id = index_set_id
         self.sql_list = sql_list or []
         # 没传index_set_id时, 从sql_list里获取
         if not self.index_set_id and self.sql_list:
             self.index_set_id = int(self.sql_list[0]["index"])
-        self.data: LogIndexSet = LogIndexSet.objects.filter(pk=self.index_set_id).first()
+        self.data = get_object_or_404(LogIndexSet, pk=self.index_set_id, space_uid=space_uid)
         self.scenario_id: str = self.data.scenario_id
         self.storage_cluster_id: int = self.data.storage_cluster_id
 
@@ -331,7 +337,7 @@ class CustomESDataSourceHandler:
             Scenario.LOG: LogCustomESDataSource,
             Scenario.ES: ESCustomESDataSource,
             Scenario.BKDATA: BkDataCustomESDataSource,
-        }.get(self.scenario_id, LogCustomESDataSource)(index_set_id=self.index_set_id)
+        }.get(self.scenario_id, LogCustomESDataSource)(index_set_id=self.index_set_id, index_set=self.data)
 
     def mapping(self):
         return self.get_instance().mapping()
