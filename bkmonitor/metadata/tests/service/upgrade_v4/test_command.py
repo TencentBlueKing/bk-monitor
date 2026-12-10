@@ -342,3 +342,16 @@ def test_finalize_refuses_missing_components_even_when_existing_ones_are_ok(mock
     with pytest.raises(CommandError):
         invoke("finalize", "--data-ids", "1", "--check-status")
     finalize.assert_not_called()
+
+
+def test_legacy_disable_does_not_check_nonexistent_v4_components(mocker):
+    disable = mocker.patch.object(
+        upgrade,
+        "disable_legacy_components",
+        return_value=prepared({"item": 1, "data_id": 1, "success": True, "skipped": "retired"}),
+    )
+    status = mocker.patch.object(command_module, "component_status")
+    result = invoke("prepare", "legacy-component", "--data-ids", "1", "--check-status")
+    assert result["success"] and result["status"]["skipped"]
+    disable.assert_called_once_with(data_ids=[1], route_refresh="none")
+    status.assert_not_called()

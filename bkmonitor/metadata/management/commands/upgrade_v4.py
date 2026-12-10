@@ -17,6 +17,7 @@ from metadata.service.upgrade_v4.verification import assess, component_status, i
 
 # 函数、对象筛选参数、是否支持业务筛选、是否需要 VM。
 SCENES = {
+    "legacy-component": ("disable_legacy_components", "data_ids", False, False),
     "host": ("migrate_host_metrics", None, False, True),
     "system-process": ("migrate_system_processes", "data_ids", False, True),
     "system-event": ("migrate_system_events", None, False, False),
@@ -370,7 +371,11 @@ class Command(BaseCommand):
                     for target in item.get("target_data_ids", [item["data_id"]])
                 }
                 live = upgrade.inventory(sorted(ids))["items"]
-                result["verification"] = self.verify_wait(live, baseline, options, components_only=True)
+                result["verification"] = (
+                    self.verify_wait(live, baseline, options, components_only=True)
+                    if ids
+                    else {"success": True, "results": [], "skipped": "本批没有需要检查 V4 组件的对象"}
+                )
                 result["success"] &= result["verification"]["success"]
             if not result["configuration_success"]:
                 result["message"] = "配置未全部完成，请按 results 中的失败项重试"
@@ -490,7 +495,11 @@ class Command(BaseCommand):
         result["matched_count"] = len(result["results"])
         if options["check_status"]:
             ids = [item["data_id"] for item in successful_items(result) if "data_id" in item]
-            result["status"] = check_status(ids)
+            result["status"] = (
+                check_status(ids)
+                if ids
+                else {"success": True, "results": [], "skipped": "本批没有需要检查 V4 组件的对象"}
+            )
             result["success"] &= result["status"]["success"]
         # 即使部分对象失败，也保留已成功对象的路由目标；刷新失败只重跑 routes。
         result["targets"] = route_targets(successful_items(result))

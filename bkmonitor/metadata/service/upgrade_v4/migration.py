@@ -4,6 +4,7 @@ from metadata import models
 from metadata.service.upgrade_v4 import builtin, events, metrics, plugins, uptimecheck
 from metadata.service.upgrade_v4.common import changed, require_single_tenant, set_option
 from metadata.service.upgrade_v4.inventory import primary_scene
+from metadata.service.upgrade_v4.legacy import LEGACY_COMPONENT_ETLS, disable_legacy_component
 
 
 def select_items(items, *, data_ids=None, biz_ids=None, scenes=None):
@@ -59,6 +60,8 @@ def migrate_item(item, vm_name):
     data_id = item["data_id"]
     scenes = item["scenes"]
     quiet = {"route_refresh": "none"}
+    if item["etl_config"] in LEGACY_COMPONENT_ETLS:
+        return disable_legacy_component(data_id)
     if item["state"] in {"excluded", "skipped"}:
         return {"skipped": item["reasons"], "table_ids": [], "spaces": []}
     if item["state"] == "blocked":

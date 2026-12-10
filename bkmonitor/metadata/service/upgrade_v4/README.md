@@ -74,6 +74,10 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 
 拨测准备通过既有 DataID 申请接口创建缺失来源，结果表和组使用无异步建链/路由的准备路径。`switch_uptimecheck_tasks` 不确认远端入库成功；先核查链路与目标任务，再选择下发。下发异常时可使用 `deploy_uptimecheck_tasks` 显式重试，不能仅用当前任务状态推断之前是否已经下发。
 
+## 废弃内置组件
+
+`disable_legacy_components(data_ids=None)` 仅停用五种 `bk_component_mysql/redis/apache/nginx/tomcat` 旧 ETL 来源并清理对应 Transfer 配置，保留结果表和存储。第四步 migrate 自动处理这份精确名单；独立命令为 `prepare legacy-component --all` 或 `--data-ids`。已停用来源仍可重试清理；新版 plugin 和其他无输入来源不在名单中。
+
 ## 路由刷新
 
 批量入口接受 `route_refresh` 和 `is_publish`，每个批次在末尾合并成功对象的 RT/space；单 DataID 的 `migrate_metric`、`migrate_event` 和 `prepare_plugin` 不刷新。

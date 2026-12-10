@@ -276,6 +276,23 @@ python manage.py upgrade_v4 routes --spaces bkcc__2 bkcc__3 --mode space
 
 `--no-publish` 透传原路由接口的 `is_publish=False`，不改变 BMW 模式下原接口的发布语义。不要将本次 `--output` 指向输入的 `--from-report` 文件；命令会拒绝覆盖输入。
 
+## 8.1 废弃的最早期内置组件
+
+以下五种精确 ETL 已确认废弃：`bk_component_mysql`、`bk_component_redis`、`bk_component_apache`、`bk_component_nginx`、`bk_component_tomcat`。盘点显示 `scene=legacy-component`、`state=retired`、当前 `enabled` 和目标 `disabled`；不会按 MySQL/Redis 等名字模糊匹配新版 plugin。
+
+第四步整批 `migrate` 遇到这些来源时执行停用，不为其创建 VM 链路。也可独立执行：
+
+```bash
+python manage.py upgrade_v4 inventory --scene legacy-component \
+  --output /path/outside-repo/legacy-inventory.json
+python manage.py upgrade_v4 prepare legacy-component --all \
+  --output /path/outside-repo/legacy-disable.json
+```
+
+支持 `--data-ids` 局部执行；显式传入非名单来源会报错。动作先保存 `is_enable=False`，再删除该来源 Transfer 配置；即使上次清理失败、标志已停用，重跑仍继续清理。保留结果表、历史存储、样本和来源归属，不刷新路由。报告用 `action=disabled_legacy_component` 记录实际动作，`skipped` 只表示不建 V4 链路。可选组件检查对此类对象不适用，不调用 BKBase 状态接口。
+
+旧共享拨测、GSE 自定义字符串及其他暂无输入来源不属于这份停用名单，先保留供复核，不因无样本自动停用。
+
 ## 9. Transfer 显式收尾
 
 没有 `--all`、不会自动读取成功报告决定收尾对象。必须明确传入已经完成交接与验收的 DataID。
@@ -333,7 +350,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ## 12. 验证边界
 
-隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。本轮用 API 角色加载真实模块、隔离无关父级数据库夹具后，118 项非数据库测试通过；1 项数据库筛选测试尚未运行，仓库迁移依赖引用缺失的 monitor_web 父节点。默认整仓 pytest 路径仍未通过，不能把上述结果称为完整数据库回归。
+隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。本轮用 API 角色加载真实模块、隔离无关父级数据库夹具后，130 项非数据库测试通过；1 项数据库筛选测试尚未运行，仓库迁移依赖引用缺失的 monitor_web 父节点。默认整仓 pytest 路径仍未通过，不能把上述结果称为完整数据库回归。
 
 | 场景 / 能力 | 已有真实验证证据 | 尚未完成 |
 | --- | --- | --- |

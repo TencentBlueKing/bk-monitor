@@ -5,6 +5,7 @@ from .common import check_data_link, finalize_transfer
 from .containers import migrate_containers
 from .events import migrate_custom_events, migrate_event
 from .inventory import inventory
+from .legacy import disable_legacy_components
 from .metrics import migrate_builtin_metrics, migrate_custom_formats, migrate_custom_metrics, migrate_metric
 from .plugins import migrate_plugins, prepare_plugin
 from .prerequisites import (
@@ -21,6 +22,7 @@ from .routes import refresh_routes
 from .uptimecheck import deploy_uptimecheck_tasks, migrate_uptimechecks, switch_uptimecheck_tasks
 
 __all__ = [
+    "disable_legacy_components",
     "check_runtime",
     "inventory",
     "check_bkbase_api",

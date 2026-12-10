@@ -200,7 +200,7 @@ def inspect_items(
         close_old_connections()
         try:
             result = {"data_id": item["data_id"]}
-            if item.get("state") in {"excluded", "skipped"}:
+            if item.get("state") in {"excluded", "skipped", "retired"}:
                 return {**result, "skipped": item["state"]}
             if check_components:
                 result["components"] = component_status(item["data_id"], bk_tenant_id=bk_tenant_id)

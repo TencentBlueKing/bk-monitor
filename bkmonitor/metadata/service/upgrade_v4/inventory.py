@@ -7,6 +7,7 @@ from django.conf import settings
 
 from metadata import models
 from metadata.management.commands.migrate_default_plugin_v4 import PLUGIN_PREFIXES, STRATEGIES
+from metadata.service.upgrade_v4.legacy import LEGACY_COMPONENT_ETLS
 
 
 def is_log_source(data_name, table_ids):
@@ -17,6 +18,7 @@ def is_log_source(data_name, table_ids):
 def primary_scene(scenes):
     for name in (
         "log",
+        "legacy-component",
         "host",
         "system-process",
         "system-event",
@@ -35,6 +37,8 @@ def primary_scene(scenes):
 
 
 def source_scene(source):
+    if source.etl_config in LEGACY_COMPONENT_ETLS:
+        return "legacy-component"
     builtin = {
         settings.SNAPSHOT_DATAID: "host",
         settings.PROCESS_PERF_DATAID: "system-process",
@@ -245,7 +249,11 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
                 reasons.append("默认 VM 不存在")
             if reasons:
                 state = "blocked"
-        if log_source:
+        if source.etl_config in LEGACY_COMPONENT_ETLS:
+            state = "retired"
+            reasons = ["已确认废弃的最早期内置组件；迁移时停用来源并清理 Transfer，保留表和存储"]
+            target = {"type": "disabled", "cluster_ids": []}
+        elif log_source:
             state = "excluded"
             reasons = ["日志场景，本次监控链路迁移不处理"]
             target = {"type": "unchanged", "cluster_ids": sorted({es[t.table_id] for t in active if t.table_id in es})}
@@ -264,6 +272,7 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
                 "data_name": source.data_name,
                 "etl_config": source.etl_config,
                 "created_from": source.created_from,
+                "enabled": source.is_enable,
                 "scenes": sorted(scenes),
                 "scene": primary_scene(scenes),
                 "state": state,
@@ -288,6 +297,7 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
     scene_counts = dict.fromkeys(
         [
             "host",
+            "legacy-component",
             "system-process",
             "system-event",
             "plugin",
