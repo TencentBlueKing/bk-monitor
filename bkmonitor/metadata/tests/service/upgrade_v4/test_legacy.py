@@ -51,8 +51,9 @@ def test_migrate_retries_retired_cleanup_even_for_disabled_snapshot(mocker):
     disable = mocker.patch.object(migration, "disable_legacy_component", return_value={"action": "disabled"})
     metric = mocker.patch.object(migration.metrics, "migrate_metric")
     result = migration.migrate_item(
-        {"data_id": 1, "etl_config": "bk_component_redis", "scenes": ["legacy-component"], "state": "skipped"},
+        {"data_id": 1, "etl_config": "bk_component_redis", "scenes": ["legacy-component"], "state": "retired"},
         "synthetic_vm",
+        include_legacy=True,
     )
     assert result["action"] == "disabled"
     disable.assert_called_once_with(1)

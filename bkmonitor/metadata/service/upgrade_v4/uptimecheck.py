@@ -105,9 +105,18 @@ def switch_uptimecheck_tasks(task_ids, *, deploy=False):
     for task in _tasks(task_ids, None):
         accessor = UptimecheckDataAccessor(task)
         source = models.DataSource.objects.get(bk_tenant_id="system", data_name=accessor.data_name)
-        models.TimeSeriesGroup.objects.get(
+        group = models.TimeSeriesGroup.objects.get(
             bk_tenant_id="system", bk_data_id=source.bk_data_id, is_delete=False, is_enable=True
         )
+        if (
+            not source.is_enable
+            or not models.DataLink.objects.filter(bk_tenant_id="system", bk_data_id=source.bk_data_id).exists()
+            or not models.AccessVMRecord.objects.filter(
+                bk_tenant_id="system",
+                result_table_id=group.table_id,
+            ).exists()
+        ):
+            raise ValueError("拨测目标尚未建立 DataLink 和 AccessVMRecord，不能切换任务")
         ApplicationConfig.objects.update_or_create(
             cc_biz_id=task.bk_biz_id,
             key=f"access_uptime_check_{task.protocol.lower()}_biz_dataid",

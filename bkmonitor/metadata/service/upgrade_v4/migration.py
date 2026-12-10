@@ -28,14 +28,26 @@ def resolve_vm(name=None, *, bk_tenant_id="system"):
 
 
 def migrate_apm_trace(data_id, *, bk_tenant_id="system"):
+    require_single_tenant()
     from apm.models import TraceDataSource
+    from apm.models.shared_datasource import SharedTraceDataSource
     from metadata.task.datalink import apply_log_datalink
 
     source = models.DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
+    if not source.is_enable:
+        return {"data_id": data_id, "skipped": "数据源已停用", "table_ids": [], "spaces": []}
     traces = list(TraceDataSource.objects.filter(bk_data_id=data_id))
-    if not traces:
+    shared = list(SharedTraceDataSource.objects.filter(bk_data_id=data_id, is_enabled=True))
+    if not traces and not shared:
         raise ValueError("未找到该来源关联的 APM Trace 配置")
-    options = traces[0]._build_result_table_option(use_bkbase_v4_link=True)
+    options = (
+        traces[0]._build_result_table_option(use_bkbase_v4_link=True)
+        if traces
+        else {
+            models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK: True,
+            models.ResultTableOption.OPTION_V4_LOG_DATA_LINK: TraceDataSource._build_v4_datalink_option(),
+        }
+    )
     if any(
         not trace._build_result_table_option(use_bkbase_v4_link=True).get(
             models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK, False
@@ -48,22 +60,33 @@ def migrate_apm_trace(data_id, *, bk_tenant_id="system"):
             "table_id", flat=True
         )
     )
+    tables = list(
+        models.ResultTable.objects.filter(
+            bk_tenant_id=bk_tenant_id, table_id__in=tables, is_enable=True, is_deleted=False
+        ).values_list("table_id", flat=True)
+    )
+    if not tables:
+        return {"data_id": data_id, "skipped": "没有启用的结果表", "table_ids": [], "spaces": []}
     for table_id in tables:
         for name, value in options.items():
             set_option(table_id, name, value, bk_tenant_id=bk_tenant_id)
         apply_log_datalink(bk_tenant_id=bk_tenant_id, table_id=table_id, finalize=False)
-    TraceDataSource.objects.filter(bk_data_id=data_id).update(bkdata_datalink_config={"version": 4})
+    for trace in [*traces, *shared]:
+        trace.bkdata_datalink_config = {**(trace.bkdata_datalink_config or {}), "version": 4}
+        trace.save(update_fields=["bkdata_datalink_config"])
     return changed(source, tables)
 
 
-def migrate_item(item, vm_name):
+def migrate_item(item, vm_name, *, include_legacy=False):
     data_id = item["data_id"]
     scenes = item["scenes"]
     quiet = {"route_refresh": "none"}
-    if item["etl_config"] in LEGACY_COMPONENT_ETLS:
-        return disable_legacy_component(data_id)
     if item["state"] in {"excluded", "skipped"}:
         return {"skipped": item["reasons"], "table_ids": [], "spaces": []}
+    if item["etl_config"] in LEGACY_COMPONENT_ETLS:
+        if include_legacy:
+            return disable_legacy_component(data_id)
+        return {"skipped": "旧组件仅在显式 legacy-component 步骤停用", "table_ids": [], "spaces": []}
     if item["state"] == "blocked":
         raise ValueError("；".join(item["reasons"]))
     if "host" in scenes:
@@ -105,14 +128,16 @@ def migrate_item(item, vm_name):
     }
 
 
-def migrate_items(items, *, vm_cluster_name=None):
+def migrate_items(items, *, vm_cluster_name=None, include_legacy=False):
     require_single_tenant()
-    vm_name = resolve_vm(vm_cluster_name)
+    vm_name = None
     results = []
     for item in items:
-        result = {"data_id": item["data_id"], "scenes": item["scenes"], "vm_cluster_name": vm_name}
+        result = {"data_id": item["data_id"], "scenes": item["scenes"]}
         try:
-            result.update({"success": True, **migrate_item(item, vm_name)})
+            if item["state"] == "pending" and item["target_storage"]["type"] == "vm" and vm_name is None:
+                vm_name = resolve_vm(vm_cluster_name)
+            result.update({"success": True, **migrate_item(item, vm_name, include_legacy=include_legacy)})
         except Exception as error:
             result.update(success=False, error=str(error))
         results.append(result)

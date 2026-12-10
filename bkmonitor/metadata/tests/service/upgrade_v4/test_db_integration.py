@@ -1,0 +1,501 @@
+"""从零构造模型记录；迁移/注册/组装/回填均走真实代码，仅替换外部 I/O。"""
+
+import importlib
+import json
+from copy import deepcopy
+from io import StringIO
+
+import pytest
+from django.core.management.base import CommandError
+
+from core.drf_resource import api
+from metadata import models
+from metadata.management.commands.upgrade_v4 import Command
+from metadata.service.upgrade_v4 import common, events, migration, plugins, prerequisites, routes, uptimecheck
+from metadata.task import datalink
+
+inventory = importlib.import_module("metadata.service.upgrade_v4.inventory").inventory
+verification = importlib.import_module("metadata.service.upgrade_v4.verification")
+pytestmark = pytest.mark.django_db(databases="__all__", transaction=True)
+
+
+@pytest.fixture(autouse=True)
+def settings_and_io(settings, mocker):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    settings.ENABLE_V2_VM_DATA_LINK = True
+    settings.DEFAULT_BKDATA_BIZ_ID = 2
+    configs = {}
+
+    def apply(**kwargs):
+        for config in kwargs["config"]:
+            configs[(config["kind"], config["metadata"]["name"])] = deepcopy(config)
+        return {}
+
+    def get(**kwargs):
+        config = configs.get((kwargs["kind"], kwargs["name"]))
+        return {**deepcopy(config), "status": {"phase": "Ok"}} if config else None
+
+    mocker.patch.object(api.bkdata, "apply_data_link", side_effect=apply)
+    mocker.patch.object(api.bkdata, "get_data_link", side_effect=get)
+    mocker.patch.object(api.bkdata, "delete_data_link", return_value={})
+    mocker.patch.object(models.DataSource, "delete_consul_config")
+    return configs
+
+
+@pytest.fixture
+def records():
+    kafka = models.ClusterInfo.objects.create(
+        cluster_name="synthetic_kafka",
+        cluster_type="kafka",
+        domain_name="localhost",
+        port=9092,
+        is_default_cluster=False,
+    )
+    vm = models.ClusterInfo.objects.create(
+        cluster_name="synthetic_vm",
+        cluster_type=models.ClusterInfo.TYPE_VM,
+        domain_name="localhost",
+        port=80,
+        is_default_cluster=True,
+    )
+    es = models.ClusterInfo.objects.create(
+        cluster_name="synthetic_es",
+        cluster_type=models.ClusterInfo.TYPE_ES,
+        domain_name="localhost",
+        port=9200,
+        is_default_cluster=False,
+    )
+    models.Label.objects.get_or_create(
+        label_id="other", defaults={"label_name": "Other", "label_type": models.Label.LABEL_TYPE_RESULT_TABLE}
+    )
+
+    def create(
+        data_id=701, name="synthetic_source", etl="bk_standard_v2_time_series", storage="influxdb", table_id=None
+    ):
+        topic = models.KafkaTopicInfo.objects.create(bk_data_id=data_id, topic=f"synthetic_{data_id}", partition=1)
+        source = models.DataSource.objects.create(
+            bk_data_id=data_id,
+            data_name=name,
+            etl_config=etl,
+            mq_cluster_id=kafka.pk,
+            mq_config_id=topic.pk,
+            created_from="bkgse",
+            is_enable=True,
+            is_custom_source=True,
+        )
+        table = models.ResultTable.objects.create(
+            table_id=table_id or f"{name}.sample",
+            bk_biz_id=2,
+            table_name_zh="Synthetic",
+            default_storage=storage,
+            is_enable=True,
+            is_custom_table=True,
+            label="other",
+            creator="system",
+        )
+        models.DataSourceResultTable.objects.create(bk_data_id=data_id, table_id=table.table_id, creator="system")
+        if storage == models.ClusterInfo.TYPE_ES:
+            models.ESStorage.objects.create(
+                table_id=table.table_id, storage_cluster_id=es.pk, date_format="%Y%m%d", slice_size=10, retention=7
+            )
+        return source, table
+
+    return create, vm
+
+
+def invoke(*args):
+    command = Command(stdout=StringIO())
+    options = vars(command.create_parser("manage.py", "upgrade_v4").parse_args(args))
+    command.handle(**options)
+    return json.loads(command.stdout.getvalue())
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        lambda: prerequisites.prepare_storage(),
+        lambda: prerequisites.register_kafka_to_gse([1]),
+        lambda: prerequisites.register_clusters([1]),
+        lambda: routes.refresh_routes(table_ids=["synthetic.table"]),
+        lambda: migration.migrate_apm_trace(701),
+    ],
+)
+def test_multitenant_direct_writers_rejected(settings, entry):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    with pytest.raises(ValueError, match="单租户"):
+        entry()
+    assert not models.DataLink.objects.exists()
+    api.bkdata.apply_data_link.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("prepare-storage",),
+        ("register-kafka", "--storage-cluster-ids", "1"),
+        ("register-clusters", "--storage-cluster-ids", "1"),
+        ("routes", "--table-ids", "synthetic.table", "--mode", "rt"),
+        ("prepare", "host", "--vm-cluster-name", "synthetic_vm"),
+        ("finalize", "--data-ids", "701"),
+        ("switch-uptime", "--task-ids", "1"),
+        ("deploy-uptime", "--task-ids", "1"),
+        ("migrate", "--from-inventory", "unused", "--all", "--output", "/dev/null"),
+    ],
+)
+def test_multitenant_cli_rejected(settings, args):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    with pytest.raises(CommandError):
+        invoke(*args)
+    api.bkdata.apply_data_link.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["disabled", "log", "no_link", "no_dataid", "excluded"])
+def test_finalize_rejects_wrong_scope(records, case):
+    source, table = records[0](name="bklog_synthetic" if case == "log" else "synthetic_source")
+    if case == "disabled":
+        source.is_enable = False
+        source.save(update_fields=["is_enable"])
+    if case == "excluded":
+        source.etl_config = "bk_component_mysql"
+        source.save(update_fields=["etl_config"])
+    if case != "no_link":
+        models.DataLink.objects.create(
+            data_link_name="synthetic_link", bk_data_id=source.pk, table_ids=[table.table_id]
+        )
+    if case != "no_dataid":
+        source.register_to_bkbase(2, update_created_from=False)
+    with pytest.raises(ValueError):
+        common.finalize_transfer([source.pk])
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_finalize_pending_default_and_explicit_skip_retry(records):
+    source, table = records[0]()
+    source.register_to_bkbase(2, update_created_from=False)
+    models.DataLink.objects.create(data_link_name="synthetic_link", bk_data_id=source.pk, table_ids=[table.table_id])
+    with pytest.raises(CommandError):
+        invoke("finalize", "--data-ids", str(source.pk))
+    models.DataSource.delete_consul_config.assert_not_called()
+    models.DataSource.delete_consul_config.side_effect = [RuntimeError("synthetic I/O interruption"), None]
+    with pytest.raises(CommandError):
+        invoke("finalize", "--data-ids", str(source.pk), "--skip-status-check")
+    source.refresh_from_db()
+    assert source.created_from == "bkdata"
+    assert invoke("finalize", "--data-ids", str(source.pk), "--skip-status-check")["success"]
+
+
+def test_registration_retry_uses_committed_identity(records):
+    source, _ = records[0]()
+    api.bkdata.apply_data_link.side_effect = [RuntimeError("synthetic I/O interruption"), {}]
+    with pytest.raises(RuntimeError):
+        source.register_to_bkbase(2, update_created_from=False)
+    name = models.DataIdConfig.objects.get(bk_data_id=source.pk).name
+    source.register_to_bkbase(2, update_created_from=False)
+    assert models.DataIdConfig.objects.get(bk_data_id=source.pk).name == name
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"
+
+
+def test_legacy_not_disabled_by_all_and_excluded_checked_first(records, tmp_path):
+    source, _ = records[0](etl="bk_component_mysql")
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps({"step": "inventory", **inventory([source.pk])}))
+    with pytest.raises(CommandError):
+        invoke("migrate", "--from-inventory", str(path), "--output", str(tmp_path / "out.json"))
+    report = invoke("migrate", "--all", "--from-inventory", str(path), "--output", str(tmp_path / "out.json"))
+    assert report["results"][0]["skipped"]
+    models.DataSource.delete_consul_config.assert_not_called()
+    item = inventory([source.pk])["items"][0]
+    item.update(state="excluded", reasons=["excluded"])
+    assert migration.migrate_item(item, None, include_legacy=True)["skipped"]
+    assert invoke(
+        "migrate", "--scenes", "legacy-component", "--from-inventory", str(path), "--output", str(tmp_path / "out.json")
+    )["success"]
+    source.refresh_from_db()
+    assert not source.is_enable
+
+
+@pytest.mark.parametrize("case", ["cmdb", "deleted_group", "disabled_group", "wrong_group", "empty"])
+def test_plugin_precheck_rejects_before_writing(records, case):
+    name = "exporter_synthetic"
+    source, table = records[0](name=name, etl="bk_exporter", table_id=f"{name}.sample_cmdb" if case == "cmdb" else None)
+    if case == "empty":
+        models.DataSourceResultTable.objects.filter(bk_data_id=source.pk).delete()
+        table.delete()
+    if case.endswith("group"):
+        models.TimeSeriesGroup.objects.create(
+            bk_data_id=source.pk,
+            bk_biz_id=2,
+            table_id="wrong.table" if case == "wrong_group" else f"{name}.__default__",
+            time_series_group_name="synthetic",
+            is_delete=case == "deleted_group",
+            is_enable=case != "disabled_group",
+        )
+    with pytest.raises(ValueError):
+        plugins.prepare_plugin(source.pk, vm_cluster_name=records[1].cluster_name)
+    assert not models.DataLink.objects.exists()
+    assert not models.ResultTable.objects.filter(table_id=f"{name}.__default__").exists()
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_plugin_real_migration_options_and_retry(records, public):
+    source, table = records[0](name="exporter_synthetic", etl="bk_exporter")
+    models.ResultTableField.objects.create(
+        table_id=table.table_id,
+        field_name="value",
+        field_type="double",
+        tag="metric",
+        creator="system",
+        is_config_by_user=True,
+    )
+    if public:
+        table.bk_biz_id = 0
+        table.save(update_fields=["bk_biz_id"])
+    models.SpaceDataSource.objects.create(space_type_id="bkcc", space_id="2", bk_data_id=source.pk)
+    remote_apply = api.bkdata.apply_data_link.side_effect
+    api.bkdata.apply_data_link.side_effect = RuntimeError("synthetic interruption after group preparation")
+    failed = plugins.migrate_plugins([source.pk], vm_cluster_name=records[1].cluster_name, route_refresh="none")
+    assert not failed["results"][0]["success"]
+    group_id = models.TimeSeriesGroup.objects.get(bk_data_id=source.pk).pk
+    api.bkdata.apply_data_link.side_effect = remote_apply
+    for _ in range(2):
+        report = plugins.migrate_plugins([source.pk], vm_cluster_name=records[1].cluster_name, route_refresh="none")
+        assert report["results"][0]["success"], report
+        assert report["results"][0]["spaces"] == [("bkcc", "2")]
+    default = f"{source.data_name}.__default__"
+    assert models.ResultTableOption.objects.get(
+        table_id=default, name=models.ResultTableOption.OPTION_CMDB_LEVEL_CONFIG
+    ).get_value() == ["bk_set_id", "bk_module_id"]
+    assert models.DataSourceOption.objects.get(bk_data_id=source.pk, name="is_split_measurement").get_value() is True
+    assert models.TimeSeriesGroup.objects.get(bk_data_id=source.pk).is_split_measurement
+    assert models.TimeSeriesGroup.objects.get(bk_data_id=source.pk).pk == group_id
+    assert models.AccessVMRecord.objects.filter(result_table_id=default).count() == 1
+    assert models.DataLink.objects.filter(bk_data_id=source.pk).count() == 1
+    assert models.ResultTable.objects.filter(table_id=table.table_id).exists()
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_apm_es_without_vm_and_preserves_config(records, shared):
+    from apm.models import TraceDataSource
+    from apm.models.shared_datasource import SharedTraceDataSource
+
+    source, table = records[0](
+        name="bkapm_shared_trace_synthetic" if shared else "2_bkapm.trace_synthetic",
+        etl="bk_flat_batch",
+        storage=models.ClusterInfo.TYPE_ES,
+    )
+    models.ClusterInfo.objects.filter(pk=records[1].pk).delete()
+    if shared:
+        trace = SharedTraceDataSource.objects.create(
+            bk_data_id=source.pk, is_enabled=True, bkdata_datalink_config={"keep": "synthetic"}
+        )
+    else:
+        trace = TraceDataSource.objects.create(
+            bk_data_id=source.pk, bk_biz_id=2, app_name="synthetic", bkdata_datalink_config={"keep": "synthetic"}
+        )
+    for _ in range(2):
+        item = inventory([source.pk])["items"][0]
+        assert item["state"] == "pending" and item["target_storage"]["type"] == "existing-es"
+        report = migration.migrate_items([item])
+        assert report["success"], report
+    trace.refresh_from_db()
+    assert trace.bkdata_datalink_config == {"keep": "synthetic", "version": 4}
+    assert models.DataLink.objects.filter(bk_data_id=source.pk).count() == 1
+    table.is_enable = False
+    table.save(update_fields=["is_enable"])
+    assert migration.migrate_apm_trace(source.pk)["skipped"]
+    source.is_enable = False
+    source.save(update_fields=["is_enable"])
+    assert migration.migrate_apm_trace(source.pk)["skipped"]
+
+
+def test_missing_topic_and_event_without_active_table(records):
+    source, table = records[0](etl="bk_standard_v2_event", storage=models.ClusterInfo.TYPE_ES)
+    models.KafkaTopicInfo.objects.all().delete()
+    assert prerequisites.check_data_sources([source.pk])[0]["topic_config_missing"]
+    assert events.migrate_event(source.pk)["skipped"]
+    api.bkdata.apply_data_link.assert_not_called()
+
+
+def test_empty_prepare_and_routes_fail():
+    for args in [("prepare", "custom-event", "--data-ids", "999"), ("routes", "--mode", "rt")]:
+        with pytest.raises(CommandError):
+            invoke(*args)
+
+
+@pytest.mark.parametrize("since", [10**15])
+def test_invalid_verification_window(since):
+    with pytest.raises(ValueError, match="时间窗"):
+        verification.inspect_items([], since=since)
+
+
+@pytest.mark.parametrize(
+    "result,state",
+    [({}, "not_checked"), ({"outputs": []}, "no_targets"), ({"kafka": {"state": "future_time"}}, "input_time_invalid")],
+)
+def test_empty_checks_never_report_verified(result, state):
+    report = verification.assess(result)
+    assert not report["success"] and report["state"] == state
+
+
+@pytest.mark.parametrize("event", [False, True])
+def test_bkdata_owner_without_v4_registration_is_registered(records, event):
+    from apm.models import TraceDataSource
+
+    source, table = records[0](
+        etl="bk_standard_v2_event" if event else "bk_flat_batch", storage=models.ClusterInfo.TYPE_ES
+    )
+    source.created_from = "bkdata"
+    source.save(update_fields=["created_from"])
+    if event:
+        common.set_option(table.table_id, models.ResultTableOption.OPTION_ES_DOCUMENT_ID, ["event_id"])
+        common.set_option(table.table_id, models.ResultTableOption.OPTION_ENABLE_V4_EVENT_GROUP_DATA_LINK, True)
+
+        def operation():
+            datalink.apply_event_group_datalink("system", table.table_id, finalize=False, refresh_route=False)
+    else:
+        common.set_option(table.table_id, models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK, True)
+        common.set_option(
+            table.table_id,
+            models.ResultTableOption.OPTION_V4_LOG_DATA_LINK,
+            TraceDataSource._build_v4_datalink_option(),
+        )
+
+        def operation():
+            datalink.apply_log_datalink("system", table.table_id, finalize=False)
+
+    operation()
+    name = models.DataIdConfig.objects.get(bk_data_id=source.pk, namespace="bklog").name
+    operation()
+    assert models.DataIdConfig.objects.get(bk_data_id=source.pk, namespace="bklog").name == name
+    assert models.DataLink.objects.filter(bk_data_id=source.pk).count() == 1
+
+
+def test_log_orphan_link_reused_after_registration_failure(records):
+    from apm.models import TraceDataSource
+
+    source, table = records[0](etl="bk_flat_batch", storage=models.ClusterInfo.TYPE_ES)
+    common.set_option(table.table_id, models.ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK, True)
+    common.set_option(
+        table.table_id, models.ResultTableOption.OPTION_V4_LOG_DATA_LINK, TraceDataSource._build_v4_datalink_option()
+    )
+    # 恢复“DataLink 已提交，apply 尚未声明 BkBaseResultTable”的中断状态。
+    link = models.DataLink.objects.create(
+        data_link_name="synthetic_orphan",
+        namespace="bklog",
+        data_link_strategy=models.DataLink.BK_LOG,
+        bk_data_id=source.pk,
+        table_ids=[table.table_id],
+    )
+    api.bkdata.apply_data_link.side_effect = RuntimeError("synthetic interruption")
+    with pytest.raises(RuntimeError):
+        datalink.apply_log_datalink("system", table.table_id, finalize=False)
+    api.bkdata.apply_data_link.side_effect = None
+    api.bkdata.apply_data_link.return_value = {}
+    datalink.apply_log_datalink("system", table.table_id, finalize=False)
+    assert models.DataLink.objects.get(bk_data_id=source.pk).pk == link.pk
+    assert models.BkBaseResultTable.objects.get(monitor_table_id=table.table_id).data_link_name == link.pk
+
+
+def test_uptime_switch_requires_vm_link_and_is_repeatable(records):
+    from monitor_web.models.uptime_check import UptimeCheckTask
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor.models import ApplicationConfig
+
+    task = UptimeCheckTask.objects.create(
+        bk_biz_id=2, name="synthetic", protocol="TCP", status="stoped", indepentent_dataid=False
+    )
+    accessor = UptimecheckDataAccessor(task)
+    source, table = records[0](name=accessor.data_name)
+    models.TimeSeriesGroup.objects.create(
+        bk_data_id=source.pk, bk_biz_id=2, table_id=table.table_id, time_series_group_name="synthetic", is_enable=True
+    )
+    for has_link in [False, True]:
+        if has_link:
+            models.DataLink.objects.create(
+                data_link_name="synthetic_link", bk_data_id=source.pk, table_ids=[table.table_id]
+            )
+        with pytest.raises(ValueError, match="尚未建立"):
+            uptimecheck.switch_uptimecheck_tasks([task.pk])
+        task.refresh_from_db()
+        assert not task.indepentent_dataid
+        assert not ApplicationConfig.objects.filter(cc_biz_id=2).exists()
+    models.AccessVMRecord.objects.create(
+        result_table_id=table.table_id,
+        bk_base_data_id=source.pk,
+        vm_cluster_id=records[1].pk,
+        vm_result_table_id="synthetic_vmrt",
+    )
+    for _ in range(2):
+        assert not uptimecheck.switch_uptimecheck_tasks([task.pk], deploy=True)[0]["deploy_requested"]
+    task.refresh_from_db()
+    assert task.indepentent_dataid
+    assert ApplicationConfig.objects.filter(cc_biz_id=2).count() == 1
+
+
+@pytest.mark.parametrize("from_report", [False, True])
+def test_plugin_verify_only_checks_vm_target(records, mocker, from_report):
+    source, legacy = records[0](name="exporter_synthetic", etl="bk_exporter")
+    target = models.ResultTable.objects.create(
+        table_id=f"{source.data_name}.__default__",
+        bk_biz_id=2,
+        is_custom_table=True,
+        default_storage="influxdb",
+        schema_type="free",
+        creator="system",
+    )
+    models.DataSourceResultTable.objects.create(bk_data_id=source.pk, table_id=target.table_id, creator="system")
+    models.AccessVMRecord.objects.create(
+        result_table_id=target.table_id,
+        bk_base_data_id=source.pk,
+        vm_cluster_id=records[1].pk,
+        vm_result_table_id="synthetic_vmrt",
+    )
+    # 查询引擎属于外部 I/O；output_status / AccessVMRecord 查询使用真实实现。
+    query = mocker.patch.object(
+        api.bkdata,
+        "query_data",
+        return_value={"list": [{"status": "success", "data": {"result": [{"values": [[1, "1"]]}]}}]},
+    )
+    item = inventory([source.pk])["items"][0]
+    if from_report:
+        item["verification_table_ids"] = [target.table_id]
+    result = verification.inspect_items([item], check_kafka=False, workers=1)
+    assert [r["table_id"] for r in result["results"][0]["outputs"]] == [target.table_id]
+    assert query.call_count == 1
+
+
+def test_status_report_uses_target_dataids(tmp_path):
+    path = tmp_path / "migration.json"
+    path.write_text(
+        json.dumps(
+            {
+                "step": "migrate",
+                "results": [{"success": True, "data_id": 701, "target_data_ids": [702], "table_ids": []}],
+            }
+        )
+    )
+    command = Command()
+    report = command.execute_step({"step": "status", "from_report": [str(path)]})
+    assert report["results"][0]["item"] == 702
+
+
+def test_custom_format_preserves_transfer_consumer_group(records):
+    from apm.models import TraceDataSource
+    from metadata.models.data_link.utils import compose_transfer_consumer_group
+
+    source, table = records[0](etl="bk_custom_format", storage=models.ClusterInfo.TYPE_ES)
+    option = TraceDataSource._build_v4_datalink_option()
+    option.update(target_storage_type=models.ClusterInfo.TYPE_ES)
+    common.set_option(table.table_id, models.ResultTableOption.OPTION_CUSTOM_FORMAT_V4_DATA_LINK, option)
+    common.set_option(table.table_id, models.ResultTableOption.OPTION_ENABLE_CUSTOM_FORMAT_V4_DATA_LINK, True)
+    for _ in range(2):
+        datalink.apply_custom_format_datalink("system", table.table_id, finalize=False)
+    link = models.DataLink.objects.get(bk_data_id=source.pk)
+    assert models.DataBusConfig.objects.get(data_link_name=link.pk).consumer_group == compose_transfer_consumer_group(
+        source
+    )
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"

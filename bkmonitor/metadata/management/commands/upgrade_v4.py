@@ -11,6 +11,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 
 from metadata.service import upgrade_v4 as upgrade
 from metadata.service.upgrade_v4.routes import ROUTE_MODES
+from metadata.service.upgrade_v4.common import require_single_tenant
 from metadata.service.upgrade_v4.migration import migrate_items, select_items
 from metadata.service.upgrade_v4.inventory import primary_scene
 from metadata.service.upgrade_v4.verification import assess, component_status, inspect_items
@@ -127,6 +128,7 @@ class Command(BaseCommand):
             phase.add_argument("--wait-timeout", type=float, default=0)
             phase.add_argument("--poll-interval", type=float, default=5)
             if name == "migrate":
+                phase.add_argument("--all", action="store_true", help="显式迁移清单内全部适用来源，不自动停用旧组件")
                 phase.add_argument("--vm-cluster-name", help="默认使用默认 VM；配合筛选条件给不同批次指定不同 VM")
                 phase.add_argument("--check-status", action="store_true")
                 phase.add_argument("--route-refresh", choices=sorted(ROUTE_MODES), default="none")
@@ -174,8 +176,13 @@ class Command(BaseCommand):
 
         finalize = step("finalize", "验收后显式切换 DataID 归属并清理 Transfer")
         finalize.add_argument("--data-ids", nargs="+", type=int, required=True)
-        finalize.add_argument(
-            "--check-status", action="store_true", help="可选：清理前检查组件状态，未就绪的对象不收尾"
+        status_check = finalize.add_mutually_exclusive_group()
+        status_check.add_argument("--check-status", dest="check_status", action="store_true", default=True)
+        status_check.add_argument(
+            "--skip-status-check",
+            dest="check_status",
+            action="store_false",
+            help="显式跳过远端就绪检查；本地范围和链路检查仍强制执行",
         )
         switch = step("switch-uptime", "显式切换拨测任务到独立 DataID，默认不部署")
         switch.add_argument("--task-ids", nargs="+", type=int, required=True)
@@ -226,6 +233,8 @@ class Command(BaseCommand):
 
     def execute_step(self, options):
         step = options["step"]
+        if step not in {"check", "inventory", "status", "verify", "storage-status"}:
+            require_single_tenant()
         if step == "check":
             return self.check_prerequisites(options)
         if step in {"prepare-storage", "storage-status"}:
@@ -271,10 +280,10 @@ class Command(BaseCommand):
             ids = options.get("data_ids")
             if ids is None:
                 ids = [
-                    item["data_id"]
+                    target
                     for report in read_reports(options["from_report"])
                     for item in successful_items(report)
-                    if "data_id" in item
+                    for target in item.get("target_data_ids", [item["data_id"]] if "data_id" in item else [])
                 ]
             return check_status(ids)
         if step == "routes":
@@ -289,6 +298,12 @@ class Command(BaseCommand):
                 spaces.append((space_type, space_id))
             items.append({"table_ids": options.get("table_ids") or [], "spaces": spaces})
             targets = route_targets(items)
+            if not targets["table_ids"] and not targets["spaces"]:
+                raise CommandError("未匹配到路由对象")
+            if options["mode"] == "space" and not targets["spaces"]:
+                raise CommandError("未匹配到空间路由对象")
+            if options["mode"] in {"rt", "data_label", "rt_and_data_label"} and not targets["table_ids"]:
+                raise CommandError("未匹配到结果表路由对象")
             result = {"targets": targets}
             try:
                 result["routes"] = upgrade.refresh_routes(
@@ -331,6 +346,10 @@ class Command(BaseCommand):
 
     def migrate_or_verify(self, options):
         self.validate_inspection(options)
+        if options["step"] == "migrate":
+            selected = any(options.get(key) for key in ("data_ids", "biz_ids", "scenes"))
+            if bool(options.get("all")) == selected:
+                raise CommandError("migrate 必须指定筛选条件或 --all，二者不能同时使用")
         baseline = json.loads(Path(options["from_inventory"]).read_text())
         if baseline.get("step") != "inventory":
             raise CommandError("--from-inventory 必须是第三步 inventory 报告")
@@ -350,7 +369,11 @@ class Command(BaseCommand):
         if options["step"] == "migrate":
             if not options.get("output"):
                 raise CommandError("迁移必须指定 --output，保留部分成功与失败结果")
-            result = migrate_items(live, vm_cluster_name=options.get("vm_cluster_name"))
+            result = migrate_items(
+                live,
+                vm_cluster_name=options.get("vm_cluster_name"),
+                include_legacy="legacy-component" in (options.get("scenes") or []),
+            )
             result["matched_count"] = len(live)
             result["success"] &= bool(live)
             result["configuration_success"] = result["success"]
@@ -398,6 +421,14 @@ class Command(BaseCommand):
                 for target in item.get("target_data_ids", [item["data_id"]])
             }
             live = upgrade.inventory(sorted(ids))["items"]
+            targets_by_id = {
+                target: item.get("table_ids", [])
+                for item in successful_items(migration)
+                for target in item.get("target_data_ids", [item["data_id"]])
+            }
+            for item in live:
+                if "plugin" in item["scenes"]:
+                    item["verification_table_ids"] = targets_by_id[item["data_id"]]
             since = datetime.fromisoformat(migration["started_at"]).timestamp()
         return self.verify_wait(live, baseline, options, since=since)
 
@@ -491,8 +522,10 @@ class Command(BaseCommand):
         if scene == "container":
             kwargs.update(metrics=options["kind"] != "events", events=options["kind"] != "metrics")
         result = getattr(upgrade, function)(**kwargs)
-        result["success"] = all(item["success"] for item in result["results"])
+        result["success"] = bool(result["results"]) and all(item["success"] for item in result["results"])
         result["matched_count"] = len(result["results"])
+        if not result["results"]:
+            result["error"] = "未匹配到可执行对象"
         if options["check_status"]:
             ids = [item["data_id"] for item in successful_items(result) if "data_id" in item]
             result["status"] = (

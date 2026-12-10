@@ -114,9 +114,18 @@ def check_data_link(data_id, *, bk_tenant_id="system"):
 def finalize_transfer(data_ids, *, bk_tenant_id="system"):
     """调用者验收后显式交接；失败重入会继续清理，不因已为 BKDATA 而跳过。"""
     require_single_tenant()
+    from metadata.service.upgrade_v4.inventory import inventory
+
     results = []
     for data_id in dict.fromkeys(data_ids):
         source = models.DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
+        item = inventory([data_id], bk_tenant_id=bk_tenant_id)["items"][0]
+        if not source.is_enable or item["state"] in {"excluded", "skipped", "retired"}:
+            raise ValueError(f"DataID {data_id} 不属于可收尾的启用来源")
+        if not models.DataLink.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).exists():
+            raise ValueError(f"DataID {data_id} 尚未建立本地 V4 链路")
+        if not DataIdConfig.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).exists():
+            raise ValueError(f"DataID {data_id} 尚未登记 V4 DataId")
         source.created_from = DataIdCreatedFromSystem.BKDATA.value
         source.save(update_fields=["created_from"])
         source.delete_consul_config()

@@ -23,6 +23,8 @@ def migrate_event(data_id, *, bk_tenant_id="system"):
         set_option(table.table_id, "enable_v4_event_group_data_link", True, bk_tenant_id=bk_tenant_id)
         apply_event_group_datalink(bk_tenant_id, table.table_id, finalize=False, refresh_route=False)
         tables.append(table.table_id)
+    if not tables:
+        return {"data_id": data_id, "skipped": "没有启用的结果表", "table_ids": [], "spaces": []}
     return changed(source, tables)
 
 

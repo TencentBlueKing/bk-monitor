@@ -32,8 +32,32 @@ def prepare_plugin(data_id, *, vm_cluster_name, bk_tenant_id="system"):
         raise ValueError("插件类型或目标 VM 不适用")
     if context.default_exists and context.table.schema_type != models.ResultTable.SCHEMA_TYPE_FREE:
         raise ValueError("已有默认表是固定 schema，需先处理表结构")
-    # 只复用字段整理，不使用旧命令拒绝部分组件的 precheck；重入交给原身份 apply。
-    context.metric_info, errors = context.collect_metric_info()
+    # 保留多表命令的数据模型护栏；部分组件和已迁移 default 允许原身份重入。
+    if not context.source.data_name.startswith(PLUGIN_PREFIXES) or not context.related_tables:
+        raise ValueError("未找到普通插件结果表")
+    existing = {t.table_id for t in context.legacy_tables} | ({context.table_id} if context.default_exists else set())
+    if set(context.related_tables) - existing:
+        raise ValueError("DataID 关联了不存在的结果表")
+    if context.default_exists and context.table_id not in context.linked_tables:
+        raise ValueError("已有 default 表未关联当前 DataID")
+    if context.group and (
+        context.group.table_id != context.table_id or context.group.is_delete or not context.group.is_enable
+    ):
+        raise ValueError("已有 TimeSeriesGroup 未指向有效启用的 default 表")
+    if any(table_id.endswith("_cmdb") for table_id in context.related_tables):
+        raise ValueError("包含 CMDB 分表，需单独处理")
+    if (
+        not context.default_exists
+        and len(context.table.data_label) > models.ResultTable._meta.get_field("data_label").max_length
+    ):
+        raise ValueError("新 default 主标签长度超限")
+    if not context.topic:
+        raise ValueError("数据源未配置 Kafka Topic")
+    # 已有组时 default 是整理后的输出；重跑仍从旧输入表收集，避免复制后的指标被误判为重名。
+    input_tables = (
+        [table.table_id for table in context.legacy_tables] if context.group and context.legacy_tables else None
+    )
+    context.metric_info, errors = context.collect_metric_info(table_ids=input_tables)
     if errors:
         raise ValueError("；".join(errors))
     context.prepare_default()
@@ -51,6 +75,12 @@ def migrate_plugins(data_ids=None, *, vm_cluster_name, bk_tenant_id="system", **
     def migrate(data_id):
         context = prepare_plugin(data_id, vm_cluster_name=vm_cluster_name, bk_tenant_id=bk_tenant_id)
         biz_id = context.biz_id or get_tenant_default_biz_id(bk_tenant_id)
+        set_option(
+            context.table_id,
+            models.ResultTableOption.OPTION_CMDB_LEVEL_CONFIG,
+            ["bk_set_id", "bk_module_id"],
+            bk_tenant_id=bk_tenant_id,
+        )
         register_source(context.source, biz_id)
         create_bkbase_data_link(
             bk_biz_id=biz_id,
@@ -63,11 +93,21 @@ def migrate_plugins(data_ids=None, *, vm_cluster_name, bk_tenant_id="system", **
         for name in ("is_split_measurement", "enable_plugin_v4_data_link"):
             set_option(context.table_id, name, True, bk_tenant_id=bk_tenant_id)
         if context.group:
-            set_source_options(context.source, context.group.get_datasource_options())
+            set_source_options(
+                context.source,
+                context.group.get_datasource_options() + [{"name": "is_split_measurement", "value": True}],
+            )
             context.group.is_split_measurement = True
             context.group.save(update_fields=["is_split_measurement"])
         result = changed(context.source, [context.table_id])
-        result["spaces"] = [(space["space_type_id"], space["space_id"]) for space in context.get_route_spaces()]
+        result["spaces"] = list(
+            dict.fromkeys(
+                [
+                    *map(tuple, result["spaces"]),
+                    *((space["space_type_id"], space["space_id"]) for space in context.get_route_spaces()),
+                ]
+            )
+        )
         result["legacy_table_ids"] = [table.table_id for table in context.legacy_tables]
         return result
 

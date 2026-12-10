@@ -200,6 +200,9 @@ def apply_custom_format_datalink(bk_tenant_id: str, table_id: str, *, finalize: 
             inner_kafka_channel_name=inner_kafka_channel_name,
             storage_type=option.target_storage_type,
             cleanup_absent_components=True,
+            consumer_group=compose_transfer_consumer_group(data_source)
+            if not finalize or switch_created_from
+            else None,
         )
         datalink.sync_metadata(table_id=table_id, storage_cluster_id=storage_cluster_id)
     except Exception:
@@ -488,8 +491,12 @@ def apply_log_datalink(
     if deferred_cleanup:
         consumer_group = deferred_cleanup.get_value()
 
-    # 如果datasource是gse创建的，需要在bkbase上注册
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    # 归属字段不代表 V4 DataId 已登记；升级及中断重试均按实际记录注册。
+    if (
+        not finalize
+        or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
+        or not find_registered_bkdata_data_id_name(ds, namespace="bklog")
+    ):
         logger.info(
             "apply_log_datalink: tenant(%s) %s datasource created_from change to bkdata, register to bkbase",
             bk_tenant_id,
@@ -539,16 +546,29 @@ def apply_log_datalink(
     # 创建/更新V4链路配置
     bkbase_rt = BkBaseResultTable.objects.filter(bk_tenant_id=bk_tenant_id, monitor_table_id=table_id).first()
     if not bkbase_rt or not bkbase_rt.data_link_name:
+        existing_link = next(
+            (
+                link
+                for link in DataLink.objects.filter(
+                    bk_tenant_id=bk_tenant_id,
+                    bk_data_id=ds.bk_data_id,
+                    namespace="bklog",
+                    data_link_strategy=DataLink.BK_LOG,
+                )
+                if table_id in link.table_ids
+            ),
+            None,
+        )
         if rt.bk_biz_id < 0:
             bk_biz_id_str = f"space_{-rt.bk_biz_id}"
         else:
             bk_biz_id_str = str(rt.bk_biz_id)
         # 生成链路名称，格式为bklog_{bk_biz_id}_{16位随机字符串}
         random_str = "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
-        data_link_name = f"bklog_{bk_biz_id_str}_{random_str}"
+        data_link_name = existing_link.data_link_name if existing_link else f"bklog_{bk_biz_id_str}_{random_str}"
 
         # 如果链路名称已存在，则生成新的链路名称
-        while DataLink.objects.filter(data_link_name=data_link_name).exists():
+        while not existing_link and DataLink.objects.filter(data_link_name=data_link_name).exists():
             random_str = "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
             data_link_name = f"bklog_{bk_biz_id_str}_{random_str}"
 
@@ -559,7 +579,7 @@ def apply_log_datalink(
             data_link_name,
         )
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
-            datalink = DataLink.objects.create(
+            datalink = existing_link or DataLink.objects.create(
                 bk_tenant_id=bk_tenant_id,
                 data_link_name=data_link_name,
                 namespace="bklog",
@@ -682,8 +702,12 @@ def apply_event_group_datalink(bk_tenant_id: str, table_id: str, *, finalize: bo
         else None
     )
 
-    # 如果datasource是gse创建的，需要在bkbase上注册
-    if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    # 归属字段不代表 V4 DataId 已登记；升级及中断重试均按实际记录注册。
+    if (
+        not finalize
+        or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
+        or not find_registered_bkdata_data_id_name(ds, namespace="bklog")
+    ):
         logger.info(
             "apply_event_group_datalink: tenant(%s) %s datasource created_from change to bkdata, register to bkbase",
             bk_tenant_id,

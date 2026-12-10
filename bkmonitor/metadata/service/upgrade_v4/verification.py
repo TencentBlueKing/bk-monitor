@@ -195,6 +195,8 @@ def inspect_items(
 ):
     end = time.time()
     start = max(end - window, since or 0)
+    if start >= end:
+        raise ValueError("检查时间窗必须满足 start < end；请检查迁移报告时间和本机时钟")
 
     def inspect(item):
         close_old_connections()
@@ -207,6 +209,15 @@ def inspect_items(
             if check_kafka:
                 result["kafka"] = kafka_status(item["data_id"], bk_tenant_id=bk_tenant_id)
             if check_output:
+                table_ids = None
+                if not before_migration and "plugin" in item.get("scenes", []):
+                    table_ids = item.get("verification_table_ids")
+                    if table_ids is None:
+                        table_ids = set(
+                            models.AccessVMRecord.objects.filter(
+                                bk_tenant_id=bk_tenant_id, result_table_id__in=[t["table_id"] for t in item["tables"]]
+                            ).values_list("result_table_id", flat=True)
+                        )
                 result["outputs"] = [
                     {
                         "table_id": table["table_id"],
@@ -219,7 +230,7 @@ def inspect_items(
                         ),
                     }
                     for table in item["tables"]
-                    if table["enabled"]
+                    if table["enabled"] and (table_ids is None or table["table_id"] in table_ids)
                 ]
             return result
         finally:
@@ -239,16 +250,18 @@ def assess(result, baseline=None):
     outputs = result.get("outputs", [])
     if result.get("kafka", {}).get("state") == "error" or any(x["state"] == "error" for x in outputs):
         return {"state": "query_error", "success": False}
-    if not outputs:
-        return {"state": "not_checked", "success": True}
-    if all(x.get("has_data") is True for x in outputs):
-        return {"state": "has_output", "success": True}
     if result.get("kafka", {}).get("state") == "future_time":
         return {
             "state": "input_time_invalid",
             "success": False,
             "reason": "输入业务时间超前超过一分钟，需核对上报时区/时钟，不能据此认定近期输入或链路丢数",
         }
+    if not outputs:
+        if "outputs" in result:
+            return {"state": "no_targets", "success": False}
+        return {"state": "not_checked", "success": bool(result.get("components") or result.get("kafka"))}
+    if all(x.get("has_data") is True for x in outputs):
+        return {"state": "has_output", "success": True}
     if result.get("kafka", {}).get("sample_record_count") == 0 and all(x["state"] == "no_data" for x in outputs):
         return {
             "state": "no_records_observed",

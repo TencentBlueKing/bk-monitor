@@ -16,7 +16,7 @@ mkdir -p ./upgrade-reports
 
 - `prepare` 按 DataID、表、BCS 集群、任务或业务选择对象；`--all` 只指当前场景，不指全部场景或全部步骤。大批次建议保存明确 ID 清单，避免重跑 `--all` 时将后来新增的对象纳入范围。
 - `prepare` **默认不查 status、不刷新路由、不清理 Transfer**。只有显式加 `--check-status` 才查询组件；只有显式加 `--route-refresh` 才刷新路由。
-- `finalize` 默认不查 status。需要先检查再收尾时加 `--check-status`，组件未就绪的对象会失败并保留 Transfer，其余项继续。
+- `finalize` 默认检查 status；仅已另行验收的批次可显式加 `--skip-status-check` 跳过远端检查，组件未就绪的对象会失败并保留 Transfer，其余项继续。
 - JSON 报告包含本次参数、时间（UTC）、逐项结果、路由目标。`--output` 建议每次使用新文件名；它保存记录，不根据历史结果跳过操作，也不证明数据已正常入库。
 - 批次某项异常不会阻止其他项执行；报告落盘后命令返回非零退出码。不要因为收到非零退出码就认为整个批次没有执行。
 - 没有匹配对象时 `matched_count=0`；停用对象可能被场景筛选排除或标记 skipped，不能将其当成迁移完成。
@@ -37,8 +37,8 @@ mkdir -p ./upgrade-reports
 | `prepare <scene>` | 当前场景建链/更新 | 默认不查，`--check-status` 可选 | 默认 none，可按参数刷新 |
 | `status` | 读取选定 DataID 已登记组件状态 | 只查一次，不等待/重建 | 不刷新 |
 | `routes` | 选定 RT、标签、空间刷新 | 不查 | `--mode` 显式指定 |
-| `finalize` | 选定 DataID 改为 BKDATA 并清理 Transfer | 默认不查，`--check-status` 可选 | 不刷新 |
-| `switch-uptime` | 切换指定拨测任务独立 DataID 标志 | 不查组件 | 不刷新 |
+| `finalize` | 选定 DataID 改为 BKDATA 并清理 Transfer | 默认检查，`--skip-status-check` 可跳过远端检查 | 不刷新 |
+| `switch-uptime` | 切换指定拨测任务独立 DataID 标志 | 强制检查本地 DataLink/VM 接入记录，不查远端 | 不刷新 |
 | `deploy-uptime` | 请求部署指定拨测任务 | 返回接口响应，不等待部署完成 | 不刷新 |
 
 以下每个代码块是独立步骤示例，不应直接拼接成一次性脚本。
@@ -119,7 +119,14 @@ python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.j
   --scenes custom-metric --biz-ids 2 --output /path/outside-repo/metric-batch.json
 ```
 
-默认使用默认 VM，不等待 Ready、不刷新路由、不清理 Transfer。未传筛选条件时按基线全部来源逐项执行，即第四步一口气迁移的入口。默认 VM 应在第二步确认；给其他已登记 VM 分配部分来源时，显式选择对象并指定名称：
+默认使用默认 VM，不等待 Ready、不刷新路由、不清理 Transfer。不传筛选条件时必须显式加 `--all` 才按基线全部适用来源逐项执行；`--all` 与筛选条件互斥。旧组件不随全量迁移自动停用。默认 VM 应在第二步确认。全量配置迁移命令：
+
+```bash
+python manage.py upgrade_v4 migrate --all --from-inventory /path/outside-repo/before.json \
+  --output /path/outside-repo/all-migration.json
+```
+
+给其他已登记 VM 分配部分来源时，显式选择对象并指定名称：
 
 ```bash
 python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.json \
@@ -280,7 +287,7 @@ python manage.py upgrade_v4 routes --spaces bkcc__2 bkcc__3 --mode space
 
 以下五种精确 ETL 已确认废弃：`bk_component_mysql`、`bk_component_redis`、`bk_component_apache`、`bk_component_nginx`、`bk_component_tomcat`。盘点显示 `scene=legacy-component`、`state=retired`、当前 `enabled` 和目标 `disabled`；不会按 MySQL/Redis 等名字模糊匹配新版 plugin。
 
-第四步整批 `migrate` 遇到这些来源时执行停用，不为其创建 VM 链路。也可独立执行：
+第四步整批 `migrate --all` 跳过这些来源。仅显式 `migrate --scenes legacy-component` 或以下独立步骤才执行停用，不创建 VM 链路：
 
 ```bash
 python manage.py upgrade_v4 inventory --scene legacy-component \
@@ -302,11 +309,11 @@ python manage.py upgrade_v4 finalize --data-ids 123 124 \
   --output ./upgrade-reports/finalize-batch01.json
 ```
 
-需要收尾前再次检查组件完整性与就绪状态时加 `--check-status`。检查与 `verify` 共用入口：除已存在组件全部 Ok 外，还要求 DataLink、DataId、ResultTable、Databus 和存储绑定存在，缺失时不收尾。默认关闭，方便大批次复用之前的人工验收结果。
+默认在收尾前检查组件完整性与就绪状态。检查与 `verify` 共用入口：除已存在组件全部 Ok 外，还要求 DataLink、DataId、ResultTable、Databus 和存储绑定存在，缺失时不收尾。已完成独立验收的大批次可以显式 `--skip-status-check` 跳过远端检查；内部仍强制拒绝停用、日志、排除场景及缺少本地 DataLink/DataId 登记的来源。
 
 ```bash
-python manage.py upgrade_v4 finalize --data-ids 123 124 --check-status \
-  --output ./upgrade-reports/finalize-batch01-checked.json
+python manage.py upgrade_v4 finalize --data-ids 123 124 --skip-status-check \
+  --output ./upgrade-reports/finalize-batch01-skip-status.json
 ```
 
 收尾逐 DataID 执行。一项失败会继续下一项；已经变成 BKDATA 但 Consul 清理失败时，重跑仍会执行清理，不会跳过。此步骤不刷新路由、不停止整个 Transfer 服务，也不删除 InfluxDB 历史数据。
@@ -350,7 +357,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ## 12. 验证边界
 
-隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，375 项 upgrade_v4 及受影响 metadata 测试通过，包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
+隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，435 项 upgrade_v4 及受影响 metadata 测试通过（含 45 项新增真实 DB 集成用例），包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
 
 | 场景 / 能力 | 已有真实验证证据 | 尚未完成 |
 | --- | --- | --- |
@@ -368,3 +375,11 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 组件 Ok 只证明控制面状态，不能代替写入及查询检查。VM/ES 查询失败应保留 query_error；旧基线为空也不能把当前 unavailable/unsupported 当作验收成功。
 
 如出现存储 OOM、组件持续崩溃、网络或 Databus 执行故障，应停止扩大该链路迁移范围和 Transfer 收尾，单独记录环境问题及已执行操作。恢复后先只读 verify，确认新数据连续输出，再继续收尾；无需因环境查询失败重做已成功配置。环境修复操作记录与通用手册分开保存，真实标识和原始报告不得进入代码仓库。
+
+### 评审修复后的执行边界
+
+所有升级写入口只允许单租户。prepare/routes 未匹配到对象返回失败，不作为成功批次。status --from-report 使用实际 target_data_ids，适用于拨测拆分后的目标。拨测 switch-uptime 在切任务前要求目标 DataLink 和 AccessVMRecord 均存在。
+
+插件 verify --from-migration 仅检查迁移报告目标表；未提供迁移报告时只检查已接 VM 的插件表，保留的旧分表不计入新链路验收。APM Trace 使用原 ES，不依赖默认 VM；共享 Trace 来源同样适用，升级保留已有链路 JSON 配置字段。
+
+集成用例位于 `metadata/tests/service/upgrade_v4/test_db_integration.py`：直接创建 Django 模型记录，真实执行注册、组件组装、元数据回填和重试；只隔离 BKBase/Consul 等外部 I/O，不替换 ORM、迁移函数或 DataLink 组装方法。覆盖单租户写保护、收尾范围与默认状态检查、显式全量范围、旧组件独立停用、插件准备中断/重复执行、空间保留、APM ES/共享配置、拨测切换前置链路、真实目标表验收、空对象/时间窗边界和 Topic 缺失。

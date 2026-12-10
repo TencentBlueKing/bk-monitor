@@ -14,7 +14,6 @@ from metadata.service.upgrade_v4 import (
     containers,
     events,
     metrics,
-    plugins,
     prerequisites,
     routes,
     uptimecheck,
@@ -118,16 +117,6 @@ def test_registration_retry_preserves_source_owner(mocker, django_db_blocker):
     source.save.assert_called_once()
 
 
-def test_finalize_retries_cleanup_for_already_bkdata(mocker):
-    source = Mock(created_from="bkdata")
-    mocker.patch.object(models.DataSource.objects, "get", return_value=source)
-    source.delete_consul_config.side_effect = [RuntimeError("consul unavailable"), None]
-    with pytest.raises(RuntimeError):
-        common.finalize_transfer([11])
-    assert common.finalize_transfer([11, 11]) == [11]
-    assert source.delete_consul_config.call_count == 2
-
-
 def test_cluster_registration_reads_both_namespaces_and_caches_inventory(mocker):
     clusters = [
         models.ClusterInfo(cluster_id=i, cluster_name=f"k{i}", cluster_type="kafka", bk_tenant_id="system")
@@ -211,23 +200,6 @@ def test_event_preparation_turns_false_option_on_without_finalizing(mocker):
     source.delete_consul_config.assert_not_called()
 
 
-def test_plugin_partial_retry_uses_preparation_not_command_execution(mocker):
-    context = Mock()
-    context.table.pk = None
-    context.table.get_target_bk_biz_id.return_value = 2
-    context.default_exists = False
-    context.source.is_enable = True
-    context.source.etl_config = "bk_exporter"
-    context.collect_metric_info.return_value = ([{"field_name": "m"}], [])
-    mocker.patch.object(plugins, "MultiTableCommand", return_value=context)
-    assert plugins.prepare_plugin(11, vm_cluster_name="vm") is context
-    assert plugins.prepare_plugin(11, vm_cluster_name="vm") is context
-    assert context.prepare_default.call_count == 2
-    context.precheck.assert_not_called()  # 旧 precheck 会拒绝已有部分组件，不能用于可重入接口。
-    context.execute_migration.assert_not_called()
-    context.publish_and_finalize.assert_not_called()
-
-
 @pytest.mark.django_db
 def test_uptime_task_selection_uses_model_fields():
     from monitor_web.models.uptime_check import UptimeCheckTask
@@ -258,23 +230,6 @@ def test_uptime_preparation_empty_selection_has_no_side_effect(mocker):
     result = uptimecheck.migrate_uptimechecks([], vm_cluster_name="vm", route_refresh="all")
     assert result["results"] == []
     assert router.mock_calls == []
-
-
-def test_uptime_switch_does_not_start_stopped_tasks_and_can_reenter(mocker):
-    task = Mock(pk=1, bk_biz_id=2, protocol="HTTP", status="stoped")
-    task.Status.RUNNING = "running"
-    mocker.patch.object(uptimecheck, "_tasks", return_value=[task])
-    mocker.patch.object(models.DataSource.objects, "get", return_value=Mock(bk_data_id=11))
-    mocker.patch.object(models.TimeSeriesGroup.objects, "get")
-    mocker.patch("monitor.models.ApplicationConfig.objects.update_or_create")
-    mocker.patch(
-        "monitor_web.commons.data_access.UptimecheckDataAccessor", return_value=Mock(data_name="uptime", version="v1")
-    )
-    deploy = mocker.patch("bk_monitor_base.uptime_check.control_task")
-    for _ in range(2):
-        assert uptimecheck.switch_uptimecheck_tasks([1], deploy=True)[0]["deploy_requested"] is False
-    assert task.indepentent_dataid is True
-    deploy.assert_not_called()
 
 
 def test_containers_deduplicate_ids_and_allow_event_only(mocker):

@@ -7,10 +7,11 @@ from django.conf import settings
 from django.db.models import Q
 
 from core.drf_resource import api
-from metadata.models import ClusterInfo, DataSource, ESStorage
+from metadata.models import ClusterInfo, DataSource, ESStorage, KafkaTopicInfo
 from metadata.models.data_link.constants import DataLinkKind
 from metadata.models.data_link.data_link_configs import ClusterConfig
 from metadata.utils.gse import KafkaGseSyncer
+from metadata.service.upgrade_v4.common import require_single_tenant
 
 
 def check_settings():
@@ -123,6 +124,7 @@ def wait_storage_status(cluster_ids, *, wait_timeout=60, poll_interval=5, bk_ten
 def prepare_storage(
     cluster_ids=None, *, register=True, check_status=True, wait_timeout=60, poll_interval=5, bk_tenant_id="system"
 ):
+    require_single_tenant()
     clusters = storage_scope(cluster_ids, bk_tenant_id=bk_tenant_id)
     results = []
     default_vm = [c for c in clusters if c.cluster_type == ClusterInfo.TYPE_VM]
@@ -199,6 +201,7 @@ def check_cluster_registration(cluster_ids=None, *, bk_tenant_id="system"):
 
 def register_kafka_to_gse(cluster_ids, *, bk_tenant_id="system"):
     """显式注册选定 Kafka；与 BKBase 注册分开调用。"""
+    require_single_tenant()
     result = []
     for cluster_id in dict.fromkeys(cluster_ids):
         cluster = ClusterInfo.objects.get(
@@ -211,6 +214,7 @@ def register_kafka_to_gse(cluster_ids, *, bk_tenant_id="system"):
 
 def register_clusters(cluster_ids, *, namespaces=None, bk_tenant_id="system"):
     """重复 apply 同名集群，不改默认集群；Kafka 必须先有 GSE streamToId。"""
+    require_single_tenant()
     if namespaces == []:
         return []
     result = []
@@ -227,6 +231,10 @@ def check_data_sources(data_ids=None, *, bk_tenant_id="system"):
         sources = sources.filter(bk_data_id__in=data_ids)
     result = []
     for source in sources.order_by("bk_data_id"):
+        try:
+            topic = source.mq_config.topic
+        except KafkaTopicInfo.DoesNotExist:
+            topic = None
         result.append(
             {
                 "data_id": source.bk_data_id,
@@ -234,7 +242,8 @@ def check_data_sources(data_ids=None, *, bk_tenant_id="system"):
                 "etl_config": source.etl_config,
                 "created_from": source.created_from,
                 "mq_cluster_id": source.mq_cluster_id,
-                "topic": source.mq_config.topic,
+                "topic": topic,
+                "topic_config_missing": topic is None,
             }
         )
     return result

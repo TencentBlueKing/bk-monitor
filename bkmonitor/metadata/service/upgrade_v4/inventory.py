@@ -51,7 +51,7 @@ def source_scene(source):
 
     if source.bk_data_id in UptimecheckDataAccessor.DATAID_MAP.values():
         return "uptimecheck"
-    if re.match(r"^(?:(?:space_)?[0-9]+_bkapm[_.]|apm_global[.])", source.data_name):
+    if re.match(r"^(?:(?:space_)?[0-9]+_bkapm[_.]|apm_global[.]|bkapm_shared_trace_)", source.data_name):
         return "apm"
     if source.data_name.startswith(PLUGIN_PREFIXES):
         return "plugin"
@@ -77,6 +77,7 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
     if any(source_scene(source) == "apm" for source in sources):
         from apm.models import DataLink as ApmDataLink
         from apm.models import MetricDataSource, TraceDataSource
+        from apm.models.shared_datasource import SharedTraceDataSource
 
         # PrecalculateStorage.save 直接 bulk 写 ES；仅按已登记配置识别，不根据名称猜测。
         apm_direct_write_tables = {
@@ -85,6 +86,10 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
             for entry in (config or {}).get("cluster", [])
             if entry.get("table_name")
         }
+
+        for shared in SharedTraceDataSource.objects.filter(bk_data_id__in=ids):
+            apm_trace_ids.add(shared.bk_data_id)
+            uses[shared.bk_data_id].append({"scene": "apm", "kind": "traces", "enabled": shared.is_enabled})
 
         for model, kind in ((TraceDataSource, "traces"), (MetricDataSource, "metrics")):
             for row in model.objects.filter(bk_data_id__in=ids).values("bk_data_id", "bk_biz_id", "app_name"):
@@ -233,7 +238,9 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
                 reasons.append("普通时序来源关联多个启用表，需要明确多表迁移入口")
             if reasons:
                 state = "blocked"
-        event = source.etl_config in {"bk_standard_v2_event", "bk_gse_system_event"}
+        event = (
+            source.etl_config in {"bk_standard_v2_event", "bk_gse_system_event"} or source.bk_data_id in apm_trace_ids
+        )
         target = {
             "type": "existing-es" if event else "configured" if "custom-format" in scenes else "vm",
             "cluster_ids": sorted({es[t.table_id] for t in active if t.table_id in es})
@@ -244,14 +251,14 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
         }
         if state == "pending":
             if event and any(t.table_id not in es or t.default_storage != models.ClusterInfo.TYPE_ES for t in active):
-                reasons.append("事件当前存储不适用 ES 迁移入口，需单独确认")
+                reasons.append("事件/Trace 当前存储不适用 ES 迁移入口，需单独确认")
             elif target["type"] == "vm" and vm is None:
                 reasons.append("默认 VM 不存在")
             if reasons:
                 state = "blocked"
         if source.etl_config in LEGACY_COMPONENT_ETLS:
             state = "retired"
-            reasons = ["已确认废弃的最早期内置组件；迁移时停用来源并清理 Transfer，保留表和存储"]
+            reasons = ["已确认废弃的最早期内置组件；仅显式 legacy-component 步骤停用来源并清理 Transfer，保留表和存储"]
             target = {"type": "disabled", "cluster_ids": []}
         elif log_source:
             state = "excluded"

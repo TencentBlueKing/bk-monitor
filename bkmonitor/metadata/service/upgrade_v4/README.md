@@ -6,7 +6,7 @@
 
 前三步按顺序单独执行：`check`（基础配置及 BKBase 查询）→ `prepare-storage`（Kafka/ES 注册及默认 VM 检查）→ `inventory`（迁移前盘点）。存储准备默认有限等待就绪，支持 `--skip-status` 与独立 `storage-status`；不自动进入建链。
 
-第四步推荐使用 `migrate --from-inventory ... --output ...`，独立 `verify` 检查组件、Kafka 与目标输出。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
+第四步按场景使用 `migrate --scenes ... --from-inventory ... --output ...`，全量须显式 `--all`，独立 `verify` 检查组件、Kafka 与目标输出。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
 
 ## 调用约定
 
@@ -76,7 +76,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 
 ## 废弃内置组件
 
-`disable_legacy_components(data_ids=None)` 仅停用五种 `bk_component_mysql/redis/apache/nginx/tomcat` 旧 ETL 来源并清理对应 Transfer 配置，保留结果表和存储。第四步 migrate 自动处理这份精确名单；独立命令为 `prepare legacy-component --all` 或 `--data-ids`。已停用来源仍可重试清理；新版 plugin 和其他无输入来源不在名单中。
+`disable_legacy_components(data_ids=None)` 仅停用五种 `bk_component_mysql/redis/apache/nginx/tomcat` 旧 ETL 来源并清理对应 Transfer 配置，保留结果表和存储。第四步 migrate --all 跳过这份名单；仅显式 --scenes legacy-component 处理；独立命令为 `prepare legacy-component --all` 或 `--data-ids`。已停用来源仍可重试清理；新版 plugin 和其他无输入来源不在名单中。
 
 ## 路由刷新
 
@@ -114,7 +114,7 @@ upgrade.refresh_routes(
 upgrade.refresh_routes(spaces=[("bkcc", "2")], mode="all")
 ```
 
-以上片段展示独立函数用法，不是建议直接串跑的整体升级脚本。`finalize_transfer` 不自动等待就绪或校验数据，需核对同 DataID 的全部目标；不能只迁完其中一个使用方便删除整条 Transfer 配置。路由刷新异常向调用者抛出，不代表之前的组件申请未执行；可单独重试 `refresh_routes`。
+以上片段展示独立函数用法，不是建议直接串跑的整体升级脚本。`finalize_transfer` 强制校验启用状态、适用场景和本地 V4 登记；CLI 默认还检查远端组件，只有显式 `--skip-status-check` 才跳过。函数不自动等待就绪或校验样本，需核对同 DataID 的全部目标；不能只迁完其中一个使用方便删除整条 Transfer 配置。路由刷新异常向调用者抛出，不代表之前的组件申请未执行；可单独重试 `refresh_routes`。
 
 ## 验证边界
 

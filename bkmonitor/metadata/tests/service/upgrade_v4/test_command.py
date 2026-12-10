@@ -71,7 +71,7 @@ def test_prepare_only_runs_selected_scene_and_no_followup(mocker):
 
 
 def test_all_is_only_current_scene(mocker):
-    migrate = mocker.patch.object(upgrade, "migrate_custom_metrics", return_value=prepared())
+    migrate = mocker.patch.object(upgrade, "migrate_custom_metrics", return_value=prepared(success()))
     plugin = mocker.patch.object(upgrade, "migrate_plugins")
     invoke("prepare", "custom-metric", "--all", "--vm-cluster-name", "vm")
     migrate.assert_called_once_with(data_ids=None, bk_biz_ids=None, vm_cluster_name="vm", route_refresh="none")
@@ -79,7 +79,7 @@ def test_all_is_only_current_scene(mocker):
 
 
 def test_container_event_only_needs_no_vm(mocker):
-    migrate = mocker.patch.object(upgrade, "migrate_containers", return_value=prepared())
+    migrate = mocker.patch.object(upgrade, "migrate_containers", return_value=prepared(success()))
     invoke("prepare", "container", "--bcs-cluster-ids", "BCS-1", "--kind", "events")
     migrate.assert_called_once_with(
         cluster_ids=["BCS-1"], bk_biz_ids=None, metrics=False, events=True, route_refresh="none"
@@ -170,9 +170,9 @@ def test_finalize_continues_after_one_failure_and_same_selection_can_retry(mocke
     finalize = mocker.patch.object(upgrade, "finalize_transfer", side_effect=[RuntimeError("consul"), [2], [1], [2]])
     path = tmp_path / "finalize.json"
     with pytest.raises(CommandError):
-        invoke("finalize", "--data-ids", "1", "2", "--output", str(path))
+        invoke("finalize", "--skip-status-check", "--data-ids", "1", "2", "--output", str(path))
     assert [item["success"] for item in json.loads(path.read_text())["results"]] == [False, True]
-    assert invoke("finalize", "--data-ids", "1", "2")["success"]
+    assert invoke("finalize", "--skip-status-check", "--data-ids", "1", "2")["success"]
     assert [call.args[0] for call in finalize.call_args_list] == [[1], [2], [1], [2]]
 
 
@@ -279,7 +279,7 @@ def test_finalize_optional_check_skips_pending_but_continues_ready(mocker):
 def test_finalize_default_does_not_query_status(mocker):
     state = mocker.patch.object(command_module, "component_status")
     mocker.patch.object(upgrade, "finalize_transfer", return_value=[1])
-    invoke("finalize", "--data-ids", "1")
+    invoke("finalize", "--skip-status-check", "--data-ids", "1")
     state.assert_not_called()
 
 

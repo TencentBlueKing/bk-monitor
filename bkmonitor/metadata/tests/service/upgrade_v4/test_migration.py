@@ -17,6 +17,7 @@ def item(data_id, biz=1, scene="custom-metric"):
         "data_id": data_id,
         "scenes": [scene],
         "state": "pending",
+        "target_storage": {"type": "vm"},
         "reasons": [],
         "etl_config": "bk_standard_v2_time_series",
         "tables": [{"table_id": "synthetic.table", "biz_id": biz, "enabled": True}],
@@ -35,7 +36,7 @@ def test_partial_failure_can_repeat_original_selection(mocker):
     mocker.patch.object(migration, "resolve_vm", return_value="synthetic_vm")
     calls = []
 
-    def migrate(value, vm):
+    def migrate(value, vm, **kwargs):
         calls.append(value["data_id"])
         if calls == [1]:
             raise RuntimeError("interrupted after remote apply")

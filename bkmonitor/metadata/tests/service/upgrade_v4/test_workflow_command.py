@@ -42,9 +42,9 @@ def test_migrate_default_only_applies_selected_configuration(mocker, tmp_path):
     )
     inspect = mocker.patch.object(command_module, "inspect_items")
     route = mocker.patch.object(command_module.upgrade, "refresh_routes")
-    result = invoke("migrate", "--from-inventory", str(path), "--output", str(tmp_path / "migration.json"))
+    result = invoke("migrate", "--all", "--from-inventory", str(path), "--output", str(tmp_path / "migration.json"))
     assert result["success"]
-    migrate.assert_called_once_with([row], vm_cluster_name=None)
+    migrate.assert_called_once_with([row], vm_cluster_name=None, include_legacy=False)
     inspect.assert_not_called()
     route.assert_not_called()
 
@@ -54,7 +54,7 @@ def test_migrate_requires_result_path_before_writing_configuration(mocker, tmp_p
     mocker.patch.object(command_module.upgrade, "inventory", return_value={"items": [row]})
     migrate = mocker.patch.object(command_module, "migrate_items")
     with pytest.raises(CommandError):
-        invoke("migrate", "--from-inventory", str(path))
+        invoke("migrate", "--all", "--from-inventory", str(path))
     migrate.assert_not_called()
 
 
@@ -80,7 +80,7 @@ def test_explicit_vm_and_dataid_selection(mocker, tmp_path):
         "--output",
         str(tmp_path / "migration.json"),
     )
-    migrate.assert_called_once_with([row], vm_cluster_name="other")
+    migrate.assert_called_once_with([row], vm_cluster_name="other", include_legacy=False)
 
 
 def test_verify_is_read_only_and_preserves_unknown_baseline(mocker, tmp_path):
@@ -106,7 +106,7 @@ def test_report_cannot_overwrite_baseline(mocker, tmp_path):
     before = path.read_text()
     migrate = mocker.patch.object(command_module, "migrate_items")
     with pytest.raises(CommandError):
-        invoke("migrate", "--from-inventory", str(path), "--output", str(path))
+        invoke("migrate", "--all", "--from-inventory", str(path), "--output", str(path))
     assert path.read_text() == before
     migrate.assert_not_called()
 

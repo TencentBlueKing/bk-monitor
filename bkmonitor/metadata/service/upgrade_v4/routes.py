@@ -13,6 +13,9 @@ class UpgradeRouter(SpaceTableIDRedis):
 
 def refresh_routes(*, table_ids=(), spaces=(), mode="rt_and_data_label", is_publish=True, bk_tenant_id="system"):
     """all 表示 RT/label 及传入的空间，不表示全租户；spaces 为 (type, id) 序列。"""
+    from metadata.service.upgrade_v4.common import require_single_tenant
+
+    require_single_tenant()
     if mode not in ROUTE_MODES:
         raise ValueError(f"未知路由刷新模式: {mode}")
     table_ids = list(dict.fromkeys(table_ids))

@@ -126,6 +126,9 @@ def test_inventory_keeps_bkdata_and_merges_shared_consumers(mocker, settings, di
         mocker.patch.object(
             DataLink.objects, "values_list", return_value=[{"cluster": [{"table_name": table.table_id}]}]
         )
+        from apm.models.shared_datasource import SharedTraceDataSource
+
+        mocker.patch.object(SharedTraceDataSource.objects, "filter", return_value=[])
         for model in (MetricDataSource, TraceDataSource):
             mocker.patch.object(model.objects, "filter").return_value.values.return_value = []
     group = SimpleNamespace(bk_data_id=1, bk_biz_id=1, table_id=table.table_id, is_enable=True, is_delete=False)
