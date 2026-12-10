@@ -1,10 +1,26 @@
 .rum-trace-context {
+  /* 当前行左缘的蓝色旗标伸出卡片左缘，卡片不能裁剪溢出内容 */
+  overflow: visible;
+
   .trace-context-card {
-    overflow: hidden;
     background: #fff;
     border: 1px solid #c1cde5;
     border-radius: 6px;
     box-shadow: 0 1px 2px 0 rgb(25 25 41 / 2%);
+
+    /* 卡片不再裁剪溢出内容，圆角在首尾区块上逐个补齐：展开时首区块为头部、尾区块为事件表，折叠时仅剩头部 */
+    > .timeline-view-header,
+    > .trace-context-skeleton-header {
+      border-radius: 6px 6px 0 0;
+
+      &:last-child {
+        border-radius: 6px;
+      }
+    }
+
+    > .trace-context-timeline {
+      border-radius: 0 0 6px 6px;
+    }
   }
 
   .cursor-pointer {
@@ -12,7 +28,168 @@
   }
 
   .trace-context-timeline {
-    padding: 0 24px 16px;
+    padding: 0 16px 16px;
+  }
+
+  /* 事件列表列宽与列排布：表头与行共用，改列宽只需改这一处 */
+  .trace-context-timeline,
+  .timeline-span-row {
+    /* 时间列只容纳时间文本，缩进引导线归入事件名称列 */
+    .col-time {
+      flex-shrink: 0;
+      width: 59px;
+    }
+
+    .col-name {
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* 折叠列固定宽度，保证表头「折叠」与行内 Tag 对齐 */
+    .col-fold {
+      flex-shrink: 0;
+      width: 56px;
+    }
+
+    .col-supplement {
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* 资源大小左对齐（与表头「资源大小」同一左缘），耗时右对齐 */
+    .col-size {
+      flex-shrink: 0;
+      width: 69px;
+      font-family: Arial, sans-serif;
+      text-align: left;
+    }
+
+    .col-duration {
+      flex-shrink: 0;
+      width: 64px;
+      font-family: Arial, sans-serif;
+      text-align: right;
+      white-space: nowrap;
+    }
+  }
+
+  /* 事件列表表头：列顺序与行一致。
+     吸顶在 View 头部（44px）与 tabs（43px）之下：87px 再减去滚动容器的 24px 上内边距 */
+  .trace-context-table-header {
+    position: sticky;
+    top: 63px;
+    z-index: 2;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 20px;
+    color: #232529;
+    background: #f7f9fc;
+    border-bottom: 1px solid #dde3f0;
+
+    /* 行内「事件名称」图标前有一层树形缩进引导线（18px）与引导线到图标的间距（8px），
+       表头需跳过同样宽度才能对齐行内的事件名称图标；用 text-indent 只平移文字，
+       不改变 flex 项外框，避免把右侧的折叠 / 补充信息 / 资源大小 / 耗时列整体推右 */
+    .col-name {
+      text-indent: 26px;
+    }
+  }
+
+  /* 卡片内子 tab：事件列表 / 页面加载时序，下划线样式。
+     吸顶在 View 头部（44px）之下：20px = 44px 减去滚动容器的 24px 上内边距；
+     需要不透明白底遮住滚动上来的事件行 */
+  .trace-context-tabs {
+    position: sticky;
+    top: 20px;
+    z-index: 3;
+    display: flex;
+    gap: 24px;
+    align-items: center;
+    padding: 0 24px;
+    background: #fff;
+    border-bottom: 1px solid #e4e9f2;
+
+    .trace-context-tab {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      height: 42px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 20px;
+      color: #232529;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+
+      .icon-monitor {
+        font-size: 12px;
+      }
+
+      &:hover {
+        color: #3a84ff;
+      }
+
+      &.is-active {
+        color: #3974ff;
+        border-bottom-color: #3974ff;
+      }
+    }
+
+    /* 页面加载时序 tab 选中时展示在 tab 栏右侧的等级标识 */
+    .trace-context-rating-legend {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      margin-left: auto;
+
+      .trace-context-rating-legend-item {
+        position: relative;
+        padding-left: 12px;
+        font-family: 'PingFang SC', sans-serif;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--status-color, #313238);
+
+        &::before {
+          position: absolute;
+          top: 50%;
+          left: 0;
+          width: 8px;
+          height: 8px;
+          content: '';
+          background-color: var(--status-color, #313238);
+          border-radius: 50%;
+          transform: translateY(-50%);
+        }
+      }
+    }
+  }
+
+  /* 第一级父行与其展开的 Action 子事件：包成一个分组，让父行在组内吸顶 */
+  .timeline-span-group {
+    /* 无布局副作用：仅作为父行粘性吸顶的边界容器 */
+    display: block;
+
+    /* 组首行（第一级父行）吸顶在事件表头下缘：63px 表头偏移 + 36px 表头高度；
+       行内定位旗标（z-index:1）需压在父行之下，故父行取 z-index:1 */
+    > .timeline-span-row:first-child {
+      position: sticky;
+      top: 99px;
+      z-index: 1;
+
+      /* 吸顶父行下方会滚出其他行，必须是实色底；错误行原为半透明浅红，这里合成不透明等价色 */
+      &.is-error {
+        background-color: #fff9f9;
+      }
+
+      &.is-clickable.is-error:hover {
+        background-color: #fff5f5;
+      }
+    }
   }
 
   .trace-context-empty {
@@ -33,11 +210,11 @@
   /* 骨架屏尺寸与真实 View 头部 / Span 行对齐，加载完成时布局不跳动 */
   .trace-context-skeleton-header {
     display: flex;
-    flex-direction: column;
     gap: 8px;
-    padding: 12px 16px;
-    background: #f2f6fc;
-    border-bottom: 1px solid #e4e9f2;
+    align-items: center;
+    height: 44px;
+    padding: 0 16px;
+    background: #edf1f7;
 
     .skeleton-title {
       width: 280px;
@@ -46,15 +223,15 @@
 
     .skeleton-detail {
       width: 420px;
-      height: 22px;
+      height: 16px;
     }
   }
 
   .trace-context-skeleton-row {
     display: flex;
     align-items: center;
-    height: 42px;
-    padding: 10px 8px;
+    height: 38px;
+    padding: 0 12px;
     border-bottom: 1px solid #e4e9f2;
 
     .skeleton-element {

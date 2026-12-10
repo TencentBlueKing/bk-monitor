@@ -46,6 +46,7 @@ import {
   loadReportLogSlider,
 } from './preload';
 import useLocale from '@/shared/composables/use-locale';
+import { shouldValidateSpecifiedLogTime } from '@/features/collection/shared/specified-log-time';
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 import { LocationQueryValue, useRoute } from 'vue-router';
 import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
@@ -2387,9 +2388,15 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         }
       }
       /**
-       * 校验时间格式， 校验通过之后，把指定的时间字段的 is_time 设置为 true
+       * 指定日志时间只在首次填写采集配置时校验。
+       * 编辑已有采集项（含清洗列表）点下一步 / 提交时跳过，避免样本时间对不上拦住已保存配置。
+       * 清洗模板与新建流程仍走原校验。
        */
-      if (!formData.value.log_reporting_time) {
+      const needTimeCheck = shouldValidateSpecifiedLogTime({
+        specifiesLogTime: !formData.value.log_reporting_time,
+        editingExistingCollection: !props.isTempField && (isUpdate.value || props.isCleanField),
+      });
+      if (needTimeCheck) {
         const res = await requestCheckTime();
         if (!res) {
           loading.value = false;

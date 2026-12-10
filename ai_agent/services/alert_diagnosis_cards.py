@@ -1,0 +1,1137 @@
+"""Deterministic alert diagnosis projection and 0.1.3 card payload normalizers for AI Whale."""
+
+import logging
+import math
+import re
+from datetime import datetime
+from typing import Any
+
+from django.conf import settings
+
+from ai_agent.services.generative_ui import normalize_bk_biz_id
+
+logger = logging.getLogger("ai_whale")
+
+ALERT_DIAGNOSIS_COMPONENTS = ("report", "conclusion", "dimension", "trace", "log", "event")
+_REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
+_ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
+
+_SEVERITY_MAP = {
+    "1": "fatal",
+    "fatal": "fatal",
+    "critical": "fatal",
+    "2": "warning",
+    "warning": "warning",
+    "warn": "warning",
+    "3": "remind",
+    "remind": "remind",
+    "info": "remind",
+}
+_STATUS_MAP = {
+    "abnormal": "abnormal",
+    "firing": "abnormal",
+    "recovered": "recovered",
+    "closed": "closed",
+}
+_UNSUPPORTED_STATUSES = {"recovering"}
+
+
+class CardNormalizationError(ValueError):
+    """Structured field-level validation error safe to return to the model for one retry."""
+
+    def __init__(self, field_path: str, message: str):
+        self.field_path = field_path
+        super().__init__(f"{field_path}: {message}")
+
+
+def _to_timestamp_ms(value: Any, *, field_path: str) -> int:
+    if isinstance(value, bool):
+        raise CardNormalizationError(field_path, "时间戳不能是布尔值")
+    if isinstance(value, int | float):
+        if not math.isfinite(value) or value <= 0:
+            raise CardNormalizationError(field_path, "时间戳必须是正有限数值")
+        num = float(value)
+        return int(num * 1000) if num < 1e11 else int(num)
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+            return _to_timestamp_ms(float(text), field_path=field_path)
+        try:
+            iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+            dt = datetime.fromisoformat(iso)
+            return int(dt.timestamp() * 1000)
+        except ValueError as error:
+            raise CardNormalizationError(field_path, "无法解析时间格式，请传毫秒时间戳或 ISO 8601 时间") from error
+    raise CardNormalizationError(field_path, "时间戳必须是数值或 ISO 8601 字符串")
+
+
+def _normalize_kv_fields(raw_fields: Any, *, field_path: str) -> list[dict[str, str]]:
+    if raw_fields is None:
+        return []
+    if isinstance(raw_fields, dict):
+        return [{"key": str(k), "value": str(v)} for k, v in raw_fields.items() if str(k).strip()]
+    if not isinstance(raw_fields, list):
+        raise CardNormalizationError(field_path, "fields 必须是数组或键值对对象")
+    normalized: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_fields):
+        if not isinstance(item, dict):
+            raise CardNormalizationError(f"{field_path}[{idx}]", "字段项必须是对象")
+        key = item.get("key") if item.get("key") is not None else item.get("label")
+        val = item.get("value")
+        if key is None or str(key).strip() == "":
+            raise CardNormalizationError(f"{field_path}[{idx}].key", "缺少字段名 key/label")
+        normalized.append({"key": str(key).strip(), "value": "" if val is None else str(val)})
+    return normalized
+
+
+def _normalize_tokens(value: Any, *, field_path: str, max_chars: int = 2000) -> list[dict[str, str]]:
+    if isinstance(value, str):
+        text = value[:max_chars]
+        return [{"text": text}]
+    if isinstance(value, dict) and isinstance(value.get("tokens"), list):
+        value = value["tokens"]
+    if isinstance(value, list):
+        tokens: list[dict[str, str]] = []
+        for idx, item in enumerate(value):
+            if isinstance(item, str):
+                tokens.append({"text": item[:max_chars]})
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                token: dict[str, str] = {"text": item["text"][:max_chars]}
+                if item.get("highlight") in ("value", "wildcard"):
+                    token["highlight"] = item["highlight"]
+                tokens.append(token)
+            else:
+                raise CardNormalizationError(f"{field_path}[{idx}]", "token 项必须是字符串或含 text 的对象")
+        return tokens or [{"text": ""}]
+    if isinstance(value, dict):
+        parts = [f"{k}={v}" for k, v in value.items() if v is not None]
+        return [{"text": " ".join(parts)[:max_chars]}]
+    raise CardNormalizationError(field_path, "必须是字符串或 token 数组")
+
+
+def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple[list[list[list[float | int]]], int]:
+    """Normalize datapoints into contiguous finite [value, ts_ms] segments without connecting across null gaps."""
+    if not isinstance(raw_points, list):
+        raise CardNormalizationError(field_path, "datapoints 必须是二维数组 [[数值, 时间戳], ...]")
+    segments: list[list[list[float | int]]] = []
+    current: list[list[float | int]] = []
+    missing_count = 0
+
+    for idx, point in enumerate(raw_points):
+        val = None
+        ts = None
+        if isinstance(point, list | tuple) and len(point) == 2:
+            val, ts = point[0], point[1]
+        elif isinstance(point, dict):
+            val = point.get("value")
+            ts = point.get("time") if point.get("time") is not None else point.get("timestamp")
+        else:
+            raise CardNormalizationError(f"{field_path}[{idx}]", "采样点必须是 [值, 时间戳] 或 {value, time}")
+
+        ts_ms = _to_timestamp_ms(ts, field_path=f"{field_path}[{idx}][1]")
+        if val is None or isinstance(val, bool) or not isinstance(val, int | float) or not math.isfinite(val):
+            missing_count += 1
+            if current:
+                segments.append(current)
+                current = []
+            continue
+        current.append([float(val) if isinstance(val, float) else int(val), ts_ms])
+
+    if current:
+        segments.append(current)
+    return segments, missing_count
+
+
+def normalize_alert_conclusion_data(
+    *,
+    assessment: str,
+    impact: str = "",
+    suggestions: list[str] | None = None,
+    extra_fields: list[dict] | None = None,
+    variant: str = "unlinked",
+    source_label: str = "本轮实时查证",
+) -> dict:
+    """Build 0.1.3-valid alert.conclusion data without fabricating executed treatmentPlans."""
+    text = str(assessment or "").strip()
+    if not text:
+        raise CardNormalizationError("assessment", "必须提供当前告警判断/结论文本")
+    resolved_variant = variant if variant in ("linked", "unlinked") else "unlinked"
+    fields: list[dict[str, Any]] = [
+        {"label": "当前判断：", "value": text, "panel": "summary"},
+    ]
+    if str(impact or "").strip():
+        fields.append({"label": "影响范围：", "value": str(impact).strip(), "panel": "impact"})
+    if suggestions:
+        if not isinstance(suggestions, list):
+            raise CardNormalizationError("suggestions", "suggestions 必须是字符串数组")
+        cleaned = [str(item).strip() for item in suggestions if str(item or "").strip()]
+        if cleaned:
+            joined = "\n".join(f"{idx}. {line}" for idx, line in enumerate(cleaned, start=1))
+            fields.append({"label": "处理建议：", "value": joined, "panel": "suggestion"})
+    if source_label:
+        fields.append({"label": "结论来源：", "value": str(source_label).strip()})
+    for idx, item in enumerate(extra_fields or []):
+        if not isinstance(item, dict):
+            raise CardNormalizationError(f"extra_fields[{idx}]", "附加字段必须是对象")
+        label = str(item.get("label") or item.get("key") or "").strip()
+        value = str(item.get("value") or "").strip()
+        if label and value:
+            fields.append({"label": label if label.endswith(("：", ":")) else f"{label}：", "value": value})
+    return {"variant": resolved_variant, "fields": fields}
+
+
+def normalize_metric_series_data(
+    *,
+    title: str,
+    series: list[dict],
+    unit: str = "",
+    dimensions: Any = None,
+    window_label: str = "",
+    reference_ids: list[str] | None = None,
+) -> tuple[dict, dict]:
+    """Build 0.1.3-valid alert.metric_series data; preserves null gaps by segmenting instead of faking zeros."""
+    clean_title = str(title or "").strip()
+    if not clean_title:
+        raise CardNormalizationError("title", "指标卡片缺少标题 title")
+    if not isinstance(series, list) or not series:
+        raise CardNormalizationError("series", "series 必须为非空曲线数组")
+
+    clean_unit = str(unit or "").strip()
+    if clean_unit and clean_unit not in clean_title:
+        clean_title = f"{clean_title} ({clean_unit})"
+    if window_label and window_label not in clean_title:
+        clean_title = f"{clean_title} [{window_label}]"
+
+    norm_dims: list[dict[str, str]] = []
+    if isinstance(dimensions, dict):
+        for k, v in dimensions.items():
+            if str(k).strip():
+                norm_dims.append({"key": str(k).strip(), "alias": str(k).strip(), "value": str(v)})
+    elif isinstance(dimensions, list):
+        for idx, item in enumerate(dimensions):
+            if not isinstance(item, dict):
+                raise CardNormalizationError(f"dimensions[{idx}]", "维度项必须是对象")
+            key = str(item.get("key") or "").strip()
+            if not key:
+                raise CardNormalizationError(f"dimensions[{idx}].key", "维度缺少 key")
+            norm_dims.append(
+                {
+                    "key": key,
+                    "alias": str(item.get("alias") or key).strip(),
+                    "value": "" if item.get("value") is None else str(item.get("value")),
+                }
+            )
+
+    norm_series: list[dict[str, Any]] = []
+    total_missing = 0
+    total_points = 0
+    for idx, item in enumerate(series):
+        if not isinstance(item, dict):
+            raise CardNormalizationError(f"series[{idx}]", "曲线项必须是对象")
+        base_key = str(item.get("key") or item.get("target") or item.get("alias") or f"series_{idx + 1}").strip()
+        base_alias = str(item.get("alias") or item.get("target") or base_key).strip()
+        # Harvest series-level dimensions into result.dimensions if top-level dimensions are empty.
+        if not norm_dims and isinstance(item.get("dimensions"), dict):
+            for k, v in item["dimensions"].items():
+                if str(k).strip():
+                    norm_dims.append({"key": str(k).strip(), "alias": str(k).strip(), "value": str(v)})
+        segments, missing = _normalize_datapoints_segments(
+            item.get("datapoints"), field_path=f"series[{idx}].datapoints"
+        )
+        total_missing += missing
+        if not segments:
+            continue
+        for seg_idx, seg_points in enumerate(segments):
+            total_points += len(seg_points)
+            seg_entry: dict[str, Any] = {
+                "key": base_key if len(segments) == 1 else f"{base_key}_seg{seg_idx + 1}",
+                "alias": base_alias if len(segments) == 1 else f"{base_alias} (段{seg_idx + 1})",
+                "datapoints": seg_points,
+            }
+            if isinstance(item.get("color"), str) and item["color"].strip():
+                seg_entry["color"] = item["color"].strip()
+            norm_series.append(seg_entry)
+
+    if not norm_series:
+        raise CardNormalizationError("series", "所提供曲线全为空值/缺测，暂无可绘制的有效采样点，请改用文字说明")
+
+    if total_missing > 0 and "含缺测" not in clean_title:
+        clean_title = f"{clean_title}（含 {total_missing} 个缺测点）"
+
+    data: dict[str, Any] = {
+        "result": {
+            "title": clean_title,
+            "dimensions": norm_dims,
+            "series": norm_series,
+        }
+    }
+    if reference_ids:
+        data["referenceIds"] = [str(r) for r in reference_ids if str(r).strip()]
+    meta = {"series_count": len(norm_series), "point_count": total_points, "missing_count": total_missing}
+    return data, meta
+
+
+def normalize_alert_list_data(*, alerts: list[dict], reference_ids: list[str] | None = None) -> tuple[dict, dict]:
+    """Build 0.1.3-valid alert.alert_list data with strict severity/status mapping."""
+    if not isinstance(alerts, list) or not alerts:
+        raise CardNormalizationError("alerts", "alerts 必须为非空告警数组")
+    norm_alerts: list[dict[str, Any]] = []
+    for idx, item in enumerate(alerts):
+        if not isinstance(item, dict):
+            raise CardNormalizationError(f"alerts[{idx}]", "告警项必须是对象")
+        aid = str(item.get("id") or "").strip()
+        title = str(item.get("title") or item.get("alert_name") or "").strip()
+        if not aid:
+            raise CardNormalizationError(f"alerts[{idx}].id", "缺少告警 ID")
+        if not title:
+            raise CardNormalizationError(f"alerts[{idx}].title", "缺少告警标题")
+        raw_sev = str(item.get("severity") or "").strip().lower()
+        severity = _SEVERITY_MAP.get(raw_sev)
+        if not severity:
+            raise CardNormalizationError(f"alerts[{idx}].severity", "severity 必须是 fatal/warning/remind 或 1/2/3")
+        raw_status = str(item.get("status") or "").strip().lower()
+        if raw_status in _UNSUPPORTED_STATUSES:
+            raise CardNormalizationError(
+                f"alerts[{idx}].status",
+                "当前卡片契约不支持 RECOVERING 状态，请不要强行写成 recovered，改用文字如实说明恢复中状态",
+            )
+        status = _STATUS_MAP.get(raw_status)
+        if not status:
+            raise CardNormalizationError(f"alerts[{idx}].status", "status 必须是 abnormal/recovered/closed")
+        raw_begin = item.get("begin_time") if item.get("begin_time") is not None else item.get("beginTime")
+        begin_ms = _to_timestamp_ms(raw_begin, field_path=f"alerts[{idx}].begin_time")
+        entry: dict[str, Any] = {
+            "id": aid,
+            "title": title,
+            "severity": severity,
+            "status": status,
+            "beginTime": begin_ms,
+            "fields": _normalize_kv_fields(item.get("fields"), field_path=f"alerts[{idx}].fields"),
+        }
+        notify_text = item.get("notify_text") if item.get("notify_text") is not None else item.get("notifyText")
+        if isinstance(notify_text, str) and notify_text.strip():
+            entry["notifyText"] = notify_text.strip()
+        norm_alerts.append(entry)
+
+    data: dict[str, Any] = {"result": {"alerts": norm_alerts}}
+    if reference_ids:
+        data["referenceIds"] = [str(r) for r in reference_ids if str(r).strip()]
+    return data, {"alert_count": len(norm_alerts)}
+
+
+def normalize_log_records_data(
+    *,
+    match_count: Any,
+    pattern: Any,
+    samples: list[Any],
+    series: list[dict] | None = None,
+    reference_ids: list[str] | None = None,
+) -> tuple[dict, dict]:
+    """Build 0.1.3-valid alert.log_records data; never fabricates total count from sample length."""
+    if isinstance(match_count, bool) or not isinstance(match_count, int | float) or not math.isfinite(match_count):
+        raise CardNormalizationError("match_count", "必须提供真实查询得到的命中总数 match_count（严禁用样本条数替代）")
+    if match_count < 0:
+        raise CardNormalizationError("match_count", "match_count 不能为负数")
+    if not isinstance(samples, list):
+        raise CardNormalizationError("samples", "samples 必须是日志样本数组")
+
+    norm_pattern = _normalize_tokens(pattern if pattern is not None else "*", field_path="pattern")
+    norm_samples = [_normalize_tokens(sample, field_path=f"samples[{idx}]") for idx, sample in enumerate(samples[:50])]
+
+    norm_series: list[dict[str, Any]] = []
+    for idx, item in enumerate(series or []):
+        if not isinstance(item, dict):
+            raise CardNormalizationError(f"series[{idx}]", "日志趋势项必须是对象")
+        key = str(item.get("key") or item.get("target") or f"log_series_{idx + 1}").strip()
+        segments, _ = _normalize_datapoints_segments(item.get("datapoints"), field_path=f"series[{idx}].datapoints")
+        for seg_idx, seg_points in enumerate(segments):
+            entry: dict[str, Any] = {
+                "key": key if len(segments) == 1 else f"{key}_seg{seg_idx + 1}",
+                "datapoints": seg_points,
+            }
+            if isinstance(item.get("color"), str) and item["color"].strip():
+                entry["color"] = item["color"].strip()
+            norm_series.append(entry)
+
+    data: dict[str, Any] = {
+        "result": {
+            "matchCount": int(match_count) if float(match_count).is_integer() else float(match_count),
+            "pattern": norm_pattern,
+            "samples": norm_samples,
+            "series": norm_series,
+        }
+    }
+    if reference_ids:
+        data["referenceIds"] = [str(r) for r in reference_ids if str(r).strip()]
+    return data, {"match_count": data["result"]["matchCount"], "sample_count": len(norm_samples)}
+
+
+def normalize_event_records_data(
+    *,
+    total: Any,
+    items: list[dict],
+    reference_ids: list[str] | None = None,
+) -> tuple[dict, dict]:
+    """Build 0.1.3-valid alert.event_records data with real total and explicit source semantics."""
+    if isinstance(total, bool) or not isinstance(total, int | float) or not math.isfinite(total) or total < 0:
+        raise CardNormalizationError("total", "必须提供真实查询得到的事件总数 total（截断时勿用当前页条数冒充）")
+    if not isinstance(items, list) or not items:
+        raise CardNormalizationError("items", "items 必须为非空事件数组")
+
+    norm_items: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise CardNormalizationError(f"items[{idx}]", "事件项必须是对象")
+        eid = str(item.get("id") or f"evt-{idx + 1}").strip()
+        event_name = str(item.get("event_name") or item.get("eventName") or "").strip()
+        if not event_name:
+            raise CardNormalizationError(f"items[{idx}].event_name", "缺少事件名称 event_name")
+        time_ms = _to_timestamp_ms(item.get("time"), field_path=f"items[{idx}].time")
+        src = item.get("source")
+        if isinstance(src, dict):
+            src_alias = str(src.get("alias") or src.get("type") or "").strip()
+            src_type = str(src.get("type") or src_alias).strip()
+        else:
+            src_alias = str(item.get("source_alias") or item.get("source_type") or "").strip()
+            src_type = str(item.get("source_type") or src_alias).strip()
+        if not src_alias or not src_type:
+            raise CardNormalizationError(f"items[{idx}].source", "缺少事件来源 source_alias / source_type")
+        norm_items.append(
+            {
+                "id": eid,
+                "eventName": event_name,
+                "time": time_ms,
+                "source": {"alias": src_alias, "type": src_type},
+                "fields": _normalize_kv_fields(item.get("fields"), field_path=f"items[{idx}].fields"),
+            }
+        )
+
+    data: dict[str, Any] = {
+        "result": {
+            "total": int(total) if float(total).is_integer() else float(total),
+            "items": norm_items,
+        }
+    }
+    if reference_ids:
+        data["referenceIds"] = [str(r) for r in reference_ids if str(r).strip()]
+    return data, {"total": data["result"]["total"], "shown_count": len(norm_items)}
+
+
+def extract_observability_from_evidence(card_type: str, evidence_entry: dict, *, title: str = "", series_keys=None):
+    """Extract normalized card inputs from a verified TurnEvidenceStore entry."""
+    raw = evidence_entry.get("data")
+    if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
+        payload = raw["data"]
+    elif isinstance(raw, dict) and isinstance(raw.get("result"), dict):
+        payload = raw["result"]
+    elif isinstance(raw, dict):
+        payload = raw
+    else:
+        raise CardNormalizationError("result_ref", "引用的查询结果不是结构化对象，请补充显式字段或改用文字回答")
+
+    if card_type == "metric_series":
+        series = payload.get("series")
+        if not isinstance(series, list) or not series:
+            raise CardNormalizationError("result_ref", "引用的结果中未找到非空 series 时序数据")
+        if series_keys:
+            wanted = {str(k) for k in series_keys}
+            series = [
+                s
+                for s in series
+                if isinstance(s, dict)
+                and (
+                    str(s.get("key") or "") in wanted
+                    or str(s.get("target") or "") in wanted
+                    or str(s.get("alias") or "") in wanted
+                )
+            ]
+            if not series:
+                raise CardNormalizationError("series_keys", "指定的 series_keys 在引用结果中不存在")
+        return normalize_metric_series_data(
+            title=title or str(payload.get("title") or payload.get("metric_name") or "指标趋势"),
+            unit=str(payload.get("unit") or ""),
+            dimensions=payload.get("dimensions"),
+            series=series,
+            reference_ids=[evidence_entry["ref_id"]],
+        )
+
+    if card_type == "alert_list":
+        alerts = payload.get("alerts")
+        if not isinstance(alerts, list) or not alerts:
+            raise CardNormalizationError("result_ref", "引用的结果中未找到非空 alerts 列表")
+        return normalize_alert_list_data(alerts=alerts, reference_ids=[evidence_entry["ref_id"]])
+
+    if card_type == "log_records":
+        match_count = payload.get("matchCount") if payload.get("matchCount") is not None else payload.get("match_count")
+        if match_count is None:
+            match_count = payload.get("total")
+        samples = payload.get("samples") if isinstance(payload.get("samples"), list) else payload.get("list")
+        if match_count is None or not isinstance(samples, list):
+            raise CardNormalizationError("result_ref", "引用的结果缺少真实 match_count 或 samples，无法自动生成日志卡")
+        return normalize_log_records_data(
+            match_count=match_count,
+            pattern=payload.get("pattern") or "*",
+            samples=samples,
+            series=payload.get("series") if isinstance(payload.get("series"), list) else [],
+            reference_ids=[evidence_entry["ref_id"]],
+        )
+
+    if card_type == "event_records":
+        items = payload.get("items") if isinstance(payload.get("items"), list) else payload.get("events")
+        total = payload.get("total")
+        if total is None or not isinstance(items, list) or not items:
+            raise CardNormalizationError("result_ref", "引用的结果缺少真实 total 或 items，无法自动生成事件卡")
+        return normalize_event_records_data(total=total, items=items, reference_ids=[evidence_entry["ref_id"]])
+
+    raise CardNormalizationError("card_type", f"不支持从 result_ref 提取 {card_type}")
+
+
+def project_diagnosis_panels(
+    raw_results: dict,
+    *,
+    components: list[str],
+    alert_id: str,
+    incident_id: str = "",
+) -> dict:
+    """Pure projection from monitor/BkFara remote incident_diagnosis snapshot into 0.1.3 alert.* card payloads."""
+    diagnosis = raw_results.get("incident_diagnosis") if isinstance(raw_results, dict) else None
+    sub_panels = diagnosis.get("sub_panels") if isinstance(diagnosis, dict) else None
+    if not isinstance(sub_panels, dict) or not sub_panels:
+        return {
+            "status": "no_precomputed_analysis",
+            "cards": [],
+            "missing_panels": list(components),
+            "running_panels": [],
+        }
+
+    wanted = list(_REPORT_ORDER) if components == ["report"] else list(components)
+    cards: list[dict[str, Any]] = []
+    missing_panels: list[str] = []
+    running_panels: list[str] = []
+    summary_notes: dict[str, Any] = {}
+
+    def _panel_ready(panel_names: tuple[str, ...]) -> tuple[str | None, dict | None]:
+        for name in panel_names:
+            panel = sub_panels.get(name)
+            if not isinstance(panel, dict):
+                continue
+            status = str(panel.get("status") or "").lower()
+            if status == "running":
+                running_panels.append(name)
+                return None, None
+            if panel.get("is_show", True) and panel.get("content"):
+                return name, panel
+        return None, None
+
+    for comp in wanted:
+        if comp == "conclusion":
+            _, panel = _panel_ready(("summary",))
+            if not panel:
+                missing_panels.append("conclusion")
+                continue
+            content = panel.get("content")
+            fields = []
+            if isinstance(content, str) and content.strip():
+                fields.append({"label": "关联故障结论：", "value": content.strip(), "panel": "summary"})
+            elif isinstance(content, dict):
+                for key, label in (
+                    ("incident_reason", "故障原因："),
+                    ("reason", "告警原因："),
+                    ("summary", "分析结论："),
+                    ("impact", "影响程度："),
+                    ("suggestion", "处理建议："),
+                ):
+                    val = content.get(key)
+                    if isinstance(val, str) and val.strip():
+                        fields.append({"label": label, "value": val.strip(), "panel": key})
+            if not fields:
+                missing_panels.append("conclusion")
+                continue
+            scope_note = (
+                f"来自关联故障 {incident_id} 的已有诊断（作用范围为该故障）" if incident_id else "来自已有告警诊断"
+            )
+            fields.append({"label": "数据范围：", "value": scope_note})
+            cards.append(
+                {
+                    "card_type": "alert_conclusion",
+                    "title": f"告警 {alert_id} 分析结论",
+                    "data": {"variant": "linked" if incident_id else "unlinked", "fields": fields},
+                }
+            )
+            summary_notes["conclusion"] = fields[0]["value"][:200]
+
+        elif comp == "dimension":
+            _, panel = _panel_ready(("anomaly_analysis", "alerts_analysis"))
+            if not panel:
+                missing_panels.append("dimension")
+                continue
+            raw_content = panel.get("content")
+            drill_rows = []
+            if isinstance(raw_content, dict):
+                drill_rows = raw_content.get("dimension_drill_result") or raw_content.get("dimension_drill") or []
+            elif isinstance(raw_content, list):
+                drill_rows = raw_content
+            items = []
+            for idx, row in enumerate(drill_rows[:5]):
+                if not isinstance(row, dict):
+                    continue
+                dims = row.get("dimensions") or row.get("dimension_values") or {}
+                if isinstance(dims, dict):
+                    clean_dims = {
+                        str(k): (", ".join(map(str, v)) if isinstance(v, list) else str(v)) for k, v in dims.items()
+                    }
+                else:
+                    clean_dims = {}
+                if not clean_dims:
+                    continue
+                item: dict[str, Any] = {"id": f"dim-{idx + 1}", "dimensions": clean_dims}
+                if isinstance(row.get("alert_ids"), list):
+                    item["alertCount"] = len(row["alert_ids"])
+                elif isinstance(row.get("alert_count"), int | float) and not isinstance(row.get("alert_count"), bool):
+                    item["alertCount"] = int(row["alert_count"])
+                if (
+                    isinstance(row.get("score"), int | float)
+                    and not isinstance(row.get("score"), bool)
+                    and math.isfinite(row["score"])
+                ):
+                    item["score"] = float(row["score"])
+                items.append(item)
+            if not items:
+                missing_panels.append("dimension")
+                continue
+            data: dict[str, Any] = {"items": items}
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
+            cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": data})
+            summary_notes["dimension_count"] = len(items)
+
+        elif comp == "trace":
+            _, panel = _panel_ready(("trace_analysis", "trace"))
+            if not panel:
+                missing_panels.append("trace")
+                continue
+            raw_content = panel.get("content")
+            trace_rows = []
+            if isinstance(raw_content, dict):
+                trace_rows = raw_content.get("trace_messages_analysis") or raw_content.get("items") or []
+            elif isinstance(raw_content, list):
+                trace_rows = raw_content
+            items = []
+            for idx, row in enumerate(trace_rows[:10]):
+                if not isinstance(row, dict):
+                    continue
+                item = {"id": str(row.get("id") or f"trace-{idx + 1}")}
+                for src_k, dst_k in (
+                    ("app_name", "appName"),
+                    ("appName", "appName"),
+                    ("service_name", "serviceName"),
+                    ("serviceName", "serviceName"),
+                    ("span_name", "spanName"),
+                    ("spanName", "spanName"),
+                    ("trace_id", "traceId"),
+                    ("traceId", "traceId"),
+                    ("span_id", "spanId"),
+                    ("spanId", "spanId"),
+                    ("pattern", "pattern"),
+                    ("error", "error"),
+                    ("title", "title"),
+                ):
+                    if isinstance(row.get(src_k), str) and row[src_k].strip():
+                        item[dst_k] = row[src_k].strip()
+                items.append(item)
+            if not items:
+                missing_panels.append("trace")
+                continue
+            data = {"items": items}
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
+            cards.append({"card_type": "alert_trace", "title": "Trace 分析", "data": data})
+            summary_notes["trace_count"] = len(items)
+
+        elif comp == "log":
+            _, panel = _panel_ready(("log_analysis", "logs_analysis", "log"))
+            if not panel:
+                missing_panels.append("log")
+                continue
+            raw_content = panel.get("content")
+            log_rows = []
+            if isinstance(raw_content, dict):
+                for val in raw_content.values():
+                    if isinstance(val, list):
+                        log_rows.extend(val)
+            elif isinstance(raw_content, list):
+                log_rows = raw_content
+            items = []
+            for idx, row in enumerate(log_rows[:10]):
+                if not isinstance(row, dict):
+                    continue
+                item = {"id": str(row.get("id") or f"log-{idx + 1}")}
+                for src_k, dst_k in (
+                    ("pattern", "pattern"),
+                    ("sample", "sample"),
+                    ("log", "sample"),
+                    ("source", "source"),
+                    ("title", "title"),
+                ):
+                    if isinstance(row.get(src_k), str) and row[src_k].strip():
+                        item[dst_k] = row[src_k].strip()
+                count = row.get("log_count") if row.get("log_count") is not None else row.get("count")
+                if isinstance(count, int | float) and not isinstance(count, bool) and math.isfinite(count):
+                    item["logCount"] = int(count)
+                if len(item) > 1:
+                    items.append(item)
+            if not items:
+                missing_panels.append("log")
+                continue
+            data = {"items": items}
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
+            cards.append({"card_type": "alert_log", "title": "日志聚类分析", "data": data})
+            summary_notes["log_count"] = len(items)
+
+        elif comp == "event":
+            _, panel = _panel_ready(("event_analysis", "events_analysis", "event"))
+            if not panel:
+                missing_panels.append("event")
+                continue
+            raw_content = panel.get("content")
+            display = panel.get("display") if isinstance(panel.get("display"), dict) else {}
+            groups = []
+            if isinstance(raw_content, dict):
+                for grp_idx, (grp_key, grp_val) in enumerate(raw_content.items()):
+                    if not isinstance(grp_val, list) or not grp_val:
+                        continue
+                    grp_items = []
+                    for item_idx, row in enumerate(grp_val[:10]):
+                        if not isinstance(row, dict):
+                            continue
+                        evt = {"id": str(row.get("id") or f"evt-{grp_idx + 1}-{item_idx + 1}")}
+                        for src_k, dst_k in (
+                            ("event_name", "eventName"),
+                            ("eventName", "eventName"),
+                            ("reason", "reason"),
+                            ("title", "title"),
+                        ):
+                            if isinstance(row.get(src_k), str) and row[src_k].strip():
+                                evt[dst_k] = row[src_k].strip()
+                        if row.get("time") is not None:
+                            evt["time"] = str(row["time"])
+                        grp_items.append(evt)
+                    if grp_items:
+                        grp_title = str(
+                            (display.get(grp_key) or {}).get("name")
+                            if isinstance(display.get(grp_key), dict)
+                            else grp_key
+                        )
+                        groups.append(
+                            {"id": str(grp_key), "title": grp_title, "items": grp_items, "total": len(grp_val)}
+                        )
+            if not groups:
+                missing_panels.append("event")
+                continue
+            data = {"groups": groups}
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
+            cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
+            summary_notes["event_groups"] = len(groups)
+
+    if not cards and running_panels:
+        return {"status": "running", "cards": [], "missing_panels": missing_panels, "running_panels": running_panels}
+    if not cards:
+        return {
+            "status": "no_precomputed_analysis",
+            "cards": [],
+            "missing_panels": missing_panels,
+            "running_panels": running_panels,
+        }
+    return {
+        "status": "ready",
+        "cards": cards,
+        "missing_panels": missing_panels,
+        "running_panels": running_panels,
+        "summary": summary_notes,
+    }
+
+
+def _sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
+    if isinstance(value, str):
+        return value.strip()[:max_chars]
+    if isinstance(value, dict):
+        parts = [f"{k}={v}" for k, v in value.items() if v is not None and str(v).strip()]
+        return " ".join(parts)[:max_chars]
+    if isinstance(value, list):
+        return " ".join(_sample_to_text(item, max_chars=200) for item in value[:5] if item)[:max_chars]
+    return ""
+
+
+def project_alert_analysis_result(
+    raw_result: dict,
+    *,
+    components: list[str],
+    alert_id: str,
+) -> dict:
+    """Pure projection from BkFara get_alert_analysis_result (schema_version=1.0) into 0.1.3 alert.* cards."""
+    if not isinstance(raw_result, dict):
+        return {
+            "status": "no_precomputed_analysis",
+            "cards": [],
+            "missing_panels": list(components),
+            "running_panels": [],
+        }
+
+    status = str(raw_result.get("status") or "").lower()
+    if status in ("pending", "running"):
+        return {
+            "status": "running",
+            "cards": [],
+            "missing_panels": [],
+            "running_panels": list(components),
+            "hint": "该告警的独立分析正在执行中，请稍后刷新或先使用监控查询工具实时查证。",
+        }
+    if status != "succeeded":
+        return {
+            "status": "no_precomputed_analysis",
+            "cards": [],
+            "missing_panels": list(components),
+            "running_panels": [],
+            "hint": "BkFara 暂无该告警的独立分析结果，请调用监控查询工具实时查证后整理结论。",
+        }
+
+    analysis = raw_result.get("analysis")
+    if not isinstance(analysis, dict) or not analysis:
+        return {
+            "status": "no_precomputed_analysis",
+            "cards": [],
+            "missing_panels": list(components),
+            "running_panels": [],
+            "hint": "独立告警分析已完成但暂无可展示内容，请调用监控查询工具实时查证。",
+        }
+
+    is_mock = raw_result.get("is_mock") is True
+    wanted = list(_REPORT_ORDER) if components == ["report"] else list(components)
+    tools = analysis.get("tool_call_results") if isinstance(analysis.get("tool_call_results"), dict) else {}
+    cards: list[dict[str, Any]] = []
+    missing_panels: list[str] = []
+    summary_notes: dict[str, Any] = {}
+
+    for comp in wanted:
+        if comp == "conclusion":
+            alert_summary = analysis.get("alert_summary") if isinstance(analysis.get("alert_summary"), dict) else {}
+            fields: list[dict[str, Any]] = []
+            for key, label, panel_name in (
+                ("alert_cause_reason", "告警原因：", "summary"),
+                ("alert_impact_severity", "影响程度：", "summary"),
+            ):
+                val = alert_summary.get(key)
+                if isinstance(val, str) and val.strip():
+                    fields.append({"label": label, "value": val.strip(), "panel": panel_name})
+            suggestions = analysis.get("handling_suggestions")
+            if isinstance(suggestions, str) and suggestions.strip():
+                fields.append({"label": "处理建议：", "value": suggestions.strip(), "panel": "suggestion"})
+            elif isinstance(suggestions, list):
+                cleaned = [str(item).strip() for item in suggestions if str(item or "").strip()]
+                if cleaned:
+                    fields.append(
+                        {
+                            "label": "处理建议：",
+                            "value": "\n".join(f"{i}. {line}" for i, line in enumerate(cleaned, start=1)),
+                            "panel": "suggestion",
+                        }
+                    )
+            if not fields:
+                missing_panels.append("conclusion")
+                continue
+            source_note = "测试数据（仅用于联调展示核对，请勿据此执行线上操作）" if is_mock else "BkFara 独立告警分析"
+            fields.append({"label": "数据来源：", "value": source_note})
+            cards.append(
+                {
+                    "card_type": "alert_conclusion",
+                    "title": f"告警 {alert_id} 分析结论" + ("（测试数据）" if is_mock else ""),
+                    "data": {"variant": "unlinked", "fields": fields},
+                }
+            )
+            summary_notes["conclusion"] = fields[0]["value"][:200]
+
+        elif comp == "dimension":
+            panel = tools.get("alerts_analysis") if isinstance(tools.get("alerts_analysis"), dict) else {}
+            drill_rows = panel.get("dimension_drill") if isinstance(panel.get("dimension_drill"), list) else []
+            items = []
+            for idx, row in enumerate(drill_rows[:5]):
+                if not isinstance(row, dict):
+                    continue
+                dims = row.get("dimensions") if isinstance(row.get("dimensions"), dict) else {}
+                clean_dims = {
+                    str(k): (", ".join(map(str, v)) if isinstance(v, list) else str(v))
+                    for k, v in dims.items()
+                    if v is not None and str(k).strip()
+                }
+                if not clean_dims:
+                    continue
+                item: dict[str, Any] = {
+                    "id": str(row.get("bound_dimension_id") or f"dim-{idx + 1}"),
+                    "dimensions": clean_dims,
+                }
+                if isinstance(row.get("alert_ids"), list):
+                    item["alertCount"] = len(row["alert_ids"])
+                elif isinstance(row.get("alert_count"), int | float) and not isinstance(row.get("alert_count"), bool):
+                    item["alertCount"] = int(row["alert_count"])
+                if (
+                    isinstance(row.get("score"), int | float)
+                    and not isinstance(row.get("score"), bool)
+                    and math.isfinite(row["score"])
+                ):
+                    item["score"] = float(row["score"])
+                items.append(item)
+            if not items:
+                missing_panels.append("dimension")
+                continue
+            cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": {"items": items}})
+            summary_notes["dimension_count"] = len(items)
+
+        elif comp == "trace":
+            panel = tools.get("trace_analysis") if isinstance(tools.get("trace_analysis"), dict) else {}
+            rows = (
+                panel.get("trace_messages_analysis") if isinstance(panel.get("trace_messages_analysis"), list) else []
+            )
+            items = []
+            for idx, row in enumerate(rows[:10]):
+                if not isinstance(row, dict):
+                    continue
+                item: dict[str, Any] = {"id": str(row.get("id") or f"trace-{idx + 1}")}
+                for src_k, dst_k in (
+                    ("app_name", "appName"),
+                    ("service_name", "serviceName"),
+                    ("span_name", "spanName"),
+                    ("trace_id", "traceId"),
+                    ("span_id", "spanId"),
+                    ("pattern", "pattern"),
+                    ("title", "title"),
+                ):
+                    if isinstance(row.get(src_k), str) and row[src_k].strip():
+                        item[dst_k] = row[src_k].strip()
+                err_sample = _sample_to_text(row.get("demo_log") or row.get("error"))
+                if err_sample:
+                    item["error"] = err_sample
+                count = row.get("log_count")
+                if isinstance(count, int | float) and not isinstance(count, bool) and math.isfinite(count):
+                    item["logCount"] = int(count)
+                if len(item) > 1:
+                    items.append(item)
+            if not items:
+                missing_panels.append("trace")
+                continue
+            data: dict[str, Any] = {"items": items}
+            if isinstance(analysis.get("trace_summary"), str) and analysis["trace_summary"].strip():
+                data["summary"] = analysis["trace_summary"].strip()
+            cards.append({"card_type": "alert_trace", "title": "Trace 分析", "data": data})
+            summary_notes["trace_count"] = len(items)
+
+        elif comp == "log":
+            panel = tools.get("logs_analysis") if isinstance(tools.get("logs_analysis"), dict) else {}
+            rows = panel.get("logs_from_alerts") if isinstance(panel.get("logs_from_alerts"), list) else []
+            items = []
+            for idx, row in enumerate(rows[:10]):
+                if not isinstance(row, dict):
+                    continue
+                item: dict[str, Any] = {"id": str(row.get("id") or f"log-{idx + 1}")}
+                if isinstance(row.get("pattern"), str) and row["pattern"].strip():
+                    item["pattern"] = row["pattern"].strip()
+                sample = _sample_to_text(row.get("demo_log") or row.get("sample"))
+                if sample:
+                    item["sample"] = sample
+                count = row.get("log_count")
+                if isinstance(count, int | float) and not isinstance(count, bool) and math.isfinite(count):
+                    item["logCount"] = int(count)
+                if len(item) > 1:
+                    items.append(item)
+            if not items:
+                missing_panels.append("log")
+                continue
+            data = {"items": items}
+            if isinstance(analysis.get("logs_summary"), str) and analysis["logs_summary"].strip():
+                data["summary"] = analysis["logs_summary"].strip()
+            cards.append({"card_type": "alert_log", "title": "日志聚类分析", "data": data})
+            summary_notes["log_count"] = len(items)
+
+        elif comp == "event":
+            panel = tools.get("events_analysis") if isinstance(tools.get("events_analysis"), dict) else {}
+            groups = []
+            for grp_idx, (grp_key, grp_val) in enumerate(panel.items()):
+                rows = grp_val.get("items") if isinstance(grp_val, dict) else grp_val
+                if not isinstance(rows, list) or not rows:
+                    continue
+                grp_items = []
+                for item_idx, row in enumerate(rows[:10]):
+                    if not isinstance(row, dict):
+                        continue
+                    evt: dict[str, Any] = {"id": str(row.get("id") or f"{grp_key}-{item_idx + 1}")}
+                    for src_k, dst_k in (
+                        ("title", "title"),
+                        ("name", "title"),
+                        ("event_name", "eventName"),
+                        ("eventName", "eventName"),
+                        ("reason", "reason"),
+                        ("event_content", "reason"),
+                        ("description", "reason"),
+                    ):
+                        if dst_k not in evt and isinstance(row.get(src_k), str) and row[src_k].strip():
+                            evt[dst_k] = row[src_k].strip()
+                    when = row.get("time") or row.get("dtEventTime")
+                    if when is not None and str(when).strip():
+                        evt["time"] = str(when).strip()
+                    if len(evt) > 1:
+                        grp_items.append(evt)
+                if grp_items:
+                    total = (
+                        grp_val.get("total")
+                        if isinstance(grp_val, dict) and isinstance(grp_val.get("total"), int)
+                        else len(rows)
+                    )
+                    groups.append({"id": str(grp_key), "title": str(grp_key), "items": grp_items, "total": total})
+            if not groups:
+                missing_panels.append("event")
+                continue
+            data = {"groups": groups}
+            if isinstance(analysis.get("events_summary"), str) and analysis["events_summary"].strip():
+                data["summary"] = analysis["events_summary"].strip()
+            cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
+            summary_notes["event_groups"] = len(groups)
+
+    if not cards:
+        return {
+            "status": "no_precomputed_analysis",
+            "cards": [],
+            "missing_panels": missing_panels,
+            "running_panels": [],
+            "hint": "独立告警分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
+        }
+    return {
+        "status": "ready",
+        "cards": cards,
+        "missing_panels": missing_panels,
+        "running_panels": [],
+        "is_mock": is_mock,
+        "source_type": "mock" if is_mock else "alert_analysis",
+        "summary": summary_notes,
+    }
+
+
+def _fetch_standalone_alert_analysis(
+    *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
+) -> dict | None:
+    """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
+    try:
+        from core.drf_resource import api
+    except Exception:
+        return None
+
+    mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
+    params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
+    if username:
+        params["bk_username"] = username
+    if mock_enabled:
+        params["mock"] = True
+        scenario = str(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO", "full") or "full").strip()
+        if scenario:
+            params["mock_scenario"] = scenario
+
+    try:
+        raw = api.bk_incident.get_alert_analysis_result(**params)
+    except Exception as error:
+        status_code = getattr(error, "code", None) or getattr(error, "status_code", None)
+        if status_code == 403 or "permission" in str(error).lower():
+            return {"status": "permission_denied", "hint": "当前空间无权读取 BkFara 独立告警分析结果。"}
+        logger.info("BkFara standalone get_alert_analysis_result unavailable: %s", type(error).__name__)
+        return None
+    return project_alert_analysis_result(raw, components=components, alert_id=alert_id)
+
+
+def load_and_project_alert_diagnosis(
+    *, alert_id: str, bk_biz_id: Any, components: list[str], username: str = ""
+) -> dict:
+    """Read an authorized alert -> linked incident diagnosis OR BkFara standalone alert analysis -> 0.1.3 cards."""
+    req_biz = normalize_bk_biz_id(bk_biz_id)
+    if req_biz is None:
+        return {"status": "permission_denied", "hint": "当前会话缺少有效的业务空间权限，无法读取告警诊断。"}
+    if not isinstance(alert_id, str) or not _ALERT_ID_RE.fullmatch(alert_id.strip()):
+        return {"status": "invalid_alert_id", "hint": "告警 ID 必须为纯数字字符串，请核对后重试。"}
+    clean_alert_id = alert_id.strip()
+    mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
+
+    try:
+        from bkmonitor.documents import AlertDocument, IncidentDocument
+        from monitor_web.incident.resources import IncidentBaseResource
+    except Exception as error:
+        logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
+        standalone = _fetch_standalone_alert_analysis(
+            alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
+        )
+        if standalone is not None:
+            return standalone
+        return {
+            "status": "no_precomputed_analysis",
+            "hint": "当前环境暂未加载告警故障诊断服务，请调用监控查询工具实时查证后展示结果。",
+        }
+
+    try:
+        alert_doc = AlertDocument.get(int(clean_alert_id))
+    except Exception:
+        alert_doc = None
+    if not alert_doc:
+        if mock_enabled:
+            standalone = _fetch_standalone_alert_analysis(
+                alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
+            )
+            if standalone is not None and standalone.get("status") in ("ready", "running", "permission_denied"):
+                return standalone
+        return {"status": "not_found", "hint": f"未找到告警 {clean_alert_id}，请确认告警 ID 是否正确。"}
+
+    event = getattr(alert_doc, "event", None)
+    alert_biz = normalize_bk_biz_id(getattr(event, "bk_biz_id", None))
+    if alert_biz is None or alert_biz != req_biz:
+        return {"status": "permission_denied", "hint": "当前业务空间无权查看该告警的诊断信息。"}
+
+    alert_summary = {
+        "alert_id": clean_alert_id,
+        "alert_name": str(getattr(alert_doc, "alert_name", "") or ""),
+        "severity": getattr(alert_doc, "severity", None),
+        "status": str(getattr(alert_doc, "status", "") or ""),
+    }
+
+    incident_id = getattr(alert_doc, "incident_id", None)
+    if incident_id:
+        try:
+            incident_doc = IncidentDocument.get(incident_id)
+        except Exception:
+            incident_doc = None
+        if incident_doc:
+            incident_biz = normalize_bk_biz_id(getattr(incident_doc, "bk_biz_id", None))
+            if incident_biz is not None and incident_biz != req_biz:
+                return {"status": "permission_denied", "hint": "当前业务空间无权查看该告警关联的故障诊断。"}
+            try:
+                raw_results = IncidentBaseResource.get_remote_analysis_results(incident_doc, bk_biz_id=req_biz)
+                projected = project_diagnosis_panels(
+                    raw_results,
+                    components=components,
+                    alert_id=clean_alert_id,
+                    incident_id=str(getattr(incident_doc, "incident_id", incident_id) or incident_id),
+                )
+                projected["alert_summary"] = alert_summary
+                if projected.get("status") in ("ready", "running"):
+                    return projected
+            except Exception as error:
+                logger.warning("Failed to fetch remote incident diagnosis: %s", type(error).__name__)
+
+    # Track 2: fallback to BkFara standalone alert analysis API (real or scope-gated mock).
+    standalone = _fetch_standalone_alert_analysis(
+        alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
+    )
+    if standalone is not None:
+        standalone["alert_summary"] = alert_summary
+        return standalone
+
+    return {
+        "status": "no_precomputed_analysis",
+        "alert_summary": alert_summary,
+        "hint": "该告警暂无已有故障或独立分析结果，请调用监控查询工具实时查证指标/日志/Trace/事件后再整理结论。",
+    }

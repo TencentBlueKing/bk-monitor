@@ -527,7 +527,16 @@ class IndexSetHandler(APIModel):
                 "sort_fields": sort_fields,
             },
         }
-        user_operation_record.delay(operation_record)
+        # 审计任务投递失败不应回滚已完成提交的索引集更新事务
+        try:
+            user_operation_record.delay(operation_record)
+        except Exception as err:  # pylint: disable=broad-except
+            logger.exception(
+                "[index_set.%s] enqueue user_operation_record failed, index_set_id=%s, error=%s",
+                operation_record.get("action"),
+                operation_record.get("record_object_id"),
+                err,
+            )
 
         return index_set
 
@@ -602,7 +611,16 @@ class IndexSetHandler(APIModel):
                 "sort_fields": sort_fields,
             },
         }
-        user_operation_record.delay(operation_record)
+        # 审计任务投递失败不应回滚已完成提交的索引集更新事务
+        try:
+            user_operation_record.delay(operation_record)
+        except Exception as err:  # pylint: disable=broad-except
+            logger.exception(
+                "[index_set.%s] enqueue user_operation_record failed, index_set_id=%s, error=%s",
+                operation_record.get("action"),
+                operation_record.get("record_object_id"),
+                err,
+            )
 
         return index_set
 
@@ -1415,7 +1433,16 @@ class IndexSetHandler(APIModel):
                 "scenario_id": scenario_id,
             },
         }
-        user_operation_record.delay(operation_record)
+        # 审计任务投递失败不应回滚已完成提交的索引集更新事务
+        try:
+            user_operation_record.delay(operation_record)
+        except Exception as err:  # pylint: disable=broad-except
+            logger.exception(
+                "[index_set.%s] enqueue user_operation_record failed, index_set_id=%s, error=%s",
+                operation_record.get("action"),
+                operation_record.get("record_object_id"),
+                err,
+            )
 
         return index_set
 

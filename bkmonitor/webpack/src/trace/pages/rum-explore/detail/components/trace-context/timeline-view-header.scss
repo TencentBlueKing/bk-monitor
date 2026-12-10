@@ -1,122 +1,322 @@
 .timeline-view-header {
-  position: relative;
+  /* 滚动卡片内容区时固定在顶部，作为该 View 区块的粘性表头；
+     后续 tabs 与事件表头按它的 44px 高度依次下移吸顶。
+     滚动容器 .rum-detail-card 有 24px 上内边距，用负 top 抵消，使吸附位置紧贴抽屉 tab 下缘 */
+  position: sticky;
+  top: -24px;
+  z-index: 4;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 60px 12px 16px;
-  background: #f2f6fc;
-  border-bottom: 1px solid #e4e9f2;
+  flex: 0 0 auto;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  padding: 0 12px;
+  background: #edf1f7;
 
-  /* 仅有瀑布图时头部可点击切换展开收起 */
+  /* 整张卡片可点击展开 / 折叠 */
   &.is-collapsible {
     cursor: pointer;
   }
 
-  .view-expand-btn {
-    position: absolute;
-    top: 50%;
-    right: 16px;
+  /* 当前详情所在的 View 用浅蓝底区分 */
+  &.is-current {
+    background: #e5edff;
+  }
+
+  &:not(.is-current):hover {
+    background: #f0f4ff;
+  }
+
+  /* 左侧信息区：时间、时间轴、类型图标、标题、状态与属性 Tag、事件数 */
+  .view-main {
     display: flex;
+    flex: 0 1 auto;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .view-time {
+    flex-shrink: 0;
+    font-family: Arial, sans-serif;
+    font-size: 10px;
+    line-height: 16px;
+    color: #7b8ba8;
+  }
+
+  /* 时间轴：箭头上下各一段 1px 连线（17.5px，与 12×12 箭头盒间距 2px），整列 51px 上下各溢出 3.5px */
+  .view-axis {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    gap: 2px;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    font-size: 18px;
-    line-height: 1;
-    color: #8f9fbd;
-    border-radius: 18px;
-    transform: translateY(-50%);
+    width: 6px;
+    height: 51px;
+    margin: -3.5px 0;
 
-    .icon-arrow-right-copy {
-      transition: all 0.3s;
+    .axis-line {
+      flex-shrink: 0;
+      width: 1px;
+      height: 17.5px;
+      background: #c1cde5;
+    }
+
+    .axis-arrow {
+      flex-shrink: 0;
+      width: 12px;
+      height: 12px;
+      font-size: 12px;
+      line-height: 12px;
+      color: #49576b;
+      text-align: center;
+      transform: rotate(-90deg);
+      transition: transform 0.2s;
 
       &.expand {
-        transform: rotateZ(90deg);
+        transform: rotate(0);
       }
     }
   }
 
-  .view-title-row {
-    display: flex;
-    gap: 4px;
-    align-items: center;
-    min-width: 0;
+  .view-type-icon {
+    flex-shrink: 0;
+    font-size: 16px;
+    color: #4f90d1;
   }
 
   .view-title {
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-family: 'Roboto Mono', monospace;
-    font-size: 14px;
-    font-weight: 500;
-    line-height: 16px;
-    color: #313238;
+    font-family: Menlo, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 20px;
+    color: #3974ff;
     white-space: nowrap;
   }
 
-  .view-detail-link {
-    display: none;
+  /* 状态胶囊：活跃绿色、关闭灰色 */
+  .view-status {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 16px;
+    padding-right: 4px;
+    font-family: 'PingFang SC', sans-serif;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 16px;
+    background: #fff;
+    border-radius: 999px;
+  }
+
+  .view-status.is-active {
+    color: #23ad89;
+  }
+
+  .view-status.is-closed {
+    color: #49576b;
+  }
+
+  .status-dot {
+    position: relative;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+
+    &::before,
+    &::after {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      content: '';
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+    }
+
+    &::before {
+      width: 12px;
+      height: 12px;
+    }
+
+    &::after {
+      width: 6px;
+      height: 6px;
+    }
+  }
+
+  .view-status.is-active .status-dot {
+    &::before {
+      background: #2caf5e;
+    }
+
+    &::after {
+      background: #23ad89;
+    }
+  }
+
+  .view-status.is-closed .status-dot {
+    &::before {
+      background: #c1cde5;
+    }
+
+    &::after {
+      background: #8f9fbd;
+    }
+  }
+
+  /* 属性 Tag：加载类型、加载时长、视口尺寸 */
+  .view-tag {
+    display: inline-flex;
     flex-shrink: 0;
     gap: 2px;
     align-items: center;
-    margin-left: 12px;
-    font-size: 12px;
-    color: #3a84ff;
-    cursor: pointer;
-
-    .icon-monitor {
-      font-size: 12px;
-    }
-  }
-
-  &:hover {
-    .view-detail-link {
-      display: inline-flex;
-    }
-  }
-
-  .view-detail {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    font-size: 12px;
-    line-height: 20px;
-    color: #8f9fbd;
-  }
-
-  .view-loading-type {
-    padding: 3px 6px;
+    height: 16px;
+    padding: 0 3px;
+    font-family: 'PingFang SC', sans-serif;
+    font-size: 10px;
     font-weight: 500;
     line-height: 16px;
-    color: #4e5e7a;
-    background: #f7f9fc;
-    border: 1px solid #e4e9f2;
+    color: #7b8ba8;
+    background: #fff;
+    border-radius: 4px;
+
+    .icon-monitor {
+      font-size: 10px;
+    }
+  }
+
+  .view-counts {
+    display: inline-flex;
+    flex-shrink: 0;
+    gap: 1px;
+    align-items: center;
+    margin-left: 8px;
+  }
+
+  /* 事件数 / 异常数数字 Tag */
+  .count-tag {
+    display: inline-flex;
+    gap: 2px;
+    align-items: center;
+    height: 16px;
+    padding: 0 4px;
+    font-family: Arial, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 20px;
+    color: #fff;
+    border-radius: 4px;
+
+    .icon-monitor {
+      font-size: 10px;
+    }
+
+    &.is-event {
+      background: #637da0;
+    }
+
+    &.is-error {
+      background: #e54040;
+    }
+
+    /* 两个 Tag 紧邻时，朝内的一侧改为直角 */
+    &:not(:last-child) {
+      border-top-right-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+
+    &:not(:first-child) {
+      border-top-left-radius: 0;
+      border-bottom-left-radius: 0;
+    }
+  }
+
+  /* 页面地址：复制、View 详情入口 + 省略号 + 地址文本 */
+  .view-url {
+    display: flex;
+    flex: 0 1 250px;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+
+    .view-url-icon {
+      flex-shrink: 0;
+      font-size: 12px;
+      color: #49576b;
+      cursor: pointer;
+
+      &:hover {
+        color: #3974ff;
+      }
+    }
+
+    .url-ellipsis {
+      flex-shrink: 0;
+      font-size: 10px;
+      line-height: 10px;
+      color: #7b8ba8;
+    }
+
+    .url-text {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: 'Roboto Mono', monospace;
+      font-size: 11px;
+      line-height: 20px;
+      color: #49576b;
+      white-space: nowrap;
+    }
+  }
+
+  /* Web Vitals 指标：label + 按评级着色的数值，项间竖线分隔 */
+  .view-metrics {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    padding: 2px 0;
     border-radius: 4px;
   }
 
-  .view-dot {
-    flex-shrink: 0;
-    width: 3px;
-    height: 3px;
-    background: #e9edf5;
-    border-radius: 50%;
-  }
-
   .vital-metric {
-    font-family: Arial, sans-serif;
-    font-size: 11px;
-    font-weight: 700;
-    text-decoration: underline dotted;
-    text-underline-offset: 2px;
-    cursor: pointer;
+    box-sizing: border-box;
+    display: inline-flex;
+    flex-shrink: 0;
+    gap: 4px;
+    align-items: center;
+    min-width: 64px;
+    height: 20px;
+    padding: 0 4px;
+    font-family: Roboto, sans-serif;
+    font-size: 10px;
+    line-height: 20px;
+
+    &.has-hover {
+      cursor: pointer;
+    }
   }
 
-  .metric-value {
-    font-family: Arial, sans-serif;
-    font-weight: 700;
+  .vital-label {
+    color: #49576b;
   }
 
-  .error-metric {
-    color: #ea3636;
+  .vital-value {
+    font-weight: 700;
+    color: var(--metric-color, #49576b);
+  }
+
+  .metric-divider {
+    flex-shrink: 0;
+    width: 1px;
+    height: 12px;
+    background: #c1cde5;
   }
 }

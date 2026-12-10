@@ -25,34 +25,16 @@
  */
 import type { IRumTraceInfo } from '../../typings';
 import type { IRumDetailOverview, IRumDetailSection, IRumHoverInfo } from './detail';
-import type { RumViewLoadingType } from './enum';
+import type { RumTimelineTagToneType } from './enum';
 import type { IRumWaterfallVM } from './view-model';
-
-/** 时间轴的展示项：View 卡片或折叠中间 View 时的一张隐藏卡片 */
-export type IRumTimelineCardItemVM = { card: IRumTimelineCardVM; kind: 'card' } | { count: number; kind: 'hidden' };
 
 /** 时间线的一张卡片：一个 View 及其 Span 列表 */
 export interface IRumTimelineCardVM {
-  items: IRumTimelineItemVM[];
+  items: IRumTimelineSpanVM[];
   /** 卡片标识，取 View 的 span_id */
   key: string;
-  /** View 开始时间，HH:mm，用于卡片左侧的时间轴 */
-  timeText: string;
   view: IRumTimelineViewVM;
 }
-
-/** 被折叠的一段连续同级 Span */
-export interface IRumTimelineFoldVM {
-  count: number;
-  /** 折叠段标识，展开时回传 */
-  key: string;
-  level: number;
-}
-
-/** 链路上下文列表项：Span 行与折叠行按展示顺序混排 */
-export type IRumTimelineItemVM =
-  | { data: IRumTimelineFoldVM; kind: 'fold' }
-  | { data: IRumTimelineSpanVM; kind: 'span' };
 
 /** timeline 接口的节点树，顶层为 View 节点，子节点按开始时间升序 */
 export interface IRumTimelineNode {
@@ -69,6 +51,9 @@ export interface IRumTimelineRecord {
   span_id: string;
 }
 
+/** 会话 / View 状态 */
+export type RumTimelineStatusType = 'active' | 'ended' | 'expired';
+
 /** timeline 接口返回结构 */
 export interface IRumTimelineResponse {
   /** 耗时（毫秒） */
@@ -82,35 +67,85 @@ export interface IRumTimelineResponse {
   /** 开始时间（毫秒），缺失时为 null */
   start_time: null | number;
   /** 会话/View 状态：active 进行中，expired 观测窗口已截止，ended 已结束 */
-  status: 'active' | 'ended' | 'expired';
+  status: RumTimelineStatusType;
   tree: IRumTimelineNode[];
 }
 
-/** 链路上下文里的一行 Span */
+/** 事件列表里的一行 Span（新版表格：时间 / 事件名称 / 折叠 / 补充信息 / 资源大小 / 耗时） */
 export interface IRumTimelineSpanVM {
+  /** 名称后的灰色徽章：请求方法、状态码、操作类型、目标元素、异常点击、长任务类型等 */
+  chips: { label: string; tone: RumTimelineTagToneType }[];
   /** 耗时文本 */
   durationText: string;
-  /** 有子节点，可展开 */
-  expandable: boolean;
-  /** 子节点已展开 */
-  expanded: boolean;
+  /** 行内错误态：浅红底 + 红色竖线 */
+  error: boolean;
+  /** 嵌套层级：顶层 Span 为 0，子事件逐层 +1，用于渲染缩进引导线 */
+  depth: number;
+  /** 折叠 Tag，无可折叠项时为空数组 */
+  folds: IRumTimelineFoldTag[];
+  /**
+   * 吸顶分组长度：该行作为组首行时，组内包含的连续行数（含自身），用于包住自身与展开的后代行，
+   * 使父行在组内吸顶；未分组（无展开的子事件行）时缺省。仅时间轴第一级父行设置。
+   */
+  groupSize?: number;
+  /** 类型图标地址（16px），未登记类型为空串 */
+  icon: string;
   /** 当前详情的 Span */
   isCurrent: boolean;
-  /** 嵌套层级，顶层为 0 */
-  level: number;
+  /** 资源大小文本，非 Resource 或缺失时为 -- */
+  sizeText: string;
   spanId: string;
   spanType: string;
-  /** 行尾 HTTP 状态码标签，仅登记了 showStatusCode 的类型返回 */
-  statusCode?: { bgColor: string; color: string; text: string };
-  /** 类型标签 */
-  tag: { bgColor: string; icon: string; label: string };
-  /** 开始时间，HH:mm:ss */
+  /** 补充信息 K-V 段：单段省略 Key，多段完整展示 Key Value；带 panel 的段悬浮展开面板 */
+  supplement: IRumTimelineSupplementSegment[];
+  /** 开始时间，HH:mm:ss.SSS */
   timeText: string;
   title: string;
   /** 关联 Trace，仅 links 里有值且检索到对应 Trace 时存在 */
   trace?: IRumTraceInfo;
   /** 原始关联的 trace_id，行进入视口时用于检索所属应用；无关联时为空串 */
   traceId: string;
+}
+
+/** 脚本列表面板的一项：脚本文件名与耗时文本 */
+export interface IRumTimelineScript {
+  /** 耗时文本，已按单位格式化 */
+  duration: string;
+  /** 脚本文件名（取 source_url 的末段） */
+  name: string;
+}
+
+/**
+ * 补充信息段悬浮展开的面板数据：
+ * selector 为目标元素 Selector 面板；script 为脚本列表面板。
+ */
+export type IRumTimelineSupplementPanel =
+  | { kind: 'script'; scripts: IRumTimelineScript[] }
+  | { kind: 'selector'; path: string[]; selector: string };
+
+/** 补充信息列的一段：可选的灰色标签 + 正文，带 panel 时为可悬浮展开的交互段 */
+export interface IRumTimelineSupplementSegment {
+  /** 段内灰色标签（如「阻塞」「脚本耗时」「位置」），无标签时省略 */
+  label?: string;
+  /** 交互段悬浮展开的面板，纯文本段缺省 */
+  panel?: IRumTimelineSupplementPanel;
+  /** 段正文 */
+  text: string;
+}
+
+
+/** 事件列表行内的折叠 Tag：同名同类事件合并 或 Action 关联事件收起 */
+export interface IRumTimelineFoldTag {
+  /** 折叠项数量 */
+  count: number;
+  /** 折叠项里含错误的数量，大于 0 时额外展示红色错误数徽标 */
+  errorCount: number;
+  /** 已展开：Tag 切换为收起态（减号） */
+  expanded: boolean;
+  /** 折叠组归属行的 span_id：展开后兄弟行的镜像 Tag 指向组首行，点击收起整组；组首行自身缺省为本行 */
+  groupSpanId?: string;
+  /** same：同名同类事件合并；children：Action 关联的子事件收起 */
+  kind: 'children' | 'same';
 }
 
 /** 链路上下文顶部的 View 头部视图模型 */
@@ -121,16 +156,30 @@ export interface IRumTimelineViewVM {
   durationText: string;
   /** 子树中 Error 类型的 Span 数 */
   errorCount: number;
+  /** 子树中的全部 Span 数，展示为事件数 Tag */
+  eventCount: number;
   /** 当前详情的 Span 就是这个 View */
   isCurrent: boolean;
+  /** 加载时长文本（view.loading_time），缺失时为空串 */
+  loadingText: string;
   /** 路由类型（loading_type 的枚举别名） */
   loadingType: string;
-  /** 路由类型原始枚举值，未登记的类型为空串；时间轴的类型图标按此取值 */
-  loadingTypeValue: '' | RumViewLoadingType;
+  /** 加载类型原始值（view.loading_type），用于匹配加载类型图标 */
+  loadingTypeValue: string;
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;
+  /** 会话或 View 状态，来自 timeline 接口 */
+  status: RumTimelineStatusType;
+  /** View 开始时间，HH:mm:ss.SSS */
+  timeText: string;
   title: string;
+  /** 页面完整地址，复制时使用 */
+  url: string;
+  /** 页面地址（去掉协议与域名），用于展示 */
+  urlText: string;
+  /** 视口尺寸文本，如 1440 × 900 */
+  viewportText: string;
   /** Web Vitals 指标列表 */
   vitalMetrics: IRumTimelineVitalVM[];
   /** 页面加载时序瀑布图，View 区块缺 waterfall 数据时为空 */
@@ -145,5 +194,8 @@ export interface IRumTimelineVitalVM {
   hover?: IRumHoverInfo;
   /** 指标标识，如 lcp / cls */
   key: string;
-  text: string;
+  /** 指标名，如 LCP */
+  label: string;
+  /** 指标值文本，缺失时为 -- */
+  valueText: string;
 }

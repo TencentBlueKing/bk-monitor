@@ -59,3 +59,19 @@ test('still matches the english id when alias is empty', () => {
 
   assert.equal(matches(name, 'micro_log_livecenter'), true);
 });
+
+test('displays alias with result table id for dropdown options', () => {
+  assert.equal(
+    getBkdataIndexOptionName({ result_table_name_alias: '测试表', result_table_id: '2_test' }),
+    '测试表(2_test)',
+  );
+  assert.equal(getBkdataIndexOptionName(livecenter), '王者_微服务日志_直播中心现网(639_sgame_micro_log_livecenter)');
+});
+
+test('displays only result table id when alias is empty', () => {
+  assert.equal(getBkdataIndexOptionName({ result_table_name_alias: '', result_table_id: '2_test' }), '2_test');
+  assert.equal(getBkdataIndexOptionName({ result_table_id: '2_test' }), '2_test');
+  assert.equal(getBkdataIndexOptionName({ result_table_name_alias: '测试表', result_table_id: '' }), '测试表');
+  assert.equal(getBkdataIndexOptionName({}), '');
+  assert.equal(getBkdataIndexOptionName(undefined), '');
+});

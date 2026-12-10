@@ -151,6 +151,7 @@ def test_query_and_write_groups_remain_separate():
         "apm_mcp.yaml"
     )
     assert servers["dashboard-query"].isdisjoint(servers["dashboard-edit"])
+    assert "get_dashboard_variable_value" in servers["dashboard-query"]
     assert servers["dashboard-query"] | servers["dashboard-edit"] == _source_operations("dashboard_mcp.yaml")
     assert servers["log-query"] & servers["log-scene-search"] == {"search_logs"}
     assert servers["log-query"] | servers["log-scene-search"] == _source_operations("log_mcp.yaml")

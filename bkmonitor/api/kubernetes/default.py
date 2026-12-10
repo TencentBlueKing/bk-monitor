@@ -12,6 +12,7 @@ from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
 from rest_framework import serializers
 
+from api.unify_query.query_user import query_thread_func
 from bkm_space.api import SpaceApi, SpaceTypeEnum
 from bkm_space.utils import bk_biz_id_to_space_uid, space_uid_to_bk_biz_id
 from bkmonitor.data_source import UnifyQuery, load_data_source
@@ -118,7 +119,7 @@ class FetchKubernetesGrafanaMetricRecords(Resource, abc.ABC):
         args = self.build_graph_unify_query_iterable(validated_request_data)
         if not args:
             return []
-        performance_data = pool.map(self.request_graph_unify_query, args)
+        performance_data = pool.map(query_thread_func(self.request_graph_unify_query), args)
         pool.close()
         pool.join()
         return performance_data

@@ -29,7 +29,7 @@ def discovery(mocker):
     client = fakeredis.FakeRedis(decode_responses=True)
     mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=client)
     mocker.patch.object(handler, "_get_trace_task_splits", return_value=(10000, 1, "index"))
-    mocker.patch.object(handler, "list_trace_ids", return_value=[])
+    mocker.patch.object(handler, "list_trace_ids", side_effect=lambda *_: (page for page in ()))
     mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[])
     mocker.patch.object(TopoHandler, "_trace_target", new_callable=mocker.PropertyMock, return_value=SimpleNamespace())
     query_class = mocker.patch("apm.core.discover.base.SpanQuery")
@@ -72,7 +72,7 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
     elapsed = 0
     clock = mocker.patch("apm.core.discover.base.time")
     clock.monotonic.side_effect = lambda: elapsed
-    discovery.handler.list_trace_ids.return_value = [["first"], ["second"]]
+    discovery.handler.list_trace_ids.side_effect = lambda *_: (page for page in (["first"], ["second"]))
 
     def fetch(*args):
         nonlocal elapsed
@@ -91,6 +91,26 @@ def test_summary_separates_regular_span_fetch_discovery_and_fallback(discovery, 
     (summary,) = [r.getMessage() for r in caplog.records if "event=summary" in r.getMessage()]
     assert "fallback_duration_s=7.000" in summary
     assert "span_fetch_duration_s=6.000 regular_discovery_duration_s=4.000" in summary
+
+
+def test_regular_discovery_error_closes_pending_trace_pages(discovery, mocker):
+    closed = mocker.Mock()
+
+    def pages(*args):
+        try:
+            yield ["first"]
+            pytest.fail("unexpected next page")
+        finally:
+            closed()
+
+    discovery.handler.list_trace_ids.side_effect = pages
+    mocker.patch.object(discovery.handler, "list_span_by_trace_ids", return_value=[])
+    mocker.patch.object(discovery.handler, "_discover_spans", side_effect=RuntimeError("discover failed"))
+    with pytest.raises(RuntimeError, match="discover failed"):
+        discovery.handler.discover()
+
+    closed.assert_called_once()
+    discovery.query.assert_not_called()
 
 
 def test_trace_checkpoint_isolated_by_application_and_environment(settings):

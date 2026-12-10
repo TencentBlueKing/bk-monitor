@@ -27,6 +27,7 @@ from . import (  # noqa
     strategy,
     strategy_management,
     unify_query,
+    user_business_scope,
 )
 
 __all__ = [
@@ -48,4 +49,5 @@ __all__ = [
     "strategy",
     "strategy_management",
     "unify_query",
+    "user_business_scope",
 ]

@@ -14,7 +14,7 @@ from typing import Any, overload
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.constants import FieldUnit
-from semconv.rum.constants import RatingLevel
+from semconv.rum.constants import RatingLevel, ViewPhase
 from semconv.rum.field import RatingThreshold
 from semconv.rum.trace import SpanSpec
 from rum_web.handlers.builder.hover import Hover, get_rating_hover
@@ -58,6 +58,27 @@ def get_safe_number(value: Any, default: int | float | None = 0) -> int | float 
         return int(number) if number.is_integer() else number
     except (TypeError, ValueError):
         return default
+
+
+VIEW_SNAPSHOT_PHASE_FIELD = "attributes.view.phase"
+VIEW_SNAPSHOT_PHASE_ORDER = {ViewPhase.START.value: 1, ViewPhase.UPDATE.value: 2, ViewPhase.END.value: 3}
+
+
+def view_snapshot_key(snapshot: dict[str, Any]) -> tuple[int | float, int]:
+    """按结束时间和生命周期阶段排序，同一时间未知阶段排在已知阶段之前。"""
+    phase = snapshot.get(VIEW_SNAPSHOT_PHASE_FIELD)
+    return (
+        get_safe_number(snapshot.get("end_time")),
+        VIEW_SNAPSHOT_PHASE_ORDER.get(phase, 0) if isinstance(phase, str) else 0,
+    )
+
+
+def view_start_time(snapshots: Iterable[dict[str, Any]]) -> int | float | None:
+    """返回最早可见 View 快照的 Span 开始时间（微秒）。"""
+    return min(
+        (start for span in snapshots if (start := get_safe_number(span.get("start_time"), None)) is not None),
+        default=None,
+    )
 
 
 def safe_diff(minuend: int | float | None, subtrahend: int | float | None) -> int | float | None:

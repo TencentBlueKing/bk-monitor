@@ -326,16 +326,16 @@ class CollectorConfig(CollectorBase):
 
     def set_itsm_success(self):
         self.itsm_ticket_status = CollectItsmStatus.SUCCESS_APPLY.value
-        self.save()
+        self.save(update_fields=["itsm_ticket_status", "updated_at", "updated_by"])
 
     def set_itsm_fail(self):
         self.itsm_ticket_status = CollectItsmStatus.FAIL_APPLY.value
-        self.save()
+        self.save(update_fields=["itsm_ticket_status", "updated_at", "updated_by"])
 
     def set_itsm_applying(self, sn: str):
         self.itsm_ticket_sn = sn
         self.itsm_ticket_status = CollectItsmStatus.APPLYING.value
-        self.save()
+        self.save(update_fields=["itsm_ticket_sn", "itsm_ticket_status", "updated_at", "updated_by"])
 
     def set_can_use_es_cluster(self, itsm_field_value: str):
         self.can_use_independent_es_cluster = itsm_field_value == "true"

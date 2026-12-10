@@ -60,17 +60,17 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 144
+    assert len(registry) == 148
     expected_category_counts = {
         "metrics": 5,
         "log": 10,
         "alert": 12,
         "event": 3,
         "apm": 32,
-        "dashboard": 4,
+        "dashboard": 5,
         "relation": 2,
         "alert_handling": 18,
-        "log_collection": 17,
+        "log_collection": 20,
         "log_extract": 7,
         "metadata": 2,
         "recording_rule": 7,
@@ -81,6 +81,10 @@ def test_registry_loads_all_repository_mcp_tools():
         expected_category_counts
     )
     assert registry.get("search_logs").prerequisites == ("list_index_sets", "get_index_set_fields")
+    assert registry.get("list_log_storage_clusters").capabilities == ("discovery",)
+    storage = registry.get("update_log_collector_storage")
+    assert storage.requires_confirmation and storage.forwards_confirmation
+    assert storage.prerequisites == ("get_log_collector",)
     assert registry.get("calculate_by_range").iam_action == "using_apm_mcp"
     export = registry.get("export_profile_pprof")
     assert export.risk == "data_export"
@@ -213,6 +217,18 @@ def test_registry_requires_confirmation_for_dashboard_writes():
     assert log_collection.legacy_action_ids == ("using_log_collection_mcp", "view_business_v2")
 
 
+def test_find_metrics_mode_matches_kernel_and_unified_contract():
+    from kernel_api.resource.resource_find import FindMetricsResource
+    from kernel_api.resource.unified_mcp import LookupToolSchemaResource
+
+    schema = LookupToolSchemaResource().request(tool_name="find_metrics")["input_schema"]
+    mode = FindMetricsResource.RequestSerializer().fields["mode"]
+    assert "mode" not in schema["required"]
+    assert "diagnostic" in mode.choices
+    assert set(schema["properties"]["mode"]["enum"]) == set(mode.choices)
+    assert schema["properties"]["mode"]["default"] == mode.default
+
+
 def test_new_query_schemas_match_backend_constraints():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     apm = yaml.safe_load((root / "apm_mcp.yaml").read_text())
@@ -307,6 +323,11 @@ def test_alert_dispatcher_derives_backend_biz_array(monkeypatch):
             "get_dashboard_detail_by_uid",
             dispatcher.GetDashboardDetail,
             {"bk_biz_id": "789", "dashboard_uid": "demo-dashboard"},
+        ),
+        (
+            "get_dashboard_variable_value",
+            dispatcher.GetDashboardVariableValueResource,
+            {"bk_biz_id": "789", "type": "collect", "scenario": "os", "params": {}},
         ),
         (
             "find_relations",

@@ -240,6 +240,7 @@ class AIDevInterface:
         switch_agent_by_scene=False,
         agui_history=None,
         agui_run=None,
+        bk_biz_id=None,
     ):
         """发起流式/非流式会话"""
         backend = getattr(settings, "AI_AGENT_BACKEND", "aidev")
@@ -258,6 +259,7 @@ class AIDevInterface:
                 switch_agent_by_scene=switch_agent_by_scene,
                 agui_history=agui_history,
                 agui_run=agui_run,
+                bk_biz_id=bk_biz_id,
             )
         if agui_history is not None:
             raise ImproperlyConfigured("AG-UI 会话模式需要选择 Hermes 执行内核")

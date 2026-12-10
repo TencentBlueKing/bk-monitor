@@ -1026,6 +1026,7 @@ import { ServicesInstance } from '@/platform/services';
     UNLIMITED_EXPAND_DEPTH,
   } from './ext-json-expand-depth';
   import fieldTable from './field-table';
+  import { shouldValidateSpecifiedLogTime } from '../shared/specified-log-time';
 
   export default {
     setup() {
@@ -2063,8 +2064,17 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       finish(isCollect = false, callback) {
         this.$refs.validateForm.validate().then(async res => {
           if (res) {
-            // 当选择的是指定字段为日志时间时，对时间格式做校验
-            if (!this.formData.log_reporting_time) {
+            // 指定日志时间只在首次填写采集配置时校验；编辑已有采集项点下一步时跳过
+            const editingExistingCollection =
+              !this.isTempField &&
+              !this.isSetEdit &&
+              (this.isCleanField || ['edit', 'field', 'storage', 'masking'].includes(this.operateType));
+            if (
+              shouldValidateSpecifiedLogTime({
+                specifiesLogTime: !this.formData.log_reporting_time,
+                editingExistingCollection,
+              })
+            ) {
               const isValid = await this.requestCheckTime();
               if (!isValid) return;
             }

@@ -119,7 +119,7 @@ class ExplorerHandler:
             for ip in success_step.get("step_ip_result_list", [])
         ]
         host_logs = self.get_all_host_logs(
-            host_list, task_result["job_instance_id"], success_step["step_instance_id"], bk_biz_id
+            host_list, task_result["job_instance_id"], success_step["step_instance_id"], bk_biz_id, operator=operator
         )
         res = self.job_log_to_file_list(host_logs, allowed_dir_file_list)
         res = sorted(res, key=lambda k: k["mtime"], reverse=True)
@@ -143,17 +143,29 @@ class ExplorerHandler:
     @staticmethod
     def get_success_step(query_result):
         step_result = FileServer.get_step_instance(query_result)
-        ip_status = step_result["status"]
-        if ip_status == constants.JOB_SUCCESS_STATUS:
+        step_status = step_result["status"]
+        if step_status == constants.JOB_SUCCESS_STATUS:
             return step_result
-        raise exceptions.ExplorerException(_("文件预览异常({})".format(",".join(ip_status))))
+        ip_statuses = []
+        for ip_result in step_result.get("step_ip_result_list") or []:
+            host = ip_result.get("ip") or ip_result.get("bk_host_id") or ""
+            status = ip_result.get("status")
+            error_code = ip_result.get("error_code")
+            item = f"{host}:{status}" if host else str(status)
+            if error_code:
+                item = f"{item}(error_code={error_code})"
+            ip_statuses.append(item)
+        detail = ",".join(ip_statuses) if ip_statuses else str(step_status)
+        raise exceptions.ExplorerException(_("文件预览异常({})").format(detail))
 
     @staticmethod
-    def get_all_host_logs(ip_list, job_instance_id, step_instance_id, bk_biz_id):
+    def get_all_host_logs(ip_list, job_instance_id, step_instance_id, bk_biz_id, operator=None):
         ip_list_group = array_chunk(ip_list, BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE)
         ip_logs = []
         for ip_list in ip_list_group:
-            ip_list_log = FileServer.get_host_list_log(ip_list, job_instance_id, step_instance_id, bk_biz_id)
+            ip_list_log = FileServer.get_host_list_log(
+                ip_list, job_instance_id, step_instance_id, bk_biz_id, operator=operator
+            )
             ip_logs.extend(ip_list_log.get("script_task_logs", []))
         return ip_logs
 

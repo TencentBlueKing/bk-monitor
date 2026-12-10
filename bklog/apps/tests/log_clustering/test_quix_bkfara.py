@@ -220,18 +220,18 @@ class TestBkFaraPayload(SimpleTestCase):
 
 class TestQuixConfig(SimpleTestCase):
     @patch("apps.log_clustering.handlers.quix.config.FeatureToggleObject.toggle")
-    def test_profile_does_not_require_local_task_or_kafka_templates(self, mock_toggle):
-        mock_toggle.return_value = Mock(feature_config={"bkbase_quix": QUIX_CONFIG})
-        self.assertEqual(get_quix_config(), QUIX_CONFIG)
+    def test_profile_does_not_require_local_task_kafka_or_cluster_config(self, mock_toggle):
+        config = {"profile": "log-clustering-es"}
+        mock_toggle.return_value = Mock(feature_config={"bkbase_quix": config})
+        self.assertEqual(get_quix_config(), config)
 
     @patch("apps.log_clustering.handlers.quix.config.FeatureToggleObject.toggle")
     def test_missing_keys_are_reported(self, mock_toggle):
-        broken = {**QUIX_CONFIG, "profile": None, "runtime_cluster": {"kind": "DatabusCluster"}}
+        broken = {**QUIX_CONFIG, "profile": None}
         mock_toggle.return_value = Mock(feature_config={"bkbase_quix": broken})
         with self.assertRaises(QuixClusteringConfigInvalidException) as ctx:
             get_quix_config()
         self.assertIn("profile", ctx.exception.message)
-        self.assertIn("runtime_cluster.name", ctx.exception.message)
 
     @patch("apps.log_clustering.handlers.quix.config.FeatureToggleObject.toggle", return_value=None)
     def test_missing_toggle_is_invalid(self, mock_toggle):

@@ -106,7 +106,7 @@ def test_trace_fallback_discovers_sparse_service_before_heartbeat(failure: str |
 
     with (
         mock.patch.object(handler, "_get_trace_task_splits", return_value=(100, 1, "table")),
-        mock.patch.object(handler, "list_trace_ids", return_value=[]),
+        mock.patch.object(handler, "list_trace_ids", return_value=(page for page in ())),
         mock.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[]),
         mock.patch.object(TopoHandler, "_trace_target", new_callable=mock.PropertyMock, return_value=SimpleNamespace()),
         mock.patch("apm.core.discover.base.SpanQuery") as query,
@@ -216,7 +216,7 @@ def test_fallback_real_node_creation_survives_relation_failure(existing_source: 
 
     with (
         mock.patch.object(handler, "_get_trace_task_splits", return_value=(100, 1, "table")),
-        mock.patch.object(handler, "list_trace_ids", return_value=[]),
+        mock.patch.object(handler, "list_trace_ids", return_value=(page for page in ())),
         mock.patch(
             "apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[NodeDiscover, RelationDiscover]
         ),
@@ -314,7 +314,7 @@ def test_fallback_reuses_objects_created_in_regular_round(
     )
     client["attributes"]["peer.service"] = "catalog"
     server = build_trace_span("back", "trace", "server", "client", "GET /catalog", 120000000, 180000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=[["trace"]])
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace"],)))
     mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root, client, server])
     expected_counts = {
         TopoNode: 3,
@@ -361,7 +361,7 @@ def test_fallback_does_not_promote_downstream_endpoint_to_root(
     root_old = build_trace_span("front", "old", "root-old", "", "GET /entry", 100000000, 150000000)
     downstream = build_trace_span("back", "old", "downstream", "root-old", "GET /downstream", 110000000, 130000000)
     root_new = build_trace_span("front", "new", "root-new", "", "GET /new-entry", 180000000, 190000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=[["old", "new"]])
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["old", "new"],)))
     mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root_old, downstream, root_new])
     query.query_group_list.return_value = [root_new, downstream]
 
@@ -379,7 +379,7 @@ def test_fallback_discovers_sparse_service_without_inventing_root(
 ) -> None:
     handler, query = trace_discovery
     downstream = build_trace_span("back", "trace", "downstream", "upstream", "GET /downstream", 110000000, 130000000)
-    mocker.patch.object(handler, "list_trace_ids", return_value=[])
+    mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in ()))
     query.query_group_list.return_value = [downstream]
 
     assert handler.discover() is True
@@ -490,7 +490,7 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
             model.objects.filter(bk_biz_id=2, app_name="app").delete()
         for cls in discovers:
             cache.redis_client.delete(cache.get_cache_key(cls._get_cache_type(), 2, "app"))
-        list_ids.return_value = [[f"page-{i}"] for i in range(page_count)]
+        list_ids.return_value = ([f"page-{i}"] for i in range(page_count))
         fetch.return_value = spans * (3 if page_count == 1 else 1)
         assert handler.discover() is True
         snapshot = {}

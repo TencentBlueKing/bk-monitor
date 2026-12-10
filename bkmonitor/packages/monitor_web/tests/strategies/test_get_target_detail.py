@@ -12,8 +12,15 @@ from copy import deepcopy
 
 import pytest
 
-from api.cmdb.default import GetHostByIP, GetHostByTopoNode, GetModule, GetServiceInstanceByTopoNode
-from api.cmdb.define import Host, Module, ServiceInstance
+from api.cmdb.default import (
+    GetHostByIP,
+    GetHostByTopoNode,
+    GetHostPage,
+    GetModule,
+    GetServiceInstanceByTopoNode,
+    GetSet,
+)
+from api.cmdb.define import Host, Module, ServiceInstance, Set
 from bkmonitor.models import ItemModel, StrategyModel
 from core.drf_resource import resource
 from monitor_web.commons.cc.utils.service_category import ServiceCategorySearcher
@@ -110,30 +117,62 @@ EMPTY_TARGET = [[]]
 
 @pytest.fixture
 def mock_cmdb(monkeypatch):
-    """冻结 resolver 的全部下游：拓扑树 / 整业务主机 / Agent状态 / 服务实例 / 模块 / 服务分类"""
-    counters = {"get_host_by_topo_node": 0, "get_service_instance_by_topo_node": 0, "topo_tree": 0}
+    """冻结 resolver 的全部下游：拓扑树 / 整业务主机 / 分页主机 / Agent状态 / 服务实例 / 模块 / 集群 / 服务分类"""
+    counters = {
+        "get_host_by_topo_node": 0,
+        "get_host_page": 0,
+        "get_service_instance_by_topo_node": 0,
+        "get_agent_status": 0,
+        "topo_tree": 0,
+    }
 
     def fake_topo_tree(bk_biz_id):
         counters["topo_tree"] += 1
         return deepcopy(MOCK_TOPO_TREE)
 
-    def fake_get_agent_status(bk_biz_id, hosts):
+    def fake_get_agent_status(bk_biz_id, hosts, **_kwargs):
+        counters["get_agent_status"] += 1
         return {host.bk_host_id: MOCK_AGENT_STATUS.get(host.bk_host_id, -1) for host in hosts}
 
     def fake_get_host_by_topo_node(_self, params):
         counters["get_host_by_topo_node"] += 1
         return make_hosts()
 
+    def fake_get_host_page(_self, params):
+        counters["get_host_page"] += 1
+        module_ids = set(params.get("topo_nodes", {}).get("module", []))
+        matched = [host for host in make_hosts() if not module_ids or (set(host.bk_module_ids) & module_ids)]
+        return {"items": matched, "total": len(matched)}
+
     def fake_get_service_instance_by_topo_node(_self, params):
         counters["get_service_instance_by_topo_node"] += 1
         return make_services()
+
+    def fake_get_module(_self, params):
+        modules = make_modules()
+        if params.get("service_template_ids"):
+            allowed = set(params["service_template_ids"])
+            modules = [m for m in modules if m.service_template_id in allowed]
+        return modules
+
+    def fake_get_set(_self, params):
+        sets = [
+            Set(bk_set_id=10, bk_set_name="set-10", set_template_id=2000),
+            Set(bk_set_id=11, bk_set_name="set-11", set_template_id=2001),
+        ]
+        if params.get("set_template_ids"):
+            allowed = set(params["set_template_ids"])
+            sets = [s for s in sets if s.set_template_id in allowed]
+        return sets
 
     monkeypatch.setattr(resource.cc, "topo_tree", fake_topo_tree)
     monkeypatch.setattr(resource.cc, "get_agent_status", fake_get_agent_status)
     monkeypatch.setattr(GetHostByIP, "perform_request", lambda _self, params: make_hosts()[:2])
     monkeypatch.setattr(GetHostByTopoNode, "perform_request", fake_get_host_by_topo_node)
+    monkeypatch.setattr(GetHostPage, "perform_request", fake_get_host_page)
     monkeypatch.setattr(GetServiceInstanceByTopoNode, "perform_request", fake_get_service_instance_by_topo_node)
-    monkeypatch.setattr(GetModule, "perform_request", lambda _self, params: make_modules())
+    monkeypatch.setattr(GetModule, "perform_request", fake_get_module)
+    monkeypatch.setattr(GetSet, "perform_request", fake_get_set)
     monkeypatch.setattr(
         ServiceCategorySearcher,
         "search",
@@ -212,17 +251,55 @@ class TestGetTargetDetailBatch:
         }
 
     def test_batch_reduces_biz_level_fetches(self, mock_cmdb):
-        """业务级取数（整业务主机拉取）由每策略一次降为每目标类型一次"""
+        """业务级取数由每策略一次降为每目标类型一次，且拓扑目标跳过 Agent 状态查询"""
         sid1 = create_strategy("s1-host-topo", "os", deepcopy(HOST_TOPO_TARGET_SET10))
         sid2 = create_strategy("s2-host-topo", "os", deepcopy(HOST_TOPO_TARGET_MIXED))
         sid3 = create_strategy("s3-service-topo", "service_module", deepcopy(SERVICE_TOPO_TARGET_SET11))
 
         GetTargetDetail().request({"bk_biz_id": BK_BIZ_ID, "strategy_ids": [sid1, sid2, sid3]})
 
-        # host_topo（2 个策略合并 1 次）+ service_topo（1 次，其 get_instance_count 也拉整业务主机）
-        assert mock_cmdb["get_host_by_topo_node"] == 2
+        # host_topo（2 个策略合并 1 次分页主机查询，不拉整业务主机）+ service_topo（1 次主机映射 + 1 次服务实例）
+        assert mock_cmdb["get_host_page"] == 1
+        assert mock_cmdb["get_host_by_topo_node"] == 1
         assert mock_cmdb["get_service_instance_by_topo_node"] == 1
         assert mock_cmdb["topo_tree"] == 2
+        assert mock_cmdb["get_agent_status"] == 0
+
+    def test_template_targets_skip_agent_status_while_ip_target_keeps_it(self, mock_cmdb):
+        """模板目标与拓扑目标均跳过 Agent 状态查询，静态 IP 目标仍正常查询单机 Agent 状态"""
+        host_tpl_target = [
+            [
+                {
+                    "field": "host_service_template",
+                    "method": "eq",
+                    "value": [{"bk_obj_id": "SERVICE_TEMPLATE", "bk_inst_id": 1000}],
+                }
+            ]
+        ]
+        svc_tpl_target = [
+            [
+                {
+                    "field": "service_set_template",
+                    "method": "eq",
+                    "value": [{"bk_obj_id": "SET_TEMPLATE", "bk_inst_id": 2001}],
+                }
+            ]
+        ]
+        sid_host_tpl = create_strategy("s-host-tpl", "os", host_tpl_target)
+        sid_svc_tpl = create_strategy("s-svc-tpl", "service_module", svc_tpl_target)
+
+        tpl_result = GetTargetDetail().request({"bk_biz_id": BK_BIZ_ID, "strategy_ids": [sid_host_tpl, sid_svc_tpl]})
+
+        assert mock_cmdb["get_agent_status"] == 0
+        assert tpl_result[sid_host_tpl]["instance_count"] == 2
+        assert "agent_error_count" not in tpl_result[sid_host_tpl]["target_detail"][0]
+        assert tpl_result[sid_svc_tpl]["instance_count"] == 1
+        assert "agent_error_count" not in tpl_result[sid_svc_tpl]["target_detail"][0]
+
+        sid_ip = create_strategy("s-host-ip", "os", deepcopy(HOST_IP_TARGET))
+        ip_result = GetTargetDetail().request({"bk_biz_id": BK_BIZ_ID, "strategy_ids": [sid_ip]})
+        assert mock_cmdb["get_agent_status"] == 1
+        assert [row["agent_status"] for row in ip_result[sid_ip]["target_detail"]] == ["normal", "abnormal"]
 
     def test_target_not_mutated(self, mock_cmdb):
         """批量路径不得改写 ItemModel.target 原始数据（resolver 会原地改节点字典）"""

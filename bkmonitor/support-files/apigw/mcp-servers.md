@@ -40,13 +40,13 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | event-query | 3 |
 | alarm | 12 |
 | alarm-handling | 18 |
-| dashboard-query | 2 |
+| dashboard-query | 3 |
 | dashboard-edit | 2 |
 | tracing | 12 |
 | profiling-query | 12 |
 | profiling-collect | 8 |
 | relation-query | 2 |
-| log-collector | 17 |
+| log-collector | 20 |
 | log-extract | 7 |
 | recording-rule | 7 |
 | uptime-check-query | 6 |
@@ -54,6 +54,22 @@ Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_m
 | metric-collector-query | 6 |
 | metric-collector-edit | 6 |
 | unified | 5 |
+
+## 从告警找指标
+
+在 `metrics-query` 中调用 `find_metrics`，设置 `mode=diagnostic` 并传入 `bk_biz_id` 和 `alert_id`。仅提供告警时，`trigger_metrics` 是触发指标，`alert_object_metrics` 是可按同一实体查询的其他候选。加 `keyword` 可检索任务相关的指标，加 `table_id` 可列出表内指标，两者同传时在指定表内匹配。
+
+从候选的 `templates` 选择语句，交给 `execute_range_query` 核验故障窗口内有无样本。实体身份缺失时检查 `entity_resolution`，跨天告警可用 `window_page` 获取后续分段。省略 `mode` 时沿用原有返回结构。Unified 可通过 `lookup_tool_schema` 获取相同的入参。
+
+## 按关键词查找日志采集配置
+
+在 `log-collector` 中调用 `find_log_collectors`，传入 `bk_biz_id` 和 `keyword`。结果只包含当前用户在该业务可查看的采集配置，按可见实例计算 `total` 和分页。可以将条目里的 `next_tool.arguments` 交给 `get_log_collector` 查看详情。索引集使用 `log-query` 中的 `find_index_sets` 单独查询。
+
+日志平台需要先支持按可见采集实例过滤，再启用监控侧的新工具。旧日志平台返回的列表缺少可见性确认标志时，工具会报告上游不可用。
+
+## 查询仪表盘变量可选值
+
+在 `dashboard-query` 中调用 `get_dashboard_variable_value`，先从 `get_dashboard_detail_by_uid` 读取 `templating.list` 变量定义，再传入 `bk_biz_id`、`scenario`、`type` 和 `params`（级联变量通过 `params.where` 传入上游已选值）。工具在 `using_dashboard_mcp`（或原生 `view_dashboard_v2`）入口校验之外，按变量实际访问的数据源校验对应的业务数据权限与资源归属（CMDB 主机/拓扑、采集配置、指标/事件结果表、日志索引集、PromQL、Kubernetes 集群资源）。
 
 ## 验证与发布验收
 

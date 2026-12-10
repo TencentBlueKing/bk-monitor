@@ -55,8 +55,10 @@ const AXIS_TICK_MIN_SPACING = 80;
 const AXIS_TICK_MAX_COUNT = 100;
 /** 指向时间线的下三角半宽（px），对应 scss 中 6px 宽 / 3px 高的箭头 */
 const MARKER_ARROW_HALF = 3;
-/** marker 标签白色描边宽度（px），对应 scss 中 2px border，右缘吸附时需计入覆盖三角 */
+/** marker 标签白色描边宽度（px），对应 scss 中 2px border，吸附时需计入气泡越过时间线的距离 */
 const MARKER_TAG_BORDER = 2;
+/** marker 标签圆角半径（px），对应 scss 中 4px border-radius，吸附时三角需避开圆角处的底边弧线 */
+const MARKER_TAG_RADIUS = 4;
 
 /** 顶部 marker 标签的布局结果，位置与箭头偏移由 canvas 文本测量推导 */
 interface IMarkerTagLayout {
@@ -113,6 +115,11 @@ export default defineComponent({
       type: Object as PropType<IRumWaterfallVM | null>,
       default: null,
     },
+    /** 是否展示 complex 风格的内部标题与评级图例；嵌进同名 Tab 时改由 tab 栏承担，整体隐藏 */
+    showTitle: {
+      type: Boolean,
+      default: true,
+    },
   },
   setup(props) {
     const { t } = useI18n();
@@ -123,6 +130,9 @@ export default defineComponent({
 
     /** complex（View）风格开关：与请求时序共用表格结构，仅容器与表头样式不同 */
     const isComplex = computed(() => props.data?.behavior === 'complex');
+
+    /** 是否有指标时间点（TTFB / FCP / LCP 等）：无时间点时评级图例无可指向对象，不展示 */
+    const hasMarkers = computed(() => Boolean(props.data?.markers?.length));
 
     /** 观察元素实际宽度：标签防溢出布局与刻度分布都依赖它 */
     const createWidthRef = (getEl: () => HTMLDivElement | null) => {
@@ -177,11 +187,24 @@ export default defineComponent({
            * 若仍按左缘夹取会让气泡右缘落在时间线左侧、三角与气泡之间露出缝隙，故改由气泡去靠近三角。
            */
           const anchorRight = trackWidth > 0 && center - halfWidth >= 0 && center + halfWidth > trackWidth;
+          /**
+           * 吸附时气泡边缘越过时间线的距离：半箭头宽 + 白描边宽 + 圆角半径。
+           * 三角必须落在气泡底边的直线段上，贴着圆角会让三角与气泡边缘之间露出缝隙。
+           */
+          const anchorInset = MARKER_ARROW_HALF + MARKER_TAG_BORDER + MARKER_TAG_RADIUS;
+          /**
+           * 时间点贴近左边界时改为「左缘吸附」：气泡左缘对齐三角左缘（时间线 - anchorInset），
+           * 三角固定在时间线上、气泡本体从三角左缘向右展开。若仍把左缘夹到轨道起点，
+           * 三角中心会落在气泡 border-box 左缘、一半露在气泡外侧，时间点为 0 时最明显。
+           */
+          const anchorLeft = trackWidth > 0 && !anchorRight && center - halfWidth < 0;
           const left = anchorRight
             ? undefined
-            : trackWidth > 0
-              ? Math.min(Math.max(center - halfWidth, 0), Math.max(trackWidth - tagWidth, 0))
-              : 0;
+            : anchorLeft
+              ? center - anchorInset
+              : trackWidth > 0
+                ? Math.min(Math.max(center - halfWidth, 0), Math.max(trackWidth - tagWidth, 0))
+                : 0;
           /** 组内整体下沉：组内最短的组也贴时间线，缺失的行留在组上方 */
           tags.push({
             key: marker.key,
@@ -192,12 +215,20 @@ export default defineComponent({
             percent: marker.percent,
             left,
             /**
-             * 右缘对齐三角右缘：气泡 border-box 右缘 = 时间线 + 半箭头宽 + 白描边宽，
-             * 使气泡可见的橙色本体（border-box 内缩 2px 描边）恰好覆盖住三角最右端
+             * 右缘对齐三角右缘：气泡 border-box 右缘 = 时间线 + anchorInset，
+             * 使气泡可见本体（border-box 内缩 2px 描边后）的底边直线段仍覆盖住三角最右端
              */
-            right: anchorRight ? trackWidth - center - MARKER_ARROW_HALF - MARKER_TAG_BORDER : undefined,
+            right: anchorRight ? trackWidth - center - anchorInset : undefined,
             top: (maxCount - sorted.length + index) * MARKER_TAG_STEP,
-            arrowOffset: anchorRight ? 0 : Math.max(center - (left ?? 0), 0),
+            /**
+             * 左缘吸附时左缘定位为「时间线 - anchorInset」（可在轨道起点左侧），
+             * 三角相对气泡左缘偏移 anchorInset 后重新落回时间线，整体收在气泡底边直线段内
+             */
+            arrowOffset: anchorRight
+              ? 0
+              : anchorLeft
+                ? anchorInset
+                : Math.max(center - (left ?? 0), 0),
             anchorRight,
             /** 组内最底部标签指向自身竖线，上方标签不画箭头 */
             hasArrow: index === sorted.length - 1,
@@ -409,7 +440,8 @@ export default defineComponent({
                     class='milestone-tag'
                     {...hoverBindings(hoverInfoRef.value, item.hover)}
                   >
-                    {`${item.name} ${item.value}`}
+                    <span class='milestone-tag-label'>{item.name}</span>
+                    <span class='milestone-tag-value'>{item.value}</span>
                   </div>
                 ))}
               </div>
@@ -426,20 +458,24 @@ export default defineComponent({
         <div class={['waterfall-chart', isComplex.value ? 'complex-behavior' : 'not-complex']}>
           {isComplex.value ? (
             <div class='complex-behavior-wrap'>
-              <div class='complex-behavior-header'>
-                <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
-                <div class='waterfall-chart-status'>
-                  {Object.entries(RATING_META).map(([key, meta]) => (
-                    <div
-                      key={key}
-                      style={{ '--status-color': meta.color }}
-                      class='waterfall-chart-status-item'
-                    >
-                      {meta.alias}
+              {props.showTitle ? (
+                <div class='complex-behavior-header'>
+                  <div class='waterfall-chart-title'>{t('页面加载时序')}</div>
+                  {hasMarkers.value ? (
+                    <div class='waterfall-chart-status'>
+                      {Object.entries(RATING_META).map(([key, meta]) => (
+                        <div
+                          key={key}
+                          style={{ '--status-color': meta.color }}
+                          class='waterfall-chart-status-item'
+                        >
+                          {meta.alias}
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  ) : null}
                 </div>
-              </div>
+              ) : null}
               {renderWaterfall()}
             </div>
           ) : (
