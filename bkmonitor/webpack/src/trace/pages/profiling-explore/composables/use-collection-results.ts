@@ -121,7 +121,6 @@ export function useCollectionResults({
       executionDetail.value = null;
     },
     requestPage: async ({ range: queryRange, offset, signal }) => {
-      console.log('requestPage');
       const execution = state.value.execution;
       const detail = execution ? await getCollectionExecution(bizId.value, execution, signal) : null;
       if (signal.aborted) return { data: [] };

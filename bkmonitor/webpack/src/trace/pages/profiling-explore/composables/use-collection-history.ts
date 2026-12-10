@@ -213,9 +213,15 @@ export function useCollectionHistory({
     const info = Array.isArray(value) ? value[0] : value;
     sortInfo.value = info?.sortBy ? info : null;
   }
+  // 已有数据时追加加载失败：重试只补拉下一页，避免清空已加载的行
+  function reload() {
+    if (list.rows.value.length) return list.loadMore();
+    return list.refresh();
+  }
   return {
     ...list,
     columns,
+    reload,
     filtered,
     filterSummary,
     showFilterSummary,

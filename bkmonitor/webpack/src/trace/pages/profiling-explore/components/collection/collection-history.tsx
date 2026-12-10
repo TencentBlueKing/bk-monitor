@@ -269,7 +269,7 @@ export default defineComponent({
         range={this.range}
         rangeError={this.rangeError}
         readonly={this.readonly}
-        reload={h.refresh}
+        reload={h.reload}
         reloadTip='重新加载采集任务历史'
         reset={this.reset}
         rowCount={h.rows.value.length}
