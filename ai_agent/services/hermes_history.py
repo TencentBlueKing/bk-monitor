@@ -2,6 +2,10 @@
 
 import json
 
+HISTORY_INSTRUCTION = (
+    "历史消息用于理解对象、约束和进度，围绕最新输入回答或继续当前任务；历史未应答问题不自动成为本轮请求。"
+)
+
 
 def protocol_field(record, name, default=None):
     if name in record:
