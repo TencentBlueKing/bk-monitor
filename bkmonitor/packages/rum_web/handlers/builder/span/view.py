@@ -277,7 +277,6 @@ class ViewLoadingTimingSection(WaterfallSection):
 class ViewSpanBuilder(SpanBuilder):
     RECORD_ID_FIELD = "attributes.view.id"
     RELATED_SPAN_TYPES = (RumSpanType.VIEW.value, RumSpanType.VITAL.value)
-    ORIGIN_EXTRA_PREFIXES = (ViewTimingLayout.TIMING_PREFIX,)
     OVERVIEW = ViewSpanOverview
     SECTIONS = (ViewKeyInfoListSection, ViewKeyInfoSection, ViewWebVitalsSection, ViewLoadingTimingSection)
 

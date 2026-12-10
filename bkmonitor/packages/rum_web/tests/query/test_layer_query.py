@@ -23,6 +23,8 @@ from rum_web.handlers.query.base import equal_filter
 from rum_web.handlers.query.fallback import BaseFallbackRumQuery
 from rum_web.handlers.query.session import SessionQuery
 from rum_web.handlers.query.view import ViewQuery
+from semconv.rum.attributes import timing_attributes
+from semconv.rum.field import FieldSpec
 
 
 def target(level=None):
@@ -78,6 +80,11 @@ VIEW_RAW = {
     "attributes.view.previous_url_template",
     "attributes.view.loading_time",
 }
+VIEW_TIMING = {
+    f"attributes.{spec.field_name}"
+    for spec in vars(timing_attributes).values()
+    if isinstance(spec, FieldSpec) and spec.field_name.startswith("timing.")
+}
 VIEW_DERIVED = {f"web_vitals.{metric}" for metric in ("cls", "lcp", "fcp", "inp", "ttfb")}
 SESSION_DERIVED = {"view_count", "enter_url_template", "exit_url_template"}
 VIRTUAL_DIMENSIONS = {"virtual.browser", "virtual.network", "virtual.viewport"}
@@ -87,7 +94,7 @@ VIRTUAL_DIMENSIONS = {"virtual.browser", "virtual.network", "virtual.viewport"}
     "mode, expected_raw, expected_derived",
     [
         ("session", COMMON, COMPUTED | SESSION_DERIVED),
-        ("view", COMMON | VIEW_RAW, COMPUTED | VIEW_DERIVED),
+        ("view", COMMON | VIEW_RAW | VIEW_TIMING, COMPUTED | VIEW_DERIVED),
     ],
 )
 def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, expected_derived):
@@ -1182,7 +1189,7 @@ def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
     assert detail_queries[1][1] == ["start_time"]
     assert detail["overview"]["title"] == mode
 
-    # origin_data 严格按当前层级 SPEC（无虚拟字段、无 error/timing/span_type 等无关字段泄漏）
+    # origin_data 按当前层级 SPEC 输出，虚拟字段除外。
     origin = detail["origin_data"]
     expected_spec_fields = {
         field.get_full_field_name() for field in handler.SPEC.fields() if "virtual" not in field.extra_config
@@ -1223,6 +1230,8 @@ def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
         assert items["display.span_type"] == "View"
         assert origin["attributes"]["view.id"] == "view-fallback"
         assert origin["attributes"]["view.url_template"] == "/demo"
+        assert origin["attributes"]["timing.start_time"] is None
+        assert origin["attributes"]["timing.dom_complete"] is None
         assert origin["web_vitals.lcp"] == 1200
         assert origin["duration"] == 1500000
         assert origin["is_active"] is True

@@ -149,7 +149,6 @@ class SpanBuilder:
     RECORD_ID_FIELD: str = ""
     RELATED_SPAN_TYPES: tuple[str, ...] = ()
     ORIGIN_NESTED_PREFIXES: tuple[str, ...] = ("attributes", "resource")
-    ORIGIN_EXTRA_PREFIXES: tuple[str, ...] = ()
     OVERVIEW: type[BaseOverview] = SpanOverview
     SECTIONS: tuple[type[BaseSection], ...] = ()
 
@@ -184,10 +183,6 @@ class SpanBuilder:
                 if fallback_value is not None:
                     value = fallback_value
             cls._set_origin_field(origin, name, value)
-        if cls.ORIGIN_EXTRA_PREFIXES:
-            for name, value in flatten_data.items():
-                if name.startswith(cls.ORIGIN_EXTRA_PREFIXES):
-                    cls._set_origin_field(origin, name, value)
         return origin
 
     @classmethod
