@@ -13,7 +13,7 @@ from django.db.models import TextChoices
 from django.utils.translation import gettext as _
 from opentelemetry.semconv.trace import SpanAttributes
 
-from constants.apm import OtlpKey, SpanKind, TraceDataSourceConfig, TrpcAttributes
+from constants.apm import OtlpKey, SpanKind, TrpcAttributes
 
 
 class ApdexEnum:
@@ -41,15 +41,20 @@ DATABASE_CONNECTION_NAME = getattr(settings, "BACKEND_DATABASE_NAME", "monitor_a
 ############################################################################
 # Topo Discover Constants
 #############################################################################
-DISCOVER_TIME_RANGE = "10m"
 DISCOVER_BATCH_SIZE = 10000
 AIDEV_APP_PREFIX = "bkapp_ai0us0"
 
-# 对齐 TraceDataSourceConfig.TRACE_FIELD_LIST，保留除 attributes、events 外的全部外层字段与完整 resource
-TRACE_DISCOVER_BASE_FIELDS: tuple[str, ...] = tuple(
-    field_info["field_name"]
-    for field_info in TraceDataSourceConfig.TRACE_FIELD_LIST
-    if field_info["field_name"] not in {OtlpKey.ATTRIBUTES, OtlpKey.EVENTS}
+# 常规拓扑发现所需的外层核心字段与完整 resource 对象
+TRACE_DISCOVER_BASE_FIELDS: tuple[str, ...] = (
+    OtlpKey.TRACE_ID,
+    OtlpKey.SPAN_ID,
+    OtlpKey.PARENT_SPAN_ID,
+    OtlpKey.SPAN_NAME,
+    OtlpKey.KIND,
+    OtlpKey.START_TIME,
+    OtlpKey.END_TIME,
+    OtlpKey.ELAPSED_TIME,
+    OtlpKey.RESOURCE,
 )
 TRACE_DISCOVER_ATTRIBUTE_FIELDS: tuple[str, ...] = (
     # 常规发现与内置分类规则字段

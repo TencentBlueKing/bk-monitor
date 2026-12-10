@@ -10,7 +10,7 @@ import pytest
 import requests
 
 from apm.constants import ApmCacheType
-from apm.core.discover.base import TopoHandler, TracePageStats
+from apm.core.discover.base import SpanFetchStats, TopoHandler, TracePageStats
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.models import ApmTopoDiscoverRule
 from core.errors.api import BKAPIError
@@ -69,8 +69,6 @@ def make_flat_span(
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
-        "bk_biz_id": "2",
-        "app_name": "demo",
         "trace_id": trace_id,
         "span_id": span_id,
         "parent_span_id": "",
@@ -79,10 +77,6 @@ def make_flat_span(
         "start_time": WINDOW_END_US - 20_000,
         "end_time": WINDOW_END_US - 10_000,
         "elapsed_time": 10_000,
-        "status.code": 0,
-        "status.message": "",
-        "links": [],
-        "trace_state": "",
         "resource.service.name": service_name,
         "__index": "v2_2_bkapm_trace_demo_20261202_0",
         "__doc_id": f"doc-{span_id}",
@@ -511,11 +505,20 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
     )
 
     regular_fields = handler.get_span_keep_columns()
-    assert "attributes" not in regular_fields
-    assert "events" not in regular_fields
-    assert "resource" in regular_fields
-    assert "status" in regular_fields
-    assert "links" in regular_fields
+    for removed_field in ("attributes", "events", "links", "status", "trace_state", "bk_biz_id", "app_name"):
+        assert removed_field not in regular_fields
+    for base_field in (
+        "trace_id",
+        "span_id",
+        "parent_span_id",
+        "span_name",
+        "kind",
+        "start_time",
+        "end_time",
+        "elapsed_time",
+        "resource",
+    ):
+        assert base_field in regular_fields
     assert "attributes.http.method" in regular_fields
     assert "attributes.trpc.namespace" in regular_fields
     assert "attributes.gen_ai.operation.name" in regular_fields
@@ -524,7 +527,7 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
     assert "attributes.custom.cluster" in regular_fields
     assert "attributes.http.route" in regular_fields
     assert "resource.k8s.bcs.cluster.id" not in regular_fields
-    assert "status.code" not in regular_fields
+    assert "status.code" in regular_fields
     assert "attributes.chain.type" not in regular_fields
     assert len(regular_fields) == len(set(regular_fields))
 
@@ -570,21 +573,19 @@ def test_list_span_by_trace_ids_paginates_by_offset_stops_on_short_page_and_rest
         ],
     )
 
-    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], end_time=WINDOW_END_S)
+    fetch_stats = SpanFetchStats()
+    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], stats=fetch_stats, end_time=WINDOW_END_S)
 
     assert len(spans) == 3
     assert [span["span_id"] for span in spans] == ["span-1", "span-2", "span-3"]
-    # 无命中 attributes 子键的 Span 补空字典，避免下游 KeyError。
+    # 无命中 attributes 子键的 Span 补空字典，未投影的 status 不再额外补空字典。
     assert spans[0]["attributes"] == {}
     assert spans[0]["resource"] == {"service.name": "collector"}
-    assert spans[0]["status"] == {"code": 0, "message": ""}
+    assert "status" not in spans[0]
     assert "__index" not in spans[0]
     assert "_meta" not in spans[0]
     assert spans[1]["attributes"] == {"http.method": "GET", "db.system": "mysql"}
-    assert handler._span_fetch_requests == 2
-    assert handler._partial_batches == 0
-    assert handler._skipped_trace_ids == 0
-    assert handler._budget_exhausted is False
+    assert fetch_stats == SpanFetchStats(requests=2)
 
     assert query_raw.call_count == 2
     first_kwargs = query_raw.call_args_list[0].kwargs
@@ -667,14 +668,25 @@ def test_list_span_by_trace_ids_discards_incomplete_batch_on_query_error_and_mar
     handler: TopoHandler, mocker, side_effect: list[Any], expected_requests: int
 ) -> None:
     mocker.patch.object(handler, "SPAN_PAGE_SIZE", 2)
-    mocker.patch(QUERY_RAW_TARGET, side_effect=side_effect)
+    query_raw = mocker.patch(QUERY_RAW_TARGET, side_effect=side_effect)
 
-    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], end_time=WINDOW_END_S)
+    fetch_stats = SpanFetchStats()
+    spans = handler.list_span_by_trace_ids(["trace-a", "trace-b"], stats=fetch_stats, end_time=WINDOW_END_S)
 
     assert spans == []
-    assert handler._span_fetch_requests == expected_requests
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 2
+    assert fetch_stats == SpanFetchStats(
+        requests=expected_requests,
+        partial_batches=1,
+        skipped_trace_ids=2,
+    )
+
+    # 同一实例再次独立调用时不应残留上次的计数状态。
+    query_raw.side_effect = None
+    query_raw.return_value = make_raw_response([make_flat_span("trace-c", "span-c")])
+    next_stats = SpanFetchStats()
+    recovered = handler.list_span_by_trace_ids(["trace-c"], stats=next_stats, end_time=WINDOW_END_S)
+    assert [span["span_id"] for span in recovered] == ["span-c"]
+    assert next_stats == SpanFetchStats(requests=1)
 
 
 def test_circuit_breaker_default_10000_max_spans_never_requests_offset_10000(handler: TopoHandler, mocker) -> None:
@@ -699,14 +711,12 @@ def test_circuit_breaker_default_10000_max_spans_never_requests_offset_10000(han
 
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
-    spans = handler.list_span_by_trace_ids(["trace-giant", "trace-normal"], end_time=WINDOW_END_S)
+    fetch_stats = SpanFetchStats()
+    spans = handler.list_span_by_trace_ids(["trace-giant", "trace-normal"], stats=fetch_stats, end_time=WINDOW_END_S)
 
     assert [span["span_id"] for span in spans] == ["n-1"]
     assert seen_offsets == [0, 2000, 4000, 6000, 8000, 0]
-    assert handler._span_fetch_requests == 6
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 1
-    assert handler._budget_exhausted is False
+    assert fetch_stats == SpanFetchStats(requests=6, partial_batches=1, skipped_trace_ids=1)
 
 
 def test_circuit_breaker_max_spans_isolates_heavy_trace_and_recovers_normal(
@@ -729,16 +739,16 @@ def test_circuit_breaker_max_spans_isolates_heavy_trace_and_recovers_normal(
 
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
+    fetch_stats = SpanFetchStats()
     with caplog.at_level(logging.WARNING, logger="apm"):
-        spans = handler.list_span_by_trace_ids(["trace-a", "trace-giant", "trace-b"], end_time=WINDOW_END_S)
+        spans = handler.list_span_by_trace_ids(
+            ["trace-a", "trace-giant", "trace-b"], stats=fetch_stats, end_time=WINDOW_END_S
+        )
 
     assert [span["trace_id"] for span in spans] == ["trace-a", "trace-b"]
     # 直接剔除高占比重 Trace，仅重查其余正常 ID，且短页 1 次结束无空尾页。
     assert requested_batches == [["trace-a", "trace-giant", "trace-b"], ["trace-a", "trace-b"]]
-    assert handler._span_fetch_requests == 2
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 1
-    assert handler._budget_exhausted is False
+    assert fetch_stats == SpanFetchStats(requests=2, partial_batches=1, skipped_trace_ids=1)
     (tripped_log,) = [
         record.getMessage() for record in caplog.records if "event=span_batch_tripped" in record.getMessage()
     ]
@@ -761,15 +771,13 @@ def test_circuit_breaker_all_heavy_traces_skipped_directly(
 
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
+    fetch_stats = SpanFetchStats()
     with caplog.at_level(logging.WARNING, logger="apm"):
-        spans = handler.list_span_by_trace_ids(["trace-g1", "trace-g2"], end_time=WINDOW_END_S)
+        spans = handler.list_span_by_trace_ids(["trace-g1", "trace-g2"], stats=fetch_stats, end_time=WINDOW_END_S)
 
     assert spans == []
     assert requested_batches == [["trace-g1", "trace-g2"]]
-    assert handler._span_fetch_requests == 1
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 2
-    assert handler._budget_exhausted is False
+    assert fetch_stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=2)
     messages = [record.getMessage() for record in caplog.records]
     assert not any("event=span_batch_halved" in msg for msg in messages)
     (tripped_log,) = [msg for msg in messages if "event=span_batch_tripped" in msg]
@@ -876,15 +884,13 @@ def test_circuit_breaker_uniform_overflow_halves_batch_and_recovers_all(handler:
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
     trace_ids = [f"trace-{i}" for i in range(6)]
 
-    spans = handler.list_span_by_trace_ids(trace_ids, end_time=WINDOW_END_S)
+    fetch_stats = SpanFetchStats()
+    spans = handler.list_span_by_trace_ids(trace_ids, stats=fetch_stats, end_time=WINDOW_END_S)
 
     assert len(spans) == 12
     assert {span["trace_id"] for span in spans} == set(trace_ids)
     # 首批 12 条熔断后二分，左右各 6 条 < limit(2000) 均 1 次请求结束，合计 3 次请求。
-    assert handler._span_fetch_requests == 3
-    assert handler._partial_batches == 0
-    assert handler._skipped_trace_ids == 0
-    assert handler._budget_exhausted is False
+    assert fetch_stats == SpanFetchStats(requests=3)
 
 
 def test_circuit_breaker_single_trace_overflow_marks_partial_and_skips(
@@ -894,14 +900,12 @@ def test_circuit_breaker_single_trace_overflow_marks_partial_and_skips(
     rows = [make_flat_span("trace-only", f"s-{idx}") for idx in range(10)]
     mocker.patch(QUERY_RAW_TARGET, return_value=make_raw_response(rows))
 
+    fetch_stats = SpanFetchStats()
     with caplog.at_level(logging.WARNING, logger="apm"):
-        spans = handler.list_span_by_trace_ids(["trace-only"], end_time=WINDOW_END_S)
+        spans = handler.list_span_by_trace_ids(["trace-only"], stats=fetch_stats, end_time=WINDOW_END_S)
 
     assert spans == []
-    assert handler._span_fetch_requests == 1
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 1
-    assert handler._budget_exhausted is False
+    assert fetch_stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=1)
     (tripped_log,) = [
         record.getMessage() for record in caplog.records if "event=span_batch_tripped" in record.getMessage()
     ]
@@ -1046,14 +1050,14 @@ def test_fetch_span_batch_checks_round_deadline_before_continuation_page(handler
     mocked_query = mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
     # 第 1 页满页返回且越过 600.0 s 截止线，续页前必须拦截为 round_budget 并标记预算耗尽。
-    spans = handler.list_span_by_trace_ids(["trace-only"], end_time=WINDOW_END_S, round_deadline=600.0)
+    fetch_stats = SpanFetchStats()
+    spans = handler.list_span_by_trace_ids(
+        ["trace-only"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0
+    )
 
     mocked_query.assert_called_once()
     assert spans == []
-    assert handler._span_fetch_requests == 1
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 1
-    assert handler._budget_exhausted is True
+    assert fetch_stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=1, budget_exhausted=True)
 
 
 @pytest.mark.parametrize("page_mode", ["short", "empty"])
@@ -1076,9 +1080,12 @@ def test_fetch_span_batch_completed_short_or_empty_page_at_round_deadline_comple
 
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
-    recovered = handler.list_span_by_trace_ids(["trace-only"], end_time=WINDOW_END_S, round_deadline=600.0)
+    fetch_stats = SpanFetchStats()
+    recovered = handler.list_span_by_trace_ids(
+        ["trace-only"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0
+    )
     assert [span["span_id"] for span in recovered] == ["s-1"]
-    assert handler._budget_exhausted is False
+    assert fetch_stats.budget_exhausted is False
 
 
 @pytest.mark.parametrize("current_time", [600.0, 601.0])
@@ -1091,14 +1098,12 @@ def test_list_span_by_trace_ids_checks_round_deadline_before_first_request(
     clock.monotonic.return_value = current_time
     query_raw = mocker.patch(QUERY_RAW_TARGET)
 
-    spans = handler.list_span_by_trace_ids(["trace-a"], end_time=WINDOW_END_S, round_deadline=600.0)
+    fetch_stats = SpanFetchStats()
+    spans = handler.list_span_by_trace_ids(["trace-a"], stats=fetch_stats, end_time=WINDOW_END_S, round_deadline=600.0)
 
     query_raw.assert_not_called()
     assert spans == []
-    assert handler._span_fetch_requests == 0
-    assert handler._partial_batches == 1
-    assert handler._skipped_trace_ids == 1
-    assert handler._budget_exhausted is True
+    assert fetch_stats == SpanFetchStats(requests=0, partial_batches=1, skipped_trace_ids=1, budget_exhausted=True)
 
 
 @pytest.mark.parametrize(

@@ -829,9 +829,7 @@ class TestQueryRawResource:
 
 
 class TestUnifyQuerySetScroll:
-    def test_is_scroll_routes_to_query_raw_with_scroll_and_updates_done_per_cloned_page(
-        self, mocker, mock_query_metrics
-    ):
+    def test_is_scroll_self_manages_cache_and_clear_cache_across_iterations(self, mocker, mock_query_metrics):
         mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_bk_tenant_id", return_value="system")
         mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
         mocker.patch(
@@ -845,6 +843,7 @@ class TestUnifyQuerySetScroll:
                 {"list": [], "done": False, "result_table_id": ["2_bkapm.trace_demo"]},
                 {"list": [{"trace_id": "t-1"}], "done": False, "result_table_id": ["2_bkapm.trace_demo"]},
                 {"list": [], "done": True, "result_table_id": ["2_bkapm.trace_demo"]},
+                {"list": [{"trace_id": "t-2"}], "done": True, "result_table_id": ["2_bkapm.trace_demo"]},
             ],
         )
 
@@ -865,27 +864,33 @@ class TestUnifyQuerySetScroll:
         )
         assert base_qs.done is None
 
-        page_0 = base_qs.is_scroll(clear_cache=True)
-        assert page_0.done is None
-        assert list(page_0) == []
-        assert page_0.done is False
+        scroll_qs = base_qs.is_scroll()
+        assert scroll_qs.done is None
 
-        page_1 = base_qs.is_scroll()
-        assert page_1.done is None
-        assert list(page_1) == [{"trace_id": "t-1"}]
-        assert page_1.done is False
+        assert list(scroll_qs) == []
+        assert len(scroll_qs) == 0
+        assert scroll_qs.done is False
 
-        page_2 = page_1.is_scroll()
-        assert page_2.done is None
-        assert list(page_2) == []
-        assert page_2.done is True
+        assert list(scroll_qs) == [{"trace_id": "t-1"}]
+        assert len(scroll_qs) == 1
+        assert scroll_qs.done is False
+
+        assert list(scroll_qs) == []
+        assert scroll_qs.done is True
+
+        # 基于同一 base_qs 新开滚动会话时，首轮重新自动携带 clear_cache=True。
+        next_scroll_qs = base_qs.is_scroll()
+        assert next_scroll_qs.done is None
+        assert list(next_scroll_qs) == [{"trace_id": "t-2"}]
+        assert next_scroll_qs.done is True
 
         query_raw.assert_not_called()
-        assert query_scroll.call_count == 3
+        assert query_scroll.call_count == 4
         assert query_scroll.call_args_list[0].kwargs["clear_cache"] is True
         assert query_scroll.call_args_list[0].kwargs["order_by"] == ["_doc"]
         assert "clear_cache" not in query_scroll.call_args_list[1].kwargs
         assert "clear_cache" not in query_scroll.call_args_list[2].kwargs
+        assert query_scroll.call_args_list[3].kwargs["clear_cache"] is True
 
     @pytest.mark.parametrize(
         "scroll_payload,expected_done",
@@ -940,7 +945,7 @@ class TestUnifyQuerySetScroll:
                 .table("2_bkapm.trace_demo")
                 .values("trace_id")
             )
-            .is_scroll(clear_cache=True)
+            .is_scroll()
         )
 
         records: list[dict[str, Any]] = list(qs)

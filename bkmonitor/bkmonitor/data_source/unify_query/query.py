@@ -68,7 +68,6 @@ class UnifyQuery:
         promql_multi_expression: bool = False,
     ):
         self.is_partial = False
-        self.is_scroll_done: bool = True
         self.functions = [] if functions is None else functions
         self.query_output_config = query_output_config
         # 不传业务指标时传 0，为 None 时查询所有业务
@@ -702,11 +701,7 @@ class UnifyQuery:
         time_alignment: bool = True,
         is_es_batch: bool = False,
         exact_total: bool = False,
-        is_scroll: bool = False,
-        clear_cache: bool = False,
     ) -> tuple[list[dict], int | None]:
-        if is_scroll and exact_total:
-            raise ValueError("scroll query does not support exact_total")
         params: dict[str, Any] = self.get_unify_query_params(start_time, end_time, time_alignment, order_by)
         if not params["query_list"]:
             return [], 0 if not exact_total else None
@@ -720,8 +715,6 @@ class UnifyQuery:
         params["timezone"] = timezone.get_current_timezone_name()
         if is_es_batch:
             params["is_es_batch"] = True
-        if is_scroll and clear_cache:
-            params["clear_cache"] = True
 
         metric_merge = params.get("metric_merge")
         if exact_total:
@@ -729,16 +722,14 @@ class UnifyQuery:
             params["query_list"][0]["exact_total"] = True
             params.pop("metric_merge", None)
 
-        api_name: str = "query_raw_with_scroll" if is_scroll else "query_raw"
-        query_api = api.unify_query.query_raw_with_scroll if is_scroll else api.unify_query.query_raw
         params_json: str = json.dumps(params)
         logger.info("UNIFY_QUERY: %s", params_json)
         with tracer.start_as_current_span("unify_query") as span:
             span.set_attribute("bk.system", "unify_query")
-            span.set_attribute("bk.unify_query.api", api_name)
+            span.set_attribute("bk.unify_query.api", "query_raw")
             span.set_attribute("bk.unify_query.statement", params_json)
             try:
-                data = query_api(**params)
+                data = api.unify_query.query_raw(**params)
             except BKAPIError as e:
                 if not exact_total:
                     raise
@@ -762,15 +753,47 @@ class UnifyQuery:
                 data = api.unify_query.query_raw(**params)
             records: list[dict[str, Any]] = self.process_unify_query_log(params, data)
             records = self.process_log_by_datasource(records)
-        if is_scroll:
-            # UQ 命中 0 条路由时 ScrollSession 无分片且 done 返回 False，无目标表空响应直接结束滚动。
-            self.is_scroll_done = bool(data.get("done")) or (
-                data.get("list") == [] and data.get("result_table_id") == []
-            )
         total = None
         if data.get("total_exact") is True and type(data.get("total")) is int and data["total"] >= 0:
             total = data["total"]
         return records, total if exact_total else 0
+
+    def _query_scroll_log_using_unify_query(
+        self,
+        start_time: int,
+        end_time: int,
+        limit: int | None = None,
+        order_by: list[str] | None = None,
+        time_alignment: bool = True,
+        clear_cache: bool = False,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        params: dict[str, Any] = self.get_unify_query_params(start_time, end_time, time_alignment, order_by)
+        if not params["query_list"]:
+            return [], True
+
+        for query in params["query_list"]:
+            # 原始日志查询，无需聚合及函数。
+            query.update({"function": [], "field_name": "", "time_aggregation": {}})
+
+        params["limit"] = limit or 1
+        params["_from"] = 0
+        params["timezone"] = timezone.get_current_timezone_name()
+        if clear_cache:
+            params["clear_cache"] = True
+
+        params_json: str = json.dumps(params)
+        logger.info("UNIFY_QUERY: %s", params_json)
+        with tracer.start_as_current_span("unify_query") as span:
+            span.set_attribute("bk.system", "unify_query")
+            span.set_attribute("bk.unify_query.api", "query_raw_with_scroll")
+            span.set_attribute("bk.unify_query.statement", params_json)
+            data: dict[str, Any] = api.unify_query.query_raw_with_scroll(**params)
+            records: list[dict[str, Any]] = self.process_unify_query_log(params, data)
+            records = self.process_log_by_datasource(records)
+
+        # UQ 命中 0 条路由时 ScrollSession 无分片且 done 返回 False，无目标表空响应直接结束滚动。
+        done: bool = bool(data.get("done")) or (data.get("list") == [] and data.get("result_table_id") == [])
+        return records, done
 
     def _translate_promql_named_output_config(self) -> dict:
         """把 query_output_config 的 output_list expression 从 alias 翻译成完整 PromQL。
@@ -1083,11 +1106,8 @@ class UnifyQuery:
         is_es_batch: bool = False,
         *args,
         exact_total: bool = False,
-        is_scroll: bool = False,
-        clear_cache: bool = False,
         **kwargs,
     ) -> tuple[list[dict[str, Any]], int | None]:
-        self.is_scroll_done = True
         if not self.data_sources:
             return [], 0
 
@@ -1108,8 +1128,6 @@ class UnifyQuery:
                         time_alignment=kwargs.get("time_alignment", True),
                         is_es_batch=is_es_batch,
                         exact_total=exact_total,
-                        is_scroll=is_scroll,
-                        clear_cache=clear_cache,
                     )
             except Exception as e:
                 exc = e
@@ -1133,6 +1151,54 @@ class UnifyQuery:
             raise exc
 
         return data, total
+
+    def query_scroll_log(
+        self,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        limit: int | None = None,
+        order_by: list[str] | None = None,
+        time_alignment: bool = True,
+        clear_cache: bool = False,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        if not self.data_sources:
+            return [], True
+
+        exc: Exception | None = None
+        data: list[dict[str, Any]] = []
+        done: bool = True
+        labels: dict[str, str] = self.get_observe_labels()
+        resolved_start_time, resolved_end_time = self.process_time_range(start_time, end_time)
+
+        if self.use_unify_query():
+            labels["api"] = "unify_query"
+            try:
+                with metrics.DATASOURCE_QUERY_TIME.labels(**labels).time():
+                    data, done = self._query_scroll_log_using_unify_query(
+                        start_time=resolved_start_time,
+                        end_time=resolved_end_time,
+                        limit=limit,
+                        order_by=order_by,
+                        time_alignment=time_alignment,
+                        clear_cache=clear_cache,
+                    )
+            except Exception as e:
+                exc = e
+        else:
+            labels["api"] = "query_api"
+            try:
+                with metrics.DATASOURCE_QUERY_TIME.labels(**labels).time():
+                    data, _ = self._query_log_using_datasource(resolved_start_time, resolved_end_time, limit, offset=0)
+            except Exception as e:
+                exc = e
+
+        metrics.DATASOURCE_QUERY_COUNT.labels(**labels, status=metrics.StatusEnum.from_exc(exc), exception=exc).inc()
+        metrics.report_all()
+
+        if exc is not None:
+            raise exc
+
+        return data, done
 
     def _query_dimensions_using_unify_query(
         self,

@@ -352,6 +352,13 @@ class DiscoverBase(ABC):
         return res
 
 
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, requests.Timeout):
+        return True
+    exc_message: str = str(exc).lower()
+    return any(token in exc_message for token in ("timeout", "timed out", "deadline exceeded"))
+
+
 @dataclass
 class TracePageStats:
     requests: int = 0
@@ -359,6 +366,14 @@ class TracePageStats:
     scanned_hits: int = 0
     budget_exhausted: bool = False
     limit_reached: bool = False
+
+
+@dataclass
+class SpanFetchStats:
+    requests: int = 0
+    partial_batches: int = 0
+    skipped_trace_ids: int = 0
+    budget_exhausted: bool = False
 
 
 class TopoHandler:
@@ -382,10 +397,6 @@ class TopoHandler:
         SpanKind.SPAN_KIND_PRODUCER,
         SpanKind.SPAN_KIND_CONSUMER,
     )
-    _span_fetch_requests: int = 0
-    _partial_batches: int = 0
-    _skipped_trace_ids: int = 0
-    _budget_exhausted: bool = False
 
     def __init__(self, bk_biz_id, app_name, task_id: str | None = None):
         self.bk_biz_id = bk_biz_id
@@ -419,7 +430,7 @@ class TopoHandler:
         if self.app_name.startswith(constants.AIDEV_APP_PREFIX):
             fields.extend(constants.TRACE_DISCOVER_AIDEV_ATTRIBUTE_FIELDS)
 
-        whole_object_prefixes: tuple[str, ...] = (f"{OtlpKey.RESOURCE}.", f"{OtlpKey.STATUS}.")
+        resource_prefix: str = f"{OtlpKey.RESOURCE}."
         active_rules: list[ApmTopoDiscoverRule] = (
             rule_instances
             if rule_instances is not None
@@ -430,7 +441,7 @@ class TopoHandler:
         )
         for raw_key in itertools.chain.from_iterable(keys.split(",") for keys in rule_attrs if keys):
             field_name: str = raw_key.strip()
-            if field_name and not field_name.startswith(whole_object_prefixes):
+            if field_name and not field_name.startswith(resource_prefix):
                 fields.append(field_name)
 
         return list(dict.fromkeys(fields))
@@ -474,63 +485,52 @@ class TopoHandler:
         page_stats: TracePageStats,
     ) -> Generator[list[str], None, None]:
         """在单个时间片内通过 QueryBuilder.is_scroll() 滚动扫描原始 Span，跨片去重并按批产出唯一 TraceID。"""
-        base_qs: UnifyQuerySet = self._build_query_set(
+        queryset: UnifyQuerySet = self._build_query_set(
             query_builder=base_query,
             start_time=slice_start,
             end_time=slice_end,
             offset=0,
             limit=self.TRACE_ID_SCAN_PAGE_SIZE,
-        )
+        ).is_scroll()
         batch_size: int = self.PER_ROUND_TRACE_ID_MAX_SIZE
-        batch: dict[str, None] = {}
+        batch: list[str] = []
         sample_sent: bool = False
-        is_done: bool = False
-        page_index: int = 0
 
-        while not is_done and len(seen) + len(batch) < slice_limit:
+        while not queryset.done and len(seen) + len(batch) < slice_limit:
             query_started: float = time.monotonic()
             if query_started >= slice_deadline:
                 page_stats.budget_exhausted = True
                 return
 
-            queryset: UnifyQuerySet = base_qs.is_scroll(clear_cache=(page_index == 0))
             page_stats.requests += 1
             try:
                 rows: list[dict[str, Any]] = list(queryset)
             except (requests.Timeout, BKAPIError) as exc:
-                if time.monotonic() < slice_deadline:
+                if time.monotonic() < slice_deadline or not _is_timeout_error(exc):
                     raise
-                if not isinstance(exc, requests.Timeout):
-                    exc_message: str = str(exc).lower()
-                    if not any(token in exc_message for token in ("timeout", "timed out", "deadline exceeded")):
-                        raise
                 page_stats.budget_exhausted = True
                 return
             finally:
                 page_stats.query_duration_s += time.monotonic() - query_started
 
-            page_index += 1
             page_stats.scanned_hits += len(rows)
-            is_done = bool(queryset.done)
 
             for row in rows:
                 trace_id: Any = row.get(OtlpKey.TRACE_ID)
                 if not isinstance(trace_id, str) or not trace_id or trace_id in seen or trace_id in batch:
                     continue
-                batch[trace_id] = None
+                batch.append(trace_id)
                 if len(seen) + len(batch) >= slice_limit:
                     break
 
             # 重复 Span 较多时首批不足 batch_size 也先发一批样本，后续页再攒满批次；达配额或读完时清空尾批。
             while len(batch) >= batch_size or (
-                batch and (not sample_sent or is_done or len(seen) + len(batch) >= slice_limit)
+                batch and (not sample_sent or bool(queryset.done) or len(seen) + len(batch) >= slice_limit)
             ):
                 if time.monotonic() >= slice_deadline:
                     page_stats.budget_exhausted = True
                     return
-                chunk: list[str] = list(itertools.islice(batch, batch_size))
-                for tid in chunk:
-                    del batch[tid]
+                chunk, batch = batch[:batch_size], batch[batch_size:]
                 seen.update(chunk)
                 if len(seen) >= slice_limit:
                     page_stats.limit_reached = True
@@ -588,6 +588,7 @@ class TopoHandler:
         retention_start_time: int,
         end_time: int,
         keep_columns: list[str],
+        fetch_stats: SpanFetchStats,
         round_deadline: float | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """通过 QueryBuilder 常规分页按保留期拉取单批 TraceID 的全部 Span，超限或预算耗尽时返回熔断原因。"""
@@ -612,7 +613,7 @@ class TopoHandler:
                 offset=offset,
                 limit=page_limit,
             )
-            self._span_fetch_requests += 1
+            fetch_stats.requests += 1
             page_rows: list[dict[str, Any]] = list(queryset)
             spans.extend(page_rows)
             if len(page_rows) < page_limit:
@@ -673,11 +674,13 @@ class TopoHandler:
     def list_span_by_trace_ids(
         self,
         trace_ids: list[str],
+        stats: SpanFetchStats | None = None,
         end_time: int | None = None,
         keep_columns: list[str] | None = None,
         round_deadline: float | None = None,
     ) -> list[dict[str, Any]]:
         """整页合批常规分页回查 Span；超限时剔除重 Trace 并重查其余正常 ID（无重 Trace 时二分降批），受整轮预算约束。"""
+        fetch_stats: SpanFetchStats = stats if stats is not None else SpanFetchStats()
         normalized_trace_ids: list[str] = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
         if not normalized_trace_ids:
             return []
@@ -699,6 +702,7 @@ class TopoHandler:
                     retention_start_time=retention_start_time,
                     end_time=resolved_end_time,
                     keep_columns=resolved_keep_columns,
+                    fetch_stats=fetch_stats,
                     round_deadline=round_deadline,
                 )
             except Exception:
@@ -717,7 +721,7 @@ class TopoHandler:
                 continue
 
             if trip_reason == "round_budget":
-                self._budget_exhausted = True
+                fetch_stats.budget_exhausted = True
                 unfinished_count: int = len(batch_trace_ids) + sum(len(batch) for batch in pending_batches)
                 skipped_count += unfinished_count
                 logger.warning(
@@ -734,8 +738,8 @@ class TopoHandler:
             skipped_count += self._isolate_tripped_batch(batch_trace_ids, batch_spans, pending_batches)
 
         if skipped_count:
-            self._partial_batches += 1
-            self._skipped_trace_ids += skipped_count
+            fetch_stats.partial_batches += 1
+            fetch_stats.skipped_trace_ids += skipped_count
         return recovered_spans
 
     def _discover_handle(self, discoverer: DiscoverBase, spans: list[dict[str, Any]], remain_data: Any) -> bool:
@@ -790,11 +794,6 @@ class TopoHandler:
         trace_id_count = 0
         span_count = 0
 
-        self._span_fetch_requests = 0
-        self._partial_batches = 0
-        self._skipped_trace_ids = 0
-        self._budget_exhausted = False
-
         # 同一轮仅加载一次规则快照，字段投影、常规发现与兜底发现共用。
         rule_instances: list[ApmTopoDiscoverRule] = ApmTopoDiscoverRule.get_application_rule(
             self.bk_biz_id, self.app_name, _type="all"
@@ -812,6 +811,7 @@ class TopoHandler:
 
         cache_flush_success = True
         page_stats = TracePageStats()
+        fetch_stats = SpanFetchStats()
         span_fetch_duration_s = 0.0
         discovery_duration_s = 0.0
         trace_pages = self.list_trace_ids(page_stats, end_time, round_deadline)
@@ -825,6 +825,7 @@ class TopoHandler:
                 span_fetch_started = time.monotonic()
                 all_spans: list[dict[str, Any]] = self.list_span_by_trace_ids(
                     trace_ids,
+                    stats=fetch_stats,
                     end_time=end_time,
                     keep_columns=keep_columns,
                     round_deadline=round_deadline,
@@ -834,7 +835,7 @@ class TopoHandler:
                 discovery_started = time.monotonic()
                 success = self._discover_spans(all_spans, topo_params_template) and success
                 discovery_duration_s += time.monotonic() - discovery_started
-                if self._budget_exhausted:
+                if fetch_stats.budget_exhausted:
                     break
         finally:
             trace_pages.close()
@@ -915,7 +916,7 @@ class TopoHandler:
                 heartbeat_success,
             )
 
-        budget_exhausted: bool = page_stats.budget_exhausted or self._budget_exhausted
+        budget_exhausted: bool = page_stats.budget_exhausted or fetch_stats.budget_exhausted
         logger.info(
             "[trace_discovery] event=summary bk_biz_id=%s app_name=%s task_id=%s "
             "trace_count=%s span_count=%s service_count=%s fallback_duration_s=%.3f "
@@ -932,14 +933,14 @@ class TopoHandler:
             time.monotonic() - fallback_started,
             page_stats.requests,
             page_stats.query_duration_s,
-            self._span_fetch_requests,
+            fetch_stats.requests,
             span_fetch_duration_s,
             discovery_duration_s,
-            self._partial_batches,
-            self._skipped_trace_ids,
+            fetch_stats.partial_batches,
+            fetch_stats.skipped_trace_ids,
             budget_exhausted,
             page_stats.scanned_hits,
             page_stats.limit_reached,
         )
-        regular_success: bool = success and self._partial_batches == 0 and not budget_exhausted
+        regular_success: bool = success and fetch_stats.partial_batches == 0 and not budget_exhausted
         return regular_success and checkpoint_ready
