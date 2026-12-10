@@ -1277,6 +1277,7 @@
     "shared/global/bk-space-choice/index.tsx",
     "shared/global/bk-space-choice/list.scss",
     "shared/global/bk-space-choice/list.tsx",
+    "shared/global/bk-space-choice/space-choice-list.ts",
     "shared/global/bk-space-choice/space-switch-route.ts",
     "shared/global/dropdown-width.ts",
     "shared/global/edit-input/index.scss",
@@ -25819,11 +25820,6 @@
     },
     {
       "from": "shared/global/bk-space-choice/index.tsx",
-      "to": "shared/utils/typed-record.ts",
-      "kind": "module"
-    },
-    {
-      "from": "shared/global/bk-space-choice/index.tsx",
       "to": "platform/http/index.js",
       "kind": "module"
     },
@@ -25874,6 +25870,11 @@
     },
     {
       "from": "shared/global/bk-space-choice/index.tsx",
+      "to": "shared/global/bk-space-choice/space-choice-list.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/bk-space-choice/index.tsx",
       "to": "shared/global/bk-space-choice/space-switch-route.ts",
       "kind": "module"
     },
@@ -25905,6 +25906,11 @@
     {
       "from": "shared/global/bk-space-choice/list.tsx",
       "to": "app/state/constant.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/bk-space-choice/list.tsx",
+      "to": "shared/global/bk-space-choice/space-choice-list.ts",
       "kind": "module"
     },
     {
