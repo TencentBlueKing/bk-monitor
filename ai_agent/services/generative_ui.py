@@ -213,7 +213,10 @@ def normalize_bk_biz_id(value) -> int | None:
 
 
 def resolve_canonical_card_type(name: str) -> str:
-    canonical = _ALIAS_TO_CANONICAL.get(str(name or "").strip())
+    name = str(name or "").strip()
+    canonical = _ALIAS_TO_CANONICAL.get(name)
+    if canonical is None and name in component_catalog():
+        return name
     if not canonical:
         raise ValueError(f"不支持的卡片类型: {name}")
     return canonical
@@ -224,11 +227,12 @@ def resolve_component_name(card_type: str, *, prefix: str | None = None) -> str:
     resolved_prefix = prefix or component_prefix()
     if resolved_prefix not in ("whale", "alert"):
         raise ValueError(f"不支持的组件命名空间: {resolved_prefix}")
-    return CARD_COMPONENT_MAP[canonical][resolved_prefix]
+    meta = CARD_COMPONENT_MAP.get(canonical)
+    return meta[resolved_prefix] if meta else canonical
 
 
 def registered_component_names() -> set[str]:
-    names = {"common.text"}
+    names = {"common.text", *component_catalog()}
     for meta in CARD_COMPONENT_MAP.values():
         names.add(meta["whale"])
         names.add(meta["alert"])
@@ -349,6 +353,10 @@ def _load_contracts() -> tuple[dict, dict]:
     return catalog, schema
 
 
+def component_catalog() -> dict:
+    return _load_contracts()[0]["components"]
+
+
 @lru_cache(maxsize=1)
 def _compiled_validators():
     if _SpecValidator is None:
@@ -464,7 +472,7 @@ def validate_ui_spec(spec: dict) -> None:
             ):
                 raise ValueError("common.text 的 props 仅允许包含非空字符串 content")
         else:
-            catalog_key = _COMPONENT_TO_CATALOG_KEY.get(comp_type)
+            catalog_key = _COMPONENT_TO_CATALOG_KEY.get(comp_type, comp_type)
             validator = comp_validators.get(catalog_key)
             if validator is None:
                 raise ValueError(f"组件缺少契约校验器: {comp_type}")
@@ -533,7 +541,7 @@ def build_card_spec(
             raise ValueError("data 必须是 JSON 对象")
         card_props = {"data": sanitize_card_data(data)}
 
-    if block_id and "blockId" not in card_props and CARD_COMPONENT_MAP[canonical]["family"] == "alert":
+    if block_id and "blockId" not in card_props and CARD_COMPONENT_MAP.get(canonical, {}).get("family") == "alert":
         card_props["blockId"] = str(block_id)
     elif block_id and canonical in (
         "incident_hypothesis",
@@ -557,14 +565,19 @@ def build_card_spec(
     return spec
 
 
-def compute_spec_digest(card_type: str, spec: dict, *, source_alert_id: str = "") -> str:
+def compute_spec_digest(
+    card_type: str, spec: dict, *, source_alert_id: str = "", query_context: dict | None = None
+) -> str:
     """Deterministic content digest ignoring random blockId for same-turn idempotent dedup."""
     normalized = deepcopy(spec)
     root_el = (normalized.get("elements") or {}).get(normalized.get("root"))
     if isinstance(root_el, dict) and isinstance(root_el.get("props"), dict):
         root_el["props"].pop("blockId", None)
+    record = {"card_type": card_type, "source_alert_id": str(source_alert_id or ""), "spec": normalized}
+    if query_context:
+        record["query_context"] = query_context
     payload = json.dumps(
-        {"card_type": card_type, "source_alert_id": str(source_alert_id or ""), "spec": normalized},
+        record,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -745,7 +758,15 @@ class TurnEvidenceStore:
         self._entries: dict[str, dict] = {}
         self._counter = 0
 
-    def record(self, tool_name: str, raw_result, *, arguments: dict | None = None, is_error: bool = False) -> str:
+    def record(
+        self,
+        tool_name: str,
+        raw_result,
+        *,
+        arguments: dict | None = None,
+        time_window: dict | None = None,
+        is_error: bool = False,
+    ) -> str:
         parsed = raw_result
         if isinstance(raw_result, str):
             try:
@@ -759,6 +780,7 @@ class TurnEvidenceStore:
                 "ref_id": ref_id,
                 "tool_name": str(tool_name or ""),
                 "arguments": deepcopy(arguments) if isinstance(arguments, dict) else {},
+                "time_window": deepcopy(time_window),
                 "data": parsed,
                 "is_error": bool(is_error),
                 "bk_biz_id": self.bk_biz_id,
@@ -831,6 +853,7 @@ class GenerativeUIPublicationStore:
             "content_digest": row.content_digest,
             "title": row.title,
             "fallback_text": row.fallback_text,
+            "query_context": row.query_context,
             "spec": row.spec,
         }
 
@@ -851,6 +874,7 @@ class GenerativeUIPublicationStore:
         fallback_text: str = "",
         tenant_id: str = "",
         require_biz_id: bool = True,
+        query_context: dict | None = None,
     ) -> dict:
         validate_ui_spec(spec)
         canonical = resolve_canonical_card_type(card_type) if card_type != "common.text" else "common.text"
@@ -860,8 +884,10 @@ class GenerativeUIPublicationStore:
 
         publication_id = uuid4().hex
         component = spec["elements"][spec["root"]]["type"]
-        digest = compute_spec_digest(canonical, spec, source_alert_id=source_alert_id)
-        default_title = CARD_COMPONENT_MAP[canonical]["title"] if canonical in CARD_COMPONENT_MAP else "说明"
+        digest = compute_spec_digest(canonical, spec, source_alert_id=source_alert_id, query_context=query_context)
+        default_title = CARD_COMPONENT_MAP.get(canonical, {}).get("title") or component_catalog().get(
+            canonical, {}
+        ).get("description", "说明")
         record = {
             "publication_id": publication_id,
             "tenant_id": str(tenant_id or ""),
@@ -880,6 +906,7 @@ class GenerativeUIPublicationStore:
             "content_digest": digest,
             "title": str(title or default_title)[:200],
             "fallback_text": str(fallback_text or ""),
+            "query_context": query_context or {},
             "spec": spec,
         }
 
@@ -1092,6 +1119,8 @@ class GenerativeUIPublicationStore:
 
 def hydrate_history_records(records: list[dict], *, session_code: str, username: str, bk_biz_id=None) -> list[dict]:
     """Always neutralize forged fences in assistant records, then re-attach authorized server-validated cards."""
+    from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, trace_footer
+
     if not records:
         return records
 
@@ -1107,8 +1136,11 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
         prop = record.get("property") if isinstance(record.get("property"), dict) else None
         extra = prop.get("extra") if isinstance(prop, dict) and isinstance(prop.get("extra"), dict) else None
         pubs = extra.get(GENERATIVE_UI_EXTRA_KEY) if isinstance(extra, dict) else None
+        footer = trace_footer((extra or {}).get(AGENT_TRACE_ID_KEY))
 
         if not isinstance(pubs, list) or not pubs:
+            if footer:
+                safe_prose = append_fences_safely(safe_prose if isinstance(safe_prose, str) else "", [footer])
             if safe_prose != raw_content:
                 hydrated.append({**record, "content": safe_prose})
             else:
@@ -1130,7 +1162,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                     all_authorized = False
                     break
                 try:
-                    fences.append(format_generative_ui_fence(stored["spec"]))
+                    fences.append(render_publication(stored["spec"], pub_id))
                 except ValueError as error:
                     logger.warning("Skip invalid stored generative_ui publication %s: %s", pub_id, error)
                     all_authorized = False
@@ -1138,6 +1170,8 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
 
         if all_authorized and fences:
             base_text = strip_generative_ui_fences(raw_content) if isinstance(raw_content, str) else ""
+            if footer:
+                fences.append(footer)
             updated = {**record, "content": append_fences_safely(base_text, fences)}
             hydrated.append(updated)
             continue
@@ -1203,14 +1237,14 @@ class TurnPublicationCollector:
         source_alert_id: str = "",
         fallback_text: str = "",
         require_biz_id: bool = True,
+        query_context: dict | None = None,
     ) -> dict:
         if require_biz_id and self.bk_biz_id is None:
             raise ValueError("当前会话缺少有效的业务空间标识 (bk_biz_id)，无法发布业务卡片")
         effective_block_id = block_id or f"{card_type}-{uuid4().hex[:8]}"
         spec = build_card_spec(card_type, data, props=props, block_id=effective_block_id, prefix=self.prefix)
-        fence = format_generative_ui_fence(spec)
         canonical = resolve_canonical_card_type(card_type) if card_type != "common.text" else "common.text"
-        digest = compute_spec_digest(canonical, spec, source_alert_id=source_alert_id)
+        digest = compute_spec_digest(canonical, spec, source_alert_id=source_alert_id, query_context=query_context)
 
         with self._lock:
             existing = self._by_digest.get(digest)
@@ -1232,8 +1266,9 @@ class TurnPublicationCollector:
                 fallback_text=fallback_text,
                 tenant_id=self.tenant_id,
                 require_biz_id=require_biz_id,
+                query_context=query_context,
             )
-            self._items.append((ref, fence))
+            self._items.append((ref, render_publication(spec, ref["publication_id"])))
             self._by_digest[digest] = ref
             return dict(ref)
 
@@ -1268,3 +1303,14 @@ class TurnPublicationCollector:
     def has_publications(self) -> bool:
         with self._lock:
             return bool(self._items)
+
+
+def render_publication(spec: dict, publication_id: str) -> str:
+    from ai_agent.services.card_followup import card_presentation
+
+    decorated, links = card_presentation(spec, publication_id)
+    try:
+        fence = format_generative_ui_fence(decorated)
+    except ValueError:
+        fence = format_generative_ui_fence(spec)
+    return f"{fence}\n\n{links}" if links else fence

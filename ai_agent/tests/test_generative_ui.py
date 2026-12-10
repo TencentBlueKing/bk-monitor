@@ -27,7 +27,6 @@ from ai_agent.services.generative_ui import (
     build_card_spec,
     hydrate_history_records,
     normalize_bk_biz_id,
-    strip_generative_ui_fences,
     validate_ui_spec,
 )
 from ai_agent.services.tool_presentation import (
@@ -381,7 +380,8 @@ def test_stream_events_binds_and_emits_on_clean_commit_and_whitelists_tool_args(
     assert "```generative_ui" not in store[0]["content"]
     replayed = hydrate_history_records(store, session_code="s-ok", username="alice", bk_biz_id=2)
     assert "```generative_ui" in replayed[0]["content"]
-    assert strip_generative_ui_fences(replayed[0]["content"]) == "请看趋势："
+    assert replayed[0]["content"] == content_deltas
+    assert "#whale-followup=" in content_deltas
 
 
 def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(settings, monkeypatch):

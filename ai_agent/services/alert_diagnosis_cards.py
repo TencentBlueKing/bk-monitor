@@ -3,7 +3,7 @@
 import logging
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from django.conf import settings
@@ -1101,6 +1101,12 @@ def load_and_project_alert_diagnosis(
         "severity": getattr(alert_doc, "severity", None),
         "status": str(getattr(alert_doc, "status", "") or ""),
     }
+    for key in ("begin_time", "end_time"):
+        value = getattr(alert_doc, key, None)
+        if isinstance(value, datetime):
+            value = (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+        if type(value) in (int, str):
+            alert_summary[key] = value
 
     incident_id = getattr(alert_doc, "incident_id", None)
     if incident_id:

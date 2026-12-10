@@ -3,6 +3,7 @@
 import json
 import logging
 
+from ai_agent.services.agent_trace import AGENT_TRACE_ID_KEY, valid_trace_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
 
 logger = logging.getLogger("ai_whale")
@@ -48,6 +49,12 @@ class AguiSessionHistory:
         self.failed = False
         self.pending_publications: list[dict] = []
         self.last_assistant_message_id = ""
+        self.followup_context = None
+        self.agent_trace_id = ""
+
+    def set_agent_trace_id(self, trace_id):
+        if valid_trace_id(trace_id):
+            self.agent_trace_id = trace_id
 
     def set_publications(self, publications: list[dict]):
         self.pending_publications = list(publications or [])
@@ -107,12 +114,16 @@ class AguiSessionHistory:
             return False
         message_id, parts = self.text
         self.text = None
-        extra = None
+        extra = {}
         if include_publications and self.pending_publications:
-            extra = {GENERATIVE_UI_EXTRA_KEY: list(self.pending_publications)}
+            extra[GENERATIVE_UI_EXTRA_KEY] = list(self.pending_publications)
             self.pending_publications = []
+        if include_publications and self.agent_trace_id:
+            extra[AGENT_TRACE_ID_KEY] = self.agent_trace_id
         if parts or extra:
-            return self._write("assistant", "".join(parts), message_id, status=status, extra=extra, tool_calls=[])
+            return self._write(
+                "assistant", "".join(parts), message_id, status=status, extra=extra or None, tool_calls=[]
+            )
         return False
 
     def _finish_tool(self, call_id, result, *, status="complete", duration=0):
@@ -163,18 +174,23 @@ class AguiSessionHistory:
             self._write("assistant", event["message"], event["runId"], status="error", tool_calls=[])
 
     def finish(self, *, interrupted=False, publication_message_id=None):
-        attach_pubs = not interrupted and not self.failed and bool(self.pending_publications)
-        flushed = self._flush_text("error" if interrupted else "complete", include_publications=attach_pubs)
-        if attach_pubs and self.pending_publications and not flushed:
+        attach_metadata = not interrupted and not self.failed
+        flushed = self._flush_text("error" if interrupted else "complete", include_publications=attach_metadata)
+        if attach_metadata and (self.pending_publications or self.agent_trace_id) and not flushed:
             pubs = list(self.pending_publications)
             self.pending_publications = []
-            msg_id = publication_message_id or f"{self.turn_id}:genui"
+            msg_id = publication_message_id or f"{self.turn_id}:assistant"
+            extra = {}
+            if pubs:
+                extra[GENERATIVE_UI_EXTRA_KEY] = pubs
+            if self.agent_trace_id:
+                extra[AGENT_TRACE_ID_KEY] = self.agent_trace_id
             self._write(
                 "assistant",
                 "",
                 msg_id,
                 status="complete",
-                extra={GENERATIVE_UI_EXTRA_KEY: pubs},
+                extra=extra,
                 tool_calls=[],
             )
         elif interrupted or self.failed:
