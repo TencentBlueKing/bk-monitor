@@ -1,6 +1,4 @@
-"""V3 authorization payload mapping, without dual-stack orchestration."""
-
-from iam.auth.models import Action, ApiBatchAuthRequest, ApiBatchAuthResourceWithPath, Subject
+"""V3 creator grants: product payload mapping, without dual-stack orchestration."""
 
 from iam_engine.exceptions import ProviderError
 
@@ -30,25 +28,3 @@ class V3AuthorizationWriter:
         except Exception as error:
             self.last_error = error
             raise
-
-    def grant_space_access(self, *, space_id: str, subject_id: str, space_name: str = ""):
-        # 空间是已有资源，使用路径授权只写 view_business，不触发空间创建者的整组权限。
-        provider = self.provider
-        codec = provider.codec
-        resource_type = codec.encode_resource_type("space")
-        resource_id = codec.encode_resource_id("space", space_id)
-        request = ApiBatchAuthRequest(
-            system=provider.system_id,
-            subject=Subject("user", subject_id),
-            actions=[Action(codec.encode_action("view_business"))],
-            resources=[
-                ApiBatchAuthResourceWithPath(
-                    system=provider.system_id,
-                    type=resource_type,
-                    paths=[[{"type": resource_type, "id": resource_id, "name": space_name or resource_id}]],
-                )
-            ],
-            operate="grant",
-            asynchronous=False,
-        )
-        return provider._get_client(self.tenant_id).batch_grant_or_revoke_path_permission(request)

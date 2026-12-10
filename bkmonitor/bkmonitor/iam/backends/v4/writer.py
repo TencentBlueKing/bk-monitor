@@ -1,10 +1,9 @@
-"""Monitor authorization-role payloads; dual-write policy belongs to the shared engine."""
+"""Monitor creator-role payloads; dual-write/recovery policy belongs to the shared engine."""
 
 from datetime import timedelta
 
 from django.utils import timezone
 
-from bkmonitor.iam.definitions.roles import Roles
 from iam_engine.migration.grant_config import AuthorizationGrantConfig
 from iam_engine.provider.capabilities import PreparedAuthorizationGrant
 
@@ -25,19 +24,10 @@ class V4AuthorizationWriter:
             raise
 
     def prepare_resource_creator_actions(self, application, *, expired_at=None):
-        return self._prepare_grant(
-            application["type"], application["id"], Roles.SPACE_OPERATOR.id, application["creator"], expired_at
-        )
-
-    def grant_space_access(self, *, space_id: str, subject_id: str, space_name: str = ""):
-        # 只授业务访问，不授 space_viewer/space_operator 隐含的空间数据查看和管理权限。
-        return self.grant_prepared(self._prepare_grant("space", space_id, Roles.SPACE_ACCESS.id, subject_id))
-
-    def _prepare_grant(self, resource_type, resource_id, role_id, subject_id, expired_at=None):
         codec = self.provider.codec
-        resource_id = codec.encode_resource_id(resource_type, resource_id)
-        resource_type = codec.encode_resource_type(resource_type)
-        role_id = codec.encode_role(role_id)
+        resource_type = codec.encode_resource_type(application["type"])
+        resource_id = codec.encode_resource_id(application["type"], application["id"])
+        role_id = codec.encode_role("space_operator")
         expiry = self.expired_at if expired_at is None else expired_at
         if expiry is None:
             config = AuthorizationGrantConfig.from_settings()
@@ -45,7 +35,7 @@ class V4AuthorizationWriter:
         return PreparedAuthorizationGrant(
             payload=[
                 {
-                    "subject": {"type": "user", "id": subject_id},
+                    "subject": {"type": "user", "id": application["creator"]},
                     "role_id": role_id,
                     "related_resource_type_id": resource_type,
                     "resources": [{"type": resource_type, "id": resource_id}],

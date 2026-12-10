@@ -15,8 +15,9 @@ import pytest
 from django.db import connections, transaction
 from django.db.migrations.state import ProjectState
 from django.db.utils import ConnectionHandler
+from iam import Resource
 
-from bkmonitor.iam import Permission
+from bkmonitor.iam import Permission, ResourceEnum
 from rum_web.meta.resources import (
     CreateApplicationResource,
     GetApplicationInfoByAppNameResource,
@@ -63,41 +64,45 @@ def iam_grant(application_db, monkeypatch, settings):
     api.rum_api.create_application.return_value = {"application_id": 42}
     monkeypatch.setattr("rum_web.models.application.api", api)
     monkeypatch.setattr("rum_web.tasks.report_rum_application_event.delay", mock.Mock())
-    with (
-        mock.patch.object(Permission, "grant_creator_action", autospec=True) as grant,
-        mock.patch.object(Permission, "grant_space_access_batch", autospec=True) as grant_space,
-    ):
-        yield grant, grant_space, username
+    monkeypatch.setattr(
+        ResourceEnum.BUSINESS,
+        "create_simple_instance",
+        lambda space_id: Resource(ResourceEnum.BUSINESS.system_id, "space", str(space_id), {}),
+    )
+    with mock.patch.object(Permission, "grant_creator_action", autospec=True) as grant:
+        yield grant, username
+
+
+def grant_targets(grant):
+    return [(resource.type, resource.id, kwargs["creator"]) for (_, resource), kwargs in grant.call_args_list]
 
 
 def test_legacy_application_defaults_to_no_owners(application_db):
     assert Application.objects.get(application_id=41).owners == []
 
 
-def test_create_and_read_owners_and_grant_app_and_space_access(iam_grant):
-    grant, grant_space, _ = iam_grant
+def test_create_and_read_owners_and_grant_app_and_space_permissions(iam_grant):
+    grant, _ = iam_grant
     with transaction.atomic():
         response = CreateApplicationResource().request(
             {**APP, "owners": [" test-owner ", "test-owner", "test-creator"]}
         )
         assert response["owners"] == ["test-creator", "test-owner"]
         grant.assert_not_called()
-        grant_space.assert_not_called()
 
-    assert [call.kwargs["creator"] for call in grant.call_args_list] == response["owners"]
-    for call in grant.call_args_list:
-        permission, resource = call.args
-        assert permission.username == "test-creator"
-        assert (resource.type, resource.id) == ("rum_application", "42")
-    grant_space.assert_called_once_with(grant.call_args.args[0], APP["bk_biz_id"], ["test-owner"])
+    assert grant_targets(grant) == [
+        ("rum_application", "42", "test-creator"),
+        ("rum_application", "42", "test-owner"),
+        ("space", "7", "test-owner"),
+    ]
+    assert all(call.args[0].username == "test-creator" for call in grant.call_args_list)
     assert GetApplicationInfoByAppNameResource().request(APP)["owners"] == response["owners"]
     assert "owners" not in ListApplicationResource.ApplicationSerializer(Application.objects.get(**APP)).data
 
 
 def test_setup_grants_only_added_owners_once_and_uses_editor_identity(iam_grant):
-    grant, grant_space, username = iam_grant
+    grant, username = iam_grant
     assert CreateApplicationResource().request(APP)["owners"] == ["test-creator"]
-    grant_space.assert_not_called()
     grant.reset_mock()
     username.return_value = "test-editor"
     payload = {
@@ -112,32 +117,26 @@ def test_setup_grants_only_added_owners_once_and_uses_editor_identity(iam_grant)
         assert response["app_alias"] == "New alias"
         assert response["description"] == "New description"
         grant.assert_not_called()
-        grant_space.assert_not_called()
 
-    grant.assert_called_once()
-    assert grant.call_args.args[0].username == "test-editor"
-    assert grant.call_args.kwargs["creator"] == "test-owner"
-    grant_space.assert_called_once_with(grant.call_args.args[0], APP["bk_biz_id"], ["test-owner"])
+    assert grant_targets(grant) == [("rum_application", "42", "test-owner"), ("space", "7", "test-owner")]
+    assert all(call.args[0].username == "test-editor" for call in grant.call_args_list)
     grant.reset_mock()
-    grant_space.reset_mock()
     SetupApplicationResource().request(payload)
     grant.assert_not_called()
-    grant_space.assert_not_called()
 
 
 def test_omitting_owners_preserves_them_and_empty_owners_clears_only_the_list(iam_grant):
-    grant, grant_space, _ = iam_grant
+    grant, _ = iam_grant
     CreateApplicationResource().request(APP)
     grant.reset_mock()
     assert SetupApplicationResource().request({**APP, "description": "Changed"})["owners"] == ["test-creator"]
     assert SetupApplicationResource().request({**APP, "owners": []})["owners"] == []
     assert Application.objects.get(**APP).owners == []
     grant.assert_not_called()
-    grant_space.assert_not_called()
 
 
 def test_rolled_back_setup_does_not_authorize_owners(iam_grant):
-    grant, grant_space, _ = iam_grant
+    grant, _ = iam_grant
     CreateApplicationResource().request(APP)
     grant.reset_mock()
     with pytest.raises(RuntimeError, match="rollback"), transaction.atomic():
@@ -145,18 +144,27 @@ def test_rolled_back_setup_does_not_authorize_owners(iam_grant):
         raise RuntimeError("rollback")
     assert Application.objects.get(**APP).owners == ["test-creator"]
     grant.assert_not_called()
-    grant_space.assert_not_called()
 
 
 def test_grant_failure_does_not_block_other_owners_or_creation(iam_grant):
-    grant, grant_space, _ = iam_grant
-    grant.side_effect = [None, RuntimeError("test IAM error"), None]
-    new_owners = ["test-owner", "test-other-owner"]
-    response = CreateApplicationResource().request({**APP, "owners": new_owners})
+    grant, _ = iam_grant
+    grant.side_effect = [
+        None,
+        RuntimeError("test app grant failed"),
+        RuntimeError("test space grant failed"),
+        None,
+        None,
+    ]
+    response = CreateApplicationResource().request({**APP, "owners": ["test-owner", "test-other-owner"]})
 
-    assert response["owners"] == ["test-creator", *new_owners]
-    assert [call.kwargs["creator"] for call in grant.call_args_list] == response["owners"]
-    grant_space.assert_called_once_with(grant.call_args.args[0], APP["bk_biz_id"], new_owners)
+    assert response["owners"] == ["test-creator", "test-owner", "test-other-owner"]
+    assert grant_targets(grant) == [
+        ("rum_application", "42", "test-creator"),
+        ("rum_application", "42", "test-owner"),
+        ("space", "7", "test-owner"),
+        ("rum_application", "42", "test-other-owner"),
+        ("space", "7", "test-other-owner"),
+    ]
 
 
 def test_datasource_sync_does_not_overwrite_owners_updated_since_the_app_was_loaded(iam_grant):

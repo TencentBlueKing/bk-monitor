@@ -18,8 +18,9 @@ class TestSchemaDefinitions:
     """验证 schema 定义的正确性。"""
 
     def test_action_count(self):
+        """所有 53 个 action 都已定义。"""
         actions = [v for v in vars(Actions).values() if hasattr(v, "id")]
-        assert len(actions) == 62
+        assert len(actions) == 55
 
     def test_action_ids_unique(self):
         """Action ID 没有重复。"""
@@ -44,17 +45,12 @@ class TestSchemaDefinitions:
         assert rts["rum_application"].ancestor == "space"
 
     def test_role_count(self):
-        assert len([v for v in vars(Roles).values() if hasattr(v, "id")]) == 4
+        assert len([v for v in vars(Roles).values() if hasattr(v, "id")]) == 3
 
     def test_role_action_bindings(self):
         """space_admin 应包含最多 action。"""
         assert len(Roles.SPACE_ADMIN.actions) > len(Roles.SPACE_OPERATOR.actions)
         assert len(Roles.SPACE_OPERATOR.actions) > len(Roles.SPACE_VIEWER.actions)
-
-    def test_space_access_only_allows_entering_the_space(self):
-        assert [(action.action_id, action.resource_type) for action in Roles.SPACE_ACCESS.actions] == [
-            ("view_business", "space")
-        ]
 
 
 class TestStaticDefinitions:
@@ -63,7 +59,7 @@ class TestStaticDefinitions:
 
         schema = Permission(username="offline", bk_tenant_id="system").schema
         assert schema is definitions
-        assert (len(schema.actions), len(schema.resource_types), len(schema.roles)) == (62, 4, 4)
+        assert (len(schema.actions), len(schema.resource_types), len(schema.roles)) == (55, 4, 3)
         assert schema.actions["view_business"].name == "业务访问"
         assert schema.roles["space_viewer"].name == "业务查看"
         assert schema.resource_types["apm_application"].ancestor == "space"

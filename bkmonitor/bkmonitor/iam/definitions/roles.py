@@ -11,7 +11,7 @@ specific language governing permissions and limitations under the License.
 # ---------------------------------------------------------------------------
 # 角色定义（v4 RBAC；v3 Provider 忽略）
 #
-# 业务访问 / 业务查看 / 业务运维 / 业务管理
+# 3 角色：业务查看 / 业务运维 / 业务管理
 # 子资源 action 的 RoleActionBinding.resource_type 使用子资源自身类型。
 # ---------------------------------------------------------------------------
 
@@ -111,12 +111,6 @@ _resource_free = [
 
 
 class Roles:
-    SPACE_ACCESS = RoleDef(
-        id="space_access",
-        name="业务访问",
-        actions=(_bind(Actions.VIEW_BUSINESS, ResourceTypes.SPACE),),
-    )
-
     SPACE_VIEWER = RoleDef(
         id="space_viewer",
         name="业务查看",
