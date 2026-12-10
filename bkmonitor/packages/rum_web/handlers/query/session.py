@@ -27,6 +27,21 @@ class SessionQuery(BaseFallbackRumQuery):
     SPEC = SessionSpec
     ANALYSIS_PHASE = SessionPhase.START.value
 
+    def query_detail(self, record_id: str) -> Record:
+        """优先查询 session 生命周期记录，缺失时回退查询同会话最早一条 Span。"""
+        span: Record = super().query_detail(record_id)
+        if span:
+            return span
+        records: list[Record] = self.raw_query.query_list(
+            start_time=None,
+            end_time=None,
+            offset=0,
+            limit=1,
+            filters=[equal_filter(self.RECORD_ID_FIELD, [record_id])],
+            sort=["start_time"],
+        )
+        return records[0] if records else {}
+
     def query_summary(self, session_id: str) -> Record:
         if self.level_query is not None:
             rows = self.level_query.query_list(None, None, 0, 1, [equal_filter(self.RECORD_ID_FIELD, [session_id])])
@@ -34,7 +49,6 @@ class SessionQuery(BaseFallbackRumQuery):
         ids = [session_id]
         q = self._get_q(self.span_query.DEFAULT_TIME_FIELD).filter(**{self.group_field: ids})
         tasks: SummaryTasks = [
-            self._build_metric_task(ids, q, "start_time", "start_time", AggregatedMethod.MIN.value),
             self._build_metric_task(ids, q, "end_time", "end_time", AggregatedMethod.MAX.value),
             self._build_span_count_task(ids, q),
             self._build_js_error_count_task(ids, q),

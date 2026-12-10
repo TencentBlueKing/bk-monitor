@@ -284,45 +284,30 @@ class ViewSpanBuilder(SpanBuilder):
     def _prepare_flatten_data(
         cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()
     ) -> dict[str, Any]:
-        flatten_data: dict[str, Any] = flatten_dict_data(span)
-        is_view_span: bool = flatten_data.get("attributes.span_type") == RumSpanType.VIEW.value
-        flat_related: list[dict[str, Any]] = [flatten_dict_data(item) for item in related_spans]
-        views: list[dict[str, Any]] = [
-            item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value
-        ]
-        if is_view_span:
-            views.append(flatten_data)
+        flatten_data = flatten_dict_data(span)
+        flat_related = [flatten_dict_data(item) for item in related_spans]
+        views = [item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
+        views.append(flatten_data)
         views.sort(key=view_snapshot_key, reverse=True)
-        if views:
-            latest_view: dict[str, Any] = views[0]
-            # 导航时间点随 View 生命周期补报，按快照顺序从早到晚合并。
-            flatten_data.update(
-                {
-                    field: value
-                    for snapshot in reversed(views)
-                    for field, value in snapshot.items()
-                    if field.startswith(ViewTimingLayout.TIMING_PREFIX) or field == "attributes.view.dom_interactive"
-                }
-            )
-            flatten_data.update({field: latest_view[field] for field in VIEW_SNAPSHOT_FIELDS if field in latest_view})
-            start_time: int | float | None
-            lifecycle_end: int | float | None
-            start_time, lifecycle_end = view_time_range(views)
-            lifecycle: Lifecycle = resolve_lifecycle(views, start_time, lifecycle_end)
-            flatten_data["start_time"] = start_time
-        else:
-            # 缺失 view 生命周期记录时，清除回退 Span 自带的资源 timing 字段，避免误渲染为页面加载瀑布图。
-            for field in [key for key in flatten_data if key.startswith(ViewTimingLayout.TIMING_PREFIX)]:
-                flatten_data.pop(field, None)
-            observed: list[dict[str, Any]] = [flatten_data, *flat_related]
-            lifecycle = resolve_lifecycle(observed, None, None)
-            flatten_data["span_name"] = RumSpanType.VIEW.value
-            flatten_data["start_time"] = lifecycle.start_time
-            flatten_data["end_time"] = lifecycle.end_time
-        flatten_data["attributes.span_type"] = RumSpanType.VIEW.value
+        latest_view = views[0]
+        # 导航时间点随 View 生命周期补报，按快照顺序从早到晚合并。
+        flatten_data.update(
+            {
+                field: value
+                for snapshot in reversed(views)
+                for field, value in snapshot.items()
+                if field.startswith(ViewTimingLayout.TIMING_PREFIX) or field == "attributes.view.dom_interactive"
+            }
+        )
+        flatten_data.update({field: latest_view[field] for field in VIEW_SNAPSHOT_FIELDS if field in latest_view})
+        start_time: int | float | None
+        lifecycle_end: int | float | None
+        start_time, lifecycle_end = view_time_range(views)
+        lifecycle: Lifecycle = resolve_lifecycle(views, start_time, lifecycle_end)
+        flatten_data["start_time"] = start_time
         flatten_data["duration"] = lifecycle.duration
         flatten_data["is_active"] = lifecycle.is_active
-        vital_map: dict[str, dict[str, Any]] = cls._build_vital_map(flat_related)
+        vital_map = cls._build_vital_map(flat_related)
         for metric, snapshot in vital_map.items():
             flatten_data.update(
                 {vital_key(metric, key): value for key, value in snapshot.items() if key.startswith("attributes.vital")}

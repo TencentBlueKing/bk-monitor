@@ -31,6 +31,7 @@ from constants.otel_query import EnabledStatisticsDimension, FieldTypeEnum, Oper
 from core.drf_resource import resource
 from rum_web.constants import RUM_SEARCH_PAGE_GROUPS, RumQueryMode
 from rum_web.handlers.builder.span import BUILDERS, build as build_span_detail
+from rum_web.handlers.builder.span.base import SpanBuilder
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
 from rum_web.handlers.query.session import SessionQuery
 from semconv.constants import FieldDisplayType, FieldUnit
@@ -656,40 +657,30 @@ class BaseRumLevelHandler:
         span: dict[str, Any] = self.query.query_detail(record_id)
         if not span:
             raise ValidationError(_("{} = {} 记录不存在").format(self.query.RECORD_ID_FIELD, record_id))
-        span_type: str = self._resolve_detail_span_type(span)
-        related_spans: list[dict[str, Any]] = self._query_related_spans(span, span_type=span_type)
-        summary: dict[str, Any] | None = self._query_session_summary(span, span_type=span_type)
-        return build_span_detail(span, related_spans, summary=summary, span_type=span_type)
+        related_spans: list[dict[str, Any]] = self._query_related_spans(span)
+        return build_span_detail(span, related_spans, summary=self._query_session_summary(span))
 
     RELATED_SPAN_LIMIT = 1000
 
-    def _resolve_detail_span_type(self, span: dict[str, Any]) -> str:
-        """Session / View 层级按当前模式分派详情构建，Span 层级按记录自身类型分派。"""
-        if self.MODE != RumQueryMode.SPAN.value:
-            return self.MODE
-        return flatten_dict_data(span).get("attributes.span_type") or ""
-
-    def _query_session_summary(self, span: dict[str, Any], span_type: str | None = None) -> dict[str, Any] | None:
-        flat: dict[str, Any] = flatten_dict_data(span)
-        resolved_type: str = span_type if span_type is not None else (flat.get("attributes.span_type") or "")
-        if resolved_type != RumSpanType.SESSION.value:
+    def _query_session_summary(self, span: dict[str, Any]) -> dict[str, Any] | None:
+        flat = flatten_dict_data(span)
+        if flat.get("attributes.span_type") != RumSpanType.SESSION.value:
             return None
-        session_id: Any = flat.get("attributes.session.id")
+        session_id = flat.get("attributes.session.id")
         if not isinstance(session_id, str) or not session_id:
             return None
-        session_query: SessionQuery = (
-            self.query if isinstance(self.query, SessionQuery) else SessionQuery(self.query.data_sources)
-        )
+        session_query = self.query if isinstance(self.query, SessionQuery) else SessionQuery(self.query.data_sources)
         return session_query.query_summary(session_id)
 
-    def _query_related_spans(self, span: dict[str, Any], span_type: str | None = None) -> list[dict[str, Any]]:
+    def _query_related_spans(
+        self, span: dict[str, Any], builder: type[SpanBuilder] | None = None
+    ) -> list[dict[str, Any]]:
         """按业务 ID 补查保留期内的生命周期记录与详情所需的关联记录。"""
-        flat: dict[str, Any] = flatten_dict_data(span)
-        resolved_type: str = span_type if span_type is not None else (flat.get("attributes.span_type") or "")
-        builder = BUILDERS.get(resolved_type)
+        flat = flatten_dict_data(span)
+        builder = builder or BUILDERS.get(flat.get("attributes.span_type") or "")
         if builder is None or not builder.RELATED_SPAN_TYPES:
             return []
-        record_id: Any = flat.get(builder.RECORD_ID_FIELD)
+        record_id = flat.get(builder.RECORD_ID_FIELD)
         if not isinstance(record_id, str) or not record_id:
             return []
         return self.query.raw_query.query_list(
