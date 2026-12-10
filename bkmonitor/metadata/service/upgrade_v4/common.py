@@ -120,7 +120,7 @@ def finalize_transfer(data_ids, *, bk_tenant_id="system"):
     for data_id in dict.fromkeys(data_ids):
         source = models.DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
         item = inventory([data_id], bk_tenant_id=bk_tenant_id)["items"][0]
-        if not source.is_enable or item["state"] in {"excluded", "skipped", "retired"}:
+        if not source.is_enable or item["state"] != "pending":
             raise ValueError(f"DataID {data_id} 不属于可收尾的启用来源")
         if not models.DataLink.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).exists():
             raise ValueError(f"DataID {data_id} 尚未建立本地 V4 链路")

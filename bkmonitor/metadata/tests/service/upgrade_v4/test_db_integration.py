@@ -10,6 +10,7 @@ from django.core.management.base import CommandError
 
 from core.drf_resource import api
 from metadata import models
+from metadata.models.data_link.constants import DataLinkKind
 from metadata.management.commands.upgrade_v4 import Command
 from metadata.service.upgrade_v4 import common, events, migration, plugins, prerequisites, routes, uptimecheck
 from metadata.task import datalink
@@ -28,11 +29,17 @@ def settings_and_io(settings, mocker):
 
     def apply(**kwargs):
         for config in kwargs["config"]:
-            configs[(config["kind"], config["metadata"]["name"])] = deepcopy(config)
+            configs[
+                (
+                    DataLinkKind.get_choice_value(config["kind"]),
+                    config["metadata"]["namespace"],
+                    config["metadata"]["name"],
+                )
+            ] = deepcopy(config)
         return {}
 
     def get(**kwargs):
-        config = configs.get((kwargs["kind"], kwargs["name"]))
+        config = configs.get((kwargs["kind"], kwargs["namespace"], kwargs["name"]))
         return {**deepcopy(config), "status": {"phase": "Ok"}} if config else None
 
     mocker.patch.object(api.bkdata, "apply_data_link", side_effect=apply)
@@ -132,6 +139,7 @@ def test_multitenant_direct_writers_rejected(settings, entry):
     "args",
     [
         ("prepare-storage",),
+        ("storage-status",),
         ("register-kafka", "--storage-cluster-ids", "1"),
         ("register-clusters", "--storage-cluster-ids", "1"),
         ("routes", "--table-ids", "synthetic.table", "--mode", "rt"),
@@ -149,9 +157,12 @@ def test_multitenant_cli_rejected(settings, args):
     api.bkdata.apply_data_link.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["disabled", "log", "no_link", "no_dataid", "excluded"])
+@pytest.mark.parametrize("case", ["disabled", "log", "no_link", "no_dataid", "excluded", "blocked"])
 def test_finalize_rejects_wrong_scope(records, case):
     source, table = records[0](name="bklog_synthetic" if case == "log" else "synthetic_source")
+    if case == "blocked":
+        common.set_option(table.table_id, "graph_relation_v4_data_link", {})
+        assert inventory([source.pk])["items"][0]["state"] == "blocked"
     if case == "disabled":
         source.is_enable = False
         source.save(update_fields=["is_enable"])
@@ -499,3 +510,20 @@ def test_custom_format_preserves_transfer_consumer_group(records):
     )
     source.refresh_from_db()
     assert source.created_from == "bkgse"
+
+
+def test_finalize_default_succeeds_with_ready_components(records):
+    from metadata.service.upgrade_v4.metrics import migrate_metric
+
+    source, _ = records[0]()
+    migrate_metric(source.pk, vm_cluster_name=records[1].cluster_name)
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"
+    models.DataSource.delete_consul_config.assert_not_called()
+    status = verification.component_status(source.pk)
+    assert status["components"] and status["ready"], status
+    assert all(component["status"] == "Ok" for component in status["components"])
+    assert invoke("finalize", "--data-ids", str(source.pk))["success"]
+    source.refresh_from_db()
+    assert source.created_from == "bkdata"
+    models.DataSource.delete_consul_config.assert_called_once_with()

@@ -276,7 +276,7 @@ def test_finalize_optional_check_skips_pending_but_continues_ready(mocker):
     finalize.assert_called_once_with([2])
 
 
-def test_finalize_default_does_not_query_status(mocker):
+def test_finalize_skip_status_check_does_not_query_status(mocker):
     state = mocker.patch.object(command_module, "component_status")
     mocker.patch.object(upgrade, "finalize_transfer", return_value=[1])
     invoke("finalize", "--skip-status-check", "--data-ids", "1")

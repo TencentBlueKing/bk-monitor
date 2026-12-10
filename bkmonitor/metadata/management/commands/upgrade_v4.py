@@ -233,7 +233,7 @@ class Command(BaseCommand):
 
     def execute_step(self, options):
         step = options["step"]
-        if step not in {"check", "inventory", "status", "verify", "storage-status"}:
+        if step not in {"check", "inventory", "status", "verify"}:
             require_single_tenant()
         if step == "check":
             return self.check_prerequisites(options)

@@ -309,7 +309,7 @@ python manage.py upgrade_v4 finalize --data-ids 123 124 \
   --output ./upgrade-reports/finalize-batch01.json
 ```
 
-默认在收尾前检查组件完整性与就绪状态。检查与 `verify` 共用入口：除已存在组件全部 Ok 外，还要求 DataLink、DataId、ResultTable、Databus 和存储绑定存在，缺失时不收尾。已完成独立验收的大批次可以显式 `--skip-status-check` 跳过远端检查；内部仍强制拒绝停用、日志、排除场景及缺少本地 DataLink/DataId 登记的来源。
+默认在收尾前检查组件完整性与就绪状态。检查与 `verify` 共用入口：除已存在组件全部 Ok 外，还要求 DataLink、DataId、ResultTable、Databus 和存储绑定存在，缺失时不收尾。已完成独立验收的大批次可以显式 `--skip-status-check` 跳过远端检查；内部仅允许盘点状态为 pending 的启用来源收尾；blocked、日志及其他排除场景、缺少本地 DataLink/DataId 登记的来源均拒绝。
 
 ```bash
 python manage.py upgrade_v4 finalize --data-ids 123 124 --skip-status-check \
@@ -357,7 +357,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ## 12. 验证边界
 
-隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，435 项 upgrade_v4 及受影响 metadata 测试通过（含 45 项新增真实 DB 集成用例），包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
+隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，438 项 upgrade_v4 及受影响 metadata 测试通过（含 48 项真实 DB 集成用例），包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
 
 | 场景 / 能力 | 已有真实验证证据 | 尚未完成 |
 | --- | --- | --- |
@@ -378,7 +378,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ### 评审修复后的执行边界
 
-所有升级写入口只允许单租户。prepare/routes 未匹配到对象返回失败，不作为成功批次。status --from-report 使用实际 target_data_ids，适用于拨测拆分后的目标。拨测 switch-uptime 在切任务前要求目标 DataLink 和 AccessVMRecord 均存在。
+所有升级写入口只允许单租户；storage-status 与其底层存储检查函数同样限定单租户。prepare/routes 未匹配到对象返回失败，不作为成功批次。status --from-report 使用实际 target_data_ids，适用于拨测拆分后的目标。拨测 switch-uptime 在切任务前要求目标 DataLink 和 AccessVMRecord 均存在。
 
 插件 verify --from-migration 仅检查迁移报告目标表；未提供迁移报告时只检查已接 VM 的插件表，保留的旧分表不计入新链路验收。APM Trace 使用原 ES，不依赖默认 VM；共享 Trace 来源同样适用，升级保留已有链路 JSON 配置字段。
 
