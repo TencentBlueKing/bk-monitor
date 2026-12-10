@@ -87,7 +87,7 @@ def test_entrypoint_requests_mcp_tokens_only_for_aidev_backend(monkeypatch, back
     monkeypatch.setattr(custom_config_manager, "_create_access_token_open", create_token)
     interface = aidev_interface.AIDevInterface.__new__(aidev_interface.AIDevInterface)
     interface.api_client = agent_client
-    interface.retrieve_chat_session = Mock(return_value={"data": {}})
+    interface.retrieve_owned_chat_session = Mock(return_value={"data": {}})
     captured = []
 
     def capture(config_manager):

@@ -241,26 +241,25 @@ def test_public_tools_redact_credentials_before_stream_and_storage():
 
 
 def test_history_preparation_binds_the_saved_user_message(storage):
+    from rest_framework.exceptions import NotFound
+
     interface = SimpleNamespace(
         api_client=SimpleNamespace(api=storage),
-        retrieve_chat_session=Mock(return_value={"result": True, "data": {"username": "alice"}}),
-        get_chat_session_contents=Mock(
-            return_value={
-                "result": True,
-                "data": [
-                    {"id": 10, "role": "user", "message_id": "user-1", "property": {"turn_id": "turn-1"}},
-                ],
-            }
+        retrieve_owned_chat_session=Mock(),
+        iter_chat_session_contents=Mock(
+            return_value=[{"id": 10, "role": "user", "message_id": "user-1", "property": {"turn_id": "turn-1"}}]
         ),
     )
     history, run = prepare_history(interface, "session-a", "alice", "user-1")
     assert history.turn_id == "turn-1"
-    interface.get_chat_session_contents.assert_called_once_with("session-a", username="alice")
+    interface.retrieve_owned_chat_session.assert_called_once_with("session-a", username="alice")
+    interface.iter_chat_session_contents.assert_called_once_with("session-a", username="alice")
     run.close()
     with pytest.raises(ValueError):
-        prepare_history(interface, "session-a", "bob", "user-1")
-    with pytest.raises(ValueError):
         prepare_history(interface, "session-a", "alice", "another-message")
+    interface.retrieve_owned_chat_session.side_effect = NotFound("Unavailable session")
+    with pytest.raises(ValueError):
+        prepare_history(interface, "session-a", "alice", "user-1")
 
 
 def test_history_projection_filters_unsupported_roles_and_preserves_tool_fields():
