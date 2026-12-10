@@ -682,7 +682,8 @@ APM_RESOURCE_FILTER_METRICS_ENABLED_APPS = {}
 APM_RESOURCE_FILTER_LOGS_ENABLED_APPS = {}
 APM_EBPF_ENABLED = False
 APM_TRPC_ENABLED = False
-# {2:["app1", "app2"], 3:["app_name"]}
+# 按业务配置 tRPC Trace 检索预设；应用列表包含 "*" 时表示该业务下全部应用
+# {"2": ["app1", "app2"], "3": ["*"]}
 APM_TRPC_APPS = {}
 APM_BMW_DEPLOY_BIZ_ID = 0
 # 在列表中业务，才会创建虚拟指标， [2]
