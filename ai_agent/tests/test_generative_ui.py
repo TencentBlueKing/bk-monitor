@@ -1,0 +1,658 @@
+import json
+import sys
+import types
+from types import SimpleNamespace
+
+import pytest
+from django.core.cache import cache
+
+from ai_agent.services.agui import ChatRun, public_tool_call, stream_events
+from ai_agent.services.agui_history import AguiSessionHistory
+from ai_agent.services.alert_diagnosis_cards import (
+    CardNormalizationError,
+    normalize_alert_list_data,
+    normalize_event_records_data,
+    normalize_log_records_data,
+    normalize_metric_series_data,
+    project_alert_analysis_result,
+    project_diagnosis_panels,
+)
+from ai_agent.services.generative_ui import (
+    GENERATIVE_UI_EXTRA_KEY,
+    UNAUTHORIZED_PLACEHOLDER,
+    GenerativeFenceStreamFilter,
+    GenerativeUIPublicationStore,
+    TurnEvidenceStore,
+    TurnPublicationCollector,
+    build_card_spec,
+    hydrate_history_records,
+    normalize_bk_biz_id,
+    strip_generative_ui_fences,
+    validate_ui_spec,
+)
+from ai_agent.services.hermes_executor import tool_handler
+from ai_agent.services.tool_presentation import (
+    bound_tool_result_for_model,
+    build_generative_ui_system_prompt,
+    build_generative_ui_tools,
+    format_public_tool_arguments,
+    format_public_tool_result,
+    is_read_only_tool,
+)
+
+
+def _metric_data():
+    data, _ = normalize_metric_series_data(
+        title="CPU Usage",
+        unit="%",
+        dimensions=[{"key": "host", "value": "host-node-01"}],
+        series=[{"key": "cpu_total", "alias": "CPU 总使用率", "datapoints": [[42.5, 1730000000000]]}],
+    )
+    return data
+
+
+def _install_fake_hermes(monkeypatch):
+    class FakeHermesTool:
+        def __init__(self, name, description, parameters, handler):
+            self.name = name
+            self.description = description
+            self.parameters = parameters
+            self.handler = handler
+
+    monkeypatch.setitem(sys.modules, "hermes_core", types.SimpleNamespace(HermesTool=FakeHermesTool))
+
+
+def _fake_api(store, *, drop_extra=False):
+    class FakeApi:
+        def create_chat_session_content(self, json, headers=None):
+            row = dict(json)
+            row["id"] = f"rec-{len(store) + 1}"
+            if drop_extra and isinstance(row.get("property"), dict):
+                prop = dict(row["property"])
+                prop.pop("extra", None)
+                row["property"] = prop
+            store.append(row)
+            return {"result": True, "data": row}
+
+    return FakeApi()
+
+
+def test_013_catalog_validates_alert_whale_and_incident_cards(settings):
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    metric_spec = build_card_spec("metric_series", _metric_data(), block_id="blk-1")
+    assert metric_spec["elements"]["card"]["type"] == "alert.metric_series"
+    validate_ui_spec(metric_spec)
+
+    legacy_spec = build_card_spec("metric_series", _metric_data(), block_id="blk-legacy", prefix="whale")
+    assert legacy_spec["elements"]["card"]["type"] == "whale.MetricSeriesCard"
+    validate_ui_spec(legacy_spec)
+
+    # Top-level props cards from 0.1.3 incident.* family
+    exec_spec = build_card_spec(
+        "incident_execution",
+        props={
+            "tasks": [
+                {
+                    "id": "task-1",
+                    "title": "检查日志异常",
+                    "agentLabel": "日志分析",
+                    "status": "success",
+                    "evaluation": "support",
+                }
+            ]
+        },
+        block_id="inc-exec-1",
+    )
+    assert exec_spec["elements"]["card"]["type"] == "incident.execution"
+    validate_ui_spec(exec_spec)
+
+    val_spec = build_card_spec("incident_value", props={"value": "sample output", "label": "输出"})
+    assert val_spec["elements"]["card"]["type"] == "incident.value"
+
+    stop_spec = build_card_spec("incident_stopped", props={"content": "用户已停止分析"})
+    assert stop_spec["elements"]["card"]["type"] == "incident.stopped"
+
+    text_spec = build_card_spec("common.text", props={"content": "补充说明"})
+    assert text_spec["elements"]["card"]["type"] == "common.text"
+
+    # Raw metric_series missing required result.dimensions must fail strict 0.1.3 schema check
+    with pytest.raises(ValueError, match="dimensions"):
+        build_card_spec(
+            "metric_series",
+            {"result": {"title": "Broken", "series": [{"key": "a", "alias": "a", "datapoints": [[1, 1730000000000]]}]}},
+        )
+
+
+def test_normalize_bk_biz_id_supports_negative_spaces_and_rejects_booleans():
+    assert normalize_bk_biz_id(2) == 2
+    assert normalize_bk_biz_id("-1001") == -1001
+    assert normalize_bk_biz_id(-42) == -42
+    assert normalize_bk_biz_id(True) is None
+    assert normalize_bk_biz_id(False) is None
+    assert normalize_bk_biz_id("") is None
+    assert normalize_bk_biz_id("abc") is None
+
+
+def test_metric_null_gaps_segment_and_alert_recovering_rejected():
+    data, meta = normalize_metric_series_data(
+        title="Latency",
+        unit="ms",
+        series=[
+            {
+                "key": "p99",
+                "datapoints": [
+                    [10, 1730000000],
+                    [None, 1730000060],
+                    [25, 1730000120],
+                ],
+            }
+        ],
+    )
+    assert meta["missing_count"] == 1
+    assert len(data["result"]["series"]) == 2
+    assert "含 1 个缺测点" in data["result"]["title"]
+    assert data["result"]["series"][0]["datapoints"][0][1] == 1730000000000
+
+    with pytest.raises(CardNormalizationError, match="RECOVERING"):
+        normalize_alert_list_data(
+            alerts=[
+                {
+                    "id": "101",
+                    "title": "CPU High",
+                    "severity": "1",
+                    "status": "RECOVERING",
+                    "begin_time": 1730000000,
+                }
+            ]
+        )
+
+    valid_alerts, alert_meta = normalize_alert_list_data(
+        alerts=[
+            {
+                "id": "102",
+                "title": "Disk Full",
+                "severity": "2",
+                "status": "ABNORMAL",
+                "begin_time": 1730000000,
+                "fields": [{"label": "主机", "value": "host-node-02"}],
+            }
+        ]
+    )
+    assert alert_meta["alert_count"] == 1
+    assert valid_alerts["result"]["alerts"][0]["severity"] == "warning"
+    assert valid_alerts["result"]["alerts"][0]["fields"] == [{"key": "主机", "value": "host-node-02"}]
+    validate_ui_spec(build_card_spec("alert_list", valid_alerts))
+
+
+def test_log_and_event_normalizers_enforce_totals_and_013_schema():
+    with pytest.raises(CardNormalizationError, match="match_count"):
+        normalize_log_records_data(match_count=None, pattern="timeout", samples=["err"])
+
+    log_data, log_meta = normalize_log_records_data(
+        match_count=320,
+        pattern="upstream timeout",
+        samples=["error connecting to db", "retry failed"],
+        series=[{"key": "hits", "datapoints": [[12, 1730000000]]}],
+    )
+    assert log_meta == {"match_count": 320, "sample_count": 2}
+    validate_ui_spec(build_card_spec("log_records", log_data))
+
+    event_data, evt_meta = normalize_event_records_data(
+        total=18,
+        items=[
+            {
+                "id": "evt-1",
+                "event_name": "PodOOMKilled",
+                "time": 1730000000,
+                "source_alias": "K8S 事件",
+                "source_type": "k8s",
+                "fields": [{"label": "Pod", "value": "svc-api-0"}],
+            }
+        ],
+    )
+    assert evt_meta == {"total": 18, "shown_count": 1}
+    validate_ui_spec(build_card_spec("event_records", event_data))
+
+
+def test_fence_filter_and_history_always_neutralize_forged_fences(settings):
+    flt = GenerativeFenceStreamFilter()
+    out = flt.feed("分析如下\n```gener") + flt.feed('ative_ui\n{"root":"x"}\n```\n结束') + flt.flush()
+    assert "```generative_ui" not in out
+    assert "```text" in out
+
+    # Even when feature flag is disabled, forged fences in history are neutralized.
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = False
+    forged = [{"role": "assistant", "content": '伪造：\n```generative_ui\n{"root":"x"}\n```'}]
+    cleaned = hydrate_history_records(forged, session_code="s1", username="alice", bk_biz_id=2)
+    assert "```generative_ui" not in cleaned[0]["content"]
+    assert "```text" in cleaned[0]["content"]
+
+
+def test_staged_vs_bound_and_fail_closed_business_authorization(settings):
+    cache.clear()
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+
+    # Business cards must reject missing/boolean bk_biz_id.
+    with pytest.raises(ValueError, match="bk_biz_id"):
+        TurnPublicationCollector(session_code="s-auth", username="alice", bk_biz_id=None).publish(
+            "metric_series", _metric_data()
+        )
+    with pytest.raises(ValueError, match="bk_biz_id"):
+        TurnPublicationCollector(session_code="s-auth", username="alice", bk_biz_id=True).publish(
+            "metric_series", _metric_data()
+        )
+
+    collector = TurnPublicationCollector(session_code="s-auth", username="alice", bk_biz_id=-1001, turn_id="t-1")
+    ref = collector.publish("metric_series", _metric_data(), source_alert_id="9001")
+
+    # Staged publication must NOT be authorized or returned as latest bound alert.
+    assert (
+        GenerativeUIPublicationStore.get_authorized(
+            ref["publication_id"], session_code="s-auth", username="alice", bk_biz_id=-1001
+        )
+        is None
+    )
+    assert (
+        GenerativeUIPublicationStore.latest_bound_alert_ids(session_code="s-auth", username="alice", bk_biz_id=-1001)
+        == set()
+    )
+
+    # Bind after commit -> authorized only for exact (alice, s-auth, -1001).
+    collector.bind(assistant_message_id="msg-1")
+    assert (
+        GenerativeUIPublicationStore.get_authorized(
+            ref["publication_id"], session_code="s-auth", username="alice", bk_biz_id=-1001
+        )
+        is not None
+    )
+    assert GenerativeUIPublicationStore.latest_bound_alert_ids(
+        session_code="s-auth", username="alice", bk_biz_id=-1001
+    ) == {"9001"}
+
+    # Missing/wrong biz or wrong user fails closed and scrubs extra without leaking title.
+    records = [
+        {
+            "role": "assistant",
+            "content": "",
+            "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: collector.refs}},
+        }
+    ]
+    denied = hydrate_history_records(records, session_code="s-auth", username="alice", bk_biz_id=999)
+    assert denied[0]["content"] == UNAUTHORIZED_PLACEHOLDER
+    assert GENERATIVE_UI_EXTRA_KEY not in ((denied[0].get("property") or {}).get("extra") or {})
+
+    allowed = hydrate_history_records(records, session_code="s-auth", username="alice", bk_biz_id=-1001)
+    assert "```generative_ui" in allowed[0]["content"]
+    assert '"type":"alert.metric_series"' in allowed[0]["content"]
+
+
+def test_stream_events_suppresses_cards_when_aidev_drops_extra(settings):
+    cache.clear()
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    store = []
+    history = AguiSessionHistory(_fake_api(store, drop_extra=True), "s-drop", username="alice", turn_id="t-drop")
+    run = ChatRun("s-drop", "alice")
+    collector = TurnPublicationCollector(session_code="s-drop", username="alice", bk_biz_id=2, turn_id="t-drop")
+    ref = collector.publish("metric_series", _metric_data())
+
+    chunks = [
+        'data: {"event": "text", "content": "指标见下"}\n\n',
+        'data: {"event": "done", "content": "指标见下"}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    errors = []
+    events = [
+        json.loads(frame[6:])
+        for frame in stream_events(
+            "s-drop", iter(chunks), history, run, errors.append, generative_ui_collector=collector
+        )
+    ]
+
+    assert history.failed is True
+    assert any(ev["type"] == "RUN_ERROR" for ev in events)
+    assert not any(ev["type"] == "RUN_FINISHED" for ev in events)
+    assert not any("```generative_ui" in str(ev.get("delta", "")) for ev in events)
+    # Staged publication remained unbound because AIDEV dropped extra!
+    assert (
+        GenerativeUIPublicationStore.get_authorized(
+            ref["publication_id"], session_code="s-drop", username="alice", bk_biz_id=2
+        )
+        is None
+    )
+
+
+def test_stream_events_binds_and_emits_on_clean_commit_and_whitelists_tool_args(settings):
+    cache.clear()
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+
+    args_str = format_public_tool_arguments(
+        "publish_metric_series_card",
+        {
+            "title": "CPU",
+            "result_ref": "ev-1",
+            "series": [{"key": "a", "datapoints": [[99, 1730000000000]]}],
+        },
+    )
+    parsed_args = json.loads(args_str)
+    assert parsed_args["result_ref"] == "ev-1"
+    assert parsed_args["series_count"] == 1
+    assert "series" not in parsed_args
+
+    call = SimpleNamespace(
+        id="c1",
+        name="publish_metric_series_card",
+        arguments={"title": "CPU", "series": [{"datapoints": [[1, 1730000000000]]}]},
+        result=json.dumps(
+            {
+                "__generative_ui_publication__": True,
+                "status": "staged",
+                "title": "CPU",
+                "components": ["alert.metric_series"],
+            }
+        ),
+        elapsed_ms=15,
+    )
+    pub_call = public_tool_call(call, "end")
+    assert pub_call["display_name"] == "发布指标趋势卡片"
+    assert "datapoints" not in pub_call["arguments"]
+
+    store = []
+    history = AguiSessionHistory(_fake_api(store), "s-ok", username="alice", turn_id="t-ok")
+    run = ChatRun("s-ok", "alice")
+    collector = TurnPublicationCollector(session_code="s-ok", username="alice", bk_biz_id=2, turn_id="t-ok")
+    collector.publish("metric_series", _metric_data())
+
+    chunks = [
+        'data: {"event": "text", "content": "请看趋势："}\n\n',
+        'data: {"event": "done", "content": "请看趋势："}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    events = [
+        json.loads(frame[6:])
+        for frame in stream_events(
+            "s-ok", iter(chunks), history, run, lambda e: None, generative_ui_collector=collector
+        )
+    ]
+    assert events[-1]["type"] == "RUN_FINISHED"
+    content_deltas = "".join(ev.get("delta", "") for ev in events if ev["type"] == "TEXT_MESSAGE_CONTENT")
+    assert "```generative_ui" in content_deltas
+    # AIDEV stores prose + publication IDs only; refresh hydrates identical card.
+    assert "```generative_ui" not in store[0]["content"]
+    replayed = hydrate_history_records(store, session_code="s-ok", username="alice", bk_biz_id=2)
+    assert "```generative_ui" in replayed[0]["content"]
+    assert strip_generative_ui_fences(replayed[0]["content"]) == "请看趋势："
+
+
+def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(settings, monkeypatch):
+    cache.clear()
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+
+    evidence = TurnEvidenceStore(session_code="s-tools", username="alice", bk_biz_id=2, turn_id="t-1")
+    ref_metric = evidence.record(
+        "query_metrics",
+        {
+            "title": "QPS",
+            "unit": "req/s",
+            "series": [{"key": "api_qps", "alias": "API QPS", "datapoints": [[120, 1730000000]]}],
+        },
+    )
+    collector = TurnPublicationCollector(
+        session_code="s-tools",
+        username="alice",
+        bk_biz_id=2,
+        turn_id="t-1",
+        evidence_store=evidence,
+    )
+    tools = {t.name: t for t in build_generative_ui_tools(collector)}
+    assert len(tools) == 6
+
+    # 1. Metric card via verified result_ref + idempotent dedup
+    r1 = json.loads(tools["publish_metric_series_card"].handler(result_ref=ref_metric))
+    r2 = json.loads(tools["publish_metric_series_card"].handler(result_ref=ref_metric))
+    assert r1["status"] == "staged"
+    assert r1["publication_ids"] == r2["publication_ids"]
+    assert len(collector.refs) == 1
+
+    # 2. Conclusion card referencing valid vs invalid evidence_ref
+    bad_conc = json.loads(
+        tools["publish_alert_conclusion_card"].handler(assessment="测试判断", evidence_refs=["ev-999"])
+    )
+    assert bad_conc["error"] == "validation_error"
+    good_conc = json.loads(
+        tools["publish_alert_conclusion_card"].handler(
+            assessment="上游超时导致错误率升高，根因待进一步确认。",
+            suggestions=["核查下游超时配置"],
+            evidence_refs=[ref_metric],
+        )
+    )
+    assert good_conc["status"] == "staged"
+
+    # 3. Sensitive token redaction in log_records
+    log_res = json.loads(
+        tools["publish_log_records_card"].handler(
+            match_count=42,
+            pattern="auth failed",
+            samples=["Authorization: Bearer secret-xyz-123"],
+        )
+    )
+    assert log_res["status"] == "staged"
+    assert "secret-xyz-123" not in collector.fences[-1]
+
+    # 4. Deterministic projection for publish_alert_diagnosis
+    projected = project_diagnosis_panels(
+        {
+            "incident_diagnosis": {
+                "sub_panels": {
+                    "summary": {"status": "finished", "content": {"reason": "下游存储超时", "impact": "错误率上升"}},
+                    "anomaly_analysis": {
+                        "status": "finished",
+                        "content": {
+                            "dimension_drill_result": [
+                                {"dimensions": {"service": "api"}, "score": 0.9, "alert_ids": [1, 2]}
+                            ]
+                        },
+                    },
+                    "trace_analysis": {"status": "running", "content": None},
+                }
+            }
+        },
+        components=["report"],
+        alert_id="12345",
+        incident_id="99",
+    )
+    assert projected["status"] == "ready"
+    assert [c["card_type"] for c in projected["cards"]] == ["alert_conclusion", "alert_dimension"]
+    assert "trace_analysis" in projected["running_panels"]
+
+    # 5. Dynamic system prompt reflects mounted tools
+    prompt = build_generative_ui_system_prompt(list(tools.keys()))
+    assert "publish_alert_diagnosis" in prompt
+    assert "publish_metric_series_card" in prompt
+    assert "```generative_ui" in prompt
+    assert build_generative_ui_system_prompt(set()) == ""
+
+    # 6. Tool result receipt sanitization
+    receipt_json, is_err = format_public_tool_result("publish_metric_series_card", r1)
+    assert is_err is False
+    assert json.loads(receipt_json)["card_count"] == 1
+
+
+def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards(settings):
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    sample_response = {
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": "10086"},
+        "status": "succeeded",
+        "is_mock": True,
+        "source": {"type": "mock", "scenario": "full"},
+        "analysis": {
+            "alert_summary": {
+                "alert_cause_reason": "下游存储响应超时触发错误激增",
+                "alert_impact_severity": "影响核心查询链路错误率上升",
+            },
+            "handling_suggestions": "1. 排查高基数查询\n2. 扩容存储节点",
+            "trace_summary": "主调 Span 超时集中",
+            "logs_summary": "错误日志集中在连接池耗尽",
+            "events_summary": "期间发生 1 次容器重启事件",
+            "tool_call_results": {
+                "alerts_analysis": {
+                    "dimension_drill": [
+                        {
+                            "bound_dimension_id": "d-1",
+                            "dimensions": {"service": "query-api"},
+                            "score": 92.5,
+                            "alert_ids": ["10086", "10087"],
+                        }
+                    ]
+                },
+                "trace_analysis": {
+                    "trace_messages_analysis": [
+                        {
+                            "app_name": "demo-app",
+                            "service_name": "query-api",
+                            "span_name": "QueryRange",
+                            "trace_id": "tr-001",
+                            "demo_log": "deadline exceeded",
+                            "log_count": 5,
+                        }
+                    ]
+                },
+                "logs_analysis": {
+                    "logs_from_alerts": [
+                        {
+                            "pattern": "connection pool exhausted",
+                            "demo_log": "timeout after 5000ms",
+                            "log_count": 12,
+                        }
+                    ]
+                },
+                "events_analysis": {
+                    "k8s_events": [
+                        {
+                            "id": "ev-k8s-1",
+                            "title": "OOMKilled",
+                            "event_name": "OOMKilled",
+                            "reason": "memory limit",
+                            "time": "2026-12-09 10:00:00",
+                        }
+                    ]
+                },
+            },
+        },
+    }
+
+    projected = project_alert_analysis_result(sample_response, components=["report"], alert_id="10086")
+    assert projected["status"] == "ready"
+    assert projected["is_mock"] is True
+    assert [c["card_type"] for c in projected["cards"]] == [
+        "alert_conclusion",
+        "alert_dimension",
+        "alert_trace",
+        "alert_log",
+        "alert_event",
+    ]
+    for card in projected["cards"]:
+        spec = build_card_spec(card["card_type"], card["data"], block_id=f"blk-{card['card_type']}")
+        validate_ui_spec(spec)
+
+    running = project_alert_analysis_result({"status": "running"}, components=["report"], alert_id="10086")
+    assert running["status"] == "running"
+    not_found = project_alert_analysis_result({"status": "not_found"}, components=["report"], alert_id="10086")
+    assert not_found["status"] == "no_precomputed_analysis"
+
+
+def test_bounded_tool_truncation_dedup_timeout_and_chunked_card_streaming(settings):
+    cache.clear()
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    settings.AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = 0.0
+    settings.AI_AGENT_TOOL_TIMEOUT_SECONDS = 1.0
+
+    # 1. Structured JSON truncation preserves valid JSON + original_count + result_ref
+    big_alerts = [{"id": str(i), "title": f"alert-title-{i}" * 4} for i in range(120)]
+    bounded = bound_tool_result_for_model({"total": 500, "alerts": big_alerts}, limit=600, result_ref="ev-1")
+    assert bounded["truncated"] is True
+    assert bounded["total"] == 500
+    assert bounded["original_count"] == 120
+    assert 0 < bounded["returned"] < 120
+    assert bounded["result_ref"] == "ev-1"
+    assert len(json.dumps(bounded, ensure_ascii=False, separators=(",", ":"))) <= 600
+
+    # 2. Same-turn read-only dedup cache + full raw data preserved in TurnEvidenceStore
+    assert is_read_only_tool("query_metrics") is True
+    assert is_read_only_tool("publish_metric_series_card") is False
+    call_count = {"n": 0}
+
+    class FakeTool:
+        name = "query_alerts"
+        coroutine = None
+        func = True
+
+        def invoke(self, arguments):
+            call_count["n"] += 1
+            return {"total": 2, "alerts": [{"id": "1"}, {"id": "2"}], "query": arguments.get("q")}
+
+    evidence = TurnEvidenceStore(session_code="s-opt", username="alice", bk_biz_id=2, turn_id="t-opt")
+    dedup_cache = {}
+    handler = tool_handler(FakeTool(), tool_name="query_alerts", evidence_store=evidence, dedup_cache=dedup_cache)
+    first = handler(q="cpu")
+    second = handler(q="cpu")
+    assert call_count["n"] == 1
+    assert first == second
+    assert evidence.get(first["result_ref"])["data"]["total"] == 2
+
+    # 3. Per-tool timeout returns structured error instead of raising
+    class SlowTool:
+        name = "slow_query"
+        coroutine = None
+        func = True
+
+        def invoke(self, arguments):
+            import time
+
+            time.sleep(1.3)
+            return {"ok": True}
+
+    slow_handler = tool_handler(SlowTool(), tool_name="slow_query", evidence_store=evidence, dedup_cache={})
+    timed_out = slow_handler(q="slow")
+    assert timed_out["error"] == "timeout"
+    assert timed_out["isError"] is True
+
+    # 4. Multi-card streaming emits one TEXT_MESSAGE_CONTENT chunk per card fence
+    store = []
+    history = AguiSessionHistory(_fake_api(store), "s-chunk", username="alice", turn_id="t-chunk")
+    run = ChatRun("s-chunk", "alice")
+    collector = TurnPublicationCollector(session_code="s-chunk", username="alice", bk_biz_id=2, turn_id="t-chunk")
+    collector.publish("metric_series", _metric_data())
+    alert_list_data, _ = normalize_alert_list_data(
+        alerts=[
+            {
+                "id": "201",
+                "title": "Latency Spike",
+                "severity": "fatal",
+                "status": "abnormal",
+                "begin_time": 1730000000,
+            }
+        ]
+    )
+    collector.publish("alert_list", alert_list_data)
+    chunks = [
+        'data: {"event": "text", "content": "汇总如下："}\n\n',
+        'data: {"event": "done", "content": "汇总如下："}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    events = [
+        json.loads(frame[6:])
+        for frame in stream_events(
+            "s-chunk", iter(chunks), history, run, lambda e: None, generative_ui_collector=collector
+        )
+    ]
+    card_events = [
+        ev for ev in events if ev["type"] == "TEXT_MESSAGE_CONTENT" and "```generative_ui" in str(ev.get("delta", ""))
+    ]
+    assert len(card_events) == 2
