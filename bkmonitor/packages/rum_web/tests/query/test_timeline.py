@@ -401,11 +401,14 @@ class TestTimelineBuilder:
         mocker.patch.object(
             handler.query.raw_query, "query_list", side_effect=lambda **kwargs: snapshots[: kwargs["limit"]]
         )
+        mocker.patch.object(handler.query, "query_summary", return_value={})
         detail = handler.record_detail("view-1")
         timeline = build_timeline(snapshots)
 
         assert detail["span_id"] == snapshots[0]["span_id"]
-        assert detail["origin_data"] is snapshots[0]
+        assert detail["origin_data"]["attributes"]["view.id"] == "view-1"
+        assert detail["origin_data"]["attributes"]["view.loading_time"] == 820
+        assert "span_type" not in detail["origin_data"]["attributes"]
         assert timeline["tree"] == [{"span_id": "start-span"}]
         (node,) = timeline["records"]
         assert node["origin_data"]["span_name"] == first["span_name"]

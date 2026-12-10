@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import bisect
 import copy
 import re
+from collections.abc import Mapping
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 from uuid import UUID
@@ -32,7 +33,9 @@ from core.drf_resource import resource
 from rum_web.constants import RUM_SEARCH_PAGE_GROUPS, RumQueryMode
 from rum_web.handlers.builder.span import BUILDERS, build as build_span_detail
 from rum_web.handlers.builder.span.base import SpanBuilder
+from rum_web.handlers.builder.span.session import SessionSpanBuilder
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
+from rum_web.handlers.query.fallback import BaseFallbackRumQuery
 from rum_web.handlers.query.session import SessionQuery
 from semconv.constants import FieldDisplayType, FieldUnit
 from semconv.rum.constants import RumSpanType
@@ -648,17 +651,60 @@ class BaseRumLevelHandler:
             "resident_fields": list(self.RESIDENT_FIELDS),
         }
 
+    ORIGIN_NESTED_PREFIXES: tuple[str, ...] = ("attributes", "resource")
+
     def record_detail(
         self,
         record_id: str,
         extra_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """共用原始记录定位、关联查询与详情构建。"""
+        """共用原始记录定位、关联查询与详情构建；非 Span 层级按当前 SPEC 输出 origin_data。"""
         span: dict[str, Any] = self.query.query_detail(record_id)
         if not span:
             raise ValidationError(_("{} = {} 记录不存在").format(self.query.RECORD_ID_FIELD, record_id))
+        if isinstance(self.query, BaseFallbackRumQuery):
+            return self._build_level_detail(self.query, record_id, span)
         related_spans: list[dict[str, Any]] = self._query_related_spans(span)
         return build_span_detail(span, related_spans, summary=self._query_session_summary(span))
+
+    def _build_level_detail(self, query: BaseFallbackRumQuery, record_id: str, span: dict[str, Any]) -> dict[str, Any]:
+        """构建 Session / View 层级详情，origin_data 严格按当前层级 SPEC 语义输出。"""
+        builder: type[SpanBuilder] = BUILDERS[self.MODE]
+        related_spans: list[dict[str, Any]] = self._query_related_spans(span, builder)
+        summary: dict[str, Any] = query.query_summary(record_id)
+        flatten_data: dict[str, Any] = (
+            SessionSpanBuilder._prepare_flatten_data(span, related_spans, summary=summary)
+            if builder is SessionSpanBuilder
+            else builder._prepare_flatten_data(span, related_spans)
+        )
+        detail: dict[str, Any] = builder._render(span, flatten_data)
+        detail["origin_data"] = self._build_level_origin_data(flatten_data, summary)
+        return detail
+
+    @classmethod
+    def _build_level_origin_data(
+        cls,
+        flatten_data: Mapping[str, Any],
+        summary: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """按当前层级 SPEC（排除虚拟字段）组装嵌套 origin_data。"""
+        summary_data: Mapping[str, Any] = summary or {}
+        origin: dict[str, Any] = {}
+        for field in cls.SPEC.fields():
+            if "virtual" in field.extra_config:
+                continue
+            name: str = field.get_full_field_name()
+            value: Any = flatten_data.get(name)
+            if value is None or value == "":
+                fallback_value: Any = summary_data.get(name)
+                if fallback_value is not None:
+                    value = fallback_value
+            prefix, sep, rest = name.partition(".")
+            if sep and prefix in cls.ORIGIN_NESTED_PREFIXES:
+                origin.setdefault(prefix, {})[rest] = value
+            else:
+                origin[name] = value
+        return origin
 
     RELATED_SPAN_LIMIT = 1000
 

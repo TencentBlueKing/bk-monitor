@@ -89,10 +89,12 @@ class SessionSpanBuilder(SpanBuilder):
         start_time: int | float | None
         end_time: int | float | None
         start_time, end_time = session_time_range(sessions)
-        summary_end = get_safe_number(summary_data.get("end_time"), None)
+        summary_start: int | float | None = get_safe_number(summary_data.get("start_time"), None)
+        summary_end: int | float | None = get_safe_number(summary_data.get("end_time"), None)
         observed: list[dict[str, Any]] = [
             flat,
             *related,
+            *([{"start_time": summary_start}] if summary_start is not None else []),
             *([{"end_time": summary_end}] if summary_end is not None else []),
         ]
         lifecycle: Lifecycle = resolve_lifecycle(observed, start_time, end_time)
@@ -118,6 +120,8 @@ class SessionSpanBuilder(SpanBuilder):
                 "attributes.span_type": RumSpanType.SESSION.value,
                 "start_time": start_time,
                 "end_time": end_time,
+                "close_reason": "normal" if end_time is not None else None,
+                "close_time": end_time,
                 "duration": lifecycle.duration,
                 "is_active": lifecycle.is_active,
                 "enter_url_template": enter_url_template,

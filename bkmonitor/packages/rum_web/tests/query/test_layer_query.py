@@ -970,14 +970,26 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         "enter_url_template": "/enter",
         "exit_url_template": "/exit",
     }
+    precomputed_view = {
+        "attributes": {"view.id": "business-id", "session.id": "sess-1"},
+        "duration": 4000,
+        "is_active": False,
+        "trace_count": 2,
+        "error_count": 1,
+        "js_error_count": 1,
+        "action_count": 3,
+        "request_count": 4,
+        "request_error_count": 1,
+        "web_vitals.lcp": 1500,
+    }
 
     def execute(queries, start, end, offset, limit):
         config = queries[0].query
         where = q_to_dict(config.where)
-        if mode == "session" and precomputed and config.table_name == "bk_rum.test.session":
+        if precomputed and config.table_name == f"bk_rum.test.{mode}":
             assert (start, end, offset, limit) == (None, None, 0, 1)
-            assert where == {"attributes.session.id__eq": ["business-id"]}
-            return [precomputed_session]
+            assert where == {f"attributes.{mode}.id__eq": ["business-id"]}
+            return [precomputed_session if mode == "session" else precomputed_view]
         assert config.table_name == "bk_rum.test.span"
         assert f"attributes.{mode}.phase" not in json.dumps(where)
         assert (start, end, offset) == (None, None, 0)
@@ -995,9 +1007,35 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
     ):
         business_detail = business_handler.record_detail("business-id")
         span_detail = span_handler.record_detail(span_id)
-    assert business_detail == span_detail
-    assert business_detail["origin_data"] == canonical
+    assert business_detail["span_id"] == span_detail["span_id"]
+    assert business_detail["overview"] == span_detail["overview"]
+    assert business_detail["sections"] == span_detail["sections"]
+    assert span_detail["origin_data"] == canonical
+
+    expected_spec_fields = {
+        field.get_full_field_name() for field in business_handler.SPEC.fields() if "virtual" not in field.extra_config
+    }
+    origin = business_detail["origin_data"]
+    assert set(origin["attributes"]) == {
+        name.removeprefix("attributes.") for name in expected_spec_fields if name.startswith("attributes.")
+    }
+    assert set(origin["resource"]) == {
+        name.removeprefix("resource.") for name in expected_spec_fields if name.startswith("resource.")
+    }
+    assert {key for key in origin if key not in ("attributes", "resource")} == {
+        name for name in expected_spec_fields if not name.startswith(("attributes.", "resource."))
+    }
+    assert origin["app_name"] == "test"
+    assert origin["attributes"][f"{mode}.id"] == "business-id"
+    assert origin["start_time"] == 1000
+    assert origin["duration"] == 4000
+    assert origin["is_active"] is False
+    assert origin["close_reason"] == "normal"
+    assert origin["close_time"] == 5000
     if mode == "session":
+        assert origin["attributes"]["user.id"] == "alice"
+        assert origin["enter_url_template"] == "/enter"
+        assert origin["exit_url_template"] == "/exit"
         expected_counts = (
             {
                 "view_count": 2,
@@ -1040,48 +1078,75 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         assert items["enter_url_template"] == "/enter"
         assert items["exit_url_template"] == "/exit"
         assert (items["start_time"], items["end_time"], items["attributes.user.id"]) == (1000, 5000, "alice")
+    elif precomputed:
+        assert origin["trace_count"] == 2
+        assert origin["web_vitals.lcp"] == 1500
 
 
-def test_session_detail_falls_back_when_session_span_missing(mocker):
+@pytest.mark.parametrize("mode", ["session", "view"])
+def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
     mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=1788451625)
     fallback_span: dict = {
-        "span_id": "res-1",
-        "span_name": "GET /api/demo",
+        "span_id": "err-1",
+        "span_name": "TypeError",
         "app_name": "test",
         "start_time": 1788451564000000,
         "end_time": 1788451564200000,
         "attributes": {
-            "span_type": "resource",
-            "resource.type": "xhr",
+            "span_type": "error",
+            "error.message": "boom",
             "session.id": "sess-fallback",
+            "view.id": "view-fallback",
+            "view.url_template": "/demo",
+            "timing.start_time": 0,
+            "timing.fetch_start": 10,
+            "timing.dom_complete": 120,
         },
+        "resource": {"service.name": "web-app", "user_agent.name": "Chrome"},
     }
-    related_views: list[dict] = [
-        {
-            "span_id": "v1",
-            "start_time": 1788451565000000,
-            "end_time": 1788451566000000,
-            "attributes": {
-                "span_type": "view",
-                "session.id": "sess-fallback",
-                "view.id": "v-enter",
-                "view.url_template": "/enter",
-                "user.id": "tester",
+    related_spans: list[dict] = (
+        [
+            {
+                "span_id": "v1",
+                "start_time": 1788451565000000,
+                "end_time": 1788451566000000,
+                "attributes": {
+                    "span_type": "view",
+                    "session.id": "sess-fallback",
+                    "view.id": "v-enter",
+                    "view.url_template": "/enter",
+                    "user.id": "tester",
+                },
             },
-        },
-        {
-            "span_id": "v2",
-            "start_time": 1788451567000000,
-            "end_time": 1788451568000000,
-            "attributes": {
-                "span_type": "view",
-                "session.id": "sess-fallback",
-                "view.id": "v-exit",
-                "view.url_template": "/exit",
+            {
+                "span_id": "v2",
+                "start_time": 1788451567000000,
+                "end_time": 1788451568000000,
+                "attributes": {
+                    "span_type": "view",
+                    "session.id": "sess-fallback",
+                    "view.id": "v-exit",
+                    "view.url_template": "/exit",
+                },
             },
-        },
-    ]
-    handler = RumLevelHandlerFactory.create("session", [target()])
+        ]
+        if mode == "session"
+        else [
+            {
+                "span_id": "vital-1",
+                "start_time": 1788451565300000,
+                "end_time": 1788451565500000,
+                "attributes": {
+                    "span_type": "vital",
+                    "view.id": "view-fallback",
+                    "vital.metric": "LCP",
+                    "vital.value": 1200,
+                },
+            }
+        ]
+    )
+    record_id: str = "sess-fallback" if mode == "session" else "view-fallback"
+    handler = RumLevelHandlerFactory.create(mode, [target()])
     detail_queries: list[tuple[dict, list[str]]] = []
 
     def execute_list(queries, start, end, offset, limit):
@@ -1092,43 +1157,85 @@ def test_session_detail_falls_back_when_session_span_missing(mocker):
             if "attributes.span_type__eq" in where:
                 return []
             return [fallback_span]
-        assert where["attributes.session.id__eq"] == ["sess-fallback"]
-        return related_views
+        assert where[f"attributes.{mode}.id__eq"] == [record_id]
+        return related_spans
 
     def execute_stat(queries, start, end, field, method, group_by, interval):
+        if field == "start_time" and method == "min":
+            return [{f"attributes.{mode}.id": record_id, "_result_": 1788451564000000}]
         if field == "end_time" and method == "max":
-            return [{"attributes.session.id": "sess-fallback", "_result_": 1788451570000000}]
+            return [{f"attributes.{mode}.id": record_id, "_result_": 1788451570000000}]
+        if field == "links.trace_id" and method == "count":
+            return [{f"attributes.{mode}.id": record_id, "_result_": 3}]
         return []
 
     with (
         patch.object(BaseQuery, "_query_list", side_effect=execute_list),
         patch.object(BaseQuery, "_query_statistic_group", side_effect=execute_stat),
     ):
-        detail = handler.record_detail("sess-fallback")
+        detail = handler.record_detail(record_id)
 
     assert [where for where, _ in detail_queries] == [
-        {"attributes.session.id__eq": ["sess-fallback"], "attributes.span_type__eq": ["session"]},
-        {"attributes.session.id__eq": ["sess-fallback"]},
+        {f"attributes.{mode}.id__eq": [record_id], "attributes.span_type__eq": [mode]},
+        {f"attributes.{mode}.id__eq": [record_id]},
     ]
     assert detail_queries[1][1] == ["start_time"]
-    assert detail["origin_data"] == fallback_span
-    assert detail["overview"]["title"] == "session"
+    assert detail["overview"]["title"] == mode
+
+    # origin_data 严格按当前层级 SPEC（无虚拟字段、无 error/timing/span_type 等无关字段泄漏）
+    origin = detail["origin_data"]
+    expected_spec_fields = {
+        field.get_full_field_name() for field in handler.SPEC.fields() if "virtual" not in field.extra_config
+    }
+    assert set(origin["attributes"]) == {
+        name.removeprefix("attributes.") for name in expected_spec_fields if name.startswith("attributes.")
+    }
+    assert set(origin["resource"]) == {
+        name.removeprefix("resource.") for name in expected_spec_fields if name.startswith("resource.")
+    }
+    assert {key for key in origin if key not in ("attributes", "resource")} == {
+        name for name in expected_spec_fields if not name.startswith(("attributes.", "resource."))
+    }
+    assert "error.message" not in origin["attributes"]
+    assert "span_type" not in origin["attributes"]
+    assert "span_id" not in origin
+    assert origin["resource"]["service.name"] == "web-app"
+    assert origin["trace_count"] == 3
+
     items = {item["field_name"]: item["value"] for item in detail["overview"]["items"]}
-    assert items["display.span_type"] == "Session"
-    assert items["enter_url_template"] == "/enter"
-    assert items["exit_url_template"] == "/exit"
-    assert items["attributes.user.id"] == "tester"
-    assert items["start_time"] is None
-    assert items["end_time"] is None
-    key_info = next(section["data"] for section in detail["sections"] if section["key"] == "key_info")
-    assert key_info["duration"] == {"duration": 6000000, "is_active": True}
-    assert key_info["counts"]["view_count"] == 2
+    if mode == "session":
+        assert items["display.span_type"] == "Session"
+        assert items["enter_url_template"] == "/enter"
+        assert items["exit_url_template"] == "/exit"
+        assert items["attributes.user.id"] == "tester"
+        assert items["start_time"] is None
+        assert items["end_time"] is None
+        assert origin["start_time"] == 1788451564000000
+        assert origin["duration"] == 6000000
+        assert origin["is_active"] is True
+        assert origin["view_count"] == 2
+        assert origin["attributes"]["user.id"] == "tester"
+        assert origin["attributes"]["session.id"] == "sess-fallback"
+        key_info = next(section["data"] for section in detail["sections"] if section["key"] == "key_info")
+        assert key_info["duration"] == {"duration": 6000000, "is_active": True}
+        assert key_info["counts"]["view_count"] == 2
+    else:
+        assert items["display.span_type"] == "View"
+        assert origin["attributes"]["view.id"] == "view-fallback"
+        assert origin["attributes"]["view.url_template"] == "/demo"
+        assert origin["web_vitals.lcp"] == 1200
+        assert origin["duration"] == 1500000
+        assert origin["is_active"] is True
+        web_vitals = next(section["data"] for section in detail["sections"] if section["key"] == "web_vitals")
+        assert web_vitals["lcp"]["attributes.vital.value"] == 1200
+        assert not any(section["key"] == "loading_timing" for section in detail["sections"])
 
 
-def test_session_detail_raises_when_no_span_exists():
+@pytest.mark.parametrize("mode", ["session", "view"])
+def test_business_detail_raises_when_no_span_exists(mode):
     from rest_framework.exceptions import ValidationError
 
-    handler = RumLevelHandlerFactory.create("session", [target()])
+    handler = RumLevelHandlerFactory.create(mode, [target()])
     with patch.object(BaseQuery, "_query_list", return_value=[]):
         with pytest.raises(ValidationError):
             handler.record_detail("missing-id")
