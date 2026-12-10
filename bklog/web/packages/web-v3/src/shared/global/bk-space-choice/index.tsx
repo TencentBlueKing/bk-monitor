@@ -27,8 +27,7 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton, Dialog as TDialog, Input as TInput } from 'tdesign-vue-next';
-import { includesValue } from '@/shared/utils/typed-record';
-import { defineComponent, ref, computed, watch, nextTick, onUnmounted } from 'vue';
+import { defineComponent, ref, computed, watch, nextTick, onUnmounted, toRaw, markRaw } from 'vue';
 
 import $http from '@/platform/http/index';
 import useLocale from '@/shared/composables/use-locale';
@@ -44,6 +43,7 @@ import * as authorityMap from '../../lib/authority-map';
 import useListSort, { isExactHiddenMatch, isExactSearchFieldMatch } from '../../composables/use-list-sort';
 import { useUserConfiguration } from '@/shared/composables/use-user-configuration';
 import List from './list';
+import { buildSpaceChoiceRows } from './space-choice-list';
 import { buildSpaceRecoveryLocation, buildSpaceSwitchQuery, omitRouteIndexId } from './space-switch-route';
 
 import './index.scss';
@@ -91,19 +91,10 @@ export default defineComponent({
     const isExternal = computed(() => store.isExternal);
     // 首屏只加载当前空间，全量空间列表由 getAllSpaceList 异步补齐
     const spaceListLoading = computed(() => !store.spaceListLoaded);
-    const demoUid = computed(() => {
-      if (store.demoUid) return store.demoUid;
-      const demoId = String((window as any).DEMO_BIZ_ID ?? '').trim();
-      if (!demoId) return '';
-      const found = mySpaceList.value.find(item =>
-        [`${item.bk_biz_id}`, `${item.space_id}`, `${item.id}`].includes(demoId),
-      );
-      return found?.space_uid ?? '';
-    });
-    const demoSpace = computed(() => mySpaceList.value.find(item => item.space_uid === demoUid.value));
+    const rawSpaceList = computed(() => toRaw(mySpaceList.value));
 
     const menuSearchInput = ref();
-    const bizListRef = ref();
+    const spaceTypeListElement = ref<HTMLUListElement | null>(null);
     const bizBoxWidth = ref(418);
     const selectedIndex = ref(-1); // 当前键盘选中的索引
 
@@ -118,7 +109,7 @@ export default defineComponent({
       if (store.spaceResolveFailed && !props.isExternalAuth) {
         return t('请选择业务');
       }
-      return mySpaceList.value.find(item => item.space_uid === spaceUid.value)?.space_name ?? t('请选择业务');
+      return rawSpaceList.value.find(item => item.space_uid === spaceUid.value)?.space_name ?? t('请选择业务');
     });
     const bizNameIcon = computed(() => {
       return bizName.value?.[0]?.toLocaleUpperCase() ?? '';
@@ -130,20 +121,37 @@ export default defineComponent({
 
     // 是否展示空间类型列表
     const showSpaceTypeIdList = computed(() => !isExternal.value && spaceTypeIdList.value.length > 1);
-    const spaceTypeIdList = computed(() => {
-      const spaceTypeMap: Record<string, 1> = {};
-      for (const item of mySpaceList.value) {
-        spaceTypeMap[item.space_type_id] = 1;
+    // The store replaces this snapshot on load and on item patches. Keep the
+    // O(n) permission pass off the dropdown's render path.
+    const spaceChoices = computed(() => {
+      const typeIds = new Set<string>();
+      const permitted: typeof rawSpaceList.value = [];
+      const demoUid = isExternal.value ? '' : store.demoUid;
+      const demoId = isExternal.value || demoUid ? '' : String((window as any).DEMO_BIZ_ID ?? '').trim();
+      let demo: (typeof permitted)[number] | undefined;
+      for (const item of rawSpaceList.value) {
+        typeIds.add(String(item.space_type_id));
         if (item.space_type_id === 'bkci' && item.space_code) {
-          spaceTypeMap.bcs = 1;
+          typeIds.add('bcs');
+        }
+        if (item.permission?.[authorityMap.VIEW_BUSINESS]) permitted.push(item);
+        if (!demo && (demoUid
+          ? item.space_uid === demoUid
+          : demoId && (item.bk_biz_id === demoId || item.space_id === demoId || String(item.id) === demoId))) {
+          demo = item;
         }
       }
-      return Object.keys(spaceTypeMap).map(key => ({
-        id: key,
-        name: SPACE_TYPE_MAP[key]?.name || t('未知'),
-        styles: (props.theme === 'dark' ? SPACE_TYPE_MAP[key]?.dark : SPACE_TYPE_MAP[key]?.light) || {},
-      }));
+      return { typeIds, permitted: markRaw(permitted), demo };
     });
+    const demoSpace = computed(() => spaceChoices.value.demo);
+    const spaceTypeIdList = computed(() => Array.from(spaceChoices.value.typeIds, key => {
+      const type = SPACE_TYPE_MAP[key as keyof typeof SPACE_TYPE_MAP];
+      return {
+        id: key,
+        name: type?.name || t('未知'),
+        styles: (props.theme === 'dark' ? type?.dark : type?.light) || {},
+      };
+    }));
 
     // 点击下拉框外内容，收起下拉框
     const handleGlobalClick = (e: MouseEvent) => {
@@ -161,13 +169,13 @@ export default defineComponent({
         document.addEventListener('keydown', handleKeyDown);
         selectedIndex.value = -1; // 重置选中索引
         await nextTick();
-        const el = document.querySelector('#space-type-ul');
-        bizBoxWidth.value = Math.max(394, el?.clientWidth ?? 394) + 24;
+        if (!showBizList.value) return;
+        bizBoxWidth.value = Math.max(394, spaceTypeListElement.value?.clientWidth ?? 394) + 24;
+        menuSearchInput.value?.focus();
       } else {
         document.removeEventListener('click', handleGlobalClick);
         document.removeEventListener('keydown', handleKeyDown);
         selectedIndex.value = -1; // 重置选中索引
-        bizListRef.value && (bizListRef.value.scrollTop = 0);
       }
     });
 
@@ -176,29 +184,16 @@ export default defineComponent({
       document.removeEventListener('click', handleGlobalClick);
       document.removeEventListener('keydown', handleKeyDown);
       debounceUpdateRouter.cancel?.();
+      handleBizSearchDebounce.cancel();
     });
 
-    // 先进行类型过滤和权限过滤，得到基础列表
     const baseFilteredList = computed(() => {
-      return mySpaceList.value.filter(item => {
-        // 类型过滤
-        if (searchTypeId.value) {
-          const typeMatch =
-            searchTypeId.value === 'bcs'
-              ? item.space_type_id === 'bkci' && !!item.space_code
-              : item.space_type_id === searchTypeId.value;
-          if (!typeMatch) {
-            return false;
-          }
-        }
-
-        // 权限过滤
-        if (!item.permission?.[authorityMap.VIEW_BUSINESS]) {
-          return false;
-        }
-
-        return true;
-      });
+      const type = searchTypeId.value;
+      const { permitted } = spaceChoices.value;
+      if (!type) return permitted;
+      return markRaw(permitted.filter(item =>
+        type === 'bcs' ? item.space_type_id === 'bkci' && !!item.space_code : item.space_type_id === type,
+      ));
     });
 
     // 文本匹配：space_name, py_text, space_uid。任一字段与搜索词完全相等时置顶。
@@ -212,89 +207,21 @@ export default defineComponent({
       updateSearchText,
     } = useListSort(baseFilteredList.value, matchKeys, hiddenMatchKeys);
 
-    // 监听基础列表变化，更新排序列表
-    watch(
-      baseFilteredList,
-      newList => {
-        updateList(newList);
-      },
-      { immediate: true },
-    );
+    watch(baseFilteredList, updateList);
+    watch(keyword, updateSearchText);
 
-    // 监听搜索关键词变化，更新搜索文本
-    watch(
-      keyword,
-      async newKeyword => {
-        updateSearchText(newKeyword);
-        // 搜索时重置选中索引
-        selectedIndex.value = -1;
-
-        // 搜索时，如果列表滚动位置不在最顶部，则自动滚动到顶部
-        if (bizListRef.value && showBizList.value) {
-          await nextTick();
-          // 找到实际的滚动容器
-          const listContainer = bizListRef.value?.$el || bizListRef.value;
-          if (listContainer) {
-            // 查找 RecycleScroller 的滚动容器
-            const scroller =
-              listContainer.querySelector('.vue-recycle-scroller') || listContainer.querySelector('.list-scroller');
-
-            const scrollElement = scroller || listContainer;
-
-            // 检查滚动位置，如果不在顶部则滚动到顶部
-            if (scrollElement.scrollTop > 0) {
-              scrollElement.scrollTo({
-                top: 0,
-                behavior: 'smooth',
-              });
-            }
-          }
-        }
-      },
-      { immediate: true },
-    );
-
-    const partitionedList = computed(() => {
+    const choiceRows = computed(() => {
       const search = keyword.value.trim();
-      const source = authorizedList.value;
-      const pinned = search
-        ? source.filter(
-            item =>
-              isExactHiddenMatch(item, search, hiddenMatchKeys) || isExactSearchFieldMatch(item, search, matchKeys),
-          )
-        : [];
-      const pinnedSet = new Set(pinned);
-      const rest = pinned.length ? source.filter(item => !pinnedSet.has(item)) : source;
-      const common = commonListIdsLog.value.map(id => rest.find(item => Number(item.id) === id)).filter((item): item is NonNullable<typeof item> => Boolean(item)) || [];
-      const general = rest.filter(item => !includesValue(commonListIdsLog.value, Number(item.id))) || [];
-      return { pinned, common, general };
+      return buildSpaceChoiceRows<typeof rawSpaceList.value[number]>(
+        authorizedList.value,
+        commonListIdsLog.value,
+        search
+          ? item => isExactHiddenMatch(item, search, hiddenMatchKeys) || isExactSearchFieldMatch(item, search, matchKeys)
+          : undefined,
+      );
     });
-
-    const commonList = computed(() => partitionedList.value.common);
-
-    // 初始化业务列表
-    const groupList = computed(() => {
-      const { pinned, common, general } = partitionedList.value;
-
-      if (common.length > 0) {
-        return [
-          ...pinned,
-          {
-            id: '__group_common__',
-            name: '常用的',
-            type: 'group-title',
-          } as any,
-          ...common,
-          ...general,
-        ];
-      }
-      return [...pinned, ...general];
-    });
-
-    // 获取可选择的业务项列表（过滤掉分组标题）
-    const selectableItems = computed(() => {
-      return groupList.value.filter(item => item.type !== 'group-title');
-    });
+    // Keep grouping warm when inputs change, including while the menu is closed.
+    watch(choiceRows, () => { selectedIndex.value = -1; });
 
     // 键盘事件处理
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -305,23 +232,21 @@ export default defineComponent({
 
       // 对于上下键、回车键和ESC键进行处理
       if (['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(e.key)) {
+        const rows = choiceRows.value;
+        const itemCount = spaceListLoading.value ? 0 : rows.itemCount;
         switch (e.key) {
           case 'ArrowDown':
             e.preventDefault();
             e.stopPropagation();
-            if (selectableItems.value.length > 0) {
-              selectedIndex.value =
-                selectedIndex.value < selectableItems.value.length - 1 ? selectedIndex.value + 1 : 0;
-              scrollToSelectedItem();
+            if (itemCount > 0) {
+              selectedIndex.value = selectedIndex.value < itemCount - 1 ? selectedIndex.value + 1 : 0;
             }
             break;
           case 'ArrowUp':
             e.preventDefault();
             e.stopPropagation();
-            if (selectableItems.value.length > 0) {
-              selectedIndex.value =
-                selectedIndex.value > 0 ? selectedIndex.value - 1 : selectableItems.value.length - 1;
-              scrollToSelectedItem();
+            if (itemCount > 0) {
+              selectedIndex.value = selectedIndex.value > 0 ? selectedIndex.value - 1 : itemCount - 1;
             }
             break;
           case 'Enter':
@@ -330,16 +255,16 @@ export default defineComponent({
             e.stopPropagation();
 
             // 如果没有选中项，选择第一项；否则选择当前选中项
-            if (selectableItems.value.length > 0) {
+            if (itemCount > 0) {
               let targetIndex = selectedIndex.value;
 
               // 如果还没有选中项，选择第一项
-              if (targetIndex < 0 || targetIndex >= selectableItems.value.length) {
+              if (targetIndex < 0 || targetIndex >= itemCount) {
                 targetIndex = 0;
                 selectedIndex.value = 0;
               }
 
-              const selectedItem = selectableItems.value[targetIndex];
+              const selectedItem = rows.itemAt(targetIndex);
               if (selectedItem) {
                 handleClickMenuItem(selectedItem);
               }
@@ -357,68 +282,12 @@ export default defineComponent({
       }
     };
 
-    // 滚动到选中的项
-    const scrollToSelectedItem = () => {
-      if (!bizListRef.value || selectedIndex.value < 0) {
-        return;
-      }
-
-      nextTick(() => {
-        // 找到虚拟滚动容器
-        const listContainer = bizListRef.value?.$el || bizListRef.value;
-        if (!listContainer) {
-          return;
-        }
-
-        // 获取所有列表项（排除分组标题）
-        const items = listContainer.querySelectorAll('.list-item');
-        if (items.length === 0) {
-          return;
-        }
-
-        // 找到当前选中的项在 DOM 中的位置
-        const selectedItem = selectableItems.value[selectedIndex.value];
-        if (!selectedItem) {
-          return;
-        }
-
-        // 遍历 DOM 项，找到匹配的项
-        let targetItem: Element | null = null;
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          const itemId =
-            item.getAttribute('data-id') || item.querySelector('[data-space-uid]')?.getAttribute('data-space-uid');
-
-          if (itemId && (itemId === String(selectedItem.id) || itemId === selectedItem.space_uid)) {
-            targetItem = item;
-            break;
-          }
-        }
-
-        // 如果没找到，尝试通过索引查找
-        if (!targetItem && selectedIndex.value < items.length) {
-          targetItem = items[selectedIndex.value];
-        }
-
-        if (targetItem) {
-          // 滚动到目标项
-          targetItem.scrollIntoView({
-            behavior: 'smooth',
-            block: 'nearest',
-          });
-        }
-      });
-    };
-
     // 点击业务名称时触发，切换下拉框显示并聚焦搜索框
     const handleClickBizSelect = () => {
       showBizList.value = !showBizList.value;
       if (showBizList.value && spaceListLoading.value) {
         getAllSpaceList($http, store);
       }
-      setTimeout(() => {
-        menuSearchInput.value?.focus();
-      }, 100);
     };
 
     // 业务搜索防抖处理
@@ -559,8 +428,9 @@ export default defineComponent({
       return (
         props.isExpand && (
           <div
-            style={{ display: showBizList.value ? 'flex' : 'none', zIndex: bizListZIndex.value }}
+            style={{ zIndex: bizListZIndex.value }}
             class='menu-select-list'
+            data-testid='space-selector-panel'
           >
             {/* 搜索框 */}
             <TInput
@@ -575,7 +445,7 @@ export default defineComponent({
             {/* 空间列表 */}
             {showSpaceTypeIdList.value && (
               <ul
-                id='space-type-ul'
+                ref={spaceTypeListElement}
                 class='space-type-list'
               >
                 {spaceTypeIdList.value.map((item: any) => (
@@ -595,25 +465,22 @@ export default defineComponent({
             )}
             {/* 业务列表 */}
             <div
-              ref={bizListRef}
               style={{ width: `${bizBoxWidth.value}px` }}
               class='biz-list'
             >
               <List
                 canSetDefaultSpace={props.canSetDefaultSpace as boolean}
                 checked={spaceUid.value}
-                commonList={commonList.value}
-                list={groupList.value}
+                rows={choiceRows.value}
                 loading={spaceListLoading.value}
                 theme={props.theme as ThemeType}
                 selectedIndex={selectedIndex.value}
-                selectableItems={selectableItems.value}
                 onHandleClickMenuItem={handleClickMenuItem}
                 onHandleClickOutSide={handleClickOutSide}
                 onOpenDialog={openDialog}
               />
             </div>
-            {!isExternal.value && demoUid.value && demoSpace.value && (
+            {!isExternal.value && demoSpace.value?.space_uid && (
               <div class='menu-select-extension'>
                 <div
                   class='menu-select-extension-item'
