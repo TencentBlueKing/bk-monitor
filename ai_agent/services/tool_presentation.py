@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 
 from django.conf import settings
+from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.alert_diagnosis_cards import (
     ALERT_DIAGNOSIS_COMPONENTS,
@@ -23,27 +24,12 @@ from ai_agent.services.generative_ui import (
     GenerativeUIPublicationStore,
     PublicationStorageError,
     TurnPublicationCollector,
+    normalize_bk_biz_id,
 )
 
 TOOL_RESULT_DISPLAY_LIMIT = 16000
 DEFAULT_TOOL_RESULT_MODEL_LIMIT = 24000
 
-_MUTATING_TOOL_PREFIXES = (
-    "publish_",
-    "create_",
-    "update_",
-    "delete_",
-    "destroy_",
-    "operate_",
-    "start_",
-    "retry_",
-    "edit_",
-    "submit_",
-    "trigger_",
-    "send_",
-    "stop_",
-    "feedback_",
-)
 _PRIMARY_LIST_KEYS = (
     "series",
     "alerts",
@@ -121,13 +107,6 @@ def sanitize_value(value):
 
 def tool_display_name(tool_name: str) -> str:
     return TOOL_DISPLAY_NAMES.get(str(tool_name or ""), str(tool_name or ""))
-
-
-def is_read_only_tool(tool_name: str) -> bool:
-    name = str(tool_name or "").strip().lower()
-    if not name:
-        return False
-    return not name.startswith(_MUTATING_TOOL_PREFIXES)
 
 
 def _compact_json_len(value) -> int:
@@ -454,10 +433,19 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
     """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
     from hermes_core import HermesTool
 
+    from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from kernel_api.unified_mcp.permissions import AuthorizationUnavailable, session_permission_state
+    from kernel_api.unified_mcp.registry import get_tool_registry
+
+    user_ctx = capture_user_context()
+
     def handle_alert_diagnosis(alert_id: str | None = None, components: list[str] | None = None) -> str:
         selected, comp_err = _validate_components_arg(components)
         if comp_err:
             return _err("validation_error", comp_err, field_path="components")
+        biz_id = normalize_bk_biz_id(collector.bk_biz_id)
+        if user_ctx is None or user_ctx.username != collector.username or biz_id in (None, 0, -1):
+            return _err("permission_denied", "当前会话缺少已验证的用户或业务空间。")
 
         resolved_alert_id = str(alert_id).strip() if isinstance(alert_id, str) and alert_id.strip() else ""
         if not resolved_alert_id:
@@ -476,12 +464,26 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 )
             resolved_alert_id = next(iter(candidates))
 
-        result = load_and_project_alert_diagnosis(
-            alert_id=resolved_alert_id,
-            bk_biz_id=collector.bk_biz_id,
-            components=selected,
-            username=collector.username,
-        )
+        try:
+            with inprocess_request_scope(user_ctx, biz_id) as request:
+                # Check alert-read permission before reading storage. The loader binds the alert to this business.
+                tool = get_tool_registry().get("get_alert_info")
+                state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                if not state["authorized"]:
+                    extra = {"action_id": state.get("action_id") or tool.iam_action}
+                    if state.get("apply_url"):
+                        extra["apply_url"] = state["apply_url"]
+                    return _err("permission_denied", "当前用户缺少告警查看权限。", extra=extra)
+                result = load_and_project_alert_diagnosis(
+                    alert_id=resolved_alert_id,
+                    bk_biz_id=biz_id,
+                    components=selected,
+                    username=user_ctx.username,
+                )
+        except PermissionDenied:
+            return _err("permission_denied", "当前用户无权查看目标空间或故障的诊断。")
+        except AuthorizationUnavailable:
+            return _err("authorization_unavailable", "权限服务暂时不可用，请稍后重试。")
         status = result.get("status")
         if status != "ready":
             extra = {}

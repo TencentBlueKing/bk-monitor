@@ -159,21 +159,28 @@ def test_real_sdk_tool_roundtrip(
     """回环 HTTP 固定模型响应，实际 SDK 执行工具并完成第二轮请求。"""
     if importlib.util.find_spec("hermes_core") is None:
         pytest.skip("可选 SDK 未安装；私有运行时验收必须执行本项")
+    from hermes_core import HermesTool
     from opentelemetry.trace import SpanKind
 
-    calls, requests = [], []
-    from langchain_core.tools import StructuredTool
+    from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
-    def query(metric: str) -> str:
+    calls, requests = [], []
+
+    def query(metric: str) -> dict:
         """返回当前请求允许的样例指标。"""
         calls.append(metric)
-        return json.dumps({"result": "cpu=25", "api_key": "synthetic-secret-for-redaction"})
+        return bound_tool_result_for_model({"result": "cpu=25", "api_key": "synthetic-secret-for-redaction"})
 
-    async def query_async(metric: str) -> str:
+    async def query_async(metric: str) -> dict:
         """返回当前请求允许的样例指标。"""
         return query(metric)
 
-    tool = StructuredTool.from_function(coroutine=query_async) if async_tool else StructuredTool.from_function(query)
+    tool = HermesTool(
+        name="query",
+        description="Return a synthetic metric sample",
+        parameters={"type": "object", "properties": {"metric": {"type": "string"}}, "required": ["metric"]},
+        handler=query_async if async_tool else query,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -188,6 +195,9 @@ def test_real_sdk_tool_roundtrip(
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "messages" not in payload:
+                self.send_error(404)
+                return
             requests.append(payload)
             has_result = any(row.get("role") == "tool" for row in payload["messages"])
             message = {"role": "assistant", "content": "CPU=25" if has_result else None}
@@ -238,16 +248,14 @@ def test_real_sdk_tool_roundtrip(
             "AI_AGENT_HERMES_LLM_PROVIDER": "synthetic",
             "AI_AGENT_HERMES_HOME": str(tmp_path),
             "AI_AGENT_HERMES_MAX_ITERATIONS": 3,
-            "AI_AGENT_HERMES_HOST_TOOLS_ONLY": False,
             "AI_AGENT_OTEL_ENABLED": tracing,
             "AI_AGENT_OTEL_CAPTURE_CONTENT": tracing,
         }.items():
             monkeypatch.setattr(settings, name, value, raising=False)
         executor.context = [{"role": "user", "content": "查询 CPU"}]
-        executor.interface.api_client.construct_tool = Mock(return_value=tool)
+        executor.extra_tools = [tool]
+        executor.interface.api_client.construct_tool = Mock(side_effect=AssertionError("Only host tools are allowed"))
         executor.config_manager.get_config.return_value = SimpleNamespace(
-            tool_codes=[tool.name],
-            mcp_server_config={},
             role_prompt="先使用工具，再回答。",
             llm_model_name="gpt-4o-mini",
             agent_name="Synthetic Agent",
@@ -288,6 +296,7 @@ def test_real_sdk_tool_roundtrip(
             assert '"event": "error"' not in output and '"type": "RUN_ERROR"' not in output
             assert "synthetic-secret-for-redaction" not in output
         assert calls == ["cpu"]
+        executor.interface.api_client.construct_tool.assert_not_called()
         assert any(
             row.get("role") == "tool" and "cpu=25" in str(row.get("content")) for row in requests[-1]["messages"]
         )
@@ -440,85 +449,3 @@ def test_direct_provider_reasoning_effort_temperature_and_telemetry(monkeypatch)
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "", raising=False)
     hermes_executor.build_telemetry(SimpleNamespace(agent_name="Whale"), "agent-a", "alice")
     assert captured["telemetry_kwargs"]["provider_name"] == "bkaidev"
-
-
-def test_prepare_sanitizes_mcp_config_filters_selected_tools_and_degrades_on_failure(monkeypatch):
-    import sys
-    import types
-
-    from ai_agent.services import hermes_executor
-
-    captured = {}
-
-    class FakeAgentConfig:
-        def __init__(self, **kwargs):
-            captured["agent_config_kwargs"] = kwargs
-
-    class FakeHermesAgent:
-        def __init__(self, config, tools=None, telemetry=None):
-            captured["tools"] = tools
-
-    fake_hermes_core = types.ModuleType("hermes_core")
-    fake_hermes_core.AgentConfig = FakeAgentConfig
-    fake_hermes_core.HermesAgent = FakeHermesAgent
-    fake_hermes_core.HermesTool = lambda **kwargs: SimpleNamespace(**kwargs)
-    fake_hermes_core.TelemetryConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes_core)
-    monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "synthetic-key", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "https://llm.example.com/v1", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "synthetic-model", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "synthetic", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_OTEL_ENABLED", False, raising=False)
-
-    mcp_calls = []
-
-    def fake_make_mcp_tools(server_cfg):
-        mcp_calls.append(server_cfg)
-        if "broken-mcp" in server_cfg:
-            raise ValueError("mcp connection failed")
-        return [
-            SimpleNamespace(name="allowed_tool", description="allowed", args_schema=None, func=lambda: "ok"),
-            SimpleNamespace(name="excluded_tool", description="excluded", args_schema=None, func=lambda: "no"),
-        ]
-
-    import aidev_agent.packages.langchain.tools.base as tools_base
-
-    monkeypatch.setattr(tools_base, "make_mcp_tools", fake_make_mcp_tools)
-
-    interface = SimpleNamespace(app_code="app", app_secret="sec", api_client=Mock())
-    config_manager = Mock()
-    config_manager.get_config.return_value = SimpleNamespace(
-        tool_codes=[],
-        mcp_server_config={
-            "broken-mcp": {"url": "https://broken.example.com/sse", "transport": "sse", "selected_tools": ["x"]},
-            "good-mcp": {
-                "url": "https://good.example.com/sse",
-                "transport": "sse",
-                "selected_tools": ["allowed_tool"],
-            },
-        },
-        knowledgebase_ids=[],
-        knowledge_ids=[],
-        role_prompt="静态人设",
-        llm_model_name="synthetic-model",
-        agent_name="Synthetic",
-    )
-    local_tool = SimpleNamespace(name="publish_alert_diagnosis")
-    executor = HermesChatExecutor(
-        interface,
-        "session-mcp",
-        "agent-mcp",
-        "alice",
-        [{"role": "user", "content": "查告警"}],
-        config_manager,
-        extra_tools=[local_tool],
-        host_tools_only=False,
-    )
-    executor.prepare()
-    # selected_tools was stripped before calling make_mcp_tools
-    assert all("selected_tools" not in next(iter(call.values())) for call in mcp_calls)
-    tool_names = [t.name for t in captured["tools"]]
-    assert "allowed_tool" in tool_names
-    assert "excluded_tool" not in tool_names
-    assert "publish_alert_diagnosis" in tool_names

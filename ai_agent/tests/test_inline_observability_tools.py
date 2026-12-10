@@ -1,6 +1,8 @@
 """Tests for in-process read-only observability tools, strict user IAM, and Hermes host-tools-only isolation."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
+import json
 import sys
 import threading
 import time
@@ -10,14 +12,15 @@ from unittest.mock import Mock
 
 from django.conf import settings
 import pytest
+from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services import observability_tools as obs
 from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
-from ai_agent.services.generative_ui import TurnEvidenceStore
-from ai_agent.services.hermes_executor import HermesChatExecutor, run_sync_with_timeout
-from ai_agent.services.tool_presentation import build_runtime_system_prompt
-from kernel_api.unified_mcp.permissions import AuthorizationUnavailable
-from kernel_api.unified_mcp.registry import ToolDefinition
+from ai_agent.services.generative_ui import TurnEvidenceStore, TurnPublicationCollector
+from ai_agent.services.hermes_executor import run_sync_with_timeout
+from ai_agent.services import tool_presentation
+from kernel_api.unified_mcp import permissions as auth
+from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
 
 
 def _fake_user(username="alice", tenant_id="default", is_authenticated=True):
@@ -63,6 +66,7 @@ def _sample_readonly_tool(
         backend_path=f"/api/v4/synthetic/{name}/",
         iam_action=iam_action,
         risk=risk,
+        native_permission=NATIVE_PERMISSIONS.get(name),
         requires_confirmation=requires_confirmation,
     )
 
@@ -148,22 +152,23 @@ def patched_env(monkeypatch):
     )
     registry = _FakeRegistry([alerts_tool, metric_tool, mutation_tool, export_tool, bcs_tool])
     monkeypatch.setattr(obs, "get_tool_registry", lambda: registry)
-    monkeypatch.setattr(obs, "_validate_tenant_and_space", lambda user_ctx, biz_id: None)
+    monkeypatch.setattr(auth, "_validate_business_scope", lambda user, biz_id: None)
+    monkeypatch.setattr(settings, "BK_IAM_SYSTEM_ID", "bk_monitorv3", raising=False)
     monkeypatch.setattr(
-        obs,
+        auth,
         "_business_resource",
         lambda biz_id: SimpleNamespace(
             system="bk_monitorv3", type="space", id=str(biz_id), attribute={"name": str(biz_id)}
         ),
     )
-    monkeypatch.setattr(obs, "_validate_native_target", lambda *args, **kwargs: None)
-    monkeypatch.setattr(obs, "log_mcp_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(auth, "_validate_native_target", lambda *args, **kwargs: None)
+    monkeypatch.setattr(auth, "log_mcp_event", lambda *args, **kwargs: None)
     return registry
 
 
 def test_strict_user_iam_native_allowed_and_skip_check_forced_false(monkeypatch, patched_env):
     perm = _FakePermissionClient(allowed_actions={"view_event_v2"})
-    monkeypatch.setattr(obs, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
 
     dispatched = {}
 
@@ -201,12 +206,12 @@ def test_strict_user_iam_native_allowed_and_skip_check_forced_false(monkeypatch,
     assert dispatched["source"] == "native"
     assert dispatched["tool_args"]["bk_biz_id"] == "2"
     assert dispatched["tool_args"]["end_time"] - dispatched["tool_args"]["start_time"] == 900
-    assert perm.checked_queries == ["view_event_v2"]
+    assert perm.checked_queries == ["using_alarm_mcp", "view_event_v2"]
 
 
 def test_strict_user_iam_denies_when_neither_native_nor_legacy_allowed(monkeypatch, patched_env):
     perm = _FakePermissionClient(allowed_actions=set(), apply_url="https://iam.example.com/apply/view_event")
-    monkeypatch.setattr(obs, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
     dispatch_mock = Mock()
     monkeypatch.setattr(obs, "dispatch_tool", dispatch_mock)
 
@@ -216,33 +221,59 @@ def test_strict_user_iam_denies_when_neither_native_nor_legacy_allowed(monkeypat
             "execute_tool",
             {"tool_name": "list_alerts", "tool_args": {}, "time_range": {"lookback": 10, "unit": "minutes"}},
         )
-    assert exc_info.value.action_id == "view_event_v2"
+    assert exc_info.value.action_id == "using_alarm_mcp"
     assert exc_info.value.apply_url == "https://iam.example.com/apply/view_event"
     dispatch_mock.assert_not_called()
     # Both native and legacy were checked strictly
-    assert perm.checked_queries == ["view_event_v2", "using_alarm_mcp"]
+    assert perm.checked_queries == ["using_alarm_mcp", "view_event_v2"]
 
 
 def test_strict_user_iam_fail_closed_on_iam_outage(monkeypatch, patched_env):
     perm = _FakePermissionClient(raise_on_check=RuntimeError("iam network down"))
-    monkeypatch.setattr(obs, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
     dispatch_mock = Mock()
     monkeypatch.setattr(obs, "dispatch_tool", dispatch_mock)
 
     session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=2)
-    with pytest.raises(AuthorizationUnavailable):
+    with pytest.raises(auth.AuthorizationUnavailable):
         session.call(
             "execute_tool",
             {"tool_name": "list_alerts", "tool_args": {}, "time_range": {"lookback": 10, "unit": "minutes"}},
         )
     dispatch_mock.assert_not_called()
+    assert perm.checked_queries == []
+
+
+def test_session_uses_same_grant_as_verified_gateway(monkeypatch, patched_env):
+    perm = _FakePermissionClient(allowed_actions={"using_alarm_mcp", "view_event_v2"})
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    tool = patched_env.get("list_alerts")
+    user = obs.capture_user_context(request=_fake_request())
+    with obs.inprocess_request_scope(user, 127) as request:
+        session_state = auth.session_permission_state(tool, request, 127)
+        request.jwt = SimpleNamespace(is_valid=True, user={"username": user.username, "verified": True})
+        gateway_state = auth.permission_state(tool, request, 127)
+    assert session_state == gateway_state
+    assert session_state["authorization_source"] == "legacy"
+    assert perm.checked_queries == ["using_alarm_mcp", "using_alarm_mcp"]
+
+
+def test_session_respects_native_permission_rollout(monkeypatch, patched_env):
+    perm = _FakePermissionClient(allowed_actions={"view_event_v2"})
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    tool = replace(patched_env.get("list_alerts"), native_permission=None)
+    user = obs.capture_user_context(request=_fake_request())
+    with obs.inprocess_request_scope(user, 127) as request:
+        state = auth.session_permission_state(tool, request, 127)
+    assert state["state"] == "missing"
+    assert perm.checked_queries == ["using_alarm_mcp"]
 
 
 def test_readonly_filter_blocks_mutation_and_export_tools(monkeypatch, patched_env):
     perm = _FakePermissionClient(
         allowed_actions={"view_event_v2", "explore_metric_v2", "view_business_v2", "manage_downtime_v2"}
     )
-    monkeypatch.setattr(obs, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
 
     session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=2)
     catalog = session.call("lookup_tool", {})
@@ -263,7 +294,7 @@ def test_readonly_filter_blocks_mutation_and_export_tools(monkeypatch, patched_e
 
 def test_security_guards_reject_cross_biz_internal_fields_confirm_and_manual_timestamps(monkeypatch, patched_env):
     perm = _FakePermissionClient(allowed_actions={"view_event_v2"})
-    monkeypatch.setattr(obs, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
     session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=2)
 
     with pytest.raises(obs.InlineObservabilityError) as e1:
@@ -328,7 +359,7 @@ def test_row_keyword_filtering_and_evidence_ref_recording(monkeypatch, patched_e
     monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes)
 
     perm = _FakePermissionClient(allowed_actions={"explore_metric_v2"})
-    monkeypatch.setattr(obs, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
     monkeypatch.setattr(
         obs,
         "dispatch_tool",
@@ -353,6 +384,11 @@ def test_row_keyword_filtering_and_evidence_ref_recording(monkeypatch, patched_e
     assert evidence["tool_name"] == "find_metrics"
     assert len(evidence["data"]) == 1
 
+    perm.allowed_actions.clear()
+    denied = by_name["execute_tool"].handler(tool_name="find_metrics", tool_args={}, row_keyword="cpu")
+    assert denied["error"] == "permission_denied"
+    assert "result_ref" not in denied
+
 
 def test_build_inline_tools_skips_when_user_unauthenticated(monkeypatch):
     fake_hermes = types.ModuleType("hermes_core")
@@ -363,58 +399,34 @@ def test_build_inline_tools_skips_when_user_unauthenticated(monkeypatch):
     assert obs.build_inline_observability_tools(bk_biz_id=2, request=anon_req) == []
 
 
-def test_hermes_host_tools_only_skips_aidev_tools_and_mcp_servers(monkeypatch):
-    from ai_agent.services import hermes_executor
+@pytest.mark.parametrize("allowed", [False, True])
+def test_diagnosis_checks_current_user_before_reading_alert(monkeypatch, patched_env, allowed):
+    from kernel_api.unified_mcp import registry
 
-    captured = {}
+    sdk = types.ModuleType("hermes_core")
+    sdk.HermesTool = lambda **kwargs: SimpleNamespace(**kwargs)
+    monkeypatch.setitem(sys.modules, "hermes_core", sdk)
+    monkeypatch.setattr(obs, "get_request", lambda peaceful: _fake_request())
+    tool = _sample_readonly_tool(name="get_alert_info")
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    perm = _FakePermissionClient(allowed_actions={tool.iam_action} if allowed else set())
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+    loader = Mock(return_value={"status": "not_found"})
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", loader)
+    collector = TurnPublicationCollector(session_code="synthetic", username="alice", bk_biz_id=127)
 
-    class FakeAgentConfig:
-        def __init__(self, **kwargs):
-            captured["agent_config_kwargs"] = kwargs
-
-    class FakeHermesAgent:
-        def __init__(self, config, tools=None, telemetry=None):
-            captured["tools"] = tools
-
-    fake_hermes = types.ModuleType("hermes_core")
-    fake_hermes.AgentConfig = FakeAgentConfig
-    fake_hermes.HermesAgent = FakeHermesAgent
-    fake_hermes.HermesTool = lambda **kwargs: SimpleNamespace(**kwargs)
-    fake_hermes.TelemetryConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes)
-    monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "synthetic-key", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "https://llm.example.com/v1", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "synthetic-model", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "synthetic", raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_OTEL_ENABLED", False, raising=False)
-    monkeypatch.setattr(settings, "AI_AGENT_HERMES_HOST_TOOLS_ONLY", True, raising=False)
-
-    api_client = Mock()
-    interface = SimpleNamespace(app_code="app", app_secret="sec", api_client=api_client)
-    config_manager = Mock()
-    config_manager.get_config.return_value = SimpleNamespace(
-        tool_codes=["remote_aidev_tool"],
-        mcp_server_config={"remote-mcp": {"url": "https://mcp.example.com/sse", "transport": "sse"}},
-        knowledgebase_ids=[],
-        knowledge_ids=[],
-        role_prompt="静态人设",
-        llm_model_name="synthetic-model",
-        agent_name="Synthetic",
+    handler = next(
+        tool.handler
+        for tool in tool_presentation.build_generative_ui_tools(collector)
+        if tool.name == "publish_alert_diagnosis"
     )
-    inline_tool = SimpleNamespace(name="execute_tool")
-    executor = HermesChatExecutor(
-        interface,
-        "session-host-only",
-        "agent-host-only",
-        "alice",
-        [{"role": "user", "content": "查告警"}],
-        config_manager,
-        extra_tools=[inline_tool],
-    )
-    executor.prepare()
-    api_client.construct_tool.assert_not_called()
-    assert [t.name for t in captured["tools"]] == ["execute_tool"]
+    result = json.loads(handler(alert_id="123"))
+    if allowed:
+        assert result["error"] == "not_found"
+        loader.assert_called_once_with(alert_id="123", bk_biz_id=127, components=["report"], username="alice")
+    else:
+        assert result["error"] == "permission_denied"
+        loader.assert_not_called()
 
 
 def test_run_sync_with_timeout_isolates_hanging_calls():
@@ -437,10 +449,14 @@ def test_run_sync_with_timeout_isolates_hanging_calls():
 def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(monkeypatch):
     monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", True, raising=False)
 
-    import bkmonitor.documents as docs
-
     get_mock = Mock(side_effect=AssertionError("AlertDocument.get should not be called for short alert IDs"))
-    monkeypatch.setattr(docs.AlertDocument, "get", get_mock)
+    docs = types.ModuleType("bkmonitor.documents")
+    docs.AlertDocument = SimpleNamespace(get=get_mock)
+    docs.IncidentDocument = SimpleNamespace()
+    resources = types.ModuleType("monitor_web.incident.resources")
+    resources.IncidentBaseResource = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, docs.__name__, docs)
+    monkeypatch.setitem(sys.modules, resources.__name__, resources)
 
     monkeypatch.setattr(
         "ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis",
@@ -453,14 +469,39 @@ def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(mo
         },
     )
 
-    res = load_and_project_alert_diagnosis(alert_id="10086", bk_biz_id=2, components=["report"], username="alice")
+    res = load_and_project_alert_diagnosis(alert_id="123", bk_biz_id=2, components=["report"], username="alice")
     assert res["status"] == "ready"
     assert res["is_mock"] is True
     get_mock.assert_not_called()
 
 
+def test_linked_diagnosis_requires_incident_view_permission(monkeypatch):
+    docs = types.ModuleType("bkmonitor.documents")
+    docs.AlertDocument = SimpleNamespace(
+        get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
+    )
+    docs.IncidentDocument = SimpleNamespace(get=Mock(return_value=SimpleNamespace(bk_biz_id=127)))
+    resources = types.ModuleType("monitor_web.incident.resources")
+    fetch_diagnosis = Mock()
+    resources.IncidentBaseResource = SimpleNamespace(get_remote_analysis_results=fetch_diagnosis)
+    monkeypatch.setitem(sys.modules, docs.__name__, docs)
+    monkeypatch.setitem(sys.modules, resources.__name__, resources)
+    guard = Mock(side_effect=PermissionDenied())
+    monkeypatch.setattr(auth, "ensure_session_monitor_business_permission", guard)
+    user = obs.capture_user_context(request=_fake_request())
+
+    with obs.inprocess_request_scope(user, 127) as request, pytest.raises(PermissionDenied):
+        load_and_project_alert_diagnosis(
+            alert_id="17000000001", bk_biz_id=127, components=["report"], username=user.username
+        )
+    guard.assert_called_once_with(request, 127, ("view_incident",))
+    fetch_diagnosis.assert_not_called()
+
+
 def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_mounted():
-    prompt = build_runtime_system_prompt(bk_biz_id=2, mounted_tool_names={"lookup_tool", "execute_tool"})
+    prompt = tool_presentation.build_runtime_system_prompt(
+        bk_biz_id=2, mounted_tool_names={"lookup_tool", "execute_tool"}
+    )
     assert "lookup_tool_schema" in prompt
     assert "time_range" in prompt
     assert "permission_denied" in prompt

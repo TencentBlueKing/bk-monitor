@@ -22,7 +22,6 @@ from bkoauth.utils import get_client_ip
 from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
 from django.core.cache import cache as django_cache
-from pydantic import Field
 
 logger = logging.getLogger("ai_whale")
 
@@ -273,20 +272,15 @@ MCP_CONNECTION_ALLOWED_KEYS = frozenset(
 )
 
 
-class CustomAgentConfig(AgentConfig):
-    """扩展智能体配置：保留 AIDEV 的 MCP 工具选择元信息，同时保持连接参数干净。"""
-
-    mcp_server_selected_tools: dict[str, list[str]] = Field(
-        default_factory=dict, description="各 MCP Server 选中的工具白名单"
-    )
-
-
 class CustomConfigManager(AgentConfigManager):
+    _load_platform_tools = True
+
     @classmethod
-    def for_request(cls):
+    def for_request(cls, *, load_platform_tools=True):
         class RequestConfigManager(cls):
             # 包含用户凭据的配置只在当前会话请求内复用。
             _config_cache = {}
+            _load_platform_tools = load_platform_tools
 
         return RequestConfigManager
 
@@ -326,8 +320,7 @@ class CustomConfigManager(AgentConfigManager):
 
         # 远端MCP Server配置
         mcp_server_config = {}
-        mcp_server_selected_tools: dict[str, list[str]] = {}
-        mcp_servers = res.get("mcp_server_config", {}).get("mcpServers", {})
+        mcp_servers = (res.get("mcp_server_config") or {}).get("mcpServers") if cls._load_platform_tools else {}
         if mcp_servers:
             request = get_local_request()
             tenant_id = _get_mcp_tenant_id(request)
@@ -335,11 +328,6 @@ class CustomConfigManager(AgentConfigManager):
             for mcp_server, server_config in mcp_servers.items():
                 if not isinstance(server_config, dict):
                     continue
-                selected_tools = server_config.get("selected_tools")
-                if isinstance(selected_tools, list) and selected_tools:
-                    normalized_selected = [str(item) for item in selected_tools if item]
-                    if normalized_selected:
-                        mcp_server_selected_tools[mcp_server] = normalized_selected
                 mcp_config = {k: v for k, v in server_config.items() if k in MCP_CONNECTION_ALLOWED_KEYS}
                 # 从 mcp_server key 中提取权限点，例如 bkop-bcs-metadata 对应 using_bcs_metadata_mcp。
                 permission_action = f"using_{mcp_server.split('-', 1)[1].replace('-', '_')}_mcp"
@@ -353,20 +341,20 @@ class CustomConfigManager(AgentConfigManager):
                 mcp_server_config[mcp_server] = mcp_config
 
         # 创建配置实例
-        config = CustomAgentConfig(
+        knowledgebase_settings = res.get("knowledgebase_settings", {}) if cls._load_platform_tools else {}
+        config = AgentConfig(
             agent_code=agent_code,
             agent_name=res["agent_name"],
             llm_model_name=res["prompt_setting"]["llm_code"],
             non_thinking_llm_model_name=res["prompt_setting"]["non_thinking_llm"] or "",
             role_prompt=role_prompt or None,
-            knowledgebase_ids=res["knowledgebase_settings"]["knowledgebases"],
-            tool_codes=res["related_tools"],
+            knowledgebase_ids=knowledgebase_settings.get("knowledgebases", []),
+            tool_codes=res["related_tools"] if cls._load_platform_tools else [],
             opening_mark=res["conversation_settings"]["opening_remark"] or None,
             mcp_server_config=mcp_server_config,
-            mcp_server_selected_tools=mcp_server_selected_tools,
             agent_options=AgentOptions(
                 intent_recognition_options=IntentRecognition.model_validate(res.get("intent_recognition", {})),
-                knowledge_query_options=KnowledgebaseSettings.model_validate(res.get("knowledgebase_settings", {})),
+                knowledge_query_options=KnowledgebaseSettings.model_validate(knowledgebase_settings),
             ),
             command_agent_mapping={
                 each["id"]: each["agent_code"] for each in res["conversation_settings"].get("commands", [])

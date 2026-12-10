@@ -1110,8 +1110,12 @@ def load_and_project_alert_diagnosis(
             incident_doc = None
         if incident_doc:
             incident_biz = normalize_bk_biz_id(getattr(incident_doc, "bk_biz_id", None))
-            if incident_biz is not None and incident_biz != req_biz:
+            if incident_biz != req_biz:
                 return {"status": "permission_denied", "hint": "当前业务空间无权查看该告警关联的故障诊断。"}
+            from bkmonitor.utils.request import get_request
+            from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission
+
+            ensure_session_monitor_business_permission(get_request(peaceful=True), req_biz, ("view_incident",))
             try:
                 raw_results = IncidentBaseResource.get_remote_analysis_results(incident_doc, bk_biz_id=req_biz)
                 projected = project_diagnosis_panels(

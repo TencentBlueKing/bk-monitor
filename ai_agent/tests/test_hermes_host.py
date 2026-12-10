@@ -73,7 +73,7 @@ def agent_client():
 
 
 @pytest.mark.parametrize("backend", ["aidev", "hermes"])
-def test_entrypoint_matches_mcp_token_and_tenant_to_current_user(monkeypatch, backend, agent_client):
+def test_entrypoint_requests_mcp_tokens_only_for_aidev_backend(monkeypatch, backend, agent_client):
     from ai_agent.core import aidev_interface, custom_config_manager
     from ai_agent.services import hermes_executor
 
@@ -92,7 +92,7 @@ def test_entrypoint_matches_mcp_token_and_tenant_to_current_user(monkeypatch, ba
 
     def capture(config_manager):
         config = config_manager.get_config("agent", agent_client)
-        captured.append(config.mcp_server_config["synthetic-metadata"]["headers"])
+        captured.append(config)
 
     def invoke(executor):
         capture(executor.config_manager)
@@ -117,12 +117,15 @@ def test_entrypoint_matches_mcp_token_and_tenant_to_current_user(monkeypatch, ba
                 username=request.user.username,
             )
             assert result == {"ok": True}
-            assert captured[-1]["X-Bk-Tenant-Id"] == tenant_id
-            assert json.loads(captured[-1]["X-Bkapi-Authorization"]) == {
-                "access_token": f"token-{username}-{tenant_id}"
-            }
+            if backend == "aidev":
+                headers = captured[-1].mcp_server_config["synthetic-metadata"]["headers"]
+                assert headers["X-Bk-Tenant-Id"] == tenant_id
+                assert json.loads(headers["X-Bkapi-Authorization"]) == {"access_token": f"token-{username}-{tenant_id}"}
+            else:
+                assert captured[-1].mcp_server_config == {}
+                assert captured[-1].role_prompt == "只读查询"
     assert agent_client.retrieve_agent_config.call_count == 4
-    assert create_token.call_count == 3
+    assert create_token.call_count == (3 if backend == "aidev" else 0)
 
 
 @pytest.mark.parametrize(
@@ -203,10 +206,9 @@ def test_mcp_config_strips_unknown_aidev_metadata_keys(monkeypatch, agent_client
     assert "selected_tools" not in server_cfg
     assert "credential_type" not in server_cfg
     assert "future_extra_field" not in server_cfg
-    assert config.mcp_server_selected_tools == {"synthetic-metadata": ["list_clusters"]}
 
 
-def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monkeypatch, agent_client):
+def test_real_config_manager_gives_hermes_only_host_tools_and_platform_prompt(monkeypatch, agent_client):
     import sys
     import types
 
@@ -222,8 +224,8 @@ def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monk
             "llm_code": "synthetic-model",
             "non_thinking_llm": "",
         },
-        "knowledgebase_settings": {"knowledgebases": []},
-        "related_tools": [],
+        "knowledgebase_settings": {"knowledgebases": [17]},
+        "related_tools": ["synthetic_remote_tool"],
         "conversation_settings": {"opening_remark": "", "commands": []},
         "mcp_server_config": {
             "mcpServers": {
@@ -237,15 +239,9 @@ def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monk
         },
     }
     agent_client.retrieve_agent_config.side_effect = lambda code: deepcopy(source)
-    request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="default"))
-    monkeypatch.setattr(custom_config_manager, "get_local_request", lambda: request)
-    monkeypatch.setattr(custom_config_manager, "ENV_MODE", "open")
-    monkeypatch.setattr(
-        custom_config_manager, "_create_access_token_open", Mock(return_value={"access_token": "token-default"})
-    )
-
+    oauth = Mock(side_effect=AssertionError("Hermes must not request a platform MCP token"))
+    monkeypatch.setattr(custom_config_manager, "_get_mcp_auth_info", oauth)
     captured = {}
-    mcp_calls = []
 
     class FakeAgentConfig:
         def __init__(self, **kwargs):
@@ -263,17 +259,11 @@ def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monk
     monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes)
     monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
 
-    def fake_make_mcp_tools(server_cfg):
-        mcp_calls.append(deepcopy(server_cfg))
-        return [
-            SimpleNamespace(name="list_clusters", description="clusters", args_schema=None, func=lambda: "ok"),
-            SimpleNamespace(name="unselected_tool", description="other", args_schema=None, func=lambda: "no"),
-        ]
-
-    monkeypatch.setattr(tools_base, "make_mcp_tools", fake_make_mcp_tools)
+    make_mcp_tools = Mock(side_effect=AssertionError("Hermes must not connect to platform MCP"))
+    monkeypatch.setattr(tools_base, "make_mcp_tools", make_mcp_tools)
 
     interface = SimpleNamespace(app_code="app", app_secret="sec", api_client=agent_client)
-    config_manager = custom_config_manager.CustomConfigManager.for_request()
+    config_manager = custom_config_manager.CustomConfigManager.for_request(load_platform_tools=False)
     with override_settings(
         ENABLE_MULTI_TENANT_MODE=False,
         AI_AGENT_HERMES_LLM_API_KEY="synthetic-key",
@@ -281,6 +271,7 @@ def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monk
         AI_AGENT_HERMES_LLM_MODEL="synthetic-model",
         AI_AGENT_HERMES_LLM_PROVIDER="synthetic",
         AI_AGENT_OTEL_ENABLED=False,
+        AI_AGENT_HERMES_HOST_TOOLS_ONLY=False,
     ):
         executor = HermesChatExecutor(
             interface,
@@ -289,13 +280,16 @@ def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monk
             "alice",
             [{"role": "user", "content": "查集群"}],
             config_manager,
-            host_tools_only=False,
+            extra_tools=[SimpleNamespace(name="lookup_tool")],
         )
-        executor.prepare()
+        _, prompt, _, _ = executor.prepare()
 
-    assert len(mcp_calls) == 1
-    assert "selected_tools" not in mcp_calls[0]["synthetic-metadata"]
-    assert [tool.name for tool in captured["tools"]] == ["list_clusters"]
+    assert prompt == "只读查询"
+    assert [tool.name for tool in captured["tools"]] == ["lookup_tool"]
+    make_mcp_tools.assert_not_called()
+    oauth.assert_not_called()
+    agent_client.construct_tool.assert_not_called()
+    agent_client.knowledge_query.assert_not_called()
 
 
 def test_create_chat_session_skips_hidden_role_when_custom_prompt_has_no_role_content():

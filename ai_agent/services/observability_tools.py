@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -13,32 +13,23 @@ import threading
 from typing import Any
 
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from django.db import close_old_connections
 from django.http import HttpRequest
 from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as JsonSchemaValidationError
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from bkmonitor.utils.local import local
-from bkmonitor.utils.request import get_request, get_request_tenant_id, set_request
+from bkmonitor.utils.request import get_request, set_request
 from constants.common import DEFAULT_TENANT_ID
 from kernel_api.unified_mcp.permissions import (
     INTERNAL_FIELDS,
     AuthorizationUnavailable,
-    _apm_application_resource,
-    _apply_guide,
-    _business_resource,
-    _dashboard_resource,
-    _iam_allowed,
-    _log_iam,
-    _log_resource,
-    _monitor_permission,
-    _validate_native_target,
-    _visible_log_index_set,
+    authenticated_session_user,
     log_mcp_event,
     normalize_biz_id_arg,
+    session_permission_state,
 )
-from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition, get_tool_registry
+from kernel_api.unified_mcp.registry import ToolDefinition, get_tool_registry
 
 logger = logging.getLogger("ai_whale")
 
@@ -286,7 +277,7 @@ def capture_user_context(*, request: Any = None) -> CapturedUserContext | None:
     if req is None:
         return None
     user = getattr(req, "user", None)
-    if not getattr(user, "is_authenticated", False):
+    if getattr(user, "is_authenticated", False) is not True:
         return None
     username = getattr(user, "username", None)
     if not isinstance(username, str) or not username.strip():
@@ -295,107 +286,36 @@ def capture_user_context(*, request: Any = None) -> CapturedUserContext | None:
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
             return None
-        tenant_id = get_request_tenant_id(peaceful=True) or DEFAULT_TENANT_ID
-    return CapturedUserContext(user=user, username=username.strip(), tenant_id=str(tenant_id).strip())
-
-
-def _build_scoped_request(
-    user_ctx: CapturedUserContext,
-    bk_biz_id: int,
-    *,
-    tool_name: str | None = None,
-    permission_source: str = "none",
-    permission_action: str = "",
-) -> HttpRequest:
-    """Create an isolated in-process Django HttpRequest bound to the authenticated user & biz."""
-    req = HttpRequest()
-    req.method = "POST"
-    req.content_type = "application/json"
-    req.path = "/ai_whale/inline_observability/"
-    req.META["CONTENT_TYPE"] = "application/json"
-    req.META["HTTP_X_BK_TENANT_ID"] = user_ctx.tenant_id
-    req.user = user_ctx.user
-    req.biz_id = bk_biz_id
-    req.skip_check = False
-    req.mcp_permission_source = permission_source
-    req.mcp_permission_action = permission_action
-    if tool_name:
-        req.native_mcp_tool = tool_name
-    return req
+        tenant_id = DEFAULT_TENANT_ID
+    captured = copy(user)
+    captured.username = username.strip()
+    captured.tenant_id = tenant_id.strip()
+    return CapturedUserContext(user=captured, username=captured.username, tenant_id=captured.tenant_id)
 
 
 @contextmanager
-def _inprocess_request_scope(
-    user_ctx: CapturedUserContext,
-    bk_biz_id: int,
-    *,
-    tool_name: str | None = None,
-    permission_source: str = "none",
-    permission_action: str = "",
-):
-    """Bind isolated thread-local request/user/tenant for an in-process tool call and always clean up."""
-    prev_request = getattr(local, "current_request", _LOCAL_SENTINEL)
-    prev_username = getattr(local, "username", _LOCAL_SENTINEL)
-    prev_tenant = getattr(local, "bk_tenant_id", _LOCAL_SENTINEL)
-
-    scoped_request = _build_scoped_request(
-        user_ctx,
-        bk_biz_id,
-        tool_name=tool_name,
-        permission_source=permission_source,
-        permission_action=permission_action,
-    )
-    set_request(scoped_request)
+def inprocess_request_scope(user_ctx: CapturedUserContext, bk_biz_id: int):
+    """Bind the authenticated user and business to an isolated request for this tool call."""
+    previous = {attr: getattr(local, attr, _LOCAL_SENTINEL) for attr in ("current_request", "username", "bk_tenant_id")}
+    request = HttpRequest()
+    request.method = "POST"
+    request.content_type = "application/json"
+    request.path = "/ai_whale/inline_observability/"
+    request.META["HTTP_X_BK_TENANT_ID"] = user_ctx.tenant_id
+    request.user = copy(user_ctx.user)
+    request.biz_id = bk_biz_id
+    request.skip_check = False
     try:
-        yield scoped_request
+        set_request(request)
+        yield request
     finally:
-        for attr, prev in (
-            ("current_request", prev_request),
-            ("username", prev_username),
-            ("bk_tenant_id", prev_tenant),
-        ):
-            if prev is _LOCAL_SENTINEL:
+        for attr, value in previous.items():
+            if value is _LOCAL_SENTINEL:
                 if hasattr(local, attr):
                     delattr(local, attr)
             else:
-                setattr(local, attr, prev)
-        try:
-            close_old_connections()
-        except Exception:
-            pass
-
-
-def _resolve_inline_native_spec(tool: ToolDefinition, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Resolve the tool's SaaS native IAM spec from NATIVE_PERMISSIONS regardless of APIGW rollout flags."""
-    raw_spec = tool.native_permission or NATIVE_PERMISSIONS.get(tool.name)
-    if not raw_spec:
-        return None
-    context = context or {}
-    conditional = raw_spec.get("conditional")
-    selected = raw_spec
-    if conditional:
-        arg = conditional.get("arg")
-        all_args = conditional.get("all_args")
-        if (arg and context.get(arg) == conditional.get("equals")) or (
-            all_args and all(context.get(name) not in (None, "") for name in all_args)
-        ):
-            selected = conditional["permission"]
-    return {key: value for key, value in selected.items() if key != "conditional"}
-
-
-def _log_iam_available() -> bool:
-    profile = getattr(settings, "MCP_LOG_IAM_PROFILE", {})
-    return isinstance(profile, dict) and profile.get("mode") == "v3-current" and bool(profile.get("gateway_url"))
-
-
-def _validate_tenant_and_space(user_ctx: CapturedUserContext, bk_biz_id: int) -> None:
-    from bkm_space.utils import bk_biz_id_to_space_uid
-    from bkmonitor.utils.tenant import is_biz_in_tenant
-
-    if not is_biz_in_tenant(bk_biz_id, user_ctx.tenant_id):
-        raise InlinePermissionDenied("当前业务不属于已登录用户的租户空间。")
-    if not bk_biz_id_to_space_uid(bk_biz_id):
-        raise InlinePermissionDenied("当前业务未解析到有效的查询空间。")
+                setattr(local, attr, value)
+        close_old_connections()
 
 
 def _action_display_name(action_id: str) -> str:
@@ -407,205 +327,6 @@ def _action_display_name(action_id: str) -> str:
         return str(get_action_by_id(action_id).name)
     except Exception:
         return action_id
-
-
-def check_inprocess_tool_permission(
-    tool: ToolDefinition,
-    user_ctx: CapturedUserContext,
-    bk_biz_id: int,
-    *,
-    context: dict[str, Any] | None = None,
-    include_apply_guide: bool = False,
-    scoped_request: HttpRequest | None = None,
-) -> dict[str, Any]:
-    """Strict user-level IAM authorization for in-process SaaS tool execution (skip_check=False).
-
-    Authorization order:
-    1. Fail-closed tenant & business space boundary verification.
-    2. Target resource ownership verification (alert/strategy/table/index_set/apm_app/dashboard).
-    3. SaaS native IAM permission check (preferred for logged-in SaaS users).
-    4. Only on explicit False from native check, fallback to legacy MCP action(s).
-    IAM errors or resource ownership violations ALWAYS fail closed.
-    """
-    from iam import Action, Request, Subject
-
-    context = context or {}
-    _validate_tenant_and_space(user_ctx, bk_biz_id)
-
-    if tool.permission_exempt:
-        return {
-            "tool_name": tool.name,
-            "category": tool.category,
-            "state": "exempt",
-            "authorized": True,
-            "authorization_source": "exempt",
-            "matched_action_id": "",
-            "resource": {"bk_biz_id": str(bk_biz_id)},
-        }
-
-    spec = _resolve_inline_native_spec(tool, context)
-    monitor = _monitor_permission(user_ctx.user)
-    business_resource = _business_resource(bk_biz_id)
-
-    result: dict[str, Any] = {
-        "tool_name": tool.name,
-        "category": tool.category,
-        "state": "missing",
-        "authorized": False,
-        "authorization_source": "none",
-        "matched_action_id": "",
-        "resource": {"bk_biz_id": str(bk_biz_id)},
-    }
-
-    if spec:
-        resource_arg = spec.get("resource_arg")
-        if spec["resource_type"] in {"indices", "apm_application", "grafana_dashboard"} and context.get(
-            resource_arg
-        ) in (None, ""):
-            return {**result, "state": "requires_resource", "authorized": False}
-
-        native_resource = None
-        native_query = None
-        native_client = None
-        log_item = None
-
-        if spec["system_id"] == "bk_monitorv3":
-            if spec["resource_type"] == "space":
-                _validate_native_target(tool, spec, bk_biz_id, context)
-                native_resource = business_resource
-            elif spec["resource_type"] == "apm_application":
-                native_resource = _apm_application_resource(bk_biz_id, context)
-            elif spec["resource_type"] == "grafana_dashboard":
-                native_resource = _dashboard_resource(bk_biz_id, context)
-            else:
-                raise ImproperlyConfigured(f"Unsupported monitor IAM resource type: {spec['resource_type']}")
-            native_query = monitor.make_request(spec["action_id"], [native_resource])
-            native_client = monitor.iam_client
-        elif spec["system_id"] == "bk_log_search":
-            log_item = _visible_log_index_set(spec, user_ctx.user, bk_biz_id, context)
-            if log_item is not None:
-                result["resource"]["index_set_id"] = str(log_item.get("index_set_id"))
-            if _log_iam_available():
-                native_resource = _log_resource(spec, bk_biz_id, log_item)
-                native_query = Request(
-                    spec["system_id"],
-                    Subject("user", user_ctx.username),
-                    Action(spec["action_id"]),
-                    [native_resource],
-                    None,
-                )
-                native_client = _log_iam(user_ctx.user)
-        else:
-            raise ImproperlyConfigured(f"Unsupported native IAM system: {spec['system_id']}")
-
-        # 1) Check SaaS native IAM permission first (strict boolean, fail-closed on IAM errors).
-        if native_client is not None and native_query is not None:
-            native_allowed = _iam_allowed(native_client, native_query)
-            if native_allowed:
-                log_mcp_event(
-                    "permission_check",
-                    scoped_request,
-                    channel="ai_whale_inline",
-                    tool=tool.name,
-                    phase="final",
-                    decision="allowed",
-                    source="native",
-                    bk_biz_id=str(bk_biz_id),
-                    system_id=spec["system_id"],
-                    action_id=spec["action_id"],
-                )
-                return {
-                    **result,
-                    "state": "granted",
-                    "authorized": True,
-                    "authorization_source": "native",
-                    "matched_action_id": spec["action_id"],
-                }
-
-        # 2) Explicit denial (or unconfigured log IAM profile): fallback to legacy MCP actions.
-        if tool.legacy_action_ids:
-            legacy_allowed = all(
-                _iam_allowed(monitor.iam_client, monitor.make_request(action_id, [business_resource]))
-                for action_id in tool.legacy_action_ids
-            )
-            if legacy_allowed:
-                log_mcp_event(
-                    "permission_check",
-                    scoped_request,
-                    channel="ai_whale_inline",
-                    tool=tool.name,
-                    phase="final",
-                    decision="allowed",
-                    source="legacy",
-                    bk_biz_id=str(bk_biz_id),
-                    system_id="bk_monitorv3",
-                    action_id=tool.iam_action,
-                )
-                return {
-                    **result,
-                    "state": "granted",
-                    "authorized": True,
-                    "authorization_source": "legacy",
-                    "matched_action_id": tool.iam_action,
-                }
-
-        # 3) Denied: attach actionable apply_url guide when requested.
-        denied_action_id = spec["action_id"] if native_client is not None else tool.iam_action
-        log_mcp_event(
-            "permission_check",
-            scoped_request,
-            channel="ai_whale_inline",
-            tool=tool.name,
-            phase="final",
-            decision="denied",
-            source="none",
-            bk_biz_id=str(bk_biz_id),
-            system_id=spec["system_id"] if native_client is not None else "bk_monitorv3",
-            action_id=denied_action_id,
-        )
-        result["action_id"] = denied_action_id
-        result["action_name"] = _action_display_name(denied_action_id)
-        if include_apply_guide:
-            if native_client is not None and native_resource is not None:
-                guide = _apply_guide(native_client, spec, native_resource, scoped_request)
-                if guide.get("apply_url"):
-                    result["apply_url"] = guide["apply_url"]
-            elif tool.iam_action:
-                try:
-                    apply_url = monitor.get_apply_url([tool.iam_action], [business_resource])
-                    if apply_url:
-                        result["apply_url"] = apply_url
-                except Exception:
-                    pass
-        return result
-
-    # Tools without NATIVE_PERMISSIONS entry: require ALL legacy MCP actions strictly.
-    if not tool.legacy_action_ids:
-        return result
-    denied_actions = []
-    for action_id in tool.legacy_action_ids:
-        query = monitor.make_request(action_id, [business_resource])
-        if not _iam_allowed(monitor.iam_client, query):
-            denied_actions.append(action_id)
-    if not denied_actions:
-        return {
-            **result,
-            "state": "granted",
-            "authorized": True,
-            "authorization_source": "legacy",
-            "matched_action_id": tool.iam_action,
-        }
-    denied_action = denied_actions[0]
-    result["action_id"] = denied_action
-    result["action_name"] = _action_display_name(denied_action)
-    if include_apply_guide:
-        try:
-            apply_url = monitor.get_apply_url(denied_actions, [business_resource])
-            if apply_url:
-                result["apply_url"] = apply_url
-        except Exception:
-            pass
-    return result
 
 
 def is_readonly_observability_tool(tool: ToolDefinition) -> bool:
@@ -731,8 +452,8 @@ class InlineObservabilitySession:
         page = int(args.get("page") or 1)
         page_size = min(int(args.get("page_size") or 10), 10)
 
-        with _inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
-            _validate_tenant_and_space(self.user_ctx, self.biz_id_int)
+        with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
+            authenticated_session_user(scoped_request, self.biz_id_int)
             candidates = [
                 tool
                 for tool in registry.list(tool_name=tool_name, category=category, capability=capability)
@@ -745,50 +466,18 @@ class InlineObservabilitySession:
                 )
 
             available: list[dict[str, Any]] = []
-            # Cache space-level permission results within this single lookup_tool call to cut IAM RTTs.
-            action_cache: dict[tuple[str, str], bool] = {}
-            monitor = _monitor_permission(self.user_ctx.user)
-            biz_res = _business_resource(self.biz_id_int)
-
-            def _check_space_action(system_id: str, action_id: str) -> bool:
-                cache_key = (system_id, action_id)
-                if cache_key in action_cache:
-                    return action_cache[cache_key]
-                if system_id == "bk_monitorv3":
-                    allowed = _iam_allowed(monitor.iam_client, monitor.make_request(action_id, [biz_res]))
-                elif system_id == "bk_log_search" and _log_iam_available():
-                    from iam import Action, Request, Subject
-
-                    log_res = _log_resource({"resource_type": "space"}, self.biz_id_int, None)
-                    query = Request(
-                        "bk_log_search",
-                        Subject("user", self.user_ctx.username),
-                        Action(action_id),
-                        [log_res],
-                        None,
-                    )
-                    allowed = _iam_allowed(_log_iam(self.user_ctx.user), query)
-                else:
-                    allowed = False
-                action_cache[cache_key] = allowed
-                return allowed
-
+            # Legacy tools that share all of their actions share the same space-level decision.
+            legacy_states: dict[tuple[str, ...], str] = {}
             for tool in candidates:
+                actions = tool.legacy_action_ids
                 if tool.permission_exempt:
                     state = "exempt"
+                elif not tool.native_permission and actions in legacy_states:
+                    state = legacy_states[actions]
                 else:
-                    spec = _resolve_inline_native_spec(tool)
-                    if spec and spec["resource_type"] in {"indices", "apm_application", "grafana_dashboard"}:
-                        # Resource-instance tools require instance ID from prerequisites; keep visible as requires_resource.
-                        state = "requires_resource"
-                    elif spec and _check_space_action(spec["system_id"], spec["action_id"]):
-                        state = "granted"
-                    elif tool.legacy_action_ids and all(
-                        _check_space_action("bk_monitorv3", aid) for aid in tool.legacy_action_ids
-                    ):
-                        state = "granted"
-                    else:
-                        state = "missing"
+                    state = session_permission_state(tool, scoped_request, self.biz_id_int)["state"]
+                    if not tool.native_permission:
+                        legacy_states[actions] = state
                 if state == "missing":
                     continue
                 item = tool.summary(state)
@@ -825,8 +514,8 @@ class InlineObservabilitySession:
     def lookup_tool_schema(self, args: dict[str, Any]) -> dict[str, Any]:
         tool_name = str(args.get("tool_name") or "").strip()
         registry = get_tool_registry()
-        with _inprocess_request_scope(self.user_ctx, self.biz_id_int):
-            _validate_tenant_and_space(self.user_ctx, self.biz_id_int)
+        with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
+            authenticated_session_user(scoped_request, self.biz_id_int)
             tool = self._get_readonly_tool(tool_name)
             contract = tool.schema_payload(registry.catalog_version)
             properties = (contract.get("input_schema") or {}).get("properties", {})
@@ -869,8 +558,8 @@ class InlineObservabilitySession:
                 "resource_context_requires_tool_name", "传 resource_context 时必须指定精确 tool_name。"
             )
 
-        with _inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
-            _validate_tenant_and_space(self.user_ctx, self.biz_id_int)
+        with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
+            authenticated_session_user(scoped_request, self.biz_id_int)
             if tool_name:
                 tools = [self._get_readonly_tool(tool_name)]
             else:
@@ -879,22 +568,18 @@ class InlineObservabilitySession:
             scopes = []
             missing = []
             for tool in tools:
-                state = check_inprocess_tool_permission(
-                    tool,
-                    self.user_ctx,
-                    self.biz_id_int,
-                    context=resource_context,
-                    include_apply_guide=True,
-                    scoped_request=scoped_request,
+                state = session_permission_state(
+                    tool, scoped_request, self.biz_id_int, resource_context, include_apply_guide=True
                 )
-                scopes.append(state)
+                scopes.append({**state, "category": tool.category})
                 if state["state"] == "missing":
+                    action_id = state.get("action_id") or tool.iam_action
                     missing.append(
                         {
                             "tool_name": tool.name,
                             "category": tool.category,
-                            "action_id": state.get("action_id", ""),
-                            "action_name": state.get("action_name", ""),
+                            "action_id": action_id,
+                            "action_name": _action_display_name(action_id),
                             "apply_url": state.get("apply_url", ""),
                             "resource": state.get("resource", {}),
                         }
@@ -1073,18 +758,11 @@ class InlineObservabilitySession:
                 )
 
         # Strict user-level IAM authorization + isolated request execution
-        with _inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
-            state = check_inprocess_tool_permission(
-                tool,
-                self.user_ctx,
-                self.biz_id_int,
-                context=values,
-                include_apply_guide=True,
-                scoped_request=scoped_request,
-            )
+        with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
+            state = session_permission_state(tool, scoped_request, self.biz_id_int, values, include_apply_guide=True)
             if state["state"] != "granted":
                 action_id = state.get("action_id") or tool.iam_action
-                action_name = state.get("action_name") or _action_display_name(action_id)
+                action_name = _action_display_name(action_id)
                 raise InlinePermissionDenied(
                     f"当前用户缺少执行 {tool_name} 所需的权限（{action_name or action_id}）。",
                     tool_name=tool_name,
@@ -1095,13 +773,9 @@ class InlineObservabilitySession:
 
             scoped_request.mcp_permission_source = state["authorization_source"]
             scoped_request.mcp_permission_action = state["matched_action_id"]
-            scoped_request.native_mcp_tool = tool.name
-            scoped_request.skip_check = False
-            scoped_request.biz_id = self.biz_id_int
-            try:
-                data = dispatch_tool(tool_name, dict(values))
-            finally:
-                scoped_request.native_mcp_tool = None
+            if tool.native_permission:
+                scoped_request.native_mcp_tool = tool.name
+            data = dispatch_tool(tool_name, dict(values))
 
         raw_result: dict[str, Any] = {
             "status": "success",
@@ -1239,7 +913,7 @@ def build_inline_observability_tools(
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
 
-    from ai_agent.services.hermes_executor import _dedup_cache_key, _tool_timeout_seconds, run_sync_with_timeout
+    from ai_agent.services.hermes_executor import _tool_timeout_seconds, run_sync_with_timeout
     from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
     user_ctx = capture_user_context(request=request)
@@ -1252,20 +926,12 @@ def build_inline_observability_tools(
         logger.info("build_inline_observability_tools: invalid bk_biz_id (%s); skipping inline tools", error.code)
         return []
 
-    dedup_cache: dict[str, Any] = {}
-    dedup_lock = threading.Lock()
     tools: list[Any] = []
 
     for tool_name, spec in INLINE_OBSERVABILITY_TOOL_SPECS.items():
 
         def _make_handler(name: str):
             def _handler(**arguments):
-                cache_key = _dedup_cache_key(name, arguments) if name != "lookup_permissions" else ""
-                if cache_key:
-                    with dedup_lock:
-                        if cache_key in dedup_cache:
-                            return dedup_cache[cache_key]
-
                 timeout_sec = _tool_timeout_seconds()
 
                 def _invoke():
@@ -1305,9 +971,6 @@ def build_inline_observability_tools(
                     if is_error
                     else bound_tool_result_for_model(res, result_ref=ref_id)
                 )
-                if cache_key and not is_error:
-                    with dedup_lock:
-                        dedup_cache[cache_key] = bounded
                 return bounded
 
             return _handler
