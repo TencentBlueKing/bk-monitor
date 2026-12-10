@@ -32,6 +32,7 @@ def application(monkeypatch):
     api = mock.Mock()
     api.rum_api.create_application.return_value = {"application_id": app.application_id}
     monkeypatch.setattr(application_module, "api", api)
+    monkeypatch.setattr(application_module, "get_global_user", lambda: app.create_user)
     monkeypatch.setattr(Application, "objects", mock.Mock(**{"create.return_value": app, "get.return_value": app}))
     for method in ("set_init_datasource_config", "set_init_apdex_config", "set_init_qps_config"):
         monkeypatch.setattr(app, method, mock.Mock())
@@ -61,6 +62,7 @@ def test_creation_grants_only_the_new_rum_instance_after_commit(application, ato
         grant.assert_called_once()
         permission, resource = grant.call_args.args
         assert permission.username == application.create_user
+        assert grant.call_args.kwargs["creator"] == application.create_user
         assert permission.bk_tenant_id == application.bk_tenant_id
         assert resource.type == "rum_application"
         assert resource.id == str(application.application_id)

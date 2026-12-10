@@ -1,0 +1,161 @@
+"""
+Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
+Copyright (C) 2017-2026 Tencent. All rights reserved.
+Licensed under the MIT License (the "License"); you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+"""
+
+from importlib import import_module
+from unittest import mock
+
+import pytest
+from django.db import connections, transaction
+from django.db.migrations.state import ProjectState
+from django.db.utils import ConnectionHandler
+
+from bkmonitor.iam import Permission
+from rum_web.meta.resources import (
+    CreateApplicationResource,
+    GetApplicationInfoByAppNameResource,
+    ListApplicationResource,
+    SetupApplicationResource,
+)
+from rum_web.models import application as application_module
+from rum_web.models.application import Application
+
+APP = {"bk_biz_id": 7, "app_name": "test-rum"}
+
+
+@pytest.fixture
+def application_db(django_db_blocker):
+    connection = ConnectionHandler({"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})["default"]
+    with django_db_blocker.unblock():
+        original = connections["default"]
+        connections["default"] = connection
+        try:
+            initial = import_module("rum_web.migrations.0001_initial").Migration("0001_initial", "rum_web")
+            add_owners = import_module("rum_web.migrations.0002_application_owners").Migration(
+                "0002_application_owners", "rum_web"
+            )
+            with connection.schema_editor() as editor:
+                state = initial.apply(ProjectState(), editor)
+            state.apps.get_model("rum_web", "Application").objects.create(
+                application_id=41, bk_biz_id=7, app_name="legacy-rum", app_alias="Legacy"
+            )
+            with connection.schema_editor() as editor:
+                add_owners.apply(state, editor)
+            yield
+        finally:
+            connections["default"] = original
+            connection.close()
+
+
+@pytest.fixture
+def iam_grant(application_db, monkeypatch, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    username = mock.Mock(return_value="test-creator")
+    for module in ("bkmonitor.utils.model_manager", "rum_web.models.application", "rum_web.meta.resources"):
+        monkeypatch.setattr(f"{module}.get_global_user", username)
+    api = mock.Mock()
+    api.rum_api.create_application.return_value = {"application_id": 42}
+    monkeypatch.setattr("rum_web.models.application.api", api)
+    monkeypatch.setattr("rum_web.tasks.report_rum_application_event.delay", mock.Mock())
+    with mock.patch.object(Permission, "grant_creator_action", autospec=True) as grant:
+        yield grant, username
+
+
+def test_legacy_application_defaults_to_no_owners(application_db):
+    assert Application.objects.get(application_id=41).owners == []
+
+
+def test_create_and_read_owners_and_grant_only_app_instance(iam_grant):
+    grant, _ = iam_grant
+    with transaction.atomic():
+        response = CreateApplicationResource().request(
+            {**APP, "owners": [" test-owner ", "test-owner", "test-creator"]}
+        )
+        assert response["owners"] == ["test-creator", "test-owner"]
+        grant.assert_not_called()
+
+    assert [call.kwargs["creator"] for call in grant.call_args_list] == response["owners"]
+    for call in grant.call_args_list:
+        permission, resource = call.args
+        assert permission.username == "test-creator"
+        assert (resource.type, resource.id) == ("rum_application", "42")
+    assert GetApplicationInfoByAppNameResource().request(APP)["owners"] == response["owners"]
+    assert "owners" not in ListApplicationResource.ApplicationSerializer(Application.objects.get(**APP)).data
+
+
+def test_setup_grants_only_added_owners_once_and_uses_editor_identity(iam_grant):
+    grant, username = iam_grant
+    assert CreateApplicationResource().request(APP)["owners"] == ["test-creator"]
+    grant.reset_mock()
+    username.return_value = "test-editor"
+    payload = {
+        **APP,
+        "app_alias": "New alias",
+        "description": "New description",
+        "owners": ["test-owner", "test-owner"],
+    }
+    with transaction.atomic():
+        response = SetupApplicationResource().request(payload)
+        assert response["owners"] == ["test-owner"]
+        assert response["app_alias"] == "New alias"
+        assert response["description"] == "New description"
+        grant.assert_not_called()
+
+    grant.assert_called_once()
+    assert grant.call_args.args[0].username == "test-editor"
+    assert grant.call_args.kwargs["creator"] == "test-owner"
+    grant.reset_mock()
+    SetupApplicationResource().request(payload)
+    grant.assert_not_called()
+
+
+def test_omitting_owners_preserves_them_and_empty_owners_clears_only_the_list(iam_grant):
+    grant, _ = iam_grant
+    CreateApplicationResource().request(APP)
+    grant.reset_mock()
+    assert SetupApplicationResource().request({**APP, "description": "Changed"})["owners"] == ["test-creator"]
+    assert SetupApplicationResource().request({**APP, "owners": []})["owners"] == []
+    assert Application.objects.get(**APP).owners == []
+    grant.assert_not_called()
+
+
+def test_rolled_back_setup_does_not_authorize_owners(iam_grant):
+    grant, _ = iam_grant
+    CreateApplicationResource().request(APP)
+    grant.reset_mock()
+    with pytest.raises(RuntimeError, match="rollback"), transaction.atomic():
+        SetupApplicationResource().request({**APP, "owners": ["test-owner"]})
+        raise RuntimeError("rollback")
+    assert Application.objects.get(**APP).owners == ["test-creator"]
+    grant.assert_not_called()
+
+
+def test_grant_failure_does_not_block_other_owners_or_creation(iam_grant):
+    grant, _ = iam_grant
+    grant.side_effect = [RuntimeError("test IAM error"), None]
+    response = CreateApplicationResource().request({**APP, "owners": ["test-owner"]})
+
+    assert response["owners"] == ["test-creator", "test-owner"]
+    assert [call.kwargs["creator"] for call in grant.call_args_list] == response["owners"]
+
+
+def test_datasource_sync_does_not_overwrite_owners_updated_since_the_app_was_loaded(iam_grant):
+    CreateApplicationResource().request(APP)
+    stale_app = Application.objects.get(**APP)
+    SetupApplicationResource().request({**APP, "owners": ["test-owner"]})
+    application_module.api.rum_api.detail_application.return_value = {
+        "rum_config": {"result_table_id": "test-span"},
+        "metric_config": {"result_table_id": "test-metric", "time_series_group_id": 1},
+    }
+
+    stale_app.sync_datasource()
+
+    app = Application.objects.get(**APP)
+    assert app.owners == ["test-owner"]
+    assert app.span_result_table_id == "test-span"
