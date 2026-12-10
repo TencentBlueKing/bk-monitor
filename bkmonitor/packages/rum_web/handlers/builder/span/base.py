@@ -8,7 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +19,7 @@ from rum_web.handlers.builder.base import BaseOverview, BaseSection, NamedKeyVal
 from rum_web.handlers.builder.hover import get_vital_hover
 from rum_web.handlers.builder.utils import build_rating_config, flatten_rum_data
 from semconv.rum.constants import RumSpanType
+from semconv.rum.field import FieldSpec
 
 
 def named(*field_names: str) -> tuple[NamedKeyValueItem, ...]:
@@ -147,13 +148,50 @@ class SpanBuilder:
 
     RECORD_ID_FIELD: str = ""
     RELATED_SPAN_TYPES: tuple[str, ...] = ()
+    ORIGIN_NESTED_PREFIXES: tuple[str, ...] = ("attributes", "resource")
     OVERVIEW: type[BaseOverview] = SpanOverview
     SECTIONS: tuple[type[BaseSection], ...] = ()
 
     @classmethod
-    def _render(cls, span: dict[str, Any], flatten_data: dict[str, Any]) -> dict[str, Any]:
+    def _build_origin_data(
+        cls,
+        span: dict[str, Any],
+        flatten_data: Mapping[str, Any],
+        origin_fields: Sequence[FieldSpec] | None = None,
+        summary: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """未指定层级字段时原样返回 Span；指定时按层级字段（排除虚拟字段）组装嵌套结构。"""
+        if origin_fields is None:
+            return span
+        summary_data: Mapping[str, Any] = summary or {}
+        origin: dict[str, Any] = {}
+        for field in origin_fields:
+            if "virtual" in field.extra_config:
+                continue
+            name: str = field.get_full_field_name()
+            value: Any = flatten_data.get(name)
+            if value is None or value == "":
+                fallback_value: Any = summary_data.get(name)
+                if fallback_value is not None:
+                    value = fallback_value
+            prefix, sep, rest = name.partition(".")
+            if sep and prefix in cls.ORIGIN_NESTED_PREFIXES:
+                origin.setdefault(prefix, {})[rest] = value
+            else:
+                origin[name] = value
+        return origin
+
+    @classmethod
+    def _render(
+        cls,
+        span: dict[str, Any],
+        flatten_data: dict[str, Any],
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
+        summary: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         return {
-            "origin_data": span,
+            "origin_data": cls._build_origin_data(span, flatten_data, origin_fields=origin_fields, summary=summary),
             "span_id": span.get("span_id", ""),
             "overview": cls.OVERVIEW(flatten_data).render(),
             "sections": [result for section in cls.SECTIONS if (result := section(flatten_data).render()) is not None],
@@ -164,9 +202,14 @@ class SpanBuilder:
         cls,
         span: dict[str, Any],
         related_spans: Sequence[dict[str, Any]] = (),
+        summary: Mapping[str, Any] | None = None,
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
     ) -> dict[str, Any]:
         """保留主记录，在准备后的展示数据上按声明渲染概览与区块。"""
-        return cls._render(span, cls._prepare_flatten_data(span, related_spans))
+        return cls._render(
+            span, cls._prepare_flatten_data(span, related_spans), origin_fields=origin_fields, summary=summary
+        )
 
     @classmethod
     def _prepare_flatten_data(

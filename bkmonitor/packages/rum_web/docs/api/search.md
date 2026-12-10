@@ -1275,12 +1275,14 @@ POST /rum/search/record_detail/
 
 #### 2.11.2 Response
 
-| 参数名称        | 类型             | 描述                                                                         |
-| ----------- | -------------- | -------------------------------------------------------------------------- |
-| origin_data | Object         | 详情原始数据：`mode=span` 返回原始嵌套 Span；`mode=view`/`session` 按对应层级语义字段（排除虚拟字段）组装嵌套结构 |
-| span_id     | String         | 详情对应的 Span ID                                                              |
-| overview    | Object         | 标题、徽标和公共信息，见 Overview                                                      |
-| sections    | Array[Section] | 按展示顺序排列的详情区块                                                               |
+| 参数名称        | 类型             | 描述                    |
+| ----------- | -------------- | --------------------- |
+| origin_data | Object         | 记录原始数据，保留嵌套结构 *[1]*   |
+| span_id     | String         | 详情对应的 Span ID         |
+| overview    | Object         | 标题、徽标和公共信息，见 Overview |
+| sections    | Array[Section] | 按展示顺序排列的详情区块          |
+
+- *[1] `mode=span` 返回原始 Span；`mode=view`、`session` 返回对应层级 `view_config` 中除 `virtual.*` 外的全部字段，其中 `attributes` 和 `resource` 保留为嵌套对象。*
 
 **Overview：**
 

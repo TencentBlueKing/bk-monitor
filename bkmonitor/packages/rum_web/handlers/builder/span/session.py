@@ -9,6 +9,7 @@ from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, ses
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, SpanTypeItem, named
 from rum_web.handlers.builder.utils import get_safe_number
 from semconv.rum.constants import RumSpanType
+from semconv.rum.field import FieldSpec
 
 
 class SessionSpanOverview(SpanOverview):
@@ -55,8 +56,15 @@ class SessionSpanBuilder(SpanBuilder):
         span: dict[str, Any],
         related_spans: Sequence[dict[str, Any]] = (),
         summary: Mapping[str, Any] | None = None,
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
     ) -> dict[str, Any]:
-        return cls._render(span, cls._prepare_flatten_data(span, related_spans, summary=summary))
+        return cls._render(
+            span,
+            cls._prepare_flatten_data(span, related_spans, summary=summary),
+            origin_fields=origin_fields,
+            summary=summary,
+        )
 
     @classmethod
     def _prepare_flatten_data(
