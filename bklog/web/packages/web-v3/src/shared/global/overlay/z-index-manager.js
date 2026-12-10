@@ -275,34 +275,6 @@ const installOverlayWatcher = (win, manager) => {
       setTippyOpenZIndex(node, allocateLayer(manager, 'DROPDOWN'));
     });
   };
-  const isVendorDialogDefaultZIndex = (el) => {
-    const raw = el.style?.zIndex;
-    if (raw === undefined || raw === null || raw === '') return true;
-    const numeric = Number(raw);
-    return numeric === VENDOR_DIALOG_DEFAULT_ZINDEX || numeric === 1000;
-  };
-  const writeDialogZIndex = (el, zIndex) => {
-    writeElementZIndex(el, zIndex);
-    if (el.style) {
-      el.style.zIndex = String(zIndex);
-    }
-    // mask 与 wrapper 是兄弟节点，抬升父级可让整棵弹层（含遮罩）压过 tippy
-    const host = el.classList?.contains('bk-native-dialog')
-      ? el
-      : el.closest?.('.bk-native-dialog');
-    if (host?.style) {
-      host.style.zIndex = String(zIndex);
-      if (typeof host.style.setProperty === 'function') {
-        host.style.setProperty('--bklog-el-z', String(zIndex));
-      }
-      host.querySelectorAll?.('.bk-dialog-mask, .bk-dialog-wrapper').forEach((node) => {
-        if (node.style) node.style.zIndex = String(zIndex);
-        if (typeof node.style?.setProperty === 'function') {
-          node.style.setProperty('--bklog-el-z', String(zIndex));
-        }
-      });
-    }
-  };
   const syncExplicitZIndex = (el) => {
     const raw = el.style?.zIndex;
     if (raw === undefined || raw === null || raw === '') return false;
