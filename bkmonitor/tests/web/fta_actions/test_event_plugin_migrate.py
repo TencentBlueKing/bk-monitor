@@ -12,6 +12,7 @@ import json
 import os
 from unittest import mock
 
+import jmespath
 from django.conf import settings
 from django.core.files.storage import default_storage
 from django.db import connections
@@ -42,7 +43,6 @@ mock.patch(
 ).start()
 
 from fta_web.handlers import install_global_event_plugin, register_event_plugin, register_global_event_plugin
-
 
 PUBLIC_CLOUD_ALARM_LEVEL_EXPR = "get_field({Warn: '2', Serious: '1', Remind: '3'}, alarmLevel || '') || '1'"
 
@@ -641,11 +641,10 @@ class TestEventPluginMigrate(TestCase):
             [PUBLIC_CLOUD_ALARM_LEVEL_EXPR] * 3,
         )
 
-        EventPluginV2.objects.get(plugin_id="tencent_cloud_alert")
         inst_info = {
             "bk_biz_id": 2,
             "plugin_id": "tencent_cloud_alert",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "config_params": {},
         }
         inst_info["config_params"]["method"] = "POST"
@@ -653,6 +652,7 @@ class TestEventPluginMigrate(TestCase):
         tencent_cloud_inst = EventPluginInstance.objects.get(id=inst_r["id"])
         data = HttpPullPluginInstSerializer(tencent_cloud_inst).data
         normalization_config = {item["field"]: item for item in data["normalization_config"]}
+        self.assertEqual(jmespath.search(normalization_config["severity"]["expr"], {}), 1)
         self.assertEqual(normalization_config["bk_biz_id"]["expr"], "bk_biz_id || '2'")
         self.assertEqual("https://monitor.tencentcloudapi.com", data["ingest_config"]["url"])
         self.assertEqual(
