@@ -57,6 +57,7 @@ COMMON = {
 COMPUTED = {
     "trace_count",
     "error_count",
+    "js_error_count",
     "action_count",
     "frustration_count",
     "request_count",
@@ -298,9 +299,10 @@ def test_supplement_batches_by_page_ids_not_rows():
 
     with patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute):
         summaries = query.query_summaries(ids)
-    assert len(captured_metrics) == 5 and len(captured_records) == 2
+    assert len(captured_metrics) == 6 and len(captured_records) == 2
     assert summaries["s1"]["view_count"] == 2
     assert summaries["s1"]["error_count"] == 2
+    assert summaries["s1"]["js_error_count"] == 1
     assert summaries["s1"]["request_count"] == 3
     assert summaries["s1"]["request_error_count"] == 1
     assert summaries["s1"]["frustration_count"] == 1
@@ -616,7 +618,7 @@ def test_resource_to_uq_list_and_supplement(mocker, reverse):
     assert row["frustration_count"] == 2
     assert row["web_vitals.cls"] == 0.05 and row["web_vitals.lcp"] is None
     assert row["is_active"] is False and row["close_time"] == 800 and row["close_reason"] == "normal"
-    assert len(captured) == 11
+    assert len(captured) == 12
 
 
 def test_shared_targets_keep_application_isolation():
@@ -713,6 +715,7 @@ def test_list_counts_distinguish_empty_buckets_from_failed_queries(mocker, query
         assert row[field] == expected
     assert row["trace_count"] == 2
     assert row["frustration_count"] == 3
+    assert row["js_error_count"] == 3
     assert row["duration"] == 800
     if query_class is SessionQuery:
         assert row["view_count"] == 0
@@ -899,7 +902,7 @@ def test_summary_builders_preserve_sources_windows_and_metric_values(mocker, que
         mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute)
         summaries = query.query_summaries(["id1", "id2"])
 
-    assert len(requests) == (10 if query_class is ViewQuery else 7)
+    assert len(requests) == (11 if query_class is ViewQuery else 8)
     assert summaries["id1"]["trace_count"] == 3
     assert summaries["id1"]["start_time"] == 3.46
     assert summaries["id1"]["action_count"] == 3
@@ -932,7 +935,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "start",
-            "view.started_at": 1,
         },
     }
     latest = {
@@ -944,7 +946,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "end",
-            "view.started_at": 1,
             "user.id": "alice",
         },
     }
@@ -957,10 +958,26 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
     data_source = target(mode if precomputed else None)
     business_handler = RumLevelHandlerFactory.create(mode, [data_source])
     span_handler = SpanLevelHandler([data_source])
+    precomputed_session = {
+        "attributes": {"session.id": "business-id"},
+        "duration": 4000,
+        "is_active": False,
+        "view_count": 2,
+        "action_count": 3,
+        "request_count": 4,
+        "request_error_count": 1,
+        "js_error_count": 2,
+        "enter_url_template": "/enter",
+        "exit_url_template": "/exit",
+    }
 
     def execute(queries, start, end, offset, limit):
         config = queries[0].query
         where = q_to_dict(config.where)
+        if mode == "session" and precomputed and config.table_name == "bk_rum.test.session":
+            assert (start, end, offset, limit) == (None, None, 0, 1)
+            assert where == {"attributes.session.id__eq": ["business-id"]}
+            return [precomputed_session]
         assert config.table_name == "bk_rum.test.span"
         assert f"attributes.{mode}.phase" not in json.dumps(where)
         assert (start, end, offset) == (None, None, 0)
@@ -972,13 +989,42 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         assert where["attributes.span_type__eq"] == [mode]
         return [canonical]
 
-    with patch.object(BaseQuery, "_query_list", side_effect=execute):
+    with (
+        patch.object(BaseQuery, "_query_list", side_effect=execute),
+        patch.object(BaseQuery, "_query_statistic_group", return_value=[]),
+    ):
         business_detail = business_handler.record_detail("business-id")
         span_detail = span_handler.record_detail(span_id)
     assert business_detail == span_detail
     assert business_detail["origin_data"] == canonical
     if mode == "session":
-        assert business_detail["sections"] == []
+        expected_counts = (
+            {
+                "view_count": 2,
+                "action_count": 3,
+                "request_count": 4,
+                "request_error_count": 1,
+                "js_error_count": 2,
+            }
+            if precomputed
+            else {
+                "view_count": 0,
+                "action_count": 0,
+                "request_count": 0,
+                "request_error_count": 0,
+                "js_error_count": 0,
+            }
+        )
+        assert business_detail["sections"] == [
+            {
+                "key": "key_info",
+                "type": "summary_cards",
+                "data": {
+                    "duration": {"duration": 4000, "is_active": False},
+                    "counts": expected_counts,
+                },
+            }
+        ]
         items = {item["field_name"]: item["value"] for item in business_detail["overview"]["items"]}
         assert list(items) == [
             "display.span_type",

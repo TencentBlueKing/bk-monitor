@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -19,6 +18,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+
 from rest_framework.response import Response
 
 from apps.generic import ModelViewSet
@@ -38,6 +38,11 @@ class LinksViewSet(ModelViewSet):
     permission_classes = [
         permission.SuperuserWritePermission,
     ]
+
+    def get_permissions(self):
+        if self.action == "retrieve":
+            return [permission.SuperuserWritePermission(require_superuser=True)]
+        return super().get_permissions()
 
     def get_serializer_class(self, *args, **kwargs):
         action_serializer_map = {

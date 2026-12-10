@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, shallowRef, watch } from 'vue';
+import { type VNode, computed, defineComponent, shallowRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
@@ -208,6 +208,20 @@ export default defineComponent({
       );
     }
 
+    function renderRow(item: IRumTimelineSpanVM) {
+      return (
+        <TimelineSpanRow
+          key={item.spanId}
+          data={item}
+          ellipsis={props.ellipsis}
+          locateActive={props.locateActive}
+          onFold={(spanId, kind) => emit('fold', spanId, kind)}
+          onSpanClick={span => emit('spanClick', span)}
+          onTraceClick={trace => emit('traceClick', trace)}
+        />
+      );
+    }
+
     function renderItems() {
       if (!props.items.length) {
         return (
@@ -219,17 +233,32 @@ export default defineComponent({
           />
         );
       }
-      return props.items.map(item => (
-        <TimelineSpanRow
-          key={item.spanId}
-          data={item}
-          ellipsis={props.ellipsis}
-          locateActive={props.locateActive}
-          onFold={(spanId, kind) => emit('fold', spanId, kind)}
-          onSpanClick={span => emit('spanClick', span)}
-          onTraceClick={trace => emit('traceClick', trace)}
-        />
-      ));
+      /**
+       * 展开子事件的第一级父行（groupSize > 1）与其展开的后代行包进同一分组容器，
+       * 父行在容器内吸顶：滚到该组之上时父行固定在事件表头下方，滚出该组后自然离开。
+       */
+      const rows: VNode[] = [];
+      let index = 0;
+      while (index < props.items.length) {
+        const item = props.items[index];
+        const groupSize = item.groupSize ?? 1;
+        if (groupSize > 1) {
+          const group = props.items.slice(index, index + groupSize);
+          rows.push(
+            <div
+              key={item.spanId}
+              class='timeline-span-group'
+            >
+              {group.map(renderRow)}
+            </div>
+          );
+          index += groupSize;
+        } else {
+          rows.push(renderRow(item));
+          index += 1;
+        }
+      }
+      return rows;
     }
 
     function renderContent() {
@@ -255,9 +284,10 @@ export default defineComponent({
         );
       }
       return (
-        <div class='trace-context-card'>
+        <div class={['trace-context-card', { 'is-expanded': props.expanded }]}>
           <TimelineViewHeader
             data={props.view}
+            ellipsis={props.ellipsis}
             expanded={props.expanded}
             spanType={props.spanType}
             onToggle={() => emit('toggleExpand')}

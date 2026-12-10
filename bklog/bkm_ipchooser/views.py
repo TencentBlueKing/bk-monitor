@@ -1,10 +1,12 @@
-# -*- coding: utf-8 -*-
 from django.utils.translation import gettext_lazy as _
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
 from rest_framework.authentication import BasicAuthentication, SessionAuthentication
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
+
+from apps.iam import ActionEnum, ResourceEnum
+from apps.iam.handlers.drf import IAMPermission
 
 from bkm_ipchooser.handlers import (
     config_handler,
@@ -85,7 +87,11 @@ class CommonViewSet(GenericViewSet):
         data.setdefault("bk_app_code", bk_app_code)
 
         serializer = self.serializer_class or self.get_serializer_class()
-        return self.params_valid(serializer, data)
+        params = self.params_valid(serializer, data)
+        for bk_biz_id in dict.fromkeys(scope["bk_biz_id"] for scope in params.get("scope_list", [])):
+            permission = IAMPermission([ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)])
+            permission.has_permission(self.request, self)
+        return params
 
     def finalize_response(self, request, response, *args, **kwargs):
         # 目前仅对 Restful Response 进行处理
@@ -95,7 +101,7 @@ class CommonViewSet(GenericViewSet):
 
         # 返回响应头禁用浏览器的类型猜测行为
         response.headers["x-content-type-options"] = ("X-Content-Type-Options", "nosniff")
-        return super(CommonViewSet, self).finalize_response(request, response, *args, **kwargs)
+        return super().finalize_response(request, response, *args, **kwargs)
 
 
 class IpChooserTopoViewSet(CommonViewSet):

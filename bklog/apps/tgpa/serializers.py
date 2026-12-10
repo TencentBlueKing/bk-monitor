@@ -142,6 +142,7 @@ class GetFileStatusSerializer(serializers.Serializer):
     获取文件状态
     """
 
+    bk_biz_id = serializers.IntegerField(label=_("业务ID"), required=False)
     file_name_list = serializers.ListField(label=_("文件名列表"), child=serializers.CharField())
 
 

@@ -66,9 +66,6 @@ const TraceSlider = defineAsyncComponent(
   () => import(/* webpackChunkName: "trace-slider" */ '@/components/trace-slider/trace-slider')
 );
 
-/** 抽屉宽度，与设计稿一致 */
-const SLIDER_WIDTH = 1280;
-
 /**
  * 详情抽屉（Span / View / Session 共用同一个 Sideslider 入口）。
  *
@@ -260,7 +257,6 @@ export default defineComponent({
       () =>
         props.isShow &&
         activeTab.value === RumDetailTabEnum.TRACE_CONTEXT &&
-        !props.nested &&
         !!locateSpanId.value &&
         timeline.value.cards.value.length > 0 &&
         timeline.value.hasCurrentSpan.value &&
@@ -639,7 +635,7 @@ export default defineComponent({
 
     return () => (
       <Sideslider
-        width={isFullscreen.value ? '100%' : SLIDER_WIDTH}
+        width={isFullscreen.value ? '100%' : '80%'}
         class={isSession.value ? 'rum-span-detail-slider rum-session-detail-slider' : 'rum-span-detail-slider'}
         v-slots={{
           header: renderTitle,

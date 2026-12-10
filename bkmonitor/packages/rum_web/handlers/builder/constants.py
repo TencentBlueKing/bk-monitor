@@ -13,5 +13,6 @@ from constants.apm import CachedEnum
 
 class SectionType(CachedEnum):
     SUMMARY_CARDS = "summary_cards"
+    KEY_VALUE_LIST = "key_value_list"
     WATERFALL = "waterfall"
     RATING_BAR = "rating_bar"

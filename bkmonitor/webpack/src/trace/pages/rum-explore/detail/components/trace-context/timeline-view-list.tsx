@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, shallowRef, watch } from 'vue';
+import { computed, defineComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
@@ -116,16 +116,22 @@ export default defineComponent({
     /** 手风琴展开的 View：一次只展开一张卡片，空串表示全部折叠 */
     const expandedKey = shallowRef('');
 
-    /** 当前 View 卡片的标识序列：内容（Span、关联 Trace）变化时保持稳定，仅切换视图集时才变 */
-    const viewKeys = computed(() => props.cards.map(card => card.key).join('|'));
+    /** 当前 View 卡片的标识集合：只比对集合、不比对顺序，切换升序 / 降序时保持已展开的卡片 */
+    const viewKeySet = computed(() =>
+      props.cards
+        .map(card => card.key)
+        .sort()
+        .join('|')
+    );
 
     /**
      * View 集变化时重选默认展开项：优先当前详情所在 View（会话时间轴下为包含当前 Span 的卡片），
-     * 其次首张卡片，保证至少有一张卡片可见内容且当前行在 DOM 中；仅关联 Trace 等卡片内数据变化时不重置，
+     * 其次首张卡片，保证至少有一张卡片可见内容且当前行在 DOM 中；切换升序 / 降序只改变卡片顺序、
+     * 集合不变，此时保留用户已展开的卡片；仅关联 Trace 等卡片内数据变化时也不重置，
      * 避免覆盖用户手动的展开 / 折叠。
      */
     watch(
-      viewKeys,
+      viewKeySet,
       () => {
         const cards = props.cards;
         if (!cards.length) {
@@ -138,9 +144,45 @@ export default defineComponent({
       { immediate: true }
     );
 
-    /** 点击卡片头部：展开该卡片并收起其它卡片，再次点击同一张则整体折叠 */
-    const handleToggle = (key: string) => {
-      expandedKey.value = expandedKey.value === key ? '' : key;
+    /** 时间轴列表根节点，用于按标识查询卡片顶部位置以补偿滚动 */
+    const listRef = useTemplateRef<HTMLElement>('listRef');
+
+    /** 向上查找最近的可滚动祖先（抽屉内容区），用于补偿滚动位置 */
+    function getScrollParent(el: HTMLElement | null): HTMLElement | null {
+      let node = el?.parentElement ?? null;
+      while (node) {
+        const { overflowY } = getComputedStyle(node);
+        if (overflowY === 'auto' || overflowY === 'scroll') return node;
+        node = node.parentElement;
+      }
+      return null;
+    }
+
+    /** 按 View 标识取卡片根节点作为补偿锚点：其顶部与卡片头部对齐，且不参与粘性定位 */
+    function findCard(key: string) {
+      if (!key || !listRef.value) return null;
+      return listRef.value.querySelector<HTMLElement>(`.rum-trace-context[data-span-id="${CSS.escape(key)}"]`);
+    }
+
+    /**
+     * 点击卡片头部：展开该卡片并收起其它卡片，再次点击同一张则整体折叠。
+     * 手风琴切换会让被收起卡片的事件内容消失，其下方卡片的文档位置随之整体上移，
+     * 但滚动容器 scrollTop 不变，点击的卡片头部会因此向上漂移。
+     * 头部处于吸顶态时卡片根节点自身不动，只有头部会从吸附线弹回卡片布局顶，
+     * 因此锚点取头部的视口位置：切换前记录头部位置，DOM 更新后按卡片根的新布局顶补偿 scrollTop，
+     * 让头部停留在点击时的位置。
+     */
+    const handleToggle = async (key: string) => {
+      const nextKey = expandedKey.value === key ? '' : key;
+      const card = findCard(key);
+      const container = getScrollParent(card);
+      const header = card?.querySelector<HTMLElement>('.timeline-view-header') ?? null;
+      const prevTop = header && container ? header.getBoundingClientRect().top : null;
+      expandedKey.value = nextKey;
+      if (prevTop === null || !card || !container) return;
+      await nextTick();
+      const offset = card.getBoundingClientRect().top - prevTop;
+      if (offset) container.scrollTop += offset;
     };
 
     /** 定位当前：找到包含当前行 / 当前 View 的卡片并展开，随后由上层滚动到目标 */
@@ -213,7 +255,10 @@ export default defineComponent({
       const beginDivider = props.beginText ? renderDivider('begin') : null;
       const endDivider = props.endText ? renderDivider('end') : null;
       return (
-        <div class='rum-timeline'>
+        <div
+          ref='listRef'
+          class='rum-timeline'
+        >
           {isAsc ? beginDivider : endDivider}
           {props.cards.map(card => (
             <TraceContextPanel

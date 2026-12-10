@@ -13,6 +13,8 @@ import pytest
 from semconv.constants import SpanKind, SpanStatusCode
 from semconv.rum.constants import (
     ActionEndReason,
+    BlankScreenPhase,
+    CspDisposition,
     ErrorSource,
     ResourceType,
     RumSpanType,
@@ -21,6 +23,8 @@ from semconv.rum.constants import (
     VitalMetric,
     NetworkStatus,
     NetworkConnectionType,
+    WebSocketErrorPhase,
+    WebSocketPhase,
 )
 from semconv.rum.attributes import (
     common_attributes,
@@ -32,6 +36,7 @@ from semconv.rum.attributes import (
 )
 from semconv.rum.field import FieldSpec, RatingThreshold
 from semconv.rum.registry import FieldRegistry
+from semconv.rum.session import SessionSpec
 from semconv.rum.trace import SpanSpec
 from semconv.rum.trace.status import Status
 from semconv.rum.view import ViewSpec
@@ -175,6 +180,24 @@ class TestSpanSpec:
             "attributes.tab.id",
             "attributes.blank_screen.reason",
             "attributes.blank_screen.empty_ratio",
+            "attributes.blank_screen.phase",
+            "attributes.blank_screen.valid_sample_count",
+            "attributes.blank_screen.id",
+            "attributes.csp.effective_directive",
+            "attributes.csp.blocked_uri",
+            "attributes.csp.disposition",
+            "attributes.csp.violated_directive",
+            "attributes.csp.source_file",
+            "attributes.csp.line_number",
+            "attributes.csp.column_number",
+            "attributes.csp.status_code",
+            "attributes.csp.original_policy",
+            "attributes.websocket.phase",
+            "attributes.websocket.connection.id",
+            "attributes.websocket.error.phase",
+            "attributes.websocket.close.code",
+            "attributes.websocket.close.was_clean",
+            "attributes.websocket.close.reason",
             "attributes.view.id",
             "attributes.view.loading_type",
             "attributes.view.url",
@@ -218,10 +241,17 @@ class TestSpanSpec:
         assert spec in SpanSpec.fields()
         assert spec.get_full_field_name() == path
 
-    def test_status_field_registration(self):
+    def test_deprecated_fields_are_not_registered(self):
         field_names = {field.get_full_field_name() for field in SpanSpec.fields()}
         assert "status.code" in field_names
-        assert "attributes.outcome.type" not in field_names
+        assert field_names.isdisjoint(
+            {
+                "attributes.outcome.type",
+                "attributes.resource.url",
+                "attributes.view.version",
+                "resource.url",
+            }
+        )
 
     # ------------------------------------------------------------------
     # 字段语义与原始 spec 一致（field_name 对齐）
@@ -267,6 +297,10 @@ class TestSpanSpec:
             ("attributes.error.source", ErrorSource),
             ("attributes.resource.type", ResourceType),
             ("resource.telemetry.sdk.language", SdkLanguage),
+            ("attributes.blank_screen.phase", BlankScreenPhase),
+            ("attributes.csp.disposition", CspDisposition),
+            ("attributes.websocket.phase", WebSocketPhase),
+            ("attributes.websocket.error.phase", WebSocketErrorPhase),
         ],
     )
     def test_enum_option_values(self, path: str, expected):
@@ -364,6 +398,100 @@ class TestSpanSpec:
         assert span_spec.extra_config["hover"] is view_spec.extra_config["hover"]
         assert str(span_spec.extra_config["hover"]["title"]).startswith(f"{metric}（")
         assert span_spec.extra_config["hover"]["source"]["url"] == f"https://web.dev/articles/{metric.lower()}"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "kind",
+            "status.code",
+            "virtual.network",
+            "resource.session.sample_rate",
+            "attributes.session.phase",
+            "attributes.network.effective_type",
+            "attributes.view.loading_type",
+            "attributes.view.loading_time",
+            "attributes.view.loading_time_source",
+            "attributes.view.phase",
+            "attributes.view.end_reason",
+            "attributes.url.template",
+            "attributes.resource.type",
+            "attributes.resource.initiator_type",
+            "attributes.resource.protocol",
+            "attributes.resource.size",
+            "attributes.resource.transfer_size",
+            "attributes.resource.encoded_body_size",
+            "attributes.resource.delivery_type",
+            "attributes.resource.render_blocking_status",
+            "attributes.timing.incomplete",
+            "attributes.action.end_reason",
+            "attributes.action.frustration.type",
+            "attributes.error.source",
+            "attributes.csp.effective_directive",
+            "attributes.csp.violated_directive",
+            "attributes.csp.blocked_uri",
+            "attributes.csp.disposition",
+            "attributes.csp.status_code",
+            "attributes.blank_screen.phase",
+            "attributes.blank_screen.reason",
+            "attributes.blank_screen.valid_sample_count",
+            "attributes.long_task.entry_type",
+            "attributes.long_task.blocking_duration",
+            "events.attributes.long_task.script.forced_style_and_layout_duration",
+            "attributes.websocket.close.code",
+            "attributes.websocket.close.was_clean",
+        ],
+    )
+    def test_core_fields_carry_hover_with_multiline_enum_descriptions(self, path: str):
+        spec = SpanSpec.from_field(path)
+        hover = spec.extra_config.get("hover")
+        assert hover is not None
+        assert str(hover["title"])
+        description = str(hover["description"])
+        assert description
+        if spec.option_values is not None:
+            assert "\n" in description
+        if "source" in hover:
+            assert str(hover["source"]["label"])
+            assert hover["source"]["url"].startswith("https://")
+
+    def test_lifecycle_fields_carry_hover(self):
+        for spec_cls in (ViewSpec, SessionSpec):
+            for field_name in ("is_active", "close_reason", "frustration_count"):
+                hover = spec_cls.from_field(field_name).extra_config.get("hover")
+                assert hover is not None
+                assert str(hover["title"])
+                assert str(hover["description"])
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "start_time",
+            "end_time",
+            "elapsed_time",
+            "app_name",
+            "span_name",
+            "attributes.user.id",
+            "attributes.span_type",
+            "resource.telemetry.sdk.language",
+            "resource.device.type",
+            "virtual.viewport",
+            "attributes.network.connection.type",
+            "attributes.network.status",
+            "attributes.session.type",
+            "attributes.view.url_template",
+            "attributes.action.type",
+            "attributes.action.target.selector",
+            "attributes.action.ids",
+            "attributes.blank_screen.empty_sample_count",
+            "attributes.vital.metric",
+            "attributes.vital.value",
+            "attributes.vital.inp.interaction_type",
+            "attributes.websocket.phase",
+            "attributes.websocket.error.phase",
+        ],
+    )
+    def test_self_explanatory_fields_omit_hover(self, path: str):
+        assert "hover" not in SpanSpec.from_field(path).extra_config
 
     # ------------------------------------------------------------------
     # 未注册字段

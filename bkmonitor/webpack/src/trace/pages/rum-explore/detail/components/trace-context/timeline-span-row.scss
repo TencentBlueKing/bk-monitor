@@ -1,5 +1,8 @@
 .timeline-span-row {
+  /* 形成层叠上下文：把行内当前旗标 / 展开箭头（z-index:1）困在本行内，
+     避免子行滚过吸顶父行时这些装饰冒泡到卡片层叠上下文、盖在父行之上 */
   position: relative;
+  z-index: 0;
   display: flex;
   gap: 16px;
   align-items: center;

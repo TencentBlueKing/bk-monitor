@@ -146,7 +146,8 @@ class AlertViewSet(ResourceViewSet):
             permission = BusinessActionPermission([ActionEnum.VIEW_EVENT])
 
         try:
-            permission.has_permission(request, self)
+            if not permission.has_permission(request, self):
+                self.permission_denied(request)
         except PermissionDeniedError as e:
             if self.check_alert_permission():
                 return

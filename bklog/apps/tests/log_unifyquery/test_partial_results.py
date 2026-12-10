@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
+from apps.iam.handlers.drf import PlatformAwareIndexSearchPermission
 from apps.log_search.views.aggs_views import AggsViewSet
 from apps.log_search.views.field_views import FieldViewSet
 from apps.log_search.views.search_views import SearchViewSet
@@ -157,10 +158,16 @@ class PartialResultsTests(SimpleTestCase):
             view = AggsViewSet()
             view.params_valid = Mock(return_value={})
             self.assertEqual(view.date_histogram(RequestFactory().post("/"), 10).data, {"aggs": {}})
-        with patch("apps.log_search.views.field_views.UnifyQueryFieldHandler", return_value=handler):
+        with (
+            patch.object(PlatformAwareIndexSearchPermission, "has_index_permission", return_value=True) as check,
+            patch("apps.log_search.views.field_views.UnifyQueryFieldHandler", return_value=handler),
+        ):
             view = FieldViewSet()
-            view.params_valid = Mock(return_value={})
-            self.assertEqual(view.fetch_statistics_total(RequestFactory().post("/")).data, {"total_count": 7})
+            request = RequestFactory().post("/")
+            view.request = request
+            view.params_valid = Mock(return_value={"index_set_ids": [10]})
+            self.assertEqual(view.fetch_statistics_total(request).data, {"total_count": 7})
+            check.assert_called_once_with(request, 10)
         for call in handler.query_ts_reference.call_args_list:
             self.assertNotIn("allow_partial_es_results", call.args[0])
             self.assertFalse(call.kwargs["raise_exception"])

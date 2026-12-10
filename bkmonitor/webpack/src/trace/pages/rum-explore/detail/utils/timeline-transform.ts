@@ -180,10 +180,10 @@ export function buildTimelineItems(
         expanded: sameExpanded,
       });
     }
-    items.push(buildSpanVM(node, ctx, folds, depth));
-    /** 折叠的同类兄弟与 Action 子事件就地铺开，直接复用同一套行渲染 */
+    const row = buildSpanVM(node, ctx, folds, depth);
+    /** 同层展开的同类兄弟行：镜像 Tag 让每个兄弟行都带「收起」入口，点击统一收起组首行所辖整组 */
+    const siblingRows: IRumTimelineSpanVM[] = [];
     if (sameExpanded) {
-      /** 镜像 Tag 让每个兄弟行都带「收起」入口，点击统一收起组首行所辖整组 */
       const mirrorFold: IRumTimelineFoldTag = {
         kind: 'same',
         count: sameSiblings.length,
@@ -192,15 +192,25 @@ export function buildTimelineItems(
         groupSpanId: node.span_id,
       };
       for (const sibling of sameSiblings) {
-        items.push({
+        siblingRows.push({
           ...buildSpanVM(sibling, ctx, [], depth),
           folds: [{ ...mirrorFold }],
         });
       }
     }
-    if (foldChildren ? childrenExpanded : children.length) {
-      items.push(...buildTimelineItems(children, ctx, depth + 1));
+    /** 折叠的同类兄弟与 Action 子事件就地铺开，直接复用同一套行渲染 */
+    const childItems = (foldChildren ? childrenExpanded : !!children.length)
+      ? buildTimelineItems(children, ctx, depth + 1)
+      : [];
+    /**
+     * 仅第一级父行在其展开的子事件区间内吸顶：用 groupSize 标出父子连续区间，父行在该区间内粘性固定。
+     * 子事件内联可见即成立（折叠 Tag 展开，或「Action 关联事件」折叠关闭时始终平铺）；
+     * 同层展开的同类兄弟行会打断父子连续性，此时不分组。
+     */
+    if (depth === 0 && childItems.length && !siblingRows.length) {
+      row.groupSize = 1 + childItems.length;
     }
+    items.push(row, ...siblingRows, ...childItems);
   }
   return items;
 }

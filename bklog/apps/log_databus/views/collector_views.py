@@ -26,7 +26,7 @@ from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext as _
 from rest_framework import serializers
-from rest_framework.exceptions import MethodNotAllowed
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
 from rest_framework.response import Response
 
 from apps.api import NodeApi
@@ -48,7 +48,7 @@ from apps.log_databus.handlers.collector import K8sCollectorHandler
 from apps.log_databus.handlers.collector_batch_operation import CollectorBatchHandler
 from apps.log_databus.handlers.etl import EtlHandler
 from apps.log_databus.handlers.link import DataLinkHandler
-from apps.log_databus.models import CollectorConfig
+from apps.log_databus.models import BcsRule, CollectorConfig
 from apps.log_databus.nodeman_v3.mode import is_nodeman_v3_admitted
 from apps.log_databus.nodeman_v3.proxies import get_host_biz_proxies
 from apps.log_databus.serializers import (
@@ -2210,59 +2210,96 @@ class CollectorViewSet(ModelViewSet):
 
     @list_route(methods=["POST"], url_path="create_bcs_collector")
     def create_bcs_collector(self, request):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
+        app_code = self._get_verified_bcs_app(request)
         data = self.params_valid(BCSCollectorSerializer)
         handler = K8sCollectorHandler()
-        result = handler.create_bcs_container_config(data=data, bk_app_code=auth_info["bk_app_code"])
+        result = handler.create_bcs_container_config(data=data, bk_app_code=app_code)
         handler.sync_bcs_container_bkdata_id(result)
         handler.sync_bcs_container_task(result)
         return Response(result)
 
     @detail_route(methods=["POST"], url_path="update_bcs_collector")
     def update_bcs_collector(self, request, collector_config_id=None):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
         data = self.params_valid(BCSCollectorSerializer)
         rule_id = int(collector_config_id)
+        app_code = self._check_bcs_rule_access(request, rule_id, target=data)
         return Response(
-            K8sCollectorHandler().update_bcs_container_config(
-                data=data, rule_id=rule_id, bk_app_code=auth_info["bk_app_code"]
-            )
+            K8sCollectorHandler().update_bcs_container_config(data=data, rule_id=rule_id, bk_app_code=app_code)
         )
+
+    @staticmethod
+    def _get_verified_bcs_app(request):
+        app = getattr(request, "app", None)
+        if not getattr(app, "verified", False) or not app.bk_app_code:
+            raise BkJwtVerifyException()
+        return app.bk_app_code
+
+    def _check_bcs_rule_access(self, request, rule_id, target=None):
+        app_code = self._get_verified_bcs_app(request)
+        if rule_id <= 0:
+            raise ValidationError(_("采集规则编号无效"))
+
+        collectors = CollectorConfig.objects.filter(rule_id=rule_id)
+        rule = BcsRule.objects.filter(pk=rule_id).first()
+        if rule is None and target is None and not collectors.exists():
+            # Preserve the existing no-op for an already removed rule.
+            return app_code
+        if rule is None:
+            raise PermissionDenied(_("采集规则归属无法确认"))
+
+        # A collector created before this rule belongs to an earlier use of its ID.
+        if collectors.filter(created_at__lt=rule.created_at).exists():
+            raise PermissionDenied(_("采集规则与子采集项归属不一致"))
+
+        if rule.bk_app_code:
+            owner_app, biz_id, cluster_id = rule.bk_app_code, rule.bk_biz_id, rule.bcs_cluster_id
+            if collectors.exclude(bk_app_code=owner_app, bk_biz_id=biz_id, bcs_cluster_id=cluster_id).exists():
+                raise PermissionDenied(_("采集规则与子采集项归属不一致"))
+        else:
+            # Older rules stored their owner on the child collectors only.
+            scope_fields = ("bk_app_code", "bk_biz_id", "bcs_cluster_id")
+            owners = list(collectors.order_by().values_list(*scope_fields).distinct()[:2])
+            if not owners:
+                previous_collectors = CollectorConfig.origin_objects.filter(
+                    rule_id=rule_id, created_at__gte=rule.created_at, is_deleted=True
+                )
+                owners = list(previous_collectors.order_by().values_list(*scope_fields).distinct()[:2])
+            if len(owners) != 1:
+                raise PermissionDenied(_("采集规则归属无法确认"))
+            owner_app, biz_id, cluster_id = owners[0]
+
+        if owner_app != app_code:
+            raise PermissionDenied(_("采集规则不属于调用方应用"))
+        if target is not None and (rule.bcs_project_id, biz_id, cluster_id) != (
+            target["project_id"],
+            target["bk_biz_id"],
+            target["bcs_cluster_id"],
+        ):
+            raise PermissionDenied(_("采集规则不属于目标项目和集群"))
+        return app_code
 
     @detail_route(methods=["POST"], url_path="retry_bcs_collector")
     def retry_bcs_collector(self, request, collector_config_id=None):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
         rule_id = int(collector_config_id)
+        self._check_bcs_rule_access(request, rule_id)
         return Response(K8sCollectorHandler().retry_bcs_config(rule_id=rule_id))
 
     @detail_route(methods=["DELETE"], url_path="delete_bcs_collector")
     def delete_bcs_collector(self, request, collector_config_id=None):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
-        rule_id = collector_config_id
+        rule_id = int(collector_config_id)
+        self._check_bcs_rule_access(request, rule_id)
         return Response(K8sCollectorHandler().delete_bcs_config(rule_id=rule_id))
 
     @detail_route(methods=["POST"], url_path="start_bcs_collector")
     def start_bcs_collector(self, request, collector_config_id=None):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
         rule_id = int(collector_config_id)
+        self._check_bcs_rule_access(request, rule_id)
         return Response(K8sCollectorHandler().start_bcs_config(rule_id=rule_id))
 
     @detail_route(methods=["POST"], url_path="stop_bcs_collector")
     def stop_bcs_collector(self, request, collector_config_id=None):
-        auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
-            raise BkJwtVerifyException()
         rule_id = int(collector_config_id)
+        self._check_bcs_rule_access(request, rule_id)
         return Response(K8sCollectorHandler().stop_bcs_config(rule_id=rule_id))
 
     @list_route(methods=["GET"], url_path="list_bcs_clusters")

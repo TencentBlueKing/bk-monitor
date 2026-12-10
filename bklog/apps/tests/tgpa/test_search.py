@@ -506,3 +506,14 @@ class TestTGPASearchHandler(SimpleTestCase):
                         self.assertEqual(item["source"], source)
                 if expect_task_called and expect_report_called:
                     self.assertEqual(result["total"], 2)
+
+
+class TestTGPATaskDownloadOwnership(SimpleTestCase):
+    @patch("apps.tgpa.handlers.search.TGPATaskHandler.get_task_page")
+    def test_exact_task_lookup_keeps_the_business_filter(self, task_page):
+        file_name = "ENQ_file_17.zip"
+        task_page.return_value = {"list": [{"cc_id": 42, "file_name": file_name, "go_svr_task_id": 17}]}
+        self.assertTrue(TGPASearchHandler.has_download_file_in_business(42, file_name))
+        task_page.assert_called_once_with(
+            {"bk_biz_id": 42, "task_id": "17", "pagesize": 1}, need_format=False, add_process_info=False
+        )

@@ -60,7 +60,9 @@ BUSINESS_UPDATE_FIELDS = (
     "regex_template_id",
 )
 
-# 已停用的聚类再次接入时丢弃上一轮的任务、绑定与版本，按新参数申请任务；聚类 Sink 沿用并改绑新任务
+# 停用后再次接入时重置绑定和页面配置。BKFara 按 index_id 只保留一个任务，
+# 任务号还在时不能清空，否则对同一个索引集新建任务会返回 409。
+# 任务和 Sink 都还在时，再次接入走 reopen，不经过这里。
 REACCESS_RESET_FIELDS = {
     "bkfara_task_id": "",
     "generation": None,
@@ -93,13 +95,16 @@ class QuixClusteringHandler:
             ClusteringConfigHasExistException.MESSAGE.format(index_set_id=self.index_set_id)
         )
         runtime = LogClusteringRuntime.objects.filter(index_set_id=self.index_set_id).first()
+        if runtime and self._should_restart_existing_task(runtime):
+            # BKFara 按 index_id 只保留一个任务。停用只是 STOPPED，原任务还在，再次接入必须重开它。
+            return self._restart_existing_task()
         if runtime:
             # 开启失败后再次提交时续跑原操作，沿用已申请的任务和幂等键
             operation = self._resume_failed_operation(ClusteringOperationTypeEnum.ENABLE.value)
             if operation:
                 run_quix_clustering_operation.delay(operation.operation_id)
                 return self._access_response(operation)
-            # 停用完成的聚类可以按默认配置再次接入，并申请新的 BKFara 任务
+            # 没有可重开的原任务时，才按新任务再次接入
             if runtime.phase != ClusteringRuntimePhaseEnum.STOPPED.value:
                 raise has_exist
         elif ClusteringConfig.get_by_index_set_id(index_set_id=self.index_set_id, raise_exception=False):
@@ -135,6 +140,9 @@ class QuixClusteringHandler:
             "phase": ClusteringRuntimePhaseEnum.ENABLING.value,
             "pending_config": clustering_config,
         }
+        reset_fields = dict(REACCESS_RESET_FIELDS)
+        if runtime and runtime.bkfara_task_id:
+            reset_fields.pop("bkfara_task_id")
         # 业务配置与可调度操作一起提交，保存失败时不能由定时恢复任务继续开启。
         with transaction.atomic():
             _runtime, operation = LogClusteringRuntime.start_operation(
@@ -150,7 +158,7 @@ class QuixClusteringHandler:
                     **enable_fields,
                 },
                 allowed_phases=(ClusteringRuntimePhaseEnum.STOPPED.value,) if runtime else None,
-                updates={**enable_fields, **REACCESS_RESET_FIELDS} if runtime else None,
+                updates={**enable_fields, **reset_fields} if runtime else None,
             )
             business_config = self._save_business_config(
                 collector_config, params, clustering_fields, filter_rules, reaccess=runtime is not None
@@ -160,6 +168,21 @@ class QuixClusteringHandler:
             )
             operation.save(update_fields=["request_snapshot", "updated_at", "updated_by"])
         run_quix_clustering_operation.delay(operation.operation_id)
+        return self._access_response(operation)
+
+    @staticmethod
+    def _should_restart_existing_task(runtime: LogClusteringRuntime) -> bool:
+        """停用后仍持有 BKFara 任务和聚类 Sink 时，再次接入只重开原任务，不从头建任务。"""
+        if not runtime.sink or not runtime.bkfara_task_id:
+            return False
+        return runtime.phase in (
+            ClusteringRuntimePhaseEnum.STOPPED.value,
+            ClusteringRuntimePhaseEnum.REOPENING.value,
+        )
+
+    def _restart_existing_task(self) -> dict:
+        operation_id = self.reopen()
+        operation = LogClusteringOperation.objects.get(index_set_id=self.index_set_id, operation_id=operation_id)
         return self._access_response(operation)
 
     def update(self, params: dict) -> str | None:

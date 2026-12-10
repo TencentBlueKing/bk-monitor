@@ -1,5 +1,10 @@
 .timeline-view-header {
-  position: relative;
+  /* 滚动卡片内容区时固定在顶部，作为该 View 区块的粘性表头；
+     后续 tabs 与事件表头按它的 44px 高度依次下移吸顶。
+     滚动容器 .rum-detail-card 有 24px 上内边距，用负 top 抵消，使吸附位置紧贴抽屉 tab 下缘 */
+  position: sticky;
+  top: -24px;
+  z-index: 4;
   display: flex;
   flex: 0 0 auto;
   gap: 16px;
@@ -14,13 +19,28 @@
     cursor: pointer;
   }
 
-  /* 当前详情所在的 View 用浅蓝底区分 */
+  /* 当前详情所在的 View、以及展开态的卡片用浅蓝底区分 */
   &.is-current {
     background: #e5edff;
   }
 
-  &:not(.is-current):hover {
+  /* 展开态头部与整卡的蓝色描边配套，设计稿展开变体头部为 #e5edff */
+  &.is-expanded {
+    background: #e5edff;
+  }
+
+  /* 当前行与展开态保持设计稿的浅蓝底，不被 hover 底色覆盖 */
+  &:not(.is-current):not(.is-expanded):hover {
     background: #f0f4ff;
+  }
+
+  /* hover 与展开时状态胶囊、属性 Tag 保持纯白，不与行底色混色 */
+  &:hover,
+  &.is-expanded {
+    .view-status,
+    .view-tag {
+      background: #fff;
+    }
   }
 
   /* 左侧信息区：时间、时间轴、类型图标、标题、状态与属性 Tag、事件数 */
@@ -31,6 +51,15 @@
     align-items: center;
     min-width: 0;
     overflow: hidden;
+  }
+
+  /* 标题 + 状态胶囊 + 属性 Tag 成组：组内间距 4，与时间 / 时间轴 / 图标之间的 8 区分 */
+  .view-tags {
+    display: inline-flex;
+    flex: 0 1 auto;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
   }
 
   .view-time {
@@ -77,9 +106,16 @@
     }
   }
 
+  /* 资源类型图标：设计稿为 16×16 白底圆角容器，内嵌 13×13 图标 */
   .view-type-icon {
+    display: inline-flex;
     flex-shrink: 0;
-    font-size: 16px;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    font-size: 13px;
+    line-height: 1;
     color: #4f90d1;
   }
 
@@ -147,8 +183,9 @@
   }
 
   .view-status.is-active .status-dot {
+    /* 设计稿外圈为 #2caf5e 60% 透明度 */
     &::before {
-      background: #2caf5e;
+      background: rgb(44 175 94 / 60%);
     }
 
     &::after {
@@ -157,16 +194,17 @@
   }
 
   .view-status.is-closed .status-dot {
+    /* 设计稿外圈为 #c1cde5 叠加 20% 不透明度，呈极浅灰晕；内点保持实色 */
     &::before {
-      background: #c1cde5;
+      background: rgb(193 205 229 / 20%);
     }
 
     &::after {
-      background: #8f9fbd;
+      background: #c1cde5;
     }
   }
 
-  /* 属性 Tag：加载类型、加载时长、视口尺寸 */
+  /* 属性 Tag：加载类型、加载时长、视口尺寸。设计稿为白色叠加 #8f9fbd 10%，等效 #f4f5f8 */
   .view-tag {
     display: inline-flex;
     flex-shrink: 0;
@@ -179,7 +217,7 @@
     font-weight: 500;
     line-height: 16px;
     color: #7b8ba8;
-    background: #fff;
+    background: #f4f5f8;
     border-radius: 4px;
 
     .icon-monitor {
@@ -211,6 +249,16 @@
 
     .icon-monitor {
       font-size: 10px;
+      font-weight: normal;
+    }
+
+    /* 异常数标识用英文感叹号，替代原三角警告图标 */
+    .count-error-icon {
+      font-family: 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif;
+      font-size: 10px;
+      font-style: normal;
+      font-weight: 700;
+      line-height: 1;
     }
 
     &.is-event {
@@ -250,6 +298,11 @@
       &:hover {
         color: #3974ff;
       }
+    }
+
+    /* 复制入口图标按设计稿为 16px，详情入口仍为 12px */
+    .icon-mc-copy {
+      font-size: 16px;
     }
 
     .url-ellipsis {
@@ -296,6 +349,17 @@
 
     &.has-hover {
       cursor: pointer;
+
+      /* 可查看指标说明的文案补点线，与瀑布图 marker / 阶段名的下划线写法一致 */
+      .vital-label {
+        text-decoration-line: underline;
+        text-decoration-style: dotted;
+        text-decoration-skip-ink: none;
+        text-decoration-color: #C1CDE5;
+        text-decoration-thickness: 10%; /* 1px */
+        text-underline-offset: 25%; /* 2.5px */
+        text-underline-position: from-font;
+      }
     }
   }
 

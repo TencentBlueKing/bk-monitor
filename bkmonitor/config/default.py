@@ -14,9 +14,10 @@ import importlib
 import json
 import ntpath
 import os
+import re
 import sys
 import warnings
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bkcrypto import constants
 from bkcrypto.symmetric.options import AESSymmetricOptions, SM4SymmetricOptions
@@ -98,8 +99,10 @@ INSTALLED_APPS = (
 MIDDLEWARE += ()  # noqa
 
 # 跨域配置
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOWED_ORIGINS = []
+CORS_ALLOWED_ORIGIN_REGEXES = []
 
 # 默认数据库AUTO字段类型
 DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
@@ -152,6 +155,33 @@ else:
     APP_ID = APP_CODE = get_env_or_raise("BK_MONITOR_APP_CODE", default="bk_bkmonitorv3")
     APP_TOKEN = SECRET_KEY = get_env_or_raise("BK_MONITOR_APP_SECRET", default="")
     BACKEND_APP_CODE = APP_CODE
+
+# Kernel RPC uses verified gateway application identities. Doris SQL writes need
+# a separate deployment-level grant in addition to the Admin application's grant.
+_default_internal_admin_app_codes = f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_monitorv3,bk_bkmonitorv3,bkmonitorv3"
+KERNEL_RPC_ADMIN_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_KERNEL_RPC_ADMIN_APP_CODES", _default_internal_admin_app_codes).split(",")
+    if code.strip()
+)
+KERNEL_RPC_GSE_READ_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_KERNEL_RPC_GSE_READ_APP_CODES", "bk_log_search,log-search-4").split(",")
+    if code.strip()
+)
+KERNEL_RPC_DORIS_WRITE_APP_CODES = frozenset(
+    code.strip() for code in os.getenv("BKAPP_KERNEL_RPC_DORIS_WRITE_APP_CODES", "").split(",") if code.strip()
+)
+# Verified monitor identities share default management access;
+# deployments can still restrict or expand them via environment variables.
+BKM_CLI_ADMIN_APP_CODES = frozenset(
+    code.strip()
+    for code in os.getenv("BKAPP_BKM_CLI_ADMIN_APP_CODES", _default_internal_admin_app_codes).split(",")
+    if code.strip()
+)
+BKM_CLI_READ_APP_CODES = frozenset(
+    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli").split(",") if code.strip()
+)
 
 # 项目配置
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1404,6 +1434,63 @@ BK_CI_URL = os.getenv("BK_CI_URL") or os.getenv("BKAPP_BK_CI_URL", "")
 BKCI_APP_CODE = os.getenv("BKCI_APP_CODE")
 BKCI_APP_SECRET = os.getenv("BKCI_APP_SECRET")
 BK_MONITOR_HOST = os.getenv("BK_MONITOR_HOST", "{}/o/bk_monitorv3/".format(BK_PAAS_HOST.rstrip("/")))
+
+
+def build_cors_origin_settings(*candidate_sources: str) -> tuple[list[str], list[str]]:
+    """Build normalized exact origins and anchored wildcard regexes for django-cors-headers."""
+    origins: list[str] = []
+    origin_regexes: list[str] = []
+    seen_origins: set[str] = set()
+    seen_regexes: set[str] = set()
+
+    for source in candidate_sources:
+        if not source:
+            continue
+        for raw_item in str(source).split("|"):
+            candidate = raw_item.strip()
+            if not candidate:
+                continue
+            parsed = urlsplit(candidate)
+            scheme = parsed.scheme.lower()
+            netloc = parsed.netloc.strip()
+            if scheme not in ("http", "https") or not netloc:
+                continue
+            if "@" in netloc or parsed.username is not None or parsed.password is not None:
+                continue
+            try:
+                port = parsed.port
+            except ValueError:
+                continue
+
+            if "*" in netloc:
+                host = (parsed.hostname or "").lower()
+                if not host.startswith("*."):
+                    continue
+                suffix = host[2:]
+                if not suffix or "*" in suffix or "." not in suffix or suffix.startswith(".") or suffix.endswith("."):
+                    continue
+                port_part = f":{port}" if port is not None else ""
+                pattern = rf"^{re.escape(scheme)}://(?:[^/.]+\.)+{re.escape(suffix)}{port_part}$"
+                if pattern not in seen_regexes:
+                    seen_regexes.add(pattern)
+                    origin_regexes.append(pattern)
+                continue
+
+            origin = f"{scheme}://{netloc}"
+            if origin not in seen_origins:
+                seen_origins.add(origin)
+                origins.append(origin)
+
+    return origins, origin_regexes
+
+
+CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGIN_REGEXES = build_cors_origin_settings(
+    BK_PAAS_HOST,
+    BK_MONITOR_HOST,
+    BKLOGSEARCH_HOST,
+    os.environ.get("BKAPP_CSRF_TRUSTED_ORIGINS", ""),
+    os.environ.get("BKAPP_CORS_ALLOWED_ORIGINS", ""),
+)
 ACTION_DETAIL_URL = f"{BK_MONITOR_HOST}?bizId={{bk_biz_id}}#/event-center/action-detail/{{action_id}}"
 EVENT_CENTER_URL = urljoin(
     BK_MONITOR_HOST,
@@ -1680,9 +1767,26 @@ AI_AGENT_HERMES_LLM_API_KEY = os.getenv("AI_AGENT_HERMES_LLM_API_KEY", "")
 AI_AGENT_HERMES_LLM_BASE_URL = os.getenv("AI_AGENT_HERMES_LLM_BASE_URL", "")
 AI_AGENT_HERMES_LLM_MODEL = os.getenv("AI_AGENT_HERMES_LLM_MODEL", "")
 AI_AGENT_HERMES_LLM_PROVIDER = os.getenv("AI_AGENT_HERMES_LLM_PROVIDER", "")
+AI_AGENT_HERMES_LLM_REASONING_EFFORT = os.getenv("AI_AGENT_HERMES_LLM_REASONING_EFFORT", "")
+AI_AGENT_HERMES_LLM_TEMPERATURE = os.getenv("AI_AGENT_HERMES_LLM_TEMPERATURE", "")
 AI_AGENT_OTEL_ENABLED = os.getenv("AI_AGENT_OTEL_ENABLED", "false").lower() == "true"
 AI_AGENT_OTEL_CAPTURE_CONTENT = os.getenv("AI_AGENT_OTEL_CAPTURE_CONTENT", "false").lower() == "true"
+AI_WHALE_TRACE_APM_APP_NAME = os.getenv("AI_WHALE_TRACE_APM_APP_NAME", "")
+AI_WHALE_TRACE_APM_BIZ_ID = os.getenv("AI_WHALE_TRACE_APM_BIZ_ID", "")
 AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS = float(os.getenv("AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS", "10"))
+AI_AGENT_TOOL_TIMEOUT_SECONDS = float(os.getenv("AI_AGENT_TOOL_TIMEOUT_SECONDS", "30"))
+AI_AGENT_TOOL_RESULT_MODEL_LIMIT = int(os.getenv("AI_AGENT_TOOL_RESULT_MODEL_LIMIT", "24000"))
+AI_AGENT_USE_AIDEV_ROLE_PROMPT = os.getenv("AI_AGENT_USE_AIDEV_ROLE_PROMPT", "true").lower() == "true"
+AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED = (
+    os.getenv("AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", "true").lower() == "true"
+)
+AI_WHALE_GENERATIVE_UI_ENABLED = os.getenv("AI_WHALE_GENERATIVE_UI_ENABLED", "false").lower() == "true"
+AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = os.getenv("AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX", "alert")
+AI_WHALE_GENERATIVE_UI_TTL_SECONDS = int(os.getenv("AI_WHALE_GENERATIVE_UI_TTL_SECONDS", str(30 * 24 * 3600)))
+AI_WHALE_GENERATIVE_UI_REQUIRE_DB = os.getenv("AI_WHALE_GENERATIVE_UI_REQUIRE_DB", "false").lower() == "true"
+AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = float(os.getenv("AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", "0.04"))
+AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED = os.getenv("AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "false").lower() == "true"
+AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO = os.getenv("AI_WHALE_ALERT_ANALYSIS_MOCK_SCENARIO", "full")
 # OpenClaw 自愈分析 MCP 配置
 OPENCLAW_RECOVERING_BK_BIZ_ID = 0
 OPENCLAW_RECOVERING_APM_APP_NAME = ""
@@ -2179,6 +2283,8 @@ AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {
 BKFARA_AIOPS_SERVICE_USE_APIGW = bool(str(os.getenv("BKFARA_AIOPS_SERVICE_USE_APIGW", False)).lower() == "true")
 BKFARA_AIOPS_SERVICE_APIGW_HOST = os.getenv("BKFARA_AIOPS_SERVICE_APIGW_HOST", "")
 BKFARA_AIOPS_SERVICE_HOST_PREFIX = os.getenv("BKFARA_AIOPS_SERVICE_HOST_PREFIX", "")
+# 严格 KPI 的部署资源名（网关路径段 / 直连 Service 后缀），不改变算法模型名。
+BKFARA_AIOPS_STRICT_KPI_RESOURCE = os.getenv("BKFARA_AIOPS_STRICT_KPI_RESOURCE", "").strip() or "kpi-bkm"
 
 # 在同步bkbase集群信息时，是否进行更新
 SYNC_BKBASE_CLUSTER_INFO_UPDATE = os.getenv("SYNC_BKBASE_CLUSTER_INFO_UPDATE", "false").lower() == "true"

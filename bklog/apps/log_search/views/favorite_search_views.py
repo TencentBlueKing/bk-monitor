@@ -24,7 +24,8 @@ from rest_framework import serializers
 from rest_framework.response import Response
 
 from apps.generic import APIViewSet, ModelViewSet
-from apps.iam.handlers.drf import ViewBusinessPermission
+from apps.iam import ActionEnum, ResourceEnum
+from apps.iam.handlers.drf import IAMPermission, ViewBusinessPermission
 from apps.log_search.exceptions import (
     FavoriteGroupNotExistException,
     FavoriteNotExistException,
@@ -52,6 +53,7 @@ from apps.log_search.serializers import (
     UpdateFavoriteUnionSearchSerializer,
 )
 from apps.utils.drf import list_route
+from bkm_space.utils import space_uid_to_bk_biz_id
 
 
 class FavoriteViewSet(APIViewSet):
@@ -651,6 +653,10 @@ class FavoriteGroupViewSet(APIViewSet):
         }
         """
         data = self.params_valid(FavoriteGroupListSerializer)
+        if space_uid := data.get("space_uid"):
+            IAMPermission(
+                [ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(space_uid_to_bk_biz_id(space_uid))]
+            ).has_permission(request, self)
         return Response(
             FavoriteGroupHandler(space_uid=data.get("space_uid")).list(
                 source_type=data["source_type"],

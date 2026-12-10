@@ -52,6 +52,25 @@ def test_grafana_render_marks_backend_tenant_without_changing_login(mocker, rf):
     assert request.grafana_query_tenant_id == TENANT_ID
 
 
+def test_direct_request_without_app_identity_does_not_authenticate_admin(mocker, rf):
+    request = rf.get("/api/v4/example/")
+    middleware = AuthenticationMiddleware(lambda _: None)
+    authenticate = mocker.patch("kernel_api.middlewares.authentication.auth.authenticate")
+
+    assert middleware.process_view(request, lambda: None).status_code == 403
+    authenticate.assert_not_called()
+
+
+def test_login_exempt_direct_request_does_not_require_app_identity(mocker, rf):
+    request = rf.get("/ping")
+    middleware = AuthenticationMiddleware(lambda _: None)
+    view = Mock(login_exempt=True)
+    authenticate = mocker.patch("kernel_api.middlewares.authentication.auth.authenticate")
+
+    assert middleware.process_view(request, view) is None
+    authenticate.assert_not_called()
+
+
 @pytest.mark.parametrize("token_type", ["AS_CODE", "Grafana"])
 def test_privileged_token_type_is_case_sensitive(mocker, token_type):
     record = make_record(token_type)

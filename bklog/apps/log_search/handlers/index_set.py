@@ -1333,7 +1333,7 @@ class IndexSetHandler(APIModel):
         sort_fields=None,
     ):
         # 检查索引集是否存在
-        index_set_obj = LogIndexSet.objects.filter(index_set_name=index_set_name).first()
+        index_set_obj = LogIndexSet.objects.filter(space_uid=space_uid, index_set_name=index_set_name).first()
         if index_set_obj and index_set_obj.source_app_code != bk_app_code:
             raise IndexSetSourceException()
 
