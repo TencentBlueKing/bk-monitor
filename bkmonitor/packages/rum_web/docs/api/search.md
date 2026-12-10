@@ -1282,7 +1282,7 @@ POST /rum/search/record_detail/
 | overview    | Object         | 标题、徽标和公共信息，见 Overview |
 | sections    | Array[Section] | 按展示顺序排列的详情区块          |
 
-- *[1] `mode=span` 返回原始 Span；`mode=view`、`session` 返回对应层级 `view_config` 中除 `virtual.*` 外的全部字段，其中 `attributes` 和 `resource` 保留为嵌套对象。*
+- *[1] `mode=span` 返回原始 Span；`mode=view`、`session` 返回对应层级 `view_config` 中除 `virtual.*` 外的全部字段（View 同时保留页面加载相关的 `attributes.timing.*` 字段），其中 `attributes` 和 `resource` 保留为嵌套对象。*
 
 **Overview：**
 

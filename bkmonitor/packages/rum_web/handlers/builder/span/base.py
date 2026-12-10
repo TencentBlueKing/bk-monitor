@@ -149,8 +149,17 @@ class SpanBuilder:
     RECORD_ID_FIELD: str = ""
     RELATED_SPAN_TYPES: tuple[str, ...] = ()
     ORIGIN_NESTED_PREFIXES: tuple[str, ...] = ("attributes", "resource")
+    ORIGIN_EXTRA_PREFIXES: tuple[str, ...] = ()
     OVERVIEW: type[BaseOverview] = SpanOverview
     SECTIONS: tuple[type[BaseSection], ...] = ()
+
+    @classmethod
+    def _set_origin_field(cls, origin: dict[str, Any], name: str, value: Any) -> None:
+        prefix, sep, rest = name.partition(".")
+        if sep and prefix in cls.ORIGIN_NESTED_PREFIXES:
+            origin.setdefault(prefix, {})[rest] = value
+        else:
+            origin[name] = value
 
     @classmethod
     def _build_origin_data(
@@ -174,11 +183,11 @@ class SpanBuilder:
                 fallback_value: Any = summary_data.get(name)
                 if fallback_value is not None:
                     value = fallback_value
-            prefix, sep, rest = name.partition(".")
-            if sep and prefix in cls.ORIGIN_NESTED_PREFIXES:
-                origin.setdefault(prefix, {})[rest] = value
-            else:
-                origin[name] = value
+            cls._set_origin_field(origin, name, value)
+        if cls.ORIGIN_EXTRA_PREFIXES:
+            for name, value in flatten_data.items():
+                if name.startswith(cls.ORIGIN_EXTRA_PREFIXES):
+                    cls._set_origin_field(origin, name, value)
         return origin
 
     @classmethod

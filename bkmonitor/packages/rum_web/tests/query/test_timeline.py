@@ -408,6 +408,8 @@ class TestTimelineBuilder:
         assert detail["span_id"] == snapshots[0]["span_id"]
         assert detail["origin_data"]["attributes"]["view.id"] == "view-1"
         assert detail["origin_data"]["attributes"]["view.loading_time"] == 820
+        assert detail["origin_data"]["attributes"]["timing.dom_complete"] == 680
+        assert detail["origin_data"]["attributes"]["timing.start_time"] == 0
         assert "span_type" not in detail["origin_data"]["attributes"]
         assert timeline["tree"] == [{"span_id": "start-span"}]
         (node,) = timeline["records"]
