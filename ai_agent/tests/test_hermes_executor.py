@@ -281,6 +281,7 @@ def test_real_sdk_tool_roundtrip(
                     history = AguiSessionHistory(
                         executor.interface.api_client.api, "session-a", username="alice", turn_id="turn-a"
                     )
+                    executor.agui_history = history
                     stream = stream_events(
                         "session-a",
                         stream,
@@ -308,7 +309,20 @@ def test_real_sdk_tool_roundtrip(
             spans = exporter.get_finished_spans()
             roots = [span for span in spans if span.name.startswith("invoke_agent")]
             assert len(roots) == 1
-            assert roots[0].parent.span_id == parent_context.span_id
+            expected_parent = parent_context.span_id
+            if agui:
+                (turn,) = [span for span in spans if span.name == "ai_whale.chat_turn"]
+                assert turn.parent.span_id == parent_context.span_id
+                assert turn.attributes["bk.turn.outcome"] == "complete"
+                assert turn.attributes["bk.turn.time_to_first_text_seconds"] >= 0
+                assert history.agent_trace_id == f"{parent_context.trace_id:032x}"
+                assert history.agent_trace_id in output
+                stored_extra = executor.interface.api_client.api.create_chat_session_content.call_args.kwargs["json"][
+                    "property"
+                ]["extra"]
+                assert stored_extra["agent_trace_id"] == history.agent_trace_id
+                expected_parent = turn.context.span_id
+            assert roots[0].parent.span_id == expected_parent
             assert roots[0].context.trace_id == parent_context.trace_id
             assert any(span.name.startswith("chat") for span in spans)
             assert any(span.name.startswith("execute_tool") for span in spans)

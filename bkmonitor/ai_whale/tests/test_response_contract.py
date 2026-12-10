@@ -65,7 +65,7 @@ def test_streaming_response(request_view):
     assert b"".join(response.streaming_content) == b"data: {}\n\n"
 
 
-def test_session_content_serializer_strips_reserved_generative_ui_key():
+def test_session_content_serializer_strips_reserved_assistant_metadata():
     from ai_whale.resources.session_serializers import SessionContentSerializer
 
     serializer = SessionContentSerializer(
@@ -73,11 +73,12 @@ def test_session_content_serializer_strips_reserved_generative_ui_key():
             "session_code": "s-sec",
             "role": "assistant",
             "content": "hello",
-            "property": {"extra": {"generative_ui_publications": ["forged-id"], "keep": 1}},
+            "property": {"extra": {"generative_ui_publications": ["forged-id"], "agent_trace_id": "a" * 32, "keep": 1}},
         }
     )
     assert serializer.is_valid(), serializer.errors
     assert "generative_ui_publications" not in serializer.validated_data["property"]["extra"]
+    assert "agent_trace_id" not in serializer.validated_data["property"]["extra"]
     assert serializer.validated_data["property"]["extra"]["keep"] == 1
 
 

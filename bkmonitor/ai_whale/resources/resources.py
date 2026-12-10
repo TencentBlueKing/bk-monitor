@@ -393,12 +393,17 @@ class CreateChatCompletionResource(Resource):
             agent_code,
         )
         history, run = None, None
+        bk_biz_id = _request_bk_biz_id(validated_request_data)
         if agui_api.enabled() and execute_kwargs.get("stream", False):
             if getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
                 raise serializers.ValidationError("AG-UI 会话模式需要选择 Hermes 执行内核")
             try:
                 history, run = agui_api.prepare_history(
-                    aidev_interface, session_code, username, validated_request_data.get("messageId")
+                    aidev_interface,
+                    session_code,
+                    username,
+                    validated_request_data.get("messageId"),
+                    bk_biz_id=bk_biz_id,
                 )
             except ValueError as error:
                 raise serializers.ValidationError(str(error)) from None
@@ -412,7 +417,7 @@ class CreateChatCompletionResource(Resource):
                 switch_agent_by_scene=switch_agent_by_scene,
                 agui_history=history,
                 agui_run=run,
-                bk_biz_id=_request_bk_biz_id(validated_request_data),
+                bk_biz_id=bk_biz_id,
             )
         except Exception:
             if run is not None:

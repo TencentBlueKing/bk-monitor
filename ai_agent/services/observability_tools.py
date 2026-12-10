@@ -89,6 +89,36 @@ def _result_rows(result: Any):
     return None, None
 
 
+def _trace_detail_summary(data: dict) -> dict | None:
+    rows = data.get("trace_data")
+    if not isinstance(rows, list) or not rows:
+        return None
+    spans = [row for row in rows if isinstance(row, dict)]
+    span_ids = {row.get("span_id") for row in spans if isinstance(row.get("span_id"), str)}
+    children = [
+        row
+        for row in spans
+        if row.get("parent_span_id") in span_ids
+        and type(row.get("elapsed_time")) in (int, float)
+        and row["elapsed_time"] >= 0
+    ]
+    slowest = sorted(children, key=lambda row: row["elapsed_time"], reverse=True)[:8]
+    samples = [
+        {
+            "spanId": row.get("span_id"),
+            "traceId": row.get("trace_id"),
+            "serviceName": (row.get("resource") or {}).get("service.name"),
+            "spanName": row.get("span_name"),
+            "duration_us": row["elapsed_time"],
+        }
+        for row in slowest
+    ]
+    errors = sum(
+        (row.get("status") or {}).get("code") in (2, "2") for row in spans if isinstance(row.get("status"), dict)
+    )
+    return {"span_count": len(spans), "error_count": errors, "slowest_children": samples}
+
+
 def schema_outline(schema: dict[str, Any], *, limit: int = 3000) -> dict[str, Any]:
     """Compact parameter outline excluding host-managed fields (bk_biz_id, start_time, end_time)."""
     host_fields = {"bk_biz_id", "start_time", "end_time"}
@@ -352,11 +382,13 @@ class InlineObservabilitySession:
         user_ctx: CapturedUserContext,
         bk_biz_id: Any,
         time_anchor: datetime | None = None,
+        followup_context: dict | None = None,
     ):
         self.user_ctx = user_ctx
         self.biz_id_int = _parse_strict_biz_id(bk_biz_id)
         self.biz_id = str(self.biz_id_int)
         self.time_anchor = time_anchor
+        self.followup_context = followup_context or {}
         self._lock = threading.RLock()
 
     def _now(self) -> datetime:
@@ -675,6 +707,11 @@ class InlineObservabilitySession:
 
         schema = tool.input_schema
         properties = schema.get("properties") or {}
+        for key in ("alert_id", "app_name", "trace_id", "span_id", "index_set_id"):
+            if key in properties and key in self.followup_context:
+                values.setdefault(key, self.followup_context[key])
+        if tool_name == "get_alert_info" and self.followup_context.get("alert_id"):
+            values.setdefault("id", str(self.followup_context["alert_id"]))
         biz_type = (properties.get("bk_biz_id") or {}).get("type")
         if biz_type == "integer":
             values["bk_biz_id"] = self.biz_id_int
@@ -718,8 +755,10 @@ class InlineObservabilitySession:
                     "请勿在 tool_args 中手算 start_time/end_time，请改为传顶层 time_range 参数。",
                 )
             contract = tool.schema_payload(registry.catalog_version)
+            from ai_agent.services.card_followup import followup_time_range
+
             generated, time_window = self._time_values(
-                args.get("time_range"),
+                args.get("time_range") or followup_time_range(self.followup_context),
                 properties,
                 contract.get("limits") or {},
             )
@@ -776,6 +815,11 @@ class InlineObservabilitySession:
             if tool.native_permission:
                 scoped_request.native_mcp_tool = tool.name
             data = dispatch_tool(tool_name, dict(values))
+
+        if tool_name == "get_trace_detail" and isinstance(data, dict):
+            if trace_summary := _trace_detail_summary(data):
+                trace_summary["app_name"] = values.get("app_name", "")
+                data = {**data, "trace_summary": trace_summary}
 
         raw_result: dict[str, Any] = {
             "status": "success",
@@ -909,6 +953,7 @@ def build_inline_observability_tools(
     evidence_store=None,
     request: Any = None,
     time_anchor: datetime | None = None,
+    followup_context: dict | None = None,
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
@@ -921,7 +966,9 @@ def build_inline_observability_tools(
         logger.warning("build_inline_observability_tools: unauthenticated request; skipping inline tools")
         return []
     try:
-        session = InlineObservabilitySession(user_ctx=user_ctx, bk_biz_id=bk_biz_id, time_anchor=time_anchor)
+        session = InlineObservabilitySession(
+            user_ctx=user_ctx, bk_biz_id=bk_biz_id, time_anchor=time_anchor, followup_context=followup_context
+        )
     except InlineObservabilityError as error:
         logger.info("build_inline_observability_tools: invalid bk_biz_id (%s); skipping inline tools", error.code)
         return []
@@ -964,6 +1011,7 @@ def build_inline_observability_tools(
                         arguments=arguments.get("tool_args")
                         if isinstance(arguments.get("tool_args"), dict)
                         else arguments,
+                        time_window=(res.get("host_query") or {}).get("time_window"),
                         is_error=False,
                     )
                 bounded = (
