@@ -248,7 +248,7 @@ class LogExtractUtils:
         try:
             for ip_list in ip_list_group:
                 ip_list_log = FileServer.get_host_list_log(
-                    ip_list, self.task_instance_id, step_instance_id, self.bk_biz_id
+                    ip_list, self.task_instance_id, step_instance_id, self.bk_biz_id, operator=self.operator
                 )
                 for log_content in ip_list_log.get("script_task_logs", []):
                     content = html.unescape(log_content.get("log_content"))

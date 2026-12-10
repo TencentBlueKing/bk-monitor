@@ -37,6 +37,7 @@ from apps.log_clustering.exceptions import ClusteringConfigHasExistException, Qu
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
 from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
 from apps.log_clustering.handlers.quix.adapter import build_clustering_config
+from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.handlers.quix.operation import QuixClusteringOperationRunner
 from apps.log_clustering.handlers.regex_template import RegexTemplateHandler
@@ -59,8 +60,10 @@ BUSINESS_UPDATE_FIELDS = (
     "regex_template_id",
 )
 
-# 重新开启从未绑定日志链路的聚类时，丢弃上一轮的任务与版本，申请新任务
-UNBOUND_RESET_FIELDS = {
+# 停用后再次接入时重置绑定和页面配置。BKFara 按 index_id 只保留一个任务，
+# 任务号还在时不能清空，否则对同一个索引集新建任务会返回 409。
+# 任务和 Sink 都还在时，再次接入走 reopen，不经过这里。
+REACCESS_RESET_FIELDS = {
     "bkfara_task_id": "",
     "generation": None,
     "input_revision": None,
@@ -73,7 +76,7 @@ UNBOUND_RESET_FIELDS = {
 # 开启流程中各步骤对应到现有接入状态的三段展示
 ACCESS_STATUS_STEPS = {
     "flow_create": ("create_task", "read_binding"),
-    "flow_run": ("metadata_set", "register_query_routes", "finish"),
+    "flow_run": ("enable_clustering", "metadata_set", "register_query_routes", "finish"),
 }
 
 
@@ -92,14 +95,17 @@ class QuixClusteringHandler:
             ClusteringConfigHasExistException.MESSAGE.format(index_set_id=self.index_set_id)
         )
         runtime = LogClusteringRuntime.objects.filter(index_set_id=self.index_set_id).first()
+        if runtime and self._should_restart_existing_task(runtime):
+            # BKFara 按 index_id 只保留一个任务。停用只是 STOPPED，原任务还在，再次接入必须重开它。
+            return self._restart_existing_task()
         if runtime:
             # 开启失败后再次提交时续跑原操作，沿用已申请的任务和幂等键
             operation = self._resume_failed_operation(ClusteringOperationTypeEnum.ENABLE.value)
             if operation:
                 run_quix_clustering_operation.delay(operation.operation_id)
                 return self._access_response(operation)
-            # 从未绑定到日志链路就被关闭的聚类可以重新开启，并申请新的 BKFara 任务
-            if runtime.phase != ClusteringRuntimePhaseEnum.STOPPED.value or runtime.sink:
+            # 没有可重开的原任务时，才按新任务再次接入
+            if runtime.phase != ClusteringRuntimePhaseEnum.STOPPED.value:
                 raise has_exist
         elif ClusteringConfig.get_by_index_set_id(index_set_id=self.index_set_id, raise_exception=False):
             # 已通过其他链路接入聚类的索引集不能直接切换
@@ -134,6 +140,9 @@ class QuixClusteringHandler:
             "phase": ClusteringRuntimePhaseEnum.ENABLING.value,
             "pending_config": clustering_config,
         }
+        reset_fields = dict(REACCESS_RESET_FIELDS)
+        if runtime and runtime.bkfara_task_id:
+            reset_fields.pop("bkfara_task_id")
         # 业务配置与可调度操作一起提交，保存失败时不能由定时恢复任务继续开启。
         with transaction.atomic():
             _runtime, operation = LogClusteringRuntime.start_operation(
@@ -149,14 +158,31 @@ class QuixClusteringHandler:
                     **enable_fields,
                 },
                 allowed_phases=(ClusteringRuntimePhaseEnum.STOPPED.value,) if runtime else None,
-                updates={**enable_fields, **UNBOUND_RESET_FIELDS} if runtime else None,
+                updates={**enable_fields, **reset_fields} if runtime else None,
             )
-            business_config = self._save_business_config(collector_config, params, clustering_fields, filter_rules)
+            business_config = self._save_business_config(
+                collector_config, params, clustering_fields, filter_rules, reaccess=runtime is not None
+            )
             operation.request_snapshot["model_parameters"] = DataFlowHandler.get_clustering_training_params(
                 business_config
             )
             operation.save(update_fields=["request_snapshot", "updated_at", "updated_by"])
         run_quix_clustering_operation.delay(operation.operation_id)
+        return self._access_response(operation)
+
+    @staticmethod
+    def _should_restart_existing_task(runtime: LogClusteringRuntime) -> bool:
+        """停用后仍持有 BKFara 任务和聚类 Sink 时，再次接入只重开原任务，不从头建任务。"""
+        if not runtime.sink or not runtime.bkfara_task_id:
+            return False
+        return runtime.phase in (
+            ClusteringRuntimePhaseEnum.STOPPED.value,
+            ClusteringRuntimePhaseEnum.REOPENING.value,
+        )
+
+    def _restart_existing_task(self) -> dict:
+        operation_id = self.reopen()
+        operation = LogClusteringOperation.objects.get(index_set_id=self.index_set_id, operation_id=operation_id)
         return self._access_response(operation)
 
     def update(self, params: dict) -> str | None:
@@ -274,6 +300,10 @@ class QuixClusteringHandler:
                 )
         run_quix_clustering_operation.delay(operation.operation_id)
         return operation.operation_id
+
+    def get_disable_preview(self) -> dict:
+        """停用前展示将删除的告警策略与订阅数量，实际删除以执行时的存量为准"""
+        return ClusteringAlertCleaner(self.index_set_id).preview()
 
     @transaction.atomic
     def reopen(self) -> str:
@@ -480,28 +510,38 @@ class QuixClusteringHandler:
             operation.save(update_fields=["status", "retry_count", "updated_at", "updated_by"])
         return operation
 
-    def _save_business_config(self, collector_config, params, clustering_fields, filter_rules):
+    def _save_business_config(self, collector_config, params, clustering_fields, filter_rules, reaccess=False):
+        defaults = {
+            "collector_config_id": collector_config.collector_config_id,
+            "collector_config_name_en": collector_config.collector_config_name_en,
+            "bk_biz_id": space_uid_to_bk_biz_id(self.index_set.space_uid),
+            "clustering_fields": clustering_fields,
+            "filter_rules": filter_rules,
+            "min_members": params.get("min_members", OnlineTaskTrainingArgs.MIN_MEMBERS),
+            "max_dist_list": OnlineTaskTrainingArgs.MAX_DIST_LIST,
+            "depth": OnlineTaskTrainingArgs.DEPTH,
+            "delimeter": params.get("delimeter", OnlineTaskTrainingArgs.DELIMETER),
+            "max_log_length": params.get("max_log_length", OnlineTaskTrainingArgs.MAX_LOG_LENGTH),
+            "is_case_sensitive": params.get("is_case_sensitive", OnlineTaskTrainingArgs.IS_CASE_SENSITIVE),
+            "signature_enable": True,
+            "category_id": self.index_set.category_id,
+            "log_bk_data_id": collector_config.bk_data_id,
+            "new_cls_strategy_enable": params.get("new_cls_strategy_enable", False),
+            "normal_strategy_enable": params.get("normal_strategy_enable", False),
+            "access_finished": False,
+        }
+        # 再次接入不沿用上一轮的分组和告警开关，也不在这里重建策略
+        if reaccess:
+            defaults.update(
+                new_cls_strategy_enable=False,
+                normal_strategy_enable=False,
+                new_cls_strategy_output="",
+                normal_strategy_output="",
+                group_fields=[],
+            )
         clustering_config, _created = ClusteringConfig.objects.update_or_create(
             index_set_id=self.index_set_id,
-            defaults={
-                "collector_config_id": collector_config.collector_config_id,
-                "collector_config_name_en": collector_config.collector_config_name_en,
-                "bk_biz_id": space_uid_to_bk_biz_id(self.index_set.space_uid),
-                "clustering_fields": clustering_fields,
-                "filter_rules": filter_rules,
-                "min_members": params.get("min_members", OnlineTaskTrainingArgs.MIN_MEMBERS),
-                "max_dist_list": OnlineTaskTrainingArgs.MAX_DIST_LIST,
-                "depth": OnlineTaskTrainingArgs.DEPTH,
-                "delimeter": params.get("delimeter", OnlineTaskTrainingArgs.DELIMETER),
-                "max_log_length": params.get("max_log_length", OnlineTaskTrainingArgs.MAX_LOG_LENGTH),
-                "is_case_sensitive": params.get("is_case_sensitive", OnlineTaskTrainingArgs.IS_CASE_SENSITIVE),
-                "signature_enable": True,
-                "category_id": self.index_set.category_id,
-                "log_bk_data_id": collector_config.bk_data_id,
-                "new_cls_strategy_enable": params.get("new_cls_strategy_enable", False),
-                "normal_strategy_enable": params.get("normal_strategy_enable", False),
-                "access_finished": False,
-            },
+            defaults=defaults,
         )
         regex_template = RegexTemplateHandler().list_templates(space_uid=self.index_set.space_uid)[0]
         clustering_config.regex_template_id = regex_template["id"]

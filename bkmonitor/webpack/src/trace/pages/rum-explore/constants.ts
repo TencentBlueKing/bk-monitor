@@ -98,7 +98,7 @@ export const RumViewLoadingTypeEnum = {
 } as const;
 
 /** 检索复合标签与详情时间轴共用的加载类型图标。 */
-export const RUM_VIEW_LOADING_TYPE_ICONS = {
+export const RUM_VIEW_LOADING_TYPE_ICONS: Record<string, string> = {
   [RumViewLoadingTypeEnum.INITIAL_LOAD]: 'icon-a-Property1chucijiazai',
   [RumViewLoadingTypeEnum.ROUTE_CHANGE]: 'icon-a-Property1luyouqiehuan',
   [RumViewLoadingTypeEnum.SESSION_RENEWAL]: 'icon-shuaxin1',

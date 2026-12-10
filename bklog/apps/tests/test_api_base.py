@@ -140,3 +140,128 @@ class WebGatewayAuthenticationTest(SimpleTestCase):
                     {"bk_app_code": "test-app", "bk_app_secret": "test-secret", "bk_username": "operator"},
                 )
                 self.assertNotIn("tenant-a-token", outgoing.body or outgoing.url)
+
+    def test_non_platform_job_requests_use_operator_without_browser_token(self):
+        job_api = job._JobApi()
+        with (
+            override_settings(ENABLE_MULTI_TENANT_MODE=False),
+            patch("apps.log_extract.fileserver.JobApi", job_api),
+            patch.object(job, "add_esb_info_before_request", self.web_hooks["add_esb_info_before_request"]),
+            patch("apps.log_search.models.Space.get_tenant_id", return_value="tenant-b"),
+        ):
+            FileServer.query_task_result(1, "operator", 42, is_platform=False)
+            FileServer.get_host_list_log(
+                [{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_host_id": 100}], 1, 2, 42, operator="operator"
+            )
+            FileServer.file_distribution([], "/logs", [], 42, "operator", "account", "task")
+
+        self.assertEqual(self.send.call_count, 3)
+        expected_tenants = ["tenant-b", "tenant-b", "system"]
+        for call, expected_tenant in zip(self.send.call_args_list, expected_tenants):
+            outgoing = call.args[1]
+            with self.subTest(url=outgoing.url):
+                self.assertEqual(outgoing.headers["X-Bk-Tenant-Id"], expected_tenant)
+                self.assertNotIn("Cookie", outgoing.headers)
+                self.assertEqual(
+                    json.loads(outgoing.headers["X-Bkapi-Authorization"]),
+                    {"bk_app_code": "test-app", "bk_app_secret": "test-secret", "bk_username": "operator"},
+                )
+                payload = outgoing.body.decode("utf-8") if isinstance(outgoing.body, bytes) else (outgoing.body or "")
+                combined = f"{outgoing.url} {payload}"
+                self.assertNotIn("tenant-a-token", combined)
+                self.assertNotIn("web-user", combined)
+                self.assertIn("operator", combined)
+
+    def test_explorer_list_files_uses_operator_across_all_job_calls(self):
+        from apps.log_extract.handlers.explorer import ExplorerHandler
+
+        exec_resp = Mock(status_code=200)
+        exec_resp.json.return_value = {"result": True, "data": {"job_instance_id": 101}, "code": 0, "message": ""}
+        status_resp = Mock(status_code=200)
+        status_resp.json.return_value = {
+            "result": True,
+            "data": {
+                "finished": True,
+                "step_instance_list": [
+                    {
+                        "step_instance_id": 202,
+                        "status": 3,
+                        "step_ip_result_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_host_id": 100}],
+                    }
+                ],
+            },
+            "code": 0,
+            "message": "",
+        }
+        log_resp = Mock(status_code=200)
+        log_resp.json.return_value = {
+            "result": True,
+            "data": {
+                "script_task_logs": [
+                    {
+                        "ip": "127.0.0.1",
+                        "bk_cloud_id": 0,
+                        "host_id": 100,
+                        "log_content": "fname:/var/log/app.log size:1024 mtime:2026-12-09 10:00:00",
+                    }
+                ]
+            },
+            "code": 0,
+            "message": "",
+        }
+        self.send.side_effect = [exec_resp, status_resp, log_resp]
+
+        job_api = job._JobApi()
+        original_request = request_local.get_request()
+        handler = ExplorerHandler()
+        with (
+            patch("apps.log_commons.job.JobApi", job_api),
+            patch("apps.log_extract.fileserver.JobApi", job_api),
+            patch.object(job, "add_esb_info_before_request", self.web_hooks["add_esb_info_before_request"]),
+            patch("apps.log_search.models.Space.get_tenant_id", return_value="tenant-b"),
+            patch.object(
+                handler,
+                "get_strategies",
+                return_value={
+                    "allowed_dir_file_list": [
+                        {
+                            "file_path": "/var/log/",
+                            "file_type": {".log"},
+                            "operator": "operator",
+                            "strategy_name": "demo",
+                        }
+                    ],
+                    "bk_os_type": "1",
+                    "operator": "operator",
+                    "ip_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_host_id": 100}],
+                },
+            ),
+        ):
+            files = handler.list_files(
+                bk_biz_id=42,
+                ip=[{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_host_id": 100}],
+                request_dir="/var/log/",
+                is_search_child=False,
+                time_range="1d",
+                start_time="",
+                end_time="",
+            )
+
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0]["path"], "/var/log/app.log")
+        self.assertIs(request_local.get_request(), original_request)
+        self.assertEqual(self.send.call_count, 3)
+        for call in self.send.call_args_list:
+            outgoing = call.args[1]
+            with self.subTest(url=outgoing.url):
+                self.assertEqual(outgoing.headers["X-Bk-Tenant-Id"], "tenant-b")
+                self.assertNotIn("Cookie", outgoing.headers)
+                self.assertEqual(
+                    json.loads(outgoing.headers["X-Bkapi-Authorization"]),
+                    {"bk_app_code": "test-app", "bk_app_secret": "test-secret", "bk_username": "operator"},
+                )
+                payload = outgoing.body.decode("utf-8") if isinstance(outgoing.body, bytes) else (outgoing.body or "")
+                combined = f"{outgoing.url} {payload}"
+                self.assertNotIn("tenant-a-token", combined)
+                self.assertNotIn("operator=web-user", combined)
+                self.assertNotIn('"operator": "web-user"', combined)

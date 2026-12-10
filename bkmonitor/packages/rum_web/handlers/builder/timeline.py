@@ -16,12 +16,11 @@ from typing import Any
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import RumSpanType
 
+from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, session_time_range
 from rum_web.handlers.builder.span import build as build_span
-from rum_web.handlers.builder.span.session import session_time_range
-from rum_web.handlers.builder.utils import get_action_ids, get_safe_number, view_start_time
+from rum_web.handlers.builder.utils import get_action_ids, get_safe_number, view_snapshot_key, view_start_time
 
 
-MAX_DURATION_US = 4 * 60 * 60 * 1_000_000
 ACTION_MEMBER_TYPES = (RumSpanType.RESOURCE.value, RumSpanType.ERROR.value, RumSpanType.LONG_TASK.value)
 
 
@@ -31,16 +30,15 @@ def summary(
     end_time: int | float | None,
 ) -> dict[str, Any]:
     """规范会话或 View 的时间范围，再计算时长和状态。"""
-    start: int | float = start_time if start_time is not None else min(span["start_time"] for span in spans)
-    end: int | float = end_time if end_time is not None else max(span["end_time"] for span in spans)
-    status: str
-    if end_time is not None:
-        status = "ended"
-    elif time.time() * 1_000_000 - start >= MAX_DURATION_US:
-        status = "expired"
-    else:
-        status = "active"
-    return {"start_time": start / 1000, "end_time": end / 1000, "duration": (end - start) / 1000, "status": status}
+    lifecycle: Lifecycle = resolve_lifecycle(spans, start_time, end_time, now=time.time())
+    if lifecycle.start_time is None or lifecycle.end_time is None or lifecycle.duration is None:
+        return {"start_time": None, "end_time": None, "duration": None, "status": lifecycle.status}
+    return {
+        "start_time": lifecycle.start_time / 1000,
+        "end_time": lifecycle.end_time / 1000,
+        "duration": lifecycle.duration / 1000,
+        "status": lifecycle.status,
+    }
 
 
 @dataclass
@@ -123,10 +121,6 @@ def _attach(members: Sequence[_Span], session_id: str | None) -> list[dict[str, 
     return children
 
 
-def _version(item: _Span) -> int | float:
-    return get_safe_number(item.flatten_data.get("attributes.view.version"))
-
-
 def _started_at(group: ViewGroup) -> int | float:
     return view_start_time(item.flatten_data for item in group.snapshots) or 0
 
@@ -139,7 +133,8 @@ def build(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
     for (session_id, _), group in sorted(groups.items(), key=lambda item: _started_at(item[1])):
         if not group.snapshots:
             continue
-        view = min(group.snapshots, key=_version)
+        # 最早快照用于标识节点；展示字段由 Span builder 从最新快照回填。
+        view = min(group.snapshots, key=lambda item: view_snapshot_key(item.flatten_data))
         tree.append(_node(view.origin_data["span_id"], _attach(group.members, session_id)))
         records.append(build_span(view.origin_data, [item.origin_data for item in (*group.snapshots, *group.vitals)]))
         records.extend(build_span(item.origin_data) for item in group.members)

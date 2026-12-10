@@ -12,6 +12,7 @@ from django.utils.translation import gettext_lazy as _
 
 from constants.otel_query import FieldTypeEnum
 from semconv.constants import FieldDisplayType, FieldUnit
+from semconv.rum import hover
 from semconv.rum.field import FieldSpec
 
 
@@ -62,5 +63,8 @@ TIMING_WORKER_FINAL_ROUTER_SOURCE = FieldSpec(
     field_name="timing.worker_final_router_source", field_alias=_("Service Worker 最终来源")
 )
 TIMING_INCOMPLETE = FieldSpec(
-    field_name="timing.incomplete", field_alias=_("请求时序不完整"), field_type=FieldTypeEnum.BOOLEAN.value
+    field_name="timing.incomplete",
+    field_alias=_("请求时序不完整"),
+    field_type=FieldTypeEnum.BOOLEAN.value,
+    extra_config={"hover": hover.TIMING_INCOMPLETE},
 )

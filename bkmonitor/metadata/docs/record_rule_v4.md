@@ -159,7 +159,7 @@ V4 预计算支持两种用户输入方式，分别对应 unify-query 的两个 
 - `data` 是 V4 预计算解析的唯一事实源，不能为空。
 - `data[*].storage_type` 必须全部为 `victoria_metrics`。
 - 单条 record 只能解析出一个最终 `metricql` 字符串。
-- `data[*].result_table_id` 按 VMRT 处理，用于解析源表范围和自引用排除。
+- `data[*].result_table_id` 按 VMRT 处理，用于解析外部源表范围。
 - 失败时响应可能包含 `error`；本模块仅记录错误文本。
 
 ## V4 Flow 配置
@@ -251,8 +251,10 @@ DELETE /v4/namespaces/bkbase/flows/{flow_name}/
 
 - Flow 必须指定 `metadata.annotations.task_stopped`，字符串 `"false"` 表示期望运行，`"true"` 表示期望停止；不下发 `spec.desired_status`。
 - `VmSourceNode` 的源 RT 必须已有 VM storage。
-- `VmSourceNode.data` 的 namespace 和 name 均来自源表对应的 `ResultTableConfig`，不按 VMRT 推导资源名。
-- 如果 check 返回的源 VM RT 中包含当前预计算自身的输出 RT，需要在生成 `VmSourceNode` 前排除，避免自引用计算。
+- 外部来源的 `VmSourceNode.data` 的 namespace 和 name 来自源表对应的 `ResultTableConfig`，不按 VMRT 推导资源名。
+- 明确引用当前 record 的 PromQL 选择器从本组输出 VMRT 读取历史样本。Flow 复用输出节点声明的 namespace 和结果表名创建对应的 `VmSourceNode`。设置组 data_label 后，预览和下发均按 `bkmonitor:<本组 data_label>:<record>` 解析裸名自引用，其他组的同名指标可显式限定来源。未设置 data_label 时沿用空间裸名路由。 自引用按单条 record 的指标名识别。正式执行时，若本次刚为输出表发布新的非空 data_label 且配置含自引用，整组等待 1 秒再解析。未匹配到本组输出路由的自引用再等 1 秒重试一次；仍未匹配时返回错误并提示稍后重试。预览无需等待。沿用已有标签时，包括用户手动重试，直接检查本次解析结果；自引用未命中本组输出表即报错，本次不下发。
+
+同组 B 引用 A 不会触发这项来源补充，组内配置顺序也不保证 B 能读到 A 本轮的结果。
 - `RecordingRuleNode.inputs` 指向一个或多个 `VmSourceNode.name`。
 - `RecordingRuleNode.output` 使用 group 创建时分配并固定的 VMRT；BKBase 的 ResultTable / VmStorageBinding 由 Flow 自动创建，监控侧不创建或下发对应 Config。
 - `interval` 当前支持 `1min`、`2min`、`5min`、`10min`。
@@ -508,7 +510,7 @@ def refresh_record_rule_v4():
 | apply_config | POST | 解析并下发当前声明 |
 | list_configs | GET | 分页列表，支持 name、app、status 筛选 |
 
-请求提供 bk_biz_id 或 space_uid，租户来自认证上下文。配置参数 config 使用单 group 对象或其 YAML 字符串，无外层 groups；预解析可以附带已有规则 ID，以排除自身输出表。预解析仅构造内存中的声明输入，调用 Resolver 的只读解析方法，不创建数据库记录、输出元数据或 Flow。
+请求提供 bk_biz_id 或 space_uid，租户来自认证上下文。配置参数 config 使用单 group 对象或其 YAML 字符串，无外层 groups；预解析可以附带已有规则 ID，以复用已有输出绑定。预解析仅构造内存中的声明输入，调用 Resolver 的只读解析方法，不创建数据库记录、输出元数据或 Flow。
 
 新建／修改返回 saved、rule、config、execution。apply=true 时执行解析下发；execution.succeeded 表示执行结果，error 提供失败原因。下发失败保留已保存声明，可按 ID 重试。apply=false 只关闭本次请求的立即下发，auto_refresh 仍决定后台是否自动下发；需要人工发布时应在配置中设置 auto_refresh=false。
 

@@ -206,9 +206,9 @@ export default defineComponent({
                       <div class='column-label'> {t('告警级别')} : </div>
                       <div class='column-content item-font'>{levelMap[props.strategyData.detects[0].level]}</div>
                     </div>
-                    <div class='column-item'>
+                    <div class='column-item column-item-promql'>
                       <div class='column-label'> {t('监控项')} : </div>
-                      <div class='column-content item-font'>{item.promql}</div>
+                      <div class='column-content item-promql'>{item.promql}</div>
                     </div>
                   </div>
                 );

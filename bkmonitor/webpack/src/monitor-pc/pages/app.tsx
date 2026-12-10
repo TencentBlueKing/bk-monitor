@@ -135,6 +135,10 @@ export default class App extends tsc<object> {
   get bizId() {
     return this.$store.getters.bizId;
   }
+  /** RUM / RUM 检索灰度：列表含 0 时对所有业务开放 */
+  get isRumEnabled() {
+    return window.rum_biz_list?.some(id => (id === 0 ? true : +id === +this.bizId));
+  }
   get platformData() {
     const { appLogo, footerCopyrightContent, i18n } = platformConfigStore.publicConfig;
     return {
@@ -176,7 +180,7 @@ export default class App extends tsc<object> {
       // 异常检测或 Issue AI 分析任一能力开放时展示 AI 设置
       if (item.id === 'ai') return !!window.enable_aiops || !!window.enable_issue_ai_analysis;
       if (item.id === 'rum-explore') {
-        return window.rum_biz_list?.includes(+this.bizId);
+        return this.isRumEnabled;
       }
       return true;
     });
@@ -924,7 +928,7 @@ export default class App extends tsc<object> {
                                 return false;
                               }
                               if (menu.id === 'rum') {
-                                return window.rum_biz_list?.includes(+this.bizId);
+                                return this.isRumEnabled;
                               }
                               return true;
                             })

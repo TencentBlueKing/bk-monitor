@@ -23,6 +23,7 @@ from .resource import ResourceSpanBuilder
 from .session import SessionSpanBuilder
 from .view import ViewSpanBuilder
 from .vital import VitalSpanBuilder
+from .websocket import WebSocketSpanBuilder
 
 
 BUILDERS: dict[str, type[SpanBuilder]] = {
@@ -33,14 +34,18 @@ BUILDERS: dict[str, type[SpanBuilder]] = {
     RumSpanType.VITAL.value: VitalSpanBuilder,
     RumSpanType.VIEW.value: ViewSpanBuilder,
     RumSpanType.SESSION.value: SessionSpanBuilder,
+    RumSpanType.WEBSOCKET.value: WebSocketSpanBuilder,
 }
 
 
 def build(
     span: dict[str, Any],
     related_spans: Sequence[dict[str, Any]] = (),
+    summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """按 Span 类型分派，未命中时保留公共概览和空 sections。"""
     span_type = flatten_dict_data(span).get("attributes.span_type") or ""
     builder = BUILDERS.get(span_type, SpanBuilder)
+    if summary is not None and builder is SessionSpanBuilder:
+        return SessionSpanBuilder.process(span, related_spans, summary=summary)
     return builder.process(span, related_spans)

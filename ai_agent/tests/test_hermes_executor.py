@@ -159,21 +159,28 @@ def test_real_sdk_tool_roundtrip(
     """回环 HTTP 固定模型响应，实际 SDK 执行工具并完成第二轮请求。"""
     if importlib.util.find_spec("hermes_core") is None:
         pytest.skip("可选 SDK 未安装；私有运行时验收必须执行本项")
+    from hermes_core import HermesTool
     from opentelemetry.trace import SpanKind
 
-    calls, requests = [], []
-    from langchain_core.tools import StructuredTool
+    from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
-    def query(metric: str) -> str:
+    calls, requests = [], []
+
+    def query(metric: str) -> dict:
         """返回当前请求允许的样例指标。"""
         calls.append(metric)
-        return json.dumps({"result": "cpu=25", "api_key": "synthetic-secret-for-redaction"})
+        return bound_tool_result_for_model({"result": "cpu=25", "api_key": "synthetic-secret-for-redaction"})
 
-    async def query_async(metric: str) -> str:
+    async def query_async(metric: str) -> dict:
         """返回当前请求允许的样例指标。"""
         return query(metric)
 
-    tool = StructuredTool.from_function(coroutine=query_async) if async_tool else StructuredTool.from_function(query)
+    tool = HermesTool(
+        name="query",
+        description="Return a synthetic metric sample",
+        parameters={"type": "object", "properties": {"metric": {"type": "string"}}, "required": ["metric"]},
+        handler=query_async if async_tool else query,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -188,6 +195,9 @@ def test_real_sdk_tool_roundtrip(
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "messages" not in payload:
+                self.send_error(404)
+                return
             requests.append(payload)
             has_result = any(row.get("role") == "tool" for row in payload["messages"])
             message = {"role": "assistant", "content": "CPU=25" if has_result else None}
@@ -243,10 +253,9 @@ def test_real_sdk_tool_roundtrip(
         }.items():
             monkeypatch.setattr(settings, name, value, raising=False)
         executor.context = [{"role": "user", "content": "查询 CPU"}]
-        executor.interface.api_client.construct_tool = Mock(return_value=tool)
+        executor.extra_tools = [tool]
+        executor.interface.api_client.construct_tool = Mock(side_effect=AssertionError("Only host tools are allowed"))
         executor.config_manager.get_config.return_value = SimpleNamespace(
-            tool_codes=[tool.name],
-            mcp_server_config={},
             role_prompt="先使用工具，再回答。",
             llm_model_name="gpt-4o-mini",
             agent_name="Synthetic Agent",
@@ -287,6 +296,7 @@ def test_real_sdk_tool_roundtrip(
             assert '"event": "error"' not in output and '"type": "RUN_ERROR"' not in output
             assert "synthetic-secret-for-redaction" not in output
         assert calls == ["cpu"]
+        executor.interface.api_client.construct_tool.assert_not_called()
         assert any(
             row.get("role") == "tool" and "cpu=25" in str(row.get("content")) for row in requests[-1]["messages"]
         )
@@ -307,3 +317,135 @@ def test_real_sdk_tool_roundtrip(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_prepare_separates_static_role_prompt_from_ephemeral_runtime_prompt(monkeypatch):
+    import sys
+    import types
+
+    from ai_agent.services import hermes_executor
+    from ai_agent.services.hermes_history import HISTORY_INSTRUCTION
+    from ai_agent.services.tool_presentation import build_runtime_system_prompt
+
+    captured = {}
+
+    class FakeAgentConfig:
+        def __init__(self, **kwargs):
+            captured["agent_config_kwargs"] = kwargs
+
+    class FakeHermesAgent:
+        def __init__(self, config, tools=None, telemetry=None):
+            captured["tools"] = tools
+
+    fake_hermes_core = types.ModuleType("hermes_core")
+    fake_hermes_core.AgentConfig = FakeAgentConfig
+    fake_hermes_core.HermesAgent = FakeHermesAgent
+    fake_hermes_core.HermesTool = lambda **kwargs: SimpleNamespace(**kwargs)
+    fake_hermes_core.TelemetryConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes_core)
+    monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "synthetic-key", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "https://llm.example.com/v1", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "synthetic-model", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "synthetic", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_OTEL_ENABLED", False, raising=False)
+
+    interface = SimpleNamespace(app_code="app", app_secret="sec", api_client=Mock())
+    config_manager = Mock()
+    config_manager.get_config.return_value = SimpleNamespace(
+        tool_codes=[],
+        mcp_server_config={},
+        knowledgebase_ids=[],
+        knowledge_ids=[],
+        role_prompt="静态平台人设",
+        llm_model_name="synthetic-model",
+        agent_name="Synthetic",
+    )
+    runtime_prompt = build_runtime_system_prompt(
+        bk_biz_id=42,
+        mounted_tool_names=["publish_alert_diagnosis"],
+        include_generative_ui=True,
+    )
+    assert "bk_biz_id=42" in runtime_prompt
+    assert "以本规范为准" in runtime_prompt
+    assert "publish_alert_diagnosis" in runtime_prompt
+
+    # 1. Default: static role_prompt stays in system_prompt (cacheable); runtime prompt goes to ephemeral_system_prompt
+    monkeypatch.setattr(settings, "AI_AGENT_USE_AIDEV_ROLE_PROMPT", True, raising=False)
+    executor = HermesChatExecutor(
+        interface,
+        "session-layer",
+        "agent-layer",
+        "alice",
+        [{"role": "user", "content": "查一下 CPU"}],
+        config_manager,
+        extra_system_prompt=runtime_prompt,
+    )
+    _, static_prompt, _, _ = executor.prepare()
+    assert static_prompt == "静态平台人设"
+    ephemeral = captured["agent_config_kwargs"]["extra_agent_kwargs"]["ephemeral_system_prompt"]
+    assert HISTORY_INSTRUCTION in ephemeral
+    assert "bk_biz_id=42" in ephemeral
+    assert "静态平台人设" not in ephemeral
+
+    # 2. Escape hatch: AI_AGENT_USE_AIDEV_ROLE_PROMPT=False drops AIDEV role_prompt (including copied session system)
+    monkeypatch.setattr(settings, "AI_AGENT_USE_AIDEV_ROLE_PROMPT", False, raising=False)
+    executor_off = HermesChatExecutor(
+        interface,
+        "session-layer",
+        "agent-layer",
+        "alice",
+        [{"role": "hidden-system", "content": "静态平台人设"}, {"role": "user", "content": "查一下 CPU"}],
+        config_manager,
+        extra_system_prompt=runtime_prompt,
+    )
+    _, static_prompt_off, _, _ = executor_off.prepare()
+    assert static_prompt_off is None
+    assert "bk_biz_id=42" in captured["agent_config_kwargs"]["extra_agent_kwargs"]["ephemeral_system_prompt"]
+
+
+def test_direct_provider_reasoning_effort_temperature_and_telemetry(monkeypatch):
+    import sys
+    import types
+
+    from ai_agent.services import hermes_executor
+
+    captured = {}
+
+    class FakeAgentConfig:
+        def __init__(self, **kwargs):
+            captured["agent_config_kwargs"] = kwargs
+
+    class FakeTelemetryConfig:
+        def __init__(self, **kwargs):
+            captured["telemetry_kwargs"] = kwargs
+
+    fake_hermes_core = types.ModuleType("hermes_core")
+    fake_hermes_core.AgentConfig = FakeAgentConfig
+    fake_hermes_core.TelemetryConfig = FakeTelemetryConfig
+    monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes_core)
+    monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
+    monkeypatch.setattr(settings, "AI_AGENT_OTEL_ENABLED", False, raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "synthetic-token", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "https://gateway.example.com/v1", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "synthetic-flash", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "custom-provider", raising=False)
+
+    # 1. Default: reasoning_effort omitted, temperature kept
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_REASONING_EFFORT", "", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_TEMPERATURE", "", raising=False)
+    hermes_executor.build_model_config("s1", "ignored", "app", "sec", 0.3)
+    assert captured["agent_config_kwargs"]["request_overrides"] == {"temperature": 0.3}
+    assert hermes_executor.resolve_hermes_provider_name() == "custom-provider"
+
+    # 2. Explicit reasoning_effort + unset temperature (none)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_REASONING_EFFORT", "low", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_TEMPERATURE", "none", raising=False)
+    hermes_executor.build_model_config("s1", "ignored", "app", "sec", 0.3)
+    assert captured["agent_config_kwargs"]["request_overrides"] == {"reasoning_effort": "low"}
+
+    # 3. Whitespace-only direct key falls back cleanly to bkaidev in both config and telemetry
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "   ", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "", raising=False)
+    hermes_executor.build_telemetry(SimpleNamespace(agent_name="Whale"), "agent-a", "alice")
+    assert captured["telemetry_kwargs"]["provider_name"] == "bkaidev"

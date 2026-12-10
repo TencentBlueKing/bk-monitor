@@ -601,6 +601,10 @@ export default {
 
   // RUM 检索--详情--链路上下文
   '当前 Span': 'Current Span',
+  存活中: 'Active',
+  已结束: 'Ended',
+  '该 View 含有 {0} 个事件，其中有 {1} 个异常': 'This View contains {0} events, {1} of which are exceptions',
+  '加载 {0}': 'Load {0}',
   '{0} 个请求': '{0} requests',
   '{0} 个操作': '{0} actions',
   '停留 {0}': 'Stayed {0}',
@@ -647,4 +651,21 @@ export default {
   '{name} 版本低于 {version}': '{name} version is lower than {version}',
   '可能出现采集失败或无数据上报，是否继续采集？':
     'Collection may fail or no data may be reported. Continue collecting?',
+  '该 Action 关联 {count} 个事件，其中 {error} 条失败请求':
+    'This Action is associated with {count} events, of which {error} failed requests',
+  '该 Action 关联 {count} 个事件': 'This Action is associated with {count} events',
+  '另外 {count} 条同类事件': 'Additionally, {count} similar events',
+  '另外 {count} 条同类事件，其中 {error} 条错误': 'Additionally, {count} similar events, of which {error} failed',
+  无响应点击: 'No response click',
+  愤怒点击: 'Angry click',
+  错误点击: 'Error click',
+  长动画帧: 'Long animation frame',
+  省略尾部: 'Ellipsis tail',
+  省略中间: 'Ellipsis middle',
+  省略头部: 'Ellipsis head',
+  折叠: 'Collapse',
+  连续同类事件: 'Continuous similar events',
+  'Action 关联事件': 'Action associated events',
+  补充信息: 'Additional information',
+  资源大小: 'Resource size',
 };

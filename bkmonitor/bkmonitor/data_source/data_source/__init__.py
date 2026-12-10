@@ -2794,7 +2794,7 @@ class CustomEventDataSource(BkMonitorLogDataSource):
         return super().switch_unify_query(bk_biz_id)
 
     def _get_unify_query_table(self) -> str:
-        if self.table in self.INNER_TABLE:
+        if self.table in self.INNER_TABLE or self.table.endswith(".__default__"):
             return self.table
         return super()._get_unify_query_table()
 

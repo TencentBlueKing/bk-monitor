@@ -3172,6 +3172,12 @@ class TestPlatformIndexListAndRouter(TestCase):
         )
         space_detail_patcher.start()
         self.addCleanup(space_detail_patcher.stop)
+        batch_space_detail_patcher = patch(
+            "bkm_space.api.SpaceApi.batch_get_space_detail",
+            side_effect=lambda space_uids: dict.fromkeys(space_uids, space_detail),
+        )
+        batch_space_detail_patcher.start()
+        self.addCleanup(batch_space_detail_patcher.stop)
 
     def _create_index_set(self, space_uid, **extra):
         result_table_id = extra.pop("result_table_id", None)

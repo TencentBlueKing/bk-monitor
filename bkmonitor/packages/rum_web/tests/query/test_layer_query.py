@@ -57,6 +57,7 @@ COMMON = {
 COMPUTED = {
     "trace_count",
     "error_count",
+    "js_error_count",
     "action_count",
     "frustration_count",
     "request_count",
@@ -298,9 +299,10 @@ def test_supplement_batches_by_page_ids_not_rows():
 
     with patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute):
         summaries = query.query_summaries(ids)
-    assert len(captured_metrics) == 5 and len(captured_records) == 2
+    assert len(captured_metrics) == 6 and len(captured_records) == 2
     assert summaries["s1"]["view_count"] == 2
     assert summaries["s1"]["error_count"] == 2
+    assert summaries["s1"]["js_error_count"] == 1
     assert summaries["s1"]["request_count"] == 3
     assert summaries["s1"]["request_error_count"] == 1
     assert summaries["s1"]["frustration_count"] == 1
@@ -376,6 +378,7 @@ def test_session_views_deduplicate_updates_and_order_across_sources(mocker):
     assert summaries == {
         "s1": {"view_count": 2, "enter_url_template": "/enter", "exit_url_template": "/exit"},
         "s2": {"view_count": 1, "enter_url_template": None, "exit_url_template": "/only"},
+        "s3": {"view_count": 0},
     }
 
 
@@ -424,8 +427,17 @@ def test_vitals_use_latest_snapshot_per_metric_and_preserve_zero():
                     "end_time": 500,
                 },
             ]
-        assert config["order_by"] == ["attributes.view.version desc", "end_time desc"]
-        return [{"attributes.view.id": "v1", "attributes.view.phase": "update", "end_time": 400}]
+        assert config["order_by"] == ["end_time desc"]
+        snapshots = [
+            {"attributes.view.id": "v1", "attributes.view.phase": "start", "end_time": 400},
+            {"attributes.view.id": "v1", "attributes.view.phase": "update", "end_time": 400},
+            {"attributes.view.id": "v1", "attributes.view.phase": "end", "end_time": 300},
+            {"attributes.view.id": "v2", "end_time": 450},
+        ]
+        phases = config["filter_dict"].get("attributes.view.phase")
+        if phases is None:
+            return [snapshots[0], snapshots[-1]]
+        return [snapshot for snapshot in snapshots if snapshot.get("attributes.view.phase") in phases]
 
     with patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute):
         summaries = query.query_summaries(["v1", "v2"])
@@ -434,6 +446,8 @@ def test_vitals_use_latest_snapshot_per_metric_and_preserve_zero():
     assert summaries["v2"]["web_vitals.cls"] == 9
     assert summaries["v1"]["web_vitals.lcp"] == 1200
     assert "web_vitals.inp" not in summaries["v1"]
+    assert summaries["v1"]["snapshot"]["attributes.view.phase"] == "update"
+    assert summaries["v2"]["snapshot"] == {"attributes.view.id": "v2", "end_time": 450}
     row = query.fill_records([{"attributes.view.id": "v1"}], summaries)[0]
     assert row["web_vitals.cls"] == 0 and row["web_vitals.inp"] is None
     assert row["frustration_count"] == 0
@@ -506,13 +520,33 @@ def test_empty_page_avoids_supplement(mode):
             assert handler.list_records(1, 2) == []
 
 
-def test_resource_to_uq_list_and_supplement(mocker):
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+def test_resource_to_uq_list_and_supplement(mocker, reverse):
     from rum_web.query.resources import RumRecordsResource
     from rum_web.query.serializers import RumRecordsRequestSerializer
 
     app = mocker.Mock(bk_biz_id=2, app_name="test", span_result_table_id="bk_rum.test.span", retention_days=3)
     mocker.patch("rum_web.query.resources._get_application", return_value=app)
     captured = []
+    snapshots = [
+        {
+            "attributes": {
+                "view.id": "v1",
+                "view.phase": phase,
+                "view.name": "首页",
+                "view.loading_time": loading_time,
+                "view.loading_type": loading_type,
+            },
+            "end_time": 800,
+        }
+        for phase, loading_time, loading_type in (
+            ("start", 40, "route_change"),
+            ("update", 60, "route_change"),
+            ("end", 820, "initial_load"),
+        )
+    ]
+    if reverse:
+        snapshots.reverse()
 
     def execute(table_id, query_body):
         body = query_body
@@ -544,7 +578,14 @@ def test_resource_to_uq_list_and_supplement(mocker):
             ]
         assert config["distinct"] == "attributes.view.id"
         if "attributes.span_type" in where:
-            return [{"attributes": {"view.id": "v1", "view.phase": "end", "view.name": "首页"}, "end_time": 800}]
+            assert config["order_by"] == ["end_time desc"]
+            assert body["limit"] == 1
+            phases = config["filter_dict"].get("attributes.view.phase")
+            # 时间相同，模拟 UQ 按存储顺序折叠并返回第一条匹配快照。
+            matches = [
+                snapshot for snapshot in snapshots if phases is None or snapshot["attributes"]["view.phase"] in phases
+            ]
+            return matches[:1]
         assert body["offset"] == 10 and body["limit"] == 2
         return [
             {"attributes": {"view.id": "v1", "view.url_template": "/home", "span_type": "resource"}, "start_time": 700}
@@ -568,14 +609,16 @@ def test_resource_to_uq_list_and_supplement(mocker):
     response = RumRecordsResource().perform_request(data)
     row = response["list"][0]
     assert row["attributes.view.name"] == "首页"
+    assert row["attributes.view.loading_time"] == 820
+    assert row["attributes.view.loading_type"] == "initial_load"
     assert row["attributes.view.url_template"] == "/home"
     assert row["start_time"] == 100 and row["duration"] == 800
     assert row["action_count"] == 7 and row["trace_count"] == 2
     assert row["request_count"] == 3 and row["request_error_count"] == 2
     assert row["frustration_count"] == 2
     assert row["web_vitals.cls"] == 0.05 and row["web_vitals.lcp"] is None
-    assert row["is_active"] is False and row["close_time"] == 800
-    assert len(captured) == 8
+    assert row["is_active"] is False and row["close_time"] == 800 and row["close_reason"] == "normal"
+    assert len(captured) == 12
 
 
 def test_shared_targets_keep_application_isolation():
@@ -645,13 +688,60 @@ def test_semantic_catalog_survives_metadata_failure(mode):
     assert fields["attributes.user.id"]["field_alias"]
 
 
-def test_statistical_supplement_uses_existing_failed_window_behavior():
-    query = SessionQuery([target()])
-    q = query._get_q("end_time")
-    with patch(
-        "bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=RuntimeError("UQ unavailable")
-    ):
-        assert query._query_metric_records(q, "_index", "count", 2) == []
+@pytest.mark.parametrize("query_class", [ViewQuery, SessionQuery])
+@pytest.mark.parametrize("failure", [None, "task", "backend"], ids=["empty-buckets", "task-error", "uq-error"])
+def test_list_counts_distinguish_empty_buckets_from_failed_queries(mocker, query_class, failure):
+    query = query_class([target()])
+    group_field = query.group_field
+
+    def execute(table_id, query_body):
+        config = query_body["query_configs"][0]
+        if not config["metrics"]:
+            return [{group_field: "id1"}] if config["distinct"] and query_body["limit"] == 10 else []
+        if "status.code" in config["group_by"]:
+            if failure == "backend":
+                raise RuntimeError("UQ count unavailable")
+            return []
+        metric_values = {"start_time": 100, "end_time": 900, "links.trace_id": 2, "_index": 3}
+        return [{group_field: "id1", "_result_": metric_values[config["metrics"][0]["field"]]}]
+
+    mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute)
+    if failure == "task":
+        mocker.patch.object(query, "_query_counts", side_effect=RuntimeError("count task failed"))
+
+    (row,) = query.query_list(10, 20, 0, 10)
+    expected = 0 if failure is None else None
+    for field in ("error_count", "action_count", "long_task_count", "request_count", "request_error_count"):
+        assert row[field] == expected
+    assert row["trace_count"] == 2
+    assert row["frustration_count"] == 3
+    assert row["js_error_count"] == 3
+    assert row["duration"] == 800
+    if query_class is SessionQuery:
+        assert row["view_count"] == 0
+
+
+def test_view_list_keeps_other_summary_results_when_snapshot_query_fails(mocker):
+    query = ViewQuery([target()])
+    mocker.patch.object(query.span_query, "query_group_list", return_value=[{query.group_field: "v1"}])
+    snapshot = mocker.patch.object(query, "_query_snapshot", side_effect=RuntimeError("UQ snapshot unavailable"))
+    mocker.patch.object(query, "_query_vitals", return_value={"v1": {"web_vitals.lcp": 42}})
+
+    def query_metric_records(q, field, method, limit, group_by=None):
+        values = {"start_time": 1000, "end_time": 4000, "links.trace_id": 2}
+        return [{query.group_field: "v1", "_result_": values[field]}] if field in values else []
+
+    mocker.patch.object(query, "_query_metric_records", side_effect=query_metric_records)
+
+    (row,) = query.query_list(10, 20, 0, 10)
+
+    snapshot.assert_called_once()
+    assert row[query.group_field] == "v1"
+    assert row["duration"] == 3000
+    assert row["trace_count"] == 2
+    assert row["web_vitals.lcp"] == 42
+    assert row["is_active"] is None
+    assert row["close_time"] is None
 
 
 def test_summaries_skip_invalid_and_unrequested_ids():
@@ -812,7 +902,7 @@ def test_summary_builders_preserve_sources_windows_and_metric_values(mocker, que
         mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute)
         summaries = query.query_summaries(["id1", "id2"])
 
-    assert len(requests) == 7
+    assert len(requests) == (11 if query_class is ViewQuery else 8)
     assert summaries["id1"]["trace_count"] == 3
     assert summaries["id1"]["start_time"] == 3.46
     assert summaries["id1"]["action_count"] == 3
@@ -845,7 +935,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "start",
-            "view.version": 1,
             "view.started_at": 1,
         },
     }
@@ -858,7 +947,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "end",
-            "view.version": 2,
             "view.started_at": 1,
             "user.id": "alice",
         },
@@ -872,10 +960,26 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
     data_source = target(mode if precomputed else None)
     business_handler = RumLevelHandlerFactory.create(mode, [data_source])
     span_handler = SpanLevelHandler([data_source])
+    precomputed_session = {
+        "attributes": {"session.id": "business-id"},
+        "duration": 4000,
+        "is_active": False,
+        "view_count": 2,
+        "action_count": 3,
+        "request_count": 4,
+        "request_error_count": 1,
+        "js_error_count": 2,
+        "enter_url_template": "/enter",
+        "exit_url_template": "/exit",
+    }
 
     def execute(queries, start, end, offset, limit):
         config = queries[0].query
         where = q_to_dict(config.where)
+        if mode == "session" and precomputed and config.table_name == "bk_rum.test.session":
+            assert (start, end, offset, limit) == (None, None, 0, 1)
+            assert where == {"attributes.session.id__eq": ["business-id"]}
+            return [precomputed_session]
         assert config.table_name == "bk_rum.test.span"
         assert f"attributes.{mode}.phase" not in json.dumps(where)
         assert (start, end, offset) == (None, None, 0)
@@ -887,13 +991,42 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         assert where["attributes.span_type__eq"] == [mode]
         return [canonical]
 
-    with patch.object(BaseQuery, "_query_list", side_effect=execute):
+    with (
+        patch.object(BaseQuery, "_query_list", side_effect=execute),
+        patch.object(BaseQuery, "_query_statistic_group", return_value=[]),
+    ):
         business_detail = business_handler.record_detail("business-id")
         span_detail = span_handler.record_detail(span_id)
     assert business_detail == span_detail
     assert business_detail["origin_data"] == canonical
     if mode == "session":
-        assert business_detail["sections"] == []
+        expected_counts = (
+            {
+                "view_count": 2,
+                "action_count": 3,
+                "request_count": 4,
+                "request_error_count": 1,
+                "js_error_count": 2,
+            }
+            if precomputed
+            else {
+                "view_count": 0,
+                "action_count": 0,
+                "request_count": 0,
+                "request_error_count": 0,
+                "js_error_count": 0,
+            }
+        )
+        assert business_detail["sections"] == [
+            {
+                "key": "key_info",
+                "type": "summary_cards",
+                "data": {
+                    "duration": {"duration": 4000, "is_active": False},
+                    "counts": expected_counts,
+                },
+            }
+        ]
         items = {item["field_name"]: item["value"] for item in business_detail["overview"]["items"]}
         assert list(items) == [
             "display.span_type",

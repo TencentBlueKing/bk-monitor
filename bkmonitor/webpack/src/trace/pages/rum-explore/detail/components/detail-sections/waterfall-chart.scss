@@ -109,10 +109,11 @@
 
       /**
        * 右缘吸附：时间点贴近右边界时气泡橙色本体右缘对齐三角右缘，
-       * 三角改由右缘定位，padding box 右缘即时间线 + 半箭头宽，right: 0 使其中点对准时间线、右缘贴合气泡本体
+       * 三角改由右缘定位，padding box 右缘即时间线 + 半箭头宽 + 圆角半径；
+       * 内缩一个圆角半径使三角落在气泡底边的直线段上，避免与圆角之间露出缝隙
        */
       &.anchor-right.has-arrow::after {
-        right: 0;
+        right: 4px;
         left: auto;
         transform: none;
       }
