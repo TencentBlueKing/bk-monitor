@@ -70,9 +70,13 @@ class DesensitizeHandler:
 
             field_name = _config.get("field_name")
 
-            # match_fields 是规则声明的字段范围，用于推荐与前端展示；已保存的配置由用户
-            # 显式指定字段，执行阶段不再用它做字段匹配，只校验规则有效性、算子与正则，
-            # 运行时字段查找见 _find_field_rules。
+            # match_fields 是规则声明的字段范围，推荐与执行都按最新规则范围校验；
+            # 规则范围调整后历史绑定不再生效；运行时子路径查找见 _find_field_rules。
+            if rule_id and field_name:
+                match_fields = effective_rule_mapping[rule_id]["match_fields"]
+                if match_fields and not is_field_path_matched(field_name, match_fields):
+                    continue
+
             operator = _config["operator"]
 
             if not operator:

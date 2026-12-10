@@ -472,7 +472,8 @@ class TestMatchRuleWithRealRecords(TestCase):
             {rule.id for rule in DesensitizeRule.objects.filter(is_active=True)},
         )
 
-    def test_two_stage_contract_recommendation_vs_execution(self):
+    def test_recommendation_and_execution_both_follow_match_fields(self):
+        """推荐与执行阶段都遵守规则声明的字段范围。"""
         rule = self._create_rule("phone-rule", ["phone"])
         field_name = "__ext_json.http.client"
         recommendation = DesensitizeRuleHandler.match_rule(
@@ -483,9 +484,9 @@ class TestMatchRuleWithRealRecords(TestCase):
         self.assertEqual(recommendation, {field_name: []})
         config = build_rule_config(rule.id, field_name)
         handler = DesensitizeHandler([config])
-        self.assertEqual(set(handler.field_rule_mapping), {field_name})
+        self.assertEqual(handler.field_rule_mapping, {})
         result = handler.transform_dict({"__ext_json.http.client.ip": "10.20.30.40"})
-        self.assertEqual(result, {"__ext_json.http.client.ip": "[IP]"})
+        self.assertEqual(result, {"__ext_json.http.client.ip": "10.20.30.40"})
 
     def test_dotted_field_is_not_recommended_by_ancestor_rule(self):
         self._create_rule("ancestor-rule", ["top"], match_pattern="")
@@ -525,24 +526,24 @@ class TestSavedConfigEffectiveness(TestCase):
     def tearDown(self):
         DesensitizeRule.origin_objects.all().delete()
 
-    def _create_rule(self, is_active=True):
+    def _create_rule(self, is_active=True, match_fields=None):
         return DesensitizeRule.objects.create(
             rule_name="phone-rule",
             operator=DesensitizeOperator.TEXT_REPLACE.value,
             params={"template_string": "[IP]"},
             match_pattern=IP_PATTERN,
-            match_fields=["phone"],
+            match_fields=["phone"] if match_fields is None else match_fields,
             space_uid=SPACE_UID,
             is_public=False,
             is_active=is_active,
         )
 
-    def test_bound_rule_config_kept_when_match_fields_differ(self):
-        """已保存配置的执行阶段不受规则 match_fields 限制"""
+    def test_bound_rule_config_dropped_when_match_fields_differ(self):
+        """字段不在规则声明范围内时，已保存配置不进入执行阶段。"""
         rule = self._create_rule()
         handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json.http.client")])
-        self.assertEqual(set(handler.field_rule_mapping), {"__ext_json.http.client"})
-        self.assertEqual(len(handler.field_rule_mapping["__ext_json.http.client"]), 1)
+        self.assertEqual(handler.field_rule_mapping, {})
+        self.assertEqual(handler.rules, [])
 
     def test_inactive_rule_config_is_dropped(self):
         rule = self._create_rule(is_active=False)
@@ -572,17 +573,44 @@ class TestSavedConfigEffectiveness(TestCase):
         )
 
     def test_transform_dict_parent_rule_applies_to_child_path(self):
-        rule = self._create_rule()
+        rule = self._create_rule(match_fields=["__ext_json.http.client"])
         handler = DesensitizeHandler([build_rule_config(rule.id, "__ext_json.http.client")])
         result = handler.transform_dict({"__ext_json.http.client.ip": "10.20.30.40"})
         self.assertEqual(result, {"__ext_json.http.client.ip": "[IP]"})
 
     def test_preview_masks_object_parent_with_bound_rule(self):
-        """预览链路同样按已保存配置执行，不校验 match_fields"""
-        rule = self._create_rule()
+        """预览链路按最新规则范围执行，父路径字段仍返回脱敏值。"""
+        rule = self._create_rule(match_fields=["__ext_json.http.client"])
         result = DesensitizeRuleHandler.preview(
             logs=[{"__ext_json": {"http": {"client": {"ip": "10.20.30.40"}}}}],
             field_configs=[{"field_name": "__ext_json.http.client", "rules": [{"rule_id": rule.id}]}],
             text_fields=[],
         )
         self.assertEqual(result, {"__ext_json.http.client": ['{"ip": "[IP]"}']})
+
+    def test_rule_scope_change_stops_existing_binding(self):
+        """先绑定 A，再把规则范围改为 B：A 的历史绑定不再执行。"""
+        rule = self._create_rule()
+        config = build_rule_config(rule.id, "phone")
+        handler = DesensitizeHandler([config])
+        self.assertEqual(handler.transform_dict({"phone": "10.20.30.40"}), {"phone": "[IP]"})
+
+        DesensitizeRule.objects.filter(id=rule.id).update(match_fields=["serverIp"])
+
+        handler = DesensitizeHandler([config])
+        self.assertEqual(handler.field_rule_mapping, {})
+        self.assertEqual(handler.rules, [])
+        self.assertEqual(handler.transform_dict({"phone": "10.20.30.40"}), {"phone": "10.20.30.40"})
+        preview = DesensitizeRuleHandler.preview(
+            [{"phone": "10.20.30.40"}],
+            [{"field_name": "phone", "rules": [{"rule_id": rule.id}]}],
+            [],
+        )
+        self.assertEqual(preview, {"phone": ["10.20.30.40"]})
+
+    def test_pattern_only_rule_unaffected_by_scope_check(self):
+        """规则未声明字段范围时，执行阶段不做范围校验。"""
+        rule = self._create_rule(match_fields=[])
+        handler = DesensitizeHandler([build_rule_config(rule.id, "phone")])
+        self.assertEqual(set(handler.field_rule_mapping), {"phone"})
+        self.assertEqual(handler.transform_dict({"phone": "10.20.30.40"}), {"phone": "[IP]"})
