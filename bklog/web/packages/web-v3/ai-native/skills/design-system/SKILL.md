@@ -37,6 +37,7 @@ description: BKLog Web V3 UI & design-token implementation standard. Use WHEN cr
    - 抽屉统一使用 `.bklog-compat-drawer` / `.bklog-cluster-drawer` / `.bklog-drawer-nonmodal` / `.bklog-drawer-embedded`（`compat-drawer.scss`）及底栏阴影 `var(--bklog-footer-bar-shadow)`。
    - 抽屉表单使用 `.bklog-form--drawer-{stack,compact,cluster}`（`components/forms.scss`），单选框标签保持 `12/20px`。
    - Popconfirm 标题使用 `.bklog-popconfirm-title`（`16/24px`、`font-weight: 500`、`var(--bk-text-strong)`）。
+   - Tippy 浅色业务弹层必须使用 `[data-tippy-root] .tippy-box[data-theme~='...']`（特异性 `(0,3,0)`）且内容根节点声明 `background-color: var(--bklog-surface, var(--td-bg-color-container))`，防止被宿主 `[data-tippy-root] .tippy-box` 覆盖为 `#333` 黑底（详见 `overlay-z-index/SKILL.md`）。
 
 ### Step 3 · Automated Gate & Self-Heal (Mandatory Before Delivery)
 每次改动 `packages/web-v3/src/features/**/*.{scss,css,vue}` 后，**必须**执行增量门禁并自动修复所有 `error`（及评估每条 `warn`）：
