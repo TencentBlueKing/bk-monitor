@@ -9,12 +9,14 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+
 from django.conf import settings
 from django.db import models
-from django.db.transaction import atomic
+from django.db.transaction import atomic, on_commit
 from django.utils.functional import cached_property
 
 from bkm_space.api import SpaceApi
+from bkmonitor.iam import Permission, ResourceEnum
 from bkmonitor.middlewares.source import get_source_app_code
 from bkmonitor.utils.db import JsonField
 from bkmonitor.utils.model_manager import AbstractRecordModel
@@ -103,7 +105,18 @@ class Application(AbstractRecordModel):
         application.set_init_apdex_config()
         application.set_init_qps_config()
 
+        # 应用提交后再授权，避免事务回滚时留下无效的 IAM 授权。
+        on_commit(application._grant_creator_permissions, robust=True)
         return Application.objects.get(application_id=application.application_id)
+
+    def _grant_creator_permissions(self):
+        if not self.create_user or self.create_user == "unknown":
+            return
+
+        resource = ResourceEnum.RUM_APPLICATION.create_instance_by_info(
+            {"application_id": self.application_id, "bk_biz_id": self.bk_biz_id, "app_name": self.app_name}
+        )
+        Permission(username=self.create_user, bk_tenant_id=self.bk_tenant_id).grant_creator_action(resource)
 
     @classmethod
     def get_application_by_app_id(cls, application_id):
