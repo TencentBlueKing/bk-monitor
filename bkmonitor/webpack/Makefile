@@ -4,14 +4,15 @@
 
 ##@ Dependencies
 
-deps: ## Install frontend dependencies.
-	@if ! command -v pnpm &> /dev/null; then \
-		echo "pnpm not found, installing..."; \
-		npm i -g pnpm@8; \
-	else \
-		echo "pnpm is already installed"; \
+.PHONY: deps setup-pnpm
+setup-pnpm:
+	@manager=$$(node -p "require('./package.json').packageManager"); \
+	if [ "$$(pnpm --version 2>/dev/null)" != "$${manager#pnpm@}" ]; then \
+		npm install -g "$$manager"; \
 	fi
-	pnpm i
+
+deps: setup-pnpm ## Install frontend dependencies.
+	pnpm install
 
 ##@ Development
 

@@ -25,6 +25,7 @@ from alarm_backends.core.lock.service_lock import (
 )
 from alarm_backends.service.preparation.base import BasePreparationProcess
 from bkmonitor.models import AlgorithmModel
+from bkmonitor.utils.thread_backend import ThreadPool
 from bkmonitor.utils.time_tools import (
     parse_time_compare_abbreviation,
     timestamp2datetime,
@@ -202,7 +203,7 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 if start_time < step_end_time:
                     tasks.append(
                         executor.submit(
-                            self.prefetch_item_records,
+                            ThreadPool.get_func_with_local(self.prefetch_item_records),
                             item=item,
                             prefetch_results=prefetch_results,
                             start_time=max(step_end_time - minute_step * 60, start_time),

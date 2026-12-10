@@ -10,8 +10,10 @@ specific language governing permissions and limitations under the License.
 
 import bisect
 import copy
+import re
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
+from uuid import UUID
 
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
@@ -44,6 +46,18 @@ class BaseRumLevelHandler:
     SPEC = SpanSpec
     MODE: str = RumQueryMode.SPAN.value
 
+    SPAN_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
+    # SDK 的随机值为 0 时，回退 ID 的十六进制尾串为空。
+    PREFIXED_ID_PATTERN = re.compile(r"(view|session)-[0-9]+-[0-9a-f]*")
+
+    _BUCKET_SIZES_BY_UNIT: dict[str | None, tuple[int, ...]] = {
+        FieldUnit.BYTES.value: tuple(
+            step * multiplier
+            for multiplier in (1, 1024, 1024**2, 1024**3, 1024**4, 1024**5, 1024**6)
+            for step in (1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 400, 512)
+        ),
+    }
+
     VIEW_CONFIG_IGNORE_KEYS = ["is_case_sensitive", "is_analyzed", "wildcard_case_insensitive", "tokenize_on_chars"]
     BASE_STATISTICS_PROPERTIES: set[str] = {
         StatisticsProperty.TOTAL_COUNT.value,
@@ -71,6 +85,31 @@ class BaseRumLevelHandler:
     def __init__(self, data_sources: list[TraceDatasourceTarget]):
         self.data_sources = data_sources
 
+    @classmethod
+    def enhance_query_string(cls, query_string: str) -> str:
+        """将裸 ID 转为当前层级的字段等值查询。"""
+        raw = query_string.strip()
+        if match := cls.PREFIXED_ID_PATTERN.fullmatch(raw):
+            candidates = (f"attributes.{match.group(1)}.id",)
+        elif len(raw) == 36:
+            try:
+                uuid = UUID(raw)
+            except ValueError:
+                return query_string
+            if uuid.version != 4 or str(uuid) != raw:
+                return query_string
+            candidates = ("attributes.view.id", "attributes.session.id")
+        elif cls.SPAN_ID_PATTERN.fullmatch(raw):
+            candidates = ("span_id",)
+        else:
+            return query_string
+
+        available_fields = {field.get_full_field_name() for field in cls.SPEC.fields()}
+        terms = [f'{field}:"{raw}"' for field in candidates if field in available_fields]
+        if len(terms) > 1:
+            return "(" + " OR ".join(terms) + ")"
+        return terms[0] if terms else query_string
+
     def list_records(
         self,
         start_time: int,
@@ -82,6 +121,7 @@ class BaseRumLevelHandler:
         sort: list[str] | None = None,
         extra_config: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        query_string = self.enhance_query_string(query_string)
         return self.query.query_list(start_time, end_time, offset, limit, filters, query_string, sort)
 
     def total(
@@ -91,21 +131,24 @@ class BaseRumLevelHandler:
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, int]:
+        query_string = self.enhance_query_string(query_string)
         return {"total": self.query.query_total(start_time, end_time, filters, query_string)}
 
     def time_series(
         self,
         start_time: int,
         end_time: int,
-        interval: int,
+        interval: int | str,
         group_by: list[str],
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, Any]:
+        query_string = self.enhance_query_string(query_string)
         config: dict[str, Any] = self.query.query_time_series_config(
             start_time, end_time, interval, group_by, filters, query_string
         )
-        return {**self._query_graph(config), "query_config": {"interval": interval}}
+        # 返回实际生效的间隔（auto 已按有效窗口换算）。
+        return {**self._query_graph(config), "query_config": {"interval": config["query_configs"][0]["interval"]}}
 
     @staticmethod
     def _query_graph(config: dict[str, Any]) -> dict[str, Any]:
@@ -408,7 +451,13 @@ class BaseRumLevelHandler:
             datapoints.sort(key=lambda b: b[1])
             return self._process_graph_info(datapoints)
 
-        intervals = self._calculate_intervals(min_value, max_value, interval_num, field["field_type"])
+        intervals = self._calculate_intervals(
+            min_value,
+            max_value,
+            interval_num,
+            field["field_type"],
+            bucket_sizes=self._BUCKET_SIZES_BY_UNIT.get(self.SPEC.from_field(field_name).field_unit),
+        )
         return self._process_graph_info(
             self._calculate_interval_buckets(start_time, end_time, field_name, filters, query_string, intervals)
         )
@@ -456,6 +505,8 @@ class BaseRumLevelHandler:
         max_value: int | float,
         interval_num: int,
         field_type: str = "",
+        *,
+        bucket_sizes: tuple[int, ...] | None = None,
     ) -> list[tuple[int | float, int | float]]:
         """计算区间列表，每个元素为 [左闭右开) 区间 (min, max)。
 
@@ -464,7 +515,7 @@ class BaseRumLevelHandler:
         """
         if EnabledStatisticsDimension.from_value(field_type).is_integer():
             left_x, _right_x, bucket_size, num_buckets = HistogramNiceNumberGenerator.align_histogram_bounds(
-                min_value, max_value, interval_num
+                min_value, max_value, interval_num, bucket_sizes=bucket_sizes
             )
             return [(left_x + i * bucket_size, left_x + (i + 1) * bucket_size) for i in range(num_buckets)]
 

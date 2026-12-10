@@ -41,17 +41,20 @@ import Axios from 'monitor-api/axios/axios';
 import { type VueInstance, setVue } from 'monitor-api/utils/index';
 import { immediateRegister } from 'monitor-common/service-worker/service-worker';
 import { getUrlParam, parseBizId } from 'monitor-common/utils';
+import { isAidevEmbed } from 'monitor-common/utils/global-feature-map';
 import {
   applyBasicSpaceContext,
   assignWindowField,
   getBasicSpaceContext,
   hydrateSpaceDirectory,
   initializeSpaceEntry,
+  isAidevPermissionPending,
 } from 'monitor-common/utils/space-entry';
 import { initIframeBroadcast } from 'monitor-common/utils/iframe-bridge';
 
 import './common/global-login';
 import { userDisplayNameConfigure } from './common/user-display-name';
+import AidevPermissionPending from './components/aidev-permission-pending/aidev-permission-pending';
 import { updateTimezone } from './i18n/dayjs';
 import App from './pages/app';
 import router from './router/router';
@@ -111,6 +114,19 @@ if (hasRouteHash) {
         rumWeb?.setUser({ id: window.username });
 
         updateTimezone(data.USER_TIME_ZONE);
+        // 空间初始化会改写无权限入口的 hash，提前保留 APM 深链供用户刷新重试。
+        if (
+          isAidevEmbed() &&
+          router.match(location.hash.slice(1)).meta?.navId === 'apm-home' &&
+          isAidevPermissionPending(data)
+        ) {
+          new Vue({
+            el: '#app',
+            i18n,
+            render: h => h(AidevPermissionPending),
+          });
+          return;
+        }
         const bizId = initializeSpaceEntry(data);
         if (bizId === false) return;
         userDisplayNameConfigure();

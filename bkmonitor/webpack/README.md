@@ -187,18 +187,18 @@ bkmonitor/webpack/
 
 ### 工具与依赖
 
-当前 `.nvmrc` 指定 Node **24.22.2**，`package.json` 要求 **24.22.2 及以上的 24.x**，依赖安装使用 **pnpm 10.x**。两个前端构建镜像使用相同的 Node 版本，包含 CVE-2026-111497 的 Brotli 解码器修复。
+当前 `.nvmrc` 指定 Node **24.22.2**，`package.json` 要求 **24.22.2 及以上的 24.x**。本地与构建镜像统一使用 `package.json` 的 `packageManager` 指定的 pnpm 精确版本。
 
 已安装并加载 nvm 时：
 
 ```bash
 nvm install
 nvm use
-npm install -g pnpm@10
+npm install -g "$(node -p "require('./package.json').packageManager")"
 pnpm install
 ```
 
-项目依赖只用 pnpm 安装。`Makefile` 的 `make deps` 在未找到 pnpm 时仍会安装 pnpm 8，因此新环境先按上面的工具版本准备，不用该旧兜底完成初装。依赖或锁文件冲突应查看实际错误，不通过删锁文件、清缓存或忽略失败来宣称安装成功。
+完成 Node 环境准备后，也可执行 `make deps` 安装指定 pnpm 和全部 workspace 依赖。CI 和镜像构建使用 `pnpm install --frozen-lockfile`，使清单与锁文件不一致时立即报错。跨主版本首次安装请保留已提交的 `pnpm-lock.yaml`。
 
 ### 配置与启动
 
@@ -225,6 +225,8 @@ pnpm pc:dev
 | 构建其他应用   | `pnpm apm:build` / `pnpm fta:build` / `pnpm mobile:build` / `pnpm external:build` |
 | 串行构建应用   | `make build-s`                                                                    |
 | 查看 Make 任务 | `make help`                                                                       |
+
+`pnpm build` 在本地最多同时构建六个应用。两个 Dockerfile 默认逐个编译应用，并限制单应用的加载器和压缩器进程。内存充足的流水线可传入 `--build-arg BUILD_CONCURRENCY=6` 恢复六路并行。独立前端镜像使用构建机的原生架构编译，目标架构镜像中的交付文件为 `/code/frontend.tar.gz`。
 
 `make prod` 还会清理并搬运产物到 `../static/`，按实际交付需要使用。完整命令以 [package.json](./package.json) 和 [Makefile](./Makefile) 为准。部分名称看似“检查”的任务会写文件，例如 `make check-pc` 包含 `--write`；AI 不主动处理格式问题或运行批量格式修复。
 

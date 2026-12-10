@@ -324,6 +324,16 @@ class TestSpanLevelHandlerMethods:
         mock_topk.assert_not_called()
         assert result["series"][0]["datapoints"] == [[1, "100-101"]]
 
+    def test_field_statistics_graph_byte_buckets_cover_large_maximum(self, handler):
+        max_value = 8 * 1024**5 + 1
+        field = {"field_name": "attributes.resource.size", "field_type": "long", "values": [0, max_value, None, 15]}
+
+        with patch.object(handler, "_calculate_interval_buckets", return_value=[]) as calculate_buckets:
+            handler.field_statistics_graph(start_time=1000, end_time=2000, field=field)
+
+        intervals = calculate_buckets.call_args.args[-1]
+        assert intervals[-1][1] > max_value
+
     def test_field_statistics_info_range_field_merges_caller_exclusions(self, handler):
         field = {"field_name": "attributes.view.custom_timings.checkout_ready", "field_type": "double"}
         exclude_property = ["avg"]
@@ -455,7 +465,7 @@ class TestSpanRecordDetail:
             {
                 "span_id": "end",
                 "end_time": 400000,
-                "attributes": {"span_type": "view", "view.version": 3, "view.started_at": 100},
+                "attributes": {"span_type": "view", "view.started_at": 100},
             },
             {"span_id": "lcp", "attributes": {"span_type": "vital", "vital.metric": "LCP", "vital.value": 2840}},
         ]

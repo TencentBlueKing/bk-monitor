@@ -16,6 +16,7 @@ import pytest
 
 from alarm_backends.service.preparation.aiops import processor as processor_module
 from alarm_backends.service.preparation.aiops.processor import TsDependPreparationProcess
+from api.unify_query.query_user import backend_query_batch, get_backend_query_username
 from constants.aiops import SDKDetectStatus
 
 
@@ -83,6 +84,29 @@ def test_prefetch_failure_is_propagated_from_time_range_worker(monkeypatch):
             end_time=600,
             processed_dimensions=set(),
         )
+
+
+def test_prefetch_uses_the_same_backend_account_as_the_first_query(mocker):
+    process = TsDependPreparationProcess()
+    mocker.patch.object(processor_module, "check_lock_updated", return_value=False)
+    mocker.patch.object(process, "init_depend_data_by_records")
+    mocker.patch("bkmonitor.utils.user.get_cached_backend_username", return_value="uid-a")
+    accounts = []
+
+    def query_record(start, end):
+        accounts.append(get_backend_query_username("tenant-a"))
+        return [make_record()]
+
+    with backend_query_batch():
+        process.init_depend_data(
+            strategy=make_strategy(query_record),
+            init_depend_api_func=None,
+            start_time=0,
+            end_time=600,
+            processed_dimensions=set(),
+        )
+    assert len(accounts) >= 2
+    assert set(accounts) == {"uid-a"}
 
 
 def test_failed_initialization_does_not_mark_strategy_ready(monkeypatch):

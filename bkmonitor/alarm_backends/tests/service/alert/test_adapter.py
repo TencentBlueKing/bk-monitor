@@ -8,11 +8,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import copy
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from django.conf import settings
 
+from alarm_backends.core.alert import Event
 from alarm_backends.core.alert.adapter import MonitorEventAdapter
 
 STRATEGY = {
@@ -175,3 +177,15 @@ class TestAdapter(TestCase):
         self.assertEqual("event recovered", event["description"])
         self.assertEqual("RECOVERED", event["status"])
         self.assertEqual(["bk_monitor.system.cpu_detail.idle"], event["metric"])
+
+    def test_long_promql_metric_truncated_to_es_term_limit(self):
+        strategy = copy.deepcopy(STRATEGY)
+        promql = 'up{t=~"' + "标" * 20000 + '"}'
+        strategy["items"][0]["query_configs"][0]["promql"] = promql
+
+        event = Event(MonitorEventAdapter(record=ANOMALY_EVENT, strategy=strategy).adapt())
+
+        self.assertEqual(["bk_monitor.system.cpu_detail.idle", "空闲率"], event.metric[:2])
+        truncated = event.metric[2]
+        self.assertEqual(7 + (32766 - 7) // 3 * 3, len(truncated.encode("utf-8")))
+        self.assertTrue(promql.startswith(truncated))

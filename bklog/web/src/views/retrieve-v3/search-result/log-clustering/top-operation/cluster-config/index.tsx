@@ -24,15 +24,18 @@
  * IN THE SOFTWARE.
  */
 
-import { defineComponent, ref } from 'vue';
+import { computed, defineComponent, inject, ref } from 'vue';
 import useLocale from '@/hooks/use-locale';
+import { quixPage } from '../../quix-page';
 import EditConfig from './edit-config';
+import DisableDialog from './disable-dialog';
 import './index.scss';
 
 export default defineComponent({
   name: 'ClusterConfig',
   components: {
     EditConfig,
+    DisableDialog,
   },
   props: {
     indexId: {
@@ -48,10 +51,20 @@ export default defineComponent({
       default: false,
     },
   },
-  setup(props, { expose }) {
+  setup(props, { emit, expose }) {
     const { t } = useLocale();
+    const quix = inject(quixPage, undefined);
 
     const showEditConfig = ref(false);
+    const showDisableDialog = ref(false);
+
+    /** 旧链路没有 quix 状态，不提供停用入口；配置更新中置灰 */
+    const disableEntry = computed(() => {
+      const phase = quix?.value?.phase;
+      if (phase === 'running' || phase === 'enabling') return 'enabled';
+      if (phase === 'updating') return 'disabled';
+      return null;
+    });
 
     const handleShowEditConfig = () => {
       showEditConfig.value = true;
@@ -63,9 +76,51 @@ export default defineComponent({
       });
     };
 
+    const handleOpenDisableDialog = (e: MouseEvent) => {
+      e.stopPropagation();
+      if (disableEntry.value !== 'enabled') return;
+      showDisableDialog.value = true;
+    };
+
+    const handleDisableSuccess = () => {
+      showEditConfig.value = false;
+      emit('status-change');
+    };
+
     expose({
       show: handleShowEditConfig,
     });
+
+    const renderSliderHeader = () => (
+      <div
+        class='cluster-config-slider-header'
+        slot='header'
+      >
+        <span>{t('聚类设置')}</span>
+        {disableEntry.value && (
+          <span
+            class='cluster-disable-entry'
+            v-bk-tooltips={{
+              content:
+                disableEntry.value === 'disabled'
+                  ? t('聚类配置正在更新，请完成后再停用')
+                  : t('停止聚类并删除聚类告警策略和邮件订阅，原始日志不受影响'),
+              placement: 'bottom-end',
+            }}
+          >
+            <bk-button
+              theme='danger'
+              size='small'
+              outline
+              disabled={disableEntry.value === 'disabled'}
+              on-click={handleOpenDisableDialog}
+            >
+              {t('停用聚类')}
+            </bk-button>
+          </span>
+        )}
+      </div>
+    );
 
     return () => (
       <div
@@ -78,12 +133,13 @@ export default defineComponent({
         />
         <span>{t('聚类设置')}</span>
         <bk-sideslider
+          ext-cls='cluster-config-slider'
           is-show={showEditConfig.value}
           before-close={handleBeforeClose}
           quick-close={true}
           width={1140}
-          title={t('聚类设置')}
         >
+          {renderSliderHeader()}
           <div slot='content'>
             <edit-config
               indexId={props.indexId}
@@ -93,6 +149,15 @@ export default defineComponent({
             />
           </div>
         </bk-sideslider>
+        {disableEntry.value && (
+          <DisableDialog
+            value={showDisableDialog.value}
+            indexId={props.indexId}
+            on-input={(visible: boolean) => (showDisableDialog.value = visible)}
+            on-success={handleDisableSuccess}
+            on-failed={() => emit('status-change')}
+          />
+        )}
       </div>
     );
   },

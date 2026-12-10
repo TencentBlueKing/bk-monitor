@@ -1705,6 +1705,19 @@ MCP_LOG_IAM_PROFILE: dict = {}
 MCP_MAX_TIME_SPAN_SECONDS = 86400  # MCP 查询跨度限制
 # MCP Resource 专用 JSON 响应大小上限，单位为字节。
 MCP_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+# MCP 入口限频配置（默认关闭且规则为空，按需在全局配置中动态开启与配置）。
+MCP_RATE_LIMIT_CONFIG: dict = {
+    "enabled": False,
+    "dry_run": False,
+    "window_seconds": 60,
+    "default_tool_limit": 0,
+    "user_limit": 0,
+    "tool_limits": {},
+    "user_overrides": {},
+    "blocked_users": [],
+    "whitelist_users": [],
+    "exempt_tools": [],
+}
 # APM Profiling 数据密度高(秒级采样, 单服务每分钟可达数 MB), 单独收紧 MCP 查询跨度上限
 # 避免: 数据量爆炸 / LLM 上下文超限 / 下游 doris 查询超时
 APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS = 30 * 60
@@ -1836,6 +1849,8 @@ ENABLE_PLUGIN_ACCESS_V4_DATA_LINK = os.getenv("ENABLE_PLUGIN_ACCESS_V4_DATA_LINK
 ENABLE_UPTIMECHECK_BKDATA = os.getenv("ENABLE_UPTIMECHECK_BKDATA", "true").lower() == "true"
 # APM Tracing 是否启用 BKBase 数据链路（仅对新创建的 APM 应用生效，存量应用不自动切换），默认开启
 ENABLE_NEW_APM_APP_BKDATA_TRACING = os.getenv("ENABLE_NEW_APM_APP_BKDATA_TRACING", "true").lower() == "true"
+# RUM 是否启用 BKBase 数据链路（仅对新创建的 RUM 应用生效，存量应用不自动切换），默认开启
+ENABLE_NEW_RUM_APP_BKDATA = os.getenv("ENABLE_NEW_RUM_APP_BKDATA", "true").lower() == "true"
 # APM Trace 尾部采样是否使用 BKBase V4 资源接入，默认开启；设置环境变量为 false 并重启可回退 V3（不在全局配置中）。
 ENABLE_APM_TRACE_TAIL_SAMPLING_V4 = os.getenv("ENABLE_APM_TRACE_TAIL_SAMPLING_V4", "true").lower() == "true"
 # APM Trace V4 尾部采样依赖的 BKBase 资源，集中在一个全局配置里维护：

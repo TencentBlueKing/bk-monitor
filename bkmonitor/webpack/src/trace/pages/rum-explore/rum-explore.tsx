@@ -86,6 +86,7 @@ import RumSpanDetailSlider from './detail';
 import { OVERVIEW_ISOLATED_LINK_FIELDS } from './detail/constants';
 import { getApplicationList } from './services/rum-application';
 import EmptyStatus from '@/components/empty-status/empty-status';
+import { useLatch } from '@/hooks/use-latch';
 
 import type { TimeRangeType } from '../../components/time-range/utils';
 import type { ConditionChangeEvent } from '../trace-explore/typing';
@@ -128,6 +129,8 @@ export default defineComponent({
     const isCollapsed = shallowRef(false);
     /** 表格 Trace 抽屉使用全局检索命中的应用和业务，空值时关闭。 */
     const activeTraceInfo = shallowRef<IRumTraceInfo | null>(null);
+    /** Trace 抽屉首次打开后保持挂载，关闭只隐藏，避免 isShow 变化前被父级卸载 */
+    const traceSliderOpened = useLatch(() => activeTraceInfo.value !== null);
     const applicationLoading = shallowRef(true);
     const applicationError = shallowRef(false);
     let disposed = false;
@@ -632,20 +635,22 @@ export default defineComponent({
       /** 范围值；切视角时 viewConfig 可能异步清空，字段缺失按普通等值条件处理 */
       const isRangeValue =
         (field?.field_display_type === 'duration' && field?.field_unit !== 'vital') || field?.field_unit === 'bytes';
-      const matched = value.match(/^(-?\d+)-(-?\d+)$/);
+      const matched = value.match(/^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/);
+      /** 统计图表的区间条件（耗时 / 数值分布柱子都是 between） */
+      const isRangeCondition = (isRangeValue || operator === 'between') && matched;
       if (queryCtx.filterMode.value === EMode.ui) {
         queryCtx.addCondition(
           {
             key,
             operator,
-            value: isRangeValue && matched ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
+            value: isRangeCondition ? [matched[1], matched[2]] : safeParseJsonValueForWhere(value),
           },
           isFromDimensionFilterPanel
         );
         return;
       }
       let endStr = `${operator === EMethod.eq ? '' : 'NOT '}${key} : "${value || ''}"`;
-      if (isRangeValue && matched) {
+      if (isRangeCondition) {
         endStr = `${key} : [${matched[1]} TO ${matched[2] || matched[1]}]`;
       }
       // 语句里已有完全相同的条件时忽略本次添加，避免重复检索；
@@ -852,6 +857,7 @@ export default defineComponent({
       applicationLoading,
       activeRowCtx,
       activeTraceInfo,
+      traceSliderOpened,
       eventsDrawerCtx,
       applicationError,
       initialize,
@@ -1053,22 +1059,12 @@ export default defineComponent({
                           error={tableCtx.error.value}
                           onRetry={tableCtx.retry}
                         />
-                        {this.configLoading ? null : (
-                          <RumTrendChart
-                            v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
-                            commonParams={queryCtx.commonParams.value}
-                            expanded={displayPreferences.trendExpanded.value}
-                            showRestore={this.showTrendRestore}
-                            onCollapseChange={displayPreferences.changeTrendExpanded}
-                            onDataZoomChange={this.handleTrendDataZoomChange}
-                            onRestore={this.handleTrendRestore}
-                          />
-                        )}
                         <RumExploreView
                           ref='rumExploreViewRef'
                           v-slots={{
-                            affixedTop: this.isSpanMode
-                              ? () => (
+                            beforeTable: () => (
+                              <>
+                                {this.isSpanMode && (
                                   <RumSpanTypeFilter
                                     v-slots={{ extra: ellipsisModeNode }}
                                     list={spanTypeCtx.chipList.value}
@@ -1076,8 +1072,20 @@ export default defineComponent({
                                     value={spanTypeCtx.activeSpanType.value}
                                     onChange={this.handleSpanTypeChange}
                                   />
-                                )
-                              : undefined,
+                                )}
+                                {!this.configLoading && (
+                                  <RumTrendChart
+                                    v-slots={{ headerExtra: this.isSpanMode ? undefined : ellipsisModeNode }}
+                                    commonParams={queryCtx.commonParams.value}
+                                    expanded={displayPreferences.trendExpanded.value}
+                                    showRestore={this.showTrendRestore}
+                                    onCollapseChange={displayPreferences.changeTrendExpanded}
+                                    onDataZoomChange={this.handleTrendDataZoomChange}
+                                    onRestore={this.handleTrendRestore}
+                                  />
+                                )}
+                              </>
+                            ),
                             default: () =>
                               this.configLoading ? (
                                 <RumExploreSkeleton kind='table' />
@@ -1085,8 +1093,7 @@ export default defineComponent({
                                 <RumExploreTable
                                   headerAffixedTop={{
                                     container: () => this.rumExploreViewRef?.$el,
-                                    // span 模式下表格上方有 RumSpanTypeFilter 吸顶区域（高度 56px：padding 12 + chip 32 + padding 12）
-                                    offsetTop: this.isSpanMode ? 56 : 0,
+                                    offsetTop: 0,
                                   }}
                                   activeColKey={eventsDrawerCtx.show.value ? eventsDrawerCtx.colKey.value : ''}
                                   activeRowKey={activeRowCtx.activeRowKey.value}
@@ -1103,6 +1110,7 @@ export default defineComponent({
                                   horizontalScrollAffixedBottom={{ container: () => this.rumExploreViewRef?.$el }}
                                   loading={tableCtx.loading.value}
                                   mode={this.store.mode}
+                                  refreshKey={spanTypeCtx.activeSpanType.value}
                                   scrollLoading={tableCtx.scrollLoading.value}
                                   showSettings={!this.isSpanSpecialPerspective}
                                   sort={tableCtx.sortParams.value}
@@ -1141,7 +1149,9 @@ export default defineComponent({
           isShow={detailDrawer.isShow.value}
           mode={detailDrawer.mode.value}
           retrievalFieldNames={this.retrievalFieldNames}
+          showLocate={detailDrawer.showLocate.value}
           showRecordNavigation={detailDrawer.showRecordNavigation.value}
+          sourceSpanId={detailDrawer.sourceSpanId.value}
           onConditionAdd={(key, value) =>
             this.handleRumSpanDetailConditionAdd({ key, method: EMethod.eq, value }, false)
           }
@@ -1150,12 +1160,12 @@ export default defineComponent({
           onUpdate:isShow={detailDrawer.handleShowChange}
         />
 
-        {this.activeTraceInfo && (
+        {this.traceSliderOpened && (
           <TraceSlider
-            appName={this.activeTraceInfo.app_name}
-            bizId={this.activeTraceInfo.bk_biz_id ?? window.cc_biz_id}
-            isShow={true}
-            traceId={this.activeTraceInfo.trace_id}
+            appName={this.activeTraceInfo?.app_name ?? ''}
+            bizId={this.activeTraceInfo?.bk_biz_id ?? window.cc_biz_id}
+            isShow={!!this.activeTraceInfo}
+            traceId={this.activeTraceInfo?.trace_id ?? ''}
             onSliderClose={() => (this.activeTraceInfo = null)}
           />
         )}

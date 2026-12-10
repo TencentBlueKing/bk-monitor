@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -40,6 +39,8 @@ from rum_web.handlers.builder.utils import (
     phase,
     safe_diff,
     select_latest_vitals,
+    view_snapshot_key,
+    view_start_time,
     waterfall,
 )
 
@@ -61,11 +62,6 @@ VIEW_SNAPSHOT_FIELDS = (
 
 def vital_key(metric: str, field: str) -> str:
     return f"display.vitals.{metric}.{field}"
-
-
-def _finite(value: Any) -> int | float | None:
-    number = get_safe_number(value, None)
-    return number if number is not None and math.isfinite(number) else None
 
 
 class ViewSpanOverview(SpanOverview):
@@ -281,9 +277,9 @@ class ViewSpanBuilder(SpanBuilder):
         flat_related = [flatten_dict_data(item) for item in related_spans]
         views = [item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
         views.append(flatten_data)
-        views.sort(key=lambda item: get_safe_number(item.get("attributes.view.version")), reverse=True)
+        views.sort(key=view_snapshot_key, reverse=True)
         latest_view = views[0]
-        # 导航时间点随 View 生命周期补报，按版本覆盖已上报的字段。
+        # 导航时间点随 View 生命周期补报，按快照顺序从早到晚合并。
         flatten_data.update(
             {
                 field: value
@@ -293,12 +289,7 @@ class ViewSpanBuilder(SpanBuilder):
             }
         )
         flatten_data.update({field: latest_view[field] for field in VIEW_SNAPSHOT_FIELDS if field in latest_view})
-        # 瞬时 View 的根级 start_time 是上报时刻，优先使用最新快照的导航开始时间（ms）。
-        started_at = _finite(latest_view.get("attributes.view.started_at")) or _finite(
-            flatten_data.get("attributes.view.started_at")
-        )
-        if started_at is not None:
-            flatten_data["start_time"] = int(started_at * 1000)
+        flatten_data["start_time"] = view_start_time(views)
         duration = safe_diff(
             get_safe_number(flatten_data.get("end_time"), None), get_safe_number(flatten_data.get("start_time"), None)
         )

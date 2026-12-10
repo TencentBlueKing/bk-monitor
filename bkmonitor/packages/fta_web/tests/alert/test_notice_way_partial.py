@@ -20,8 +20,10 @@ class FakeAggregations:
         self.alert_ids = SimpleNamespace(buckets=buckets, sum_other_doc_count=sum_other_doc_count)
         self.min_begin_time = SimpleNamespace(value=min_begin_time)
         self.metric_calls = 0
+        self.bucket_kwargs = {}
 
-    def bucket(self, *args, **kwargs):
+    def bucket(self, name, *args, **kwargs):
+        self.bucket_kwargs[name] = kwargs
         return self
 
     def metric(self, *args, **kwargs):
@@ -74,6 +76,16 @@ def setup_candidate_search(monkeypatch, handler, *, bucket_count, sum_other_doc_
     monkeypatch.setattr(handler, "add_conditions", lambda search_object: search_object)
     monkeypatch.setattr(handler, "add_query_string", lambda search_object: search_object)
     return search
+
+
+def test_alert_id_terms_aggs_skip_global_ordinals(monkeypatch):
+    handler = make_handler()
+    aggs = handler.add_aggs(Search()).to_dict()["aggs"]
+    assert aggs["alert_ids"]["terms"]["execution_hint"] == "map"
+
+    search = setup_candidate_search(monkeypatch, handler, bucket_count=0, sum_other_doc_count=0)
+    handler._collect_current_alert_ids()
+    assert search.aggs.bucket_kwargs["alert_ids"]["execution_hint"] == "map"
 
 
 def test_exactly_candidate_limit_is_complete(monkeypatch):

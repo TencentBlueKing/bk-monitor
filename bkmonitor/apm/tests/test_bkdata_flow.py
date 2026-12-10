@@ -893,3 +893,253 @@ def test_trace_result_table_option_keeps_direct_link_without_tail_sampling(mocke
     assert option[ResultTableOption.OPTION_ENABLE_V4_LOG_DATA_LINK] is True
     assert option[ResultTableOption.OPTION_V4_LOG_DATA_LINK] == {"name": "direct"}
     build_option.assert_called_once_with()
+
+
+def _mock_es_clusters(mocker, cluster):
+    """模拟按条件查询 ES 集群，返回 ClusterInfo.objects.filter 的 mock。"""
+    clusters = mocker.Mock()
+    clusters.filter.return_value.first.return_value = cluster
+    return mocker.patch("apm.core.handlers.bk_data.tail_sampling.ClusterInfo.objects.filter", return_value=clusters)
+
+
+def _es_sync_case(settings, mocker, *, storage_name="es-storage-demo", resources=None, stopped=False):
+    """构造存储集群对齐用例：结果表当前在新集群，Flow ES 节点仍指向创建时的资源。"""
+    flow = _build_tail_sampling_v4_flow(settings, mocker)
+    flow.flow.databus_clean_result_table_id = "2_bkapm_tail_demo"
+    remote = _remote_tail_flow()
+    remote["spec"]["nodes"][2]["storage"]["name"] = storage_name
+    if stopped:
+        remote["metadata"]["annotations"]["task_stopped"] = "true"
+    es_storage = SimpleNamespace(table_id="2_bkapm.trace_demo", time_zone=0)
+    cluster = SimpleNamespace(
+        cluster_id=20,
+        cluster_name="es_cluster_new",
+        display_name="es-new-display",
+        domain_name="es-new.example",
+        port=9200,
+    )
+    mocker.patch.object(flow, "_get_trace_es_storage", return_value=(es_storage, cluster))
+    # 默认切换前的资源对应不上监控集群
+    _mock_es_clusters(mocker, None)
+    es_resources = {
+        ("default_2", "es-storage-demo"): {"spec": {"host": "es-old.example", "port": 9200}},
+        ("bklog", "es_cluster_new"): {"spec": {"host": "es-new.example", "port": 9200}},
+    }
+    if resources is not None:
+        es_resources = resources
+
+    def get_data_link(bk_tenant_id, kind, namespace, name):
+        if kind == "flows":
+            return remote
+        assert kind == "elasticsearchs"
+        if (namespace, name) not in es_resources:
+            raise ValueError("resource not found")
+        return es_resources[(namespace, name)]
+
+    get = mocker.patch("apm.core.handlers.bk_data.tail_sampling.api.bkdata.get_data_link", side_effect=get_data_link)
+    apply_resources = mocker.patch.object(flow, "_apply_v4_resources")
+    return flow, remote, get, apply_resources
+
+
+def test_tail_sampling_sync_es_storage_switches_flow_to_current_cluster(settings, mocker):
+    flow, remote, _, apply_resources = _es_sync_case(settings, mocker)
+
+    # 切换前的资源对应不上监控集群时展示 BKBase 资源名，切换后展示集群显示名称
+    assert flow.sync_v4_es_storage() == ("default_2/es-storage-demo", "es-new-display(20)")
+
+    # 运行中的 Flow：带新 ES 节点先停止再启动，让作业按新写入目标重新提交
+    stop, start = (call.args[0][0] for call in apply_resources.call_args_list)
+    assert stop["metadata"]["annotations"]["task_stopped"] == "true"
+    assert start["metadata"]["annotations"]["task_stopped"] == "false"
+    assert stop["spec"] == start["spec"]
+    es_node = start["spec"]["nodes"][2]
+    # 目标资源与 metadata 日志直写链路一致：bklog 下与当前集群同名
+    assert es_node["storage"] == {
+        "kind": "ElasticSearch",
+        "tenant": "default",
+        "namespace": "bklog",
+        "name": "es_cluster_new",
+    }
+    assert es_node["write_alias"] == {"TimeBased": {"format": "write_%Y%m%d_2_bkapm_trace_demo", "timezone": 0}}
+    # 只改 ES 写入目标，其余节点与采样参数保持远端原样
+    assert start["spec"]["nodes"][:2] == remote["spec"]["nodes"][:2]
+    assert {k: v for k, v in es_node.items() if k not in ("storage", "write_alias")} == {
+        k: v for k, v in remote["spec"]["nodes"][2].items() if k not in ("storage", "write_alias")
+    }
+    assert start["spec"]["alias"] == "flow_v3_333"
+    assert "desired_status" not in start["spec"]
+    # 不修改远端读回的对象
+    assert remote["spec"]["nodes"][2]["storage"]["name"] == "es-storage-demo"
+
+
+@pytest.mark.parametrize("storage_name", ["es_cluster_new", "apm_storage_id_20"])
+def test_tail_sampling_sync_es_storage_skips_when_name_matches_cluster(settings, mocker, storage_name):
+    # 新建 Flow 用 metadata 资源名，V3 迁移 Flow 用 APM 注册的 apm_storage_id_{集群 ID}
+    flow, _, get, apply_resources = _es_sync_case(settings, mocker, storage_name=storage_name)
+
+    assert flow.sync_v4_es_storage() is None
+
+    apply_resources.assert_not_called()
+    assert [call.kwargs["kind"] for call in get.call_args_list] == ["flows"]
+
+
+@pytest.mark.parametrize("port", [9200, "9200"])
+def test_tail_sampling_sync_es_storage_skips_when_resource_address_matches_cluster(settings, mocker, port):
+    # 平台迁移的直写资源命名与监控集群名不同，但实际指向同一集群时不停启；端口类型不同也视为同一地址
+    flow, _, _, apply_resources = _es_sync_case(
+        settings,
+        mocker,
+        storage_name="platform-es-name",
+        resources={("default_2", "platform-es-name"): {"spec": {"host": "es-new.example", "port": port}}},
+    )
+
+    assert flow.sync_v4_es_storage() is None
+
+    apply_resources.assert_not_called()
+
+
+def test_tail_sampling_sync_es_storage_unreadable_current_resource_exits_without_apply(settings, mocker):
+    # 命名对不上且读不到当前资源时，无法确认是否同集群，不停启
+    flow, _, _, apply_resources = _es_sync_case(
+        settings,
+        mocker,
+        storage_name="platform-es-name",
+        resources={("bklog", "es_cluster_new"): {"spec": {"host": "es-new.example", "port": 9200}}},
+    )
+
+    with pytest.raises(ValueError, match="default_2/platform-es-name"):
+        flow.sync_v4_es_storage()
+
+    apply_resources.assert_not_called()
+
+
+def test_tail_sampling_sync_es_storage_requires_target_resource(settings, mocker):
+    flow, _, _, apply_resources = _es_sync_case(
+        settings,
+        mocker,
+        resources={("default_2", "es-storage-demo"): {"spec": {"host": "es-old.example", "port": 9200}}},
+    )
+
+    with pytest.raises(ValueError, match="bklog/es_cluster_new"):
+        flow.sync_v4_es_storage()
+
+    apply_resources.assert_not_called()
+
+
+def test_tail_sampling_sync_es_storage_keeps_stopped_flow_stopped(settings, mocker):
+    flow, _, _, apply_resources = _es_sync_case(settings, mocker, stopped=True)
+
+    assert flow.sync_v4_es_storage() == ("default_2/es-storage-demo", "es-new-display(20)")
+
+    apply_resources.assert_called_once()
+    config = apply_resources.call_args.args[0][0]
+    assert config["metadata"]["annotations"]["task_stopped"] == "true"
+    assert config["spec"]["nodes"][2]["storage"]["name"] == "es_cluster_new"
+
+
+def test_tail_sampling_sync_es_storage_pending_flow_exits_without_apply(settings, mocker):
+    flow, remote, _, apply_resources = _es_sync_case(settings, mocker)
+    remote["status"]["phase"] = "Pending"
+
+    with pytest.raises(ValueError, match="状态为 Pending"):
+        flow.sync_v4_es_storage()
+
+    apply_resources.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["Pending", "Failed"])
+def test_tail_sampling_sync_es_storage_skips_non_ok_flow_when_cluster_unchanged(settings, mocker, phase):
+    # 只改分片、副本等参数时集群未变：Flow 非 Ok 也直接跳过，不报失败
+    flow, remote, _, apply_resources = _es_sync_case(settings, mocker, storage_name="es_cluster_new")
+    remote["status"]["phase"] = phase
+
+    assert flow.sync_v4_es_storage() is None
+
+    apply_resources.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "storage_name, display_name, expected_filter, expected",
+    [
+        # V3 迁移的 Flow：按 apm_storage_id_{集群 ID} 还原
+        ("apm_storage_id_10", "es-old-display", {"cluster_id": 10}, "es-old-display(10)"),
+        # metadata 注册的资源与集群同名；没有显示名称时用集群名
+        ("es_cluster_old", "", {"bk_tenant_id": "system", "cluster_name": "es_cluster_old"}, "es_cluster_old(10)"),
+    ],
+)
+def test_tail_sampling_describe_es_storage_resolves_monitor_cluster(
+    settings, mocker, storage_name, display_name, expected_filter, expected
+):
+    flow = _build_tail_sampling_v4_flow(settings, mocker)
+    old_cluster = SimpleNamespace(cluster_id=10, cluster_name="es_cluster_old", display_name=display_name)
+    es_filter = _mock_es_clusters(mocker, old_cluster)
+
+    assert flow._describe_v4_es_storage({"namespace": "bklog", "name": storage_name}) == expected
+
+    es_filter.assert_called_once_with(cluster_type="elasticsearch")
+    es_filter.return_value.filter.assert_called_once_with(**expected_filter)
+
+
+def test_tail_sampling_sync_es_storage_reports_resolved_previous_cluster(settings, mocker):
+    flow, _, _, _ = _es_sync_case(settings, mocker, storage_name="apm_storage_id_10")
+    _mock_es_clusters(mocker, SimpleNamespace(cluster_id=10, cluster_name="es_cluster_old", display_name="es-old"))
+    # 切换前资源名不是当前集群名，地址也指向旧集群
+    mocker.patch.object(flow, "_is_v4_storage_on_cluster", return_value=False)
+
+    assert flow.sync_v4_es_storage() == ("es-old(10)", "es-new-display(20)")
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_tail_sampling_should_sync_es_storage_queries_enabled_v4_flow(settings, mocker, exists):
+    settings.ENABLE_APM_TRACE_TAIL_SAMPLING_V4 = True
+    queryset = mocker.Mock()
+    queryset.exclude.return_value = queryset
+    queryset.exists.return_value = exists
+    query = mocker.patch(
+        "apm.core.handlers.bk_data.tail_sampling.BkdataFlowConfig.objects.filter", return_value=queryset
+    )
+
+    assert TailSamplingFlow.should_sync_v4_es_storage(2, "demo") is exists
+
+    query.assert_called_once_with(bk_biz_id=2, app_name="demo", flow_type=TailSamplingFlow._FLOW_TYPE)
+    # 只认已记录 Flow 与清洗结果表（开启过且创建成功）的尾采
+    excluded = [call.kwargs for call in queryset.exclude.call_args_list]
+    assert excluded == [
+        {"flow_id__isnull": True},
+        {"flow_id": ""},
+        {"databus_clean_result_table_id__isnull": True},
+        {"databus_clean_result_table_id": ""},
+    ]
+
+
+def test_tail_sampling_should_sync_es_storage_skips_when_v4_disabled(settings, mocker):
+    settings.ENABLE_APM_TRACE_TAIL_SAMPLING_V4 = False
+    query = mocker.patch("apm.core.handlers.bk_data.tail_sampling.BkdataFlowConfig.objects.filter")
+
+    assert TailSamplingFlow.should_sync_v4_es_storage(2, "demo") is False
+
+    query.assert_not_called()
+
+
+@pytest.mark.parametrize("should_sync", [True, False])
+def test_application_schedules_tail_sampling_es_storage_sync_after_commit(mocker, should_sync):
+    import sys
+    import types
+
+    from apm.models import ApmApplication
+
+    mocker.patch.object(TailSamplingFlow, "should_sync_v4_es_storage", return_value=should_sync)
+    tasks_module = types.ModuleType("apm.task.tasks")
+    tasks_module.sync_tail_sampling_es_storage = mocker.Mock()
+    mocker.patch.dict(sys.modules, {"apm.task.tasks": tasks_module})
+    on_commit = mocker.patch("apm.models.application.transaction.on_commit", side_effect=lambda func, using: func())
+
+    ApmApplication._sync_tail_sampling_es_storage(SimpleNamespace(bk_biz_id=2, app_name="demo"))
+
+    delay = tasks_module.sync_tail_sampling_es_storage.delay
+    if should_sync:
+        on_commit.assert_called_once()
+        delay.assert_called_once_with(2, "demo")
+    else:
+        on_commit.assert_not_called()
+        delay.assert_not_called()

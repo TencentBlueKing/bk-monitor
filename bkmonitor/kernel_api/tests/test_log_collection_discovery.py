@@ -5,7 +5,11 @@ import pytest
 from rest_framework.exceptions import PermissionDenied
 
 from kernel_api.resource import log_collection_discovery as discovery_module
-from kernel_api.resource.log_collection_discovery import ListResultTablesResource, ListThirdPartyESClustersResource
+from kernel_api.resource.log_collection_discovery import (
+    ListLogStorageClustersResource,
+    ListResultTablesResource,
+    ListThirdPartyESClustersResource,
+)
 
 
 def test_discovery_business_ids_allow_negative_business_ids():
@@ -13,6 +17,48 @@ def test_discovery_business_ids_allow_negative_business_ids():
 
     for serializer in serializers:
         assert serializer.fields["bk_biz_id"].run_validation(-2) == -2
+
+
+@pytest.mark.parametrize(
+    "requested,expected",
+    [
+        ({}, ["doris", "elasticsearch"]),
+        ({"cluster_type": "elasticsearch"}, ["elasticsearch"]),
+        ({"cluster_type": "doris"}, ["doris"]),
+    ],
+)
+def test_log_storage_discovery_returns_only_safe_fields(monkeypatch, requested, expected):
+    fetch = Mock(
+        return_value=[
+            {"storage_type": "doris"},
+            {
+                "storage_cluster_id": 501,
+                "storage_cluster_name": "es-log",
+                "storage_type": "elasticsearch",
+                "setup_config": '{"es_shards_max": 3}',
+                "auth_info": {},
+                "admin": [],
+            },
+        ]
+    )
+    monkeypatch.setattr(discovery_module, "fetch_visible_storage_clusters", fetch)
+    serializer = ListLogStorageClustersResource.RequestSerializer(data={"bk_biz_id": 7, **requested})
+    assert serializer.is_valid(), serializer.errors
+    result = ListLogStorageClustersResource().perform_request(serializer.validated_data)
+    fetch.assert_called_once_with(7, cluster_type=requested.get("cluster_type", "all"))
+    assert [item["storage_type"] for item in result] == expected
+    if "elasticsearch" in expected:
+        assert result[-1] == {
+            "storage_cluster_id": 501,
+            "storage_cluster_name": "es-log",
+            "storage_display_name": "es-log",
+            "storage_type": "elasticsearch",
+            "storage_version": "",
+            "is_platform": False,
+            "enable_hot_warm": False,
+            "setup_config": {"es_shards_max": 3},
+            "description": "",
+        }
 
 
 def test_list_third_party_es_clusters_forwards_business(monkeypatch):
