@@ -26,11 +26,12 @@
 
 <template>
   <div v-if="scenarioId !== 'wineventlog'">
-    <bk-form
+    <t-form
+      required-mark-position="right"
       ref="validateForm"
-      :form-type="showType"
-      :label-width="labelWidth"
-      :model="subFormData"
+      :label-align="showType === 'vertical' ? 'top' : 'right'"
+      :label-width="showType === 'vertical' ? undefined : labelWidth"
+      :data="subFormData"
     >
       <div>
         <!-- 段日志正则调试 -->
@@ -39,11 +40,11 @@
           class="multiline-log-container mt"
         >
           <div class="row-container">
-            <bk-form-item
+            <t-form-item
               :label="$t('行首正则')"
               :rules="rules.notEmptyForm"
-              property="params.multiline_pattern"
-              required
+              name="params.multiline_pattern"
+              required-mark
             >
               <div class="flex-ac">
                 <t-input
@@ -61,43 +62,41 @@
                   {{ $t('调试') }}
                 </t-button>
               </div>
-            </bk-form-item>
+            </t-form-item>
           </div>
           <div :class="['row-container', 'second', showType === 'horizontal' && 'ml115']">
             <i18n
               class="i18n-style"
               path="最多匹配{0}行，最大耗时{1}秒"
             >
-              <bk-form-item
+              <t-form-item :required-mark="false"
                 :rules="rules.maxLine"
-                property="params.multiline_max_lines"
+                name="params.multiline_max_lines"
               >
-                <bk-input
+                <t-input
                   v-model="subFormData.params.multiline_max_lines"
-                  :precision="0"
-                  :show-controls="false"
                   data-test-id="sourceLogBox_input_mostMatches"
                   type="number"
+                  placeholder=""
                 >
-                </bk-input>
-              </bk-form-item>
-              <bk-form-item
+                </t-input>
+              </t-form-item>
+              <t-form-item :required-mark="false"
                 :rules="rules.maxTimeout"
-                property="params.multiline_timeout"
+                name="params.multiline_timeout"
               >
-                <bk-input
+                <t-input
                   v-model="subFormData.params.multiline_timeout"
-                  :precision="0"
-                  :show-controls="false"
                   data-test-id="sourceLogBox_input_maximumTimeConsuming"
                   type="number"
+                  placeholder=""
                 >
-                </bk-input>
-              </bk-form-item>
+                </t-input>
+              </t-form-item>
             </i18n>
           </div>
           <multiline-reg-dialog
-            :old-pattern.sync="subFormData.params.multiline_pattern"
+            v-model:old-pattern="subFormData.params.multiline_pattern"
             v-model:show-dialog="showRegDialog"
           >
           </multiline-reg-dialog>
@@ -109,11 +108,11 @@
             :key="index"
             class="form-div mt log-paths"
           >
-            <bk-form-item
+            <t-form-item
               :label="index === 0 ? $t('日志路径') : ''"
-              :property="'params.paths.' + index + '.value'"
+              :name="'params.paths.' + index + '.value'"
               :rules="rules.paths"
-              required
+              required-mark
             >
               <div class="log-path flex-ac">
                 <t-input
@@ -141,7 +140,7 @@
                   <span class="font-gray">{{ $t('通配符') }}</span>
                 </i18n>
               </div>
-            </bk-form-item>
+            </t-form-item>
           </div>
           <!-- 路径黑名单 -->
           <div
@@ -176,10 +175,10 @@
                 :key="index"
                 :class="['form-div log-paths', !!index && 'mt']"
               >
-                <bk-form-item
-                  :property="'params.exclude_files.' + index + '.value'"
+                <t-form-item
+                  :name="'params.exclude_files.' + index + '.value'"
                   label=""
-                  required
+                  required-mark
                 >
                   <div class="log-path flex-ac">
                     <t-input
@@ -202,51 +201,52 @@
                       ></i>
                     </div>
                   </div>
-                </bk-form-item>
+                </t-form-item>
               </div>
             </template>
           </div>
           <!-- 日志字符集 -->
-          <bk-form-item
+          <t-form-item
             class="mt"
             :label="$t('字符集')"
-            required
+            required-mark
           >
-            <bk-select
-              v-model="subFormData.data_encoding"
+            <t-select
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+              v-model:value="subFormData.data_encoding"
               style="width: 320px"
               :clearable="false"
               data-test-id="sourceLogBox_div_changeLogCharacterTet"
-              searchable
+              filterable
             >
-              <bk-option
+              <t-option
                 v-for="(option, ind) in globalsData.data_encoding"
-                :id="option.id"
+                :value="option.id"
                 :key="ind"
-                :name="option.name"
+                :label="String(option.name ?? option.id ?? '')"
               >
-              </bk-option>
-            </bk-select>
-          </bk-form-item>
+              </t-option>
+            </t-select>
+          </t-form-item>
         </template>
         <!-- 日志过滤 -->
-        <bk-form-item
+        <t-form-item
           class="mt"
           :label="$t('日志过滤')"
-          required
+          required-mark
         >
           <log-filter
             ref="logFilterRef"
             :conditions="subFormData.params.conditions"
-            :conditions-change.sync="subFormData.params.conditions"
+            v-model:conditions-change="subFormData.params.conditions"
             :is-clone-or-update="isCloneOrUpdate"
           />
-        </bk-form-item>
-        <bk-form-item
+        </t-form-item>
+        <t-form-item
           v-if="currentEnvironment == 'linux' || currentEnvironment == 'windows'"
           class="mt"
           :label="$t('设备元数据')"
-          required
+          required-mark
         >
           <device-metadata
             ref="deviceMetadataRef"
@@ -254,24 +254,25 @@
             @extra-labels-change="extraLabelsChange"
           >
           </device-metadata>
-        </bk-form-item>
+        </t-form-item>
       </div>
-    </bk-form>
+    </t-form>
   </div>
   <!-- win event日志类型 -->
   <div v-else>
     <!-- 日志种类 -->
-    <bk-form
+    <t-form
+      required-mark-position="right"
       ref="validateForm"
       class="mt"
-      :form-type="showType"
-      :label-width="labelWidth"
-      :model="subFormData"
+      :label-align="showType === 'vertical' ? 'top' : 'right'"
+      :label-width="showType === 'vertical' ? undefined : labelWidth"
+      :data="subFormData"
     >
-      <bk-form-item
+      <t-form-item
         :label="$t('日志种类')"
         data-test-id="sourceLogBox_div_logSpecies"
-        required
+        required-mark
       >
         <t-checkbox-group
           v-model="selectLogSpeciesList"
@@ -299,8 +300,8 @@
             </bk-tag-input>
           </div>
         </t-checkbox-group>
-      </bk-form-item>
-    </bk-form>
+      </t-form-item>
+    </t-form>
     <!-- win-过滤内容 -->
     <div
       v-en-class="'en-span'"
@@ -314,21 +315,22 @@
         :key="index"
         class="form-div win-filter"
       >
-        <bk-select
-          v-model="item.type"
+        <t-select
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          v-model:value="item.type"
           class="select-div"
           :clearable="false"
-          @selected="tagBlurRules(item, index)"
+          @change="tagBlurRules(item, index)"
         >
-          <bk-option
+          <t-option
             v-for="option in selectEventList"
-            :id="option.id"
+            :value="option.id"
             :key="option.id"
             :disabled="option.isSelect"
-            :name="option.name"
+            :label="String(option.name ?? option.id ?? '')"
           >
-          </bk-option>
-        </bk-select>
+          </t-option>
+        </t-select>
         <bk-tag-input
           v-model="item.list"
           :class="{
@@ -363,7 +365,8 @@
   </div>
 </template>
 <script>
-import { mapState as mapPiniaState } from 'pinia';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { mapState as mapPiniaState } from 'pinia';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
@@ -683,7 +686,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       },
       async logFilterValidate() {
         try {
-          await this.$refs.validateForm?.validate();
+          await assertValidForm(this.$refs.validateForm);
           await this.$refs.logFilterRef?.inputValidate();
           return true;
         } catch {

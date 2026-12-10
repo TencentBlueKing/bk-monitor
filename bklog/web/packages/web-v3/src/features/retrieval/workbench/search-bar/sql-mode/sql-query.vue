@@ -24,7 +24,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
     },
   });
 
-  const emit = defineEmits(['retrieve', 'input', 'change', 'height-change', 'popup-change', 'text-to-query', "heightChange", "popupChange", "textToQuery"]);
+  const emit = defineEmits(['retrieve', 'update:value', 'change', 'height-change', 'popup-change', 'text-to-query', "heightChange", "popupChange", "textToQuery"]);
   const handleHeightChange = height => {
     emit('height-change', height);
   };
@@ -124,7 +124,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
         offset: [0, 15],
         hideOnClick: false,
         appendTo: props.popupAppendToBody ? document.body : undefined,
-        zIndex: props.popupAppendToBody ? window.__bk_zIndex_manager?.nextZIndex?.() : undefined,
         popperOptions: {
           ...(props.popupAppendToBody ? { strategy: 'fixed' } : {}),
           modifiers: [
@@ -190,7 +189,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref } from '
   const onEditorContextChange = doc => {
     const val = doc.text.join('');
     if (val !== props.value) {
-      emit('input', val);
+      emit('update:value', val);
       nextTick(() => {
         emit('change', val);
       });

@@ -240,7 +240,7 @@ export interface IMonitorIpSelectorProps {
 export interface IMonitorIpSelectorEvents {
   onChange: (v: Record<string, INode[]>) => void;
 }
-@Component
+@Component({ emits: ['change', 'update:showDialog'] })
 export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps> {
   // 需要支持的面板（'staticTopo', 'dynamicTopo', 'dynamicGroup', 'serviceTemplate', 'setTemplate', 'manualInput'）
   @Prop({
@@ -560,7 +560,7 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps> {
     this.$emit('change', value);
   }
   closeDialog() {
-    this.$emit('update:show-dialog', false);
+    this.$emit('update:showDialog', false);
   }
   render(): VNode {
     // 生产构建下类组件 JSX 会走 Vue2 `_c`；对 setup 组件使用 Vue3 `h()`，避免 undefined tag → getTagNamespace 崩溃

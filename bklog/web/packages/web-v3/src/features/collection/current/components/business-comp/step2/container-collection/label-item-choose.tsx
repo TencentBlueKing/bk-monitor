@@ -120,45 +120,46 @@ export default defineComponent({
     return () => (
       <div class='label-item-choose-box'>
         <div class='customize-left'>
-          <bk-form
+          <t-form required-mark-position='right'
             ref={keyRef}
-            ext-cls='fill-key'
+            class='fill-key'
             label-width={0}
             {...{
               ...{
-                model: formData.value,
+                data: formData.value,
                 rules,
               },
             }}
           >
-            <bk-form-item property='key'>
-              <bk-input
-                ext-cls='fill-key'
+            <t-form-item required-mark={false} name='key'>
+              <t-input
+                class='fill-key'
                 value={formData.value.key}
                 clearable
-                onInput={(val: string) => {
+                onChange={(val: string) => {
                   formData.value.key = val;
                   emit('change', formData.value);
                 }}
+                placeholder=''
               />
-            </bk-form-item>
-          </bk-form>
+            </t-form-item>
+          </t-form>
 
-          <bk-select
-            ext-cls='fill-operate'
+          <t-select
+            class='fill-operate'
             clearable={false}
-            popover-min-width={116}
+            popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '116px' } }}
             value={formData.value.operator}
-            onSelected={handleOperateChange}
+            onChange={handleOperateChange}
           >
             {expressOperatorList.value.map(item => (
-              <bk-option
-                id={item.id}
+              <t-option
+                value={item.id}
                 key={item.id}
-                name={item.name}
+                label={String(item.name ?? item.id ?? '')}
               />
             ))}
-          </bk-select>
+          </t-select>
         </div>
         <div class='customize-right justify-sb'>
           {isHaveCompared.value && (

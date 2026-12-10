@@ -33,7 +33,7 @@
       <div class="date-picker">
         <select-date
           :date-picker-value="datePickerValue"
-          :time-range.sync="retrieveParams.time_range"
+          v-model:time-range="retrieveParams.time_range"
           picker-type="daterange"
           is-daily
           @date-picker-change="fetchChartData"

@@ -26,26 +26,29 @@
 -->
 
 <template>
-  <bk-dialog
-    v-model="showDialog"
-    :mask-close="false"
-    :show-footer="false"
-    :title="$t('新增索引')"
+  <t-dialog
+    attach="body"
+    close-on-esc-keydown
+    v-model:visible="showDialog"
+    :z-index="dialogZIndex"
+    :close-on-overlay-click="false"
+    :footer="false"
+    :header="$t('新增索引')"
     :width="680"
-    header-position="left"
   >
     <div class="slot-container">
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="formRef"
         :label-width="100"
-        :model="formData"
+        :data="formData"
         :rules="formRules"
       >
-        <bk-form-item
+        <t-form-item
           class="add-index-input-container"
           :label="$t('索引')"
-          property="resultTableId"
-          required
+          name="resultTableId"
+          required-mark
         >
           <t-input
             v-model.trim="formData.resultTableId"
@@ -72,8 +75,8 @@
             ></span>
           </div>
           <div class="input-tips">{{ $t('支持“*”匹配，不支持其他特殊符号') }}</div>
-        </bk-form-item>
-        <bk-form-item label="">
+        </t-form-item>
+        <t-form-item :required-mark="false" label="">
           <div
             v-if="matchedTableIds.length"
             class="result-tips"
@@ -81,68 +84,69 @@
             <i class="bk-icon icon-check-circle-shape"></i>
             {{ $t('成功匹配 {x} 条索引', { x: matchedTableIds.length }) }}
           </div>
-          <bk-table
-            :loading="tableLoading"
-            :data="matchedTableIds"
-            max-height="400"
-          >
-            <bk-table-column
-              :label="$t('索引')"
-              min-width="490"
-              property="result_table_id"
+          <ManagementListLoading :loading="tableLoading">
+            <TTable
+              class="bklog-legacy-table"
+              :data="matchedTableIds"
+              :columns="[{ colKey: 'result_table_id', title: $t('索引'), minWidth: 490 }]"
+              max-height="400"
+              row-key="result_table_id"
+              hover
             >
-            </bk-table-column>
-            <template #empty>
-              <div class="bklog-table-empty-region">
-                <empty-status
-                  v-if="!tableLoading"
-                  :empty-type="emptyType"
-                  @operation="handleOperation"
-                />
-              </div>
-            </template>
-          </bk-table>
-        </bk-form-item>
-        <bk-form-item
+              <template #empty>
+                <div class="bklog-table-empty-region">
+                  <empty-status
+                    v-if="!tableLoading"
+                    :empty-type="emptyType"
+                    @operation="handleOperation"
+                  />
+                </div>
+              </template>
+            </TTable>
+          </ManagementListLoading>
+        </t-form-item>
+        <t-form-item
           :label="$t('时间字段')"
-          property="time_field"
-          required
+          name="time_field"
+          required-mark
         >
-          <bk-select
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
             :clearable="false"
             :value="formData.time_field"
-            searchable
-            @selected="handleSelectedTimeField"
+            filterable
+            @change="handleSelectedTimeField"
           >
-            <bk-option
+            <t-option
               v-for="item in timeFields"
-              :id="item.field_name"
+              :value="item.field_name"
               :key="item.field_name"
-              :name="item.field_name"
+              :label="String(item.field_name ?? item.field_name ?? '')"
             >
-            </bk-option>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item
           v-if="formData.time_field_type === 'long'"
           :label="$t('时间精度')"
-          property="time_field_unit"
-          required
+          name="time_field_unit"
+          required-mark
         >
-          <bk-select
-            v-model="formData.time_field_unit"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.time_field_unit"
             :clearable="false"
-            searchable
+            filterable
           >
-            <bk-option
+            <t-option
               v-for="item in timeUnits"
-              :id="item.id"
+              :value="item.id"
               :key="item.id"
-              :name="item.name"
+              :label="String(item.name ?? item.id ?? '')"
             >
-            </bk-option>
-          </bk-select>
-        </bk-form-item>
+            </t-option>
+          </t-select>
+        </t-form-item>
         <template #empty>
           <div>
             <empty-status
@@ -151,7 +155,7 @@
             />
           </div>
         </template>
-      </bk-form>
+      </t-form>
       <div
         slot="footer"
         class="button-footer"
@@ -171,15 +175,19 @@
         >
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
-import { mapState as mapPiniaState } from 'pinia';
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
+  import { Table as TTable } from 'tdesign-vue-next';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { mapState as mapPiniaState } from 'pinia';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
+  import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
 
   export default {
@@ -187,6 +195,8 @@ import { ServicesInstance } from '@/platform/services';
 
     components: {
       EmptyStatus,
+      ManagementListLoading,
+      TTable,
     },
     props: {
       parentData: {
@@ -198,10 +208,19 @@ import { ServicesInstance } from '@/platform/services';
         default: null,
       },
     },
+    watch: {
+      showDialog: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.dialogZIndex = allocateOverlayZIndex('DIALOG');
+        },
+      },
+    },
     data() {
       const scenarioId = this.$route.name.split('-')[0];
       return {
         scenarioId,
+        dialogZIndex: undefined,
         showDialog: false,
         tableLoading: false,
         searchLoading: false,
@@ -261,7 +280,7 @@ import { ServicesInstance } from '@/platform/services';
     methods: {
       openDialog() {
         this.showDialog = true;
-        this.$refs.formRef.clearError();
+        this.$refs.formRef.clearValidate();
         this.emptyType = 'empty';
         Object.assign(this, {
           tableLoading: false,
@@ -379,7 +398,7 @@ import { ServicesInstance } from '@/platform/services';
       // 确认添加
       async handleConfirm() {
         try {
-          await this.$refs.formRef.validate();
+          await assertValidForm(this.$refs.formRef);
           this.confirmLoading = true;
           const data = {
             scenario_id: this.scenarioId,

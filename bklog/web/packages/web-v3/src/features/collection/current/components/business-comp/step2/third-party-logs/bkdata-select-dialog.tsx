@@ -174,7 +174,7 @@ export default defineComponent({
       }
     };
     return () => (
-      <bk-dialog
+      <t-dialog
         v-slots={{
           footer: () => (
             <div>
@@ -191,40 +191,42 @@ export default defineComponent({
             </div>
           ),
         }}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        dialogClassName={'bk-data-index-dialog'}
+        confirmBtn={t('添加')}
         width={680}
-        ext-cls='bk-data-index-dialog'
-        header-position={'left'}
-        mask-close={false}
-        ok-text={t('添加')}
-        theme='primary'
-        title={t('新增数据源')}
-        value={props.isShowDialog}
-        onCancel={handleCancel}
+        attach={'body'}
+        visible={props.isShowDialog}
+        header={t('新增数据源')}
+        onClose={() => { (handleCancel)(); }}
       >
-        <bk-form label-width={60}>
-          <bk-form-item
+        <t-form required-mark-position='right' label-width={60}>
+          <t-form-item
             label={t('索引')}
-            property={'name'}
-            required={true}
+            name={'name'}
+            required-mark={true}
           >
-            <bk-select
+            <t-select
+              clearable
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               filter={filterBkdataOption}
               loading={basicLoading.value}
               value={indexName.value}
-              searchable
-              onSelected={handleChoose}
+              filterable
+              onChange={handleChoose}
             >
               {(collectionList.value || []).map(item => (
-                <bk-option
-                  id={item.result_table_id}
+                <t-option
+                  value={item.result_table_id}
                   key={item.result_table_id}
                   disabled={isSetDisabled(item.result_table_id)}
-                  name={item.result_table_name_alias}
+                  label={String(item.result_table_name_alias ?? item.result_table_id ?? '')}
                 />
               ))}
-            </bk-select>
-          </bk-form-item>
-          <bk-form-item>
+            </t-select>
+          </t-form-item>
+          <t-form-item required-mark={false}>
             <TableComponent
               key={props.isShowDialog}
               height={320}
@@ -248,9 +250,9 @@ export default defineComponent({
                 },
               ]}
             />
-          </bk-form-item>
-        </bk-form>
-      </bk-dialog>
+          </t-form-item>
+        </t-form>
+      </t-dialog>
     );
   },
 });

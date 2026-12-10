@@ -30,7 +30,7 @@ import * as Vue from 'vue';
 import ts from 'typescript';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 const controls = Object.fromEntries(
-  ['RadioGroup', 'Radio', 'Select', 'Popconfirm', 'Button'].map((name) => [name, { name }]),
+  ['RadioGroup', 'Radio', 'Select', 'Popup', 'Popconfirm', 'Button'].map((name) => [name, { name }]),
 );
 const component = loadTypeScript(
   new URL(

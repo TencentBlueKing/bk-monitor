@@ -264,24 +264,25 @@ export default defineComponent({
       <div class='align-help-col'>
         <div class='link-config label-form-box'>
           <span class='label-title'>{t('上报链路')}</span>
-          <bk-select
+          <t-select
+            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
             class='form-box'
             clearable={false}
             disabled={isUpdate.value}
             loading={linkListLoading.value}
             value={configData.value.data_link_id}
-            onSelected={(val: string) => {
+            onChange={(val: string) => {
               configData.value.data_link_id = val;
             }}
           >
             {linkConfigurationList.value.map(item => (
-              <bk-option
-                id={item.data_link_id}
+              <t-option
+                value={item.data_link_id}
                 key={item.data_link_id}
-                name={item.link_group_name}
+                label={String(item.link_group_name ?? item.data_link_id ?? '')}
               />
             ))}
-          </bk-select>
+          </t-select>
         </div>
       </div>
     );
@@ -314,28 +315,28 @@ export default defineComponent({
             <div class='label-form-box'>
               <span class='label-title no-require'>{t('目标字段')}</span>
               <div class='form-box'>
-                <bk-select
+                <t-select
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   class='select-sort'
                   clearable={false}
                   value={configData.value.target_fields}
-                  collapse-tag
-                  display-tag
+                  minCollapsedNum={1}
                   multiple
-                  allow-create
-                  searchable
-                  onSelected={(value: string[]) => {
+                  creatable
+                  filterable
+                  onChange={(value: string[]) => {
                     configData.value.target_fields = value;
                   }}
                 >
                   {targetFieldOptions.value.map(option => (
-                    <bk-option
+                    <t-option
                       class={{ 'is-missing-target-field': !targetFieldSelectMap.value.has(option.id) }}
-                      id={option.id}
+                      value={option.id}
                       key={option.id}
-                      name={option.name}
+                      label={String(option.name ?? option.id ?? '')}
                     />
                   ))}
-                </bk-select>
+                </t-select>
                 <InfoTips
                   class='block'
                   tips={t('用于标识日志文件来源及唯一性')}

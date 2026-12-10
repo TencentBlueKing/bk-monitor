@@ -39,10 +39,6 @@ import { RetrieveEvent } from '@/features/retrieval/retrieve-helper';
 import './bklog-tag-choice.scss';
 
 export default defineComponent({
-  model: {
-    prop: 'value',
-    event: 'change',
-  },
   props: {
     list: {
       type: Array,

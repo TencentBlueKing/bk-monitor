@@ -1,5 +1,6 @@
 <script setup>
 
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { computed, ref } from 'vue';
   import FieldsSetting from '../result-comp/fields-setting';
@@ -7,7 +8,7 @@ import { computed, ref } from 'vue';
 
   const store = useApplicationStore();
   const isShowFieldsSetting = ref(false);
-  const fieldsSettingPopper = ref(null);
+  const canDismissPopup = ref(true);
 
   const retrieveParams = computed(() => store.retrieveParams);
 
@@ -15,6 +16,7 @@ import { computed, ref } from 'vue';
 
   const handleDropdownHide = () => {
     isShowFieldsSetting.value = false;
+    canDismissPopup.value = true;
     requestFiledConfig();
   };
   const requestFiledConfig = () => {
@@ -25,8 +27,11 @@ import { computed, ref } from 'vue';
   };
 
   const closeDropdown = () => {
-    isShowFieldsSetting.value = false;
-    fieldsSettingPopper.value?.instance.hide();
+    handleDropdownHide();
+  };
+  const handleVisibleChange = visible => {
+    if (visible) handleDropdownShow();
+    else if (canDismissPopup.value) handleDropdownHide();
   };
   const modifyFields = (displayFieldNames, showFieldAlias) => {
     emit('fields-updated', displayFieldNames, showFieldAlias);
@@ -42,23 +47,20 @@ import { computed, ref } from 'vue';
     closeDropdown();
   };
 
-  const setPopperInstance = (status = true) => {
-    fieldsSettingPopper.value?.instance.set({
-      hideOnClick: status,
-    });
+  const setCanDismissPopup = (status = true) => {
+    canDismissPopup.value = status;
   };
 </script>
 <template>
-  <bk-popover
-    ref="fieldsSettingPopper"
-    animation="slide-toggle"
-    placement="bottom-end"
-    theme="light bk-select-dropdown"
+  <TPopup
+    :visible="isShowFieldsSetting"
+    attach="body"
+    placement="bottom-right"
+    overlay-class-name="bklog-fields-setting-popup"
+    :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 15] } }] }"
+    show-arrow
     trigger="click"
-    :distance="15"
-    :offset="0"
-    :on-hide="handleDropdownHide"
-    :on-show="handleDropdownShow"
+    @visible-change="handleVisibleChange"
   >
     <slot name="trigger">
       <div class="field-setting">
@@ -74,9 +76,9 @@ import { computed, ref } from 'vue';
           @cancel="cancelModifyFields"
           @confirm="confirmModifyFields"
           @modify-fields="modifyFields"
-          @set-popper-instance="setPopperInstance"
+          @set-popper-instance="setCanDismissPopup"
         />
       </div>
     </template>
-  </bk-popover>
+  </TPopup>
 </template>

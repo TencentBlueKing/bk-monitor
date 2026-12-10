@@ -4,6 +4,26 @@ import * as Vue from 'vue';
 import ts from 'typescript';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
+test('native space options retain stored numeric IDs and leave click handling to Select', () => {
+  const { useSpaceSelector } = loadTypeScript(new URL('../src/shared/composables/use-space-selector.ts', import.meta.url), {
+    vue: Vue,
+    '@/shared/composables/use-locale': () => ({ t: key => key }),
+    '@/app/state/constant': { SPACE_TYPE_MAP: {} },
+  });
+  const { nativeSpaceOptions } = useSpaceSelector(Vue.ref([1]));
+  const options = nativeSpaceOptions([
+    { bk_biz_id: '1', space_full_code_name: 'Alpha' },
+    { bk_biz_id: '2', space_full_code_name: 'Beta', space_type_name: 'Example' },
+  ]);
+  assert.deepEqual(options.map(({ value, label }) => ({ value, label })), [
+    { value: 1, label: 'Alpha' },
+    { value: '2', label: 'Beta' },
+  ]);
+  assert.match(options[0].content().props.class, /\bis-selected\b/);
+  assert.equal(options[0].content().props.onClick, undefined);
+  assert.doesNotMatch(options[1].content().props.class, /\bis-selected\b/);
+});
+
 function descendants(node) {
   if (!node || typeof node !== 'object') return [];
   if (Array.isArray(node)) return node.flatMap(descendants);

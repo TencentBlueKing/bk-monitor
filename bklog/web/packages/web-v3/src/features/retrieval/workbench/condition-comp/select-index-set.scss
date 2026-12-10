@@ -666,38 +666,38 @@
     text-align: center;
   }
 
-  .new-favorite-popover {
-    width: 240px;
-    font-size: 12px;
-
-    .icon-exclamation-circle-shape {
-      top: 38px;
-    }
-
-    .operate-button {
-      justify-content: flex-end;
-      margin-top: 6px;
-      font-size: 12px;
-      color: var(--bk-text-caption);
-
-      @include flex-align(center);
-
-      .t-button--variant-text {
-        font-size: var(--bklog-font-body, 12px);
-
-        @include flex-align(center);
-      }
-
-      > :first-child {
-        margin-right: 12px;
-      }
-    }
-  }
-
   .union-select-item {
     &.is-selected {
       color: var(--bk-text-body);
       background: transparent;
+    }
+  }
+}
+
+.new-favorite-popover {
+  width: 240px;
+  font-size: var(--bklog-font-body);
+
+  .icon-exclamation-circle-shape {
+    top: 38px;
+  }
+
+  .operate-button {
+    justify-content: flex-end;
+    margin-top: 6px;
+    font-size: var(--bklog-font-body);
+    color: var(--bk-text-caption);
+
+    @include flex-align(center);
+
+    .t-button--variant-text {
+      font-size: var(--bklog-font-body);
+
+      @include flex-align(center);
+    }
+
+    > :first-child {
+      margin-right: 12px;
     }
   }
 }

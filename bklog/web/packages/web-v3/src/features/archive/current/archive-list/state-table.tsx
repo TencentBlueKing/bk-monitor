@@ -27,7 +27,8 @@
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 
-import { defineComponent, ref, onMounted } from 'vue';
+import { Table, type PrimaryTableCol } from 'tdesign-vue-next';
+import { computed, defineComponent, ref, onMounted } from 'vue';
 
 import { formatFileSize } from '@/shared/lib/util';
 import useLocale from '@/shared/composables/use-locale';
@@ -36,6 +37,7 @@ import useLocale from '@/shared/composables/use-locale';
 
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import './state-table.scss';
 
 export default defineComponent({
@@ -138,7 +140,35 @@ export default defineComponent({
     });
 
     // 表头渲染函数
-    const renderHeader = (_: any, { column }: any) => <span>{column.label}</span>;
+    const renderHeader = (label: string) => () => <span>{label}</span>;
+
+    const tableColumns = computed<PrimaryTableCol[]>(() => [
+      { colKey: 'index_name', title: renderHeader(t('索引名')), minWidth: 300 },
+      {
+        colKey: 'time_range',
+        title: renderHeader(t('数据起止时间')),
+        minWidth: 200,
+        cell: (_, { row }) => `${row.start_time} - ${row.end_time}`,
+      },
+      { colKey: 'expired_time', title: renderHeader(t('剩余')) },
+      { colKey: 'store_size', title: renderHeader(t('大小')), cell: (_, { row }) => getFileSize(row.store_size) },
+      {
+        colKey: 'state',
+        title: renderHeader(t('归档状态')),
+        cell: (_, { row }) => (
+          <div class='restore-status'>
+            <span class={`status-icon is-${row.state}`} />
+            <span class='status-text'>{stateMap[row.state]}</span>
+          </div>
+        ),
+      },
+      {
+        colKey: 'is_stored',
+        title: renderHeader(t('是否已回溯')),
+        width: 200,
+        cell: (_, { row }) => row.is_stored ? t('是') : t('否'),
+      },
+    ]);
 
     return () => (
       <section
@@ -147,68 +177,24 @@ export default defineComponent({
         onScroll={handleScroll}
       >
         <section>
-          <bk-table
-            class='state-table'
-            loading={isTableLoading.value}
-            data={dataList.value}
-            outer-border={false}
-            v-slots={{
-              empty: () => (
-                <div class='bklog-table-empty-region'>
-                  {!isTableLoading.value && (
-                    <EmptyStatus emptyType={requestFailed.value ? '500' : 'empty'} onOperation={init} />
-                  )}
-                </div>
-              ),
-            }}
-          >
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('索引名')}
-              min-width='300'
-              renderHeader={renderHeader}
-              v-slots={{ default: (newProps: any) => newProps.row.index_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('数据起止时间')}
-              min-width='200'
-              renderHeader={renderHeader}
-              v-slots={{ default: (newProps: any) => `${newProps.row.start_time} - ${newProps.row.end_time}` }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('剩余')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (newProps: any) => newProps.row.expired_time }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('大小')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (newProps: any) => getFileSize(newProps.row.store_size) }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
+          <ManagementListLoading loading={isTableLoading.value}>
+            <Table
+              class='state-table bklog-legacy-table is-borderless'
+              columns={tableColumns.value}
+              data={dataList.value}
+              rowKey='index_name'
+              hover
               v-slots={{
-                default: (newProps: any) => (
-                  <div class='restore-status'>
-                    <span class={`status-icon is-${newProps.row.state}`} />
-                    <span class='status-text'>{stateMap[newProps.row.state]}</span>
+                empty: () => (
+                  <div class='bklog-table-empty-region'>
+                    {!isTableLoading.value && (
+                      <EmptyStatus emptyType={requestFailed.value ? '500' : 'empty'} onOperation={init} />
+                    )}
                   </div>
                 ),
               }}
-              label={t('归档状态')}
-              renderHeader={renderHeader}
             />
-            <bk-table-column
-              nativeCellSlot={true}
-              width='200'
-              label={t('是否已回溯')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (newProps: any) => (newProps.row.is_stored ? t('是') : t('否')) }}
-            />
-          </bk-table>
+          </ManagementListLoading>
           {isLoadingMore.value && (
             <div style='height: 40px' v-loading={{ loading: true, indicator: renderListRefreshSkeleton }} />
           )}

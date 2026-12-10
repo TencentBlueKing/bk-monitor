@@ -286,7 +286,7 @@
       <container-base
         v-else
         :collector-data="collectorData"
-        :is-loading.sync="basicLoading"
+        v-model:is-loading="basicLoading"
       ></container-base>
     </div>
     <div>
@@ -299,7 +299,12 @@
       >
         {{ $t('编辑') }}
       </t-button>
-      <bk-popover placement="bottom-end">
+      <TPopup
+        attach="body"
+        placement="bottom-right"
+        show-arrow
+        :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+      >
         <t-button theme="default" class="history-record-button bklog-icon bklog-lishijilu"></t-button>
         <template #content>
           <div class="create-name-and-time">
@@ -319,12 +324,14 @@
             </div>
           </div>
         </template>
-      </bk-popover>
+      </TPopup>
     </div>
   </div>
 </template>
 
 <script>
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { renderDrawerDetailSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { mapState as mapPiniaState } from 'pinia';
 
@@ -341,6 +348,7 @@ import { ServicesInstance } from '@/platform/services';
   emits: ["update-active-panel","updateActivePanel"],
 
     components: {
+      TPopup,
       containerBase,
     },
     props: {
@@ -478,7 +486,7 @@ import { ServicesInstance } from '@/platform/services';
         const cWidth = e.target.clientWidth;
         const sWidth = e.target.scrollWidth;
         if (sWidth > cWidth) {
-          this.instance = this.$bkPopover(e.target, {
+          this.instance = createAnchorPopover(e.target, {
             content: e.target.innerText,
             arrow: true,
             placement: 'right',

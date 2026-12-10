@@ -72,7 +72,6 @@
           keep-host-field-output
           @change="handleConfirm"
         />
-        <!-- <ip-select :show-select-dialog.sync="showSelectDialog" @confirm="handleConfirm" /> -->
       </div>
     </div>
 
@@ -88,7 +87,7 @@
       </div>
       <div class="content">
         <files-input
-          v-model="fileOrPath"
+          v-model:value="fileOrPath"
           :available-paths="availablePaths"
           @update:select="handleFilesSelect"
         />
@@ -99,7 +98,7 @@
       <div class="title">{{ $t('预览地址') }}</div>
       <preview-files
         ref="preview"
-        v-model="downloadFiles"
+        v-model:download-files="downloadFiles"
         :file-or-path="fileOrPath"
         :ip-list="ipList"
         :ip-select-new-name-list="ipSelectNewNameList"
@@ -126,20 +125,21 @@
     <div class="row-container">
       <div class="title">{{ $t('提取链路') }}</div>
       <div class="content">
-        <bk-select
-          v-model="link_id"
+        <t-select
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          v-model:value="link_id"
           style="width: 250px; margin-right: 20px; background-color: var(--bklog-surface, #fff)"
           :clearable="false"
           data-test-id="addNewExtraction_select_selectLink"
         >
-          <bk-option
+          <t-option
             v-for="link in extractLinks"
-            :id="link.link_id"
+            :value="link.link_id"
             :key="link.link_id"
-            :name="link.show_name"
+            :label="String(link.show_name ?? link.link_id ?? '')"
           >
-          </bk-option>
-        </bk-select>
+          </t-option>
+        </t-select>
       </div>
       <div class="content">{{ $t('选择离你最近的提取链路') }}</div>
     </div>

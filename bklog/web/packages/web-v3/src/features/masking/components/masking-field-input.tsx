@@ -49,7 +49,10 @@ interface MaskingFieldInput {
   collectMaxHeight: number;
   collectHeight: number;
 }
-@Component({ setup() { return useDimensionResize(); } })
+@Component({
+  emits: ['change', 'blurInput', 'createRule'],
+  setup() { return useDimensionResize(); },
+})
 class MaskingFieldInput extends Vue {
   /** 是否是采集项脱敏 */
   @Prop({ type: Boolean, default: true }) isIndexSetMasking!: boolean;

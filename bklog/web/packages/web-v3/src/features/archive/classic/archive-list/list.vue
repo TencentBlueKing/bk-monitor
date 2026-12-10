@@ -39,104 +39,68 @@
         {{ $t('归档') }}
       </t-button>
       <div class="list-search fr">
-        <bk-input
+        <t-input
           v-model="keyword"
           :clearable="true"
-          :right-icon="'bk-icon icon-search'"
           data-test-id="archiveList_input_searchListItem"
           @change="handleSearchChange"
           @enter="search"
+          placeholder=""
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
     </section>
     <section class="log-archive-table">
       <management-list-loading :loading="isTableLoading">
-        <bk-table
-          class="archive-table"
+        <t-table
           :data="dataList"
-          :limit-list="pagination.limitList"
-          :pagination="pagination"
           data-test-id="archiveList_section_tableList"
-          @filter-change="handleFilterChange"
-          @page-change="handlePageChange"
-          @page-limit-change="handleLimitChange"
+          :class="['bklog-legacy-table', 'archive-table']"
+          :row-key="'archive_config_id'"
+          :hover="true"
+          :pagination="tablePagination(pagination, pagination.limitList)"
+          :disable-data-page="true"
+          :columns="[
+            { colKey: 'column-1', title: 'ID', width: '100' },
+            { colKey: 'column-2', title: tableTitle($renderHeader, $t('名称')) },
+            { colKey: 'column-3', title: tableTitle($renderHeader, $t('过期设置')) },
+            { colKey: 'column-4', title: tableTitle($renderHeader, $t('总大小')) },
+            { colKey: 'column-5', title: tableTitle($renderHeader, $t('索引数量')) },
+            { colKey: 'target_snapshot_repository_name', title: tableTitle($renderHeader, $t('归档仓库')) },
+            { colKey: 'column-7', title: tableTitle($renderHeader, $t('操作')), width: '200' },
+          ]"
+          :expanded-row="'expandedRow'"
+          @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
+          @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
         >
-          <bk-table-column
-            native-cell-slot
-            width="30"
-            align="center"
-            type="expand"
-          >
-            <template #default="props">
+          <template #expandedRow="props">
               <div class="state-table-wrapper">
                 <state-table :archive-config-id="props.row.archive_config_id" />
               </div>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            width="100"
-            label="ID"
-          >
-            <template #default="props">
+          <template #column-1="props">
               {{ props.row.archive_config_id }}
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('名称')"
-            :render-header="$renderHeader"
-          >
-            <template #default="props">
+          <template #column-2="props">
               {{ props.row.instance_name }}
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('过期设置')"
-            :render-header="$renderHeader"
-          >
-            <template #default="props">
+          <template #column-3="props">
               <!-- `${props.row.snapshot_days}天` -->
               {{ getExpiredDays(props) }}
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('总大小')"
-            :render-header="$renderHeader"
-          >
-            <template #default="props">
+          <template #column-4="props">
               {{ getFileSize(props.row.store_size) }}
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('索引数量')"
-            :render-header="$renderHeader"
-          >
-            <template #default="props">
+          <template #column-5="props">
               {{ props.row.index_count }}
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('归档仓库')"
-            :render-header="$renderHeader"
-            prop="target_snapshot_repository_name"
-          >
-            <template #default="props">
+          <template #target_snapshot_repository_name="props">
               {{ props.row.target_snapshot_repository_name }}
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            width="200"
-            :label="$t('操作')"
-            :render-header="$renderHeader"
-          >
-            <template #default="props">
+          <template #column-7="props">
               <div class="collect-table-operate">
                 <!-- 回溯 -->
                 <t-button :variant="(true) ? 'text' : ('base')"
@@ -176,7 +140,6 @@
                 </t-button>
               </div>
             </template>
-          </bk-table-column>
           <template #empty>
             <div class="bklog-table-empty-region">
               <empty-status
@@ -185,27 +148,30 @@
               />
             </div>
           </template>
-        </bk-table>
+        </t-table>
       </management-list-loading>
     </section>
     <!-- 新增/编辑归档 -->
     <archive-slider
       v-if="isRenderSlider"
       :edit-archive="editArchive"
-      :show-slider.sync="showSlider"
+      v-model:show-slider="showSlider"
       @updated="handleUpdated"
     />
 
     <!-- 新建回溯 -->
     <restore-slider
       :archive-id="editArchiveId"
-      :show-slider.sync="showRestoreSlider"
+      v-model:show-slider="showRestoreSlider"
       @updated="handleUpdatedRestore"
     />
   </section>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+
   import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
 import { mapState as mapPiniaState } from 'pinia';
@@ -266,6 +232,10 @@ import { ServicesInstance } from '@/platform/services';
       this.search();
     },
     methods: {
+    tableTitle,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
       search() {
         this.pagination.current = 1;
         this.requestData();
@@ -356,7 +326,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         if (operateType === 'delete') {
-          this.$bkInfo({
+          showConfirmation({
             type: 'warning',
             subTitle: this.$t('当前归档ID为{n}，确认要删除？', { n: row.archive_config_id }),
             confirmFn: () => {

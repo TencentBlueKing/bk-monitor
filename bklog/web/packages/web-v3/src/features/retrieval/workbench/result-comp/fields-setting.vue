@@ -109,14 +109,14 @@
               ></span>
               <span class="clear-all text-action" @click="deleteAllField">{{ $t('取消') }}</span>
             </div>
-            <vue-draggable v-bind="dragOptions" v-model="shadowVisible" class="select-list">
-              <transition-group>
-                <li v-for="(item, index) in shadowVisible" :key="item" class="select-item">
+            <vue-draggable v-bind="dragOptions" v-model="shadowVisible" :item-key="item => item" class="select-list">
+              <template #item="{ element: item, index }">
+                <li class="select-item">
                   <span class="icon bklog-icon bklog-drag-dots"></span>
                   <span v-log-overflow-tips class="field-name">{{ getFiledDisplayByFieldName(item) }}</span>
                   <span class="bk-icon icon-close-circle-shape delete" @click="deleteField(item, index)"></span>
                 </li>
-              </transition-group>
+              </template>
             </vue-draggable>
           </div>
           <!-- 设置权重排序 -->
@@ -130,9 +130,9 @@
               ></span>
               <span class="clear-all text-action" @click="deleteAllField">{{ $t('取消') }}</span>
             </div>
-            <vue-draggable v-bind="dragOptions" v-model="shadowSort" class="select-list">
-              <transition-group>
-                <li v-for="(item, index) in shadowSort" :key="item[0]" class="select-item">
+            <vue-draggable v-bind="dragOptions" v-model="shadowSort" :item-key="item => item[0]" class="select-list">
+              <template #item="{ element: item, index }">
+                <li class="select-item">
                   <span class="icon bklog-icon bklog-drag-dots"></span>
                   <span v-log-overflow-tips :style="`width: calc(100% - ${fieldWidth}px);`" class="field-name">{{
                     getFiledDisplayByFieldName(item[0])
@@ -141,7 +141,7 @@
                   <span class="option text-action" @click="setOrder(item)">{{ filterOption(item[1]) }}</span>
                   <span class="bk-icon icon-close-circle-shape delete" @click="deleteField(item[0], index)"></span>
                 </li>
-              </transition-group>
+              </template>
             </vue-draggable>
           </div>
         </div>
@@ -172,7 +172,7 @@ import BklogLoading from '@/shared/ui/loading';
 import { ServicesInstance } from '@/platform/services';
 
 import { getFieldNameByField } from '@/shared/composables/use-field-name';
-import VueDraggable from 'vuedraggable';
+import VueDraggable from 'vuedraggable-vue3';
 
 
 // import useFieldNameHook from '@/shared/composables/use-field-name';

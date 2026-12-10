@@ -86,7 +86,7 @@ export default defineComponent({
 
     return () => (
       <div class='analysis-animation-container'>
-        <bk-exception
+        <log-illustrated-exception
           style={{
             marginTop: '10%',
             position: 'absolute',
@@ -98,7 +98,7 @@ export default defineComponent({
           type='search-empty'
         >
           {errorMessage.value}
-        </bk-exception>
+        </log-illustrated-exception>
       </div>
     );
   },

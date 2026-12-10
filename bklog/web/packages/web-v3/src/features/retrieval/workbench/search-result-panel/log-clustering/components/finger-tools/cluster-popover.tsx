@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
 import type { Instance, Props } from 'tippy.js';
 
 import { Component, Ref } from 'vue-property-decorator';
@@ -31,7 +32,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import ClusterRuleDialog from './cluster-rule-dialog';
 
-import type { Popover } from '@/platform/compat/tdesign/magic-controls';
+import type { Instance as Popover } from 'tippy.js';
 
 import './cluster-popover.scss';
 const { $i18n } = window.mainComponent;
@@ -66,8 +67,6 @@ export default class ClusterPopover extends tsc<ClusterPopoverProps> {
     ],
   };
 
-  confirmFeedback() {}
-
   handleClickFeedback() {
     this.destroyPopover();
     this.isShowFeedbackDialog = true;
@@ -88,7 +87,7 @@ export default class ClusterPopover extends tsc<ClusterPopoverProps> {
 
   handleClickPattern(e: Event) {
     this.destroyPopover();
-    this.popoverInstance = this.$bkPopover(e.target, {
+    this.popoverInstance = createAnchorPopover(e.target, {
       content: this.eventTippyRef,
       arrow: true,
       trigger: 'click',
@@ -143,38 +142,40 @@ export default class ClusterPopover extends tsc<ClusterPopoverProps> {
 
   render() {
     const feedbackDialog = () => (
-      <bk-dialog
-        width='480'
-        v-model={this.isShowFeedbackDialog}
-        confirm-fn={this.confirmFeedback}
-        header-position='left'
-        title={$i18n.t('问题反馈')}
+      <t-dialog
+        closeOnOverlayClick={true}
+        closeOnEscKeydown={true}
+        width={'480'}
+        footer={false}
+        attach={'body'}
+        visible={this.isShowFeedbackDialog}
+        header={$i18n.t('问题反馈')}
+        onClose={() => { this.isShowFeedbackDialog = false; }}
       >
-        <bk-form
+        <t-form required-mark-position='right'
           ref='labelRef'
-          form-type='vertical'
+          label-align='top'
           {...{
             ...{
-              model: this.feedRulesData,
+              data: this.feedRulesData,
               rules: this.feedRules,
             },
           }}
         >
-          <bk-form-item
+          <t-form-item
             label={$i18n.t('请输入反馈问题')}
-            property='labelRules'
-            required
+            name='labelRules'
+            required-mark
           >
-            <bk-input
+            <t-textarea
               v-model={this.feedRulesData.textInputStr}
               maxlength={100}
               placeholder={$i18n.t('请输入')}
-              rows={5}
-              type='textarea'
+              autosize={{ minRows: 5, maxRows: 5 }}
             />
-          </bk-form-item>
-        </bk-form>
-      </bk-dialog>
+          </t-form-item>
+        </t-form>
+      </t-dialog>
     );
     const popoverSlot = () => (
       <div style={{ display: 'none' }}>

@@ -26,6 +26,7 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
+import { Collapse as TCollapse, CollapsePanel as TCollapsePanel, type CollapseValue } from 'tdesign-vue-next';
 import { includesValue } from '@/shared/utils/typed-record';
 import { Component, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
@@ -103,7 +104,7 @@ export default class GraphAnalysisIndex extends tsc<IProps> {
   uiQueryValue = [];
   sqlQueryValue = '';
   advanceHeight = 164;
-  activeSettings = ['basic_info', 'field_setting'];
+  activeSettings: CollapseValue = ['basic_info', 'field_setting'];
   isSqlMode = true;
 
   graphCategoryList: (keyof GraphAnalysisIndex['graphCategory'])[] = [
@@ -363,7 +364,7 @@ export default class GraphAnalysisIndex extends tsc<IProps> {
     return [
       <div key='info-row' class='basic-info-row'>
         <div class='title'> {this.$t('标题')}</div>
-        <bk-input style='margin-top: 8px;' v-model={this.basicInfoTitle.title} placeholder={this.$t('请输入标题')} />
+        <t-input style='margin-top: 8px;' v-model={this.basicInfoTitle.title} placeholder={this.$t('请输入标题')} />
       </div>,
     ];
   }
@@ -396,7 +397,7 @@ export default class GraphAnalysisIndex extends tsc<IProps> {
         <div key='row-limit' class='dimensions-index-row'>
           <div class='label'>{this.$t('限制')}</div>
           <div class='settings white'>
-            <bk-input style='width: 120px;' type='number' />
+            <t-input style='width: 120px;' type='number' placeholder='' />
           </div>
         </div>,
       ];
@@ -757,10 +758,11 @@ export default class GraphAnalysisIndex extends tsc<IProps> {
             </div>
             <div class='graph-info'>
               <GraphDragTool class='vertical-drag-tool' direction='vertical' onMove-end={this.handleVerticalMoveEnd} />
-              <bk-collapse class='graph-info-collapse' v-model={this.activeSettings}>
-                <bk-collapse-item
+              <TCollapse class='graph-info-collapse' v-model={this.activeSettings}>
+                <TCollapsePanel
                   v-slots={{
-                    content: () => (
+                    header: () => <span class='graph-info-collapse-title'>{this.$t('字段设置')}</span>,
+                    default: () => (
                       <FieldSettings
                         options={this.chartOptions}
                         resultSchema={this.resultSchema}
@@ -768,11 +770,9 @@ export default class GraphAnalysisIndex extends tsc<IProps> {
                       />
                     ),
                   }}
-                  name='field_setting'
-                >
-                  <span class='graph-info-collapse-title'>{this.$t('字段设置')}</span>
-                </bk-collapse-item>
-              </bk-collapse>
+                  value='field_setting'
+                />
+              </TCollapse>
             </div>
           </div>
         </div>

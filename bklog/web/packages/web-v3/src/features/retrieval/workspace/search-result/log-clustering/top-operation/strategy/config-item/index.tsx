@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
@@ -33,7 +34,6 @@ import { Popup as TPopup } from 'tdesign-vue-next';
 import useLocale from '@/shared/composables/use-locale';
 import EditStrategy from '../edit-strategy/index';
 
-import { bkInfoBox as bkInfoBox } from '@/platform/compat/tdesign/info-box';
 
 import { StrategyType } from '../index';
 
@@ -91,7 +91,7 @@ export default defineComponent({
         [StrategyType.SUDDEN_INCREASE]: 'normal_strategy',
       });
       const strategyType = strategyMapping[props.type];
-      bkInfoBox({
+      showConfirmation({
         title: t('是否删除该策略？'),
         confirmLoading: true,
         theme: 'danger',

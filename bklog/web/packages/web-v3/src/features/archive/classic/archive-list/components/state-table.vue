@@ -32,78 +32,37 @@
   >
     <section>
       <management-list-loading :loading="isTableLoading">
-        <bk-table
-          class="state-table"
+        <TTable
+          class="state-table bklog-legacy-table is-borderless"
           :data="dataList"
-          :outer-border="false"
+          :columns="[
+            { colKey: 'index_name', title: $t('索引名'), minWidth: 300 },
+            { colKey: 'time_range', title: $t('数据起止时间'), minWidth: 200 },
+            { colKey: 'expired_time', title: $t('剩余') },
+            { colKey: 'store_size', title: $t('大小') },
+            { colKey: 'state', title: $t('归档状态') },
+            { colKey: 'is_stored', title: $t('是否已回溯'), width: 200 },
+          ]"
+          row-key="index_name"
+          :empty="() => []"
+          hover
         >
-          <bk-table-column
-            native-cell-slot
-            :label="$t('索引名')"
-            min-width="300"
-          >
-            <template #default="props">
-              {{ props.row.index_name }}
-            </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('数据起止时间')"
-            min-width="200"
-          >
-            <template #default="props">
-              {{ `${props.row.start_time} - ${props.row.end_time}` }}
-            </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('剩余')"
-          >
-            <template #default="props">
-              {{ props.row.expired_time }}
-            </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('大小')"
-          >
-            <template #default="props">
-              {{ getFileSize(props.row.store_size) }}
-            </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('归档状态')"
-          >
-            <template #default="props">
-              <div class="restore-status">
-                <span :class="`status-icon is-${props.row.state}`"></span>
-                <span class="status-text">{{ stateMap[props.row.state] }}</span>
-              </div>
-            </template>
-          </bk-table-column>
-          <!-- 添加操作列后可去掉此列宽度 -->
-          <bk-table-column
-            native-cell-slot
-            width="200"
-            :label="$t('是否已回溯')"
-          >
-            <template #default="props">
-              {{ props.row.is_stored ? $t('是') : $t('否') }}
-            </template>
-          </bk-table-column>
-          <!-- <bk-table-column :label="$t('操作')" width="130">
-            <div class="state-table-operate" slot-scope="props">
-              <bk-button
-                theme="primary"
-                text
-                class="mr10 king-button"
-                @click.stop="operateHandler(props.row, 'restore')">
-                {{ $t('重试') }}
-              </bk-button>
+          <template #time_range="{ row }">
+            {{ `${row.start_time} - ${row.end_time}` }}
+          </template>
+          <template #store_size="{ row }">
+            {{ getFileSize(row.store_size) }}
+          </template>
+          <template #state="{ row }">
+            <div class="restore-status">
+              <span :class="`status-icon is-${row.state}`"></span>
+              <span class="status-text">{{ stateMap[row.state] }}</span>
             </div>
-          </bk-table-column> -->
-        </bk-table>
+          </template>
+          <template #is_stored="{ row }">
+            {{ row.is_stored ? $t('是') : $t('否') }}
+          </template>
+        </TTable>
       </management-list-loading>
       <template v-if="dataList.length">
         <div
@@ -117,6 +76,7 @@
 </template>
 
 <script>
+  import { Table as TTable } from 'tdesign-vue-next';
   import { renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
   import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
   import { ServicesInstance } from '@/platform/services';
@@ -125,7 +85,7 @@
 
   export default {
     name: 'ArchiveState',
-    components: { ManagementListLoading },
+    components: { ManagementListLoading, TTable },
     props: {
       archiveConfigId: {
         type: Number,

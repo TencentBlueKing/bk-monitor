@@ -33,9 +33,6 @@ import createIpSelector from '@blueking/ip-selector-vue3/dist/index.js';
  * `@blueking/ip-selector-vue3/dist/index.esm.js` 是带 webpack 异步 chunk 与 miniCss 动态加载的产物，
  * 经 Vite 打包后相对路径 `chunks/*.js` 与 `styles/*.css` 会 404；
  * 这里统一导入完整单文件产物 `dist/index.js`，并显式声明 Vue3 `compatConfig.MODE = 3`。
- *
- * 结果预览「清除所有」：0.0.7 在 Vue 3.5 下丢掉 onClear（createBlock dynamicProps + inheritAttrs 不转发），
- * 由 `tools/ip-selector-vue3-patches.mjs` 在构建期补上监听转发（对齐 V2 on.clear）。
  */
 export default (options: Record<string, unknown>) => {
   const definition = createIpSelector(options);

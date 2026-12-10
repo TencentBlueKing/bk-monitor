@@ -775,14 +775,14 @@ export default class FieldAnalysis extends Vue {
         >
           {isShowEmpty ? (
             <div class='not-data-empty'>
-              <bk-exception type={emptyTipsStr ? '500' : 'empty'} scene='part'>
+              <log-illustrated-exception type={emptyTipsStr ? '500' : 'empty'} scene='part'>
                 <span>{emptyStr}</span>
                 {emptyTipsStr && (
                   <TTooltip content={emptyTipsStr}>
                     <i class='bk-icon icon-exclamation-circle' />
                   </TTooltip>
                 )}
-              </bk-exception>
+              </log-illustrated-exception>
             </div>
           ) : (
             <div>

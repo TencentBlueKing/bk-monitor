@@ -111,6 +111,10 @@ tests/
 # Keep the cluster migration regression test reviewable without exposing local test drafts.
 !packages/web-v3/tests/
 packages/web-v3/tests/*
+!packages/web-v3/tests/business-control-audit.test.mjs
+!packages/web-v3/tests/clean-template-picker-native.test.mjs
+!packages/web-v3/tests/native-date-range.test.mjs
+!packages/web-v3/tests/native-form.test.mjs
 !packages/web-v3/tests/entry-bundle-compat.test.mjs
 !packages/web-v3/tests/paraglide-catalog.test.mjs
 !packages/web-v3/tests/initial-bundle-behavior.test.mjs
@@ -168,6 +172,7 @@ packages/web-v3/tests/helpers/*
 !packages/web-v3/tests/ip-selector-layout-native.test.mjs
 
 !packages/web-v3/tests/related-resize-native.test.mjs
+!packages/web-v3/tests/log-illustrated-exception.test.mjs
 
 !packages/web-v3/tests/clustering-strategy-menu-native.test.mjs
 

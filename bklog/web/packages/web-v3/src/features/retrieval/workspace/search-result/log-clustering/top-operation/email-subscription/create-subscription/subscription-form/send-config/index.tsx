@@ -25,8 +25,9 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Input as TInput } from 'tdesign-vue-next';
+import { DatePicker as TDatePicker, Input as TInput, Popup as TPopup, TimePicker as TTimePicker } from 'tdesign-vue-next';
 
 import { RadioGroup as TRadioGroup, RadioButton as TRadioButton, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next';
 
@@ -68,9 +69,8 @@ export default defineComponent({
 
     const formRef = ref<any>(null);
     const variableTableData = ref<VariableList>([]);
-    const effectiveEndRef = ref();
     const isIncludeWeekend = ref(true);
-    const frequencyHourRef = ref();
+    const frequencyHourVisible = ref(false);
     const customHourInput = ref('');
     const formData = ref({
       scenario: 'clustering',
@@ -390,15 +390,6 @@ export default defineComponent({
       formData.value.end_time = endTime!;
     };
 
-    /** 取消按钮文本设置为永久 */
-    const handleDatePickerOpen = (state: boolean) => {
-      if (state) {
-        const ele = effectiveEndRef.value.$el.querySelector('.bk-picker-confirm a:nth-child(2)');
-        ele.innerText = t('永久');
-        ele.setAttribute('class', 'confirm');
-      }
-    };
-
     const handleEnterCustomHour = () => {
       // 添加自定义 发送频率 ，如果输入有重复要直接选中。
       let inputNumber = Number(customHourInput.value);
@@ -421,11 +412,11 @@ export default defineComponent({
       }
       frequency.value.hour = inputNumber;
       customHourInput.value = '';
-      frequencyHourRef.value?.close?.();
+      frequencyHourVisible.value = false;
     };
 
     const getValue = async () => {
-      await formRef.value.validate();
+      await assertValidForm(formRef.value);
       // 先手动重置一遍
       Object.assign(formData.value.frequency, {
         hour: 0,
@@ -479,38 +470,36 @@ export default defineComponent({
       <div class='send-config-container'>
         <div class='title'>{t('发送配置')}</div>
 
-        <bk-form
+        <t-form required-mark-position='right'
           ref={formRef}
           class='send-config-form'
           {...{
             ...{
-              model: formData.value,
+              data: formData.value,
               rules,
             },
           }}
           label-width={200}
         >
-          <bk-form-item
-            error-display-type='normal'
+          <t-form-item
             label={t('订阅名称')}
-            property='name'
-            required
+            name='name'
+            required-mark
           >
             <TInput
               style='width: 465px;'
               value={formData.value.name}
               onChange={value => ((value: string) => (formData.value.name = value))(String(value))}
             ></TInput>
-          </bk-form-item>
+          </t-form-item>
 
           {/* 需要自定义校验规则 */}
-          <bk-form-item
+          <t-form-item
             id='subscriptor-item'
-            error-display-type='normal'
             label={t('订阅人')}
-            property='channels'
+            name='channels'
             tabindex='1'
-            required
+            required-mark
           >
             {props.mode === 'create' && (
               <div>
@@ -580,45 +569,52 @@ export default defineComponent({
                   </TCheckbox>
                 </div>
                 <div>
-                  <bk-popover
+                  <TPopup
+                    attach='body'
+                    showArrow
+                    popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                     content={t('多个邮箱使用逗号隔开')}
                     placement='right'
-                    theme='light'
                     trigger='click'
                   >
                     <div data-is-show-error-msg={String(errorTips.value.email.isShow)}>
-                      <bk-input
-                        v-slots={{
-                          prepend: () => (
-                            <>
+                      <t-input-adornment
+                        v-slots={{ prepend: () => (
+                            <span class='t-input-adornment__text'>
                               <div class='group-text'>{t('邮件列表')}</div>
-                            </>
-                          ),
-                        }}
+                            </span>
+                          ) }}
                         ref='email-input'
                         class='bklog-subscription-channel-field'
-                        value={subscriberInput.value.email}
-                        disabled={!formData.value.channels[1].is_enabled}
-                        onChange={(value: string) => (subscriberInput.value.email = value)}
-                      ></bk-input>
+                      >
+                        <TInput
+                          value={subscriberInput.value.email}
+                          disabled={!formData.value.channels[1].is_enabled}
+                          onChange={value => (subscriberInput.value.email = String(value ?? ''))}
+                          style={{ flex: 1, minWidth: 0 }}
+                          placeholder=''
+                        />
+                      </t-input-adornment>
                     </div>
-                  </bk-popover>
+                  </TPopup>
 
                   <div data-is-show-error-msg='false'>
-                    <bk-input
-                      v-slots={{
-                        prepend: () => (
-                          <>
+                    <t-input-adornment
+                      v-slots={{ prepend: () => (
+                          <span class='t-input-adornment__text'>
                             <div class='group-text'>{t('提示文案')}</div>
-                          </>
-                        ),
-                      }}
+                          </span>
+                        ) }}
                       class='bklog-subscription-channel-field bklog-subscription-channel-note'
-                      value={formData.value.channels[1].send_text}
-                      disabled={!formData.value.channels[1].is_enabled}
-                      placeholder={t('请遵守公司规范，切勿泄露敏感信息，后果自负！')}
-                      onChange={(value: unknown) => (formData.value.channels[1].send_text = value)}
-                    ></bk-input>
+                    >
+                      <TInput
+                        value={formData.value.channels[1].send_text}
+                        disabled={!formData.value.channels[1].is_enabled}
+                        placeholder={t('请遵守公司规范，切勿泄露敏感信息，后果自负！')}
+                        onChange={(value: unknown) => (formData.value.channels[1].send_text = value)}
+                        style={{ flex: 1, minWidth: 0 }}
+                      />
+                    </t-input-adornment>
                   </div>
                 </div>
                 {errorTips.value.email.isShow && <div class='form-error-tip'>{errorTips.value.email.message}</div>}
@@ -634,7 +630,10 @@ export default defineComponent({
                 </div>
 
                 <div data-is-show-error-msg={String(errorTips.value.wxbot.isShow)}>
-                  <bk-popover
+                  <TPopup
+                    attach='body'
+                    showArrow
+                    popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                     v-slots={{
                       content: () => (
                         <div>
@@ -647,38 +646,39 @@ export default defineComponent({
                         </div>
                       ),
                     }}
-                    placement='bottom-start'
-                    theme='light'
+                    placement='bottom-left'
                     trigger='click'
                   >
-                    <bk-input
-                      v-slots={{
-                        prepend: () => (
-                          <>
+                    <t-input-adornment
+                      v-slots={{ prepend: () => (
+                          <span class='t-input-adornment__text'>
                             <div class='group-text'>{t('群ID')}</div>
-                          </>
-                        ),
-                      }}
+                          </span>
+                        ) }}
                       ref='wxbot-input'
                       style='width: 465px;'
-                      value={subscriberInput.value.wxbot}
-                      disabled={!formData.value.channels[2].is_enabled}
-                      onChange={(value: string) => (subscriberInput.value.wxbot = value)}
-                    ></bk-input>
-                  </bk-popover>
+                    >
+                      <TInput
+                        value={subscriberInput.value.wxbot}
+                        disabled={!formData.value.channels[2].is_enabled}
+                        onChange={value => (subscriberInput.value.wxbot = String(value ?? ''))}
+                        style={{ flex: 1, minWidth: 0 }}
+                        placeholder=''
+                      />
+                    </t-input-adornment>
+                  </TPopup>
                 </div>
                 {errorTips.value.wxbot.isShow && <div class='form-error-tip'>{errorTips.value.wxbot.message}</div>}
               </div>
             )}
-          </bk-form-item>
+          </t-form-item>
 
           {/* 需要自定义校验规则 */}
-          <bk-form-item
+          <t-form-item
             class='no-relative'
-            error-display-type='normal'
             label={t('发送频率')}
-            property='frequency'
-            required
+            name='frequency'
+            required-mark
           >
             <TRadioGroup
               class='frequency-radio-group'
@@ -690,42 +690,43 @@ export default defineComponent({
               ))}
             </TRadioGroup>
             {formData.value.frequency.type === FrequencyType.hourly && (
-              <bk-select
+              <t-select
                 v-slots={{
-                  extension: () => (
+                  panelBottomContent: () => (
                     <div style='padding: 10px 0;'>
-                      <bk-input
+                      <TInput
                         value={customHourInput.value}
-                        max={24}
-                        min={1}
                         placeholder={t('输入自定义小时，按 Enter 确认')}
-                        precision={0}
                         size='small'
                         type='number'
                         onEnter={handleEnterCustomHour}
                         // 只允许输入正整数
-                        oninput={(value: string) => {
-                          customHourInput.value = value.replace(/^(0+)|[^\d]+/g, '');
+                        onChange={(value, context) => {
+                          const rawValue = (context?.e?.target as HTMLInputElement | null)?.value ?? String(value ?? '');
+                          customHourInput.value = rawValue.replace(/^(0+)|[^\d]+/g, '');
                         }}
-                      ></bk-input>
+                      />
                     </div>
                   ),
                 }}
-                ref='frequencyHourRef'
                 style='width: 200px;'
                 value={frequency.value.hour}
                 clearable={false}
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
+                popupVisible={frequencyHourVisible.value}
+                onPopupVisibleChange={(visible: boolean) => { frequencyHourVisible.value = visible; }}
                 onChange={(value: number) => (frequency.value.hour = value)}
               >
                 {hourOption.map(item => {
                   return (
-                    <bk-option
-                      id={item.id}
-                      name={item.name}
+                    <t-option
+                      key={item.id}
+                      value={item.id}
+                      label={item.name}
                     />
                   );
                 })}
-              </bk-select>
+              </t-select>
             )}
 
             {[FrequencyType.monthly, FrequencyType.weekly, FrequencyType.dayly].includes(
@@ -733,7 +734,8 @@ export default defineComponent({
             ) && (
               <div style='display: flex; align-items: center;'>
                 {formData.value.frequency.type === 3 && (
-                  <bk-select
+                  <t-select
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     style='width: 160px; margin-right: 10px; height: 32px;'
                     value={frequency.value.week_list}
                     clearable={false}
@@ -742,16 +744,17 @@ export default defineComponent({
                   >
                     {weekList.map(item => {
                       return (
-                        <bk-option
-                          id={item.id}
-                          name={item.name}
-                        ></bk-option>
+                        <t-option
+                          value={item.id}
+                          label={String(item.name ?? item.id ?? '')}
+                        ></t-option>
                       );
                     })}
-                  </bk-select>
+                  </t-select>
                 )}
                 {formData.value.frequency.type === FrequencyType.monthly && (
-                  <bk-select
+                  <t-select
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     style='width: 160px; margin-right: 10px; height: 32px;'
                     value={frequency.value.day_list}
                     clearable={false}
@@ -762,20 +765,21 @@ export default defineComponent({
                       .fill('')
                       .map((_, index) => {
                         return (
-                          <bk-option
-                            id={index + 1}
-                            name={index + 1 + t('号').toString()}
-                          ></bk-option>
+                          <t-option
+                            value={index + 1}
+                            label={String(index + 1 + t('号').toString() ?? index + 1 ?? '')}
+                          ></t-option>
                         );
                       })}
-                  </bk-select>
+                  </t-select>
                 )}
-                <bk-time-picker
+                <TTimePicker
                   style='width: 130px;'
                   value={frequency.value.run_time}
+                  format='HH:mm:ss'
                   clearable={false}
                   placeholder={t('选择时间范围')}
-                  transfer
+                  onChange={value => (frequency.value.run_time = value)}
                 />
                 {/* 该复选值不需要提交，后续在编辑的时候需要通过 INCLUDES_WEEKEND 和 weekList 去判断即可 */}
                 {formData.value.frequency.type === FrequencyType.dayly && (
@@ -792,55 +796,58 @@ export default defineComponent({
 
             {formData.value.frequency.type === FrequencyType.onlyOnce && (
               <div>
-                <bk-date-picker
+                <TDatePicker
                   style='width: 168px;'
                   value={frequency.value.only_once_run_time}
                   clearable={false}
-                  type='datetime'
-                  onChange={(value: string) => (frequency.value.only_once_run_time = value)}
+                  enableTimePicker
+                  format='YYYY-MM-DD HH:mm:ss'
+                  valueType='YYYY-MM-DD HH:mm:ss'
+                  onChange={value => (frequency.value.only_once_run_time = String(value ?? ''))}
                 />
               </div>
             )}
-          </bk-form-item>
+          </t-form-item>
 
           {formData.value.frequency.type !== FrequencyType.onlyOnce && (
-            <bk-form-item
+            <t-form-item
               class='no-relative'
-              desc={t('有效期内，订阅任务将正常发送；超出有效期，则任务失效，停止发送。')}
-              error-display-type='normal'
+              help={t('有效期内，订阅任务将正常发送；超出有效期，则任务失效，停止发送。')}
               label={t('任务有效期')}
-              property='timerange'
-              required
+              name='timerange'
+              required-mark
             >
-              <bk-date-picker
+              <TDatePicker
                 style='width: 220px;'
                 value={timerange.value.start}
                 clearable={false}
                 placeholder={`${t('如')}: 2019-01-30 12:12:21`}
-                type='datetime'
-                onChange={(value: string) => {
-                  timerange.value.start = value;
+                enableTimePicker
+                format='YYYY-MM-DD HH:mm:ss'
+                valueType='YYYY-MM-DD HH:mm:ss'
+                onChange={value => {
+                  timerange.value.start = String(value ?? '');
                   handleTimeRangeChange([timerange.value.start, timerange.value.end]);
                 }}
-              ></bk-date-picker>
+              />
               <span style='padding:0 6px;color:var(--bk-text-body);font-size:12px'>~</span>
-              <bk-date-picker
-                ref={effectiveEndRef}
+              <TDatePicker
                 style='width: 227px;'
                 class='effective-end'
                 value={timerange.value.end}
                 placeholder={t('永久')}
-                type='datetime'
+                enableTimePicker
+                format='YYYY-MM-DD HH:mm:ss'
+                valueType='YYYY-MM-DD HH:mm:ss'
                 clearable
-                onChange={(value: string) => {
-                  timerange.value.end = value;
+                onChange={value => {
+                  timerange.value.end = String(value ?? '');
                   handleTimeRangeChange([timerange.value.start, timerange.value.end]);
                 }}
-                onOpenChange={handleDatePickerOpen}
-              ></bk-date-picker>
-            </bk-form-item>
+              />
+            </t-form-item>
           )}
-        </bk-form>
+        </t-form>
       </div>
     );
   },

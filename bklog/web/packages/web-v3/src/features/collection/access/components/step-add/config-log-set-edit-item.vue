@@ -65,18 +65,16 @@
       @cancel-edit="handleEdit = false"
     />
     <div class="specify-domain">
-      <template>
-        <match-label-item
-          v-for="labItem in config[selectorType]"
-          :key="labItem.id"
-          :is-label-edit="isLabelEdit"
-          :label-selector="config[selectorType]"
-          :match-item="labItem"
-          :submit-edit="val => handleLabelEdit(labItem.id, val)"
-          show-edit
-          @delete-item="deleteLabItem(labItem.id)"
-        />
-      </template>
+      <match-label-item
+        v-for="labItem in config[selectorType]"
+        :key="labItem.id"
+        :is-label-edit="isLabelEdit"
+        :label-selector="config[selectorType]"
+        :match-item="labItem"
+        :submit-edit="val => handleLabelEdit(labItem.id, val)"
+        show-edit
+        @delete-item="deleteLabItem(labItem.id)"
+      />
     </div>
   </div>
 </template>

@@ -2,15 +2,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Vue from 'vue';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
+import { compileTemplate, parse } from '@vue/compiler-sfc';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 import { isTDesignVueModule, transformTDesignVueSource, tdesignVueCompatVitePlugin, tdesignVueCompatEsbuildPlugin } from '../tools/tdesign-vue-compat.mjs';
 const root = new URL('../', import.meta.url).pathname;
 const { preserveVue3ComponentModel } = loadTypeScript(new URL('../src/platform/compat/vue3-component-model.ts', import.meta.url));
+
+test('migrated templates compile identically with or without Vue 2 template compatibility', () => {
+  const files = [
+    'collection/access/components/step-add/config-log-set-edit-item.vue',
+    'collection/access/components/step-add/match-label-item.vue',
+    'collection/access/components/step-add/monaco-editor.vue',
+    'collection/access/field-table.vue',
+    'index-sets/components/index-set/create/index.vue',
+    'index-sets/log-collection/collection-item/manage-collection/components/container-base.vue',
+    'retrieval/workbench/condition-comp/select-date.vue',
+    'retrieval/workbench/setting-modal/log-cluster.vue',
+  ];
+  for (const featurePath of files) {
+    const filename = `src/features/${featurePath}`;
+    const { descriptor, errors } = parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'), { filename });
+    assert.deepEqual(errors, [], filename);
+    assert.ok(descriptor.template, filename);
+    const compile = MODE => compileTemplate({
+      source: descriptor.template.content,
+      filename,
+      id: 'template-compat',
+      compilerOptions: {
+        isCustomElement: tag => tag === 'bk-user-display-name',
+        compatConfig: { MODE, COMPILER_V_BIND_SYNC: false, COMPILER_V_ON_NATIVE: false },
+      },
+    });
+    const compat = compile(2);
+    const standard = compile(3);
+    assert.deepEqual(compat.errors, [], filename);
+    assert.deepEqual(standard.errors, [], filename);
+    assert.ok(compat.code === standard.code, `${filename} still relies on Vue 2 template compilation`);
+  }
+});
 
 test('TDesign facade preserves component identity, model/render modes, slots and setup exposure', () => {
   const facade = loadTypeScript(new URL('../src/platform/compat/tdesign/native-vue-runtime.ts', import.meta.url), {

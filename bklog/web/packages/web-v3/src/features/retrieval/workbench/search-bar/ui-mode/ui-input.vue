@@ -38,7 +38,7 @@ import { set } from "@/shared/lib/reactivity";
     },
   });
 
-  const emit = defineEmits(['input', 'change', 'height-change', 'popup-change', 'text-to-query', "heightChange", "popupChange", "textToQuery"]);
+  const emit = defineEmits(['update:value', 'change', 'height-change', 'popup-change', 'text-to-query', "heightChange", "popupChange", "textToQuery"]);
   const store = useApplicationStore();
   const { t } = useLocale();
   const inputValueLength = ref(0);
@@ -196,6 +196,7 @@ import { set } from "@/shared/lib/reactivity";
     refWrapper: refUlRoot,
     onHeightChange: handleHeightChange,
     formatModelValueItem,
+    isShortcutBlocked: () => refPopInstance.value?.isBatchInputOpen,
 
     onShowFn: () => {
       setIsDocumentMousedown(true);
@@ -311,7 +312,7 @@ import { set } from "@/shared/lib/reactivity";
   };
 
   const emitChange = value => {
-    emit('input', value);
+    emit('update:value', value);
     emit('change', value);
   };
 
@@ -617,7 +618,7 @@ import { set } from "@/shared/lib/reactivity";
         <template v-if="item.field === '_ip-select_'">
           <span :class="['match-value-text', { 'is-show-tooltip': item.value.length > 20 }]">
             <IPSelector
-              v-model="item.value[0]"
+              v-model:value="item.value[0]"
               :bk-biz-id="bkBizId"
               v-model:is-show="showIpSelector"
               @change="handleIPChange"

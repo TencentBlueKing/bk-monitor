@@ -25,11 +25,14 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableCell, tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { Table as TTable, MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, reactive, computed, onMounted } from 'vue';
@@ -39,7 +42,6 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 import RepositorySlider from './repository-slider.tsx';
 
@@ -204,7 +206,7 @@ export default defineComponent({
         });
       }
       if (operateType === 'delete') {
-        InfoBox({
+        showConfirmation({
           type: 'warning',
           subTitle: t('当前仓库名称为{n}，确认要删除？', { n: row.repository_name }),
           confirmFn: () => requestDeleteRepo(row),
@@ -289,13 +291,12 @@ export default defineComponent({
             {t('新建')}
           </TButton>
           <div class='repository-search fr'>
-            <bk-input
+            <t-input
               data-test-id='storehouseContainer_input_searchTableItem'
               placeholder={t('搜索 仓库名称')}
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
               value={params.keyword}
               clearable
-              onRightIconClick={handleSearch}
               onChange={handleSearchChange}
               onEnter={handleSearch}
             />
@@ -307,11 +308,10 @@ export default defineComponent({
           class='log-repository-table'
           data-test-id='storehouseContainer_section_tableList'
         >
-          <bk-table
+          <ManagementListLoading loading={isTableLoading.value || isPermissionLoading.value}>
+            <TTable
             filterRow={() => null}
             filterValue={filterConditions.value}
-            class='repository-table'
-            loading={isTableLoading.value || isPermissionLoading.value}
             v-slots={{
               empty: () => (
                 <div class='bklog-table-empty-region'>
@@ -325,72 +325,22 @@ export default defineComponent({
               ),
             }}
             data={listFailed.value ? [] : tableDataPaged.value}
-            limit-list={pagination.limitList}
-            pagination={pagination}
-            onFilter-change={handleFilterChange}
-            onPage-change={handlePageChange}
-            onPage-limit-change={handleLimitChange}
-          >
-            <bk-table-column
-              nativeCellSlot={true}
-              width='120'
-              label={t('集群ID')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.cluster_id }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('仓库名称')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.repository_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('ES集群')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.display_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              class-name='filter-column'
-              column-key='type'
-              filter-multiple={false}
-              filters={[{ text: t('全部'), value: '' }, ...repositoryFilters.value]}
-              label={t('类型')}
-              prop='type'
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => repoTypeMap.value[props.row.type] }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              class-name='filter-column'
-              column-key='cluster_source_type'
-              filter-multiple={false}
-              filters={[{ text: t('全部'), value: '' }, ...sourceFilters.value]}
-              label={t('来源')}
-              prop='cluster_source_type'
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.cluster_source_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('创建人')}
-              renderHeader={renderHeader}
-              v-slots={{
+            class={['bklog-legacy-table', 'repository-table']}
+            rowKey={'repository_name'}
+            hover={true}
+            pagination={tablePagination(pagination, pagination.limitList)}
+            disableDataPage={true}
+            columns={[
+              { colKey: 'column-1', title: tableTitle(renderHeader, t('集群ID')), width: '120', cell: tableCell({ default: (props: any) => props.row.cluster_id }) },
+              { colKey: 'column-2', title: tableTitle(renderHeader, t('仓库名称')), cell: tableCell({ default: (props: any) => props.row.repository_name }) },
+              { colKey: 'column-3', title: tableTitle(renderHeader, t('ES集群')), cell: tableCell({ default: (props: any) => props.row.display_name }) },
+              { colKey: 'type', title: tableTitle(renderHeader, t('类型')), className: 'filter-column', filter: tableFilterOptions([{ text: t('全部'), value: '' }, ...repositoryFilters.value], false), cell: tableCell({ default: (props: any) => repoTypeMap.value[props.row.type] }) },
+              { colKey: 'cluster_source_type', title: tableTitle(renderHeader, t('来源')), className: 'filter-column', filter: tableFilterOptions([{ text: t('全部'), value: '' }, ...sourceFilters.value], false), cell: tableCell({ default: (props: any) => props.row.cluster_source_name }) },
+              { colKey: 'column-6', title: tableTitle(renderHeader, t('创建人')), cell: tableCell({
                 default: (props: any) => <bk-user-display-name user-id={props.row.creator}></bk-user-display-name>,
-              }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              width='190'
-              label={t('创建时间')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.create_time }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              width='160'
-              v-slots={{
+              }) },
+              { colKey: 'column-7', title: tableTitle(renderHeader, t('创建时间')), width: '190', cell: tableCell({ default: (props: any) => props.row.create_time }) },
+              { colKey: 'column-8', title: tableTitle(renderHeader, t('操作')), width: '160', cell: tableCell({
                 default: (props: any) => (
                   <div class='repository-table-operate'>
                     <TButton
@@ -404,16 +354,17 @@ export default defineComponent({
                     </TButton>
                   </div>
                 ),
-              }}
-              label={t('操作')}
-              renderHeader={renderHeader}
-            />
-          </bk-table>
+              }) },
+            ]}
+            onPageChange={next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)}
+            onFilterChange={value => (handleFilterChange)(tableFilterValues(value))}
+          />
+          </ManagementListLoading>
         </section>
 
         {/* 新建/编辑归档仓库侧滑 */}
         <RepositorySlider
-          editClusterId={editClusterId.value}
+          editClusterId={editClusterId.value ?? undefined}
           showSlider={showSlider.value}
           onHandleCancelSlider={handleCancelSlider}
           onHandleUpdatedTable={handleUpdatedTable}

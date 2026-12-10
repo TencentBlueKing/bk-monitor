@@ -489,7 +489,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         class="custom-border-right"
       />
       <ClusterSetting
-        v-model="isShowClusterSetting"
+        v-model:value="isShowClusterSetting"
         class="custom-border-right"
       />
       <BarGlobalSetting

@@ -25,6 +25,7 @@
  */
 
 
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Tag as Tag } from 'tdesign-vue-next';
 
@@ -40,7 +41,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { Dialog, Input, Skeleton, Table, Popup as Popover, Drawer as Sideslider, type PrimaryTableCol } from 'tdesign-vue-next';
 import { get } from 'lodash-es';
-import VueDraggable from 'vuedraggable';
+import VueDraggable from 'vuedraggable-vue3';
 
 
 import { deepClone, getFlatObjValues, xssFilter } from '../../../shared/lib/util';
@@ -159,7 +160,7 @@ export default class MaskingField extends tsc<IProps> {
   isMarginRight = false;
 
   /** 标签气泡实例 */
-  tagPopoverInstance: ReturnType<MaskingField['$bkPopover']> | null = null;
+  tagPopoverInstance: ReturnType<typeof createAnchorPopover> | null = null;
 
   /** 是否显示规则更改对话框 */
   isShowRuleChangeDialog = false;
@@ -580,7 +581,7 @@ export default class MaskingField extends tsc<IProps> {
 
   handleHoverTagName(e: MouseEvent, rItem: IRuleItem) {
     if (!this.tagPopoverInstance) {
-      this.tagPopoverInstance = this.$bkPopover(e.target, {
+      this.tagPopoverInstance = createAnchorPopover(e.target, {
         content: `<div class="rule-tag-popover">
                     <div class="tag-value">
                       <span>${this.$t('规则名称')}: </span>
@@ -1438,16 +1439,14 @@ export default class MaskingField extends tsc<IProps> {
                   )}
                   <VueDraggable
                     v-model={item.rules}
-                    animation='150'
-                    handle='.icon-grag-fill'
-                    onEnd={() => this.handleMoveEnd(item, item.rules)}
-                  >
-                    <transition-group>
-                      {item.rules.map((rItem: IRuleItem, rIndex: number) => (
-                        <div key={`${rIndex}-${item}`}>{getRuleItemDom(item, rItem, rIndex)}</div>
-                      ))}
-                    </transition-group>
-                  </VueDraggable>
+                    itemKey={(rule: IRuleItem) => rule.id ?? rule.rule_id}
+                    {...{ animation: 150, handle: '.icon-grag-fill', onEnd: () => this.handleMoveEnd(item, item.rules) }}
+                    v-slots={{
+                      item: ({ element, index }: { element: IRuleItem; index: number }) => (
+                        <div>{getRuleItemDom(item, element, index)}</div>
+                      ),
+                    }}
+                  />
                 </div>
               ) : (
                 <div class='tag-box'>
@@ -1717,11 +1716,12 @@ export default class MaskingField extends tsc<IProps> {
 
         <Dialog
           width='640'
-          extCls='rule-change-dialog'
-          v-model={this.isShowRuleChangeDialog}
-          maskClose={false}
-          showFooter={false}
-          title={this.$t('规则变更确认')}
+          dialogClassName='rule-change-dialog'
+          visible={this.isShowRuleChangeDialog}
+          {...{ 'onUpdate:visible': (visible: boolean) => { this.isShowRuleChangeDialog = visible; } }}
+          closeOnOverlayClick={false}
+          footer={false}
+          header={this.$t('规则变更确认')}
         >
           <div class='rule-change-dialog-container'>
             <span class='rule-text'>
@@ -1791,11 +1791,11 @@ export default class MaskingField extends tsc<IProps> {
 
         <Dialog
           width='640'
-          v-model={this.isShowResetRuleDialog}
-          headerPosition='left'
-          maskClose={false}
-          renderDirective='if'
-          title={this.$t('选择脱敏规则')}
+          visible={this.isShowResetRuleDialog}
+          {...{ 'onUpdate:visible': (visible: boolean) => { this.isShowResetRuleDialog = visible; } }}
+          closeOnOverlayClick={false}
+          destroyOnClose
+          header={this.$t('选择脱敏规则')}
           onConfirm={this.handleResetSelectRule}
         >
           <div>

@@ -38,7 +38,7 @@
               >
               <span class="icon bklog-icon bklog-filled-right-arrow"></span>
             </li>
-            <bk-exception
+            <log-illustrated-exception
               v-if="emptyType"
               scene="part"
               :type="emptyType === 'search-empty' ? 'search-empty' : 'empty'"

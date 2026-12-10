@@ -48,19 +48,22 @@
     >
       <template v-if="tableLoading || tableList.length">
         <management-list-loading :loading="tableLoading">
-          <bk-table
-            class="cluster-table"
+          <t-table
             :data="tableList"
             :max-height="254"
-            @row-click="handleSelectCluster"
+            :class="['bklog-legacy-table', 'cluster-table']"
+            :row-key="'cluster_id'"
+            :hover="true"
+            :columns="[
+              { colKey: 'column-1', title: tableTitle($renderHeader, $t('集群名')), minWidth: '240' },
+              { colKey: 'column-2', title: tableTitle($renderHeader, $t('总量')), minWidth: '100' },
+              { colKey: 'column-3', title: tableTitle($renderHeader, $t('空闲率')), minWidth: '110' },
+              { colKey: 'index_count', title: tableTitle($renderHeader, $t('索引数')) },
+              ...((tableShowType) ? [{ colKey: 'biz_count', title: tableTitle($renderHeader, $t('业务数')) }] : []),
+            ]"
+            @row-click="({ row }) => (handleSelectCluster)(row)"
           >
-            <bk-table-column
-              native-cell-slot
-              :label="$t('集群名')"
-              :render-header="$renderHeader"
-              min-width="240"
-            >
-              <template #default="{ row }">
+            <template #column-1="{ row }">
                 <t-radio :checked="clusterSelect === row.storage_cluster_id">
                   <div
                     v-log-overflow-tips
@@ -70,24 +73,10 @@
                   </div>
                 </t-radio>
               </template>
-            </bk-table-column>
-            <bk-table-column
-              native-cell-slot
-              :label="$t('总量')"
-              :render-header="$renderHeader"
-              min-width="100"
-            >
-              <template #default="{ row }">
+            <template #column-2="{ row }">
                 <span>{{ formatFileSize(row.storage_total) }}</span>
               </template>
-            </bk-table-column>
-            <bk-table-column
-              native-cell-slot
-              :label="$t('空闲率')"
-              :render-header="$renderHeader"
-              min-width="110"
-            >
-              <template #default="{ row }">
+            <template #column-3="{ row }">
                 <div class="percent">
                   <div class="percent-progress">
                     <t-progress
@@ -99,20 +88,7 @@
                   <span>{{ `${100 - row.storage_usage}%` }}</span>
                 </div>
               </template>
-            </bk-table-column>
-            <bk-table-column
-              :label="$t('索引数')"
-              :render-header="$renderHeader"
-              prop="index_count"
-            ></bk-table-column>
-            <bk-table-column
-              v-if="tableShowType"
-              :label="$t('业务数')"
-              :render-header="$renderHeader"
-              prop="biz_count"
-            >
-            </bk-table-column>
-          </bk-table>
+          </t-table>
         </management-list-loading>
         <div
           v-show="!!activeItem && !isDorisMode"
@@ -167,6 +143,8 @@
   </div>
 </template>
 <script>
+import { tableTitle } from '@/shared/ui/table/table-state';
+
   import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { mapState as mapPiniaState } from 'pinia';
 
@@ -267,6 +245,7 @@ import EmptyStatus from '@/shared/ui/empty-status/index';
       this.formatFileSize = formatFileSize;
     },
     methods: {
+    tableTitle,
       handleSelectCluster($row) {
         if (this.throttle || this.storageClusterId === $row.storage_cluster_id) return;
 

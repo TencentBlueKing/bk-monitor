@@ -109,6 +109,7 @@ function taskModule(dialogs, messages) {
       MessagePlugin: (...args) => messages.push(args),
     },
     '@/platform/services': { ServicesInstance: {} },
+    '@/shared/global/overlay/use-overlay-z-index': { allocateOverlayZIndex: () => 2000 },
     'lodash-es': { cloneDeep: (value) => structuredClone(value) },
   });
 }

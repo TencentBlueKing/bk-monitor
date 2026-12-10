@@ -37,14 +37,15 @@
     ></auth-container-page>
     <template v-else-if="showReportDetail">
       <basic-tab
-        :active.sync="activePanel"
+        v-model:active="activePanel"
         type="border-card"
       >
-        <bk-tab-panel
+        <TabPanel
           v-for="panel in panels"
-          v-bind="panel"
           :key="panel.name"
-        ></bk-tab-panel>
+          :value="panel.name"
+          :label="panel.label"
+        />
         <template #setting>
           <div class="go-search">
             <div class="search-text">
@@ -105,6 +106,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 
   import BasicTab from '@/shared/ui/basic-tab/index';
+  import { TabPanel } from 'tdesign-vue-next';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import { useIntroResize } from '@/shared/composables/use-intro-resize';
   import UsageDetails from '@/features/index-sets/components/usage-details/index';
@@ -128,6 +130,7 @@ import { ServicesInstance } from '@/platform/services';
       UsageDetails,
       IntroPanel,
       BasicTab,
+      TabPanel,
       FieldInfo,
     },
     data() {

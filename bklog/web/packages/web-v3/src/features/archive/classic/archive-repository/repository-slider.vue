@@ -29,48 +29,54 @@
     class="repository-slider-container"
     data-test-id="archive_div_addNewStorehouse"
   >
-    <bk-sideslider
-      :before-close="handleCloseSidebar"
-      :is-show="showSlider"
-      :quick-close="true"
-      :title="isEdit ? $t('编辑归档仓库') : $t('新建归档仓库')"
-      :width="676"
-      transfer
-      @animation-end="updateIsShow"
+    <t-drawer
+      :size="typeof (676) === 'number' ? (676) + 'px' : (676)"
+      :drawer-class-name="'bklog-compat-drawer'"
+      :close-on-overlay-click="true"
+      :close-on-esc-keydown="true"
+      :close-btn="true"
+      :footer="false"
+      :attach="'body'"
+      :visible="showSlider"
+      :header="isEdit ? $t('编辑归档仓库') : $t('新建归档仓库')"
+      @close="async () => { if (await (handleCloseSidebar)() === false) return; (updateIsShow)(); }"
     >
-      <template #content>
+      <template #body v-if="showSlider">
         <div
           v-loading="{ loading: sliderLoading, indicator: renderDrawerInlineFormSkeleton }"
           class="repository-slider-content"
         >
-          <bk-form
+          <t-form
+            required-mark-position="right"
             v-if="!sliderLoading"
             ref="validateForm"
             class="king-form"
             :label-width="150"
-            :model="formData"
+            :data="formData"
             :rules="basicRules"
-            form-type="vertical"
+            label-align="top"
           >
             <h3 class="form-title">{{ $t('基础信息') }}</h3>
-            <bk-form-item
-              ext-cls="es-cluster-item"
+            <t-form-item
+              class="es-cluster-item"
               :label="$t('ES集群')"
               :rules="basicRules.cluster_id"
-              property="cluster_id"
-              required
+              name="cluster_id"
+              required-mark
             >
-              <bk-select
-                v-model="formData.cluster_id"
+              <t-select
+                clearable
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                v-model:value="formData.cluster_id"
                 data-test-id="addNewStorehouse_select_selectEsCluster"
-                searchable
+                filterable
                 @change="handleChangeCluster"
               >
-                <bk-option
+                <t-option
                   v-for="option in esClusterList"
-                  :id="option.storage_cluster_id"
+                  :value="option.storage_cluster_id"
                   :key="option.storage_cluster_id"
-                  :name="option.storage_display_name"
+                  :label="String(option.storage_display_name ?? option.storage_cluster_id ?? '')"
                 >
                   <div
                     v-if="!(option.permission && option.permission[authorityMap.MANAGE_ES_SOURCE_AUTH])"
@@ -93,8 +99,8 @@
                   >
                     <span>{{ option.storage_display_name }}</span>
                   </div>
-                </bk-option>
-              </bk-select>
+                </t-option>
+              </t-select>
               <p
                 v-if="esClusterSource"
                 class="es-source"
@@ -102,12 +108,12 @@
                 <span>{{ $t('来源') }}：</span>
                 <span>{{ esClusterSource }}</span>
               </p>
-            </bk-form-item>
+            </t-form-item>
             <h3 class="form-title">{{ $t('配置') }}</h3>
-            <bk-form-item
-              ext-cls="repository-item"
+            <t-form-item
+              class="repository-item"
               :label="$t('类型')"
-              required
+              required-mark
             >
               <div
                 v-for="card in repository"
@@ -122,7 +128,7 @@
                   :src="card.image"
                 />
               </div>
-            </bk-form-item>
+            </t-form-item>
             <t-alert data-v2-display="alert" :theme="'info'">
               <template #message>
                 <div class="repository-alert">
@@ -141,10 +147,10 @@
                 </div>
               </template>
             </t-alert>
-            <bk-form-item
+            <t-form-item
               :label="$t('仓库名称')"
-              property="snapshot_repository_name"
-              required
+              name="snapshot_repository_name"
+              required-mark
             >
               <t-input
                 v-model="formData.snapshot_repository_name"
@@ -152,28 +158,28 @@
                 data-test-id="addNewStorehouse_input_repoName"
               >
               </t-input>
-            </bk-form-item>
+            </t-form-item>
             <!-- HDFS -->
             <div
               v-if="formData.es_config.type === 'hdfs'"
               key="hdfs"
             >
-              <bk-form-item
+              <t-form-item
                 :label="$t('归档目录')"
-                :property="formData.hdfsFormData.path"
+                :name="formData.hdfsFormData.path"
                 :rules="basicRules.path"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.hdfsFormData.path"
                   data-test-id="addNewStorehouse_input_archiveCatalog"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item
+              </t-form-item>
+              <t-form-item
                 :label="$t('HDFS地址')"
-                :property="formData.hdfsFormData.uri"
+                :name="formData.hdfsFormData.uri"
                 :rules="basicRules.uri"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.hdfsFormData.uri"
@@ -183,12 +189,12 @@
                   <div class="group-text">hdfs://</div>
                 </template> -->
                 </t-input>
-              </bk-form-item>
-              <bk-form-item
-                :property="formData.hdfsFormData.security.principal"
+              </t-form-item>
+              <t-form-item
+                :name="formData.hdfsFormData.security.principal"
                 :rules="basicRules.principal"
                 label="Principal"
-                required
+                required-mark
               >
                 <div class="principal-item">
                   <t-switch
@@ -202,97 +208,97 @@
                     data-test-id="addNewStorehouse_input_principal"
                   ></t-input>
                 </div>
-              </bk-form-item>
+              </t-form-item>
             </div>
             <!-- FS -->
             <div
               v-if="formData.es_config.type === 'fs'"
               key="fs"
             >
-              <bk-form-item
+              <t-form-item
                 :label="$t('归档目录')"
-                :property="formData.fsFormData.location"
+                :name="formData.fsFormData.location"
                 :rules="basicRules.location"
                 data-test-id="addNewStorehouse_input_archiveCatalog"
-                required
+                required-mark
               >
                 <t-input v-model="formData.fsFormData.location"></t-input>
-              </bk-form-item>
+              </t-form-item>
             </div>
             <!-- COS -->
             <div
               v-if="formData.es_config.type === 'cos'"
               key="cos"
             >
-              <bk-form-item
+              <t-form-item
                 :label="$t('归档目录')"
-                :property="formData.cosFormData.base_path"
+                :name="formData.cosFormData.base_path"
                 :rules="basicRules.base_path"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.cosFormData.base_path"
                   data-test-id="addNewStorehouse_input_archiveCatalog"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item
+              </t-form-item>
+              <t-form-item
                 :label="$t('区域')"
-                :property="formData.cosFormData.region"
+                :name="formData.cosFormData.region"
                 :rules="basicRules.region"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.cosFormData.region"
                   data-test-id="addNewStorehouse_input_region"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item
-                :property="formData.cosFormData.access_key_id"
+              </t-form-item>
+              <t-form-item
+                :name="formData.cosFormData.access_key_id"
                 :rules="basicRules.access_key_id"
                 label="Secretld"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.cosFormData.access_key_id"
                   data-test-id="addNewStorehouse_input_Secretld"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item
-                :property="formData.cosFormData.access_key_secret"
+              </t-form-item>
+              <t-form-item
+                :name="formData.cosFormData.access_key_secret"
                 :rules="basicRules.access_key_secret"
                 label="SecretKey"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.cosFormData.access_key_secret"
                   data-test-id="addNewStorehouse_input_SecretKey"
                   type="password"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item
-                :property="formData.cosFormData.app_id"
+              </t-form-item>
+              <t-form-item
+                :name="formData.cosFormData.app_id"
                 :rules="basicRules.app_id"
                 label="APPID"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.cosFormData.app_id"
                   data-test-id="addNewStorehouse_input_APPID"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item
+              </t-form-item>
+              <t-form-item
                 :label="$t('Bucket名字')"
-                :property="formData.cosFormData.bucket"
+                :name="formData.cosFormData.bucket"
                 :rules="basicRules.bucket"
-                required
+                required-mark
               >
                 <t-input
                   v-model="formData.cosFormData.bucket"
                   data-test-id="addNewStorehouse_input_BucketName"
                 ></t-input>
-              </bk-form-item>
+              </t-form-item>
             </div>
-            <bk-form-item style="margin-top: 40px">
+            <t-form-item :required-mark="false" style="margin-top: 40px">
               <t-button
                 class="king-button mr10"
                 :loading="confirmLoading"
@@ -307,16 +313,17 @@
                 @click="handleCancel"
                 >{{ $t('取消') }}</t-button
               >
-            </bk-form-item>
-          </bk-form>
+            </t-form-item>
+          </t-form>
         </div>
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </div>
 </template>
 
 <script>
-import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { mapState as mapPiniaState } from 'pinia';
 
 
@@ -506,13 +513,13 @@ import { ServicesInstance } from '@/platform/services';
       },
       changeRepository(card) {
         if (this.formData.es_config.type !== card.id) {
-          this.$refs.validateForm.clearError();
+          this.$refs.validateForm.clearValidate();
           this.formData.es_config.type = card.id;
         }
       },
       async handleConfirm() {
         try {
-          await this.$refs.validateForm.validate();
+          await assertValidForm(this.$refs.validateForm);
           const url = ServicesInstance.archive.createRepository;
           const {
             cluster_id,

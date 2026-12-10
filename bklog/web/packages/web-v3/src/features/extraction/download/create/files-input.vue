@@ -25,14 +25,14 @@
 -->
 
 <template>
-  <bk-popover
-    ref="selectDropdown"
+  <TPopup
+    v-model:visible="dropdownVisible"
     class="bk-select-dropdown"
-    :distance="16"
-    :offset="-1"
-    animation="slide-toggle"
-    placement="bottom-start"
-    theme="light bk-select-dropdown"
+    attach="body"
+    placement="bottom-left"
+    overlay-class-name="bk-select-dropdown"
+    :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [-1, 16] } }] }"
+    show-arrow
     trigger="click"
   >
     <slot name="trigger">
@@ -88,16 +88,15 @@
         </div>
       </div>
     </template>
-  </bk-popover>
+  </TPopup>
 </template>
 
 <script>
-  export default {
-  emits: ["change","update:select"],
+  import { Popup as TPopup } from 'tdesign-vue-next';
 
-    model: {
-      event: 'change',
-    },
+  export default {
+    emits: ['update:value', 'update:select'],
+    components: { TPopup },
     props: {
       value: {
         type: String,
@@ -111,6 +110,7 @@
     data() {
       return {
         isError: false,
+        dropdownVisible: false,
         showValue: '',
         searchValue: '',
       };
@@ -130,18 +130,14 @@
     },
     methods: {
       handleChange(val) {
-        if (this.validate(val)) {
-          this.$emit('change', val);
-        } else {
-          this.$emit('change', '');
-        }
+        this.$emit('update:value', this.validate(val) ? val : '');
       },
       handleSelectOption(val) {
         this.validate(val);
         this.showValue = val;
-        this.$emit('change', val);
+        this.$emit('update:value', val);
         this.$emit('update:select', val);
-        this.$refs.selectDropdown.hideHandler();
+        this.dropdownVisible = false;
       },
       validate(val) {
         let isAvailable = false;

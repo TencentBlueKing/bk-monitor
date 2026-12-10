@@ -447,7 +447,7 @@ export default defineComponent({
       }
     };
     return () => (
-      <bk-dialog
+      <t-dialog
         v-slots={{
           footer: () => (
             <div>
@@ -464,15 +464,15 @@ export default defineComponent({
             </div>
           ),
         }}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        dialogClassName={'es-select-dialog'}
+        confirmBtn={t('添加')}
         width={680}
-        ext-cls='es-select-dialog'
-        header-position={'left'}
-        mask-close={false}
-        ok-text={t('添加')}
-        theme='primary'
-        title={t('新增索引')}
-        value={props.isShowDialog}
-        onCancel={handleCancel}
+        attach={'body'}
+        visible={props.isShowDialog}
+        header={t('新增索引')}
+        onClose={() => { (handleCancel)(); }}
       >
         <TForm
           labelWidth={80}
@@ -489,11 +489,11 @@ export default defineComponent({
             name='resultTableId'
             requiredMark
           >
-            <bk-input
+            <t-input
               class='input-box'
               placeholder='log_search_*'
               value={formData.value.resultTableId}
-              onInput={(val: string) => {
+              onChange={(val: string) => {
                 formData.value.resultTableId = val;
               }}
             />
@@ -537,22 +537,23 @@ export default defineComponent({
             name='time_field'
             requiredMark
           >
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               clearable={false}
               loading={basicLoading.value}
               value={formData.value.time_field}
-              searchable
+              filterable
               disabled={timeFields.value.length === 0}
-              onSelected={handleSelectedTimeField}
+              onChange={handleSelectedTimeField}
             >
               {(timeFields.value || []).map(item => (
-                <bk-option
-                  id={item.field_name}
+                <t-option
+                  value={item.field_name}
                   key={item.field_name}
-                  name={item.field_name}
+                  label={String(item.field_name ?? item.field_name ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
           </TFormItem>
           {formData.value.time_field_type === 'long' && (
             <TFormItem
@@ -560,26 +561,27 @@ export default defineComponent({
               name='time_field_unit'
               requiredMark
             >
-              <bk-select
+              <t-select
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                 clearable={false}
                 value={formData.value.time_field_unit}
-                searchable
-                onSelected={(val: TimeFieldUnit) => {
+                filterable
+                onChange={(val: TimeFieldUnit) => {
                   formData.value.time_field_unit = val;
                 }}
               >
                 {timeUnits.map(item => (
-                  <bk-option
-                    id={item.id}
+                  <t-option
+                    value={item.id}
                     key={item.id}
-                    name={item.name}
+                    label={String(item.name ?? item.id ?? '')}
                   />
                 ))}
-              </bk-select>
+              </t-select>
             </TFormItem>
           )}
         </TForm>
-      </bk-dialog>
+      </t-dialog>
     );
   },
 });

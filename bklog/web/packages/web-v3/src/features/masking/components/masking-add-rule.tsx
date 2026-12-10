@@ -38,7 +38,7 @@ import { renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
 import TextHighlight from '@/shared/ui/text-highlight';
 import SourceTranslation from '@/platform/i18n/translation';
 
-import { Component, Model, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
+import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { Drawer as Sideslider, Form, FormItem, Input, Tooltip, Textarea, InputNumber, type FormInstanceFunctions, type FormRules, Collapse, CollapsePanel as CollapseItem, Table, Dialog, TagInput } from 'tdesign-vue-next';
@@ -48,7 +48,7 @@ import './masking-confirm-dialog.scss';
 import { allocateOverlayZIndex, Z_INDEX_LAYERS } from '@/shared/global/overlay';
 
 interface IProps {
-  value: boolean;
+  modelValue?: boolean;
   isEdit: boolean;
   ruleID: number | string;
 
@@ -58,7 +58,7 @@ interface IProps {
   "addRuleFieldValue"?: IAddRuleFieldValue;
   "editAccessValue"?: IEditAccessValue;
   "onSubmitRule"?: (value: null) => void;
-  "onChange"?: (value: boolean) => void;
+  'onUpdate:modelValue'?: (value: boolean) => void;
 }
 
 interface IEditAccessValue {
@@ -71,9 +71,9 @@ interface IAddRuleFieldValue {
   fieldLog: string;
 }
 
-@Component
+@Component({ emits: ['update:modelValue'] })
 export default class MaskingAddRule extends tsc<IProps> {
-  @Model('change', { type: Boolean, default: false }) value!: IProps['value'];
+  @Prop({ type: Boolean, default: false }) modelValue!: boolean;
   @Prop({ type: Boolean, default: false }) isEdit!: boolean;
   @Prop({ type: Boolean, default: true }) isPublicRule!: boolean;
   @Prop({ type: Array, default: () => [] }) tableStrList!: string[];
@@ -107,7 +107,7 @@ export default class MaskingAddRule extends tsc<IProps> {
   drawerZIndex: number = Z_INDEX_LAYERS.DRAWER;
   confirmDialogZIndex: number = Z_INDEX_LAYERS.DIALOG;
 
-  @Watch('value', { immediate: true })
+  @Watch('modelValue', { immediate: true })
   updateDrawerLayer(visible: boolean) {
     if (visible) this.drawerZIndex = allocateOverlayZIndex('DRAWER');
   }
@@ -233,7 +233,7 @@ export default class MaskingAddRule extends tsc<IProps> {
     return this.submitVal;
   }
 
-  @Emit('change')
+  @Emit('update:modelValue')
   hiddenSlider() {
     this.formData = structuredClone(toRaw(this.baseFromData));
     this.emitSubmitRule();
@@ -585,7 +585,6 @@ export default class MaskingAddRule extends tsc<IProps> {
                         popperOptions={{ strategy: 'fixed' }}
                         overlayClassName='masking-operator-tooltip'
                         overlayInnerStyle={{ maxWidth: '320px', whiteSpace: 'normal' }}
-                        zIndex={this.drawerZIndex + 1}
                         content={`${this.$t('支持引用正则表达式中的命名分组。如正则表达式为 ')}(?P<phone>\\w{6,16})${this.$t('，可通过 ${phone} 进行引用')}`}
                       >
                         <span class='regex-item-tips'><i class='bklog-icon bklog-info-fill' /></span>
@@ -747,7 +746,7 @@ export default class MaskingAddRule extends tsc<IProps> {
         drawerClassName='masking-rule-drawer'
         size='640px'
         attach='body'
-        visible={this.value}
+        visible={this.modelValue}
         zIndex={this.drawerZIndex}
         header={() => (
           <div class='masking-rule-drawer-header'>

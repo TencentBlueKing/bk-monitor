@@ -40,6 +40,7 @@
 
 <script>
   import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { mapState as mapPiniaState } from 'pinia';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 
@@ -63,7 +64,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 
     beforeRouteLeave(to, from, next) {
       if (!this.isSubmit && !this.showRouterLeaveTip) {
-        this.$bkInfo({
+        showConfirmation({
           title: this.$t('是否放弃本次操作？'),
           confirmFn: () => {
             next();

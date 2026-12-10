@@ -124,16 +124,15 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-dialog
-        width='800'
-        auto-close={false}
-        header-position='left'
-        mask-close={false}
-        show-footer={false}
-        theme='primary'
-        title={t('预览')}
-        value={props.isShowDialog}
-        onCancel={handelCancelDialog}
+      <t-dialog
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        width={'800'}
+        footer={false}
+        attach={'body'}
+        visible={props.isShowDialog}
+        header={t('预览')}
+        onClose={() => { (handelCancelDialog)(); }}
       >
         {/* 主内容区域，带加载状态 */}
         <div
@@ -186,7 +185,7 @@ export default defineComponent({
             </EmptyStatus>
           )}
         </div>
-      </bk-dialog>
+      </t-dialog>
     );
   },
 });

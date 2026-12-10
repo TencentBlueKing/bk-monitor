@@ -41,56 +41,60 @@
         {{ $t('新建采集项') }}
       </t-button>
       <div class="collect-search fr">
-        <bk-input
+        <t-input
           v-model="searchKeyword"
           data-test-id="logCollectionBox_input_searchCollectionItems"
           :placeholder="$t('搜索名称、存储索引名')"
           :clearable="true"
-          :right-icon="'bk-icon icon-search'"
           @change="handleSearchChange"
           @enter="search"
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
     </section>
     <section class="collect-list">
-      <bk-table
+      <management-list-loading :loading="isTableLoading">
+        <t-table
         ref="collectTable"
-        :loading="isTableLoading"
-        class="collect-table"
         :data="collectShowList"
-        :empty-text="$t('暂无内容')"
-        :limit-list="pagination.limitList"
-        :pagination="pagination"
-        :row-class-name="handleRowClassName"
-        :size="size"
         data-test-id="logCollectionBox_table_logCollectionTable"
-        @filter-change="handleFilterChange"
-        @page-change="handleCollectPageChange"
-        @page-limit-change="handleCollectLimitChange"
-        @row-mouse-enter="handleRowMouseEnter"
-        @row-mouse-leave="handleRowMouseLeave"
+        :class="['bklog-legacy-table', 'collect-table']"
+        :row-key="'collector_config_id'"
+        :size="size === 'mini' ? 'small' : size"
+        :hover="true"
+        :pagination="tablePagination(pagination, pagination.limitList)"
+        :disable-data-page="true"
+        :row-class-name="handleRowClassName"
+        :columns="[
+          ...((checkcFields('bk_data_id')) ? [{ colKey: 'column-1', title: tableTitle($renderHeader, $t('数据ID')), minWidth: '60' }] : []),
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('名称')), minWidth: '90' },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('日用量/总用量')), minWidth: '80' },
+          ...((checkcFields('table_id')) ? [{ colKey: 'column-4', title: tableTitle($renderHeader, $t('存储名')), minWidth: '80' }] : []),
+          ...((checkcFields('storage_display_name')) ? [{ colKey: 'storage_display_name', title: tableTitle($renderHeader, $t('存储集群')), minWidth: '70', className: 'filter-column', filter: tableFilterOptions(checkcFields('storage_display_name') ? filterStorageLabelList : [], false) }] : []),
+          ...((checkcFields('collector_scenario_name')) ? [{ colKey: 'collector_scenario_id', title: tableTitle($renderHeader, $t('日志类型')), minWidth: '50', className: 'filter-column', filter: tableFilterOptions(checkcFields('collector_scenario_name') ? scenarioFilters : [], false) }] : []),
+          ...((checkcFields('category_name')) ? [{ colKey: 'category_id', title: tableTitle($renderHeader, $t('数据类型')), minWidth: '50', className: 'filter-column', filter: tableFilterOptions(checkcFields('category_name') ? categoryFilters : [], false) }] : []),
+          ...((checkcFields('retention')) ? [{ colKey: 'column-8', title: tableTitle($renderHeader, $t('过期时间')), minWidth: '50' }] : []),
+          ...((checkcFields('label')) ? [{ colKey: 'tags', title: tableTitle(renderTagsHeader, $t('标签')), width: '200', minWidth: '200', className: 'filter-column' }] : []),
+          ...((checkcFields('es_host_state')) ? [{ colKey: 'status', title: tableTitle($renderHeader, $t('采集状态')), minWidth: '55', className: 'td-status filter-column', filter: tableFilterOptions(checkcFields('es_host_state') ? statusEnum : [], false) }] : []),
+          ...((checkcFields('updated_by')) ? [{ colKey: 'column-11', title: tableTitle($renderHeader, $t('更新人')), minWidth: '55' }] : []),
+          ...((checkcFields('updated_at')) ? [{ colKey: 'column-12', title: tableTitle($renderHeader, $t('更新时间')), width: '190' }] : []),
+          { colKey: 'column-13', title: tableTitle($renderHeader, $t('操作')), width: '160', className: 'operate-column' },
+          { colKey: 'table-settings', title: 'table-settings', width: 42, fixed: 'right', className: 'bklog-table-setting-column', cell: () => '' },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handleCollectPageChange, handleCollectLimitChange)"
+        @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
+        @row-mouseenter="handleRowMouseEnter"
+        @row-mouseleave="handleRowMouseLeave"
       >
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('bk_data_id')"
-          :label="$t('数据ID')"
-          :render-header="$renderHeader"
-          min-width="60"
-        >
-          <template #default="props">
+        <template #column-1="props" v-if="(checkcFields('bk_data_id'))">
             <span>
               {{ props.row.bk_data_id || '--' }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('名称')"
-          :render-header="$renderHeader"
-          min-width="90"
-        >
-          <template #default="props">
+        <template #column-2="props">
             <span
               v-cursor="{ active: !(props.row.permission && props.row.permission[authorityMap.VIEW_COLLECTION_AUTH]) }"
               class="text-active"
@@ -111,111 +115,37 @@
               {{ $t('未完成') }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('日用量/总用量')"
-          :render-header="$renderHeader"
-          min-width="80"
-          sortable
-        >
-          <template #default="props">
+        <template #column-3="props">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               {{ props.row.table_id ? formatUsage(props.row.daily_usage, props.row.total_usage) : '--' }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('table_id')"
-          :label="$t('存储名')"
-          :render-header="$renderHeader"
-          min-width="80"
-        >
-          <template #default="props">
+        <template #column-4="props" v-if="(checkcFields('table_id'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               {{ props.row.table_id ? props.row.table_id_prefix + props.row.table_id : '--' }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('storage_display_name')"
-          :label="$t('存储集群')"
-          :render-header="$renderHeader"
-          :filters="checkcFields('storage_display_name') ? filterStorageLabelList : []"
-          :filter-multiple="false"
-          class-name="filter-column"
-          column-key="storage_display_name"
-          prop="storage_display_name"
-          min-width="70"
-        >
-          <template #default="props">
+        <template #storage_display_name="props" v-if="(checkcFields('storage_display_name'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               {{ props.row.storage_display_name || '--' }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('collector_scenario_name')"
-          :filter-multiple="false"
-          :filters="checkcFields('collector_scenario_name') ? scenarioFilters : []"
-          :label="$t('日志类型')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="collector_scenario_id"
-          min-width="50"
-          prop="collector_scenario_id"
-        >
-          <template #default="props">
+        <template #collector_scenario_id="props" v-if="(checkcFields('collector_scenario_name'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               {{ props.row.collector_scenario_name }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('category_name')"
-          :filter-multiple="false"
-          :filters="checkcFields('category_name') ? categoryFilters : []"
-          :label="$t('数据类型')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="category_id"
-          min-width="50"
-          prop="category_id"
-        >
-          <template #default="props">
+        <template #category_id="props" v-if="(checkcFields('category_name'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               {{ props.row.category_name }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('retention')"
-          :label="$t('过期时间')"
-          :render-header="$renderHeader"
-          min-width="50"
-        >
-          <template #default="props">
+        <template #column-8="props" v-if="(checkcFields('retention'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               {{ props.row.retention ? `${props.row.retention} ${$t('天')}` : '--' }}
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('label')"
-          width="200"
-          :label="$t('标签')"
-          :render-header="renderTagsHeader"
-          class-name="filter-column"
-          prop="tags"
-          min-width="200"
-        >
-          <template #default="props">
+        <template #tags="props" v-if="(checkcFields('label'))">
             <index-set-label-select
               v-model:label="props.row.tags"
               :row-data="props.row"
@@ -223,24 +153,14 @@
               @refresh-label-list="initLabelSelectList"
             />
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('es_host_state')"
-          :filters="checkcFields('es_host_state') ? statusEnum : []"
-          :filter-multiple="false"
-          :class-name="'td-status filter-column'"
-          :label="$t('采集状态')"
-          :render-header="$renderHeader"
-          prop="status"
-          column-key="status"
-          min-width="55"
-        >
-          <template #default="props">
-            <bk-popover
-              v-if="needGuide && props.$index === 0"
-              :always="true"
+        <template #status="props" v-if="(checkcFields('es_host_state'))">
+            <TPopup
+              v-if="needGuide && props.rowIndex === 0"
+              :visible="true"
+              attach="body"
               placement="bottom"
+              show-arrow
+              :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
             >
               <div @click.stop="operateHandler(props.row, 'status')">
                 <span
@@ -283,7 +203,7 @@
                   <span style="color: #d2d5dd"> {{ $t('点击查看') }} </span>{{ $t('采集状态') }}
                 </div>
               </template>
-            </bk-popover>
+            </TPopup>
             <div
               v-else
               v-cursor="{
@@ -329,39 +249,15 @@
               </span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('updated_by')"
-          :label="$t('更新人')"
-          :render-header="$renderHeader"
-          min-width="55"
-        >
-          <template #default="props">
+        <template #column-11="props" v-if="(checkcFields('updated_by'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">
               <bk-user-display-name :user-id="props.row.updated_by"></bk-user-display-name>
             </span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('updated_at')"
-          width="190"
-          :label="$t('更新时间')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-12="props" v-if="(checkcFields('updated_at'))">
             <span :class="{ 'text-disabled': props.row.status === 'stop' }">{{ props.row.updated_at }}</span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="160"
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-          class-name="operate-column"
-        >
-          <template #default="props">
+        <template #column-13="props">
             <div class="collect-table-operate">
               <!-- 检索 -->
               <!-- 启用状态下 且存在 index_set_id 才能检索 -->
@@ -427,17 +323,15 @@
                 </t-button>
               </span>
 
-              <bk-popover
-                class="dot-menu"
-                :arrow="false"
-                :distance="0"
-                offset="15"
-                placement="bottom-start"
-                theme="dot-menu light"
+              <TPopup
+                attach="body"
+                placement="bottom-left"
+                :overlay-inner-style="{ padding: 0 }"
+                :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [15, 0] } }] }"
               >
                 <i
                   style="margin-left: 5px; font-size: 14px; font-weight: bold"
-                  class="bk-icon icon-more"
+                  class="bk-icon icon-more dot-menu"
                 >
                 </i>
                 <template #content>
@@ -576,20 +470,17 @@
                     </li>
                   </ul>
                 </template>
-              </bk-popover>
+              </TPopup>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column type="setting">
-          <bk-table-setting-content
+        <template #table-settings><bk-table-setting-content
             v-en-style="'width: 500px'"
             :fields="columnSetting.fields"
             :selected="columnSetting.selectedFields"
             :size="columnSetting.size"
             @setting-change="handleSettingChange"
           >
-          </bk-table-setting-content>
-        </bk-table-column>
+          </bk-table-setting-content></template>
         <template #empty>
           <div class="bklog-table-empty-region">
             <empty-status
@@ -599,12 +490,12 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
     <collection-report-view
-      v-model="reportDetailShow"
+      v-model:value="reportDetailShow"
       :check-record-id="checkRecordId"
-      @close-report="() => (reportDetailShow = false)"
     />
     <issuedSlider
       ref="issuedSliderRef"
@@ -618,6 +509,12 @@
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { mapState as mapPiniaState } from 'pinia';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
@@ -650,6 +547,8 @@ import { ServicesInstance } from '@/platform/services';
     },
     name: 'CollectionItem',
     components: {
+    ManagementListLoading,
+      TPopup,
       CollectionReportView,
       EmptyStatus,
       IndexSetLabelSelect,
@@ -908,6 +807,11 @@ import { ServicesInstance } from '@/platform/services';
       this.stopStatusPolling();
     },
     methods: {
+    tableTitle,
+    tableFilterOptions,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
       async stopCollectHandler(row) {
         if (this.getOperatorCanClick(row, 'stop')) {
           useCollectionStore().setCurCollect(row);
@@ -961,7 +865,7 @@ import { ServicesInstance } from '@/platform/services';
         if (operateType === 'delete') {
           if (!this.collectProject) return;
           if (!row.is_active && row.status !== 'running') {
-            this.$bkInfo({
+            showConfirmation({
               type: 'warning',
               subTitle: this.$t('当前采集项名称为{n}，确认要删除？', { n: row.collector_config_name }),
               confirmFn: () => {
@@ -1234,10 +1138,10 @@ import { ServicesInstance } from '@/platform/services';
 
         return '';
       },
-      handleRowMouseEnter(_index, e, row) {
+      handleRowMouseEnter({ e, row }) {
         if (row.itsm_ticket_status === 'applying') {
           if (!this.itsmApplyingPopoverInstance) {
-            this.itsmApplyingPopoverInstance = this.$bkPopover(e.target, {
+            this.itsmApplyingPopoverInstance = createAnchorPopover(e.currentTarget, {
               content: this.$t('容量审核中，请等待'),
               placement: 'top',
               arrow: true,
@@ -1444,16 +1348,6 @@ import { ServicesInstance } from '@/platform/services';
   .dot-menu {
     display: inline-block;
     vertical-align: middle;
-  }
-
-  .dot-menu-theme {
-    /* stylelint-disable-next-line declaration-no-important */
-    padding: 0 !important;
-
-    &::before {
-      /* stylelint-disable-next-line declaration-no-important */
-      background: var(--bklog-surface) !important;
-    }
   }
 
   .collection-operation-list {

@@ -25,6 +25,8 @@
  */
 
 
+import { Table as TTable } from 'tdesign-vue-next';
+import { tableCell, tableFilterOptions } from '@/shared/ui/table/table-state';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { computed, defineComponent, type PropType } from 'vue';
 
@@ -175,24 +177,14 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-table
-        class='clean-template-collector-table'
+      <TTable
         data={tableData.value}
-        outer-border={true}
-      >
-        <bk-table-column
-          label={t('采集项 ID')}
-          min-width='100'
-          prop='collector_config_id'
-          resizable={false}
-          sortable
-        />
-        <bk-table-column
-          nativeCellSlot={true}
-          label={t('采集项名称')}
-          min-width='160'
-          resizable={false}
-          v-slots={{
+        class={['bklog-legacy-table', 'clean-template-collector-table']}
+        rowKey={'collector_config_id'}
+        hover={true}
+        columns={[
+          { colKey: 'collector_config_id', title: t('采集项 ID'), minWidth: '100' },
+          { colKey: 'column-2', title: t('采集项名称'), minWidth: '160', cell: tableCell({
             default: ({ row }: { row: CleanTemplateCollectorTableRow }) => (
               <span
                 class='collector-name'
@@ -207,29 +199,11 @@ export default defineComponent({
                 <i class='bklog-icon bklog-jump jump-icon' />
               </span>
             ),
-          }}
-        />
-        <bk-table-column
-          nativeCellSlot={true}
-          column-key='related_index_set_list'
-          filter-method={filterRelatedIndexSet}
-          filter-multiple={false}
-          filters={relatedIndexSetFilters.value}
-          label={t('关联索引集')}
-          min-width='160'
-          prop='related_index_set_list'
-          resizable={false}
-          v-slots={{
+          }) },
+          { colKey: 'related_index_set_list', title: t('关联索引集'), minWidth: '160', filter: tableFilterOptions(relatedIndexSetFilters.value, false), cell: tableCell({
             default: ({ row }: { row: CleanTemplateCollectorTableRow }) => renderRelatedIndexSets(row),
-          }}
-        />
-        {props.showSyncResult ? (
-          <bk-table-column
-            nativeCellSlot={true}
-            label={t('同步情况')}
-            min-width='150'
-            resizable={false}
-            v-slots={{
+          }) },
+          ...(props.showSyncResult ? [{ colKey: 'column-4', title: t('同步情况'), minWidth: '150', cell: tableCell({
               default: ({ row }: { row: CleanTemplateCollectorTableRow }) => (
                 <span
                   class={[
@@ -245,20 +219,11 @@ export default defineComponent({
                   </span>
                 </span>
               ),
-            }}
-          />
-        ) : (
-          <bk-table-column
-            nativeCellSlot={true}
-            label={t('所属项目')}
-            min-width='150'
-            resizable={false}
-            v-slots={{
+            }) }] : [{ colKey: 'column-4', title: t('所属项目'), minWidth: '150', cell: tableCell({
               default: () => <span>{currentBizName.value}</span>,
-            }}
-          />
-        )}
-      </bk-table>
+            }) }]),
+        ]}
+      />
     );
   },
 });

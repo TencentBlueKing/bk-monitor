@@ -309,11 +309,11 @@ export default defineComponent({
         data-test-id='addNewExtractAuthManage_div_addNewExtractBox'
       >
         <div class='directory-manage'>
-          <bk-form
+          <t-form required-mark-position='right'
             class='bklog-form--drawer-stack extract-config-form'
-            form-type='vertical'
+            label-align='top'
           >
-            <bk-form-item
+            <t-form-item required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('名称')),
               }}
@@ -326,9 +326,9 @@ export default defineComponent({
                   isValidatedComputed();
                 }}
               />
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item
+            <t-form-item required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('用户列表')),
               }}
@@ -346,9 +346,9 @@ export default defineComponent({
                   ? t('多个QQ号粘贴请使用英文分号 " ; " 分隔 ，手动输入QQ号请键入 Enter 保存')
                   : t('多个用户名粘贴请使用英文分号 " ; " 分隔 ，手动输入用户名请键入 Enter 保存')}
               </p>
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item
+            <t-form-item required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('授权目录')),
               }}
@@ -364,9 +364,9 @@ export default defineComponent({
                   t('目录以 / 结尾，windows 服务器以 /cygdrive/ 开头'),
                 ),
               )}
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item
+            <t-form-item required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('文件后缀')),
               }}
@@ -382,9 +382,9 @@ export default defineComponent({
                   t('请输入不带点号(.)的后缀名，匹配任意文件可填写星号(*)'),
                 ),
               )}
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item
+            <t-form-item required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('授权目标')),
               }}
@@ -413,9 +413,9 @@ export default defineComponent({
                 onHandleConfirm={handleConfirmSelect}
                 onHandleValueChange={handleValueChange}
               />
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item
+            <t-form-item required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('执行人')),
               }}
@@ -436,8 +436,8 @@ export default defineComponent({
               <p class='extract-form-help'>
                 {t('全局设置，下载过程中需使用job传输，将以执行人身份进行，请确保执行人拥有业务权限')}
               </p>
-            </bk-form-item>
-          </bk-form>
+            </t-form-item>
+          </t-form>
         </div>
 
         <div class='button-container'>

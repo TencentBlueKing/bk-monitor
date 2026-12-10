@@ -25,43 +25,27 @@
 -->
 
 <template>
-  <bk-date-picker
-    class="king-date-picker"
+  <DateRangePicker
+    :class="['king-date-picker', { 'has-shortcut': shortText }]"
     :clearable="false"
-    :open="showDatePicker"
-    :shortcuts="shortcuts"
+    :label="shortText"
+    :presets="presets"
     :value="timeValue"
-    format="yyyy-MM-dd HH:mm:ss"
-    type="datetimerange"
-    shortcut-close
-    use-shortcut-text
+    enable-time-picker
+    format="YYYY-MM-DD HH:mm:ss"
+    value-type="YYYY-MM-DD HH:mm:ss"
+    presets-placement="left"
     @change="handleDateChange"
-    @open-change="handleOpenChange"
-    @shortcut-change="handleShortcutChange"
-  >
-    <template #trigger>
-      <div
-        v-if="timeRange !== 'custom'"
-        class="king-date-trigger"
-        @click.stop="togglePicker"
-      >
-        <div
-          class="bk-date-picker-editor"
-          :class="{ 'is-focus': showDatePicker }"
-        >
-          {{ shortTextEnum[timeRange] }}
-        </div>
-        <div class="icon-wrapper">
-          <span class="bklog-icon bklog-date-picker"></span>
-        </div>
-      </div>
-    </template>
-  </bk-date-picker>
+    @preset-click="handlePresetClick"
+  />
 </template>
 
 <script>
+  import { DateRangePicker } from 'tdesign-vue-next';
+
   export default {
   emits: ["update:time-value","update:timeValue","update:time-range","update:timeRange"],
+    components: { DateRangePicker },
 
     props: {
       timeRange: {
@@ -78,7 +62,6 @@
       const oneWeek = oneDay * 7;
       const oneMonth = oneDay * 30;
       return {
-        showDatePicker: false,
         shortcuts: [
           {
             text: this.$t('近一天'),
@@ -128,26 +111,21 @@
         },
       };
     },
+    computed: {
+      presets() {
+        return Object.fromEntries(this.shortcuts.map(({ text, value }) => [text, value]));
+      },
+      shortText() {
+        return this.shortTextEnum[this.timeRange];
+      },
+    },
     methods: {
-      togglePicker() {
-        this.showDatePicker = !this.showDatePicker;
-      },
-      handleOpenChange(state) {
-        this.showDatePicker = state;
-      },
-      handleDateChange(date) {
-        // if (type !== undefined) console.log('日期选择事件')
-        // else console.log('快捷键事件')
+      handleDateChange(date, { trigger }) {
         this.$emit('update:time-value', date);
+        if (trigger !== 'preset') this.$emit('update:time-range', 'custom');
       },
-      handleShortcutChange(data) {
-        if (data !== undefined) {
-          // 快捷键事件
-          this.$emit('update:time-range', this.shortTextEnum[data.text]);
-        } else {
-          // 日期选择事件
-          this.$emit('update:time-range', 'custom');
-        }
+      handlePresetClick({ preset }) {
+        this.$emit('update:time-range', this.shortTextEnum[Object.keys(preset)[0]]);
       },
     },
   };
@@ -159,25 +137,23 @@
     margin-right: 20px;
     background-color: var(--bklog-surface);
 
-    .king-date-trigger {
-      .icon-wrapper {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 32px;
-        height: 32px;
-
-        .icon-date-picker {
-          font-size: 18px;
-        }
+    &.has-shortcut :deep(.t-range-input-popup) {
+      .t-range-input__prefix {
+        position: absolute;
+        inset: 0 auto 0 var(--bklog-space-8);
+        display: none;
+        pointer-events: none;
       }
 
-      .bk-date-picker-editor {
-        transition: border-color 0.3s;
+      &:not(.t-range-input-popup--visible) {
+        .t-range-input__prefix {
+          display: flex;
+        }
 
-        &.is-focus {
-          border-color: var(--bklog-brand-primary);
-          transition: border-color 0.3s;
+        .t-range-input__inner-left,
+        .t-range-input__inner-right,
+        .t-range-input__inner-separator {
+          opacity: 0;
         }
       }
     }

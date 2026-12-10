@@ -27,7 +27,8 @@
 import { renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { Alert as TAlert } from 'tdesign-vue-next';
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Drawer as TDrawer } from 'tdesign-vue-next';
+import { useOverlayZIndex } from '@/shared/global/overlay';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, PropType, ref, watch } from 'vue';
@@ -64,6 +65,7 @@ export default defineComponent({
   emits: ['close', 'complete'],
   setup(props, { emit }) {
     const { t } = useLocale();
+    const drawerZIndex = useOverlayZIndex(() => props.isShow, 'DRAWER');
     const isConfirmed = ref(false);
     const isSyncing = ref(false);
     const syncResults = ref<CleanTemplateSyncResult[]>([]);
@@ -149,7 +151,7 @@ export default defineComponent({
     );
 
     return () => (
-      <bk-sideslider
+      <TDrawer
         v-slots={{
           header: () => (
             <>
@@ -165,7 +167,7 @@ export default defineComponent({
               </div>
             </>
           ),
-          content: () => (
+          body: () => props.isShow ? (
             <>
               <div
                 class='clean-template-sync-content'
@@ -218,16 +220,18 @@ export default defineComponent({
                 )}
               </div>
             </>
-          ),
+          ) : null,
         }}
-        width={640}
-        ext-cls='clean-template-sync-slider'
-        is-show={props.isShow}
-        quick-close={!isSyncing.value}
-        show-mask={true}
-        transfer
-        onAnimation-end={handleClose}
-      ></bk-sideslider>
+        size='640px'
+        drawerClassName='bklog-compat-drawer clean-template-sync-slider'
+        visible={props.isShow}
+        zIndex={drawerZIndex.value}
+        closeOnOverlayClick={!isSyncing.value}
+        closeOnEscKeydown
+        footer={false}
+        attach='body'
+        onClose={handleClose}
+      />
     );
   },
 });

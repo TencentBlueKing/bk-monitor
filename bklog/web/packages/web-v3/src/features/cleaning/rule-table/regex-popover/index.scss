@@ -61,7 +61,8 @@
 }
 
 .retrieve-event-popover {
-  .bk-tooltip-ref {
+  &.event-anchor {
+    display: inline-block;
     cursor: pointer;
 
     &:hover {
@@ -76,13 +77,5 @@
 
   &.is-inline {
     display: inline;
-
-    .bk-tooltip-ref {
-      display: inline;
-    }
-
-    .tippy-tooltip {
-      padding-left: 0;
-    }
   }
 }

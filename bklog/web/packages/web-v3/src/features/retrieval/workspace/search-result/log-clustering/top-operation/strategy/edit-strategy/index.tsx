@@ -25,10 +25,12 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Dialog as TDialog, InputNumber as TInputNumber, MessagePlugin as TDesignMessage, Option as TOption, Select as TSelect } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
+import { Slider as TSlider } from 'tdesign-vue-next';
 import { asDictionary } from '@/shared/utils/typed-record';
 import { useOverlayZIndex } from '@/shared/global/overlay/index';
 
@@ -171,7 +173,7 @@ export default defineComponent({
 
     const handleConfirmSubmit = async () => {
       try {
-        await strategyFromRef.value.validate();
+        await assertValidForm(strategyFromRef.value);
         const submitPostStr = (isAlarmType.value ? ServicesInstance.retrieve.newClsStrategy : ServicesInstance.retrieve.normalStrategy);
         const { label_name, ...otherData } = formData.value;
         const res = await submitPostStr({
@@ -214,7 +216,7 @@ export default defineComponent({
       if (isOpen) {
         requestGetUserGroup();
       } else {
-        strategyFromRef.value.clearError();
+        strategyFromRef.value.clearValidate();
       }
     };
 
@@ -254,25 +256,25 @@ export default defineComponent({
         onOpened={() => handleOpenDialog(true)}
         onClosed={() => handleOpenDialog(false)}
       >
-        <bk-form
+        <t-form
           ref={strategyFromRef}
           class='strategy-form'
           v-loading={{ loading: formLoading.value, indicator: renderDrawerFormSkeleton }}
-          form-type='vertical'
+          label-align='top'
           requiredMarkPosition='right'
           {...{
             ...{
-              model: formData.value,
+              data: formData.value,
               rules,
             },
           }}
         >
-          <bk-form-item
+          <t-form-item
             v-show={isAlarmType.value}
             label={t('新类告警间隔（天）')}
             tips={t('表示近一段时间内新增日志模式，可自定义判定的时间区间，如：近 30 天内新增')}
-            property='interval'
-            required
+            name='interval'
+            required-mark
           >
             <TInputNumber
               value={formData.value.interval}
@@ -280,13 +282,13 @@ export default defineComponent({
               theme='normal'
               onChange={(value: unknown) => (formData.value.interval = value)}
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             v-show={isAlarmType.value}
             label={t('新类告警阈值')}
             tips={t('表示某日志模式数量突然异常增长，可能某些模块突发风险')}
-            property='threshold'
-            required
+            name='threshold'
+            required-mark
           >
             <TInputNumber
               value={formData.value.threshold}
@@ -294,11 +296,11 @@ export default defineComponent({
               theme='normal'
               onChange={(value: unknown) => (formData.value.threshold = value)}
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={t('告警级别')}
-            property='level'
-            required
+            name='level'
+            required-mark
           >
             <TSelect
               v-slots={{
@@ -332,34 +334,36 @@ export default defineComponent({
                 </TOption>
               ))}
             </TSelect>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             v-show={!isAlarmType.value}
             label={t('变化敏感度')}
-            property='sensitivity'
-            required
+            name='sensitivity'
+            required-mark
           >
-            <div class='level-box'>
-              <bk-slider
-                v-slots={{
-                  start: () => <span style='margin-right: 10px;'>{t('低')}</span>,
-                  end: () => <span style='margin-left: 10px;'>{t('高')}</span>,
+            <div class='level-box' style={{ display: 'flex', alignItems: 'center' }}>
+              <span style='margin-right: 10px;'>{t('低')}</span>
+              <TSlider
+                style={{ flex: 1 }}
+                value={Number(formData.value.sensitivity ?? 0)}
+                max={10}
+                min={0}
+                onChange={value => {
+                  formData.value.sensitivity = Array.isArray(value) ? value[0] : value;
                 }}
-                value={formData.value.sensitivity}
-                max-value={10}
-                min-value={0}
-                onChange={(value: unknown) => (formData.value.sensitivity = value)}
-              ></bk-slider>
+              />
+              <span style='margin-left: 10px;'>{t('高')}</span>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={t('告警组')}
-            property='user_groups'
-            required
+            name='user_groups'
+            required-mark
           >
-            <bk-select
+            <t-select
+              clearable
               v-slots={{
-                extension: () => (
+                panelBottomContent: () => (
                   <div
                     class='groups-btn'
                     onClick={handleCreateUserGroups}
@@ -371,21 +375,20 @@ export default defineComponent({
               }}
               value={formData.value.user_groups}
               placeholder={t('请选择')}
-              ext-popover-cls='strategy-create-groups'
-              display-tag
+              popupProps={{ overlayClassName: 'bklog-native-select-popup strategy-create-groups' }}
               multiple
-              searchable
+              filterable
               onChange={(value: unknown) => (formData.value.user_groups = value)}
             >
               {groupSelectList.value.map(item => (
-                <bk-option
-                  id={item.id}
-                  name={item.name}
-                ></bk-option>
+                <t-option
+                  value={item.id}
+                  label={String(item.name ?? item.id ?? '')}
+                ></t-option>
               ))}
-            </bk-select>
-          </bk-form-item>
-        </bk-form>
+            </t-select>
+          </t-form-item>
+        </t-form>
       </TDialog>
     );
   },

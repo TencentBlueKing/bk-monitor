@@ -24,12 +24,14 @@
  * IN THE SOFTWARE.
  */
 
+import { tableCell, tablePagination, tableSortValue, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { renderDrawerDetailSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { Loading as TLoading } from '@/shared/ui/loading/native';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Tag as TTag } from 'tdesign-vue-next';
+import { Table as TTable, Tag as TTag } from 'tdesign-vue-next';
 
 
 import { Button as TButton } from 'tdesign-vue-next';
@@ -421,16 +423,15 @@ export default defineComponent({
           >
             {t('新建')}
           </TButton>
-          <bk-input
+          <t-input
             class='king-input-search'
             clearable={true}
             data-test-id='fromBox_input_searchExtraction'
-            right-icon='bk-icon icon-search'
+            v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
             placeholder={t('搜索 文件名、创建人')}
             value={searchKeyword.value}
-            onRightIconClick={handleSearch}
             onChange={(val: string) => (searchKeyword.value = val)}
-            onClear={handleSearch}
+            onClear={() => handleSearch()}
             onEnter={handleSearch}
           />
         </div>
@@ -440,9 +441,8 @@ export default defineComponent({
           ref={tableContainerRef}
           class='extract-task-table-container'
         >
-          <bk-table
-            loading={isLoading.value}
-            class='king-table'
+          <ManagementListLoading loading={isLoading.value}>
+            <TTable
             max-height={tableMaxHeight.value}
             v-slots={{
               empty: () => (
@@ -458,16 +458,14 @@ export default defineComponent({
             }}
             data={taskList.value}
             data-test-id='fromBox_table_tableBox'
-            default-sort={defaultSort}
-            pagination={pagination.value}
-            onPage-change={handlePageChange}
-            onPage-limit-change={handlePageLimitChange}
-            onSort-change={handleSortChange}
-          >
-            {/* 授权目标列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              v-slots={{
+            class={['bklog-legacy-table', 'king-table']}
+            rowKey={'task_id'}
+            hover={true}
+            pagination={tablePagination(pagination.value)}
+            disableDataPage={true}
+            defaultSort={{ sortBy: defaultSort.prop, descending: defaultSort.order === 'descending' }}
+            columns={[
+              { colKey: 'column-1', title: tableTitle(renderHeader, t('授权目标')), minWidth: '180', cell: tableCell({
                 default: ({ row }: any) => (
                   <div class='authorized-target'>
                     <i18n path='{0} 个节点'>
@@ -482,16 +480,8 @@ export default defineComponent({
                     </i18n>
                   </div>
                 ),
-              }}
-              label={t('授权目标')}
-              min-width='180'
-              renderHeader={renderHeader}
-            />
-
-            {/* 文件列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              v-slots={{
+              }) },
+              { colKey: 'column-2', title: tableTitle(renderHeader, t('文件')), minWidth: '240', cell: tableCell({
                 default: ({ row }: any) =>
                   row.file_path?.length ? (
                     <TagMore
@@ -508,16 +498,8 @@ export default defineComponent({
                   ) : (
                     '--'
                   ),
-              }}
-              label={t('文件')}
-              min-width='240'
-              renderHeader={renderHeader}
-            />
-
-            {/* 目标类型列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              v-slots={{
+              }) },
+              { colKey: 'column-3', title: tableTitle(renderHeader, t('目标类型')), width: '110', cell: tableCell({
                 default: () => (
                   <TTag
                     class='target-type-tag'
@@ -527,37 +509,12 @@ export default defineComponent({
                     {t('主机')}
                   </TTag>
                 ),
-              }}
-              label={t('目标类型')}
-              width='110'
-              renderHeader={renderHeader}
-            />
-
-            {/* 创建时间列 */}
-            <bk-table-column
-              label={t('创建时间')}
-              width='190'
-              prop='created_at'
-              renderHeader={renderHeader}
-              sortable='custom'
-            />
-
-            {/* 创建人列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('创建人')}
-              width='110'
-              prop='created_by'
-              renderHeader={renderHeader}
-              v-slots={{
+              }) },
+              { colKey: 'created_at', title: tableTitle(renderHeader, t('创建时间')), width: '190', sorter: true },
+              { colKey: 'created_by', title: tableTitle(renderHeader, t('创建人')), width: '110', cell: tableCell({
                 default: (props: any) => <bk-user-display-name user-id={props.row.created_by}></bk-user-display-name>,
-              }}
-            />
-
-            {/* 任务状态列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              v-slots={{
+              }) },
+              { colKey: 'column-6', title: tableTitle(renderHeader, t('任务状态')), width: '180', cell: tableCell({
                 default: ({ row }: any) => (
                   <div class='task-status'>
                     <span
@@ -589,17 +546,8 @@ export default defineComponent({
                     )}
                   </div>
                 ),
-              }}
-              label={t('任务状态')}
-              width='180'
-              renderHeader={renderHeader}
-            />
-
-            {/* 操作列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              width='160'
-              v-slots={{
+              }) },
+              { colKey: 'column-7', title: tableTitle(renderHeader, t('操作')), width: '160', cell: tableCell({
                 default: ({ row }: any) => (
                   <div class='task-operation-container'>
                     <span
@@ -638,17 +586,18 @@ export default defineComponent({
                     )}
                   </div>
                 ),
-              }}
-              label={t('操作')}
-              renderHeader={renderHeader}
-            />
-          </bk-table>
+              }) },
+            ]}
+            onPageChange={next => updateTablePage(pagination.value, next, handlePageChange, handlePageLimitChange)}
+            onSortChange={sort => (handleSortChange)(tableSortValue(sort))}
+          />
+          </ManagementListLoading>
         </div>
 
         {/* 右侧边栏 */}
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (sideSlider.value.isShow) ? (
               <>
                 <div
                   class='extract-task-detail-content'
@@ -701,23 +650,27 @@ export default defineComponent({
                   )}
                 </div>
               </>
-            ),
+            ) : null,
           }}
-          width={660}
-          is-show={sideSlider.value.isShow}
-          quick-close={true}
-          show-mask={true}
-          title={t('详情')}
-          transfer
           {...{
-            'onUpdate:isShow': (val: boolean) => {
+            'onUpdate:visible': (val: boolean) => {
               sideSlider.value.isShow = val;
               if (!val) {
                 detailRequest += 1;
               }
             },
           }}
-        ></bk-sideslider>
+          size={typeof (660) === 'number' ? (660) + 'px' : (660)}
+          drawerClassName={'bklog-compat-drawer'}
+          closeOnOverlayClick={true}
+          showOverlay={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={sideSlider.value.isShow}
+          header={t('详情')}
+        ></t-drawer>
       </div>
     );
   },

@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { defineComponent } from 'vue';
+import { defineComponent, type PropType } from 'vue';
+import { Popup as TPopup, type PopupProps } from 'tdesign-vue-next';
 import useLocale from '@/shared/composables/use-locale';
 import './index.scss';
 
@@ -34,11 +35,11 @@ export default defineComponent({
   name: 'RegexPopover',
   props: {
     placement: {
-      type: String,
+      type: String as PropType<PopupProps['placement']>,
       default: 'bottom',
     },
     trigger: {
-      type: String,
+      type: String as PropType<PopupProps['trigger']>,
       default: 'click',
     },
     isCluster: {
@@ -62,7 +63,11 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-popover
+      <TPopup
+        attach='body'
+        showArrow
+        overlayClassName='event-tippy'
+        popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
         v-slots={{
           content: () => (
             <div class='event-icons'>
@@ -102,15 +107,11 @@ export default defineComponent({
             </div>
           ),
         }}
-        ext-cls='event-tippy'
-        class={['retrieve-event-popover', { 'is-inline': !props.isCluster }]}
         placement={props.placement}
-        tippy-options={props.tippyOptions}
         trigger={props.trigger}
-        theme='light'
       >
-        {slots.default?.()}
-      </bk-popover>
+        <span class={['retrieve-event-popover event-anchor', { 'is-inline': !props.isCluster }]}>{slots.default?.()}</span>
+      </TPopup>
     );
   },
 });

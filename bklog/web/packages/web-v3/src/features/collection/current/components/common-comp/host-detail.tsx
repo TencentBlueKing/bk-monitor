@@ -27,6 +27,7 @@
 import { renderCodeSampleSkeleton, renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import LoadingIcon from '@/shared/ui/loading/status-icon';
 import { ServicesInstance } from '@/platform/services';
+import { Collapse as TCollapse, CollapsePanel as TCollapsePanel, type CollapseValue } from 'tdesign-vue-next';
 
 import { computed, defineComponent, ref, watch, nextTick, type PropType } from 'vue';
 
@@ -142,7 +143,7 @@ export default defineComponent({
     const detail = ref<IDetailResult>({});
     /** 日志内容容器的引用 */
     const logContentRef = ref<HTMLDivElement | null>(null);
-    const activeName = ref<((string))[]>([]);
+    const activeName = ref<CollapseValue>([]);
 
     /**
      * 根据当前激活的Tab筛选显示列表
@@ -348,7 +349,7 @@ export default defineComponent({
         >
           {showList.value.length === 0 ? (
             // 空状态展示
-            <bk-exception
+            <log-illustrated-exception
               class='host-detail-main-empty'
               scene='part'
               type='empty'
@@ -358,17 +359,17 @@ export default defineComponent({
               {/* 左侧主机列表 */}
               <div class='content-left'>
                 {/* value 为受控属性：点击折叠头需回写 activeName，否则展开态不会变化 */}
-                <bk-collapse
+                <TCollapse
                   value={activeName.value}
                   expandIconPlacement='right'
-                  onChange={(value: string[]) => {
+                  onChange={value => {
                     activeName.value = value ?? [];
                   }}
                 >
                   {showList.value.map(logItem => (
-                    <bk-collapse-item
+                    <TCollapsePanel
                       v-slots={{
-                        content: () => (
+                        default: () => (
                           <div class='left-list'>
                             {logItem.child.map(item => (
                               <div
@@ -405,14 +406,13 @@ export default defineComponent({
                           </div>
                         ),
                       }}
-                      name={logItem.bk_obj_id}
+                      value={logItem.bk_obj_id}
                       key={logItem.bk_obj_id}
+                      header={logItem.node_path}
                       class='detail-content-item'
-                    >
-                      {logItem.node_path}
-                    </bk-collapse-item>
+                    />
                   ))}
-                </bk-collapse>
+                </TCollapse>
               </div>
 
               {/* 右侧详情展示 */}

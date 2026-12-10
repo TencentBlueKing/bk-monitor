@@ -331,9 +331,9 @@ export default defineComponent({
         <div class='grok-popover-list-left'>
           {/* 搜索框 */}
           <div class='grok-popover-search'>
-            <bk-input
+            <t-input
               clearable
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
               value={searchKeyword.value}
               placeholder={t('输入关键字搜索')}
               onChange={handleSearchChange}

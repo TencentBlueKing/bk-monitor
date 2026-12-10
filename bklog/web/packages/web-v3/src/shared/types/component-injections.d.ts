@@ -3,7 +3,6 @@
 
 
 
-import type { Instance as PopoverInstance, Props as PopoverProps } from 'tippy.js';
 import type { HttpClient } from '@/platform/http/types';
 import type i18n from '@/platform/i18n/i18n';
 import type useSourceRouter from '@/shared/composables/use-router';
@@ -17,7 +16,6 @@ export interface ApplicationInjections {
   messageInfo: typeof import('@/shared/lib/message').messageInfo;
   messageWarn: typeof import('@/shared/lib/message').messageWarn;
   $services: import('@/platform/services').ApplicationServices;
-  $bkPopover: (target: Element | EventTarget | string | null, options?: Partial<PopoverProps> & { [key: string]: unknown }) => PopoverInstance;
   $http: HttpClient;
   $t: typeof i18n.t;
   $i18n: typeof i18n;

@@ -531,7 +531,7 @@ export default defineComponent({
         const type = props.list.length ? 'search-empty' : 'empty';
         return (
           <div class='bklog-v3-index-set-list'>
-            <bk-exception
+            <log-illustrated-exception
               style='margin-top: 50px'
               scene='part'
               type={type}

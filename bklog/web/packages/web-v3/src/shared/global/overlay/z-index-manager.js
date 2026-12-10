@@ -217,12 +217,24 @@ const writeElementZIndex = (el, zIndex) => {
   }
 };
 
+// 同一次打开保留层号，包括后开对话框后 Popper 再次更新样式的情况。
+const tippyOpenLayers = new WeakMap();
+const setTippyOpenZIndex = (el, zIndex) => {
+  if (!el?.style) return;
+  tippyOpenLayers.set(el, zIndex);
+  const value = String(zIndex);
+  if (el.style.zIndex !== value) el.style.zIndex = value;
+  if (el.style.getPropertyValue?.('--bklog-el-z') !== value) writeElementZIndex(el, zIndex);
+};
+
 const installOverlayWatcher = (win, manager) => {
   if (!win.document?.body || win.__bk_zIndex_watcher) return;
   const openState = new WeakMap();
   const ownsOverlay = el => {
     const traceBuild = typeof __BKLOG_TRACE_EMBEDDED__ !== 'undefined' && __BKLOG_TRACE_EMBEDDED__;
-    return !(traceBuild || win.__IS_MONITOR_TRACE__) || el.closest?.('.monitor-trace-log, .bklog-text-tooltip') !== null;
+    // 日志应用的 Tippy 和原生 Select 可能挂到 body，不再是 Trace 容器的后代。
+    return !(traceBuild || win.__IS_MONITOR_TRACE__) ||
+      Boolean(el.closest?.('.monitor-trace-log, .bklog-text-tooltip, .bklog-tippy, .t-popup.bklog-native-select-popup'));
   };
   const isVendorDialogDefaultZIndex = (el) => {
     const raw = el.style?.zIndex;
@@ -252,21 +264,15 @@ const installOverlayWatcher = (win, manager) => {
       });
     }
   };
-  // IP 选择器结果预览等 tippy 会 appendTo body；dialog wrapper 全屏抬层后必须把可见 tippy 再抬到 dialog 之上，否则点击透传。
-  const writeTippyZIndex = (el, zIndex) => {
-    if (el.style) {
-      el.style.zIndex = String(zIndex);
-      if (typeof el.style.setProperty === 'function') {
-        el.style.setProperty('--bklog-el-z', String(zIndex));
-      }
-    }
-  };
-  const bumpVisibleTippiesAbove = (floor) => {
+  // 仅提升这个对话框内部锚点的 tippy（例如挂到 body 的 SDK 预览），不能提升页面上早已打开的浮层。
+  const raiseDialogChildTippies = (dialog, floor) => {
     win.document?.querySelectorAll?.('[data-tippy-root]').forEach((node) => {
       if (!(node instanceof win.Element) || !ownsOverlay(node) || !isOverlayVisible(node, 'TIPPY')) return;
-      const current = Number(node.style?.zIndex) || 0;
+      const reference = node._tippy?.reference;
+      if (!reference || !dialog.contains?.(reference)) return;
+      const current = tippyOpenLayers.get(node) ?? 0;
       if (current > floor) return;
-      writeTippyZIndex(node, allocateLayer(manager, 'DROPDOWN'));
+      setTippyOpenZIndex(node, allocateLayer(manager, 'DROPDOWN'));
     });
   };
   const syncExplicitZIndex = (el) => {
@@ -290,11 +296,18 @@ const installOverlayWatcher = (win, manager) => {
   };
   const syncOverlay = (el) => {
     const kind = getOverlayKind(el);
-    if (!kind || !ownsOverlay(el)) return;
+    if (!kind || el.isConnected === false || !ownsOverlay(el)) return;
     const visible = isOverlayVisible(el, kind);
     const wasVisible = openState.get(el) === true;
     if (!visible) {
       openState.set(el, false);
+      if (kind === 'TIPPY') tippyOpenLayers.delete(el);
+      return;
+    }
+    if (kind === 'TIPPY') {
+      // SDK/raw tippy 由 watcher 在打开时分配；业务适配器会在插入 DOM 前同步登记。
+      // 后续 style/class 变化只恢复原层号，不改变打开顺序。
+      setTippyOpenZIndex(el, tippyOpenLayers.get(el) ?? allocateLayer(manager, 'DROPDOWN'));
       return;
     }
     if (wasVisible) {
@@ -302,13 +315,7 @@ const installOverlayWatcher = (win, manager) => {
       if (kind === 'DIALOG' && isVendorDialogDefaultZIndex(el)) {
         const zIndex = allocateLayer(manager, 'DIALOG');
         writeDialogZIndex(el, zIndex);
-        bumpVisibleTippiesAbove(zIndex);
-      } else if (kind === 'TIPPY') {
-        const tippyZ = Number(el.style?.zIndex) || 0;
-        // 仅当有更高浮层（如 dialog 重分配）超过 tippy 时再抬，避免每次 mutation 空转递增
-        if (tippyZ < manager.getCurrent()) {
-          writeTippyZIndex(el, allocateLayer(manager, 'DROPDOWN'));
-        }
+        raiseDialogChildTippies(el, zIndex);
       }
       return;
     }
@@ -318,15 +325,10 @@ const installOverlayWatcher = (win, manager) => {
       bumpMessageContainer(el);
       return;
     }
-    if (kind === 'TIPPY') {
-      // 忽略 vendor 写死的 9999/999999：统一接到 DROPDOWN 栈顶，保证压过当前 dialog wrapper
-      writeTippyZIndex(el, allocateLayer(manager, 'DROPDOWN'));
-      return;
-    }
     if (kind === 'DIALOG' && isVendorDialogDefaultZIndex(el)) {
       const zIndex = allocateLayer(manager, 'DIALOG');
       writeDialogZIndex(el, zIndex);
-      bumpVisibleTippiesAbove(zIndex);
+      raiseDialogChildTippies(el, zIndex);
       return;
     }
     // DIALOG / DRAWER / DROPDOWN：组件显式传了 :z-index 时同步全局计数器；未传时由元素级变量单调递增分配。
@@ -334,7 +336,7 @@ const installOverlayWatcher = (win, manager) => {
     const zIndex = allocateLayer(manager, kind);
     if (kind === 'DIALOG') {
       writeDialogZIndex(el, zIndex);
-      bumpVisibleTippiesAbove(zIndex);
+      raiseDialogChildTippies(el, zIndex);
       return;
     }
     writeElementZIndex(el, zIndex);
@@ -344,6 +346,11 @@ const installOverlayWatcher = (win, manager) => {
     syncOverlay(node);
     node.querySelectorAll?.(OVERLAY_QUERY_SELECTOR).forEach(syncOverlay);
   };
+  const forgetDetachedTippies = (node) => {
+    if (!(node instanceof win.Element) || node.isConnected) return;
+    tippyOpenLayers.delete(node);
+    node.querySelectorAll?.('[data-tippy-root]').forEach(tippy => tippyOpenLayers.delete(tippy));
+  };
   const observer = new win.MutationObserver((records) => {
     records.forEach((record) => {
       if (record.type === 'attributes') {
@@ -351,6 +358,7 @@ const installOverlayWatcher = (win, manager) => {
         if (target instanceof win.Element) syncOverlay(target);
         return;
       }
+      record.removedNodes?.forEach(forgetDetachedTippies);
       if (record.addedNodes?.length) {
         record.addedNodes.forEach(scan);
         const target = record.target;
@@ -418,5 +426,5 @@ const ensureMonitorOverlayZIndex = (target = typeof globalThis !== 'undefined' ?
 
 const manager = installZIndexManager();
 
-export { MONITOR_OVERLAY_ZINDEX_BASE, getOverlayZIndexStart, ensureMonitorOverlayZIndex, Z_INDEX_LAYERS, createZIndexManager, installZIndexManager, manager as zIndexManager };
+export { MONITOR_OVERLAY_ZINDEX_BASE, getOverlayZIndexStart, ensureMonitorOverlayZIndex, Z_INDEX_LAYERS, createZIndexManager, installZIndexManager, setTippyOpenZIndex, manager as zIndexManager };
 export default manager;

@@ -346,13 +346,13 @@ export default defineComponent({
     };
 
     const renderIllustration = () => (
-      <bk-exception
+      <log-illustrated-exception
         class='un-authorized-illustration'
         type='403'
         scene='part'
       >
         <span />
-      </bk-exception>
+      </log-illustrated-exception>
     );
 
     const renderTenantMismatch = () => (

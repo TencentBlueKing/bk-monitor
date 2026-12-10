@@ -25,6 +25,8 @@
  */
 
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton, RadioGroup as TRadioGroup, Radio as TRadio } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -201,8 +203,7 @@ export default defineComponent({
     };
 
     const handleConfirm = () => {
-      formRef.value
-        .validate()
+      assertValidForm(formRef.value)
         .then(async () => {
           confirmLoading.value = true;
           const { index_set_id, export_type: exportType } = indexSetData.value;
@@ -219,41 +220,43 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-dialog
+      <t-dialog
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        dialogClassName={'add-rule'}
         width={640}
-        ext-cls='add-rule'
-        auto-close={false}
-        header-position='left'
-        loading={confirmLoading.value}
-        mask-close={false}
-        title={t('其他索引集导入')}
-        value={isShow.value}
-        onConfirm={handleConfirm}
-        onValueChange={handleOpenToggle}
+        footer={true}
+        attach={'body'}
+        visible={isShow.value}
+        header={t('其他索引集导入')}
+        onClose={() => { (handleOpenToggle)(false); }}
+        confirmLoading={confirmLoading.value || isDialogConfirming(handleConfirm)}
+        onConfirm={() => !confirmLoading.value && runDialogConfirmation(handleConfirm)}
       >
-        <bk-form
+        <t-form required-mark-position='right'
           ref={formRef}
           label-width={90}
           {...{
             ...{
-              model: indexSetData.value,
+              data: indexSetData.value,
               rules: indexSetRules,
             },
           }}
         >
-          <bk-form-item
+          <t-form-item
             label={t('选择索引集')}
-            property='index_set_id'
-            required
+            name='index_set_id'
+            required-mark
           >
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               style='width: 100%'
               v-slots={{
                 default: () => indexSetList.value.map(option => (
-                  <bk-option
-                    id={option.id}
+                  <t-option
+                    value={option.id}
                     key={option.id}
-                    name={option.name}
+                    label={String(option.name ?? option.id ?? '')}
                   />
                 )),
                 empty: () => {
@@ -270,14 +273,14 @@ export default defineComponent({
               }}
               clearable={false}
               value={indexSetData.value.index_set_id}
-              searchable
+              filterable
               onChange={(value: string) => (indexSetData.value.index_set_id = value)}
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             class='bk-form-control'
             label={t('导入模式')}
-            required
+            required-mark
           >
             <TRadioGroup
               value={indexSetData.value.export_type}
@@ -286,9 +289,9 @@ export default defineComponent({
               <TRadio value='replace'> {t('替换')} </TRadio>
               <TRadio value='assign'> {t('补齐')} </TRadio>
             </TRadioGroup>
-          </bk-form-item>
-        </bk-form>
-      </bk-dialog>
+          </t-form-item>
+        </t-form>
+      </t-dialog>
     );
   },
 });

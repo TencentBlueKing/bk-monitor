@@ -149,16 +149,18 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-dialog
-        value={props.show}
-        width={400}
-        show-footer={false}
+      <t-dialog
         onClosed={handleClose}
-        onValueChange={handleDialogValueChange}
-        transfer
+        closeOnOverlayClick={true}
+        closeOnEscKeydown={true}
+        width={400}
+        footer={false}
+        attach={'body'}
+        visible={props.show}
+        onClose={() => { (handleDialogValueChange)(false); }}
       >
         {renderContent()}
-      </bk-dialog>
+      </t-dialog>
     );
   },
 });

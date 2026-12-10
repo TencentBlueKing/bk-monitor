@@ -32,7 +32,7 @@ import {
   Popconfirm as TPopconfirm,
 } from 'tdesign-vue-next';
 
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, computed, onMounted, watch, type PropType, nextTick } from 'vue';
@@ -368,23 +368,25 @@ export default defineComponent({
         <div class='right-oprate-main'>
           {isCustomize.value ? (
             <div class='custom-operate-main'>
-              <bk-input
+              <t-input
                 style='width: 240px'
                 placeholder={t('搜索 占位符')}
-                right-icon='bk-icon icon-search'
+                v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
                 value={searchValue.value}
                 clearable
                 onChange={(value: string) => {
                   searchValue.value = value;
                 }}
-                onClear={handleSearch}
+                onClear={() => handleSearch()}
                 onEnter={handleSearch}
-                onRightIconClick={handleSearch}
               />
-              <bk-dropdown-menu
-                overlayInnerClassName='bklog-dropdown-popup'
+              <TPopup
+                attach='body'
+                placement='bottom-left'
+                popperOptions={{ strategy: 'fixed' }}
+                overlayClassName='bklog-dropdown-popup'
                 v-slots={{
-                  'dropdown-trigger': () => (
+                  default: () => (
                     <div>
                       <TButton
                         theme='default'
@@ -396,7 +398,7 @@ export default defineComponent({
                       </TButton>
                     </div>
                   ),
-                  'dropdown-content': () => (
+                  content: () => (
                     <ul class='bk-dropdown-list'>
                       <li>
                         <a href='javascript:;' onClick={() => inputDocument.click()}>
@@ -416,7 +418,7 @@ export default defineComponent({
                     </ul>
                   ),
                 }}
-              ></bk-dropdown-menu>
+              />
               <TButton theme='default' variant='outline' class='operate-btn' onClick={handleExportRule}>
                 {t('导出')}
               </TButton>

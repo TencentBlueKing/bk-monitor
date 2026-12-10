@@ -25,6 +25,9 @@
  */
 
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Alert as TAlert } from 'tdesign-vue-next';
 
@@ -39,7 +42,7 @@ import { Component as tsc } from 'vue-tsx-support';
 import clusterImg from '../../../../../../../shared/assets/images/cluster-img/cluster.png';
 import FilterRule from './filter-rule';
 
-import type { From } from '@/platform/compat/tdesign/magic-controls';
+import type { FormInstanceFunctions } from 'tdesign-vue-next';
 
 import './quick-open-cluster.scss';
 
@@ -57,7 +60,7 @@ const { $i18n } = window.mainComponent;
 export default class QuickOpenCluster extends tsc<IProps> {
   @Prop({ type: Array, required: true }) totalFields!: any[];
   @Prop({ type: Object, required: true }) retrieveParams!: object;
-  @Ref('quickClusterFrom') quickClusterFromRef!: From;
+  @Ref('quickClusterFrom') quickClusterFromRef!: FormInstanceFunctions;
   @Ref('filterRule') filterRuleRef!: { handleCheckRuleValidate: () => any; };
 
   isShowDialog = false;
@@ -122,7 +125,7 @@ export default class QuickOpenCluster extends tsc<IProps> {
     if (!isRulePass) {
       return;
     }
-    this.quickClusterFromRef.validate().then(async () => {
+    return assertValidForm(this.quickClusterFromRef).then(async () => {
       this.confirmLading = true;
       try {
         const data = {
@@ -165,7 +168,7 @@ export default class QuickOpenCluster extends tsc<IProps> {
   /** 聚类提示弹窗事件 */
   operatorTargetEvent(event: Event) {
     this.popoverDestroy();
-    this.popoverInstance = this.$bkPopover(event.target, {
+    this.popoverInstance = createAnchorPopover(event.target, {
       content: `<div style='width: 230px; padding: 4px 8px; line-height: 18px;'>
           <div style='display: flex; justify-content: space-between'>
             <i
@@ -232,18 +235,18 @@ export default class QuickOpenCluster extends tsc<IProps> {
   }
   render() {
     const accessDialogSlot = () => (
-      <bk-dialog
-        width='640'
-        ext-cls='cluster-set-dialog'
-        v-model={this.isShowDialog}
-        confirm-fn={this.handleConfirmSubmit}
-        header-position='left'
-        loading={this.confirmLading}
-        mask-close={false}
-        render-directive='if'
-        theme='primary'
-        title={$i18n.t('日志聚类接入')}
-        onValueChange={this.handleOpenDialog}
+      <t-dialog
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        dialogClassName={'cluster-set-dialog'}
+        width={'640'}
+        footer={true}
+        attach={'body'}
+        visible={this.isShowDialog}
+        header={$i18n.t('日志聚类接入')}
+        onClose={() => { this.isShowDialog = false; (this.handleOpenDialog)(false); }}
+        confirmLoading={this.confirmLading || isDialogConfirming(this.handleConfirmSubmit)}
+        onConfirm={() => !this.confirmLading && runDialogConfirmation(this.handleConfirmSubmit)}
       >
         <TAlert
           v-slots={{
@@ -255,35 +258,36 @@ export default class QuickOpenCluster extends tsc<IProps> {
           }}
           theme={'info'} data-v2-display='alert'
         ></TAlert>
-        <bk-form
+        <t-form required-mark-position='right'
           ref='quickClusterFrom'
-          form-type='vertical'
+          label-align='top'
           {...{
             ...{
-              model: this.formData,
+              data: this.formData,
               rules: this.formRules,
             },
           }}
         >
-          <bk-form-item
+          <t-form-item
             label={$i18n.t('聚类字段')}
-            property='clustering_fields'
-            required
+            name='clustering_fields'
+            required-mark
           >
             <div class='setting-item'>
-              <bk-select
+              <t-select
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                 style='width: 482px'
                 v-model={this.formData.clustering_fields}
                 clearable={false}
               >
                 {this.clusterField.map(option => (
-                  <bk-option
-                    id={option.id}
+                  <t-option
+                    value={option.id}
                     key={option.id}
-                    name={option.name}
+                    label={String(option.name ?? option.id ?? '')}
                   />
                 ))}
-              </bk-select>
+              </t-select>
               <span
                 v-log-tooltip={{
                   content: $i18n.t('只能基于一个字段进行聚类，并且字段是为text的分词类型，默认为log字段'),
@@ -293,10 +297,10 @@ export default class QuickOpenCluster extends tsc<IProps> {
                 <span class='bk-icon icon-info' />
               </span>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item required-mark={false}
             label={$i18n.t('过滤规则')}
-            property='filter_rules'
+            name='filter_rules'
           >
             <FilterRule
               ref='filterRule'
@@ -305,7 +309,7 @@ export default class QuickOpenCluster extends tsc<IProps> {
               retrieveParams={this.retrieveParams}
               totalFields={this.totalFields}
             />
-          </bk-form-item>
+          </t-form-item>
           {/* <bk-form-item
             label={$i18n.t('告警屏蔽时间')}
             property='threshold'
@@ -327,8 +331,8 @@ export default class QuickOpenCluster extends tsc<IProps> {
               <span>{$i18n.t('此为系统默认告警屏蔽时间，以防止聚类初期的告警风暴')}</span>
             </div>
           </bk-form-item> */}
-        </bk-form>
-      </bk-dialog>
+        </t-form>
+      </t-dialog>
     );
     return (
       <div class='quick-open-cluster-container'>

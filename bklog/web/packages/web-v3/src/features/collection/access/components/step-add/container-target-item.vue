@@ -28,43 +28,46 @@
   <div class="load-container">
     <div class="flex-space-item">
       <div class="space-item-label">{{ $t('应用类型') }}</div>
-      <bk-select
-        ref="typeSelectRef"
-        v-model="formData.workload_type"
-        allow-create
+      <t-select
+        :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+        v-model:value="formData.workload_type"
+        :placeholder="$t('请输入')"
+        creatable
         clearable
-        searchable
-        @toggle="closeTitle"
+        filterable
       >
-        <bk-option
+        <t-option
           v-for="(option, index) in typeList"
-          :id="option.id"
+          :value="option.id"
           :key="index"
           class="space-type-select"
-          :name="option.name"
+          :label="String(option.name ?? option.id ?? '')"
+          title=""
         >
-        </bk-option>
-      </bk-select>
+        </t-option>
+      </t-select>
     </div>
     <div class="flex-space-item">
       <div class="space-item-label">{{ $t('应用名称') }}</div>
-      <bk-select
-        ref="loadSelectRef"
-        v-model="formData.workload_name"
+      <t-select
+        clearable
+        :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+        v-model:value="formData.workload_name"
         :class="{ application: formData.workload_name, 'no-click': nameCannotClick }"
+        :disabled="nameCannotClick"
         :placeholder="placeHolderStr"
-        allow-create
-        searchable
-        @toggle="status => (isOptionOpen = status)"
+        creatable
+        filterable
+        @popup-visible-change="status => (isOptionOpen = status)"
       >
-        <bk-option
+        <t-option
           v-for="(option, index) in nameList"
-          :id="option.id"
+          :value="option.id"
           :key="`${option.name}_${index}`"
-          :name="option.name"
+          :label="String(option.name ?? option.id ?? '')"
         >
-        </bk-option>
-      </bk-select>
+        </t-option>
+      </t-select>
       <span :class="['bk-icon', 'icon-angle-down', isOptionOpen && 'angle-rotate']"></span>
     </div>
   </div>
@@ -148,18 +151,9 @@ import { ServicesInstance } from '@/platform/services';
         },
         deep: true,
       },
-      nameCannotClick(val) {
-        const inputDOM = this.$refs.loadSelectRef.$refs.createInput;
-        // input禁用样式
-        val ? inputDOM.setAttribute('disabled', 'disabled') : inputDOM.removeAttribute('disabled');
-      },
     },
     created() {
       Object.assign(this.formData, this.conItem.container);
-    },
-    mounted() {
-      this.$refs.loadSelectRef.$refs.createInput.placeholder = this.placeHolderStr;
-      this.$refs.typeSelectRef.$refs.createInput.placeholder = this.$t('请输入');
     },
     beforeDestroy() {
       this.nameRequestId += 1;
@@ -194,10 +188,6 @@ import { ServicesInstance } from '@/platform/services';
               this.nameCannotClick = false;
             }
           });
-      },
-      closeTitle() {
-        const els = document.querySelectorAll('.space-type-select>div>div');
-        els.forEach(item => (item.title = ''));
       },
     },
   };

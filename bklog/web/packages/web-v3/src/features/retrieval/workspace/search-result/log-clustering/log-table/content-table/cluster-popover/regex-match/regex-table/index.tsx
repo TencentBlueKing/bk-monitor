@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import { defineComponent, ref } from 'vue';
 import useLocale from '@/shared/composables/use-locale';
 import { random } from '@/shared/lib/util';
@@ -227,7 +227,10 @@ export default defineComponent({
               </td>
               <td>
                 <div class='input-column'>
-                  <bk-popover
+                  <TPopup
+                    attach='body'
+                    showArrow
+                    popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                     v-slots={{
                       content: () => (
                         <span>
@@ -255,12 +258,15 @@ export default defineComponent({
                       disabled={row.disabled}
                       onInput={(value: string) => (row.pattern = value.trim())}
                     />
-                  </bk-popover>
+                  </TPopup>
                 </div>
               </td>
               <td>
                 <div class='input-column'>
-                  <bk-popover
+                  <TPopup
+                    attach='body'
+                    showArrow
+                    popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                     v-slots={{
                       content: () => (
                         <span>
@@ -288,7 +294,7 @@ export default defineComponent({
                       disabled={row.disabled}
                       onInput={(value: string) => (row.occupy = value.trim())}
                     />
-                  </bk-popover>
+                  </TPopup>
                 </div>
               </td>
               <td>

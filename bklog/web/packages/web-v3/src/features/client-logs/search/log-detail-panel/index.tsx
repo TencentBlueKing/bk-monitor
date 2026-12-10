@@ -24,9 +24,6 @@
  * IN THE SOFTWARE.
  */
 
-import { Loading as TLoading } from '@/shared/ui/loading/native';
-
-
 import { useApplicationStore } from '@/app/state/domains/application-store';
 
 
@@ -47,7 +44,7 @@ import ClientLogViewer from './log-viewer/index';
 import ClientLogToolbar from './toolbar/index';
 
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
-import { ClientLogDetailSkeleton } from '../loading-skeleton';
+import { ClientLogCollectionSkeleton, ClientLogDetailSkeleton } from '../loading-skeleton';
 import { useSkeletonPresence } from '@/shared/ui/loading/presence';
 
 import './index.scss';
@@ -756,16 +753,6 @@ export default defineComponent({
       </div>
     );
 
-    /** 渲染采集中状态内容 */
-    const renderCollectingContent = () => (
-      <div class='collecting-content'>
-        <div class='collecting-spin'>
-          <TLoading size='normal'></TLoading>
-        </div>
-        <div class='collecting-title'>{t('正在采集目标日志文件，预计2-3分钟')}</div>
-      </div>
-    );
-
     /** 渲染采集失败状态内容 */
     const renderCollectFailedContent = () => (
       <div class='uncollected-content'>
@@ -828,13 +815,13 @@ export default defineComponent({
           >
             {logList.value.some(item => item?.message) ? (
               isFilterEmpty.value ? (
-                <bk-exception
+                <log-illustrated-exception
                   style='margin-top: 80px'
                   scene='part'
                   type='search-empty'
                 >
                   <span>{t('搜索结果为空')}</span>
-                </bk-exception>
+                </log-illustrated-exception>
               ) : (
                 <ClientLogViewer
                   logList={filteredLogList.value}
@@ -844,13 +831,13 @@ export default defineComponent({
                 />
               )
             ) : !isFileLoading.value && !isLogLoading.value ? (
-              <bk-exception
+              <log-illustrated-exception
                 style='margin-top: 80px'
                 scene='part'
                 type='empty'
               >
                 <span>{t('暂无数据')}</span>
-              </bk-exception>
+              </log-illustrated-exception>
             ) : null}
             {logSkeleton.visible.value && <ClientLogDetailSkeleton leaving={logSkeleton.leaving.value} />}
             {/* 触底加载状态 */}
@@ -877,7 +864,7 @@ export default defineComponent({
         return renderUncollectedContent();
       }
       if (status === 'running') {
-        return renderCollectingContent();
+        return <ClientLogCollectionSkeleton />;
       }
       if (status === 'failed') {
         return renderCollectFailedContent();

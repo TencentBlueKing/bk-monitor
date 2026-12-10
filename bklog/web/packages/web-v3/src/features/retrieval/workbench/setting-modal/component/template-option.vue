@@ -78,7 +78,8 @@
   </div>
 </template>
 
-<script>
+<script>import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+
   export default {
   emits: ["operate-change","operateChange"],
 
@@ -141,7 +142,7 @@
         const h = this.$createElement;
         const relatedList = this.configItem.related_index_set_list.map(item => item.index_set_name);
         const vNodes = relatedList.map(text => h('span', { class: 'bklog-info-box-reference' }, text));
-        this.$bkInfo({
+        showConfirmation({
           title: this.$t(`当前模板在下列索引集中占用，取消占用后才能删除模板：{n}`, { n: this.configItem.name }),
           type: 'warning',
           subHeader: h(

@@ -24,9 +24,11 @@
  * IN THE SOFTWARE.
  */
 
+import { Dialog as TDialog, Table } from 'tdesign-vue-next';
 import { computed, defineComponent, ref } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
+import { useOverlayZIndex } from '@/shared/global/overlay';
 
 import { getCleanTypeLabel } from './clean-type';
 import CleanTemplatePicker from './clean-template-picker';
@@ -52,6 +54,7 @@ export default defineComponent({
   emits: ['close', 'select', 'preview'],
   setup(props, { emit }) {
     const { t } = useLocale();
+    const dialogZIndex = useOverlayZIndex(() => props.visible);
 
     /** 当前选中的模板 */
     const currentTemplate = ref<CleanTemplate | null>(null);
@@ -108,13 +111,6 @@ export default defineComponent({
       emit('close');
     };
 
-    /** 监听 dialog value 变化 */
-    const handleDialogValueChange = (val: boolean) => {
-      if (!val) {
-        handleClose();
-      }
-    };
-
     /** 字段名列插槽 */
     const fieldNameSlot = {
       default: ({ row }: { row: CleanTemplateField }) => (
@@ -157,17 +153,20 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-dialog
-        value={props.visible}
+      <TDialog
+        attach='body'
+        visible={props.visible}
+        zIndex={dialogZIndex.value}
         width={1080}
-        title={t('选择清洗模板')}
-        header-position='left'
-        show-footer={true}
-        mask-close={false}
-        ok-text={t('浏览清洗结果')}
-        onValueChange={handleDialogValueChange}
-        onConfirm={handleConfirm}
-        onClosed={handleClose}
+        header={t('选择清洗模板')}
+        closeOnEscKeydown
+        closeOnOverlayClick={false}
+        onClose={handleClose}
+        onConfirm={() => {
+          // 确认不会触发 TDialog 的 close；保留原先先关闭、再交付选中模板的顺序。
+          handleClose();
+          handleConfirm();
+        }}
       >
         <div class='clean-template-dialog'>
           <CleanTemplatePicker
@@ -197,53 +196,39 @@ export default defineComponent({
                     <span class='meta-value'>{currentTemplate.value.description || '--'}</span>
                   </div>
                 </div>
-                <bk-table
+                <Table
                   class='fields-table'
+                  columns={[
+                    { colKey: 'field_name', title: t('字段名'), minWidth: 80 },
+                    { colKey: 'field_type', title: t('类型'), width: 80 },
+                    { colKey: 'is_analyzed', title: t('分词'), width: 180 },
+                    { colKey: 'value', title: t('示例值'), minWidth: 100 },
+                  ]}
                   data={tableFields.value}
-                  outer-border={true}
-                  max-height={300}
+                  empty={() => []}
+                  hover
+                  maxHeight={300}
+                  rowKey='field_name'
                   size='medium'
-                >
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    label={t('字段名')}
-                    prop='field_name'
-                    min-width={80}
-                    v-slots={fieldNameSlot}
-                  />
-                  <bk-table-column
-                    label={t('类型')}
-                    prop='field_type'
-                    width={80}
-                  />
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    label={t('分词')}
-                    prop='is_analyzed'
-                    width={180}
-                    v-slots={participleSlot}
-                  />
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    label={t('示例值')}
-                    prop='value'
-                    min-width={100}
-                    v-slots={valueSlot}
-                  />
-                </bk-table>
+                  v-slots={{
+                    field_name: fieldNameSlot.default,
+                    is_analyzed: participleSlot.default,
+                    value: valueSlot.default,
+                  }}
+                />
               </div>
             ) : (
-              <bk-exception
+              <log-illustrated-exception
                 class='empty-exception'
                 scene='part'
                 type='empty'
               >
                 <span>{t('请选择左侧模板')}</span>
-              </bk-exception>
+              </log-illustrated-exception>
             )}
           </div>
         </div>
-      </bk-dialog>
+      </TDialog>
     );
   },
 });

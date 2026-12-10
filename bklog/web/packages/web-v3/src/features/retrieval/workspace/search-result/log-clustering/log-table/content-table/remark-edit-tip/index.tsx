@@ -25,6 +25,8 @@
  */
 
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -132,11 +134,8 @@ export default defineComponent({
     };
 
     const handleConfirmUpdateRemark = () => {
-      formRef.value
-        .validate()
-        .then(() => {
-          updateRemark(currentOperateType);
-        })
+      return assertValidForm(formRef.value)
+        .then(() => updateRemark(currentOperateType))
         .catch((e: unknown) => console.error(e));
     };
 
@@ -176,7 +175,7 @@ export default defineComponent({
           };
           break;
       }
-      ServicesInstance.logClustering[queryStr]({
+      return ServicesInstance.logClustering[queryStr]({
           params: {
             index_set_id: props.indexId,
           },
@@ -271,40 +270,42 @@ export default defineComponent({
             </TButton>
           </div>
         </div>
-        <bk-dialog
-          value={isShowEditRemarkDialog.value}
-          confirm-fn={handleConfirmUpdateRemark}
-          onCancel={() => (isShowEditRemarkDialog.value = false)}
-          title={t('备注')}
+        <t-dialog
+          closeOnOverlayClick={true}
+          closeOnEscKeydown={true}
           width={480}
-          header-position='left'
+          footer={true}
+          attach={'body'}
+          visible={isShowEditRemarkDialog.value}
+          header={t('备注')}
+          onClose={() => { (() => (isShowEditRemarkDialog.value = false))(); }}
+          confirmLoading={isDialogConfirming(handleConfirmUpdateRemark)}
+          onConfirm={() => runDialogConfirmation(handleConfirmUpdateRemark)}
         >
-          <bk-form
+          <t-form required-mark-position='right'
             ref={formRef}
             style='width: 100%'
             label-width={0}
             {...{
               ...{
-                model: verifyData.value,
+                data: verifyData.value,
                 rules,
               },
             }}
           >
-            <bk-form-item
-              error-display-type='normal'
-              property='textInputStr'
+            <t-form-item required-mark={false}
+              name='textInputStr'
             >
-              <bk-input
+              <t-textarea
                 value={verifyData.value.textInputStr}
                 // maxlength={100}
                 placeholder={t('请输入')}
-                rows={5}
-                type='textarea'
+                autosize={{ minRows: 5, maxRows: 5 }}
                 onChange={(val: string) => (verifyData.value.textInputStr = val.trim())}
               />
-            </bk-form-item>
-          </bk-form>
-        </bk-dialog>
+            </t-form-item>
+          </t-form>
+        </t-dialog>
       </div>
     );
   },

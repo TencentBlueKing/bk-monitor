@@ -24,13 +24,13 @@
  * IN THE SOFTWARE.
  */
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { Alert as TAlert, Checkbox as TCheckbox, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, onMounted, ref } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
-import { bkInfoBox as bkInfoBox } from '@/platform/compat/tdesign/info-box';
 
 
 
@@ -156,7 +156,7 @@ export default defineComponent({
       const dimensionSortStr = [...dimension.value].sort().join(',');
       const catchDimensionSortStr = [...catchDimension.value].sort().join(',');
       if (dimensionSortStr !== catchDimensionSortStr) {
-        bkInfoBox({
+        showConfirmation({
           type: 'warning',
           title: t('修改维度字段会影响已有备注、告警配置，如无必要，请勿随意变动。请确定是否修改？'),
           confirmFn: async () => {
@@ -195,22 +195,24 @@ export default defineComponent({
                 ></TAlert>
                 <div class='piece-item'>
                   <span class='title'>{t('维度')}</span>
-                  <bk-select
-                    ext-popover-cls='quick-filter-selected-ext'
-                    scroll-height={140}
+                  <t-select
+                    clearable
+                    popupProps={{
+                      overlayClassName: 'bklog-native-select-popup quick-filter-selected-ext',
+                      overlayInnerStyle: { maxHeight: '140px', overflowY: 'auto' },
+                    }}
                     value={dimension.value}
-                    display-tag
                     multiple
-                    searchable
+                    filterable
                     onChange={(val: string[]) => {
                       dimension.value = val;
                     }}
                   >
                     {dimensionList.value.map((option: { id: string; name: any; }) => (
-                      <bk-option
-                        id={option.id}
+                      <t-option
+                        value={option.id}
                         key={option.id}
-                        name={option.name}
+                        label={String(option.name ?? option.id ?? '')}
                       >
                         <TCheckbox
                           checked={dimension.value.includes(option.id)}
@@ -218,9 +220,9 @@ export default defineComponent({
                         >
                           {option.name}
                         </TCheckbox>
-                      </bk-option>
+                      </t-option>
                     ))}
-                  </bk-select>
+                  </t-select>
                 </div>
                 <div class='popover-button'>
                   <TButton

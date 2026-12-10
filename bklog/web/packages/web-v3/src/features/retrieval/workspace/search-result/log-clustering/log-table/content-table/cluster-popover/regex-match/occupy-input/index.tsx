@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { Button as TButton } from 'tdesign-vue-next';
 
 import { defineComponent, ref } from 'vue';
@@ -61,8 +62,7 @@ export default defineComponent({
     };
 
     const handleSubmitOccupy = () => {
-      occupyFormRef.value
-        .validate()
+      assertValidForm(occupyFormRef.value)
         .then(() => {
           emit('submit', occupyData.value.textInputStr);
         })
@@ -78,7 +78,7 @@ export default defineComponent({
       getRef: () => occupyRef.value,
       close: () => {
         occupyData.value.textInputStr = '';
-        occupyFormRef.value.clearError();
+        occupyFormRef.value.clearValidate();
       },
     });
 
@@ -88,28 +88,28 @@ export default defineComponent({
           ref={occupyRef}
           class='occupy-popover'
         >
-          <bk-form
+          <t-form required-mark-position='right'
             ref={occupyFormRef}
-            form-type='vertical'
+            label-align='top'
             {...{
               ...{
-                model: occupyData.value,
+                data: occupyData.value,
                 rules: occupyRules,
               },
             }}
           >
-            <bk-form-item
+            <t-form-item
               label={t('占位符')}
-              property='textInputStr'
-              required
+              name='textInputStr'
+              required-mark
             >
-              <bk-input
+              <t-input
                 value={occupyData.value.textInputStr}
                 placeholder={t('请输入')}
                 onChange={(value: string) => (occupyData.value.textInputStr = value.trim())}
                 onEnter={handleSubmitOccupy}
               />
-            </bk-form-item>
+            </t-form-item>
             <div class='btn-box'>
               <TButton
                 size='small'
@@ -125,7 +125,7 @@ export default defineComponent({
                 {t('取消')}
               </TButton>
             </div>
-          </bk-form>
+          </t-form>
         </div>
       </div>
     );

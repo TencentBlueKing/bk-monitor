@@ -24,10 +24,11 @@
  * IN THE SOFTWARE.
  */
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { Loading as TLoading } from '@/shared/ui/loading/native';
 
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Dialog as TDialog } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, watch } from 'vue';
 
@@ -191,8 +192,8 @@ export default defineComponent({
         isClickSubmit.value = true;
         detectionStr.value = t('检验中');
         setTimeout(() => {
-          formRef
-            .value!.validate()
+          assertValidForm(formRef
+            .value!)
             .then(() => {
               isRuleCorrect.value = true;
               isDetection.value = false;
@@ -212,7 +213,9 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-dialog
+      <TDialog
+        attach='body'
+        visible={isShow.value}
         v-slots={{
           footer: () => (
             <div>
@@ -253,53 +256,53 @@ export default defineComponent({
           ),
         }}
         width={640}
-        ext-cls='edit-rule-main'
-        header-position='left'
-        mask-close={false}
-        title={props.isEdit ? t('编辑规则') : t('添加规则')}
-        value={isShow.value}
-        onValueChange={handleOpenToggle}
+        dialogClassName='edit-rule-main'
+        closeOnOverlayClick={false}
+        header={props.isEdit ? t('编辑规则') : t('添加规则')}
+        onClose={() => handleOpenToggle(false)}
       >
-        <bk-form
+        <t-form required-mark-position='right'
           ref={formRef}
           label-width={200}
           {...{
             ...{
-              model: formData.value,
+              data: formData.value,
               rules,
             },
           }}
-          form-type='vertical'
+          label-align='top'
         >
-          <bk-form-item
+          <t-form-item
             label={t('正则表达式')}
-            property='regular'
-            required
+            name='regular'
+            required-mark
           >
-            <bk-input
+            <t-input
               style='width: 560px'
               value={formData.value.regular}
               onChange={(val: string) => (formData.value.regular = val)}
+              placeholder=''
             />
             <div>
               {t('样例')}
               {'：\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'}
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={t('占位符')}
-            property='placeholder'
-            required
+            name='placeholder'
+            required-mark
           >
-            <bk-input
+            <t-input
               style='width: 560px'
               value={formData.value.placeholder}
               onChange={(val: string) => (formData.value.placeholder = val.trim().toUpperCase())}
+              placeholder=''
             />
             <div>{t('样例')}：IP</div>
-          </bk-form-item>
-        </bk-form>
-      </bk-dialog>
+          </t-form-item>
+        </t-form>
+      </TDialog>
     );
   },
 });

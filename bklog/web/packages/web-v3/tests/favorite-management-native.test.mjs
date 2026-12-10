@@ -71,7 +71,7 @@ function setup(file, props = {}, options = {}) {
         onValueChange: (value) => (visible.value = value),
       };
     },
-    bkInfoBox: (config) => {
+    showConfirmation: (config) => {
       confirm = config;
     },
     TDesignMessage() {},

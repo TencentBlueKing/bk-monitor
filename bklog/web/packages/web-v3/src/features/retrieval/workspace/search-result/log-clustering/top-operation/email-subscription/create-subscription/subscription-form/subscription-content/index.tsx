@@ -25,6 +25,7 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Checkbox as TCheckbox } from 'tdesign-vue-next';
 
@@ -203,7 +204,7 @@ export default defineComponent({
     };
 
     const getValue = async () => {
-      await formRef.value.validate();
+      await assertValidForm(formRef.value);
       return formData.value;
     };
 
@@ -217,32 +218,32 @@ export default defineComponent({
     return () => (
       <div class='subscription-content-container'>
         <div class='title'>{t('订阅内容')}</div>
-        <bk-form
+        <t-form required-mark-position='right'
           ref={formRef}
           class='form-container'
           {...{
             ...{
-              model: formData.value,
+              data: formData.value,
               rules,
             },
           }}
           label-width={200}
         >
           {props.mode === 'create' && (
-            <bk-form-item
+            <t-form-item required-mark={false}
               class='text-content'
               label={t('订阅场景')}
             >
               {Scenario[props.scenario]}
-            </bk-form-item>
+            </t-form-item>
           )}
           {props.mode === 'create' && (
-            <bk-form-item
+            <t-form-item required-mark={false}
               class='text-content'
               label={t('索引集')}
             >
               {indexSetName.value}
-            </bk-form-item>
+            </t-form-item>
           )}
 
           <div class='advanced-option'>
@@ -270,11 +271,12 @@ export default defineComponent({
             <div>
               {props.mode === 'create' && (
                 <div>
-                  <bk-form-item
+                  <t-form-item
                     label={t('时间范围')}
-                    required
+                    required-mark
                   >
-                    <bk-select
+                    <t-select
+                      popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                       style='width: 465px;'
                       value={dataRange.value}
                       onChange={(value: string) => (dataRange.value = value)}
@@ -282,13 +284,13 @@ export default defineComponent({
                     >
                       {timeRangeOption.map(item => {
                         return (
-                          <bk-option
-                            id={item.id}
-                            name={item.name}
-                          ></bk-option>
+                          <t-option
+                            value={item.id}
+                            label={String(item.name ?? item.id ?? '')}
+                          ></t-option>
                         );
                       })}
-                    </bk-select>
+                    </t-select>
                     <div class='time-range-tip'>
                       <log-icon
                         common
@@ -296,27 +298,33 @@ export default defineComponent({
                       />
                       <span class='tip'>{t('当前日志查询时间范围不支持静态区间')}</span>
                     </div>
-                  </bk-form-item>
+                  </t-form-item>
                 </div>
               )}
 
-              <bk-form-item
-                error-display-type='normal'
+              <t-form-item
                 label={t('最大展示数量')}
-                property='scenario_config__log_display_count'
+                name='scenario_config__log_display_count'
                 style='margin-top: 24px;'
-                required
+                required-mark
               >
-                <bk-input
-                  v-slots={{ append: () => <div class='group-text'>{t('条')}</div> }}
+                <t-input-adornment
+                  v-slots={{ append: () => (
+                      <span class='t-input-adornment__text'>
+                        <div class='group-text'>{t('条')}</div>
+                      </span>
+                    ) }}
                   style='width: 198px;'
-                  value={formData.value.scenario_config.log_display_count}
-                  max={500}
-                  min={0}
-                  type='number'
-                  onChange={handleLogDisplayCountChange}
-                ></bk-input>
-              </bk-form-item>
+                >
+                  <t-input
+                    value={formData.value.scenario_config.log_display_count}
+                    type='number'
+                    onChange={handleLogDisplayCountChange}
+                    style={{ flex: 1, minWidth: 0 }}
+                    placeholder=''
+                  />
+                </t-input-adornment>
+              </t-form-item>
               <div class='mix-operate-main'>
                 <div class='yoy-main'>
                   <TCheckbox
@@ -325,7 +333,8 @@ export default defineComponent({
                   >
                     {t('展示同比')}
                   </TCheckbox>
-                  <bk-select
+                  <t-select
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     style='width: 116px;margin-left: 12px;'
                     value={formData.value.scenario_config.year_on_year_hour}
                     clearable={false}
@@ -334,14 +343,14 @@ export default defineComponent({
                   >
                     {YOYList.map(item => {
                       return (
-                        <bk-option
-                          id={item.id}
+                        <t-option
+                          value={item.id}
                           v-show={isShowYOY.value && item.id !== 0}
-                          name={item.name}
-                        ></bk-option>
+                          label={String(item.name ?? item.id ?? '')}
+                        ></t-option>
                       );
                     })}
-                  </bk-select>
+                  </t-select>
                 </div>
                 <div style='margin-top: 8px;'>
                   <TCheckbox
@@ -362,7 +371,7 @@ export default defineComponent({
               </div>
             </div>
           )}
-        </bk-form>
+        </t-form>
       </div>
     );
   },

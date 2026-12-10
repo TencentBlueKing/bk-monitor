@@ -24,11 +24,13 @@
  * IN THE SOFTWARE.
  */
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { cloneDeep } from 'lodash-es';
 import { defineAsyncComponent, defineComponent, ref, onMounted, computed, onBeforeUnmount, watch } from 'vue';
 import { Alert as TAlert, Select as TSelect } from 'tdesign-vue-next';
 import { Switch as TSwitch, RadioGroup as TRadioGroup, Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next';
-import { Button as TButton, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
+import { Button as TButton, Dialog as TDialog, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
@@ -36,6 +38,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 import { renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { DropdownLoadingSkeleton } from '@/shared/ui/loading/skeleton';
+import { useOverlayZIndex } from '@/shared/global/overlay';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import type { EtlParams, EtlField, EtlConfigInput, CleanFormState, CleanTemplate, TemplateConfigSnapshot } from './clean-form.type';
 import { renderCleaningFormSkeleton } from './form-skeleton';
@@ -48,7 +51,6 @@ import {
 import useLocale from '@/shared/composables/use-locale';
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 import { LocationQueryValue, useRoute } from 'vue-router';
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 import { useOperation } from '../../hook/useOperation';
 import { useCollectList } from '../../hook/useCollectList';
 import { showCollectSaveFailure, showMessage, showUnshownRequestError, visibleScopeSelectList } from '../../utils';
@@ -163,6 +165,7 @@ export default defineComponent({
 
     const templateDialogVisible = ref(false);
     const templateSaveConfirmVisible = ref(false);
+    const templateSaveConfirmZIndex = useOverlayZIndex(templateSaveConfirmVisible);
     const templateName = ref('');
     const templateDescription = ref('');
     const templateCollectorCount = ref(0);
@@ -265,7 +268,8 @@ export default defineComponent({
     const cleanRuleMode = ref<'manual' | 'template'>('manual');
     const isTemplateBound = computed(() => cleanRuleMode.value === 'template' && cleanTemplateId.value !== null);
 
-    const visibleBkBiz = ref<{ id: string | number; name: string }[]>([]);
+    const visibleBkBiz = ref<(string | number)[]>([]);
+    const { nativeSpaceOptions } = useSpaceSelector(visibleBkBiz, { isUseMark: false });
     const cacheVisibleList = ref<(string | number)[]>([]);
     /**
      * 采集项下拉选项
@@ -335,7 +339,7 @@ export default defineComponent({
       etl_fields: [],
       fields: [],
       visible_type: 'current_biz', // 可见范围单选项
-      visible_bk_biz_id: [], // 多个业务
+      visible_bk_biz_id: [] as (string | number)[], // 多个业务
       log_original: '',
       log_reporting_time: true, // 日志上报时间
       field_name: '',
@@ -366,6 +370,7 @@ export default defineComponent({
     const expandDepthInited = ref(false);
     const isChangingExpandDepth = ref(false);
     const expandDepthExampleVisible = ref(false);
+    const expandDepthExampleZIndex = useOverlayZIndex(expandDepthExampleVisible);
     const expandDepthExampleInput = `{
   "__ext_json": {
     "trace_id": "abc123",
@@ -563,7 +568,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         return Promise.resolve(true);
       }
       return new Promise<boolean>(resolve => {
-        InfoBox({
+        showConfirmation({
           type: 'warning',
           title: t('确认调整动态字段解析层级？'),
           okText: t('确认调整'),
@@ -722,7 +727,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         });
     };
 
-    const setTempDetail = (data: { visible_type: any; visible_bk_biz_id: never[]; name: string; description: string; active_collector_count: number; related_index_set_count: number; }) => {
+    const setTempDetail = (data: { visible_type: any; visible_bk_biz_id: (string | number)[]; name: string; description: string; active_collector_count: number; related_index_set_count: number; }) => {
       applyEtlConfigToForm(data);
       formData.value = {
         ...formData.value,
@@ -731,7 +736,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       };
       templateName.value = data.name;
       templateDescription.value = data.description ?? '';
-      visibleBkBiz.value = data.visible_bk_biz_id;
+      visibleBkBiz.value = data.visible_bk_biz_id ?? [];
       templateCollectorCount.value = data.active_collector_count ?? 0;
       templateIndexSetCount.value = data.related_index_set_count ?? 0;
     };
@@ -770,7 +775,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           const { etl_params } = res.data;
           applyEtlConfigToForm(res.data);
           formData.value.visible_bk_biz_id = res.data.visible_bk_biz_id ?? [];
-          visibleBkBiz.value = res.data.visible_bk_biz_id;
+          visibleBkBiz.value = res.data.visible_bk_biz_id ?? [];
           await restoreCleanTemplateAssociation(res.data.clean_template_id);
           initExpandDepthFromEtlParams(etl_params);
           cacheTemplateData.value = deepClone(formData.value);
@@ -1143,7 +1148,8 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           <div class='separator-box select-group'>
             <div class='select-item'>
               <span class='select-title'>{t('分隔符')}</span>
-              <bk-select
+              <t-select
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                 class='select-box'
                 clearable={false}
                 value={delimiter.value}
@@ -1153,13 +1159,13 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                 }}
               >
                 {globalDataDelimiter.value.map(option => (
-                  <bk-option
-                    id={option.id}
+                  <t-option
+                    value={option.id}
                     key={option.id}
-                    name={option.name}
+                    label={String(option.name ?? option.id ?? '')}
                   />
                 ))}
-              </bk-select>
+              </t-select>
             </div>
             <TButton theme='default' variant='outline'
               class='clean-btn'
@@ -1506,11 +1512,11 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
 
     const renderCollectorOptions = () =>
       cleanCollectorList.value.map(option => (
-        <bk-option
+        <t-option
           disabled={!option.permission?.[authorityMap.MANAGE_COLLECTION_AUTH]}
-          id={option.collector_config_id}
+          value={option.collector_config_id}
           key={option.collector_config_id}
-          name={option.collector_config_name}
+          label={String(option.collector_config_name ?? option.collector_config_id ?? '')}
         >
           {!option.permission?.[authorityMap.MANAGE_COLLECTION_AUTH] ? (
             <div class='option-slot-container no-authority'>
@@ -1534,7 +1540,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               <span style='color: var(--bk-text-caption)'>（{`#${option.collector_config_id}`}）</span>
             </div>
           )}
-        </bk-option>
+        </t-option>
       ));
 
     /** 清洗设置 */
@@ -1551,17 +1557,19 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           <div class='label-form-box debug-source-row'>
             <span class='label-title'>{t('调试数据来源')}</span>
             <div class='form-box'>
-              <bk-select
+              <t-select
+                clearable
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                 class='debug-source-select'
                 disabled={props.isCleanField && isEditCleanItem.value}
                 loading={indexSetSelectLoading.value}
                 placeholder={t('请选择采集项')}
-                searchable
+                filterable
                 value={cleanCollectorId.value}
                 onChange={props.isTempField ? handleTemplateDebugSourceChange : handleCollectorChange}
               >
                 {renderCollectorOptions()}
-              </bk-select>
+              </t-select>
             </div>
           </div>
         )}
@@ -1603,8 +1611,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               />
             </div>
             <div class='log-sample-editor' v-loading={{ loading: logOriginalLoading.value, indicator: renderCodeSampleSkeleton }}>
-            <bk-input
-              type='textarea'
+            <t-textarea
               value={logOriginal.value}
               onChange={(val: string) => {
                 logOriginal.value = val;
@@ -1799,19 +1806,20 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       <div class='label-form-box expand-depth-form-box'>
         <span class='label-title no-require'>{t('动态字段解析层级（实验）')}</span>
         <div class='form-box expand-depth-config'>
-          <bk-select
+          <t-select
+            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
             class='expand-depth-select'
             clearable={false}
             disabled={isTemplateBound.value}
             value={expandDepthSelect.value}
-            onSelected={handleExpandDepthSelected}
+            onChange={handleExpandDepthSelected}
             style='width: 300px;'
           >
             {expandDepthOptions.value.map(option => (
-              <bk-option
-                id={option.id}
+              <t-option
+                value={option.id}
                 key={option.id}
-                name={option.name}
+                label={String(option.name ?? option.id ?? '')}
               >
                 <div class='expand-depth-option'>
                   <span
@@ -1822,9 +1830,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                   </span>
                   <span class='expand-depth-option-desc'>{option.desc}</span>
                 </div>
-              </bk-option>
+              </t-option>
             ))}
-          </bk-select>
+          </t-select>
           <p class='expand-depth-tips'>{t('解析层级越大，可直接检索的字段越多，但也更容易达到 ES 字段数量上限。')}</p>
           {expandDepthSelect.value === UNLIMITED_EXPAND_DEPTH && (
             <TAlert
@@ -1893,34 +1901,36 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               <div class='select-group origin-text-settings'>
                 <div class='select-item'>
                   <span class='select-title'>{t('分词符')}</span>
-                  <bk-select
+                  <t-select
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     class='select-box'
                     clearable={false}
                     disabled={isTemplateBound.value}
                     value={originParticipleState.value}
-                    onSelected={(val: string) => {
+                    onChange={(val: string) => {
                       originParticipleState.value = val;
                       formData.value.etl_params.original_text_tokenize_on_chars =
                         val === 'custom' ? defaultParticipleStr.value : '';
                     }}
                   >
                     {participleList.map(option => (
-                      <bk-option
-                        id={option.id}
+                      <t-option
+                        value={option.id}
                         key={option.id}
-                        name={option.name}
+                        label={String(option.name ?? option.id ?? '')}
                       />
                     ))}
-                  </bk-select>
+                  </t-select>
                 </div>
                 {originParticipleState.value === 'custom' && (
-                  <bk-input
+                  <t-input
                     class='select-input'
                     disabled={isTemplateBound.value}
                     value={formData.value.etl_params.original_text_tokenize_on_chars}
-                    onInput={(val: string) => {
+                    onChange={(val: string) => {
                       formData.value.etl_params.original_text_tokenize_on_chars = val;
                     }}
+                    placeholder=''
                   />
                 )}
                 <div class='select-item'>
@@ -1965,22 +1975,24 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               <div class='select-group log-time-settings'>
                 <div class='select-item'>
                   <span class='select-title'>{t('字段')}</span>
-                  <bk-select
+                  <t-select
+                    clearable
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     class='select-box'
                     disabled={isTemplateBound.value}
                     value={formData.value.field_name}
-                    onSelected={(val: string) => {
+                    onChange={(val: string) => {
                       formData.value.field_name = val;
                     }}
                   >
                     {formData.value.etl_fields.map(item => (
-                      <bk-option
-                        id={item.field_name}
+                      <t-option
+                        value={item.field_name}
                         key={`${item.field_index}${item.field_name}`}
-                        name={item.field_name}
+                        label={String(item.field_name ?? item.field_name ?? '')}
                       />
                     ))}
-                  </bk-select>
+                  </t-select>
                 </div>
                 <div class='select-item'>
                   <span class='select-title'>{t('时间格式')}</span>
@@ -2101,7 +2113,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             <span class='label-title no-require'>{t('路径样例')}</span>
             <div class='form-box'>
               <div class='url-demo-box'>
-                <bk-input
+                <t-input
                   class='input-box'
                   v-loading={{ loading: pathExampleLoading.value, indicator: () => <DropdownLoadingSkeleton rows={1} /> }}
                   disabled={isTemplateBound.value}
@@ -2109,6 +2121,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                   onChange={(val: unknown) => {
                     pathExample.value = val;
                   }}
+                  placeholder=''
                 />
                 <i
                   class='bklog-icon bklog-refresh-icon icons'
@@ -2123,12 +2136,12 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             <span class='label-title'>{t('采集路径分割正则')}</span>
             <div class='form-box'>
               <div class='url-demo-box'>
-                <bk-input
+                <t-input
                   class='input-box'
                   disabled={isTemplateBound.value}
                   placeholder={defaultRegex}
                   value={formData.value.etl_params.path_regexp}
-                  onInput={(val: unknown) => {
+                  onChange={(val: unknown) => {
                     formData.value.etl_params = {
                       ...formData.value.etl_params,
                       path_regexp: val,
@@ -2215,8 +2228,6 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
      * @returns 可见范围
      */
     const renderVisibility = () => {
-      const { virtualscrollSpaceList, isUseMark } = useSpaceSelector(visibleBkBiz);
-      isUseMark.value = false;
       return (
         <div class='visibility-settings'>
           <div class='label-form-box'>
@@ -2244,19 +2255,16 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             <div class='label-form-box'>
               <span class='label-title no-require'></span>
               <div class='form-box'>
-                <bk-select
+                <t-select
                   style='width: 500px;'
                   value={visibleBkBiz.value}
-                  list={mySpaceList.value}
-                  virtual-scroll-render={virtualscrollSpaceList}
-                  display-key={'space_full_code_name'}
-                  id-key={'bk_biz_id'}
-                  display-tag
-                  enable-virtual-scroll
+                  options={nativeSpaceOptions(mySpaceList.value)}
+                  scroll={{ type: 'virtual' }}
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
+                  clearable
+                  filterable
                   multiple
-                  searchable
-                  onChange={(val: never[]) => {
-                    console.log(val, 'val');
+                  onChange={(val: (string | number)[]) => {
                     visibleBkBiz.value = val;
                     formData.value.visible_bk_biz_id = val;
                   }}
@@ -2272,7 +2280,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         <div class='label-form-box'>
           <span class='label-title'>{t('模板名称')}</span>
           <div class='form-box'>
-            <bk-input
+            <t-input
               placeholder={t('请输入')}
               value={templateName.value}
               onChange={(val: string) => {
@@ -2284,12 +2292,10 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         <div class='label-form-box template-description-row'>
           <span class='label-title no-require'>{t('模板描述')}</span>
           <div class='form-box'>
-            <bk-input
+            <t-textarea
               maxlength={128}
               placeholder={t('请输入')}
-              rows={3}
-              show-word-limit
-              type='textarea'
+              autosize={{ minRows: 3, maxRows: 3 }}
               value={templateDescription.value}
               onChange={(val: string) => {
                 templateDescription.value = val;
@@ -2684,19 +2690,18 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             }}
           />
         )}
-        <bk-dialog
-          ext-cls='expand-depth-example-dialog'
-          header-position='left'
-          mask-close={true}
-          show-footer={false}
-          title={t('解析示例')}
-          value={expandDepthExampleVisible.value}
+        <TDialog
+          attach='body'
+          dialogClassName='expand-depth-example-dialog'
+          closeOnEscKeydown
+          closeOnOverlayClick
+          footer={false}
+          header={t('解析示例')}
+          visible={expandDepthExampleVisible.value}
+          zIndex={expandDepthExampleZIndex.value}
           width={640}
-          onCancel={() => {
+          onClose={() => {
             expandDepthExampleVisible.value = false;
-          }}
-          onValueChange={(val: boolean) => {
-            expandDepthExampleVisible.value = val;
           }}
         >
           <div class='expand-depth-example-content'>
@@ -2710,7 +2715,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               <p class='example-note'>{expandDepthExampleNote.value}</p>
             </div>
           </div>
-        </bk-dialog>
+        </TDialog>
         <div class='classify-btns-fixed'>
           {!props.isTempField && !props.isCleanField && (
             <TButton theme='default' variant='outline'
@@ -2799,37 +2804,37 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           </TButton>
         </div>
         {/* 另存为模板弹窗 */}
-        <bk-dialog
-          width='480'
+        <t-dialog
           draggable={false}
-          ext-cls='clean-template-save-as-dialog'
-          header-position={'left'}
-          mask-close={false}
-          auto-close={false}
-          loading={loading.value}
-          title={t('另存为模板')}
-          value={templateDialogVisible.value}
-          onConfirm={handleTempConfirm}
-          onCancel={() => {
+          closeOnOverlayClick={false}
+          closeOnEscKeydown={true}
+          dialogClassName={'clean-template-save-as-dialog'}
+          width={'480'}
+          footer={true}
+          attach={'body'}
+          visible={templateDialogVisible.value}
+          header={t('另存为模板')}
+          onClose={() => { (() => {
             templateDialogVisible.value = false;
-          }}
+          })(); }}
+          confirmLoading={loading.value || isDialogConfirming(handleTempConfirm)}
+          onConfirm={() => !loading.value && runDialogConfirmation(handleTempConfirm)}
         >
           <div class='template-content'>
             <span class='template-label'>{t('模板名称')}</span>
-            <bk-input
+            <t-input
               class='template-input'
               value={templateName.value}
               onChange={(val: string) => {
                 templateName.value = val;
               }}
+              placeholder=''
             />
             <span class='template-label template-desc-label'>{t('模板描述')}</span>
-            <bk-input
+            <t-textarea
               class='template-input'
-              type='textarea'
-              rows={3}
+              autosize={{ minRows: 3, maxRows: 3 }}
               maxlength={128}
-              show-word-limit
               placeholder={t('请输入')}
               value={templateDescription.value}
               onChange={(val: string) => {
@@ -2837,15 +2842,17 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               }}
             />
           </div>
-        </bk-dialog>
-        <bk-dialog
+        </t-dialog>
+        <TDialog
+          attach='body'
           width='480'
-          ext-cls='template-save-confirm-dialog'
-          mask-close={false}
-          show-footer={false}
-          title=''
-          value={templateSaveConfirmVisible.value}
-          onCancel={() => {
+          dialogClassName='template-save-confirm-dialog'
+          closeOnEscKeydown
+          closeOnOverlayClick={false}
+          footer={false}
+          visible={templateSaveConfirmVisible.value}
+          zIndex={templateSaveConfirmZIndex.value}
+          onClose={() => {
             templateSaveConfirmVisible.value = false;
           }}
         >
@@ -2879,7 +2886,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               </TButton>
             </div>
           </div>
-        </bk-dialog>
+        </TDialog>
       </div>
     );
   },

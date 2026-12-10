@@ -25,13 +25,17 @@
 -->
 
 <template>
-  <bk-dialog
-    :close-icon="false"
-    :confirm-fn="handleConfirm"
-    :mask-close="false"
-    :value="showSelectDialog"
+  <t-dialog
+    :close-on-overlay-click="false"
+    :close-on-esc-keydown="true"
+    :close-btn="false"
     :width="680"
-    @value-change="handleValueChange"
+    :footer="true"
+    :attach="'body'"
+    :visible="showSelectDialog"
+    @close="() => { (handleValueChange)(false); }"
+    :confirm-loading="isDialogConfirming(handleConfirm)"
+    @confirm="() => runDialogConfirmation(handleConfirm)"
   >
     <div class="module-select-container">
       <t-radio-group
@@ -85,10 +89,12 @@
         </bk-big-tree>
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 import { renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
@@ -133,6 +139,8 @@ import { renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
       this.initTopoList();
     },
     methods: {
+    runDialogConfirmation,
+    isDialogConfirming,
       renderFieldListSkeleton,
       async initTopoList() {
         try {

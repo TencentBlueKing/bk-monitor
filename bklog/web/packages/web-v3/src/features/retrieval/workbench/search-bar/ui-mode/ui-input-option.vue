@@ -121,10 +121,13 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
     return operator;
   };
 
+  const isBatchInputOpen = ref(false);
+  const canShowConditionPopup = () => !isBatchInputOpen.value;
   const fieldOptionListInstance = new PopInstanceUtil({
     refContent: '',
     arrow: true,
     newInstance: true,
+    onShowFn: canShowConditionPopup,
     tippyOptions: {
       placement: 'auto',
       theme: 'log-dark',
@@ -137,6 +140,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
     refContent: refUiValueOperatorList,
     arrow: false,
     newInstance: true,
+    onShowFn: canShowConditionPopup,
     onHiddenFn: () => {
       isArrowDown.value = true;
       operatorActiveIndex.value = 0;
@@ -154,6 +158,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
     newInstance: true,
     watchElement: refConditionInput,
     onShowFn: () => {
+      if (!canShowConditionPopup()) return false;
       conditionBlurTimer && clearTimeout(conditionBlurTimer);
       conditionBlurTimer = null;
       return true;
@@ -294,8 +299,15 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
     return fieldList.value.filter(filterFn).map(mapFn).sort(sortByMatch);
   });
 
-  const handleBatchShowChange = (val: unknown) => {
-    emit('batch-input-change', val);
+  const handleBatchShowChange = (visible: boolean) => {
+    isBatchInputOpen.value = visible;
+    if (visible) {
+      // 保留主条件面板的草稿，只收起次级浮层和待执行的显示。
+      fieldOptionListInstance.hide();
+      operatorInstance.hide();
+      conditionValueInstance.hide();
+    }
+    emit('batch-input-change', visible);
   };
 
   const handleBatchInputChange = (selectData: string[]) => {
@@ -1135,8 +1147,8 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
   };
 
   const handleKeydownClick = (e: KeyboardEvent) => {
-    // 如果正在输入法组合过程中，不处理快捷键
-    if (e.isComposing || isComposing.value) {
+    // 批量输入弹窗打开时，检索面板不拦截 Enter、方向键和 Esc。
+    if (isBatchInputOpen.value || e.isComposing || isComposing.value) {
       return;
     }
 
@@ -1378,6 +1390,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
   });
 
   defineExpose({
+    isBatchInputOpen,
     isFuzzyMatchAvailable,
     beforeShowndFn,
     afterHideFn,
@@ -1441,7 +1454,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
             </div>
           </div>
           <template v-if="isFieldListEmpty || isSearchEmpty">
-            <bk-exception
+            <log-illustrated-exception
               style="justify-content: center; height: 260px"
               :type="exceptionType"
               scene="part"
@@ -1451,13 +1464,13 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
       </div>
       <div :class="['value-list', { 'is-full-text': showFulltextMsg }]">
         <template v-if="isSearchEmpty">
-          <bk-exception
+          <log-illustrated-exception
             style="justify-content: center; height: 260px"
             scene="part"
             type="500"
           >
             搜索为空，无需条件设置
-          </bk-exception>
+          </log-illustrated-exception>
         </template>
         <template v-else-if="showFulltextMsg">
           <template v-if="activeIndex === 0 || activeIndex === null">
@@ -1520,7 +1533,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
                     v-if="!activeFieldItem.field_operator.length"
                     class="empty-section"
                   >
-                    <bk-exception
+                    <log-illustrated-exception
                       style="height: 94px"
                       :type="conditionValueEmptyType"
                       scene="part"
@@ -1567,7 +1580,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
             </div>
             <template v-if="isFuzzyMatchAvailable">
               <FuzzyMatchMode
-                v-model="fuzzyMatchValue"
+                v-model:value="fuzzyMatchValue"
                 :operator="fuzzyMatchOperator"
                 :relation="condition.relation"
                 :type="fuzzyMatchEngine"
@@ -1577,13 +1590,12 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
               />
             </template>
             <template v-else-if="activeFieldItem.field_name === '*'">
-              <bk-input
+              <t-textarea
                 ref="refFullTexarea"
                 v-model="condition.value[0]"
                 class="ui-value-search-textarea"
-                :rows="12"
+                :autosize="{ minRows: 12, maxRows: 12 }"
                 maxlength="100"
-                type="textarea"
               />
             </template>
             <div

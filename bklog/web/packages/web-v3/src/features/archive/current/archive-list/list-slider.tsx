@@ -25,6 +25,8 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -41,7 +43,6 @@ import * as authorityMap from '@/shared/lib/authority-map';
 import useLocale from '@/shared/composables/use-locale';
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 
 
@@ -174,7 +175,7 @@ export default defineComponent({
 
     // 取消处理
     const handleCancel = () => {
-      InfoBox({
+      showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
         okText: t('离开'),
@@ -222,7 +223,7 @@ export default defineComponent({
       confirmLoading.value = true;
       try {
         // 验证表单
-        await validateForm.value?.validate();
+        await assertValidForm(validateForm.value);
 
         // 确定请求URL和参数
         let url = ServicesInstance.archive.createArchive;
@@ -281,24 +282,24 @@ export default defineComponent({
     // 渲染仓库选项
     const renderRepositoryOptions = () => {
       return repositoryRenderList.value.map(option => (
-        <bk-option
-          id={option.repository_name}
+        <t-option
+          value={option.repository_name}
           key={option.repository_name}
           disabled={!option.permission[authorityMapComputed.value.MANAGE_ES_SOURCE_AUTH]}
-          name={option.repository_name}
+          label={String(option.repository_name ?? option.repository_name ?? '')}
         >
           {option.repository_name}
-        </bk-option>
+        </t-option>
       ));
     };
 
     // 渲染过期时间选项
     const renderRetentionDaysOptions = () => {
       return retentionDaysList.value.map(option => (
-        <bk-option
-          id={option.id}
+        <t-option
+          value={option.id}
           key={option.id}
-          name={option.name}
+          label={String(option.name ?? option.id ?? '')}
         />
       ));
     };
@@ -371,9 +372,9 @@ export default defineComponent({
     // 侧滑组件主渲染
     return () => (
       <div class='archive-slider-container'>
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (props.showSlider) ? (
               <>
                 <div
                   class='archive-slider-content'
@@ -387,24 +388,24 @@ export default defineComponent({
                     </div>
                   )}
                   {!sliderLoading.value && !initializationFailed.value && (
-                    <bk-form
+                    <t-form required-mark-position='right'
                       ref={validateForm}
                       class='king-form'
                       data-test-id='addNewArchive_div_formContainer'
-                      form-type='vertical'
+                      label-align='top'
                       label-width={350}
                       {...{
                         ...{
-                          model: formData,
+                          data: formData,
                           rules: basicRules,
                         },
                       }}
                     >
                       {/* 选择采集项/采集插件 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('选择采集项/采集插件')}
-                        property='instance_id'
-                        required
+                        name='instance_id'
+                        required-mark
                       >
                         <TTreeSelect
                           class='archive-collector-select'
@@ -438,39 +439,40 @@ export default defineComponent({
                             handleCollectorChange(val);
                           }}
                         />
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 归档仓库 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('归档仓库')}
-                        property='target_snapshot_repository_name'
-                        required
+                        name='target_snapshot_repository_name'
+                        required-mark
                       >
-                        <bk-select
+                        <t-select
+                          clearable
+                          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                           data-test-id='formContainer_select_selectStorehouse'
                           disabled={isEdit.value || !formData.instance_id}
                           value={formData.target_snapshot_repository_name}
                           onChange={(val: string) => (formData.target_snapshot_repository_name = val)}
                         >
                           {renderRepositoryOptions()}
-                        </bk-select>
-                      </bk-form-item>
+                        </t-select>
+                      </t-form-item>
 
                       {/* 过期时间 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('过期时间')}
-                        property='snapshot_days'
-                        required
+                        name='snapshot_days'
+                        required-mark
                       >
-                        <bk-select
+                        <t-select
                           style='width: min(300px, 100%)'
                           v-slots={{
-                            trigger: () => <div class='bk-select-name'>{getDaysStr.value}</div>,
-                            extension: () => (
+                            valueDisplay: () => getDaysStr.value,
+                            panelBottomContent: () => (
                               <div class='archive-retention-extension'>
-                                <bk-input
+                                <t-input
                                   placeholder={t('输入自定义天数，按 Enter 确认')}
-                                  show-controls={false}
                                   size='medium'
                                   type='number'
                                   value={customRetentionDay.value}
@@ -482,15 +484,16 @@ export default defineComponent({
                           }}
                           clearable={false}
                           data-test-id='formContainer_select_selectExpireDate'
+                          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                           value={formData.snapshot_days}
                           onChange={(val: string) => (formData.snapshot_days = val)}
                         >
                           {renderRetentionDaysOptions()}
-                        </bk-select>
-                      </bk-form-item>
+                        </t-select>
+                      </t-form-item>
 
                       {/* 提交/取消按钮 */}
-                      <bk-form-item style='margin-top: 40px'>
+                      <t-form-item required-mark={false} style='margin-top: 40px'>
                         <TButton
                           class='king-button mr10'
                           data-test-id='formContainer_button_handleSubmit'
@@ -507,21 +510,25 @@ export default defineComponent({
                         >
                           {t('取消')}
                         </TButton>
-                      </bk-form-item>
-                    </bk-form>
+                      </t-form-item>
+                    </t-form>
                   )}
                 </div>
               </>
-            ),
+            ) : null,
           }}
-          width='min(676px, 100vw)'
-          is-show={props.showSlider}
-          quick-close={true}
-          show-mask={true}
-          title={isEdit.value ? t('编辑归档') : t('新建归档')}
-          transfer
-          onAnimation-end={handleCancel}
-        ></bk-sideslider>
+          size={'min(676px, 100vw)'}
+          drawerClassName={'bklog-compat-drawer'}
+          closeOnOverlayClick={true}
+          showOverlay={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={props.showSlider}
+          header={isEdit.value ? t('编辑归档') : t('新建归档')}
+          onClose={() => { (handleCancel)(); }}
+        ></t-drawer>
       </div>
     );
   },

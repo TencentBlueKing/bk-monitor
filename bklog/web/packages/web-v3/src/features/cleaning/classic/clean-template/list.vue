@@ -39,62 +39,47 @@
         {{ $t('新建') }}
       </t-button>
       <div class="clean-search fr">
-        <bk-input
+        <t-input
           v-model="params.keyword"
           :clearable="true"
-          :right-icon="'bk-icon icon-search'"
           data-test-id="cleanTemplateBox_input_cleanTemplateSearch"
           :placeholder="$t('搜索 模版名称')"
           @change="handleSearchChange"
           @enter="search"
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
     </section>
     <section class="clean-template-list">
-      <bk-table
+      <management-list-loading :loading="isTableLoading">
+        <t-table
         ref="cleanTable"
-        :loading="isTableLoading"
-        class="clean-table"
         :data="templateList"
-        :limit-list="pagination.limitList"
-        :pagination="pagination"
-        :render-header="$renderHeader"
-        :size="size"
         data-test-id="cleanTemplateBox_table_cleanTemplateTable"
-        @filter-change="handleFilterChange"
-        @page-change="handlePageChange"
-        @page-limit-change="handleLimitChange"
+        :class="['bklog-legacy-table', 'clean-table']"
+        :row-key="'template_id'"
+        :size="size === 'mini' ? 'small' : size"
+        :hover="true"
+        :pagination="tablePagination(pagination, pagination.limitList)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'column-1', title: $t('模板名称') },
+          { colKey: 'clean_type', title: tableTitle($renderHeader, $t('格式化方法')), className: 'filter-column', filter: tableFilterOptions(formatFilters, false) },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('操作')), width: '200' },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
+        @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
       >
-        <bk-table-column
-          native-cell-slot
-          :label="$t('模板名称')"
-        >
-          <template #default="props">
+        <template #column-1="props">
             {{ props.row.name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :filter-multiple="false"
-          :filters="formatFilters"
-          :label="$t('格式化方法')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="clean_type"
-          prop="clean_type"
-        >
-          <template #default="props">
+        <template #clean_type="props">
             {{ getFormatName(props.row) }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="200"
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-3="props">
             <div class="collect-table-operate">
               <!-- 编辑 -->
               <t-button :variant="(true) ? 'text' : ('base')"
@@ -116,7 +101,6 @@
               </t-button>
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div>
             <empty-status
@@ -125,12 +109,17 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
   </section>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -143,6 +132,7 @@ import { ServicesInstance } from '@/platform/services';
   export default {
     name: 'CleanTemplate',
     components: {
+    ManagementListLoading,
       EmptyStatus,
     },
     data() {
@@ -187,6 +177,11 @@ import { ServicesInstance } from '@/platform/services';
       this.search();
     },
     methods: {
+    tableTitle,
+    tableFilterOptions,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
       search() {
         this.pagination.current = 1;
         this.requestData();
@@ -267,7 +262,7 @@ import { ServicesInstance } from '@/platform/services';
           return;
         }
         if (operateType === 'delete') {
-          this.$bkInfo({
+          showConfirmation({
             type: 'warning',
             subTitle: this.$t('当前模板名称为{n}，确认要删除？', { n: row.name }),
             confirmFn: () => {

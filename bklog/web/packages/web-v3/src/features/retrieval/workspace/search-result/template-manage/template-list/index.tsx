@@ -135,16 +135,15 @@ export default defineComponent({
       <div class='template-list-main'>
         <div class='search-main'>
           <CreateTemplate onSuccess={handleCreateTemplateSuccess} />
-          <bk-input
+          <t-input
             clearable
             style='width: 168px'
             placeholder={t('搜索 模板名称')}
-            right-icon='bk-icon icon-search'
+            v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
             value={searchValue.value}
             onChange={(value: string) => (searchValue.value = value)}
             onEnter={handleSearch}
-            onClear={handleSearch}
-            onRightIconClick={handleSearch}
+            onClear={() => handleSearch()}
           />
         </div>
         <div class='template-list'>
@@ -160,19 +159,19 @@ export default defineComponent({
           ) : (
             <div class='empty-main'>
               {searchValue.value ? (
-                <bk-exception
+                <log-illustrated-exception
                   type='search-empty'
                   scene='part'
                 >
                   <span style='font-size:12px'>{t('搜索为空')}</span>
-                </bk-exception>
+                </log-illustrated-exception>
               ) : (
-                <bk-exception
+                <log-illustrated-exception
                   type='empty'
                   scene='part'
                 >
                   <span style='font-size:12px'>{t('暂无数据')}，</span>
-                </bk-exception>
+                </log-illustrated-exception>
               )}
             </div>
           )}

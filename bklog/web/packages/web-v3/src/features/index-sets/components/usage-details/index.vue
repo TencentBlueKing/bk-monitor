@@ -79,78 +79,59 @@
           </TButton>
         </div>
       </div>
-      <bk-table
-        :loading="tableLoading"
-        :data="tableData"
-        :max-height="526"
-        :pagination="pagination"
-        @page-change="handlePageChange"
-        @page-limit-change="handlePageLimitChange"
-      >
-        <bk-table-column
-          native-cell-slot
-          :label="$t('时间')"
-          min-width="10"
+      <ManagementListLoading :loading="tableLoading">
+        <TTable
+          class="bklog-legacy-table"
+          :data="tableData"
+          :columns="[
+            { colKey: 'created_at', title: $t('时间'), minWidth: 10 },
+            { colKey: 'created_by', title: $t('执行人'), minWidth: 10 },
+            { colKey: 'query_string', title: $t('查询语句'), minWidth: 20 },
+            { colKey: 'duration', title: $t('耗时(s)'), minWidth: 6 },
+          ]"
+          :max-height="526"
+          :pagination="tablePagination"
+          row-key="rowKey"
+          disable-data-page
+          hover
+          @page-change="handleTablePageChange"
         >
-          <template #default="{ row }">
+          <template #created_at="{ row }">
             {{ utcFormatDate(row.created_at, true) }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('执行人')"
-          min-width="10"
-          prop="created_by"
-        >
-          <template #default="{ row }">
+          <template #created_by="{ row }">
             <bk-user-display-name :user-id="row.created_by"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('查询语句')"
-          min-width="20"
-        >
-          <template #default="{ row }">
+          <template #query_string="{ row }">
             <div class="table-ceil-container">
-              <span
-                v-log-overflow-tips
-                class="table-view-span-detail"
-                >{{ row.query_string }}</span
-              >
+              <span v-log-overflow-tips class="table-view-span-detail">{{ row.query_string }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('耗时(s)')"
-          min-width="6"
-          prop="duration"
-        >
-          <template #default="{ row }">
+          <template #duration="{ row }">
             {{ (row.duration / 1000).toFixed(3) }}
           </template>
-        </bk-table-column>
-        <template #empty>
-          <div class="bklog-table-empty-region">
-            <empty-status
-              v-if="!tableLoading"
-              :empty-type="tableFailed ? '500' : 'empty'"
-              @operation="fetchTableData"
-            />
-          </div>
-        </template>
-      </bk-table>
+          <template #empty>
+            <div class="bklog-table-empty-region">
+              <empty-status
+                v-if="!tableLoading"
+                :empty-type="tableFailed ? '500' : 'empty'"
+                @operation="fetchTableData"
+              />
+            </div>
+          </template>
+        </TTable>
+      </ManagementListLoading>
     </section>
   </div>
 </template>
 
 <script>
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Table as TTable } from 'tdesign-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
+  import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
   import TimeRange from '@/shared/ui/time-range/time-range';
   import { handleTransformToTimestamp } from '@/shared/ui/time-range/utils';
   import dayjs from 'dayjs';
@@ -163,9 +144,11 @@ import { ServicesInstance } from '@/platform/services';
   export default {
     components: {
       TButton,
+      TTable,
       ChartComponent,
       TimeRange,
       EmptyStatus,
+      ManagementListLoading,
     },
     props: {
       indexSetId: {
@@ -207,6 +190,15 @@ import { ServicesInstance } from '@/platform/services';
     },
     beforeUnmount() {
       updateTimezone();
+    },
+    computed: {
+      tablePagination() {
+        const { current, count, limit } = this.pagination;
+        const total = Number(count) || 0;
+        return total > 0
+          ? { current, total, pageSize: limit, pageSizeOptions: [10, 20, 50, 100] }
+          : undefined;
+      },
     },
     methods: {
       initPage() {
@@ -289,7 +281,8 @@ import { ServicesInstance } from '@/platform/services';
           if (request !== this.tableRequest) return;
           const { formatResponseListTimeZoneString } = useUtils();
           this.pagination.count = res.data.total;
-          this.tableData = formatResponseListTimeZoneString(res.data.list || [], {}, ['created_at', 'updated_at']);
+          this.tableData = formatResponseListTimeZoneString(res.data.list || [], {}, ['created_at', 'updated_at'])
+            .map((row, index) => ({ ...row, rowKey: `${request}:${index}` }));
         } catch (e) {
           if (request !== this.tableRequest) return;
           console.warn(e);
@@ -300,15 +293,11 @@ import { ServicesInstance } from '@/platform/services';
           if (request === this.tableRequest) this.tableLoading = false;
         }
       },
-      handlePageChange(page) {
-        if (this.pagination.current !== page) {
-          this.pagination.current = page;
-          this.fetchTableData();
-        }
-      },
-      handlePageLimitChange(limit) {
-        this.pagination.current = 1;
-        this.pagination.limit = limit;
+      handleTablePageChange({ current, pageSize }) {
+        const { current: previousPage, limit } = this.pagination;
+        if (previousPage === current && limit === pageSize) return;
+        this.pagination.current = pageSize === limit ? current : 1;
+        this.pagination.limit = pageSize;
         this.fetchTableData();
       },
     },

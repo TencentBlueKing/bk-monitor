@@ -25,8 +25,11 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableCell, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { Table as TTable, MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
@@ -38,7 +41,6 @@ import useLocale from '@/shared/composables/use-locale';
 
 import useUtils from '@/shared/composables/use-utils';
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 import RestoreSlider from './restore-slider.tsx';
 
@@ -276,7 +278,7 @@ export default defineComponent({
       }
 
       if (operateType === 'delete') {
-        InfoBox({
+        showConfirmation({
           type: 'warning',
           title: t('确认删除该回溯？'),
           confirmFn: () => requestDelete(row),
@@ -371,12 +373,11 @@ export default defineComponent({
             {t('新建')}
           </TButton>
           <div class='restore-search fr'>
-            <bk-input
+            <t-input
               data-test-id='restoreContainer_input_searchRestoreItem'
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => search()} /> }}
               value={keyword.value}
               clearable
-              onRightIconClick={search}
               onChange={(val: string) => (keyword.value = val)}
               onEnter={search}
               placeholder={t('搜索 归档项')}
@@ -386,9 +387,8 @@ export default defineComponent({
 
         {/* 表格区域 */}
         <section class='log-restore-table'>
-          <bk-table
-            class='restore-table'
-            loading={isTableLoading.value || isPermissionLoading.value}
+          <ManagementListLoading loading={isTableLoading.value || isPermissionLoading.value}>
+            <TTable
             v-slots={{
               empty: () => (
                 <div class='bklog-table-empty-region'>
@@ -402,68 +402,27 @@ export default defineComponent({
               ),
             }}
             data={listFailed.value ? [] : dataList.value}
-            limit-list={pagination.limitList}
-            pagination={pagination}
-            onPage-change={handlePageChange}
-            onPage-limit-change={handleLimitChange}
-          >
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('索引集名称')}
-              min-width='200'
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.index_set_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('归档项')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.instance_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('时间范围')}
-              width='360'
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => `${props.row.start_time} - ${props.row.end_time}` }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              class-name='filter-column'
-              label={t('资源占用')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => getFileSize(props.row.total_store_size) }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('过期时间')}
-              width='190'
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.expired_time }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              v-slots={{
+            class={['bklog-legacy-table', 'restore-table']}
+            rowKey={'archive_restore_id'}
+            hover={true}
+            pagination={tablePagination(pagination, pagination.limitList)}
+            disableDataPage={true}
+            columns={[
+              { colKey: 'column-1', title: tableTitle(renderHeader, t('索引集名称')), minWidth: '200', cell: tableCell({ default: (props: any) => props.row.index_set_name }) },
+              { colKey: 'column-2', title: tableTitle(renderHeader, t('归档项')), cell: tableCell({ default: (props: any) => props.row.instance_name }) },
+              { colKey: 'column-3', title: tableTitle(renderHeader, t('时间范围')), width: '360', cell: tableCell({ default: (props: any) => `${props.row.start_time} - ${props.row.end_time}` }) },
+              { colKey: 'column-4', title: tableTitle(renderHeader, t('资源占用')), className: 'filter-column', cell: tableCell({ default: (props: any) => getFileSize(props.row.total_store_size) }) },
+              { colKey: 'column-5', title: tableTitle(renderHeader, t('过期时间')), width: '190', cell: tableCell({ default: (props: any) => props.row.expired_time }) },
+              { colKey: 'column-6', title: tableTitle(renderHeader, t('回溯状态')), cell: tableCell({
                 default: (props: any) => (
                   <div class='restore-status'>
                     <span class={`status-icon is-${props.row.status}`} />
                     <span class='status-text'>{props.row.status_name}</span>
                   </div>
                 ),
-              }}
-              label={t('回溯状态')}
-              renderHeader={renderHeader}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('是否过期')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => (props.row.is_expired ? t('是') : t('否')) }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              width='180'
-              v-slots={{
+              }) },
+              { colKey: 'column-7', title: tableTitle(renderHeader, t('是否过期')), cell: tableCell({ default: (props: any) => (props.row.is_expired ? t('是') : t('否')) }) },
+              { colKey: 'column-8', title: tableTitle(renderHeader, t('操作')), width: '180', cell: tableCell({
                 default: (props: any) => (
                   <div class='restore-table-operate'>
                     {/* 检索 */}
@@ -507,11 +466,11 @@ export default defineComponent({
                     </TButton>
                   </div>
                 ),
-              }}
-              label={t('操作')}
-              renderHeader={renderHeader}
-            />
-          </bk-table>
+              }) },
+            ]}
+            onPageChange={next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)}
+          />
+          </ManagementListLoading>
         </section>
 
         {/* 新增/编辑回溯侧滑 */}

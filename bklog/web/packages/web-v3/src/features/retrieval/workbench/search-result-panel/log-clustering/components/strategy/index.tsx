@@ -25,16 +25,20 @@
  */
 
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { renderDropdownListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
+import { Slider as TSlider } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 
 import { Component, Ref, Prop, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
-import type { From } from '@/platform/compat/tdesign/magic-controls';
+import type { FormInstanceFunctions } from 'tdesign-vue-next';
 
 import './index.scss';
 
@@ -52,7 +56,7 @@ interface StrategyProps {
 
 @Component
 export default class Strategy extends tsc<StrategyProps> {
-  @Ref('strategyFrom') strategyFromRef!: From;
+  @Ref('strategyFrom') strategyFromRef!: FormInstanceFunctions;
   /** 策略状态更新函数 */
   @Prop({ type: Function }) strategySubmitStatus!: (v: boolean) => boolean;
   /** 日志聚类总开关 */
@@ -210,15 +214,15 @@ export default class Strategy extends tsc<StrategyProps> {
     }
   }
   handleSelectFromType(shotType: FormType) {
-    this.strategyFromRef.clearError();
+    this.strategyFromRef.clearValidate();
     this.activeType = shotType;
   }
   handleConfirmSubmit() {
-    this.strategyFromRef.validate().then(() => {
+    return assertValidForm(this.strategyFromRef).then(() => {
       const submitPostStr = (this.isAlarmType ? ServicesInstance.retrieve.newClsStrategy : ServicesInstance.retrieve.normalStrategy);
       const data = this.isAlarmType ? this.alarmFormData : this.increaseFormData;
       const { label_name: _labelName, ...otherData } = data;
-      submitPostStr({
+      return submitPostStr({
           params: {
             index_set_id: window.__IS_MONITOR_COMPONENT__ ? this.$route.query.indexId : this.$route.params.indexId,
           },
@@ -237,7 +241,7 @@ export default class Strategy extends tsc<StrategyProps> {
       this.requestGetUserGroup();
     } else {
       this.isEdit = false;
-      this.strategyFromRef.clearError();
+      this.strategyFromRef.clearValidate();
       this.initStrategyInfo();
     }
   }
@@ -250,7 +254,7 @@ export default class Strategy extends tsc<StrategyProps> {
   deleteStrategy(type: FormType) {
     const strategyType = this.strategyMapping[type] ?? type;
     const h = this.$createElement;
-    this.$bkInfo({
+    showConfirmation({
       title: this.$t('是否删除该策略？'),
       confirmLoading: true,
       theme: 'danger',
@@ -352,16 +356,18 @@ export default class Strategy extends tsc<StrategyProps> {
     }
 
     const strategyDialog = () => (
-      <bk-dialog
-        width='480'
-        ext-cls='strategy-dialog'
-        v-model={this.isShowDialog}
-        confirm-fn={this.handleConfirmSubmit}
-        header-position='left'
-        mask-close={false}
-        theme='primary'
-        title={$i18n.t(this.isEdit ? '编辑策略' : '新建策略')}
-        onValueChange={this.handleOpenDialog}
+      <t-dialog
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        dialogClassName={'strategy-dialog'}
+        width={'480'}
+        footer={true}
+        attach={'body'}
+        visible={this.isShowDialog}
+        header={$i18n.t(this.isEdit ? '编辑策略' : '新建策略')}
+        onClose={() => { this.isShowDialog = false; (this.handleOpenDialog)(false); }}
+        confirmLoading={isDialogConfirming(this.handleConfirmSubmit)}
+        onConfirm={() => runDialogConfirmation(this.handleConfirmSubmit)}
       >
         {/* <bk-alert type='info'>
         <div slot='title'>
@@ -388,91 +394,92 @@ export default class Strategy extends tsc<StrategyProps> {
             {$i18n.t('数量突增告警')}
           </TButton>
         </div>
-        <bk-form
+        <t-form required-mark-position='right'
           ref='strategyFrom'
-          form-type='vertical'
+          label-align='top'
           {...{
             ...{
-              model: this.formData,
+              data: this.formData,
               rules: this.rules,
             },
           }}
         >
-          <bk-form-item
+          <t-form-item
             v-show={this.isAlarmType}
-            desc={$i18n.t('表示近一段时间内新增日志模式。可自定义新类判定的时间区间。如：近30天内新增')}
-            desc-type={'icon'}
+            help={$i18n.t('表示近一段时间内新增日志模式。可自定义新类判定的时间区间。如：近30天内新增')}
             label={$i18n.t('新类告警间隔（天）')}
-            property='interval'
-            required
+            name='interval'
+            required-mark
           >
-            <bk-input
+            <t-input
               v-model={this.formData.interval}
               placeholder={$i18n.t('每隔 n（整数）天数，再次产生的日志模式将视为新类')}
-              show-controls={false}
               type='number'
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             v-show={this.isAlarmType}
-            desc={$i18n.t('表示某日志模式数量突然异常增长，可能某些模块突发风险')}
-            desc-type={'icon'}
+            help={$i18n.t('表示某日志模式数量突然异常增长，可能某些模块突发风险')}
             label={$i18n.t('新类告警阈值')}
-            property='threshold'
-            required
+            name='threshold'
+            required-mark
           >
-            <bk-input
+            <t-input
               v-model={this.formData.threshold}
               placeholder={$i18n.t('新类对应日志触发告警的条数')}
-              show-controls={false}
               type='number'
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={$i18n.t('告警级别')}
-            property='level'
-            required
+            name='level'
+            required-mark
           >
-            <bk-select
+            <t-select
+              clearable
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               v-model={this.formData.level}
-              searchable
+              filterable
             >
               {this.levelSelectList.map(item => (
-                <bk-option
-                  id={item.id}
+                <t-option
+                  value={item.id}
                   key={item.id}
-                  name={item.name}
+                  label={String(item.name ?? item.id ?? '')}
                 />
               ))}
-            </bk-select>
-          </bk-form-item>
-          <bk-form-item
+            </t-select>
+          </t-form-item>
+          <t-form-item
             v-show={!this.isAlarmType}
             label={$i18n.t('变化敏感度')}
-            property='sensitivity'
-            required
+            name='sensitivity'
+            required-mark
           >
-            <div class='level-box'>
-              <bk-slider
-                v-slots={{
-                  start: () => <span style='margin-right: 10px;'>{$i18n.t('低')}</span>,
-                  end: () => <span style='margin-left: 10px;'>{$i18n.t('高')}</span>,
+            <div class='level-box' style={{ display: 'flex', alignItems: 'center' }}>
+              <span style='margin-right: 10px;'>{$i18n.t('低')}</span>
+              <TSlider
+                style={{ flex: 1 }}
+                value={Number(this.formData.sensitivity ?? 0)}
+                max={10}
+                min={0}
+                onChange={value => {
+                  this.formData.sensitivity = Array.isArray(value) ? value[0] : value;
                 }}
-                v-model={this.formData.sensitivity}
-                max-value={10}
-                min-value={0}
-              ></bk-slider>
+              />
+              <span style='margin-left: 10px;'>{$i18n.t('高')}</span>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={$i18n.t('告警组')}
-            property='user_groups'
-            required
+            name='user_groups'
+            required-mark
           >
-            <bk-select
+            <t-select
+              clearable
               v-slots={{
                 empty: () => this.formLoading ? renderDropdownListSkeleton() : $i18n.t('暂无数据'),
-                extension: () => (
+                panelBottomContent: () => (
                   <div
                     class='groups-btn'
                     onClick={() => this.handleCreateUserGroups()}
@@ -483,25 +490,27 @@ export default class Strategy extends tsc<StrategyProps> {
                 ),
               }}
               v-model={this.formData.user_groups}
-              ext-popover-cls='strategy-create-groups'
-              display-tag
+              popupProps={{ overlayClassName: 'bklog-native-select-popup strategy-create-groups' }}
               multiple
-              searchable
+              filterable
             >
               {this.groupSelectList.map(item => (
-                <bk-option
-                  id={item.id}
+                <t-option
+                  value={item.id}
                   key={item.id}
-                  name={item.name}
+                  label={String(item.name ?? item.id ?? '')}
                 />
               ))}
-            </bk-select>
-          </bk-form-item>
-        </bk-form>
-      </bk-dialog>
+            </t-select>
+          </t-form-item>
+        </t-form>
+      </t-dialog>
     );
     const popoverSlot = (type: FormType = 'alarm') => (
-      <bk-popover
+      <TPopup
+        attach='body'
+        showArrow
+        popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
         v-slots={{
           content: () => (
             <div>
@@ -521,10 +530,9 @@ export default class Strategy extends tsc<StrategyProps> {
             </div>
           ),
         }}
-        ext-cls='strategy-popover'
+        overlayClassName='strategy-popover'
         disabled={!this.clusterSwitch}
         placement='top'
-        theme='light'
       >
         <div
           class={['edit-strategy-box', type]}
@@ -533,7 +541,7 @@ export default class Strategy extends tsc<StrategyProps> {
           <i class={['bklog-icon log-icon', type === 'alarm' ? 'bklog-new-alarm' : 'bklog-sudden-increase']} />
           {/* <span class='num'>1</span> */}
         </div>
-      </bk-popover>
+      </TPopup>
     );
     return (
       <div class='strategy-container'>

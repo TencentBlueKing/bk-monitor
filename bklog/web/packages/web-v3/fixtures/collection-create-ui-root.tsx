@@ -2,9 +2,8 @@ import i18n from '../src/platform/i18n/i18n';
 import { createApp, defineComponent, ref } from 'vue';
 import { createPinia } from 'pinia';
 import { createRouter, createMemoryHistory } from 'vue-router';
-import { installLegacyBkControls } from '../src/platform/compat/tdesign/legacy-bk-controls';
 import { AddIcon } from 'tdesign-icons-vue-next';
-import { Button, Checkbox, CheckboxGroup, TagInput, Textarea } from 'tdesign-vue-next';
+import { Button, Checkbox, CheckboxGroup, Collapse, CollapsePanel, TagInput, Textarea } from 'tdesign-vue-next';
 import { useGlobalsStore } from '../src/app/state/domains/globals-store';
 import { LoadingDirective } from '../src/shared/ui/loading/native';
 import { renderCodeSampleSkeleton } from '../src/shared/ui/loading/list-skeleton';
@@ -57,16 +56,21 @@ const app = createApp(defineComponent({
         </div>
       </section>
       <section class='operation-step4-storage' style={{height: 'auto'}}><div class='cluster-box'>
-        <bk-collapse value={expanded.value} onChange={value => { expanded.value = value; }}>
-          {['shared', 'exclusive'].map((key, index) => <bk-collapse-item name={key} hideArrow v-slots={{ content: () => <div class='cluster-content'><ClusterTable loading={loading.value} clusterList={[]} name={index ? '业务独享集群' : '共享集群'} /></div> }}>
-            <div class='cluster-title'><span class='title'>{index ? '业务独享集群' : '共享集群'}</span>{!!index && <span class='title-tips'>Synthetic group hint</span>}</div>
-          </bk-collapse-item>)}
-        </bk-collapse>
+        <Collapse value={expanded.value} onChange={value => { expanded.value = value.map(String); }}>
+          {['shared', 'exclusive'].map((key, index) => <CollapsePanel
+            key={key}
+            value={key}
+            expandIcon={false}
+            v-slots={{
+              header: () => <div class='cluster-title'><span class='title'>{index ? '业务独享集群' : '共享集群'}</span>{!!index && <span class='title-tips'>Synthetic group hint</span>}</div>,
+              default: () => <div class='cluster-content'><ClusterTable loading={loading.value} clusterList={[]} name={index ? '业务独享集群' : '共享集群'} /></div>,
+            }}
+          />)}
+        </Collapse>
       </div></section>
     </main>;
   },
 }));
-installLegacyBkControls(app);
 app.use(pinia); app.use(router); app.use(i18n);
 app.directive('loading', LoadingDirective);
 app.mount('#collection-create-ui');

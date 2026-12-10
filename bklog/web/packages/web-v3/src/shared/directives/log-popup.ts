@@ -97,7 +97,6 @@ function paintPopup(el: Host, binding: DirectiveBinding, content: string) {
     showArrow: true,
     overlayClassName: 'bklog-text-tooltip',
     delay: 0,
-    zIndex: window.__bk_zIndex_manager?.nextZIndex?.(),
   });
   vnode.appContext = binding.instance?.$?.appContext ?? null;
   render(vnode, el._logPopupRoot);

@@ -38,11 +38,7 @@
 
 <script>
   export default {
-  emits: ["change"],
-
-    model: {
-      event: 'change',
-    },
+    emits: ['update:value'],
     props: {
       value: {
         type: String,
@@ -64,7 +60,7 @@
     },
     methods: {
       handleChange(val) {
-        this.$emit('change', val);
+        this.$emit('update:value', val);
       },
       handleBlur(val) {
         this.isError = !this.validator(val);

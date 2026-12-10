@@ -27,11 +27,12 @@
 <template>
   <!-- 设置-全文索引 -->
   <div>
-    <bk-form :label-width="200">
+    <t-form
+      required-mark-position="right" :label-width="200">
       <!-- 大小写敏感 -->
-      <bk-form-item
+      <t-form-item
         :label="$t('大小写敏感')"
-        :required="true"
+        :required-mark="true"
       >
         <t-switch
           v-model="formData.is_case_sensitive"
@@ -40,11 +41,11 @@
           size="large"
           
         ></t-switch>
-      </bk-form-item>
+      </t-form-item>
       <!-- 包含中文 -->
-      <bk-form-item
+      <t-form-item
         :label="$t('包含中文')"
-        :required="true"
+        :required-mark="true"
       >
         <t-switch
           v-model="demo1"
@@ -54,23 +55,24 @@
           
         >
         </t-switch>
-      </bk-form-item>
+      </t-form-item>
       <!-- 分词符 -->
-      <bk-form-item
+      <t-form-item
         :label="$t('分词符')"
-        :property="''"
-        :required="true"
+        :name="''"
+        :required-mark="true"
       >
-        <bk-input
+        <t-input
           v-model="formData.delimeter"
           class="ml200 w240"
           :clearable="true"
           :disabled="!globalEditable"
+          placeholder=""
         >
-        </bk-input>
-      </bk-form-item>
+        </t-input>
+      </t-form-item>
 
-      <bk-form-item
+      <t-form-item :required-mark="false"
         style="margin-top: 40px"
         class="ml200"
       >
@@ -99,8 +101,8 @@
         >
           {{ $t('恢复默认') }}
         </t-button>
-      </bk-form-item>
-    </bk-form>
+      </t-form-item>
+    </t-form>
   </div>
 </template>
 

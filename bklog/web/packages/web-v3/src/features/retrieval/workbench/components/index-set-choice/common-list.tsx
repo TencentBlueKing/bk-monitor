@@ -177,7 +177,7 @@ export default defineComponent({
     const getBodyRender = () => {
       if (props.isLoading) return renderDropdownListSkeleton();
       if (props.list.length === 0) {
-        return <bk-exception type='empty' scene='part' />;
+        return <log-illustrated-exception type='empty' scene='part' />;
       }
 
       return props.list.map((item) => listItemRender(item));

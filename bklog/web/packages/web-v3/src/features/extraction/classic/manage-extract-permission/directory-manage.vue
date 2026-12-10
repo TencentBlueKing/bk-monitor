@@ -42,7 +42,7 @@
         </div>
         <div class="content">
           <validate-input
-            v-model.trim="manageStrategyData.strategy_name"
+            v-model:value.trim="manageStrategyData.strategy_name"
             style="width: 400px"
           />
         </div>
@@ -71,7 +71,7 @@
         </div>
         <div class="content">
           <!-- <validate-user-selector
-            v-model="manageStrategyData.user_list"
+            v-model:value="manageStrategyData.user_list"
             :allow-create="allowCreate"
             :api="userApi"
             :placeholder="allowCreate ? $t('请输入QQ并按Enter结束（可多次添加）') : ''"
@@ -107,7 +107,7 @@
             class="flex-box add-minus-component visible-dir"
           >
             <validate-input
-              v-model.trim="manageStrategyData.visible_dir[index]"
+              v-model:value.trim="manageStrategyData.visible_dir[index]"
               style="width: 256px; margin-right: 4px"
               :validator="validateVisibleDir"
             />
@@ -140,7 +140,7 @@
             class="flex-box add-minus-component file-type"
           >
             <validate-input
-              v-model.trim="manageStrategyData.file_type[index]"
+              v-model:value.trim="manageStrategyData.file_type[index]"
               style="width: 256px; margin-right: 4px"
               :validator="validateFileExtension"
             />
@@ -196,7 +196,7 @@
           <module-select
             :selected-modules="manageStrategyData.modules"
             :selected-type="manageStrategyData.select_type"
-            :show-select-dialog.sync="showSelectDialog"
+            v-model:show-select-dialog="showSelectDialog"
             @confirm="handleConfirmSelect"
           />
         </div>

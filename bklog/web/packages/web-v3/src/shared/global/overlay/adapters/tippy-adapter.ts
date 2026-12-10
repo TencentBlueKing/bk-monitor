@@ -29,6 +29,7 @@ import tippy, { type Instance, type Props } from 'tippy.js';
 import PopInstanceUtil, { markBklogTippy } from '../../pop-instance-util';
 import { createRawTippyLifecycle, overlayRegistry, resolvePopperPlacementRect } from '../overlay-registry';
 import type { OverlayRegisterOptions } from '../overlay-types';
+import { setTippyOpenZIndex } from '../z-index-manager.js';
 
 export interface OverlayTippyOptions extends OverlayRegisterOptions {
   id: string;
@@ -118,7 +119,6 @@ export const createRawTippyOverlay = (
     ...tippyOptions,
     zIndex: tippyOptions.zIndex,
     onShow(instance: Instance) {
-      if (tippyOptions.zIndex == null) instance.setProps({ zIndex: lifecycle.nextZIndex() });
       if (lifecycle.onShow(instance.reference) === false) {
         return false;
       }
@@ -126,6 +126,11 @@ export const createRawTippyOverlay = (
       if (userResult === false) {
         lifecycle.onHidden();
         return false;
+      }
+      if (tippyOptions.zIndex == null) {
+        const zIndex = lifecycle.nextZIndex();
+        instance.setProps({ zIndex });
+        setTippyOpenZIndex(instance.popper, zIndex);
       }
       return userResult;
     },

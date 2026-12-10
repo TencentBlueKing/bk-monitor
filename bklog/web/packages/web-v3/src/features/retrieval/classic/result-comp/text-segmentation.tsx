@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
 import type { Instance, Props } from 'tippy.js';
 
 import { Component, Prop } from 'vue-property-decorator';
@@ -150,7 +151,7 @@ export default class QueryStatement extends tsc<IProps> {
     }
     this.handleDestroy();
     this.curValue = value;
-    this.popoverInstance = this.$bkPopover(e.target, {
+    this.popoverInstance = createAnchorPopover(e.target, {
       content: this.$refs.moreTools,
       trigger: 'click',
       placement: 'bottom-start',

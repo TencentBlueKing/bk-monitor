@@ -39,16 +39,18 @@
         {{ $t('新建') }}
       </t-button>
       <div class="clean-search fr">
-        <bk-input
+        <t-input
           v-model="params.keyword"
           :clearable="true"
-          :right-icon="'bk-icon icon-search'"
           data-test-id="cleaningListBox_input_searchCleaningList"
           :placeholder="$t('搜索 任务名称、存储索引名称')"
           @change="handleSearchChange"
           @enter="search"
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
         <div
           v-log-tooltip="$t('同步计算平台的结果')"
           class="operation-icon"
@@ -66,78 +68,45 @@
       </div>
     </section>
     <section class="log-clean-list">
-      <bk-table
+      <management-list-loading :loading="isTableLoading">
+        <t-table
         ref="cleanTable"
-        :loading="isTableLoading"
-        class="clean-table"
         :data="cleanList"
         :filter-row="() => null"
-        :limit-list="pagination.limitList"
-        :pagination="pagination"
-        :size="size"
         data-test-id="cleaningListBox_table_cleaningListTable"
-        @filter-change="handleFilterChange"
-        @page-change="handlePageChange"
-        @page-limit-change="handleLimitChange"
+        :class="['bklog-legacy-table', 'clean-table']"
+        :row-key="'collector_config_id'"
+        :size="size === 'mini' ? 'small' : size"
+        :hover="true"
+        :pagination="tablePagination(pagination, pagination.limitList)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'column-1', title: tableTitle($renderHeader, $t('名称')) },
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('存储索引')) },
+          { colKey: 'etl_config', title: tableTitle($renderHeader, $t('格式化方法')), className: 'filter-column', filter: tableFilterOptions(formatFilters, false) },
+          { colKey: 'column-4', title: tableTitle($renderHeader, $t('更新人')) },
+          { colKey: 'column-5', title: tableTitle($renderHeader, $t('更新时间')), width: '190' },
+          { colKey: 'column-6', title: tableTitle($renderHeader, $t('操作')), width: operateWidth },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
+        @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
       >
-        <bk-table-column
-          native-cell-slot
-          :label="$t('名称')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-1="props">
             {{ props.row.collector_config_name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('存储索引')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-2="props">
             {{ props.row.result_table_id }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :filter-multiple="false"
-          :filters="formatFilters"
-          :label="$t('格式化方法')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="etl_config"
-          prop="etl_config"
-        >
-          <template #default="props">
+        <template #etl_config="props">
             {{ getFormatName(props.row) }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('更新人')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-4="props">
             <bk-user-display-name :user-id="props.row.updated_by"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="190"
-          :label="$t('更新时间')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-5="props">
             {{ props.row.updated_at }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-          :width="operateWidth"
-        >
-          <template #default="props">
+        <template #column-6="props">
             <div class="collect-table-operate">
               <!-- bkdata_auth_url不为null则表示需要跳转计算平台检索 -->
               <!-- 高级清洗授权 -->
@@ -189,7 +158,6 @@
               </log-button>
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div>
             <empty-status
@@ -198,12 +166,17 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
   </section>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -219,6 +192,7 @@ import { ServicesInstance } from '@/platform/services';
   export default {
     name: 'CleanList',
     components: {
+    ManagementListLoading,
       EmptyStatus,
     },
     data() {
@@ -277,6 +251,11 @@ import { ServicesInstance } from '@/platform/services';
       this.timer && clearInterval(this.timer);
     },
     methods: {
+    tableTitle,
+    tableFilterOptions,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
       search() {
         this.pagination.current = 1;
         this.requestData();
@@ -375,7 +354,7 @@ import { ServicesInstance } from '@/platform/services';
         }
         if (operateType === 'delete' && row.etl_config !== 'bkdata_clean') {
           const h = this.$createElement;
-          this.$bkInfo({
+          showConfirmation({
             title: this.$t('确定要删除清洗：{n}？', { n: row.collector_config_name }),
             subHeader: h('div', this.$t('请注意！删除后不能恢复。')),
             type: 'warning',

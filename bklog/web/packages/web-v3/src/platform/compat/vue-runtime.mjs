@@ -24,13 +24,17 @@
  * IN THE SOFTWARE.
  */
 
-// Migration test runtime only: Vue2.7 libraries import these legacy named APIs.
+// The V3 host still uses this runtime for Vue 2 class components and libraries.
 import Vue, { getCurrentInstance } from '@vue/compat';
 // Vue3 date-picker/icons use plain functional components. Interpreting them as
 // Vue2 async factories invokes them without props and crashes the real picker.
 Vue.configureCompat({
   COMPONENT_ASYNC: false,
-  // 类组件仍走 Vue 2 行为；只消掉迁移期告警，不改运行时语义。
+  // Use Vue 3 contracts in the whole host, including private SDK children
+  // that do not inherit their entry component's compatConfig.
+  INSTANCE_LISTENERS: false,
+  COMPONENT_V_MODEL: false,
+  // 保留以下旧行为（包括非类组件），仅隐藏对应的迁移告警。
   GLOBAL_EXTEND: 'suppress-warning',
   GLOBAL_MOUNT: 'suppress-warning',
   GLOBAL_PROTOTYPE: 'suppress-warning',
@@ -38,7 +42,6 @@ Vue.configureCompat({
   OPTIONS_DATA_MERGE: 'suppress-warning',
   OPTIONS_BEFORE_DESTROY: 'suppress-warning',
   WATCH_ARRAY: 'suppress-warning',
-  COMPONENT_V_MODEL: 'suppress-warning',
   ATTR_FALSE_VALUE: 'suppress-warning',
   ATTR_ENUMERATED_COERCION: 'suppress-warning',
   INSTANCE_ATTRS_CLASS_STYLE: 'suppress-warning',

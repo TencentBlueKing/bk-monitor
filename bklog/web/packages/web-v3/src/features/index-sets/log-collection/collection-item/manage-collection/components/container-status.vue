@@ -69,60 +69,43 @@
           <span>{{ renderItem.collector_config_name }}</span>
         </button>
         <div v-show="renderItem.isShowTable" class="table-main">
-          <bk-table
+          <TTable
             :data="renderItem[navActive]"
+            :columns="[
+              { colKey: 'container_collector_config_id', title: 'id', width: 80 },
+              { colKey: 'name', title: $t('名称') },
+              { colKey: 'status', title: $t('状态') },
+              { colKey: 'message', title: $t('详情') },
+              { colKey: 'retry', width: 80 },
+            ]"
+            row-key="container_collector_config_id"
             size="small"
+            hover
           >
-            <bk-table-column
-              width="80"
-              label="id"
-              prop="container_collector_config_id"
-            ></bk-table-column>
-            <bk-table-column
-              :label="$t('名称')"
-              prop="name"
-            ></bk-table-column>
-            <bk-table-column
-              native-cell-slot
-              :label="$t('状态')"
-            >
-              <template #default="{ row }">
-                <div class="container-row-status">
-                  <span
-                    aria-hidden="true"
-                    class="container-status-icon"
-                  >
-                    <span :class="[row.status === 'running' ? 'container-status-spinner' : 'nav-icon', colorClass[row.status]]" />
-                  </span>
-                  <span>{{ statusNameList[row.status] }}</span>
-                </div>
-              </template>
-            </bk-table-column>
-            <bk-table-column
-              :label="$t('详情')"
-              prop="message"
-            ></bk-table-column>
-            <bk-table-column
-              native-cell-slot
-              width="80"
-            >
-              <template #default="{ row }">
-                <a
-                  v-if="row.status === 'failed'"
-                  class="retry"
-                  href="javascript: ;"
-                  @click.stop="issuedRetry('alone', renderItem, row)"
-                >
-                  {{ $t('重试') }}
-                </a>
-              </template>
-            </bk-table-column>
+            <template #status="{ row }">
+              <div class="container-row-status">
+                <span aria-hidden="true" class="container-status-icon">
+                  <span :class="[row.status === 'running' ? 'container-status-spinner' : 'nav-icon', colorClass[row.status]]" />
+                </span>
+                <span>{{ statusNameList[row.status] }}</span>
+              </div>
+            </template>
+            <template #retry="{ row }">
+              <a
+                v-if="row.status === 'failed'"
+                class="retry"
+                href="javascript: ;"
+                @click.stop="issuedRetry('alone', renderItem, row)"
+              >
+                {{ $t('重试') }}
+              </a>
+            </template>
             <template #empty>
               <div class="bklog-table-empty-region">
                 <EmptyStatus v-if="!isLoading" />
               </div>
             </template>
-          </bk-table>
+          </TTable>
         </div>
       </div>
     </div>
@@ -130,6 +113,7 @@
 </template>
 <script>
 import { mapState as mapPiniaState } from 'pinia';
+import { Table as TTable } from 'tdesign-vue-next';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
@@ -137,7 +121,7 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 
 
   export default {
-    components: { EmptyStatus },
+    components: { EmptyStatus, TTable },
   emits: ["update:is-loading","update:isLoading"],
 
     props: {

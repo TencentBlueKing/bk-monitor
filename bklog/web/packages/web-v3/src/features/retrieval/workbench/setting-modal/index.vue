@@ -26,18 +26,19 @@
 
 <template>
   <!-- 检索-设置 -->
-  <bk-dialog
-    v-model="isOpenPage"
-    width="100%"
-    :position="{
-      top: 50,
-      left: 0,
-    }"
-    :close-icon="false"
+  <t-dialog
     :draggable="false"
     :scrollable="true"
-    :show-footer="false"
     :show-mask="false"
+    :close-on-overlay-click="true"
+    :close-on-esc-keydown="true"
+    :close-btn="false"
+    :width="'100%'"
+    :footer="false"
+    :top="50"
+    :attach="'body'"
+    :visible="isOpenPage"
+    @close="() => { isOpenPage = false; }"
   >
     <div
       v-if="isOpenPage"
@@ -139,10 +140,11 @@
         </div>
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
@@ -150,15 +152,11 @@ import { ServicesInstance } from '@/platform/services';
   import LogCluster from './log-cluster';
 
   export default {
-  emits: ["change","update-log-fields","updateLogFields"],
+    emits: ['update:value', 'update-log-fields', 'updateLogFields'],
 
     components: {
       FullTextIndex,
       LogCluster,
-    },
-    model: {
-      prop: 'value', // 对应 props msg
-      event: 'change',
     },
     props: {
       value: {
@@ -247,7 +245,7 @@ import { ServicesInstance } from '@/platform/services';
           return this.value;
         },
         set(v) {
-          this.$emit('change', v);
+          this.$emit('update:value', v);
         },
       },
     },
@@ -286,7 +284,7 @@ import { ServicesInstance } from '@/platform/services';
           this.isSubmit = false;
           return;
         }
-        this.$bkInfo({
+        showConfirmation({
           title: this.$t('是否放弃本次操作？'),
           confirmFn: () => {
             this.jumpCloseSwitch();
@@ -315,7 +313,7 @@ import { ServicesInstance } from '@/platform/services';
         const msg = item.id === 'extract' ? this.$t('是否关闭字段提取？') : this.$t('是否关闭日志聚类？');
 
         if (item.id === 'extract') {
-          this.$bkInfo({
+          showConfirmation({
             title: msg,
             confirmLoading: true,
             confirmFn: async () => {
@@ -350,7 +348,7 @@ import { ServicesInstance } from '@/platform/services';
           this.isOpenPage = false;
           return;
         }
-        this.$bkInfo({
+        showConfirmation({
           title: this.$t('当前聚类规则有更改，退出无法保存，是否要要退出？'),
           confirmFn: () => {
             this.isOpenPage = false;

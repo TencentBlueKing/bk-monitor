@@ -27,25 +27,26 @@
 <template>
   <div class="preview-file-content">
     <div class="flex-box">
-      <bk-select
-        v-model="previewIp"
+      <t-select
+        v-model:value="previewIp"
         style="width: 190px; margin-right: 20px; background-color: var(--bklog-surface, #fff)"
         :clearable="false"
+        :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
         data-test-id="addNewExtraction_div_selectPreviewAddress"
         multiple
-        show-select-all
       >
-        <bk-option
+        <t-option v-if="ipSelectNewNameList.length" :checkAll="true" :label="$t('全选')" />
+        <t-option
           v-for="option in ipSelectNewNameList"
-          :id="option.selectID"
           :key="option.selectID"
-          :name="option.name"
-        ></bk-option>
-      </bk-select>
+          :value="option.selectID"
+          :label="String(option.name ?? option.selectID ?? '')"
+        />
+      </t-select>
       <span style="font-size: 12px">{{ $t('文件日期') }}：</span>
       <file-date-picker
-        :time-range.sync="timeRange"
-        :time-value.sync="timeValue"
+        v-model:time-range="timeRange"
+        v-model:time-value="timeValue"
       />
       <t-checkbox
         v-model="isSearchChild"
@@ -65,44 +66,38 @@
     </div>
     <div class="preview-table-head">
       <span class="table-head-text">{{ $t('从下载目标中选择预览目标') }}</span>
-      <bk-input
+      <t-input
         v-model="filterInputValue"
         class="preview-file-filter-input"
         clearable
-        right-icon="bk-icon icon-search"
         :placeholder="$t('搜索文件名/最后修改时间')"
-        @input="handleFilterChange"
-      />
+        @change="handleFilterChange">
+        <template #suffix>
+          <i class="bk-icon icon-search"></i>
+        </template>
+      </t-input>
     </div>
     <div
       class="flex-box"
     >
       <management-list-loading :loading="isLoading">
-        <bk-table
-          ref="previewTable"
+        <t-table
           style="background-color: var(--bklog-surface, #fff)"
-          class="preview-scroll-table"
           :data="filteredExplorerList"
           :height="360"
-          reserve-selection
+          :selected-row-keys="selectedFilePathList"
           row-key="path"
-          @selection-change="handleSelect"
+          :class="['bklog-legacy-table', 'preview-scroll-table']"
+          :hover="true"
+          :columns="[
+            { colKey: 'row-select', type: 'multiple', width: 60, disabled: ({ row }) => !isSelectableFile(row) },
+            { colKey: 'path', title: tableTitle($renderHeader, $t('文件名')), minWidth: '400' },
+            { colKey: 'mtime', title: tableTitle($renderHeader, $t('最后修改时间')), minWidth: '40' },
+            { colKey: 'size', title: tableTitle($renderHeader, $t('文件大小')), minWidth: '30' },
+          ]"
+          @select-change="handleSelect"
         >
-          <bk-table-column
-            width="60"
-            :selectable="row => row.size !== '0'"
-            type="selection"
-          ></bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('文件名')"
-            :render-header="$renderHeader"
-            :sort-by="['path', 'mtime', 'size']"
-            min-width="400"
-            prop="path"
-            sortable
-          >
-            <template #default="{ row }">
+          <template #path="{ row }">
               <div class="table-ceil-container">
                 <span
                   v-if="row.size === '0'"
@@ -119,25 +114,6 @@
                 >
               </div>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            :label="$t('最后修改时间')"
-            :render-header="$renderHeader"
-            :sort-by="['mtime', 'path', 'size']"
-            min-width="40"
-            prop="mtime"
-            sortable
-          >
-          </bk-table-column>
-          <bk-table-column
-            :label="$t('文件大小')"
-            :render-header="$renderHeader"
-            :sort-by="['size', 'mtime', 'path']"
-            min-width="30"
-            prop="size"
-            sortable
-          >
-          </bk-table-column>
           <template #empty>
             <div class="bklog-table-empty-region">
               <empty-status
@@ -150,13 +126,15 @@
               </empty-status>
             </div>
           </template>
-        </bk-table>
+        </t-table>
       </management-list-loading>
     </div>
   </div>
 </template>
 
 <script>
+import { tableTitle } from '@/shared/ui/table/table-state';
+
   import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -168,16 +146,12 @@ import { ServicesInstance } from '@/platform/services';
   import FileDatePicker from '@/features/extraction/download/home/file-date-picker';
 
   export default {
-  emits: ["update:file-or-path","update:fileOrPath","checked"],
+    emits: ['update:fileOrPath', 'update:downloadFiles'],
 
     components: {
       ManagementListLoading,
       FileDatePicker,
       EmptyStatus,
-    },
-    model: {
-      prop: 'downloadFiles',
-      event: 'checked',
     },
     props: {
       downloadFiles: {
@@ -268,6 +242,7 @@ import { ServicesInstance } from '@/platform/services';
       this.updateFilterKeyword?.cancel();
     },
     methods: {
+    tableTitle,
       updateFilterKeyword() {},
       handleFilterChange(val) {
         this.filterInputValue = val;
@@ -286,10 +261,10 @@ import { ServicesInstance } from '@/platform/services';
           const cache = this.historyStack.pop();
           this.explorerList = cache.exploreList;
           const { fileOrPath } = this.historyStack[this.historyStack.length - 1];
-          this.$emit('update:file-or-path', fileOrPath);
+          this.$emit('update:fileOrPath', fileOrPath);
           return;
         }
-        this.$emit('update:file-or-path', path);
+        this.$emit('update:fileOrPath', path);
         const ipList = this.getFindIpList();
 
         this.isLoading = true;
@@ -420,7 +395,7 @@ import { ServicesInstance } from '@/platform/services';
         return row?.size !== '0';
       },
       emitSelectedFiles() {
-        this.$emit('checked', [...this.selectedFilePathList]);
+        this.$emit('update:downloadFiles', [...this.selectedFilePathList]);
       },
       setSelectedFilePaths(paths = []) {
         this.selectedFilePathList = [...new Set(paths.filter(Boolean).map(path => String(path)))];
@@ -435,20 +410,7 @@ import { ServicesInstance } from '@/platform/services';
         });
       },
       async syncTableSelection() {
-        await this.$nextTick();
-        if (!this.$refs.previewTable) {
-          this.isSwitchingFilterData = false;
-          return;
-        }
-
         this.isSyncingTableSelection = true;
-        this.$refs.previewTable.clearSelection?.();
-        const selectedPathSet = new Set(this.selectedFilePathList);
-        for (const item of this.filteredExplorerList) {
-          if (this.isSelectableFile(item) && selectedPathSet.has(this.getFilePath(item))) {
-            this.$refs.previewTable.toggleRowSelection?.(item, true);
-          }
-        }
         await this.waitTableSelectionStable();
         this.isSyncingTableSelection = false;
         this.isSwitchingFilterData = false;
@@ -467,11 +429,9 @@ import { ServicesInstance } from '@/platform/services';
           nextSelectedPathSet.delete(path);
         }
 
-        for (const item of selection) {
-          const path = this.getFilePath(item);
-          if (path) {
-            nextSelectedPathSet.add(path);
-          }
+        for (const key of selection) {
+          const path = String(key);
+          if (visibleSelectablePathSet.has(path)) nextSelectedPathSet.add(path);
         }
 
         this.selectedFilePathList = [...nextSelectedPathSet];

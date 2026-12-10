@@ -346,15 +346,6 @@
     .link {
       cursor: pointer;
       color: var(--bklog-brand-primary);
-
-      .link-tag {
-        font-size: 10px;
-        background: #F0F1F5;
-        border-radius: 2px;
-        margin-right: 4px;
-        padding: 2px 4px;
-        color: #5b5d62;
-      }
     }
 
     .disabled {
@@ -491,12 +482,43 @@
 
       .collection-name-link {
         display: block;
-        margin-left: 0;
-        font-family: 'PingFang SC', 'Microsoft Yahei', sans-serif;
+        align-self: flex-start;
+        max-width: 100%;
+        padding: 0;
+        border: 0;
+        background: none;
+        font-family: inherit;
         font-size: var(--bklog-font-body);
         font-weight: 500;
         line-height: var(--bklog-line-height-body);
+        text-align: start;
         color: var(--bklog-brand-primary);
+        cursor: pointer;
+
+        &:hover:not([aria-disabled='true']) {
+          color: var(--td-brand-color-hover);
+          text-decoration: underline;
+        }
+
+        &:focus-visible {
+          outline: var(--bklog-border-width) solid var(--td-brand-color);
+          outline-offset: calc(-1 * var(--bklog-border-width));
+          border-radius: var(--bklog-standard-control-radius);
+        }
+
+        &[aria-disabled='true'] {
+          color: var(--td-text-color-disabled);
+          cursor: not-allowed;
+        }
+
+        .link-tag {
+          margin-inline-end: var(--bklog-space-4);
+          padding: var(--bklog-space-2) var(--bklog-space-4);
+          border-radius: var(--bklog-radius-control);
+          background: var(--td-bg-color-component);
+          color: var(--td-text-color-secondary);
+          font-size: calc(var(--bklog-font-body) - var(--bklog-space-2));
+        }
       }
 
       .collection-data-name {

@@ -724,7 +724,7 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-sideslider
+      <t-drawer
         v-slots={{
           header: () => (
             <div class='slider-header'>
@@ -733,7 +733,7 @@ export default defineComponent({
               <span class='tag-label'>{props.markText}</span>
             </div>
           ),
-          content: () => (
+          body: () => (props.isShow) ? (
             <div class='pattern-analysis-content'>
               {/* 统计卡片 */}
               <div class='stats-cards'>
@@ -777,29 +777,31 @@ export default defineComponent({
 
               {/* 搜索和筛选栏 */}
               <div class='filter-bar'>
-                <bk-input
+                <t-input
                   value={searchValue.value}
                   placeholder={t('搜索 值， Enter 检索')}
-                  right-icon='bk-icon icon-search'
+                  v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
                   onChange={(val: string) => (searchValue.value = val)}
                   onEnter={() => handleSearch()}
                 />
                 <div class='filter-actions'>
-                  <bk-select
+                  <t-select
+                    clearable
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     value={sortValue.value}
                     style='background: white;'
                     onChange={(val: string) => (sortValue.value = val)}
                   >
-                    <bk-option
-                      id='count_desc'
-                      name={t('出现次数 - 降序')}
+                    <t-option
+                      value='count_desc'
+                      label={String(t('出现次数 - 降序') ?? 'count_desc' ?? '')}
                     />
-                    <bk-option
+                    <t-option
                       disabled={true}
-                      id='count_asc'
-                      name={t('出现次数 - 升序')}
+                      value='count_asc'
+                      label={String(t('出现次数 - 升序') ?? 'count_asc' ?? '')}
                     />
-                  </bk-select>
+                  </t-select>
                   <TimeRange
                     style='background: white;'
                     value={timeRange.value}
@@ -890,7 +892,7 @@ export default defineComponent({
                             </div>
                           ))
                         ) : (
-                          <bk-exception
+                          <log-illustrated-exception
                             class='exception-wrap-item exception-part'
                             scene='part'
                             style='margin-top: 240px;'
@@ -926,7 +928,7 @@ export default defineComponent({
                             />
                           </div>
                         ) : (
-                          <bk-exception
+                          <log-illustrated-exception
                             class='exception-wrap-item exception-part'
                             scene='part'
                             style='margin-top: 60px;'
@@ -956,7 +958,7 @@ export default defineComponent({
                             </div>
                           ))
                         ) : (
-                          <bk-exception
+                          <log-illustrated-exception
                             class='exception-wrap-item exception-part'
                             scene='part'
                             style='margin-top: 80px;margin-bottom: 80px'
@@ -969,14 +971,18 @@ export default defineComponent({
                 </div>
               </div>
             </div>
-          ),
+          ) : null,
         }}
-        is-show={props.isShow}
-        width={960}
-        ext-cls='pattern-analysis-slider'
-        before-close={handleBeforeClose}
-        quick-close={true}
-      ></bk-sideslider>
+        size={typeof (960) === 'number' ? (960) + 'px' : (960)}
+        drawerClassName={['bklog-compat-drawer', 'pattern-analysis-slider'].filter(Boolean).join(' ')}
+        closeOnOverlayClick={true}
+        closeOnEscKeydown={true}
+        closeBtn={true}
+        footer={false}
+        attach={'body'}
+        visible={props.isShow}
+        onClose={() => (handleBeforeClose)()}
+      ></t-drawer>
     );
   },
 });

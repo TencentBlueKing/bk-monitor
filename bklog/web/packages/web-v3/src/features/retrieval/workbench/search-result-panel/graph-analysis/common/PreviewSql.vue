@@ -1,11 +1,13 @@
 <template>
-  <bk-dialog
-    :value="isShow"
-    width="640"
-    :title="$t('预览查询 SQL')"
+  <t-dialog
     class="bv-preview-sql"
-    :before-close="close"
-    header-position="left"
+    :close-on-overlay-click="true"
+    :close-on-esc-keydown="true"
+    :width="'640'"
+    :attach="'body'"
+    :visible="isShow"
+    :header="$t('预览查询 SQL')"
+    @close="async () => { if (await (close)() === false) return; ; }"
   >
     <template #default>
       <pre
@@ -21,7 +23,7 @@
       <!-- <bk-button @click="copy" theme="primary">{{ $t("复制SQL") }}</bk-button> -->
       <t-button @click="close">{{ $t('关闭') }}</t-button>
     </template>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script setup>

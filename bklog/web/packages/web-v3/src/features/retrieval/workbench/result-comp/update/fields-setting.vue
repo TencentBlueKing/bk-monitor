@@ -129,7 +129,6 @@ import { ServicesInstance } from '@/platform/services';
 
 import { random, downJsonFile } from '@/shared/lib/util';
 import RetrieveHelper, { RetrieveEvent } from '@/features/retrieval/retrieve-helper';
-import VueDraggable from 'vuedraggable';
 
 
 import LogExport from '../../../../index-sets/import/log-import';
@@ -149,7 +148,6 @@ export default {
     TTabPanel,
     BklogLoading,
     // eslint-disable-next-line vue/no-unused-components
-    VueDraggable,
     fieldSetting,
     tableSort,
     LogExport,

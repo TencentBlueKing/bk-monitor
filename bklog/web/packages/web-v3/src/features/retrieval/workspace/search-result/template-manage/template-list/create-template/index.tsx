@@ -25,8 +25,9 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref } from 'vue';
@@ -44,7 +45,7 @@ export default defineComponent({
     const { t } = useLocale();
     const store = useApplicationStore();
 
-    const popoverRef = ref<any>(null);
+    const popoverVisible = ref(false);
     const formRef = ref<any>(null);
     const confirmLoading = ref(false);
     const formData = ref({
@@ -62,20 +63,23 @@ export default defineComponent({
       ],
     };
 
-    const handleClickTrigger = () => {
-      popoverRef.value.showHandler();
-    };
-
     const handleCancel = () => {
-      popoverRef.value.hideHandler();
+      handleVisibleChange(false);
     };
 
     const handleShow = () => {
-      formRef.value?.clearError();
+      formRef.value?.clearValidate();
     };
 
     const handleHide = () => {
       formData.value.name = '';
+    };
+
+    const handleVisibleChange = (visible: boolean) => {
+      if (popoverVisible.value === visible) return;
+      popoverVisible.value = visible;
+      if (visible) handleShow();
+      else handleHide();
     };
 
     const createTemplate = () => {
@@ -101,8 +105,7 @@ export default defineComponent({
     };
 
     const handleConfirm = () => {
-      formRef.value
-        .validate()
+      assertValidForm(formRef.value)
         .then(() => {
           createTemplate();
         })
@@ -110,34 +113,38 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-popover
+      <TPopup
+        attach='body'
+        placement='bottom'
+        showArrow
+        popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
         v-slots={{
           content: () => (
             <div>
               <div class='create-template-main'>
-                <bk-form
+                <t-form required-mark-position='right'
                   class='setting-form'
                   ref={formRef}
                   {...{
                     ...{
-                      model: formData.value,
+                      data: formData.value,
                       rules,
                     },
                   }}
-                  form-type='vertical'
+                  label-align='top'
                 >
-                  <bk-form-item
+                  <t-form-item
                     label={t('模板名称')}
-                    property='name'
-                    required
-                    error-display-type='normal'
+                    name='name'
+                    required-mark
                   >
-                    <bk-input
+                    <t-input
                       value={formData.value.name}
                       onChange={(value: string) => (formData.value.name = value)}
+                      placeholder=''
                     />
-                  </bk-form-item>
-                </bk-form>
+                  </t-form-item>
+                </t-form>
                 <div class='operate-btns'>
                   <TButton
                     theme='primary'
@@ -158,19 +165,15 @@ export default defineComponent({
             </div>
           ),
         }}
-        ref={popoverRef}
-        width={320}
-        ext-cls='create-template-popover'
-        trigger='manual'
-        tippy-options={{
-          placement: 'bottom',
-          theme: 'light',
-          interactive: true,
+        overlayInnerStyle={{ width: '320px' }}
+        overlayClassName='create-template-popover'
+        trigger='click'
+        visible={popoverVisible.value}
+        onVisibleChange={(visible, { trigger }) => {
+          if (visible || trigger !== 'trigger-element-click') handleVisibleChange(visible);
         }}
-        onHide={handleHide}
-        onShow={handleShow}
       >
-        <div onClick={handleClickTrigger}>
+        <div>
           {slots.default ? (
             slots.default?.()
           ) : (
@@ -182,7 +185,7 @@ export default defineComponent({
             </div>
           )}
         </div>
-      </bk-popover>
+      </TPopup>
     );
   },
 });
