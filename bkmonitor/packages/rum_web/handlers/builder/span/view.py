@@ -39,6 +39,7 @@ from rum_web.handlers.builder.utils import (
     phase,
     safe_diff,
     select_latest_vitals,
+    view_snapshot_key,
     view_start_time,
     waterfall,
 )
@@ -276,15 +277,9 @@ class ViewSpanBuilder(SpanBuilder):
         flat_related = [flatten_dict_data(item) for item in related_spans]
         views = [item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
         views.append(flatten_data)
-        views.sort(
-            key=lambda item: (
-                get_safe_number(item.get("attributes.view.version")),
-                get_safe_number(item.get("end_time")),
-            ),
-            reverse=True,
-        )
+        views.sort(key=view_snapshot_key, reverse=True)
         latest_view = views[0]
-        # 导航时间点随 View 生命周期补报，按版本覆盖已上报的字段。
+        # 导航时间点随 View 生命周期补报，按快照顺序从早到晚合并。
         flatten_data.update(
             {
                 field: value

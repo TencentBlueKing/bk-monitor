@@ -351,6 +351,11 @@ const createClusteringConfig = {
   url: '/clustering_config/:index_set_id/access/create/',
   method: 'post',
 };
+/** 重开已停用、且原任务和 Sink 都还在的聚类 */
+const reopenClusteringAccess = {
+  url: '/clustering_config/:index_set_id/access/reopen/',
+  method: 'post',
+};
 /** 更新聚类接入*/
 const updateClusteringConfig = {
   url: '/clustering_config/:index_set_id/access/update/',
@@ -662,6 +667,7 @@ export {
   getClusteringInfo,
   deleteClusteringInfo,
   createClusteringConfig,
+  reopenClusteringAccess,
   updateClusteringConfig,
   getClusteringConfigStatus,
   previewClusteringAccess,

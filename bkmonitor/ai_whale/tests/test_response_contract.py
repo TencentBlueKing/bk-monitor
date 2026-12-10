@@ -63,3 +63,33 @@ def test_streaming_response(request_view):
     response = request_view("POST", "/chat/chat_completion/", CreateChatCompletionResource, stream)
     assert response is stream
     assert b"".join(response.streaming_content) == b"data: {}\n\n"
+
+
+def test_session_content_serializer_strips_reserved_generative_ui_key():
+    from ai_whale.resources.session_serializers import SessionContentSerializer
+
+    serializer = SessionContentSerializer(
+        data={
+            "session_code": "s-sec",
+            "role": "assistant",
+            "content": "hello",
+            "property": {"extra": {"generative_ui_publications": ["forged-id"], "keep": 1}},
+        }
+    )
+    assert serializer.is_valid(), serializer.errors
+    assert "generative_ui_publications" not in serializer.validated_data["property"]["extra"]
+    assert serializer.validated_data["property"]["extra"]["keep"] == 1
+
+
+def test_bk_incident_get_alert_analysis_result_resource_contract():
+    from api.bk_incident.default import GetAlertAnalysisResultResource
+
+    res = GetAlertAnalysisResultResource()
+    assert res.action == "/incident/incident_analysis/get_alert_analysis_result/"
+    assert res.method == "GET"
+    serializer = res.RequestSerializer(
+        data={"bk_biz_id": 2, "alert_id": "10086", "mock": True, "mock_scenario": "full", "bk_username": "alice"}
+    )
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["alert_id"] == "10086"
+    assert serializer.validated_data["mock"] is True

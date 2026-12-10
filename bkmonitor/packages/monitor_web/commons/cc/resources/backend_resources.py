@@ -26,6 +26,7 @@ from core.drf_resource import api, resource
 from core.drf_resource.base import Resource
 from core.drf_resource.contrib.cache import CacheResource
 from monitor_web.commons.cc.utils import ServiceCategorySearcher, topo_tree_tools
+from monitor_web.cc.resources.cmdb import MAX_PUSH_HOST_TARGET_COUNT as DEFAULT_MAX_PUSH_HOST_TARGET_COUNT
 from monitor_web.commons.cc.utils.cmdb import CmdbUtil
 
 logger = logging.getLogger(__name__)
@@ -98,8 +99,12 @@ class HostRegionISPInfoResource(Resource):
                 continue
             filtered_hosts.append(host)
 
-        # 获取主机的Agent状态
-        agent_status: dict[int, int] = resource.cc.get_agent_status(bk_biz_id, filtered_hosts)
+        # 获取主机的Agent状态（已持有全业务主机白名单，无筛选条件时跳过线性 UQ target）
+        agent_status: dict[int, int] = resource.cc.get_agent_status(
+            bk_biz_id,
+            filtered_hosts,
+            push_host_target=bool(region_key or isp_name),
+        )
 
         return [
             {
@@ -319,27 +324,49 @@ class GetHostInstanceByNodeResource(CacheResource):
         with_service_category = serializers.BooleanField(required=False, label="是否需要主机信息", default=True)
         with_agent_status = serializers.BooleanField(label="是否查询Agent状态", default=True)
 
+    MAX_PAGED_MODULE_COUNT = 500
+    MAX_PAGED_HOST_COUNT = 2500
+    MAX_PUSH_HOST_TARGET_COUNT = DEFAULT_MAX_PUSH_HOST_TARGET_COUNT
+
     def get_instance_count(self, with_agent_status=True):
         if with_agent_status:
             host_list = api.cmdb.get_host_by_topo_node(bk_biz_id=self.bk_biz_id)
         else:
             host_list = []
-            if self.need_search_module_ids:
+            if len(self.need_search_module_ids) > self.MAX_PAGED_MODULE_COUNT:
+                # 超过 CMDB module_property_filter in 列表 500 上限时回退业务主机缓存
+                host_list = api.cmdb.get_host_by_topo_node(bk_biz_id=self.bk_biz_id)
+            elif self.need_search_module_ids:
+                topo_nodes = {"module": sorted(self.need_search_module_ids)}
                 page = 1
                 while True:
                     result = api.cmdb.get_host_page(
                         bk_biz_id=self.bk_biz_id,
-                        topo_nodes={"module": sorted(self.need_search_module_ids)},
+                        topo_nodes=topo_nodes,
                         page=page,
                         page_size=500,
                     )
+                    if page == 1 and result["total"] > self.MAX_PAGED_HOST_COUNT:
+                        # 大规模目标避免单线程串行翻数十上百页实时请求 CMDB，回退复用业务主机缓存
+                        host_list = api.cmdb.get_host_by_topo_node(bk_biz_id=self.bk_biz_id)
+                        break
                     host_list.extend(result["items"])
                     if page * 500 >= result["total"]:
                         break
                     page += 1
 
-        # 查询主机的agent状态
-        agent_status_dict = resource.cc.get_agent_status(self.bk_biz_id, host_list) if with_agent_status else {}
+        # 查询主机的agent状态：先按目标模块裁剪；小集合保留 UQ 目标下推，大集合跳过线性下推；
+        # 节点异常计数仅判定 != ON，始终跳过 NodeMan 细分查询
+        if with_agent_status:
+            target_hosts = [host for host in host_list if set(host.bk_module_ids) & self.need_search_module_ids]
+            agent_status_dict = resource.cc.get_agent_status(
+                self.bk_biz_id,
+                target_hosts,
+                push_host_target=len(target_hosts) <= self.MAX_PUSH_HOST_TARGET_COUNT,
+                check_nodeman=False,
+            )
+        else:
+            agent_status_dict = {}
 
         # 每个节点下的主机
         node_host = defaultdict(set)
@@ -455,14 +482,17 @@ class GetServiceInstanceByNodeResource(GetHostInstanceByNodeResource):
             service.bk_host_id for service in service_list if service.bk_module_id in self.need_search_module_ids
         }
 
-        # 查询主机的agent状态
-        agent_status_dict = (
-            resource.cc.get_agent_status(
-                self.bk_biz_id, [host for host in host_list if host.bk_host_id in need_search_host_ids]
+        # 查询主机的agent状态：小集合保留 UQ 目标下推，大集合跳过线性下推；跳过 NodeMan 细分查询
+        if with_agent_status:
+            target_hosts = [host for host in host_list if host.bk_host_id in need_search_host_ids]
+            agent_status_dict = resource.cc.get_agent_status(
+                self.bk_biz_id,
+                target_hosts,
+                push_host_target=len(target_hosts) <= self.MAX_PUSH_HOST_TARGET_COUNT,
+                check_nodeman=False,
             )
-            if with_agent_status
-            else {}
-        )
+        else:
+            agent_status_dict = {}
 
         # 每个节点下的实例
         node_host = defaultdict(set)
@@ -590,6 +620,7 @@ class GetTemplateResource(Resource):
                     bk_obj_id=bk_obj_id,
                     bk_inst_type=bk_inst_type,
                     bk_inst_ids=[template["bk_inst_id"] for template in templates.get("children", [])],
+                    with_agent_status=False,
                 )
             )
             template_instances = {}

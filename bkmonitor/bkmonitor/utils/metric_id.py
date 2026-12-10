@@ -25,6 +25,24 @@ PROMQL_DATA_SOURCE_PREFIXES = {
 
 # PromQL 指标名由字母数字下划线分段、段间以冒号连接，至少两段
 _PROMQL_METRIC_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_]+(:[A-Za-z0-9_]+)+$")
+DEFAULT_RESULT_TABLE_MEASUREMENT = "__default__"
+DEFAULT_RESULT_TABLE_SUFFIX = f".{DEFAULT_RESULT_TABLE_MEASUREMENT}"
+DEFAULT_RESULT_TABLE_DATA_SOURCES = (DataSourceLabel.CUSTOM, DataSourceLabel.BK_MONITOR_COLLECTOR)
+
+
+def build_default_result_table_id(result_table_id: str) -> str | None:
+    """
+    将 measurement 级结果表名（<db>.<measurement>）归一化为缓存使用的 <db>.__default__。
+
+    与指标缓存写入时的折叠规则（`table_id.split(".")[0] + ".__default__"`）保持对称：
+    不含 `.`、已是 `<db>.__default__`、或 `.` 任一侧为空时返回 None。
+    """
+    if not isinstance(result_table_id, str) or "." not in result_table_id:
+        return None
+    db_name, _, measurement = result_table_id.partition(".")
+    if not db_name or not measurement or measurement == DEFAULT_RESULT_TABLE_MEASUREMENT:
+        return None
+    return f"{db_name}{DEFAULT_RESULT_TABLE_SUFFIX}"
 
 
 def build_promql_metric_names(metric_id: str) -> set[str]:
@@ -112,3 +130,32 @@ def build_metric_id_filter_queries(metric_params: dict[str, Any]) -> list[Q]:
         )
 
     return queries
+
+
+def build_metric_id_default_table_query(metric_params: dict[str, Any]) -> Q | None:
+    """
+    构造 metric_id 精确查询未命中时的 <db>.__default__ 回退条件。
+
+    仅适用于监控采集与自定义上报的时序指标（与指标缓存折叠为 __default__ 的范围对称）。
+    """
+    if not metric_params:
+        return None
+
+    data_source_label = metric_params.get("data_source_label")
+    if (
+        data_source_label not in DEFAULT_RESULT_TABLE_DATA_SOURCES
+        or metric_params.get("data_type_label") != DataTypeLabel.TIME_SERIES
+        or not metric_params.get("metric_field")
+    ):
+        return None
+
+    default_table_id = build_default_result_table_id(metric_params.get("result_table_id", ""))
+    if not default_table_id:
+        return None
+
+    return Q(
+        data_source_label=data_source_label,
+        data_type_label=DataTypeLabel.TIME_SERIES,
+        result_table_id=default_table_id,
+        metric_field=metric_params["metric_field"],
+    )

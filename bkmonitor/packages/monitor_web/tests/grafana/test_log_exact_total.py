@@ -66,6 +66,17 @@ def test_exact_total_skips_count_through_real_query_chain(raw_backend, total, re
     assert "metric_merge" not in serializer.validated_data
 
 
+def test_custom_event_query_accepts_short_and_canonical_table_ids(raw_backend):
+    raw, _ = raw_backend
+    raw.return_value = {"list": [], "total": 0, "total_exact": True}
+
+    for table_id in ["shared_events", "shared_events.__default__"]:
+        LogQueryResource().perform_request(params(result_table_id=table_id))
+
+    short, canonical = [call.kwargs["query_list"] for call in raw.call_args_list]
+    assert canonical == short
+
+
 @pytest.mark.parametrize(
     "response",
     [

@@ -20,13 +20,13 @@ from bkmonitor.data_source.format import flatten_dict_data
 from bkmonitor.data_source.unify_query.builder import QueryConfigBuilder
 from bkmonitor.data_source.utils import types
 from bkmonitor.data_source.utils.apm import FilterOperator, TraceDatasourceTarget, TraceQueryGuard
+from bkmonitor.data_source.utils.statistics import merge_records
 from bkmonitor.utils.thread_backend import ThreadPool
 from constants.otel_query import AggregatedMethod
 from rum_web.constants import RumQueryMode
 from rum_web.handlers.builder.utils import get_safe_number
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
 from semconv.constants import SpanStatusCode
-from semconv.rum.common import COUNT_FIELDS
 from semconv.rum.constants import FrustrationType, ResourceType, RumSpanType, SessionPhase, ViewPhase
 
 Record = dict[str, Any]
@@ -41,12 +41,12 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
     DEFAULT_SORT = ["-start_time"]
     ANALYSIS_PHASE: str
     SNAPSHOT_SORT: tuple[str, ...] = ("-end_time",)
+    SNAPSHOT_DISPLAY_FIELDS: tuple[str, ...] = ()
     SPAN_COUNT_FIELDS: dict[str, tuple[str, ...]] = {
         RumSpanType.ERROR.value: ("error_count",),
         RumSpanType.ACTION.value: ("action_count",),
         RumSpanType.LONG_TASK.value: ("long_task_count",),
     }
-    COUNT_FIELD_NAMES: tuple[str, ...] = tuple(field.field_name for field in COUNT_FIELDS)
 
     def __init__(self, data_sources: list[TraceDatasourceTarget]):
         super().__init__([*data_sources])
@@ -216,7 +216,11 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
     ) -> SummaryTask:
         def query() -> Summaries:
             records = self._query_metric_records(q, field, method, len(ids))
-            return self._project_records(records, ids, {target_field: "_result_"})
+            result = self._project_records(records, ids, {target_field: "_result_"})
+            if method == AggregatedMethod.COUNT.value:
+                for record_id in ids:
+                    result.setdefault(record_id, {target_field: 0})
+            return result
 
         return query
 
@@ -232,17 +236,14 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
         limit: int,
         group_by: list[str] | None = None,
     ) -> list[Record]:
-        result = self._statistics(
-            self._get_summary_queries(q),
-            None,
-            None,
-            field,
-            method,
-            "0",
-            ["0"],
-            group_by=group_by or [self.group_field],
+        # 补查只有一个窗口，直接查询分组聚合，让异常传到补查线程池，而不是被统计窗口吞掉。
+        start_time, end_time = self._get_time_range()
+        dimensions = group_by or [self.group_field]
+        records = self._query_statistic_group(
+            self._get_summary_queries(q), start_time // 1000, end_time // 1000, field, method, dimensions, None
         )
-        return [{**row["dimensions"], "_result_": row["0"]} for row in result["data"]][:limit]
+        rows = merge_records(dimensions, {"0": records}, partial(self._format_statistics_value, method))
+        return [{**row["dimensions"], "_result_": row["0"]} for row in rows][:limit]
 
     def _query_snapshot(self, ids: list[str], q: QueryConfigBuilder) -> Summaries:
         q = q.filter(**{"attributes.span_type": [self.MODE]}).order_by(
@@ -266,12 +267,13 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
             len(ids) * len(count_fields),
             group_by=[self.group_field, *dimensions],
         )
-        result: Summaries = {}
+        # 查询成功后，才将没有分桶的计数字段补零。
+        defaults = dict.fromkeys((field for fields in count_fields.values() for field in fields), 0)
+        result: Summaries = {record_id: defaults.copy() for record_id in ids}
         for record_id, record in self._group_records(records, ids):
             dimension_values: tuple[str, ...] = tuple(str(record[dimension]) for dimension in dimensions)
             for count_field in count_fields.get(dimension_values, ()):
-                counts: Record = result.setdefault(record_id, {})
-                counts[count_field] = counts.get(count_field, 0) + (record["_result_"] or 0)
+                result[record_id][count_field] += record["_result_"] or 0
         return result
 
     def _group_records(self, records: list[Record], ids: list[str] | None = None) -> Iterator[tuple[str, Record]]:
@@ -294,7 +296,8 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
     def _collect_summaries(ids: list[str], tasks: SummaryTasks) -> Summaries:
         summaries: Summaries = {record_id: {} for record_id in ids}
         with ThreadPool(processes=6) as pool:
-            for result in pool.imap(lambda task: task(), tasks):
+            # 单个补查任务失败只丢失对应指标，不拖垮整页列表（异常已由 map_ignore_exception 记录）。
+            for result in pool.map_ignore_exception(lambda task: task(), tasks):
                 for record_id, values in result.items():
                     summary = summaries.get(record_id)
                     if summary is not None:
@@ -316,8 +319,7 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
                 else summary.get(field.field_name)
                 for field in self.SPEC.fields()
             }
-            for field_name in self.COUNT_FIELD_NAMES:
-                row[field_name] = summary.get(field_name, 0)
+            row.update({field: snapshot[field] for field in self.SNAPSHOT_DISPLAY_FIELDS if field in snapshot})
             row.update(self._lifecycle_values(summary, snapshot))
             result.append(row)
         return result

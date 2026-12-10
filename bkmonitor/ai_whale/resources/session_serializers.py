@@ -23,6 +23,9 @@ class SessionContentSerializer(serializers.Serializer):
     def validate(self, attrs):
         attrs = deepcopy(attrs)
         prop = attrs.get("property", {})
+        if isinstance(prop, dict) and isinstance(prop.get("extra"), dict):
+            # Strip server-reserved Generative UI publication keys from client-authored writes.
+            prop["extra"].pop("generative_ui_publications", None)
         builtin = prop.get("builtin_property") or {}
         if not isinstance(builtin, dict):
             raise serializers.ValidationError({"property": "builtin_property 必须是对象"})

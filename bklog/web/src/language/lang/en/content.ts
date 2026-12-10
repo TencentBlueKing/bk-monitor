@@ -1644,8 +1644,8 @@ export default {
     'Stops clustering and deletes clustering alert strategies and email subscriptions. Raw logs are not affected.',
   '聚类配置正在更新，请完成后再停用': 'Clustering settings are being updated. Disable it after the update finishes.',
   '默认告警组、原始日志': 'Default alert group, raw logs',
-  '停用后页面回到未接入状态。再次接入时按默认配置从头学习，停用前的聚类规则、Pattern 和备注不再展示。':
-    'After disabling, this page returns to the not-connected state. Re-connecting learns from scratch with the default settings; previous clustering rules, Patterns and remarks are no longer shown.',
+  '停用后页面回到未接入状态。再次接入会拉起原来的聚类任务，沿用已有模型和 Pattern。':
+    'After disabling, this page returns to the not-connected state. Connecting again restarts the existing clustering task and keeps the current model and Patterns.',
   '待删除数量获取失败，请重新获取后再停用。': 'Failed to load the items to be deleted. Reload them before disabling.',
   正在停用日志聚类: 'Disabling log clustering',
   '操作在后台执行，可以离开当前页面': 'Running in the background. You can leave this page.',

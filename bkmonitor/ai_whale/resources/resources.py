@@ -245,6 +245,22 @@ class CreateChatSessionContentResource(Resource):
         )
 
 
+def _request_bk_biz_id(validated_request_data=None):
+    if isinstance(validated_request_data, dict) and validated_request_data.get("bk_biz_id") is not None:
+        return validated_request_data.get("bk_biz_id")
+    request = get_local_request()
+    if request is None:
+        return None
+    for candidate in (
+        getattr(request, "biz_id", None),
+        request.GET.get("bk_biz_id") if hasattr(request, "GET") else None,
+        request.data.get("bk_biz_id") if isinstance(getattr(request, "data", None), dict) else None,
+    ):
+        if candidate is not None and str(candidate) != "":
+            return candidate
+    return None
+
+
 class GetChatSessionContentsResource(Resource):
     """
     查询会话内容列表
@@ -256,12 +272,18 @@ class GetChatSessionContentsResource(Resource):
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
-        logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
         username = get_request_username()
+        bk_biz_id = _request_bk_biz_id(validated_request_data)
+        logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
         aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         if agui_api.enabled():
             records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
-            return agui_api.frontend_history({"data": records})
+            return agui_api.frontend_history(
+                {"data": records},
+                session_code=session_code,
+                username=username,
+                bk_biz_id=bk_biz_id,
+            )
         return aidev_interface.get_chat_session_contents(session_code=session_code, username=username)
 
 
@@ -390,6 +412,7 @@ class CreateChatCompletionResource(Resource):
                 switch_agent_by_scene=switch_agent_by_scene,
                 agui_history=history,
                 agui_run=run,
+                bk_biz_id=_request_bk_biz_id(validated_request_data),
             )
         except Exception:
             if run is not None:

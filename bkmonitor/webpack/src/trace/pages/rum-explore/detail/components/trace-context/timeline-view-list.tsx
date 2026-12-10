@@ -23,35 +23,36 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, shallowRef, watch } from 'vue';
+import { computed, defineComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import TimelineViewHidden from './timeline-view-hidden';
+import { RumTimelineEllipsisEnum, RumTimelineSortEnum } from '../../constants';
 import TraceContextPanel from './trace-context-panel';
 
 import type { IRumTraceInfo } from '../../../typings';
 import type {
-  IRumTimelineCardItemVM,
   IRumTimelineCardVM,
   IRumTimelineSpanVM,
   IRumTimelineViewVM,
+  RumTimelineEllipsisType,
+  RumTimelineSortType,
 } from '../../typings';
 
 import './timeline-view-list.scss';
 
 /**
- * 时间轴列表：View 卡片纵向排列。
+ * 时间轴列表：首尾分隔条 + View 卡片纵向排列。
  * 会话时间轴与会话内 View 的链路上下文共用，差异只在传入的卡片与文案。
  */
 export default defineComponent({
   name: 'TimelineViewList',
   props: {
-    /** 排序后的展示列表：View 卡片或折叠中间 View 的隐藏卡片 */
-    cardItems: {
-      type: Array as PropType<IRumTimelineCardItemVM[]>,
+    /** 排序后的 View 卡片列表 */
+    cards: {
+      type: Array as PropType<IRumTimelineCardVM[]>,
       default: () => [],
     },
     loading: {
@@ -72,10 +73,39 @@ export default defineComponent({
     spanType: {
       type: String,
     },
+    /** 排序方向：只影响首尾分隔条的位置，排序由数据层完成 */
+    sort: {
+      type: String as PropType<RumTimelineSortType>,
+      default: RumTimelineSortEnum.ASC,
+    },
+    /** 开始日期，为空时不展示开始分隔条 */
+    beginText: {
+      type: String,
+      default: '',
+    },
+    /** 总时长文本，为空时不展示结束分隔条 */
+    endText: {
+      type: String,
+      default: '',
+    },
+    /** 「事件名称」「补充信息」列文本超出的省略位置 */
+    ellipsis: {
+      type: String as PropType<RumTimelineEllipsisType>,
+      default: RumTimelineEllipsisEnum.START,
+    },
+    /** 「定位当前」触发信号：递增时强制展开包含当前行 / 当前 View 的卡片 */
+    locateSignal: {
+      type: Number,
+      default: 0,
+    },
+    /** 是否展示当前定位标识：点击「定位当前」后才展示，默认不显示 */
+    locateActive: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
-    expandHidden: () => true,
-    toggleNode: (_spanId: string) => true,
+    fold: (_spanId: string, _kind: 'children' | 'same') => true,
     spanClick: (_span: IRumTimelineSpanVM) => true,
     traceClick: (_trace: IRumTraceInfo) => true,
     viewClick: (_view: IRumTimelineViewVM) => true,
@@ -87,40 +117,85 @@ export default defineComponent({
     const expandedKey = shallowRef('');
 
     /** 当前 View 卡片的标识序列：内容（Span、关联 Trace）变化时保持稳定，仅切换视图集时才变 */
-    const viewKeys = computed(() =>
-      props.cardItems.map(item => (item.kind === 'hidden' ? 'hidden' : item.card.key)).join('|')
-    );
+    const viewKeys = computed(() => props.cards.map(card => card.key).join('|'));
 
     /**
-     * View 集变化时重选默认展开项：优先当前详情所在 View，其次首张卡片，
-     * 保证至少有一张卡片可见内容；仅关联 Trace 等卡片内数据变化时不重置，避免覆盖用户手动的展开 / 折叠。
+     * View 集变化时重选默认展开项：优先当前详情所在 View（会话时间轴下为包含当前 Span 的卡片），
+     * 其次首张卡片，保证至少有一张卡片可见内容且当前行在 DOM 中；仅关联 Trace 等卡片内数据变化时不重置，
+     * 避免覆盖用户手动的展开 / 折叠。
      */
     watch(
       viewKeys,
       () => {
-        const cards = props.cardItems.filter(
-          (item): item is { card: IRumTimelineCardVM; kind: 'card' } => item.kind === 'card'
-        );
+        const cards = props.cards;
         if (!cards.length) {
           expandedKey.value = '';
           return;
         }
-        const current = cards.find(item => item.card.view.isCurrent);
-        expandedKey.value = (current ?? cards[0]).card.key;
+        const current = cards.find(card => card.view.isCurrent || card.items.some(item => item.isCurrent));
+        expandedKey.value = (current ?? cards[0]).key;
       },
       { immediate: true }
     );
 
-    /** 点击卡片头部：展开该卡片并收起其它卡片，再次点击同一张则整体折叠 */
-    const handleToggle = (key: string) => {
-      expandedKey.value = expandedKey.value === key ? '' : key;
+    /** 时间轴列表根节点，用于按标识查询卡片顶部位置以补偿滚动 */
+    const listRef = useTemplateRef<HTMLElement>('listRef');
+
+    /** 向上查找最近的可滚动祖先（抽屉内容区），用于补偿滚动位置 */
+    function getScrollParent(el: HTMLElement | null): HTMLElement | null {
+      let node = el?.parentElement ?? null;
+      while (node) {
+        const { overflowY } = getComputedStyle(node);
+        if (overflowY === 'auto' || overflowY === 'scroll') return node;
+        node = node.parentElement;
+      }
+      return null;
+    }
+
+    /** 按 View 标识取卡片根节点作为补偿锚点：其顶部与卡片头部对齐，且不参与粘性定位 */
+    function findCard(key: string) {
+      if (!key || !listRef.value) return null;
+      return listRef.value.querySelector<HTMLElement>(`.rum-trace-context[data-span-id="${CSS.escape(key)}"]`);
+    }
+
+    /**
+     * 点击卡片头部：展开该卡片并收起其它卡片，再次点击同一张则整体折叠。
+     * 手风琴切换会让被收起卡片的事件内容消失，其下方卡片的文档位置随之整体上移，
+     * 但滚动容器 scrollTop 不变，点击的卡片头部会因此向上漂移。
+     * 头部处于吸顶态时卡片根节点自身不动，只有头部会从吸附线弹回卡片布局顶，
+     * 因此锚点取头部的视口位置：切换前记录头部位置，DOM 更新后按卡片根的新布局顶补偿 scrollTop，
+     * 让头部停留在点击时的位置。
+     */
+    const handleToggle = async (key: string) => {
+      const nextKey = expandedKey.value === key ? '' : key;
+      const card = findCard(key);
+      const container = getScrollParent(card);
+      const header = card?.querySelector<HTMLElement>('.timeline-view-header') ?? null;
+      const prevTop = header && container ? header.getBoundingClientRect().top : null;
+      expandedKey.value = nextKey;
+      if (prevTop === null || !card || !container) return;
+      await nextTick();
+      const offset = card.getBoundingClientRect().top - prevTop;
+      if (offset) container.scrollTop += offset;
     };
+
+    /** 定位当前：找到包含当前行 / 当前 View 的卡片并展开，随后由上层滚动到目标 */
+    const expandCurrentCard = () => {
+      const current = props.cards.find(card => card.view.isCurrent || card.items.some(item => item.isCurrent));
+      if (current) expandedKey.value = current.key;
+    };
+
+    watch(
+      () => props.locateSignal,
+      () => expandCurrentCard()
+    );
 
     function renderEmpty() {
       if (props.loading) {
         return (
           <TraceContextPanel
             error={false}
+            ellipsis={props.ellipsis}
             items={[]}
             spanType={props.spanType}
             view={null}
@@ -148,34 +223,56 @@ export default defineComponent({
       );
     }
 
-    return () => {
-      if (!props.cardItems.length) return renderEmpty();
+    /** 首尾分隔条：两侧线段夹居中文本，开始条展示开始日期、结束条展示总时长（时长加粗） */
+    function renderDivider(type: 'begin' | 'end') {
+      const isBegin = type === 'begin';
       return (
-        <div class='rum-timeline'>
-          {props.cardItems.map(item =>
-            item.kind === 'hidden' ? (
-              <TimelineViewHidden
-                key='hidden'
-                count={item.count}
-                onExpand={() => emit('expandHidden')}
-              />
-            ) : (
-              <TraceContextPanel
-                key={item.card.key}
-                error={props.error}
-                expanded={expandedKey.value === item.card.key}
-                items={item.card.items}
-                loading={props.loading}
-                spanType={props.spanType}
-                view={item.card.view}
-                onSpanClick={span => emit('spanClick', span)}
-                onToggleExpand={() => handleToggle(item.card.key)}
-                onToggleNode={spanId => emit('toggleNode', spanId)}
-                onTraceClick={trace => emit('traceClick', trace)}
-                onViewClick={view => emit('viewClick', view)}
-              />
-            )
-          )}
+        <div class='timeline-range-divider'>
+          <div class='divider-line' />
+          <div class='divider-text'>
+            <i18n-t
+              keypath={isBegin ? '{0} 会话开始日' : '会话结束 · 总时长 {0}'}
+              tag='span'
+            >
+              {isBegin ? <span>{props.beginText}</span> : <span class='divider-strong'>{props.endText}</span>}
+            </i18n-t>
+          </div>
+          <div class='divider-line' />
+        </div>
+      );
+    }
+
+    return () => {
+      if (!props.cards.length) return renderEmpty();
+      /** 倒序时时间由晚到早，结束分隔条随之上移到头部、开始分隔条落到尾部 */
+      const isAsc = props.sort === RumTimelineSortEnum.ASC;
+      const beginDivider = props.beginText ? renderDivider('begin') : null;
+      const endDivider = props.endText ? renderDivider('end') : null;
+      return (
+        <div
+          ref='listRef'
+          class='rum-timeline'
+        >
+          {isAsc ? beginDivider : endDivider}
+          {props.cards.map(card => (
+            <TraceContextPanel
+              key={card.key}
+              ellipsis={props.ellipsis}
+              error={props.error}
+              expanded={expandedKey.value === card.key}
+              items={card.items}
+              loading={props.loading}
+              locateActive={props.locateActive}
+              spanType={props.spanType}
+              view={card.view}
+              onFold={(spanId, kind) => emit('fold', spanId, kind)}
+              onSpanClick={span => emit('spanClick', span)}
+              onToggleExpand={() => handleToggle(card.key)}
+              onTraceClick={trace => emit('traceClick', trace)}
+              onViewClick={view => emit('viewClick', view)}
+            />
+          ))}
+          {isAsc ? endDivider : beginDivider}
         </div>
       );
     };

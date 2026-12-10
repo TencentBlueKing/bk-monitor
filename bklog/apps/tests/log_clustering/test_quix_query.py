@@ -1,4 +1,5 @@
 import copy
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,7 +13,12 @@ from apps.log_clustering.handlers.quix.query import (
     apply_query_scope,
     result_query,
 )
-from apps.log_clustering.models import ClusteringConfig, ClusteringRemark, LogClusteringRuntime
+from apps.log_clustering.models import (
+    ClusteringConfig,
+    ClusteringRemark,
+    LogClusteringOperation,
+    LogClusteringRuntime,
+)
 from apps.log_search.models import LogIndexSet, Scenario
 from apps.log_search.views.search_views import SearchViewSet
 from apps.log_clustering.views.clustering_config_views import ClusteringConfigViewSet
@@ -169,6 +175,108 @@ class TestQuixPatternQuery(TestCase):
         expected = {"signature": {"a", "b"}, "index_set_id": {"42"}}
         self.assertEqual(conditions, expected)
         self.assertEqual(template["conditions"]["condition_list"], ["and"])
+
+    def _success_enable(self, created_at):
+        operation = LogClusteringOperation.objects.create(
+            operation_id=uuid.uuid4().hex,
+            index_set_id=42,
+            operation_type="enable",
+            status="success",
+        )
+        LogClusteringOperation.objects.filter(pk=operation.pk).update(created_at=created_at)
+        return operation
+
+    def test_reaccess_limits_pattern_window_to_latest_enable(self):
+        self._success_enable(datetime(2024, 7, 1, tzinfo=timezone.utc))
+        self._success_enable(datetime(2024, 7, 8, tzinfo=timezone.utc))
+        self.start_patch(MODULE + ".get_local_param", return_value="UTC")
+        query = self.start_patch(MODULE + ".result_query")
+        query.return_value.query_pattern.return_value = []
+        window = {
+            "start_time": "2024-07-04 14:21:32",
+            "end_time": "2024-07-11 14:21:32",
+            "time_range": "customized",
+            "bk_biz_id": 2,
+        }
+
+        self.handler._get_pattern_aggs_result(42, window)
+
+        limited = query.call_args.args[2]
+        self.assertEqual(limited["start_time"], "2024-07-08 00:00:00")
+        self.assertEqual(limited["end_time"], "2024-07-11 14:21:32")
+        self.assertEqual(window["start_time"], "2024-07-04 14:21:32")
+
+    def test_pattern_window_before_reaccess_is_empty(self):
+        self._success_enable(datetime(2024, 7, 1, tzinfo=timezone.utc))
+        self._success_enable(datetime(2024, 7, 8, tzinfo=timezone.utc))
+        self.start_patch(MODULE + ".get_local_param", return_value="UTC")
+        query = self.start_patch(MODULE + ".result_query")
+
+        rows = self.handler._get_pattern_aggs_result(
+            42,
+            {
+                "start_time": "2024-07-01 00:00:00",
+                "end_time": "2024-07-02 00:00:00",
+                "time_range": "customized",
+            },
+        )
+
+        self.assertEqual(rows, [])
+        query.assert_not_called()
+
+    def test_first_enable_does_not_hide_earlier_window_or_shared_remarks(self):
+        self._success_enable(datetime(2024, 7, 8, tzinfo=timezone.utc))
+        self.start_patch(MODULE + ".get_local_param", return_value="UTC")
+        query = self.start_patch(MODULE + ".result_query")
+        query.return_value.query_pattern.return_value = []
+
+        self.handler._get_pattern_aggs_result(
+            42,
+            {
+                "start_time": "2024-07-04 14:21:32",
+                "end_time": "2024-07-11 14:21:32",
+                "time_range": "customized",
+            },
+        )
+
+        self.assertEqual(query.call_args.args[2]["start_time"], "2024-07-04 14:21:32")
+
+    def test_reaccess_hides_remarks_created_before_latest_enable(self):
+        self._success_enable(datetime(2024, 7, 1, tzinfo=timezone.utc))
+        opened_at = datetime(2024, 7, 8, tzinfo=timezone.utc)
+        self._success_enable(opened_at)
+        self.start_patch("apps.log_clustering.handlers.pattern.PatternHandler._get_new_class", return_value=set())
+        self.start_patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None)
+
+        def run(tasks):
+            for task in tasks.task_list:
+                task.run(return_exception=True)
+            for value in tasks.results.values():
+                if isinstance(value, Exception):
+                    raise value
+            return tasks.results
+
+        self.start_patch(MODULE + ".QuixPatternHandler._run_multi_execute", side_effect=run)
+        self.start_patch(
+            "apps.log_unifyquery.handler.base.UnifyQueryApi.query_ts_reference",
+            return_value={
+                "series": [
+                    {"group_keys": ["host", "signature"], "group_values": ["node", "a"], "values": [[0, 3]]},
+                ]
+            },
+        )
+        self.start_patch(
+            MODULE + ".UnifyQueryApi.query_ts_raw",
+            return_value={"list": [{"signature": "a", "pattern": " error $NUMBER"}]},
+        )
+        old = ClusteringRemark.objects.create(bk_biz_id=2, signature="a", group_hash="", owners=["old-owner"])
+        ClusteringRemark.objects.filter(pk=old.pk).update(created_at=datetime(2024, 7, 2, tzinfo=timezone.utc))
+        new = ClusteringRemark.objects.create(bk_biz_id=2, signature="a", group_hash="", owners=["new-owner"])
+        ClusteringRemark.objects.filter(pk=new.pk).update(created_at=opened_at)
+
+        rows = self.handler.pattern_search()
+
+        self.assertEqual(rows[0]["owners"], ["new-owner"])
 
     def test_historical_page_template_window_includes_later_refresh(self):
         self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")

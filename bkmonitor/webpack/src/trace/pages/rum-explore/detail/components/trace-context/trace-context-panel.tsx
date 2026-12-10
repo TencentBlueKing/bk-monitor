@@ -23,19 +23,24 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, shallowRef, watch } from 'vue';
+import { type VNode, computed, defineComponent, shallowRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import { RATING_META, RumTimelineViewTabEnum } from '../../constants';
+import { RATING_META, RumTimelineEllipsisEnum, RumTimelineViewTabEnum } from '../../constants';
 import WaterfallChart from '../detail-sections/waterfall-chart';
 import TimelineSpanRow from './timeline-span-row';
 import TimelineViewHeader from './timeline-view-header';
 
 import type { IRumTraceInfo } from '../../../typings';
-import type { IRumTimelineSpanVM, IRumTimelineViewVM, RumTimelineViewTabType } from '../../typings';
+import type {
+  IRumTimelineSpanVM,
+  IRumTimelineViewVM,
+  RumTimelineEllipsisType,
+  RumTimelineViewTabType,
+} from '../../typings';
 
 import './trace-context-panel.scss';
 
@@ -80,10 +85,20 @@ export default defineComponent({
       type: Boolean,
       default: true,
     },
+    /** 「事件名称」「补充信息」列文本超出的省略位置 */
+    ellipsis: {
+      type: String as PropType<RumTimelineEllipsisType>,
+      default: RumTimelineEllipsisEnum.START,
+    },
+    /** 是否展示当前定位标识：点击「定位当前」后才展示，默认不显示 */
+    locateActive: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     toggleExpand: () => true,
-    toggleNode: (_spanId: string) => true,
+    fold: (_spanId: string, _kind: 'children' | 'same') => true,
     spanClick: (_span: IRumTimelineSpanVM) => true,
     traceClick: (_trace: IRumTraceInfo) => true,
     viewClick: (_view: IRumTimelineViewVM) => true,
@@ -95,6 +110,8 @@ export default defineComponent({
     const activeTab = shallowRef<RumTimelineViewTabType>(RumTimelineViewTabEnum.EVENTS);
     /** 是否有页面加载时序数据：无数据时不展示该 tab */
     const hasWaterfall = computed(() => Boolean(props.view?.waterfall?.rows?.length));
+    /** 瀑布图是否带指标时间点（TTFB / FCP / LCP 等）：无时间点时评级图例无可指向对象，不展示 */
+    const hasWaterfallMarkers = computed(() => Boolean(props.view?.waterfall?.markers?.length));
     /** 无瀑布图数据时只保留事件列表 tab */
     const tabs = computed(() =>
       hasWaterfall.value ? TAB_OPTIONS : TAB_OPTIONS.filter(tab => tab.name !== RumTimelineViewTabEnum.WATERFALL)
@@ -130,8 +147,10 @@ export default defineComponent({
               <span class='tab-label'>{t(tab.label)}</span>
             </div>
           ))}
-          {/* 页面加载时序 tab 右侧的等级标识，仅在选中该 tab 时展示 */}
-          {activeTab.value === RumTimelineViewTabEnum.WATERFALL ? renderRatingLegend() : null}
+          {/* 页面加载时序 tab 右侧的等级标识：选中该 tab 且存在指标时间点时展示 */}
+          {activeTab.value === RumTimelineViewTabEnum.WATERFALL && hasWaterfallMarkers.value
+            ? renderRatingLegend()
+            : null}
         </div>
       );
     }
@@ -175,6 +194,34 @@ export default defineComponent({
       );
     }
 
+    /** 事件列表表头列，顺序与行内列一致 */
+    function renderTableHeader() {
+      return (
+        <div class='trace-context-table-header'>
+          <span class='col-time'>{t('时间')}</span>
+          <span class='col-name'>{t('事件名称')}</span>
+          <span class='col-fold'></span>
+          <span class='col-supplement'>{t('补充信息')}</span>
+          <span class='col-size'>{t('资源大小')}</span>
+          <span class='col-duration'>{t('耗时')}</span>
+        </div>
+      );
+    }
+
+    function renderRow(item: IRumTimelineSpanVM) {
+      return (
+        <TimelineSpanRow
+          key={item.spanId}
+          data={item}
+          ellipsis={props.ellipsis}
+          locateActive={props.locateActive}
+          onFold={(spanId, kind) => emit('fold', spanId, kind)}
+          onSpanClick={span => emit('spanClick', span)}
+          onTraceClick={trace => emit('traceClick', trace)}
+        />
+      );
+    }
+
     function renderItems() {
       if (!props.items.length) {
         return (
@@ -186,15 +233,32 @@ export default defineComponent({
           />
         );
       }
-      return props.items.map(item => (
-        <TimelineSpanRow
-          key={item.spanId}
-          data={item}
-          onSpanClick={span => emit('spanClick', span)}
-          onToggle={spanId => emit('toggleNode', spanId)}
-          onTraceClick={trace => emit('traceClick', trace)}
-        />
-      ));
+      /**
+       * 展开子事件的第一级父行（groupSize > 1）与其展开的后代行包进同一分组容器，
+       * 父行在容器内吸顶：滚到该组之上时父行固定在事件表头下方，滚出该组后自然离开。
+       */
+      const rows: VNode[] = [];
+      let index = 0;
+      while (index < props.items.length) {
+        const item = props.items[index];
+        const groupSize = item.groupSize ?? 1;
+        if (groupSize > 1) {
+          const group = props.items.slice(index, index + groupSize);
+          rows.push(
+            <div
+              key={item.spanId}
+              class='timeline-span-group'
+            >
+              {group.map(renderRow)}
+            </div>
+          );
+          index += groupSize;
+        } else {
+          rows.push(renderRow(item));
+          index += 1;
+        }
+      }
+      return rows;
     }
 
     function renderContent() {
@@ -239,7 +303,10 @@ export default defineComponent({
                   />
                 ) : null
               ) : (
-                <div class='trace-context-timeline'>{renderItems()}</div>
+                <div class='trace-context-timeline'>
+                  {renderTableHeader()}
+                  {renderItems()}
+                </div>
               )}
             </>
           ) : null}
@@ -247,6 +314,13 @@ export default defineComponent({
       );
     }
 
-    return () => <div class='rum-trace-context'>{renderContent()}</div>;
+    return () => (
+      <div
+        class='rum-trace-context'
+        data-span-id={props.view?.spanId}
+      >
+        {renderContent()}
+      </div>
+    );
   },
 });

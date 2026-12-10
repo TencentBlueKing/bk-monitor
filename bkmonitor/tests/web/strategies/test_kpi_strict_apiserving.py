@@ -4,11 +4,13 @@ from unittest.mock import Mock
 
 import pytest
 from django.conf import settings
+from django.db import connections
+from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import ValidationError
 
 from alarm_backends.core.cache.strategy import StrategyCacheManager
 from alarm_backends.service.access.data.processor import AccessDataProcess
-from bkmonitor.models.strategy import AlgorithmModel, ItemModel, QueryConfigModel
+from bkmonitor.models.strategy import AlgorithmModel, ItemModel, QueryConfigModel, StrategyHistoryModel, StrategyModel
 from bkmonitor.strategy.new_strategy import KPI_STRICT_LEGACY_ROUTE_KEY, Item, Strategy
 from constants.aiops import SDKDetectStatus
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -353,6 +355,68 @@ def test_prefilled_sdk_route_requires_matching_previous_metric(strict_strategy):
     strict_strategy.items[0].query_configs[0].intelligent_detect = {"use_sdk": True}
     with pytest.raises(ValidationError):
         strict_strategy.check_aiops_access(previous)
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "monitor_api"])
+def test_full_strict_save_on_routed_database(settings, monkeypatch):
+    settings.DATABASE_ROUTERS = ["bkmonitor.db_routers.BackendRouter"]
+    settings.IS_ACCESS_BK_DATA = False
+    settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
+    legacy_route = {"use_sdk": False, "data_flow_id": 1}
+    strategy = Strategy(
+        bk_biz_id=1,
+        name="synthetic routed strategy",
+        scenario="os",
+        items=[
+            {
+                "name": "synthetic metric",
+                "no_data_config": {},
+                "query_configs": [
+                    {
+                        "alias": "a",
+                        "data_source_label": DataSourceLabel.BK_DATA,
+                        "data_type_label": DataTypeLabel.TIME_SERIES,
+                        "result_table_id": "synthetic_input",
+                        "metric_field": "metric",
+                        "agg_interval": 60,
+                        "agg_method": "AVG",
+                        "agg_dimension": [],
+                        "agg_condition": [],
+                        "intelligent_detect": legacy_route.copy(),
+                    }
+                ],
+                "algorithms": [{"type": "IntelligentDetect", "level": 1, "config": {"plan_id": 5, "args": {}}}],
+            }
+        ],
+        notice={"config": {"template": []}},
+    )
+    strategy.save(audit_operator="test")
+    settings.IS_ACCESS_BK_DATA = True
+    settings.AIOPS_KPI_STRICT_SDK_STRATEGY_IDS = {str(strategy.id)}
+    strategy.name = "updated synthetic strategy"
+    connection = connections["monitor_api"]
+    with CaptureQueriesContext(connection) as queries:
+        strategy.save(audit_operator="test")
+    if connection.features.has_select_for_update:
+        assert any(StrategyModel._meta.db_table in q["sql"] and "FOR UPDATE" in q["sql"].upper() for q in queries)
+
+    saved = StrategyModel.objects.get(pk=strategy.id)
+    assert saved._state.db == "monitor_api"
+    assert saved.name == strategy.name
+    route = Strategy.from_models([saved])[0].items[0].query_configs[0].intelligent_detect
+    assert route["use_sdk"] and route[KPI_STRICT_LEGACY_ROUTE_KEY]["intelligent_detect"] == legacy_route
+
+    def fail_item_save():
+        raise ValueError("synthetic child write failure")
+
+    monkeypatch.setattr(strategy.items[0], "save", fail_item_save)
+    strategy.name = "must roll back"
+    with pytest.raises(ValueError, match="synthetic child write failure"):
+        strategy.save(audit_operator="test")
+    saved.refresh_from_db()
+    assert saved.name == "updated synthetic strategy"
+    history = StrategyHistoryModel.objects.filter(strategy_id=strategy.id).latest("id")
+    assert not history.status and "synthetic child write failure" in history.message
 
 
 @pytest.mark.parametrize(
