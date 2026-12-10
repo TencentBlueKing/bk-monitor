@@ -32,6 +32,7 @@ from bkmonitor.models import (
 )
 from bkmonitor.models.metric_list_cache import MetricListCache
 from bkmonitor.strategy.new_strategy import Strategy, get_metric_id
+from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.time_tools import strftime_local
 from bkmonitor.utils.user import get_global_user
@@ -1702,6 +1703,9 @@ class StrategyConfigResource(Resource):
             if query_config.data_type_label != DataTypeLabel.TIME_SERIES:
                 continue
 
+            if (getattr(query_config, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM:
+                continue
+
             # 如果查询条件中存在特殊的方法，则报错
             for condition in query_config.agg_condition:
                 if condition["method"] in AdvanceConditionMethod:
@@ -1914,7 +1918,7 @@ class BulkEditStrategyResource(Resource):
 
         for strategy in Strategy.from_models(strategies):
             self.update(strategy, edit_data)
-            strategy.save()
+            strategy.save(save_algorithm=False)
 
         self.refresh_target_cache(strategies, edit_data)
 
