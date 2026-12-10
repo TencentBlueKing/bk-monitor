@@ -351,10 +351,11 @@ def convert_rules(
     return records
 
 
-def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
+def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict[str, str]:
     """
-    同步Grafana仪表盘配置
+    同步Grafana仪表盘配置，返回按完整文件路径聚合的导入错误。
     """
+    errors: dict[str, str] = {}
     org_id = get_or_create_org(bk_biz_id)["id"]
     folders = api.grafana.search_folder_or_dashboard(type="dash-folder", org_id=org_id)["data"]
     folder_names_to_ids = {folder["title"].replace("/", "-"): folder["id"] for folder in folders}
@@ -377,11 +378,17 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
     datasource_mapping = dashboards.pop("datasources.yaml", {})
     for uid in datasource_mapping.values():
         if uid not in datasource_uids:
-            raise ValueError(f"datasource({uid}) is not exist")
+            errors["grafana/datasources.yaml"] = f"datasource({uid}) is not exist"
+            return errors
 
-    for path, dashboard in dashboards.items():
-        if "/" in path:
-            folder, path = path.split("/")
+    for orig_path, dashboard in dashboards.items():
+        full_path = f"grafana/{orig_path}"
+        if not isinstance(dashboard, dict):
+            errors[full_path] = "dashboard config must be an object"
+            continue
+
+        if "/" in orig_path:
+            folder, _ = orig_path.split("/", 1)
         else:
             folder = ""
 
@@ -391,31 +398,58 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
             folder_id = folder_names_to_ids[folder]
         else:
             result = api.grafana.create_folder(org_id=org_id, title=folder)
-            if not result["result"]:
-                raise ValueError(f"create folder{folder} failed, {result['message']}")
+            if not isinstance(result, dict) or not result.get("result"):
+                message = result.get("message", "unknown error") if isinstance(result, dict) else str(result)
+                errors[full_path] = f"create folder({folder}) failed: {message}"
+                continue
             folder_id = result["data"]["id"]
             folder_names_to_ids[folder] = folder_id
 
         inputs = []
+        input_error = ""
         for input_field in dashboard.get("__inputs", []):
             if input_field["type"] != "datasource":
-                raise ValueError(f"dashboard({dashboard['title']}) input type({input_field['type']}) is unknown")
+                input_error = (
+                    f"dashboard({dashboard.get('title', orig_path)}) input type({input_field['type']}) is unknown"
+                )
+                break
 
             uid = datasource_mapping.get(input_field["name"])
             if uid:
                 datasource = datasource_uids[uid]
             else:
                 if input_field["pluginId"] not in datasource_types:
-                    raise ValueError(
-                        f"dashboard({dashboard['title']}) input datasource({input_field['pluginId']}) is unknown"
+                    input_error = (
+                        f"dashboard({dashboard.get('title', orig_path)}) "
+                        f"input datasource({input_field['pluginId']}) is unknown"
                     )
+                    break
                 datasource = datasource_types[input_field["pluginId"]]
             inputs.append({"name": input_field["name"], **datasource})
 
+        if input_error:
+            errors[full_path] = input_error
+            continue
+
         dashboard.pop("id", None)
-        api.grafana.import_dashboard(
-            dashboard=dashboard, org_id=org_id, inputs=inputs, overwrite=True, folderId=folder_id
-        )
+        try:
+            result = api.grafana.import_dashboard(
+                dashboard=dashboard, org_id=org_id, inputs=inputs, overwrite=True, folderId=folder_id
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.exception("import grafana dashboard failed, path: %s", full_path)
+            errors[full_path] = str(exc)
+            continue
+
+        if not isinstance(result, dict) or not result.get("result"):
+            message = (
+                (result.get("message") or result.get("data") or "import dashboard failed")
+                if isinstance(result, dict)
+                else str(result)
+            )
+            errors[full_path] = str(message)
+
+    return errors
 
 
 def convert_assign_groups(
@@ -822,4 +856,6 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         ).exclude(id__in=saved_action_ids).update(app="", snippet="", hash="", path="")
 
     if dashboards:
-        sync_grafana_dashboards(bk_biz_id, dashboards)
+        grafana_errors = sync_grafana_dashboards(bk_biz_id, dashboards)
+        if grafana_errors:
+            return grafana_errors

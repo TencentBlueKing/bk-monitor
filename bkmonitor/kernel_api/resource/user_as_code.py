@@ -24,11 +24,28 @@ from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.iam.action import ActionMeta
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.tenant import is_biz_in_tenant
+from core.errors.iam import PermissionDeniedError
+from iam_engine.exceptions import PermissionDenied as IAMFrameworkPermissionDenied
 from monitor_web.as_code.resources import ExportConfigResource, ImportConfigResource
 from monitor_web.grafana.permissions import DashboardPermission
 from monitor_web.grafana.utils import get_org_id
 
 logger = logging.getLogger(__name__)
+
+SUPPORTED_IMPORT_PREFIXES = (
+    "rule/",
+    "duty/",
+    "notice/",
+    "action/",
+    "grafana/",
+    "assign_group/",
+    "recording_rule/",
+)
+
+
+def _is_permission_denied_error(exc: Exception) -> bool:
+    """区分常规权限拒绝（DRF / 监控 IAM / IAM 框架拒绝）与参数或依赖故障。"""
+    return isinstance(exc, PermissionDenied | PermissionDeniedError | IAMFrameworkPermissionDenied)
 
 
 def _audit_user_as_code(
@@ -105,7 +122,10 @@ def _resolve_and_validate_biz_id(request_data: dict[str, Any]) -> int:
             raise ValidationError("bk_biz_id and space_uid do not match")
         return bk_biz_id
 
-    bk_biz_id = space_uid_to_bk_biz_id(space_uid or "")
+    try:
+        bk_biz_id = space_uid_to_bk_biz_id(space_uid or "")
+    except (ValueError, TypeError) as exc:
+        raise ValidationError({"space_uid": "space_uid is invalid"}) from exc
     if not bk_biz_id:
         raise ValidationError({"space_uid": "space_uid is invalid"})
     if not bk_biz_id_to_space_uid(bk_biz_id):
@@ -154,11 +174,15 @@ def _check_biz_actions(user: Any, bk_biz_id: int, actions: list[ActionMeta]) -> 
         permission.is_allowed_by_biz(bk_biz_id, action.id, raise_exception=True)
 
 
-def _check_dashboard_view_permission(user: Any, bk_biz_id: int, dashboard_uids: list[str] | None) -> None:
-    """校验用户对目标仪表盘（或全量仪表盘）的查看权限，兼容 V3 空间动作与 V4 实例授权。"""
+def _check_dashboard_view_permission(user: Any, bk_biz_id: int, dashboard_uids: list[str] | None) -> list[str] | None:
+    """校验用户对目标仪表盘（或全量仪表盘）的查看权限，兼容 V3 空间动作与 V4 实例授权。
+
+    对于仅凭实例权限覆盖全量仪表盘的场景，返回鉴权瞬间已核准的 UID 快照列表，
+    避免鉴权与导出查询之间新增的仪表盘被越权导出。
+    """
     role = DashboardPermission.get_user_role(user.username, str(bk_biz_id), force_check=True)
     if role >= GrafanaRole.Viewer:
-        return
+        return dashboard_uids
 
     org_id = get_org_id(bk_biz_id)
     if not org_id:
@@ -168,7 +192,7 @@ def _check_dashboard_view_permission(user: Any, bk_biz_id: int, dashboard_uids: 
             ActionEnum.VIEW_SINGLE_DASHBOARD, "grafana_dashboard", ("0|",), bk_biz_id=bk_biz_id
         )
         if view_result.all_granted:
-            return
+            return dashboard_uids
         raise PermissionDenied("Permission denied: missing dashboard view permission.")
 
     if dashboard_uids is not None:
@@ -181,9 +205,9 @@ def _check_dashboard_view_permission(user: Any, bk_biz_id: int, dashboard_uids: 
             bk_tenant_id=user.tenant_id,
         )
         if visible_role >= GrafanaRole.Viewer:
-            return
+            return dashboard_uids
         if set(dashboard_uids).issubset(dashboard_permissions):
-            return
+            return dashboard_uids
         raise PermissionDenied("Permission denied: missing view permission for requested dashboards.")
 
     visible_role, dashboard_permissions = DashboardPermission.get_visible_dashboards(
@@ -194,11 +218,11 @@ def _check_dashboard_view_permission(user: Any, bk_biz_id: int, dashboard_uids: 
         bk_tenant_id=user.tenant_id,
     )
     if visible_role >= GrafanaRole.Viewer:
-        return
+        return None
 
     all_uids = set(Dashboard.objects.filter(org_id=org_id, is_folder=False).values_list("uid", flat=True))
     if all_uids and all_uids.issubset(dashboard_permissions):
-        return
+        return sorted(all_uids)
     raise PermissionDenied("Permission denied: missing dashboard view permission.")
 
 
@@ -221,6 +245,44 @@ def _check_dashboard_manage_permission(user: Any, bk_biz_id: int) -> None:
             return
 
     raise PermissionDenied("Permission denied: missing dashboard manage permission.")
+
+
+def _validate_import_configs(configs: Any) -> None:
+    """校验导入 configs 字典的键路径与值类型，阻断未识别目录误触发全量清理及非法值导致内部错误。"""
+    if not isinstance(configs, dict):
+        raise ValidationError({"configs": "configs must be a JSON object mapping file paths to string contents."})
+
+    invalid_paths: list[str] = []
+    non_string_value_paths: list[str] = []
+    for path, content in configs.items():
+        if not isinstance(path, str) or not path.strip():
+            invalid_paths.append(repr(path))
+            continue
+        matched_prefix = next((prefix for prefix in SUPPORTED_IMPORT_PREFIXES if path.startswith(prefix)), None)
+        if matched_prefix is None:
+            invalid_paths.append(path)
+            continue
+        relative = path[len(matched_prefix) :]
+        if not relative or relative.endswith("/") or ".." in relative.split("/"):
+            invalid_paths.append(path)
+            continue
+        if not isinstance(content, str):
+            non_string_value_paths.append(path)
+
+    if invalid_paths:
+        supported = ", ".join(SUPPORTED_IMPORT_PREFIXES)
+        raise ValidationError(
+            {
+                "configs": (
+                    f"Unsupported or invalid config path(s): {', '.join(invalid_paths)}. "
+                    f"Supported prefixes: {supported}"
+                )
+            }
+        )
+    if non_string_value_paths:
+        raise ValidationError(
+            {"configs": (f"Config content must be a string for path(s): {', '.join(non_string_value_paths)}.")}
+        )
 
 
 def resolve_import_permission_requirements(
@@ -342,7 +404,10 @@ class UserImportConfigResource(UserAsCodeAuthMixin, ImportConfigResource):
         incremental: bool | None = None
         try:
             request, user, bk_biz_id = self._validate_identity_and_scope(request_data)
+            if "configs" in request_data:
+                _validate_import_configs(request_data["configs"])
             validated = super().validate_request_data(request_data)
+            _validate_import_configs(validated["configs"])
             app = validated.get("app")
             incremental = bool(validated.get("incremental", False))
             actions, require_dashboard_manage, categories = resolve_import_permission_requirements(
@@ -364,7 +429,7 @@ class UserImportConfigResource(UserAsCodeAuthMixin, ImportConfigResource):
         except Exception as exc:
             _audit_user_as_code(
                 self.audit_action_name,
-                "denied" if isinstance(exc, PermissionDenied) else "failed",
+                "denied" if _is_permission_denied_error(exc) else "failed",
                 request,
                 level=logging.WARNING,
                 bk_biz_id=bk_biz_id,
@@ -395,7 +460,9 @@ class UserExportConfigResource(UserAsCodeAuthMixin, ExportConfigResource):
             actions, check_dashboard, categories = resolve_export_permission_requirements(validated)
             _check_biz_actions(user, bk_biz_id, actions)
             if check_dashboard:
-                _check_dashboard_view_permission(user, bk_biz_id, validated.get("dashboard_uids"))
+                validated["dashboard_uids"] = _check_dashboard_view_permission(
+                    user, bk_biz_id, validated.get("dashboard_uids")
+                )
             _audit_user_as_code(
                 self.audit_action_name,
                 "allowed",
@@ -408,7 +475,7 @@ class UserExportConfigResource(UserAsCodeAuthMixin, ExportConfigResource):
         except Exception as exc:
             _audit_user_as_code(
                 self.audit_action_name,
-                "denied" if isinstance(exc, PermissionDenied) else "failed",
+                "denied" if _is_permission_denied_error(exc) else "failed",
                 request,
                 level=logging.WARNING,
                 bk_biz_id=bk_biz_id,

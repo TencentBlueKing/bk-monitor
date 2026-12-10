@@ -1,5 +1,6 @@
 """AsCode 用户态接口的认证边界、业务隔离、细粒度 IAM 权限及真实路由测试。"""
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,11 +11,18 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory
 
 from bk_dataview.permissions import GrafanaPermission, GrafanaRole
+from bkm_space.utils import space_uid_to_bk_biz_id as real_space_uid_to_bk_biz_id
+from bkmonitor.action.serializers import BatchSaveAssignRulesSlz
+from bkmonitor.as_code import parse as as_code_parse
 from bkmonitor.iam import ActionEnum
+from bkmonitor.models import AlertAssignGroup, AlertAssignRule
 from core.drf_resource.routers import ResourceRouter
+from core.errors.iam import PermissionDeniedError
+from iam_engine.exceptions import ProviderUnavailable
 from kernel_api.middlewares.authentication import AuthenticationMiddleware
 from kernel_api.resource import user_as_code
 from kernel_api.views.v4 import user_ascode as user_ascode_views
+from monitor_web.as_code import resources as as_code_resources
 from monitor_web.as_code.resources import ExportConfigResource, ImportConfigResource
 
 
@@ -615,3 +623,382 @@ def test_real_routes_dispatch_and_emit_safe_audit_log(authenticated, mocker, cap
     assert f'"action": "{endpoint}"' in caplog.text
     assert '"decision": "allowed"' in caplog.text
     assert "secret-config-body" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# 6. 交叉评审回归测试：真实读写边界、TOCTOU、误清理防护、Grafana 错误、参数校验、IAM 审计
+# ---------------------------------------------------------------------------
+
+
+def test_p1_assign_group_import_and_save_enforce_target_biz_isolation(authenticated, mocker):
+    """异业务分派规则组 ID 不能被另一业务的导入或 BatchSaveAssignRulesSlz 写入修改。"""
+    other_biz_group = SimpleNamespace(id=99, bk_biz_id=3, name="biz3-group", priority=10, app="other", path="p.yaml")
+    other_biz_rule = SimpleNamespace(id=990, assign_group_id=99, bk_biz_id=3)
+    groups = [other_biz_group]
+    rules = [other_biz_rule]
+
+    class FakeGroupQS:
+        def __init__(self, items):
+            self._items = list(items)
+
+        def filter(self, **kwargs):
+            matched = []
+            for item in self._items:
+                ok = True
+                for key, val in kwargs.items():
+                    if key.endswith("__in"):
+                        ok = ok and getattr(item, key[:-4], None) in val
+                    else:
+                        ok = ok and getattr(item, key, None) == val
+                if ok:
+                    matched.append(item)
+            return FakeGroupQS(matched)
+
+        def exclude(self, **kwargs):
+            matched = [item for item in self._items if not all(getattr(item, k, None) == v for k, v in kwargs.items())]
+            return FakeGroupQS(matched)
+
+        def only(self, *args):
+            return self
+
+        def all(self):
+            return self
+
+        def select_for_update(self):
+            return self
+
+        def exists(self):
+            return bool(self._items)
+
+        def get(self, **kwargs):
+            filtered = self.filter(**kwargs)._items
+            if not filtered:
+                raise AlertAssignGroup.DoesNotExist()
+            return filtered[0]
+
+        def __iter__(self):
+            return iter(self._items)
+
+    class FakeRuleQS:
+        def __init__(self, items):
+            self._items = list(items)
+            self.filter_calls = []
+
+        def filter(self, **kwargs):
+            self.filter_calls.append(kwargs)
+            matched = []
+            for item in self._items:
+                ok = True
+                for key, val in kwargs.items():
+                    if key.endswith("__in"):
+                        ok = ok and getattr(item, key[:-4], None) in val
+                    else:
+                        ok = ok and getattr(item, key, None) == val
+                if ok:
+                    matched.append(item)
+            qs = FakeRuleQS(matched)
+            qs.filter_calls = self.filter_calls
+            return qs
+
+        def select_for_update(self):
+            return self
+
+        def values_list(self, *args, flat=False):
+            return []
+
+        def exclude(self, **kwargs):
+            return self
+
+        def update(self, **kwargs):
+            for item in self._items:
+                if item.bk_biz_id != 2:
+                    raise AssertionError("cross-business assign rule must not be updated")
+                for k, v in kwargs.items():
+                    setattr(item, k, v)
+            return len(self._items)
+
+        def delete(self):
+            for item in self._items:
+                if item.bk_biz_id != 2:
+                    raise AssertionError("cross-business assign rule must not be deleted")
+            return (len(self._items), {})
+
+    group_manager = FakeGroupQS(groups)
+    rule_manager = FakeRuleQS(rules)
+    mocker.patch.object(AlertAssignGroup, "objects", group_manager)
+    mocker.patch.object(AlertAssignRule, "objects", rule_manager)
+    mocker.patch.object(as_code_parse.DutyRule, "objects", FakeGroupQS([]))
+    mocker.patch.object(
+        as_code_parse.UserGroup,
+        "objects",
+        FakeGroupQS([SimpleNamespace(id=1, bk_biz_id=2, name="ops", path="", app="")]),
+    )
+    mocker.patch.object(
+        as_code_parse.ActionPlugin,
+        "objects",
+        SimpleNamespace(all=lambda: [], get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist)),
+    )
+    mocker.patch.object(as_code_parse.ActionConfig, "objects", FakeGroupQS([]))
+    mocker.patch.object(as_code_parse.StrategyModel, "objects", FakeGroupQS([]))
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    yaml_content = """
+name: tampered-name
+priority: 1
+assign_group_id: 99
+rules:
+  - user_groups:
+      - ops
+    conditions:
+      - field: alert.metric
+        method: eq
+        value:
+          - cpu
+        condition: and
+    actions: []
+    enabled: true
+"""
+    result = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={"assign_group/cross_biz.yaml": yaml_content},
+        incremental=True,
+    )
+
+    assert result["result"] is False
+    assert "cross_biz.yaml" in result["errors"]
+    assert "target business" in result["errors"]["cross_biz.yaml"]
+    assert other_biz_group.name == "biz3-group"
+    assert other_biz_group.priority == 10
+
+    # 即使直接调用 BatchSaveAssignRulesSlz.save，也必须按 bk_biz_id 隔离并拒绝命中异业务组
+    mocker.patch("bkmonitor.action.serializers.assign.transaction.atomic")
+    with pytest.raises(AlertAssignGroup.DoesNotExist):
+        BatchSaveAssignRulesSlz.save(
+            {
+                "bk_biz_id": 2,
+                "assign_group_id": 99,
+                "name": "tampered",
+                "priority": 1,
+                "rules": [],
+            }
+        )
+    assert other_biz_group.name == "biz3-group"
+    assert other_biz_rule.bk_biz_id == 3
+
+    # 验证 save_rules 更新与清理子规则时，均显式带入 bk_biz_id=group.bk_biz_id 过滤，不触碰异业务子规则
+    biz2_group = SimpleNamespace(id=50, bk_biz_id=2)
+    biz2_rule_manager = FakeRuleQS([other_biz_rule])
+    mocker.patch.object(AlertAssignRule, "objects", biz2_rule_manager)
+    mocker.patch.object(AlertAssignRule.objects, "bulk_create", Mock(), create=True)
+    BatchSaveAssignRulesSlz.save_rules(
+        biz2_group,
+        [{"id": 990, "user_groups": [1], "conditions": [], "actions": [], "is_enabled": True}],
+    )
+    assert any(
+        call.get("id") == 990 and call.get("assign_group_id") == 50 and call.get("bk_biz_id") == 2
+        for call in biz2_rule_manager.filter_calls
+    )
+    assert any(
+        call.get("assign_group_id") == 50 and call.get("bk_biz_id") == 2 and "id" not in call
+        for call in biz2_rule_manager.filter_calls
+    )
+    assert other_biz_rule.bk_biz_id == 3
+
+
+def test_p1_export_all_dashboards_binds_authorized_uids_against_concurrent_creation(authenticated, mocker):
+    """仅实例权限用户在全量导出仪表盘时，必须绑定鉴权瞬间核准的 UID 列表，不能越权导出并发新增仪表盘。"""
+    authenticated.dashboard_role.return_value = GrafanaRole.Anonymous
+    authenticated.dashboard_visible.return_value = (GrafanaRole.Anonymous, {"d1": GrafanaPermission.View})
+
+    d1 = SimpleNamespace(uid="d1", slug="dash-1", folder_id=0, is_folder=False, data=json.dumps({"title": "D1"}))
+    d2 = SimpleNamespace(uid="d2", slug="dash-2", folder_id=0, is_folder=False, data=json.dumps({"title": "D2"}))
+    state = {"dashboards": [d1]}
+
+    class FakeDashboardQS:
+        def __init__(self, items):
+            self._items = list(items)
+
+        def filter(self, **kwargs):
+            items = list(self._items)
+            if "is_folder" in kwargs:
+                items = [item for item in items if item.is_folder == kwargs["is_folder"]]
+            if "uid__in" in kwargs:
+                allowed = set(kwargs["uid__in"])
+                items = [item for item in items if item.uid in allowed]
+            return FakeDashboardQS(items)
+
+        def values(self, *args):
+            return []
+
+        def values_list(self, field, flat=False):
+            # 模拟鉴权查完当下全部 UID 后，并发新增了未授权仪表盘 d2
+            uids = [getattr(item, field) for item in self._items]
+            state["dashboards"].append(d2)
+            return uids
+
+        def __iter__(self):
+            return iter(self._items)
+
+    class FakeDashboardManager:
+        def filter(self, **kwargs):
+            return FakeDashboardQS(state["dashboards"]).filter(**kwargs)
+
+    mocker.patch.object(user_as_code.Dashboard, "objects", FakeDashboardManager())
+    mocker.patch.object(as_code_resources.Dashboard, "objects", FakeDashboardManager())
+    mocker.patch("monitor_web.grafana.utils.get_org_id", return_value=101)
+
+    result = user_as_code.UserExportConfigResource().request(
+        bk_biz_id=2,
+        rule_ids=[],
+        action_ids=[],
+        assign_group_ids=[],
+        notice_group_ids=[],
+        recording_rule_ids=[],
+        dashboard_uids=None,
+    )
+
+    assert list(result["grafana"].keys()) == ["dash-1.json"]
+    assert "dash-2.json" not in result["grafana"]
+
+
+@pytest.mark.parametrize(
+    "bad_configs",
+    [
+        {"rules/typo.yaml": "name: a"},
+        {"unknown/a.yaml": "name: a"},
+        {"rule/": "name: a"},
+        {"rule/../notice/a.yaml": "name: a"},
+    ],
+)
+def test_p1_full_import_rejects_unrecognized_paths_without_cleaning_existing_resources(
+    authenticated, mocker, bad_configs
+):
+    """默认全量导入遇到无法识别或非法目录路径时必须在写入与清理前直接拒绝，保留已有配置。"""
+    import_spy = mocker.patch.object(as_code_resources, "import_code_config")
+    delete_spy = mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
+
+    with pytest.raises(ValidationError) as exc_info:
+        user_as_code.UserImportConfigResource().request(
+            bk_biz_id=2,
+            configs=bad_configs,
+            incremental=False,
+        )
+
+    assert "configs" in exc_info.value.detail
+    import_spy.assert_not_called()
+    delete_spy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "folder_res,import_res,expected_msg",
+    [
+        ({"result": True, "data": {"id": 7}}, {"result": False, "message": "grafana rejected"}, "grafana rejected"),
+        ({"result": False, "message": "folder denied"}, {"result": True}, "create folder(team) failed: folder denied"),
+    ],
+)
+def test_p2_grafana_import_failure_reported_in_errors(authenticated, mocker, folder_res, import_res, expected_msg):
+    """Grafana 上游返回 result=False 时必须写入对应文件的 errors，禁止误报成功。"""
+    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse.api.grafana, "search_folder_or_dashboard", return_value={"data": []})
+    mocker.patch.object(as_code_parse.api.grafana, "get_all_data_source", return_value={"data": []})
+    mocker.patch.object(as_code_parse.api.grafana, "create_folder", return_value=folder_res)
+    mocker.patch.object(as_code_parse.api.grafana, "import_dashboard", return_value=import_res)
+    mocker.patch.object(as_code_parse, "convert_duty_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_notices", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_actions", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_assign_groups", return_value=[])
+    mocker.patch.object(
+        as_code_parse.DutyRule, "objects", Mock(filter=Mock(return_value=Mock(only=Mock(return_value=[]))))
+    )
+    mocker.patch.object(
+        as_code_parse.UserGroup, "objects", Mock(filter=Mock(return_value=Mock(only=Mock(return_value=[]))))
+    )
+    mocker.patch.object(
+        as_code_parse.ActionPlugin, "objects", Mock(get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist))
+    )
+    mocker.patch.object(
+        as_code_parse.ActionConfig, "objects", Mock(filter=Mock(return_value=Mock(only=Mock(return_value=[]))))
+    )
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    result = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={"grafana/team/overview.json": json.dumps({"title": "Overview"})},
+        incremental=True,
+    )
+
+    assert result["result"] is False
+    assert result["errors"] == {"grafana/team/overview.json": expected_msg}
+
+
+def test_p2_non_integer_bkcc_space_uid_returns_field_validation_error(authenticated, mocker):
+    """业务型 space_uid 后缀非整数时必须返回字段级 ValidationError，而不是落入 ValueError。"""
+    mocker.patch.object(user_as_code, "space_uid_to_bk_biz_id", side_effect=real_space_uid_to_bk_biz_id)
+    perform = mocker.patch.object(ExportConfigResource, "perform_request")
+
+    with pytest.raises(ValidationError) as exc_info:
+        user_as_code.UserExportConfigResource().request(space_uid="bkcc__not_an_int")
+
+    assert "space_uid" in exc_info.value.detail
+    perform.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_configs",
+    [
+        {"rule/a.yaml": 123},
+        {"rule/a.yaml": {"name": "a"}},
+        {"rule/a.yaml": None},
+        ["rule/a.yaml"],
+    ],
+)
+def test_p2_non_string_config_values_return_field_validation_error(authenticated, mocker, bad_configs):
+    """configs 中非字符串内容或非字典结构必须在导入前返回字段级 ValidationError。"""
+    import_spy = mocker.patch.object(as_code_resources, "import_code_config")
+
+    with pytest.raises(ValidationError) as exc_info:
+        user_as_code.UserImportConfigResource().request(bk_biz_id=2, configs=bad_configs, incremental=True)
+
+    assert "configs" in exc_info.value.detail
+    import_spy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "exc,expected_decision",
+    [
+        (PermissionDeniedError(context={"action_name": "策略管理"}), "denied"),
+        (ProviderUnavailable("iam backend timeout"), "failed"),
+    ],
+)
+def test_p2_audit_distinguishes_iam_permission_denied_error_from_dependency_failure(
+    authenticated, mocker, caplog, exc, expected_decision
+):
+    """业务 IAM 拒绝（PermissionDeniedError）必须审计为 denied，依赖故障审计为 failed。"""
+    caplog.set_level(logging.WARNING, logger=user_as_code.__name__)
+    authenticated.permission.return_value.is_allowed_by_biz.side_effect = exc
+
+    with pytest.raises(type(exc)):
+        user_as_code.UserImportConfigResource().request(
+            bk_biz_id=2,
+            configs={"rule/a.yaml": "name: a"},
+            incremental=True,
+        )
+
+    assert f'"decision": "{expected_decision}"' in caplog.text
+    assert f'"error_type": "{type(exc).__name__}"' in caplog.text
+
+    caplog.clear()
+    with pytest.raises(type(exc)):
+        user_as_code.UserExportConfigResource().request(
+            bk_biz_id=2,
+            rule_ids=[1],
+            action_ids=[],
+            assign_group_ids=[],
+            notice_group_ids=[],
+            recording_rule_ids=[],
+            dashboard_uids=[],
+        )
+
+    assert f'"decision": "{expected_decision}"' in caplog.text
+    assert f'"error_type": "{type(exc).__name__}"' in caplog.text
