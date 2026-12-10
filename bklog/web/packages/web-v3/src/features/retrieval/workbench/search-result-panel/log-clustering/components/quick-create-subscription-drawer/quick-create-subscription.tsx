@@ -28,7 +28,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
-import { Component, Model, Prop } from 'vue-property-decorator';
+import { Component, Prop } from 'vue-property-decorator';
 import { Component as tsc, ofType } from 'vue-tsx-support';
 
 import CreateSubscriptionForm from './create-subscription-form';
@@ -37,21 +37,22 @@ import type { TestSendingTarget } from './types/index';
 
 
 interface IProps {
-  value: boolean;
+  modelValue?: boolean;
 
   // Public props/events already installed by the source decorators.
   "scenario"?: string;
   "indexSetId"?: number | string;
-  "onChange"?: (value0: false) => void;
+  'onUpdate:modelValue'?: (value: boolean) => void;
 }
 
 @Component({
+  emits: ['update:modelValue'],
   components: {
     CreateSubscriptionForm,
   },
 })
 class QuickCreateSubscription extends tsc<IProps> {
-  @Model('change', { type: Boolean }) value!: IProps['value'];
+  @Prop({ type: Boolean }) modelValue!: boolean;
   @Prop({ type: String, default: 'clustering' }) scenario!: string;
   @Prop({ type: [Number, String], default: 0 }) indexSetId!: number | string;
 
@@ -66,7 +67,7 @@ class QuickCreateSubscription extends tsc<IProps> {
         })
         .then(() => {
           TDesignMessage("success", { content: this.$t('保存成功') });
-          this.$emit('change', false);
+          this.$emit('update:modelValue', false);
         })
         .finally(() => {
           this.isSaving = false;
@@ -111,9 +112,9 @@ class QuickCreateSubscription extends tsc<IProps> {
   render() {
     return (
       <div>
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (this.modelValue) ? (
               <div>
                 <div class='quick-create-subscription-slider-container'>
                   {/* @ts-ignore */}
@@ -147,26 +148,29 @@ class QuickCreateSubscription extends tsc<IProps> {
                   {false}
                   <TButton theme="default"
                     style='width: 88px;'
-                    onClick={() => this.$emit('change', false)}
+                    onClick={() => this.$emit('update:modelValue', false)}
                   >
                     {this.$t('取消')}
                   </TButton>
                 </div>
               </div>
-            ),
+            ) : null,
           }}
-          width='960'
-          ext-cls='quick-create-subscription-slider'
-          before-close={() => {
-            this.$emit('change', false);
-          }}
-          is-show={this.value}
-          title={this.$t('新增订阅')}
-          quick-close
-          transfer
-        ></bk-sideslider>
+          size={'960'}
+          drawerClassName={['bklog-compat-drawer', 'quick-create-subscription-slider'].filter(Boolean).join(' ')}
+          closeOnOverlayClick={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={this.modelValue}
+          header={this.$t('新增订阅')}
+          onClose={() => (() => {
+            this.$emit('update:modelValue', false);
+          })()}
+        ></t-drawer>
 
-        <bk-dialog
+        <t-dialog
           v-slots={{
             header: () => (
               <div class='test-send-success-dialog-header'>
@@ -178,13 +182,17 @@ class QuickCreateSubscription extends tsc<IProps> {
               </div>
             ),
           }}
-          ext-cls='test-sending-result-dialog'
-          v-model={this.isShowSendingSuccessDialog}
-          show-footer={false}
-          theme='primary'
+          closeOnOverlayClick={true}
+          closeOnEscKeydown={true}
+          dialogClassName={'test-sending-result-dialog'}
+          width={480}
+          footer={false}
+          attach={'body'}
+          visible={this.isShowSendingSuccessDialog}
+          onClose={() => { this.isShowSendingSuccessDialog = false; }}
         >
           <div class='test-send-success-dialog-content'>{this.$t('邮件任务已生成, 请一分钟后到邮箱查看')}</div>
-        </bk-dialog>
+        </t-dialog>
       </div>
     );
   }

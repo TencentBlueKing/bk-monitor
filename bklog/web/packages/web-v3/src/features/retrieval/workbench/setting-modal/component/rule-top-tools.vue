@@ -46,30 +46,30 @@
             {{ $t('自定义') }}
           </t-button>
         </div>
-        <bk-select
+        <t-select
           v-if="ruleType === 'template'"
-          ref="templateListRef"
-          v-model="templateRule"
-          ext-cls="template-select"
-          behavior="simplicity"
-          searchable
+          v-model:value="templateRule"
+          v-model:popup-visible="templateListVisible"
+          class="template-select"
+          filterable
           :style="'margin-left: 10px'"
           :clearable="false"
-          @selected="handleSelectTemplate"
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          @change="handleSelectTemplate($event)"
         >
-          <bk-option
+          <t-option
             v-for="option in templateList"
-            :id="option.id"
             :key="option.id"
-            :name="option.name"
+            :value="option.id"
+            :label="String(option.name ?? option.id ?? '')"
           >
             <TemplateOption
               :config-item="option"
               :template-list="templateList"
               @operate-change="operateChange"
             />
-          </bk-option>
-          <template #extension>
+          </t-option>
+          <template #panelBottomContent>
             <FromAddInput
               :btn-str="$t('新建模板')"
               :template-list="templateList"
@@ -77,11 +77,11 @@
               @created="createTemplate"
             />
           </template>
-        </bk-select>
+        </t-select>
       </div>
       <div class="table-operate">
-        <bk-dropdown-menu overlay-inner-class-name="bklog-dropdown-popup">
-          <template #dropdown-trigger>
+        <TPopup attach="body" placement="bottom-left" :popper-options="{ strategy: 'fixed' }" overlay-class-name="bklog-dropdown-popup">
+          <template #default>
             <t-button
               style="min-width: 48px"
               class="btn-hover"
@@ -91,7 +91,7 @@
               {{ $t('导入') }}
             </t-button>
           </template>
-          <template #dropdown-content>
+          <template #content>
             <ul class="bk-dropdown-list">
               <li>
                 <a
@@ -111,7 +111,7 @@
               </li>
             </ul>
           </template>
-        </bk-dropdown-menu>
+        </TPopup>
         <t-button
           style="min-width: 48px"
           class="btn-hover"
@@ -132,46 +132,49 @@
       </div>
     </div>
     <!-- 添加规则dialog -->
-    <bk-dialog
-      v-model="isShowAddRule"
+    <t-dialog
+      attach="body"
+      close-on-esc-keydown
+      v-model:visible="isShowAddRule"
+      :z-index="addRuleDialogZIndex"
       width="640"
-      ext-cls="add-rule"
-      :mask-close="false"
-      :title="isEditRules ? $t('编辑规则') : $t('添加规则')"
-      header-position="left"
-      @after-leave="cancelAddRuleContent"
+      dialog-class-name="add-rule"
+      :close-on-overlay-click="false"
+      :header="isEditRules ? $t('编辑规则') : $t('添加规则')"
+      @closed="cancelAddRuleContent"
     >
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="addRulesRef"
         :label-width="200"
-        :model="addRulesData"
-        form-type="vertical"
+        :data="addRulesData"
+        label-align="top"
       >
-        <bk-form-item
+        <t-form-item
           :label="$t('正则表达式')"
-          :property="'regular'"
+          :name="'regular'"
           :rules="rules.regular"
-          required
+          required-mark
         >
           <t-input
             v-model="addRulesData.regular"
             style="width: 560px"
           ></t-input>
           <span>{{ $t('样例') }}：\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}</span>
-        </bk-form-item>
-        <bk-form-item
+        </t-form-item>
+        <t-form-item
           :label="$t('占位符')"
-          :property="'placeholder'"
+          :name="'placeholder'"
           :rules="rules.placeholder"
-          required
+          required-mark
         >
           <t-input
             v-model="addRulesData.placeholder"
             style="width: 560px"
           ></t-input>
           <span>{{ $t('样例') }}：IP</span>
-        </bk-form-item>
-      </bk-form>
+        </t-form-item>
+      </t-form>
       <template #footer>
         <div class="flbc">
           <div class="inspection-status">
@@ -207,69 +210,76 @@
           </div>
         </div>
       </template>
-    </bk-dialog>
+    </t-dialog>
     <!-- 其他索引集导入弹窗 -->
-    <bk-dialog
-      v-model="isShowOtherExport"
-      width="640"
-      ext-cls="add-rule"
-      header-position="left"
-      :mask-close="false"
-      :title="$t('其他索引集导入')"
-      :auto-close="false"
-      :loading="confirmLoading"
-      @after-leave="cancelOtherExport"
-      @value-change="otherExportChange"
-      @confirm="otherExportConfirm"
+    <t-dialog
+      :close-on-overlay-click="false"
+      :close-on-esc-keydown="true"
+      :dialog-class-name="'add-rule'"
+      :width="'640'"
+      :footer="true"
+      :attach="'body'"
+      :visible="isShowOtherExport"
+      :header="$t('其他索引集导入')"
+      @close="() => { isShowOtherExport = false; (otherExportChange)(false); }"
+      :confirm-loading="confirmLoading || isDialogConfirming(otherExportConfirm)"
+      @confirm="() => !confirmLoading && runDialogConfirmation(otherExportConfirm)"
+      @closed="cancelOtherExport"
     >
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="exportRef"
         :label-width="90"
-        :model="indexSetData"
+        :data="indexSetData"
       >
-        <bk-form-item
+        <t-form-item
           :label="$t('选择索引集')"
-          :property="'index_set_id'"
+          :name="'index_set_id'"
           :rules="indexSetRules.index_set_id"
-          required
+          required-mark
         >
-          <bk-select
-            v-model="indexSetData.index_set_id"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="indexSetData.index_set_id"
             v-loading="{ loading: indexSetLoading, size: 'small', indicator: renderListRefreshSkeleton }"
             :clearable="false"
-            searchable
+            filterable
           >
-            <bk-option
+            <t-option
               v-for="option in indexSetList"
-              :id="option.id"
+              :value="option.id"
               :key="option.id"
-              :name="option.name"
+              :label="String(option.name ?? option.id ?? '')"
             >
-            </bk-option>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item
           :label="$t('导入模式')"
-          :property="'export_type'"
+          :name="'export_type'"
           :rules="indexSetRules.export_type"
-          required
+          required-mark
         >
           <t-radio-group v-model="indexSetData.export_type">
             <t-radio value="replace"> {{ $t('替换') }} </t-radio>
             <t-radio value="assign"> {{ $t('补齐') }} </t-radio>
           </t-radio-group>
-        </bk-form-item>
-      </bk-form>
-    </bk-dialog>
+        </t-form-item>
+      </t-form>
+    </t-dialog>
   </div>
 </template>
 
 <script>
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
+  import { assertValidForm } from '@/shared/ui/form/validate';
   import { renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Popup as TPopup } from 'tdesign-vue-next';
   import { ServicesInstance } from '@/platform/services';
 
   import { base64Decode } from '@/shared/lib/util';
@@ -278,15 +288,12 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   import TemplateOption from './template-option';
   import dayjs from 'dayjs';
   export default {
-  emits: ["change","show-table-loading","showTableLoading"],
+    emits: ['update:value', 'show-table-loading', 'showTableLoading'],
 
     components: {
+      TPopup,
       FromAddInput,
       TemplateOption,
-    },
-    model: {
-      prop: 'value', // 对应 props msg
-      event: 'change',
     },
     props: {
       value: {
@@ -302,6 +309,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         /** 检测中的文字 */
         detectionStr: '',
         /** 是否展示添加规则弹窗 */
+        addRuleDialogZIndex: undefined,
         isShowAddRule: false,
         /** 是否展示导入其他规则弹窗 */
         isShowOtherExport: false,
@@ -355,6 +363,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         inputDocument: null,
         templateRule: '',
         templateList: [],
+        templateListVisible: false,
         ruleType: 'template',
         initTemplateID: -1,
       };
@@ -365,7 +374,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           return this.value;
         },
         set(v) {
-          this.$emit('change', v);
+          this.$emit('update:value', v);
         },
       },
       spaceUid() {
@@ -373,6 +382,12 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       },
     },
     watch: {
+      isShowAddRule: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.addRuleDialogZIndex = allocateOverlayZIndex('DIALOG');
+        },
+      },
       addRulesData: {
         deep: true,
         handler() {
@@ -389,6 +404,8 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       this.inputDocument = null;
     },
     methods: {
+    runDialogConfirmation,
+    isDialogConfirming,
       renderListRefreshSkeleton,
       /**
        * @desc: 关闭添加规则弹窗重置参数
@@ -400,7 +417,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         this.addRulesIndex = -1;
         this.editRulesIndex = -1;
         Object.assign(this.addRulesData, { regular: '', placeholder: '' });
-        this.$refs.addRulesRef.clearError();
+        this.$refs.addRulesRef.clearValidate();
       },
       otherExportChange(v) {
         if (v) {
@@ -581,7 +598,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           this.isClickSubmit = true;
           this.detectionStr = this.$t('检验中');
           setTimeout(() => {
-            this.$refs.addRulesRef.validate().then(
+            assertValidForm(this.$refs.addRulesRef).then(
               () => {
                 this.isRuleCorrect = true;
                 this.isDetection = false;
@@ -772,7 +789,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           .then(res => {
             if (res.code === 0) {
               this.initTemplateList().then(() => {
-                this.$refs.templateListRef.show();
+                this.templateListVisible = this.ruleType === 'template';
                 TDesignMessage("success", { content: this.$t('操作成功') });
               });
             }
@@ -784,6 +801,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       handleClickTemplateBtn(val) {
         this.ruleType = val;
         if (val === 'customize') {
+          this.templateListVisible = false;
           this.templateRule = 0;
           return;
         }

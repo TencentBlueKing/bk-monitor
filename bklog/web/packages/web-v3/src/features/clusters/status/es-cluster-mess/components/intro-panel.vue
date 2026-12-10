@@ -85,15 +85,16 @@
         </div>
       </div>
     </div>
-    <bk-dialog
-      v-model="isShowDialog"
-      width="600"
-      :mask-close="false"
-      :title="$t('一键拉群')"
-      header-position="left"
-      theme="primary"
-      @cancel="handleCancelQWGroup"
-      @confirm="handleSubmitQWGroup"
+    <t-dialog
+      :close-on-overlay-click="false"
+      :close-on-esc-keydown="true"
+      :width="'600'"
+      :footer="true"
+      :attach="'body'"
+      :visible="isShowDialog"
+      :header="$t('一键拉群')"
+      @close="() => { isShowDialog = false; (handleCancelQWGroup)(); }"
+      @confirm="async () => { isShowDialog = false; await (handleSubmitQWGroup)(); }"
     >
       <div class="group-container">
         <div class="group-title-container">
@@ -117,7 +118,7 @@
           </bk-user-selector>
         </div>
       </div>
-    </bk-dialog>
+    </t-dialog>
   </div>
 </template>
 

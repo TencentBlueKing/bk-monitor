@@ -168,6 +168,7 @@ test('native table retains conditional columns, status filters, data cells and p
     formatFileSize: (v) => `${v}B`,
     getPercent: () => 0.5,
     TProgress: 'Progress',
+    singleColumnFilter: actual(table, 'singleColumnFilter', {}),
     renderColumnSettings: () => null,
     authorityMapComputed: ref({ MANAGE_ES_SOURCE_AUTH: 'manage' }),
     editDataSource: (row) => edits.push(row),

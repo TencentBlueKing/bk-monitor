@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
@@ -106,8 +107,7 @@ export default defineComponent({
     };
 
     const handleConfirm = () => {
-      formRef.value
-        .validate()
+      assertValidForm(formRef.value)
         .then(() => {
           updateTemplateName();
         })
@@ -120,29 +120,29 @@ export default defineComponent({
 
     return () => (
       <div class='edit-template-main'>
-        <bk-form
+        <t-form required-mark-position='right'
           class='setting-form'
           ref={formRef}
           {...{
             ...{
-              model: formData.value,
+              data: formData.value,
               rules,
             },
           }}
-          form-type='vertical'
+          label-align='top'
         >
-          <bk-form-item
+          <t-form-item
             label={t('模板名称')}
-            property='name'
-            required
-            error-display-type='normal'
+            name='name'
+            required-mark
           >
-            <bk-input
+            <t-input
               value={formData.value.name}
               onChange={(value: string) => (formData.value.name = value)}
+              placeholder=''
             />
-          </bk-form-item>
-        </bk-form>
+          </t-form-item>
+        </t-form>
         <div class='operate-btns'>
           <TButton
             theme='primary'

@@ -44,97 +44,52 @@
       </t-button>
     </div>
     <management-list-loading :loading="isLoading">
-      <bk-table
-        class="king-table"
+      <t-table
         :data="strategyList"
         row-key="strategy_id"
+        :class="['bklog-legacy-table', 'king-table']"
+        :hover="true"
+        :columns="[
+          { colKey: 'column-1', title: tableTitle($renderHeader, $t('名称')), minWidth: '100' },
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('授权目标')), minWidth: '100' },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('文件目录')), minWidth: '100' },
+          { colKey: 'column-4', title: tableTitle($renderHeader, $t('文件后缀')), minWidth: '100' },
+          { colKey: 'column-5', title: tableTitle($renderHeader, $t('执行人')), minWidth: '100' },
+          { colKey: 'created_at', title: tableTitle($renderHeader, $t('创建时间')), minWidth: '100' },
+          { colKey: 'created_by', title: tableTitle($renderHeader, $t('创建人')), minWidth: '80' },
+          { colKey: 'column-8', title: tableTitle($renderHeader, $t('操作')), minWidth: '80' },
+        ]"
       >
-        <bk-table-column
-          native-cell-slot
-          :label="$t('名称')"
-          :render-header="$renderHeader"
-          min-width="100"
-        >
-          <template #default="{ row }">
+        <template #column-1="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ row.strategy_name }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('授权目标')"
-          :render-header="$renderHeader"
-          min-width="100"
-        >
-          <template #default="{ row }">
+        <template #column-2="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ row.modules.map(item => item.bk_inst_name).join('; ') }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('文件目录')"
-          :render-header="$renderHeader"
-          min-width="100"
-        >
-          <template #default="{ row }">
+        <template #column-3="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ row.visible_dir.join('; ') }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('文件后缀')"
-          :render-header="$renderHeader"
-          min-width="100"
-        >
-          <template #default="{ row }">
+        <template #column-4="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ row.file_type.join('; ') }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('执行人')"
-          :render-header="$renderHeader"
-          min-width="100"
-        >
-          <template #default="{ row }">
+        <template #column-5="{ row }">
             <div class="table-ceil-container">
               <!-- <span v-log-overflow-tips>{{ row.operator || '--' }}</span> -->
               <bk-user-display-name :user-id="row.operator"></bk-user-display-name>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          :label="$t('创建时间')"
-          :render-header="$renderHeader"
-          min-width="100"
-          prop="created_at"
-        >
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('创建人')"
-          :render-header="$renderHeader"
-          min-width="80"
-          prop="created_by"
-        >
-          <template #default="{ row }">
+        <template #created_by="{ row }">
             <bk-user-display-name :user-id="row.created_by"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-          min-width="80"
-        >
-          <template #default="{ row }">
+        <template #column-8="{ row }">
             <div class="task-operation-container">
               <span
                 class="task-operation"
@@ -148,7 +103,6 @@
               >
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div v-if="!isLoading" class="bklog-table-empty-region">
             <empty-status
@@ -157,18 +111,22 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
     </management-list-loading>
 
-    <bk-sideslider
-      :before-close="handleCloseSidebar"
-      :is-show.sync="showManageDialog"
-      :quick-close="true"
-      :title="type === 'create' ? $t('新增') : $t('编辑')"
-      :width="520"
-      transfer
+    <t-drawer
+      :size="typeof (520) === 'number' ? (520) + 'px' : (520)"
+      :drawer-class-name="'bklog-compat-drawer'"
+      :close-on-overlay-click="true"
+      :close-on-esc-keydown="true"
+      :close-btn="true"
+      :footer="false"
+      :attach="'body'"
+      :visible="showManageDialog"
+      :header="type === 'create' ? $t('新增') : $t('编辑')"
+      @close="async () => { if (await (handleCloseSidebar)() === false) return; showManageDialog = false; }"
     >
-      <template #content>
+      <template #body v-if="showManageDialog">
         <directory-manage
           ref="directoryRef"
           v-loading="{ loading: isSliderLoading, indicator: renderDrawerInlineFormSkeleton }"
@@ -178,11 +136,14 @@
           @confirm="confirmCreateOrEdit"
         />
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </div>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableTitle } from '@/shared/ui/table/table-state';
+
 import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { mapState as mapPiniaState } from 'pinia';
 
@@ -227,6 +188,7 @@ import { ServicesInstance } from '@/platform/services';
       this.checkManageAuth();
     },
     methods: {
+    tableTitle,
       renderDrawerInlineFormSkeleton,
       async checkManageAuth() {
         try {
@@ -309,7 +271,7 @@ import { ServicesInstance } from '@/platform/services';
         this.strategyData = row;
       },
       handleDeleteStrategy(row) {
-        this.$bkInfo({
+        showConfirmation({
           title: `${this.$t('确定要删除')}【${row.strategy_name}】？`,
           closeIcon: false,
           confirmFn: this.syncConfirmFn.bind(this, row.strategy_id),

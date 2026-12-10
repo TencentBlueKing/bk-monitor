@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { effectScope, ref, watch } from 'vue';
 import { createZIndexManager, Z_INDEX_LAYERS } from '../src/shared/global/overlay/z-index-manager.js';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
-import { installZIndexManager, ensureMonitorOverlayZIndex } from '../src/shared/global/overlay/z-index-manager.js';
+import { installZIndexManager, ensureMonitorOverlayZIndex, setTippyOpenZIndex } from '../src/shared/global/overlay/z-index-manager.js';
 import { OverlayRegistry } from '../src/shared/global/overlay/overlay-registry.js';
 
 test('Monitor raises existing counters after import, stays idempotent and preserves higher host layers', () => {
@@ -106,27 +106,35 @@ test('business overlays no longer bypass the manager with fixed large numeric pr
   ]) assert.doesNotMatch(readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'), /zIndex=\{\d{3,}\}/);
 });
 
-test('Trace observer leaves host overlay layers intact and assigns embedded messages', () => {
+test('Trace observer manages embedded messages and marked select popups without touching host layers', () => {
   class Element {
     style = {};
-    constructor(selector, owned) {
+    constructor(selector, owned, marker = '') {
       this.selector = selector;
       this.owned = owned;
+      this.marker = marker;
+      this.layers = new Map();
+      this.style.setProperty = (key, value) => this.layers.set(key, value);
     }
     matches(selector) {
       return selector.split(', ').includes(this.selector);
     }
-    closest() {
-      return this.owned ? this : null;
+    closest(selector) {
+      return this.owned || (this.marker && selector.includes(this.marker)) ? this : null;
     }
   }
   const host = new Element('.t-message__list', false);
   host.style.zIndex = '4321';
   const log = new Element('.t-message__list', true);
   const hostPopup = new Element('.t-popup', false);
+  const nativeSelect = new Element('.t-popup', false, '.t-popup.bklog-native-select-popup');
+  const logTippy = new Element('[data-tippy-root]', false, '.bklog-tippy');
+  const hostTippy = new Element('[data-tippy-root]', false);
+  hostTippy.style.zIndex = '9999';
   let notify;
   const layerWrites = [];
   const win = {
+    __IS_MONITOR_COMPONENT__: true,
     __IS_MONITOR_TRACE__: true,
     Element,
     MutationObserver: class {
@@ -147,15 +155,30 @@ test('Trace observer leaves host overlay layers intact and assigns embedded mess
   notify([{ addedNodes: [log] }]);
   assert.equal(host.style.zIndex, '4321');
   assert.equal(hostPopup.style.zIndex, undefined);
+  assert.equal(hostPopup.layers.size, 0);
   assert.ok(Number(log.style.zIndex) >= Z_INDEX_LAYERS.MESSAGE);
+  notify([{ addedNodes: [nativeSelect] }]);
+  const firstLayer = Number(nativeSelect.layers.get('--bklog-el-z'));
+  assert.ok(firstLayer > Z_INDEX_LAYERS.DIALOG);
+  nativeSelect.style.display = 'none';
+  notify([{ type: 'attributes', target: nativeSelect }]);
+  nativeSelect.style.display = '';
+  notify([{ type: 'attributes', target: nativeSelect }]);
+  assert.ok(Number(nativeSelect.layers.get('--bklog-el-z')) > firstLayer);
+  notify([{ type: 'childList', addedNodes: [logTippy, hostTippy] }]);
+  assert.ok(Number(logTippy.style.zIndex) > firstLayer);
+  assert.equal(hostTippy.style.zIndex, '9999');
+  assert.equal(hostTippy.layers.size, 0);
 });
 
-test('global overlay watcher manages dialog, drawer, popup reopens, stacked dialogs, messages and raw tippy', () => {
+const setupOverlayWatcher = () => {
   class MockElement {
     constructor(classes = [], attrs = {}) {
       this._classes = new Set(classes);
       this._attrs = { ...attrs };
       this._props = new Map();
+      this.children = [];
+      this.isConnected = true;
       this.style = {
         display: '',
         visibility: '',
@@ -178,10 +201,12 @@ test('global overlay watcher manages dialog, drawer, popup reopens, stacked dial
       });
     }
     closest(selector) { return this.matches(selector) ? this : null; }
+    contains(target) { return this === target || this.children.some(child => child.contains(target)); }
   }
 
   let notify;
   let observedOptions;
+  const tippies = [];
   const win = {
     Element: MockElement,
     MutationObserver: class {
@@ -191,13 +216,30 @@ test('global overlay watcher manages dialog, drawer, popup reopens, stacked dial
     document: {
       body: {},
       documentElement: { style: { setProperty: () => {} } },
-      querySelectorAll: () => [],
+      querySelectorAll: selector => selector === '[data-tippy-root]' ? tippies : [],
     },
   };
   const manager = installZIndexManager(win);
   assert.equal(observedOptions.attributes, true);
   assert.deepEqual(observedOptions.attributeFilter, ['style', 'class']);
+  const add = (...nodes) => notify([{ type: 'childList', addedNodes: nodes }]);
+  const update = (...nodes) => notify(nodes.map(target => ({ type: 'attributes', target })));
+  const remove = node => {
+    node.isConnected = false;
+    notify([{ type: 'childList', removedNodes: [node] }]);
+  };
+  const createTippy = (reference = new MockElement()) => {
+    const node = new MockElement([], { 'data-tippy-root': '' });
+    node._tippy = { reference };
+    node.style.zIndex = '9999';
+    tippies.push(node);
+    return node;
+  };
+  return { manager, notify, add, update, remove, createTippy, MockElement };
+};
 
+test('global overlay watcher manages dialog, drawer, popup reopens, stacked dialogs, messages and raw tippy', () => {
+  const { manager, notify, MockElement } = setupOverlayWatcher();
   // Case 1: unmanaged Dialog mounted hidden, then opened; Select popup inside it must sit ABOVE the Dialog.
   const dialog1 = new MockElement(['t-dialog__ctx', 't-dialog__ctx--fixed']);
   dialog1.style.display = 'none';
@@ -256,6 +298,99 @@ test('global overlay watcher manages dialog, drawer, popup reopens, stacked dial
   notify([{ type: 'childList', addedNodes: [rawTippy] }]);
   const tippyZ = Number(rawTippy.style.zIndex);
   assert.ok(tippyZ > drawerZ && tippyZ < Z_INDEX_LAYERS.MESSAGE);
+});
+
+test('Popper mutations restore an already visible Tippy layer without overtaking the batch dialog', () => {
+  const { manager, add, update, createTippy, MockElement } = setupOverlayWatcher();
+  const condition = createTippy();
+  const options = createTippy();
+  const conditionLayer = manager.nextLayerZIndex('DROPDOWN');
+  setTippyOpenZIndex(condition, conditionLayer);
+  add(condition, options);
+  const optionsLayer = Number(options.style.zIndex);
+  const dialog = new MockElement(['t-dialog__ctx']);
+  const dialogLayer = manager.nextLayerZIndex('DIALOG');
+  dialog.style.zIndex = String(dialogLayer);
+  add(dialog);
+  assert.ok(conditionLayer < optionsLayer && optionsLayer < dialogLayer);
+
+  // setProps and repeated positioning updates may restore vendor style or remove the CSS variable.
+  condition.style.zIndex = '9999';
+  condition.style.setProperty('--bklog-el-z', '');
+  update(condition, options);
+  update(options, condition);
+  assert.equal(Number(condition.style.zIndex), conditionLayer);
+  assert.equal(Number(condition.style.getPropertyValue('--bklog-el-z')), conditionLayer);
+  assert.equal(Number(options.style.zIndex), optionsLayer);
+  assert.equal(manager.getCurrent(), dialogLayer);
+});
+
+test('the query condition panel does not consume Escape while its batch dialog owns the keyboard', t => {
+  const document = new EventTarget();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else delete globalThis.document;
+  });
+  let blocked = true;
+  const hides = [];
+  let unmount;
+  const { default: useFocusInput } = loadTypeScript(
+    new URL('../src/features/retrieval/workbench/search-bar/utils/use-focus-input.ts', import.meta.url),
+    {
+      vue: { ref, getCurrentInstance: () => null, onMounted: callback => callback(), onUnmounted: callback => { unmount = callback; }, watch: () => {} },
+      '@/shared/lib/util': {},
+      '@/features/retrieval/retrieve-helper': { __esModule: true, default: { beforeSlashKeyKeyDown: (_, cb) => cb() } },
+      'lodash-es': {},
+      '@/shared/global/overlay/index': {
+        createOverlayTippy: () => ({ instance: { isShown: () => true, hide: delay => hides.push(delay) }, uninstall: () => {} }),
+      },
+    },
+  );
+  useFocusInput({ value: [] }, { isShortcutBlocked: () => blocked });
+  const sendEscape = () => document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  sendEscape();
+  assert.deepEqual(hides, []);
+  blocked = false;
+  sendEscape();
+  assert.equal(hides.length, 1);
+  unmount();
+});
+
+test('SDK dialog restacking raises only its own Tippy, and hidden/detached vendor Tippy reopens above the stack', () => {
+  const { manager, add, update, remove, createTippy, MockElement } = setupOverlayWatcher();
+  const sdkDialog = new MockElement(['bk-dialog-wrapper']);
+  const sdkAnchor = new MockElement();
+  sdkDialog.children.push(sdkAnchor);
+  const parentCondition = createTippy();
+  const sdkPreview = createTippy(sdkAnchor);
+  add(parentCondition, sdkPreview);
+  const conditionLayer = Number(parentCondition.style.zIndex);
+
+  sdkDialog.style.zIndex = '2000';
+  add(sdkDialog);
+  assert.ok(Number(sdkDialog.style.zIndex) > conditionLayer);
+  assert.ok(Number(sdkPreview.style.zIndex) > Number(sdkDialog.style.zIndex));
+  assert.equal(Number(parentCondition.style.zIndex), conditionLayer);
+
+  sdkDialog.style.zIndex = '2000';
+  update(sdkDialog, parentCondition, sdkPreview);
+  assert.ok(Number(sdkPreview.style.zIndex) > Number(sdkDialog.style.zIndex));
+  assert.equal(Number(parentCondition.style.zIndex), conditionLayer);
+
+  sdkPreview.style.visibility = 'hidden';
+  update(sdkPreview);
+  const beforeShow = manager.getCurrent();
+  sdkPreview.style.visibility = 'visible';
+  update(sdkPreview);
+  assert.ok(Number(sdkPreview.style.zIndex) > beforeShow);
+
+  const beforeRemount = manager.getCurrent();
+  remove(sdkPreview);
+  sdkPreview.isConnected = true;
+  add(sdkPreview);
+  assert.ok(Number(sdkPreview.style.zIndex) > beforeRemount);
 });
 
 test('OverlayRegistry respects DIALOG and DRAWER floors and scene-filter active field clears sticky search bar', () => {

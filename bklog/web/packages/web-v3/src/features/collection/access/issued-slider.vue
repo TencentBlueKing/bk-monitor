@@ -12,14 +12,17 @@
       ></div>
       <i class="issued-icon bklog-icon bklog-jincheng"> </i>
     </div>
-    <bk-sideslider
-      :ext-cls="'issued-detail'"
-      :is-show.sync="detail.isShow"
-      :quick-close="true"
-      :width="800"
-      transfer
-      @animation-end="closeSlider"
-      @shown="showSlider"
+    <t-drawer
+      :size="typeof (800) === 'number' ? (800) + 'px' : (800)"
+      :drawer-class-name="['bklog-compat-drawer', 'issued-detail'].filter(Boolean).join(' ')"
+      :close-on-overlay-click="true"
+      :close-on-esc-keydown="true"
+      :close-btn="true"
+      :footer="false"
+      :attach="'body'"
+      :visible="detail.isShow"
+      @close="() => { detail.isShow = false; (closeSlider)(); }"
+      @before-open="showSlider"
     >
       <template #header>
         <div>
@@ -38,7 +41,7 @@
           </div>
         </div>
       </template>
-      <template #content>
+      <template #body v-if="detail.isShow">
         <!-- 当采集下发 -->
         <div
           v-if="!isFinishStep"
@@ -48,7 +51,7 @@
         >
           <!-- 容器日志显示状态页信息 -->
           <template v-if="isContainer">
-            <container-status :is-loading.sync="loading" />
+            <container-status v-model:is-loading="loading" />
           </template>
           <!-- 物理环境显示下发页信息 -->
           <template v-else>
@@ -139,12 +142,11 @@
                       v-if="cluster.child.length"
                       :key="cluster.id"
                       :class="['cluster-menu', { 'has-title-sign': cluster.is_label && isEdit }]"
-                      :collapse.sync="cluster.collapse"
+                      v-model:collapse="cluster.collapse"
                       :collapse-color="'var(--bk-text-strong)'"
                       :need-border="true"
                       :title="getRightPanelTitle(cluster)"
                       :title-bg-color="'#F0F1F5'"
-                      @change="cluster.collapse = !cluster.collapse"
                     >
                       <template #pre-panel>
                         <div
@@ -173,19 +175,23 @@
                       </template>
                       <template #default>
                         <div class="cluster-table-wrapper">
-                          <bk-table
+                          <t-table
                             v-loading="{ loading, indicator: renderFieldListSkeleton }"
-                            class="cluster-table"
-                            :cell-class-name="tableRowClassName"
                             :data="cluster.child"
-                            :empty-text="$t('暂无内容')"
-                            :pagination="pagination"
-                            :resizable="true"
                             :show-header="false"
-                            :size="size"
+                            :row-class-name="tableRowClassName"
+                            :class="['bklog-legacy-table', 'cluster-table']"
+                            row-key="ip"
+                            :size="size === 'mini' ? 'small' : size"
+                            :hover="true"
+                            :pagination="tablePagination(pagination)"
+                            :disable-data-page="true"
+                            allow-resize-column-width
+                            :columns="[
+                              { colKey: 'column-1', title: '' },
+                            ]"
                           >
-                            <bk-table-column native-cell-slot>
-                              <template #default="props">
+                            <template #column-1="props">
                                 <div
                                   style="display: flex"
                                   @click="requestDetail(props.row)"
@@ -221,21 +227,21 @@
                                   </a>
                                 </div>
                               </template>
-                            </bk-table-column>
-                          </bk-table>
+                            <template #empty>{{ $t('暂无内容') }}</template>
+                          </t-table>
                         </div>
                       </template>
                     </right-panel>
                   </template>
                 </section>
-                <bk-exception
+                <log-illustrated-exception
                   v-else
                   class="exception-wrap-item exception-part"
                   scene="part"
                   style="margin-top: 240px"
                   type="empty"
                 >
-                </bk-exception>
+                </log-illustrated-exception>
                 <div
                   v-if="tableList.length"
                   v-loading="{ loading: detail.loading, indicator: renderCodeSampleSkeleton }"
@@ -301,10 +307,12 @@
           ></step-result>
         </div>
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </div>
 </template>
 <script>
+import { tablePagination } from '@/shared/ui/table/table-state';
+
 import { renderCodeSampleSkeleton, renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { mapState as mapPiniaState } from 'pinia';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
@@ -471,6 +479,7 @@ import { ServicesInstance } from '@/platform/services';
       this.stopStatusPolling();
     },
     methods: {
+    tablePagination,
       renderCodeSampleSkeleton,
       renderFieldListSkeleton,
       tableRowClassName({ row }) {

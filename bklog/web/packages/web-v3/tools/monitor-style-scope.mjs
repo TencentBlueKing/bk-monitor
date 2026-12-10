@@ -12,7 +12,7 @@ const logDrawers = [
   '.cluster-settings-drawer',
 ];
 const logDialogs = ['.bklog-info-box', '.log-realtime-dialog-main', '.log-context-dialog-main'];
-const ownedPopup = ':where(.monitor-trace-log *, .bklog-text-tooltip)';
+const ownedPopup = ':where(.monitor-trace-log *, .bklog-text-tooltip, .bklog-native-select-popup)';
 const ownedDrawer = `:where(.monitor-trace-log *, ${logDrawers.join(', ')})`;
 const ownedDialog = `:where(.monitor-trace-log *, :has(${logDialogs.join(', ')}))`;
 const logOverlayLayers = {

@@ -1,4 +1,9 @@
 {
+  "batch_input_source_label": "解析文本",
+  "batch_input_placeholder": "可用逗号、分号、竖线或换行分隔",
+  "batch_input_results_label": "选择解析结果",
+  "batch_input_empty": "请先输入文本并解析",
+  "batch_input_missing_text": "请输入需要解析的文本",
   "management_sidebar_pin": "固定侧栏",
   "control_bk_lang_e1ca51862a91": "zh-CN",
   "control_bk_datepicker_selectdate_cd44b2713623": "选择日期",
@@ -1315,6 +1320,7 @@
   "label_source_collection_item_7de088e21089": "来源采集项",
   "label_not_started_e6fc5eb8c3b8": "未启动",
   "label_collection_name_data_name_45d8b91dc46c": "采集名 / 数据名",
+  "tooltip_collection_item_unavailable": "无法打开采集项：{0}",
   "label_daily_usage_total_usage_df8217ca8894": "日用量 / 总用量",
   "label_storage_cluster_expiration_time_089222dc8074": "存储集群 / 过期时间",
   "label_last_updated_b067526e73e5": "最近更新",

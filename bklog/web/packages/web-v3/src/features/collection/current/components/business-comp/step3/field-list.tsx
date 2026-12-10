@@ -1102,7 +1102,8 @@ export default defineComponent({
         className: () => 'fields-table-column',
         cell: (h: unknown, { row }: unknown) => (
           <div class='type-select-wrapper'>
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               class={{ 'type-error': row.typeErr }}
               clearable={false}
               disabled={props.isTemplateSource || row.is_built_in}
@@ -1126,14 +1127,14 @@ export default defineComponent({
               }}
             >
               {(globalsData.value.field_data_type || []).map((option: Object) => (
-                <bk-option
-                  id={option.id}
+                <t-option
+                  value={option.id}
                   key={option.id}
                   disabled={isFieldTypeDisabled(row, option)}
-                  name={option.name}
+                  label={String(option.name ?? option.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
             {row.typeErr && (
               <i
                 class='bk-icon icon-exclamation-circle-shape tooltips-icon type-error-icon'

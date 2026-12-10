@@ -25,41 +25,44 @@
 -->
 
 <template>
-  <bk-dialog
-    :show-footer="false"
-    :title="title"
-    :value="value"
+  <t-dialog
+    attach="body"
+    close-on-esc-keydown
+    :footer="false"
+    :header="title || undefined"
+    :visible="value"
+    :z-index="dialogZIndex"
+    close-on-overlay-click
     :width="840"
-    header-position="left"
-    @value-change="handleVisibilityChange"
+    @update:visible="handleVisibilityChange"
   >
     <div style="min-height: 200px; padding-bottom: 20px">
-      <bk-table
+      <TTable
         v-if="value"
+        class="bklog-legacy-table"
         :data="filterList"
         :max-height="320"
-      >
-        <bk-table-column
-          label="ID"
-          prop="id"
-        ></bk-table-column>
-        <bk-table-column
-          label="Name"
-          prop="name"
-        ></bk-table-column>
-        <bk-table-column
-          label="Host"
-          prop="host"
-        ></bk-table-column>
-      </bk-table>
+        :columns="[
+          { colKey: 'id', title: 'ID' },
+          { colKey: 'name', title: 'Name' },
+          { colKey: 'host', title: 'Host' },
+        ]"
+        :empty="() => []"
+        row-key="id"
+        hover
+      />
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
-  export default {
-  emits: ["input"],
+  import { useOverlayZIndex } from '@/shared/global/overlay';
+  import { Table as TTable } from 'tdesign-vue-next';
 
+  export default {
+  emits: ["update:value"],
+
+    components: { TTable },
     props: {
       value: {
         type: Boolean,
@@ -79,6 +82,9 @@
         type: Object,
         required: true,
       },
+    },
+    setup(props) {
+      return { dialogZIndex: useOverlayZIndex(() => props.value) };
     },
     data() {
       return {
@@ -107,7 +113,7 @@
     },
     methods: {
       handleVisibilityChange(val) {
-        this.$emit('input', val);
+        this.$emit('update:value', val);
       },
     },
   };

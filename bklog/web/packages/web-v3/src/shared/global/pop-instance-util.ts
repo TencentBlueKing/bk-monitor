@@ -26,7 +26,7 @@
 import { isRef, ref, type Ref } from 'vue';
 
 import { overlayRegistry } from './overlay/overlay-registry';
-import { Z_INDEX_LAYERS } from './overlay/z-index-manager.js';
+import { setTippyOpenZIndex, Z_INDEX_LAYERS } from './overlay/z-index-manager.js';
 import { debounce } from 'lodash-es';
 import tippy, { type Props, type Placement, type Instance, MultipleTargets } from 'tippy.js';
 
@@ -197,12 +197,15 @@ export default class PopInstanceUtil {
       interactive: true,
       maxWidth: 800,
       zIndex: Z_INDEX_LAYERS.DROPDOWN,
-      onShow: () => {
+      onShow: (instance: Instance) => {
+        if (this.onShowFn?.(instance) === false) return false;
         if (this.tippyOptions?.zIndex == null) {
-          this.tippyInstance?.setProps({ zIndex: overlayRegistry.nextZIndex() });
+          const zIndex = overlayRegistry.nextZIndex();
+          instance.setProps({ zIndex });
+          setTippyOpenZIndex(instance.popper, zIndex);
         }
         this.onMounted();
-        return this.onShowFn?.(this.tippyInstance) ?? true;
+        return true;
       },
       onShown: () => {
         this.setIsShowing(true);

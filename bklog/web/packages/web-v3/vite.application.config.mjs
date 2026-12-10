@@ -120,7 +120,12 @@ export default {
     },
     vue({
       script: { babelParserPlugins: ['jsx', 'decorators-legacy'] },
-      template: { compilerOptions: { compatConfig: { MODE: 2 }, isCustomElement: tag => tag === 'bk-user-display-name' } },
+      template: {
+        compilerOptions: {
+          compatConfig: { MODE: 2, COMPILER_V_BIND_SYNC: false, COMPILER_V_ON_NATIVE: false },
+          isCustomElement: tag => tag === 'bk-user-display-name',
+        },
+      },
     }),
     vueJsx({
       // This SDK registers a browser Custom Element, not a Vue component.

@@ -168,12 +168,11 @@ export default defineComponent({
       <div class='debug-input-box'>
         <div class='debug-title'>{t('原始日志')}</div>
         <div v-loading={{ loading: logOriginalRequest.value, indicator: renderCodeSampleSkeleton }}>
-          <bk-input
+          <t-textarea
             class='log-original-main'
             disabled={logOriginalRequest.value}
             placeholder=' '
-            rows={4}
-            type='textarea'
+            autosize={{ minRows: 4, maxRows: 4 }}
             value={logOriginal.value}
             onChange={(value: string) => (logOriginal.value = value)}
           />

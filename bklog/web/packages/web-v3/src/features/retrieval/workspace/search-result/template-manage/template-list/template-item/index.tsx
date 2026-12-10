@@ -25,6 +25,7 @@
  */
 
 import { defineComponent, ref, onMounted, onBeforeUnmount, PropType } from 'vue';
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { roundArrow } from 'tippy.js';
 import { createRawTippyOverlay } from '@/shared/global/overlay/index';
 import useLocale from '@/shared/composables/use-locale';
@@ -63,6 +64,7 @@ export default defineComponent({
 
     const editTemplateRef = ref<any>(null);
     const deleteTemplateRef = ref<any>(null);
+    const menuVisible = ref(false);
 
     const triggerId = random(10);
 
@@ -70,10 +72,12 @@ export default defineComponent({
     let deleteTippyInstance: any;
 
     const handleClickRename = () => {
+      menuVisible.value = false;
       editTippyInstance[0].show();
     };
 
     const handleClickDelete = () => {
+      menuVisible.value = false;
       deleteTippyInstance[0].show();
     };
 
@@ -155,10 +159,15 @@ export default defineComponent({
       >
         <div class='item-title'>{props.data.template_name}</div>
         <div class='item-count'>{props.data.ruleList.length}</div>
-        <bk-dropdown-menu
-          overlayInnerClassName='bklog-dropdown-popup'
+        <TPopup
+          attach='body'
+          placement='bottom-left'
+          popperOptions={{ strategy: 'fixed' }}
+          overlayClassName='bklog-dropdown-popup'
+          visible={menuVisible.value}
+          onVisibleChange={visible => (menuVisible.value = visible)}
           v-slots={{
-            'dropdown-trigger': () => (
+            default: () => (
               <div>
                 <div
                   class='template-list-more-btn'
@@ -171,7 +180,7 @@ export default defineComponent({
                 </div>
               </div>
             ),
-            'dropdown-content': () => (
+            content: () => (
               <ul class='bk-dropdown-list'>
                 <li>
                   <a
@@ -194,8 +203,7 @@ export default defineComponent({
             ),
           }}
           trigger='click'
-          ref='largeDropdown'
-        ></bk-dropdown-menu>
+        />
         <div style='display: none;'>
           <EditTemplate
             ref={editTemplateRef}

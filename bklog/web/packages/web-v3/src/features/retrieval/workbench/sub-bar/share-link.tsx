@@ -284,37 +284,35 @@ export default defineComponent({
 
           <div class='bklog-share-row bklog-share-row--control'>
             <span class='bklog-share-label'>{t('链接有效期')}:</span>
-            <bk-select
+            <t-select
+              clearable
               class='bklog-share-expire'
-              ext-popover-cls='bklog-v3-select-popover'
+              popupProps={{ overlayClassName: 'bklog-native-select-popup bklog-v3-select-popover' }}
               value={expireTime.value}
               onChange={handleExpireTimeChange}
-              v-slots={{
-                default: () => expireTimeList.value.map(item => (
-                  <bk-option
-                    id={item.id}
-                    key={item.id}
-                    name={item.name}
-                  >
-                    {item.name}
-                  </bk-option>
-                )),
-                extension: () => (
-                  <label class='bklog-select-panel-footer bklog-share-expire-custom'>
-                    <span>{t('自定义')}:</span>
-                    <TInput
-                      class='bklog-share-expire-input'
-                      placeholder='{number}d|w|m'
-                      size='small'
-                      onEnter={(value, { e }) => {
-                        e.stopPropagation();
-                        handleCustomExpireTimeChange(String(value));
-                      }}
-                    />
-                  </label>
-                ),
-              }}
-            />
+            >
+              {expireTimeList.value.map(item => (
+                <t-option
+                  value={item.id}
+                  key={item.id}
+                  label={String(item.name ?? item.id ?? '')}
+                >
+                  {item.name}
+                </t-option>
+              ))}
+
+              <div
+                style='display: flex; align-items: center; padding: 10px;'
+                class='bklog-v3-select-popover'
+              >
+                <span style='display: inline-block; min-width: fit-content;'>{t('自定义')}:</span>
+                <TInput
+                  style='width: 100%; height: 28px; margin-left: 4px;'
+                  placeholder='{number}d|w|m'
+                  onEnter={value => ((val: string) => handleCutomExpireTimeChange(val))(String(value))}
+                ></TInput>
+              </div>
+            </t-select>
           </div>
 
           <div style='display: flex; width: 100%; margin-top: 12px;'>

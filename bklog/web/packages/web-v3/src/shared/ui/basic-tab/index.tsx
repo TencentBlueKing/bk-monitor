@@ -25,6 +25,7 @@
  */
 
 import Component from 'vue-class-component';
+import { Tabs } from 'tdesign-vue-next';
 import { getCurrentInstance } from 'vue';
 
 import { Component as tsc } from 'vue-tsx-support';
@@ -40,19 +41,19 @@ import './log-basic-tab.scss';
 export default class LogTab extends tsc<{ active?: string | number; type?: string }> {
   render() {
     const { active, type } = this.$props as { active?: string | number; type?: string };
+    const instance = getCurrentInstance();
     return (
-      <bk-tab
-        active={active}
-        class='custom-tab'
-        tab-position='top'
-        type={type}
-        v-slots={getCurrentInstance()?.slots}
-        {...{
-          'onUpdate:active': (value: string | number) => {
-            this.$emit('update:active', value);
-          },
-        }}
-      />
+      <div class='custom-tab'>
+        <Tabs
+          value={active}
+          theme={type === 'card' ? 'card' : 'normal'}
+          onChange={value => instance?.emit('update:active', value)}
+          v-slots={{
+            default: instance?.slots.default,
+            action: instance?.slots.setting,
+          }}
+        />
+      </div>
     );
   }
 }

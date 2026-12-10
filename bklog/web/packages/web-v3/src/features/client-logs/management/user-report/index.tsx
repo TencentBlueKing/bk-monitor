@@ -593,16 +593,15 @@ export default defineComponent({
             {/* <bk-button onClick={handleCleanConfig}>{t('清洗配置')}</bk-button> */}
           </div>
           <div>
-            <bk-input
+            <t-input
               value={searchKeyword.value}
               placeholder={t('搜索 openID、文件名称')}
               clearable
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearchIconClick()} /> }}
               onEnter={handleSearchEnter}
-              onRight-icon-click={handleSearchIconClick}
-              onClear={handleClearSearch}
+              onClear={() => handleClearSearch()}
               onChange={handleInputChange}
-            ></bk-input>
+            ></t-input>
           </div>
         </div>
 

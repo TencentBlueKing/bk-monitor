@@ -25,6 +25,7 @@
  */
 
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
@@ -186,15 +187,17 @@ export default defineComponent({
             ))}
           </div>
         </div>
-        <bk-dialog
+        <t-dialog
+          closeOnOverlayClick={false}
+          closeOnEscKeydown={true}
           width={600}
-          headerPosition='left'
-          maskClose={false}
-          theme='primary'
-          title={t('一键拉群')}
-          value={isShowDialog.value}
-          onCancel={handleCancelQWGroup}
-          onConfirm={handleSubmitQWGroup}
+          footer={true}
+          attach={'body'}
+          visible={isShowDialog.value}
+          header={t('一键拉群')}
+          onClose={() => { (handleCancelQWGroup)(); }}
+          confirmLoading={isDialogConfirming(handleSubmitQWGroup)}
+          onConfirm={() => runDialogConfirmation(handleSubmitQWGroup)}
         >
           <div class='group-container'>
             <div class='group-title-container'>
@@ -217,7 +220,7 @@ export default defineComponent({
               />
             </div>
           </div>
-        </bk-dialog>
+        </t-dialog>
       </div>
     );
   },

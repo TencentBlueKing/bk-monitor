@@ -193,21 +193,21 @@ export default defineComponent({
           </div>
           {/* 过滤类型 + 关键词输入 */}
           <div class='filter-main'>
-            <bk-select
-              ext-cls='filter-select'
-              ext-popover-cls='filter-select-popover'
+            <t-select
+              class='filter-select'
+              popupProps={{ overlayClassName: 'bklog-native-select-popup filter-select-popover' }}
               clearable={false}
               value={filterType.value}
               onChange={handleFilterType}
             >
               {filterTypeList.map((option, index) => (
-                <bk-option
-                  id={option.id}
+                <t-option
+                  value={option.id}
                   key={index}
-                  name={option.name}
+                  label={String(option.name ?? option.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
             <bk-tag-input
               class='filter-key-input'
               placeholder={t('输入关键字进行过滤')}

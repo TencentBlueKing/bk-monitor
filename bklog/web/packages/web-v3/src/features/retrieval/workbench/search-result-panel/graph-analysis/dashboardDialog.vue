@@ -24,6 +24,7 @@
 * IN THE SOFTWARE.
 -->
 <script setup>
+  import { Collapse as TCollapse, CollapsePanel as TCollapsePanel } from 'tdesign-vue-next';
   import { ref } from 'vue';
   const isShow = ref(false);
   const checkValue = ref(false);
@@ -65,12 +66,15 @@
   });
 </script>
 <template>
-  <bk-dialog
-    v-model="isShow"
-    theme="primary"
+  <t-dialog
+    :close-on-overlay-click="true"
+    :close-on-esc-keydown="true"
     :width="480"
-    header-position="left"
-    :title="$t('收藏至仪表盘')"
+    :footer="false"
+    :attach="'body'"
+    :visible="isShow"
+    :header="$t('收藏至仪表盘')"
+    @close="() => { isShow = false; }"
   >
     <t-checkbox
       v-model="checkValue"
@@ -82,28 +86,30 @@
       
     >
     <template #suffix><i :class="'icon-search'" /></template></t-input>
-    <bk-collapse
+    <t-collapse
       v-model="collapseValue"
       class="my-menu"
     >
-      <bk-collapse-item
+      <t-collapse-panel
         v-for="item in arrData"
         :key="item.id"
-        :name="item.name"
-        :hide-arrow="true"
+        :value="item.name"
+        :expand-icon="false"
       >
-        <i
-          v-if="collapseValue.includes(item.name)"
-          class="bk-icon icon-folder-open-shape"
-        >
-        </i>
-        <i
-          v-else
-          class="bk-icon icon-folder-shape"
-        >
-        </i>
-        <span>{{ item.name }}</span>
-        <div slot="content">
+        <template #header>
+          <i
+            v-if="collapseValue.includes(item.name)"
+            class="bk-icon icon-folder-open-shape"
+          >
+          </i>
+          <i
+            v-else
+            class="bk-icon icon-folder-shape"
+          >
+          </i>
+          <span>{{ item.name }}</span>
+        </template>
+        <div>
           <ul class="list">
             <li
               v-for="childItem in item.children"
@@ -114,9 +120,9 @@
             </li>
           </ul>
         </div>
-      </bk-collapse-item>
-    </bk-collapse>
-  </bk-dialog>
+      </t-collapse-panel>
+    </t-collapse>
+  </t-dialog>
 </template>
 
 <style lang="scss" scoped>

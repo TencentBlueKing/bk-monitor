@@ -23,6 +23,4 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { bkInfoBox as bkInfoBox } from '@/platform/compat/tdesign/info-box';
-
-export { bkInfoBox };
+export { showConfirmation as bkInfoBox } from '@/shared/ui/dialog/show-confirmation';

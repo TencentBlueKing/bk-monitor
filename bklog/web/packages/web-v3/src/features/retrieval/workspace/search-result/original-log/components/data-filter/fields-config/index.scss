@@ -4,6 +4,7 @@
   width: 376px;
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 2 * var(--bklog-space-16));
+  background-color: var(--bklog-surface, var(--td-bg-color-container));
 
   .config-title {
     flex-shrink: 0;
@@ -92,7 +93,7 @@
   }
 }
 
-.tippy-box[data-theme~='field-config-popover'] {
+[data-tippy-root] .tippy-box[data-theme~='field-config-popover'] {
   color: var(--bklog-text-primary, var(--td-text-color-primary));
   background-color: var(--bklog-surface, var(--td-bg-color-container));
   border: var(--bklog-border-width) solid var(--bklog-border-muted, var(--td-component-stroke));

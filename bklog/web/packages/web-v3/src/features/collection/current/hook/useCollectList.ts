@@ -48,6 +48,20 @@ import type {
 
 type IndexSetId = number | string;
 
+const isIndexSetSource = (typeKey?: CollectTypeKey) => typeKey === 'bkdata' || typeKey === 'es';
+const needsEditFallback = (row: ICollectListRowData, typeKey?: CollectTypeKey) => !row.table_id && !isIndexSetSource(typeKey);
+
+/** Match name activation to the existing detail/edit routes without bypassing their permission checks. */
+export function getCollectionNameOperation(row: ICollectListRowData): 'view' | 'edit' | null {
+  const isIndexSet = isIndexSetSource(row.log_access_type);
+  const operation = !isIndexSet && row.storage_cluster_id === -1 ? 'edit' : 'view';
+  if (!(isIndexSet ? row.index_set_id : row.collector_config_id)) return null;
+  if ((operation === 'edit' || needsEditFallback(row, row.log_access_type)) && !getOperatorCanClick(row, 'edit')) {
+    return null;
+  }
+  return operation;
+}
+
 type RouteName =
   | 'collection-item-list'
   | 'collectStop'
@@ -220,11 +234,8 @@ export const useCollectList = () => {
      * 4) 查看详情（manage-collection）特殊处理
      * - 未完成（table_id 为空）时，详情页不可用，应回到编辑补齐
      */
-    if (targetRoute === 'manage-collection' && !row.table_id) {
-      const isBkDataOrEs = ['bkdata', 'es'].includes(typeKey);
-      if (!isBkDataOrEs) {
-        return operateHandler(row, 'edit', typeKey);
-      }
+    if (targetRoute === 'manage-collection' && needsEditFallback(row, typeKey)) {
+      return operateHandler(row, 'edit', typeKey);
     }
 
     /**
@@ -237,8 +248,7 @@ export const useCollectList = () => {
       )
     ) {
       // bkdata/es 类型没有 collector_config_id，使用 index_set_id
-      const isBkDataOrEs = ['bkdata', 'es'].includes(typeKey);
-      params.collectorId = String(isBkDataOrEs ? (row.index_set_id ?? '') : (row.collector_config_id ?? ''));
+      params.collectorId = String(isIndexSetSource(typeKey) ? (row.index_set_id ?? '') : (row.collector_config_id ?? ''));
     }
 
     /**
@@ -288,11 +298,6 @@ export const useCollectList = () => {
     if (operateType === 'status') {
       // 状态：详情页的一个子视图标识
       query.type = 'collectionStatus';
-    }
-
-    if (operateType === 'edit') {
-      // bkdata/es 的编辑：后端使用 index_set_id 作为 collectorId
-      if (['bkdata', 'es'].includes(typeKey)) params.collectorId = String(row.index_set_id ?? '');
     }
 
     // 记录当前操作对象，供目标页回显/继续编辑使用
@@ -348,7 +353,7 @@ export const useCollectList = () => {
     /**
      * 是否为计算平台或者ES
      */
-    const isBkDataOrEs = ['bkdata', 'es'].includes(typeKey);
+    const isBkDataOrEs = isIndexSetSource(typeKey);
     const editKey = isBkDataOrEs ? authorityMap.MANAGE_INDICES_AUTH : authorityMap.MANAGE_COLLECTION_AUTH;
     const editId = isBkDataOrEs ? row.index_set_id : row.collector_config_id;
 

@@ -337,6 +337,7 @@
     "features/collection/current/components/create-operation/index.scss",
     "features/collection/current/components/create-operation/index.tsx",
     "features/collection/current/components/create-operation/log-timezone.ts",
+    "features/collection/current/components/create-operation/preload.ts",
     "features/collection/current/components/create-operation/route-utils.ts",
     "features/collection/current/components/create-operation/step1-classify.scss",
     "features/collection/current/components/create-operation/step1-classify.tsx",
@@ -589,7 +590,6 @@
     "features/retrieval/workbench/collect/favorite.types.ts",
     "features/retrieval/workbench/components/batch-input/index.scss",
     "features/retrieval/workbench/components/batch-input/index.tsx",
-    "features/retrieval/workbench/components/batch-input/style.scss",
     "features/retrieval/workbench/components/index-set-choice/common-list.scss",
     "features/retrieval/workbench/components/index-set-choice/common-list.tsx",
     "features/retrieval/workbench/components/index-set-choice/content.scss",
@@ -988,6 +988,8 @@
     "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-dialog-panel.tsx",
     "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-layout.tsx",
     "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-loading.tsx",
+    "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-split-pane.scss",
+    "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-split-pane.ts",
     "features/retrieval/workspace/search-result/original-log/standalone-tab/search-runner.ts",
     "features/retrieval/workspace/search-result/template-manage/create-template/index.scss",
     "features/retrieval/workspace/search-result/template-manage/create-template/index.tsx",
@@ -1024,7 +1026,6 @@
     "platform/compat/tdesign/bkui-vue.ts",
     "platform/compat/tdesign/info-box-contract.ts",
     "platform/compat/tdesign/info-box.ts",
-    "platform/compat/tdesign/legacy-bk-controls.tsx",
     "platform/compat/tdesign/legacy-control-styles.ts",
     "platform/compat/tdesign/legacy-functional.ts",
     "platform/compat/tdesign/legacy-slot.ts",
@@ -1238,6 +1239,7 @@
     "shared/composables/use-nav-menu.ts",
     "shared/composables/use-resize-observe.ts",
     "shared/composables/use-retrieve-event.ts",
+    "shared/composables/use-retrieve-log-color.ts",
     "shared/composables/use-retrieve-params.ts",
     "shared/composables/use-route.ts",
     "shared/composables/use-router.ts",
@@ -1271,7 +1273,6 @@
     "shared/global/ai-assitant/ai-type.ts",
     "shared/global/ai-assitant/index.tsx",
     "shared/global/ai-assitant/interface.ts",
-    "shared/global/bk-popover.js",
     "shared/global/bk-space-choice/index.scss",
     "shared/global/bk-space-choice/index.tsx",
     "shared/global/bk-space-choice/list.scss",
@@ -1295,6 +1296,7 @@
     "shared/global/match-mode/index.tsx",
     "shared/global/overlay/adapters/dialog-adapter.ts",
     "shared/global/overlay/adapters/tippy-adapter.ts",
+    "shared/global/overlay/anchor-popover.ts",
     "shared/global/overlay/index.ts",
     "shared/global/overlay/overlay-registry.d.ts",
     "shared/global/overlay/overlay-registry.js",
@@ -1398,7 +1400,6 @@
     "shared/styles/theme/theme-light.scss",
     "shared/styles/theme/theme.scss",
     "shared/styles/theme/tokens.scss",
-    "shared/types/bk-magic-vue.d.ts",
     "shared/types/component-injections.d.ts",
     "shared/types/global-controls.d.ts",
     "shared/types/index.d.ts",
@@ -1424,10 +1425,14 @@
     "shared/ui/common/fields-config.vue",
     "shared/ui/confirm-popover/index.scss",
     "shared/ui/confirm-popover/index.tsx",
+    "shared/ui/dialog/run-dialog-confirmation.ts",
+    "shared/ui/dialog/show-confirmation.ts",
     "shared/ui/ellipsis-tag-list/index.scss",
     "shared/ui/ellipsis-tag-list/index.tsx",
     "shared/ui/empty-status/index.vue",
+    "shared/ui/empty-status/log-illustrated-exception.ts",
     "shared/ui/empty-status/types.ts",
+    "shared/ui/form/validate.ts",
     "shared/ui/loading/_shimmer.scss",
     "shared/ui/loading/_status-spinner.scss",
     "shared/ui/loading/drawer-skeleton.scss",
@@ -1442,6 +1447,8 @@
     "shared/ui/loading/navigation-skeleton.tsx",
     "shared/ui/loading/presence.scss",
     "shared/ui/loading/presence.ts",
+    "shared/ui/loading/route-view-skeleton.scss",
+    "shared/ui/loading/route-view-skeleton.tsx",
     "shared/ui/loading/skeleton.scss",
     "shared/ui/loading/skeleton.ts",
     "shared/ui/loading/status-icon.scss",
@@ -1450,6 +1457,7 @@
     "shared/ui/log-icon/index.scss",
     "shared/ui/log-icon/index.tsx",
     "shared/ui/step-box/index.vue",
+    "shared/ui/table/table-state.ts",
     "shared/ui/text-highlight/highlight-chunks.ts",
     "shared/ui/text-highlight/index.ts",
     "shared/ui/time-range/time-range.scss",
@@ -1474,6 +1482,21 @@
     {
       "from": "app/bootstrap/configure-app.ts",
       "to": "platform/services/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/bootstrap/configure-app.ts",
+      "to": "shared/ui/bk-search-select/index.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "app/bootstrap/configure-app.ts",
+      "to": "shared/ui/bk-tag-input/index.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "app/bootstrap/configure-app.ts",
+      "to": "shared/ui/empty-status/log-illustrated-exception.ts",
       "kind": "module"
     },
     {
@@ -1513,17 +1536,12 @@
     },
     {
       "from": "app/bootstrap/configure-app.ts",
-      "to": "platform/compat/tdesign/legacy-bk-controls.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "app/bootstrap/configure-app.ts",
       "to": "platform/http/index.js",
       "kind": "module"
     },
     {
       "from": "app/bootstrap/configure-app.ts",
-      "to": "platform/compat/tdesign/info-box.ts",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "kind": "module"
     },
     {
@@ -1938,11 +1956,6 @@
     },
     {
       "from": "app/bootstrap/start.js",
-      "to": "shared/global/bk-popover.js",
-      "kind": "module"
-    },
-    {
-      "from": "app/bootstrap/start.js",
       "to": "shared/styles/theme/tdesign-bklog.scss",
       "kind": "module"
     },
@@ -2119,6 +2132,11 @@
     {
       "from": "app/router/manage.ts",
       "to": "app/router/async-view.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/router/manage.ts",
+      "to": "shared/ui/loading/route-view-skeleton.tsx",
       "kind": "module"
     },
     {
@@ -3353,6 +3371,16 @@
     },
     {
       "from": "features/archive/classic/archive-list/list.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-list/list.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-list/list.vue",
       "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
@@ -3423,6 +3451,21 @@
     },
     {
       "from": "features/archive/classic/archive-repository/list.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-repository/list.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-repository/list.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-repository/list.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -3483,6 +3526,11 @@
     },
     {
       "from": "features/archive/classic/archive-repository/repository-slider.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-repository/repository-slider.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
@@ -3535,6 +3583,21 @@
       "from": "features/archive/classic/archive-repository/repository-slider.vue",
       "to": "features/archive/services/archive.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/archive/classic/archive-restore/list.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-restore/list.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-restore/list.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/archive/classic/archive-restore/list.vue",
@@ -3603,6 +3666,11 @@
     },
     {
       "from": "features/archive/classic/archive-restore/restore-slider.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/classic/archive-restore/restore-slider.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
@@ -3663,6 +3731,21 @@
     },
     {
       "from": "features/archive/current/archive-list/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/index.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -3689,11 +3772,6 @@
     {
       "from": "features/archive/current/archive-list/index.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-list/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -3728,6 +3806,16 @@
     },
     {
       "from": "features/archive/current/archive-list/list-slider.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/list-slider.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/list-slider.tsx",
       "to": "shared/ui/empty-status/index.vue",
       "kind": "module"
     },
@@ -3759,11 +3847,6 @@
     {
       "from": "features/archive/current/archive-list/list-slider.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-list/list-slider.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -3843,6 +3926,11 @@
     },
     {
       "from": "features/archive/current/archive-list/state-table.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/state-table.tsx",
       "to": "features/archive/current/archive-list/state-table.scss",
       "kind": "module"
     },
@@ -3865,6 +3953,21 @@
       "from": "features/archive/current/archive-repository/index.scss",
       "to": "shared/styles/devops-common.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/archive/current/archive-repository/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-repository/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-repository/index.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/archive/current/archive-repository/index.tsx",
@@ -3898,11 +4001,6 @@
     },
     {
       "from": "features/archive/current/archive-repository/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-repository/index.tsx",
       "to": "features/archive/current/archive-repository/repository-slider.tsx",
       "kind": "module"
     },
@@ -3920,6 +4018,16 @@
       "from": "features/archive/current/archive-repository/index.tsx",
       "to": "features/archive/services/archive.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/archive/current/archive-repository/repository-slider.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-repository/repository-slider.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/archive/current/archive-repository/repository-slider.tsx",
@@ -3968,11 +4076,6 @@
     },
     {
       "from": "features/archive/current/archive-repository/repository-slider.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-repository/repository-slider.tsx",
       "to": "features/archive/current/archive-repository/repository-slider.scss",
       "kind": "module"
     },
@@ -4000,6 +4103,21 @@
       "from": "features/archive/current/archive-restore/index.scss",
       "to": "shared/styles/devops-common.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/archive/current/archive-restore/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-restore/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-restore/index.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/archive/current/archive-restore/index.tsx",
@@ -4038,11 +4156,6 @@
     },
     {
       "from": "features/archive/current/archive-restore/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-restore/index.tsx",
       "to": "features/archive/current/archive-restore/restore-slider.tsx",
       "kind": "module"
     },
@@ -4065,6 +4178,16 @@
       "from": "features/archive/current/archive-restore/index.tsx",
       "to": "features/archive/services/archive.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/archive/current/archive-restore/restore-slider.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-restore/restore-slider.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/archive/current/archive-restore/restore-slider.tsx",
@@ -4099,11 +4222,6 @@
     {
       "from": "features/archive/current/archive-restore/restore-slider.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-restore/restore-slider.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -4603,6 +4721,16 @@
     },
     {
       "from": "features/cleaning/classic/clean-manage/create.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-manage/create.vue",
+      "to": "app/state/domains/application-store.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-manage/create.vue",
       "to": "features/collection/access/advance-clean-land.vue",
       "kind": "module"
     },
@@ -4615,6 +4743,21 @@
       "from": "features/cleaning/classic/clean-manage/create.vue",
       "to": "shared/styles/mixins/scroller.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/cleaning/classic/clean-manage/list.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-manage/list.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-manage/list.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/cleaning/classic/clean-manage/list.vue",
@@ -4703,6 +4846,11 @@
     },
     {
       "from": "features/cleaning/classic/clean-template/create.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-template/create.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -4715,6 +4863,21 @@
       "from": "features/cleaning/classic/clean-template/create.vue",
       "to": "shared/styles/mixins/scroller.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/cleaning/classic/clean-template/list.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-template/list.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/classic/clean-template/list.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/cleaning/classic/clean-template/list.vue",
@@ -4760,6 +4923,11 @@
       "from": "features/cleaning/classic/clean-template/list.vue",
       "to": "shared/styles/devops-common.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/collector-table.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
     },
     {
       "from": "features/cleaning/current/clean-template/collector-table.tsx",
@@ -4818,6 +4986,11 @@
     },
     {
       "from": "features/cleaning/current/clean-template/detail-slider.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/detail-slider.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -4855,6 +5028,11 @@
       "from": "features/cleaning/current/clean-template/detail-slider.tsx",
       "to": "features/cleaning/services/clean.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/export-dialog.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
     },
     {
       "from": "features/cleaning/current/clean-template/export-dialog.tsx",
@@ -4999,6 +5177,11 @@
     {
       "from": "features/cleaning/current/clean-template/sync-slider.tsx",
       "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/current/clean-template/sync-slider.tsx",
+      "to": "shared/global/overlay/index.ts",
       "kind": "module"
     },
     {
@@ -5173,6 +5356,11 @@
     },
     {
       "from": "features/cleaning/rule-table/add-rule/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/cleaning/rule-table/add-rule/index.tsx",
       "to": "shared/ui/loading/native.ts",
       "kind": "module"
     },
@@ -5245,6 +5433,11 @@
       "from": "features/client-logs/management/collection-deploy/collection-table.scss",
       "to": "shared/styles/theme/components/contracts.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/client-logs/management/collection-deploy/collection-table.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
     },
     {
       "from": "features/client-logs/management/collection-deploy/collection-table.tsx",
@@ -5383,17 +5576,17 @@
     },
     {
       "from": "features/client-logs/management/collection-slider/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/client-logs/management/collection-slider/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
     {
       "from": "features/client-logs/management/collection-slider/index.tsx",
       "to": "platform/services/index.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/client-logs/management/collection-slider/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -5678,6 +5871,11 @@
     },
     {
       "from": "features/client-logs/management/user-report/report-table.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/client-logs/management/user-report/report-table.tsx",
       "to": "shared/lib/util.js",
       "kind": "module"
     },
@@ -5908,11 +6106,6 @@
     },
     {
       "from": "features/client-logs/search/log-detail-panel/index.tsx",
-      "to": "shared/ui/loading/native.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/client-logs/search/log-detail-panel/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -6050,6 +6243,11 @@
       "from": "features/client-logs/search/search-bar/index.tsx",
       "to": "features/client-logs/services/client-log.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/client-logs/search/task-list-panel/batch-download-dialog.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
     },
     {
       "from": "features/client-logs/search/task-list-panel/batch-download-dialog.tsx",
@@ -6223,7 +6421,7 @@
     },
     {
       "from": "features/clusters/current/cluster-manage/es-slider.tsx",
-      "to": "shared/global/overlay/overlay-registry.js",
+      "to": "shared/global/overlay/use-overlay-z-index.ts",
       "kind": "module"
     },
     {
@@ -6323,6 +6521,11 @@
     },
     {
       "from": "features/clusters/current/cluster-manage/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/clusters/current/cluster-manage/index.tsx",
       "to": "shared/global/overlay/use-overlay-z-index.ts",
       "kind": "module"
     },
@@ -6369,11 +6572,6 @@
     {
       "from": "features/clusters/current/cluster-manage/index.tsx",
       "to": "shared/composables/use-router.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/clusters/current/cluster-manage/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -6425,6 +6623,11 @@
       "from": "features/clusters/current/cluster-manage/intro-panel.scss",
       "to": "shared/styles/mixins/scroller.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/clusters/current/cluster-manage/intro-panel.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/clusters/current/cluster-manage/intro-panel.tsx",
@@ -6507,13 +6710,18 @@
       "kind": "style-or-asset"
     },
     {
-      "from": "features/clusters/status/es-cluster-mess/es-slider.vue",
-      "to": "app/state/domains/application-store.ts",
+      "from": "features/clusters/status/es-cluster-mess/es-dialog.vue",
+      "to": "shared/global/overlay/index.ts",
       "kind": "module"
     },
     {
       "from": "features/clusters/status/es-cluster-mess/es-slider.vue",
-      "to": "shared/global/overlay/overlay-registry.js",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/clusters/status/es-cluster-mess/es-slider.vue",
+      "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
     {
@@ -6598,6 +6806,16 @@
     },
     {
       "from": "features/clusters/status/es-cluster-mess/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/clusters/status/es-cluster-mess/index.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/clusters/status/es-cluster-mess/index.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -6678,6 +6896,11 @@
     },
     {
       "from": "features/collection/access/components/cluster-table.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/components/cluster-table.vue",
       "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
@@ -6705,6 +6928,16 @@
       "from": "features/collection/access/components/cluster-table.vue",
       "to": "shared/styles/mixins/overflow-tips.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/collection/access/components/index-import-modal/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/components/index-import-modal/index.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/collection/access/components/index-import-modal/index.tsx",
@@ -6753,6 +6986,11 @@
     },
     {
       "from": "features/collection/access/components/log-filter/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/components/log-filter/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -6790,11 +7028,6 @@
       "from": "features/collection/access/components/log-filter/index.tsx",
       "to": "features/collection/access/components/log-filter/validator-input.tsx",
       "kind": "module"
-    },
-    {
-      "from": "features/collection/access/components/log-filter/index.tsx",
-      "to": "platform/compat/tdesign/magic-controls.ts",
-      "kind": "type"
     },
     {
       "from": "features/collection/access/components/log-filter/index.tsx",
@@ -6844,6 +7077,11 @@
     {
       "from": "features/collection/access/components/step-add/config-log-set-edit-item.vue",
       "to": "shared/lib/util.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/components/step-add/config-log-set-item.vue",
+      "to": "shared/ui/form/validate.ts",
       "kind": "module"
     },
     {
@@ -6900,6 +7138,11 @@
       "from": "features/collection/access/components/step-add/config-view-dialog.vue",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/collection/access/components/step-add/configs-select.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/access/components/step-add/configs-select.vue",
@@ -7028,6 +7271,11 @@
     },
     {
       "from": "features/collection/access/components/step-add/match-label-item.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/components/step-add/match-label-item.vue",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
     },
@@ -7050,6 +7298,11 @@
       "from": "features/collection/access/components/step-add/monaco-editor.vue",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/collection/access/components/step-add/multiline-reg-dialog.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/access/components/step-add/multiline-reg-dialog.vue",
@@ -7098,12 +7351,27 @@
     },
     {
       "from": "features/collection/access/field-table.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/field-table.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/field-table.vue",
       "to": "app/state/domains/collection-store.ts",
       "kind": "module"
     },
     {
       "from": "features/collection/access/field-table.vue",
       "to": "app/state/domains/globals-store.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/field-table.vue",
+      "to": "shared/global/overlay/index.ts",
       "kind": "module"
     },
     {
@@ -7135,6 +7403,11 @@
       "from": "features/collection/access/field-table.vue",
       "to": "shared/styles/mixins/overflow-tips.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/collection/access/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/access/index.vue",
@@ -7238,6 +7511,11 @@
     },
     {
       "from": "features/collection/access/issued-slider.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/issued-slider.vue",
       "to": "shared/ui/loading/list-skeleton.ts",
       "kind": "module"
     },
@@ -7320,6 +7598,11 @@
       "from": "features/collection/access/issued-slider.vue",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/collection/access/step-add.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/access/step-add.vue",
@@ -7458,12 +7741,32 @@
     },
     {
       "from": "features/collection/access/step-field.vue",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-field.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-field.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-field.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
     {
       "from": "features/collection/access/step-field.vue",
       "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-field.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "kind": "module"
     },
     {
@@ -7688,7 +7991,17 @@
     },
     {
       "from": "features/collection/access/step-storage.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-storage.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-storage.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "kind": "module"
     },
     {
@@ -8080,6 +8393,11 @@
       "from": "features/collection/current/components/business-comp/step2/container-collection/configuration-item-list.tsx",
       "to": "features/collection/services/container.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/collection/current/components/business-comp/step2/container-collection/label-choose-dialog.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/current/components/business-comp/step2/container-collection/label-choose-dialog.tsx",
@@ -8628,6 +8946,11 @@
     },
     {
       "from": "features/collection/current/components/business-comp/step3/clean-template-dialog.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/business-comp/step3/clean-template-dialog.tsx",
       "to": "features/collection/current/components/business-comp/step3/clean-type.ts",
       "kind": "module"
     },
@@ -8690,6 +9013,11 @@
       "from": "features/collection/current/components/business-comp/step3/clean-template-picker.tsx",
       "to": "features/cleaning/services/clean.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/collection/current/components/business-comp/step3/collect-issued-slider.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/current/components/business-comp/step3/collect-issued-slider.tsx",
@@ -9028,6 +9356,11 @@
     },
     {
       "from": "features/collection/current/components/create-operation/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/index.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -9043,17 +9376,12 @@
     },
     {
       "from": "features/collection/current/components/create-operation/index.tsx",
+      "to": "shared/ui/loading/route-view-skeleton.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/index.tsx",
       "to": "features/collection/current/hook/useCollectList.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/business-comp/step3/collect-issued-slider.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/masking-operation/index.tsx",
       "kind": "module"
     },
     {
@@ -9063,32 +9391,7 @@
     },
     {
       "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/create-operation/step2-bk-data-collection.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/create-operation/step2-configuration.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/create-operation/step2-custom-report.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "features/collection/current/components/create-operation/step4-storage.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
+      "to": "features/collection/current/components/create-operation/preload.ts",
       "kind": "module"
     },
     {
@@ -9102,6 +9405,71 @@
       "kind": "service-call"
     },
     {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/create-operation/step2-configuration.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/create-operation/step2-bk-data-collection.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/create-operation/step2-custom-report.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/create-operation/step4-storage.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/masking-operation/index.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/business-comp/step3/collect-issued-slider.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/ip-selector/log-ip-selector.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/grok/current/components/grok-input.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/business-comp/step3/report-log-slider.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/business-comp/step3/clean-template-dialog.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/business-comp/step3/clean-result-preview-dialog.tsx",
+      "kind": "import"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/preload.ts",
+      "to": "features/collection/current/components/create-operation/index.tsx",
+      "kind": "import"
+    },
+    {
       "from": "features/collection/current/components/create-operation/step1-classify.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
@@ -9109,6 +9477,11 @@
     {
       "from": "features/collection/current/components/create-operation/step1-classify.tsx",
       "to": "features/collection/current/components/common-comp/classify-card.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step1-classify.tsx",
+      "to": "features/collection/current/components/create-operation/preload.ts",
       "kind": "module"
     },
     {
@@ -9253,12 +9626,17 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step2-configuration.tsx",
-      "to": "features/collection/ip-selector/log-ip-selector.tsx",
+      "to": "features/collection/ip-selector/ip-selector-nodes.ts",
       "kind": "module"
     },
     {
       "from": "features/collection/current/components/create-operation/step2-configuration.tsx",
       "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step2-configuration.tsx",
+      "to": "features/collection/current/components/create-operation/preload.ts",
       "kind": "module"
     },
     {
@@ -9493,12 +9871,12 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "features/collection/current/components/create-operation/form-skeleton.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
       "kind": "module"
     },
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "shared/ui/loading/list-skeleton.ts",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "kind": "module"
     },
     {
@@ -9533,8 +9911,38 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "shared/ui/loading/skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "shared/global/overlay/z-index-manager.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "features/collection/current/components/create-operation/clean-form.type.ts",
       "kind": "type"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "features/collection/current/components/create-operation/form-skeleton.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "features/collection/current/components/create-operation/preload.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
@@ -9544,11 +9952,6 @@
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "shared/composables/use-feature-toggle.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -9583,21 +9986,6 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "features/collection/current/components/business-comp/step3/report-log-slider.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "features/collection/current/components/business-comp/step3/clean-template-dialog.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "features/collection/current/components/business-comp/step3/clean-result-preview-dialog.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "features/collection/current/components/common-comp/info-tips.tsx",
       "kind": "module"
     },
@@ -9609,11 +9997,6 @@
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "features/grok/current/components/grok-mode-switch.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
-      "to": "features/grok/current/components/grok-input.tsx",
       "kind": "module"
     },
     {
@@ -9740,6 +10123,11 @@
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "features/cleaning/services/clean.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step4-storage.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/collection/current/components/create-operation/step4-storage.tsx",
@@ -10053,6 +10441,11 @@
     },
     {
       "from": "features/collection/current/components/list-main/table-list/table-list-v1.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/list-main/table-list/table-list-v1.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -10228,6 +10621,11 @@
     },
     {
       "from": "features/collection/current/components/list-main/table-list/table-list-v2.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/list-main/table-list/table-list-v2.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -10339,6 +10737,11 @@
     {
       "from": "features/collection/current/components/list-main/table-list/table-list-v2.tsx",
       "to": "shared/ui/loading/status-icon.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/list-main/table-list/table-list-v2.tsx",
+      "to": "features/collection/current/components/create-operation/preload.ts",
       "kind": "module"
     },
     {
@@ -10653,6 +11056,11 @@
     },
     {
       "from": "features/collection/filter-rule/config-rule/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/filter-rule/config-rule/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -10933,6 +11341,16 @@
     },
     {
       "from": "features/data-links/manage-data-link-conf/config-dialog.vue",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/data-links/manage-data-link-conf/config-dialog.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/data-links/manage-data-link-conf/config-dialog.vue",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -10955,6 +11373,11 @@
       "from": "features/data-links/manage-data-link-conf/config-dialog.vue",
       "to": "shared/styles/space-tag-option.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/data-links/manage-data-link-conf/index.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
     },
     {
       "from": "features/data-links/manage-data-link-conf/index.vue",
@@ -11048,6 +11471,16 @@
     },
     {
       "from": "features/extraction/classic/manage-extract-permission/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/classic/manage-extract-permission/index.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/classic/manage-extract-permission/index.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
@@ -11105,6 +11538,11 @@
       "from": "features/extraction/classic/manage-extract-permission/index.vue",
       "to": "features/extraction/services/extract-manage.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/extraction/classic/manage-extract-permission/module-select.vue",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/extraction/classic/manage-extract-permission/module-select.vue",
@@ -11173,6 +11611,21 @@
     },
     {
       "from": "features/extraction/current/extract-config/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-config/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-config/index.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-config/index.tsx",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
@@ -11199,11 +11652,6 @@
     {
       "from": "features/extraction/current/extract-config/index.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/extraction/current/extract-config/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -11278,6 +11726,11 @@
     },
     {
       "from": "features/extraction/current/extract-link/link-create.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-link/link-create.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -11338,6 +11791,21 @@
     },
     {
       "from": "features/extraction/current/extract-link/link-list.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-link/link-list.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-link/link-list.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-link/link-list.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -11364,11 +11832,6 @@
     {
       "from": "features/extraction/current/extract-link/link-list.tsx",
       "to": "shared/composables/use-router.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/extraction/current/extract-link/link-list.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -11548,6 +12011,11 @@
     },
     {
       "from": "features/extraction/current/extract-task/task-create/preview-files.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-task/task-create/preview-files.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
@@ -11600,6 +12068,16 @@
       "from": "features/extraction/current/extract-task/task-list/index.scss",
       "to": "shared/styles/theme/components/contracts.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/extraction/current/extract-task/task-list/index.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-task/task-list/index.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/extraction/current/extract-task/task-list/index.tsx",
@@ -11788,6 +12266,11 @@
     },
     {
       "from": "features/extraction/download/create/ip-select.vue",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/download/create/ip-select.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -11825,6 +12308,11 @@
       "from": "features/extraction/download/create/ip-select.vue",
       "to": "features/extraction/services/extract.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/extraction/download/create/preview-files.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
     },
     {
       "from": "features/extraction/download/create/preview-files.vue",
@@ -11874,6 +12362,16 @@
     {
       "from": "features/extraction/download/home/download-url.vue",
       "to": "shared/lib/util.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/download/home/index.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/download/home/index.vue",
+      "to": "shared/global/overlay/index.ts",
       "kind": "module"
     },
     {
@@ -12068,6 +12566,11 @@
     },
     {
       "from": "features/grok/current/grok-slider.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/grok/current/grok-slider.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -12118,6 +12621,11 @@
     },
     {
       "from": "features/grok/current/grok-table.tsx",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/grok/current/grok-table.tsx",
       "to": "shared/ui/empty-status/index.vue",
       "kind": "module"
     },
@@ -12144,6 +12652,11 @@
     {
       "from": "features/grok/current/grok-table.tsx",
       "to": "features/grok/current/grok-table.scss",
+      "kind": "module"
+    },
+    {
+      "from": "features/grok/current/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "kind": "module"
     },
     {
@@ -12238,6 +12751,11 @@
     },
     {
       "from": "features/index-sets/components/collection-report-view/index.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/collection-report-view/index.vue",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -12245,6 +12763,16 @@
       "from": "features/index-sets/components/collection-report-view/index.vue",
       "to": "features/collection/services/collect.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/index.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/components/index-set/create/index.vue",
@@ -12274,6 +12802,11 @@
     {
       "from": "features/index-sets/components/index-set/create/index.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/index.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
     {
@@ -12343,6 +12876,16 @@
     },
     {
       "from": "features/index-sets/components/index-set/create/select-collection.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/select-collection.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/select-collection.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -12354,6 +12897,11 @@
     {
       "from": "features/index-sets/components/index-set/create/select-collection.vue",
       "to": "shared/ui/empty-status/index.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/select-collection.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
     {
@@ -12393,6 +12941,16 @@
     },
     {
       "from": "features/index-sets/components/index-set/create/select-es.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/select-es.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/select-es.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -12408,8 +12966,8 @@
     },
     {
       "from": "features/index-sets/components/index-set/create/select-es.vue",
-      "to": "features/index-sets/services/result-tables.ts",
-      "kind": "service-call"
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/components/index-set/create/select-es.vue",
@@ -12420,6 +12978,26 @@
       "from": "features/index-sets/components/index-set/create/select-es.vue",
       "to": "features/index-sets/services/result-tables.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/select-es.vue",
+      "to": "features/index-sets/services/result-tables.ts",
+      "kind": "service-call"
+    },
+    {
+      "from": "features/index-sets/components/index-set/list/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/list/index.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/list/index.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/components/index-set/list/index.vue",
@@ -12500,6 +13078,21 @@
       "from": "features/index-sets/components/index-set/list/index.vue",
       "to": "shared/styles/conf.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/index-sets/components/index-set/manage/basic-info.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/manage/basic-info.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/manage/basic-info.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/components/index-set/manage/basic-info.vue",
@@ -12663,6 +13256,11 @@
     },
     {
       "from": "features/index-sets/components/usage-details/index.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/usage-details/index.vue",
       "to": "shared/ui/time-range/time-range.tsx",
       "kind": "module"
     },
@@ -12702,6 +13300,11 @@
       "kind": "service-call"
     },
     {
+      "from": "features/index-sets/components/usage-details/select-date.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
       "from": "features/index-sets/custom-report/components/field-setting.vue",
       "to": "platform/services/index.ts",
       "kind": "module"
@@ -12735,6 +13338,16 @@
       "from": "features/index-sets/custom-report/components/intro-panel.vue",
       "to": "shared/styles/mixins/scroller.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/index-sets/custom-report/create.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/custom-report/create.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/custom-report/create.vue",
@@ -12913,6 +13526,21 @@
     },
     {
       "from": "features/index-sets/custom-report/list.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/custom-report/list.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/custom-report/list.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/custom-report/list.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -13008,6 +13636,16 @@
     },
     {
       "from": "features/index-sets/import-from-other/index.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/import-from-other/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/import-from-other/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -13079,6 +13717,26 @@
     {
       "from": "features/index-sets/label-select/index.tsx",
       "to": "features/index-sets/label-select/index.scss",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/index.vue",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/index.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/index.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
     {
@@ -13198,6 +13856,11 @@
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/basic-info.vue",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/basic-info.vue",
       "to": "shared/ui/loading/drawer-skeleton.ts",
       "kind": "module"
     },
@@ -13240,6 +13903,21 @@
       "from": "features/index-sets/log-collection/collection-item/manage-collection/basic-info.vue",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
+      "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
@@ -13315,6 +13993,11 @@
       "from": "features/index-sets/log-collection/collection-item/manage-collection/collection-status.vue",
       "to": "shared/ui/loading/_status-spinner.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/components/container-base.vue",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/components/container-base.vue",
@@ -13452,6 +14135,11 @@
       "kind": "module"
     },
     {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/data-status/data-sampling.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/data-status/index.vue",
       "to": "platform/services/index.ts",
       "kind": "module"
@@ -13558,6 +14246,11 @@
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/data-storage.vue",
+      "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/data-storage.vue",
       "to": "features/index-sets/services/source.ts",
       "kind": "service-call"
     },
@@ -13630,6 +14323,31 @@
       "from": "features/index-sets/log-collection/collection-item/manage-collection/field-info.tsx",
       "to": "features/masking/services/masking.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+      "to": "shared/ui/loading/drawer-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+      "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+      "to": "app/skeleton/chart-skeleton.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+      "to": "shared/ui/empty-status/index.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+      "to": "features/index-sets/log-collection/collection-item/manage-collection/detail-states.scss",
+      "kind": "module"
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
@@ -13978,6 +14696,11 @@
     },
     {
       "from": "features/masking/components/masking-field.tsx",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/masking/components/masking-field.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -14139,6 +14862,11 @@
     {
       "from": "features/masking/components/masking-setting.tsx",
       "to": "platform/i18n/i18n.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/masking/components/masking-setting.tsx",
+      "to": "shared/ui/loading/management-list-loading.tsx",
       "kind": "module"
     },
     {
@@ -14330,6 +15058,11 @@
       "from": "features/retrieval/classic/result-comp/text-segmentation.scss",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/retrieval/classic/result-comp/text-segmentation.tsx",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/classic/result-comp/text-segmentation.tsx",
@@ -14638,6 +15371,11 @@
     },
     {
       "from": "features/retrieval/workbench/collect/favorite-manage-dialog.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/collect/favorite-manage-dialog.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -14709,11 +15447,6 @@
     {
       "from": "features/retrieval/workbench/components/batch-input/index.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/components/batch-input/index.tsx",
-      "to": "features/retrieval/workbench/components/batch-input/style.scss",
       "kind": "module"
     },
     {
@@ -15117,6 +15850,11 @@
       "kind": "module"
     },
     {
+      "from": "features/retrieval/workbench/condition-comp/select-date.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
       "from": "features/retrieval/workbench/condition-comp/select-index-set-input.tsx",
       "to": "app/state/retrieval-state.type.ts",
       "kind": "type"
@@ -15140,6 +15878,21 @@
       "from": "features/retrieval/workbench/condition-comp/select-index-set.scss",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/retrieval/workbench/condition-comp/select-index-set.tsx",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/condition-comp/select-index-set.tsx",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/condition-comp/select-index-set.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/condition-comp/select-index-set.tsx",
@@ -17672,11 +18425,6 @@
       "kind": "module"
     },
     {
-      "from": "features/retrieval/workbench/search-result-panel/graph-analysis/tagInput.vue",
-      "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
       "from": "features/retrieval/workbench/search-result-panel/index.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
@@ -17763,6 +18511,11 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-operate.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-operate.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -17813,13 +18566,13 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.tsx",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "to": "shared/global/overlay/anchor-popover.ts",
       "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.tsx",
-      "to": "platform/compat/tdesign/magic-controls.ts",
-      "kind": "type"
+      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.tsx",
@@ -17833,6 +18586,21 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
       "to": "shared/lib/util.js",
       "kind": "module"
     },
@@ -17843,12 +18611,12 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
-      "to": "platform/compat/tdesign/magic-controls.ts",
-      "kind": "type"
+      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.scss",
+      "kind": "module"
     },
     {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
-      "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.scss",
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-create-subscription-drawer/create-subscription-form.tsx",
+      "to": "shared/ui/form/validate.ts",
       "kind": "module"
     },
     {
@@ -17860,11 +18628,6 @@
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-create-subscription-drawer/create-subscription-form.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-create-subscription-drawer/create-subscription-form.tsx",
-      "to": "shared/types/legacy-form.ts",
-      "kind": "type"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-create-subscription-drawer/create-subscription-form.tsx",
@@ -17943,6 +18706,11 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/filter-rule.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/filter-rule.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -17975,11 +18743,6 @@
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/filter-rule.tsx",
       "to": "app/state/store.type.ts",
       "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/filter-rule.tsx",
-      "to": "shared/types/legacy-form.ts",
-      "kind": "type"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/filter-rule.tsx",
@@ -18043,6 +18806,21 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -18063,11 +18841,6 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
-      "to": "platform/compat/tdesign/magic-controls.ts",
-      "kind": "type"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
       "to": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.scss",
       "kind": "module"
     },
@@ -18080,6 +18853,27 @@
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.scss",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
+      "to": "app/state/domains/application-store.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
@@ -18100,11 +18894,6 @@
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
       "to": "shared/utils/typed-record.ts",
       "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
-      "to": "platform/compat/tdesign/magic-controls.ts",
-      "kind": "type"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
@@ -18135,6 +18924,31 @@
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
       "to": "features/retrieval/services/retrieve.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
+      "to": "shared/global/overlay/anchor-popover.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
+      "to": "shared/ui/table/table-state.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/search-result-panel/log-clustering/data-fingerprint.vue",
@@ -18409,6 +19223,11 @@
     {
       "from": "features/retrieval/workbench/search-result-panel/log-result/index.vue",
       "to": "shared/styles/mixins/flex.scss",
+      "kind": "style-or-asset"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/index.vue",
+      "to": "shared/styles/theme/components/contracts.scss",
       "kind": "style-or-asset"
     },
     {
@@ -18833,6 +19652,11 @@
     },
     {
       "from": "features/retrieval/workbench/search-result-tab/index.vue",
+      "to": "shared/composables/use-retrieve-log-color.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-tab/index.vue",
       "to": "features/retrieval/workbench/search-result-tab/components/dashboard-dialog.vue",
       "kind": "module"
     },
@@ -18850,6 +19674,21 @@
       "from": "features/retrieval/workbench/setting-modal/component/from-input.vue",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/component/rule-top-tools.vue",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/component/rule-top-tools.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/component/rule-top-tools.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/setting-modal/component/rule-top-tools.vue",
@@ -18922,6 +19761,16 @@
       "kind": "service-call"
     },
     {
+      "from": "features/retrieval/workbench/setting-modal/component/template-option.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/index.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
       "from": "features/retrieval/workbench/setting-modal/index.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
@@ -18945,6 +19794,21 @@
       "from": "features/retrieval/workbench/setting-modal/index.vue",
       "to": "features/retrieval/services/log-clustering.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/log-cluster.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/log-cluster.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/log-cluster.vue",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/setting-modal/log-cluster.vue",
@@ -20328,6 +21192,16 @@
     },
     {
       "from": "features/retrieval/workspace/monitor/monitor.tsx",
+      "to": "app/skeleton/retrieve-page-skeleton.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/monitor/monitor.tsx",
+      "to": "shared/ui/empty-status/index.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/monitor/monitor.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -21128,6 +22002,11 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/cluster-popover/regex-match/occupy-input/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/cluster-popover/regex-match/occupy-input/index.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
@@ -21238,6 +22117,11 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -21259,11 +22143,6 @@
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/index.tsx",
       "to": "shared/ui/user-selector/legacy-contract.tsx",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -21405,6 +22284,16 @@
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/pattern-analysis-slider/index.tsx",
       "to": "features/retrieval/services/log-clustering.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/remark-edit-tip/index.tsx",
+      "to": "shared/ui/dialog/run-dialog-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/remark-edit-tip/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/content-table/remark-edit-tip/index.tsx",
@@ -21624,6 +22513,11 @@
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/sort-operate/index.tsx",
       "to": "features/retrieval/workspace/search-result/log-clustering/log-table/main-header/sort-operate/index.scss",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/quick-open-cluster/cluster-access/index.tsx",
+      "to": "shared/ui/form/validate.ts",
       "kind": "module"
     },
     {
@@ -21938,6 +22832,11 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/email-config/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/email-config/index.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -21998,6 +22897,11 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/send-config/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/send-config/index.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -22035,6 +22939,11 @@
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/send-config/index.tsx",
       "to": "features/reporting/services/new-report.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/subscription-content/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/subscription-content/index.tsx",
@@ -22153,17 +23062,17 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/quick-filter/dimension-split/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/quick-filter/dimension-split/index.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/quick-filter/dimension-split/index.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/quick-filter/dimension-split/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -22228,6 +23137,11 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/config-item/index.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/config-item/index.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -22248,11 +23162,6 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/config-item/index.tsx",
-      "to": "platform/compat/tdesign/info-box.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/config-item/index.tsx",
       "to": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/index.tsx",
       "kind": "module"
     },
@@ -22265,6 +23174,11 @@
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/config-item/index.tsx",
       "to": "features/retrieval/services/retrieve.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/edit-strategy/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/strategy/edit-strategy/index.tsx",
@@ -22902,8 +23816,18 @@
       "kind": "module"
     },
     {
+      "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-layout.tsx",
+      "to": "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-split-pane.ts",
+      "kind": "module"
+    },
+    {
       "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-loading.tsx",
       "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-split-pane.ts",
+      "to": "features/retrieval/workspace/search-result/original-log/standalone-tab/related-log-split-pane.scss",
       "kind": "module"
     },
     {
@@ -22914,6 +23838,11 @@
     {
       "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/search-runner.ts",
       "to": "shared/lib/util.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/template-manage/create-template/index.tsx",
+      "to": "shared/ui/form/validate.ts",
       "kind": "module"
     },
     {
@@ -23010,6 +23939,11 @@
       "from": "features/retrieval/workspace/search-result/template-manage/index.tsx",
       "to": "features/retrieval/services/log-clustering.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/template-manage/template-list/create-template/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workspace/search-result/template-manage/template-list/create-template/index.tsx",
@@ -23115,6 +24049,11 @@
       "from": "features/retrieval/workspace/search-result/template-manage/template-list/template-item/delete-template/index.tsx",
       "to": "features/retrieval/services/log-clustering.ts",
       "kind": "service-call"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/template-manage/template-list/template-item/edit-template/index.tsx",
+      "to": "shared/ui/form/validate.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workspace/search-result/template-manage/template-list/template-item/edit-template/index.tsx",
@@ -23402,11 +24341,18 @@
       "kind": "module"
     },
     {
-      "from": "platform/compat/tdesign/info-box.ts",
+      "from": "platform/compat/tdesign/bkui-vue.ts",
       "to": "shared/global/overlay/overlay-registry.js",
       "kind": "module"
     },
     {
+      "from": "platform/compat/tdesign/bkui-vue.ts",
+      "to": "shared/global/overlay/z-index-manager.js",
+      "kind": "module"
+    },
+    {
+      "from": "platform/compat/tdesign/info-box.ts",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "from": "platform/compat/tdesign/legacy-bk-controls.tsx",
       "to": "shared/ui/bk-search-select/index.tsx",
       "kind": "module"
@@ -24588,6 +25534,11 @@
     },
     {
       "from": "shared/composables/use-sidebar-diff.ts",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/composables/use-sidebar-diff.ts",
       "to": "shared/lib/util.js",
       "kind": "module"
     },
@@ -24599,11 +25550,6 @@
     {
       "from": "shared/composables/use-sidebar-diff.ts",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "shared/composables/use-sidebar-diff.ts",
-      "to": "platform/compat/tdesign/info-box.ts",
       "kind": "module"
     },
     {
@@ -24857,21 +25803,6 @@
       "kind": "module"
     },
     {
-      "from": "shared/global/bk-popover.js",
-      "to": "platform/compat/vue-runtime.mjs",
-      "kind": "module"
-    },
-    {
-      "from": "shared/global/bk-popover.js",
-      "to": "shared/global/overlay/overlay-registry.js",
-      "kind": "module"
-    },
-    {
-      "from": "shared/global/bk-popover.js",
-      "to": "shared/global/overlay/z-index-manager.js",
-      "kind": "module"
-    },
-    {
       "from": "shared/global/bk-space-choice/index.scss",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
@@ -24989,6 +25920,16 @@
     {
       "from": "shared/global/edit-input/index.tsx",
       "to": "shared/global/edit-input/index.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/field-setting.vue",
+      "to": "shared/global/overlay/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/field-setting.vue",
+      "to": "shared/ui/form/validate.ts",
       "kind": "module"
     },
     {
@@ -25342,6 +26283,16 @@
       "kind": "type"
     },
     {
+      "from": "shared/global/overlay/adapters/tippy-adapter.ts",
+      "to": "shared/global/overlay/z-index-manager.js",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/overlay/anchor-popover.ts",
+      "to": "shared/global/overlay/adapters/tippy-adapter.ts",
+      "kind": "module"
+    },
+    {
       "from": "shared/global/overlay/index.ts",
       "to": "shared/global/overlay/overlay-types.ts",
       "kind": "type"
@@ -25429,6 +26380,16 @@
     {
       "from": "shared/global/pop-instance-util.ts",
       "to": "shared/global/pop-instance-util.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/setting-table.vue",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/setting-table.vue",
+      "to": "shared/ui/table/table-state.ts",
       "kind": "module"
     },
     {
@@ -25578,7 +26539,12 @@
     },
     {
       "from": "shared/lib/preload-import.ts",
-      "to": "platform/compat/tdesign/info-box.ts",
+      "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/lib/util.js",
+      "to": "shared/lib/message.ts",
       "kind": "module"
     },
     {
@@ -25867,6 +26833,26 @@
       "kind": "module"
     },
     {
+      "from": "shared/ui/dialog/show-confirmation.ts",
+      "to": "platform/compat/tdesign/info-box-contract.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/dialog/show-confirmation.ts",
+      "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/dialog/show-confirmation.ts",
+      "to": "shared/global/overlay/use-overlay-z-index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/dialog/show-confirmation.ts",
+      "to": "shared/ui/loading/native.ts",
+      "kind": "module"
+    },
+    {
       "from": "shared/ui/ellipsis-tag-list/index.tsx",
       "to": "shared/global/pop-instance-util.ts",
       "kind": "module"
@@ -25929,6 +26915,46 @@
     {
       "from": "shared/ui/empty-status/index.vue",
       "to": "shared/assets/exception/login.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/403.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/404.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/500.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/building.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/empty.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/login.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/assets/exception/search-empty.svg",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/empty-status/log-illustrated-exception.ts",
+      "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
     {
@@ -26014,6 +27040,16 @@
     {
       "from": "shared/ui/loading/navigation-skeleton.tsx",
       "to": "shared/ui/loading/presence.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/loading/route-view-skeleton.scss",
+      "to": "shared/ui/loading/_shimmer.scss",
+      "kind": "style-or-asset"
+    },
+    {
+      "from": "shared/ui/loading/route-view-skeleton.tsx",
+      "to": "shared/ui/loading/route-view-skeleton.scss",
       "kind": "module"
     },
     {

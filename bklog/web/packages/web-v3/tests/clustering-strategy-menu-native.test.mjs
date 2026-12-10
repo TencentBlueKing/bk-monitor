@@ -40,7 +40,7 @@ function fixture(configured) {
     vue: Vue, 'tdesign-vue-next': { Popup, MessagePlugin() {} },
     '@/shared/composables/use-locale': () => ({ t: x => x }),
     '../edit-strategy/index': {},
-    '@/platform/compat/tdesign/info-box': { bkInfoBox: options => confirmations.push(options) },
+    '@/shared/ui/dialog/show-confirmation': { showConfirmation: options => confirmations.push(options) },
     '../index': { StrategyType: { NEW_CLASS: 'new_cls_strategy', SUDDEN_INCREASE: 'normal_strategy' } },
     './index.scss': {},
   }, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' });

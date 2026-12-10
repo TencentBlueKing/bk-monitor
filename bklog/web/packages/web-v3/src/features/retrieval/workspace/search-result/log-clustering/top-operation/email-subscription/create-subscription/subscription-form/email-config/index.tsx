@@ -24,11 +24,12 @@
  * IN THE SOFTWARE.
  */
 
-import { Input as TInput } from 'tdesign-vue-next';
+import { assertValidForm } from '@/shared/ui/form/validate';
+import { Input as TInput, Popup as TPopup } from 'tdesign-vue-next';
 
 import { Checkbox as TCheckbox } from 'tdesign-vue-next';
 
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Button as TButton, Table } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 import { copyText } from '@/features/charts/utils';
@@ -104,7 +105,7 @@ export default defineComponent({
     };
 
     const getValue = async () => {
-      await formRef.value.validate();
+      await assertValidForm(formRef.value);
       return formData.value;
     };
 
@@ -118,22 +119,21 @@ export default defineComponent({
     return () => (
       <div class='email-config-container'>
         <div class='title'>{t('邮件配置')}</div>
-        <bk-form
+        <t-form required-mark-position='right'
           ref={formRef}
           class='email-config-form'
           {...{
             ...{
-              model: formData.value,
+              data: formData.value,
               rules,
             },
           }}
           label-width={200}
         >
-          <bk-form-item
-            error-display-type='normal'
+          <t-form-item
             label={t('邮件标题')}
-            property='content_config__title'
-            required
+            name='content_config__title'
+            required-mark
           >
             <div>
               <div style='display: flex;'>
@@ -147,51 +147,42 @@ export default defineComponent({
                   })(String(value))}
                 ></TInput>
 
-                <bk-popover
+                <TPopup
+                  attach='body'
+                  showArrow
+                  popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                   v-slots={{
                     content: () => (
                       <div>
-                        <bk-table
+                        <Table
+                          columns={[
+                            { colKey: 'name', title: t('变量名'), width: 160 },
+                            { colKey: 'description', title: t('变量说明'), width: 90 },
+                            { colKey: 'example', title: t('示例'), width: 160 },
+                          ]}
                           data={variableTableData.value}
+                          empty={() => []}
+                          rowKey='name'
+                          hover
                           stripe
-                        >
-                          <bk-table-column
-                            nativeCellSlot={true}
-                            width={160}
-                            v-slots={{
-                              default: ({ row }: import("@/shared/types/table-row-scope").TableRowScope<typeof variableTableData.value>) => {
-                                return (
-                                  <div style='display: flex; align-items: center;'>
-                                    <span style='width: calc(100% - 20px);'>{row.name}</span>
-                                    <i
-                                      style='font-size: 16px; margin-left: 5px; color: var(--bklog-brand-primary); cursor: pointer;'
-                                      class='bklog-icon bklog-copy-2'
-                                      onClick={() => handleCopy(row.name)}
-                                    ></i>
-                                  </div>
-                                );
-                              },
-                            }}
-                            label={t('变量名')}
-                            prop='variable'
-                          ></bk-table-column>
-                          <bk-table-column
-                            width={90}
-                            label={t('变量说明')}
-                            prop='description'
-                          ></bk-table-column>
-                          <bk-table-column
-                            width={160}
-                            label={t('示例')}
-                            prop='example'
-                          ></bk-table-column>
-                        </bk-table>
+                          v-slots={{
+                            name: ({ row }: { row: VariableList[number] }) => (
+                              <div style='display: flex; align-items: center;'>
+                                <span style='width: calc(100% - 20px);'>{row.name}</span>
+                                <i
+                                  style='font-size: 16px; margin-left: 5px; color: var(--bklog-brand-primary); cursor: pointer;'
+                                  class='bklog-icon bklog-copy-2'
+                                  onClick={() => handleCopy(row.name)}
+                                />
+                              </div>
+                            ),
+                          }}
+                        />
                       </div>
                     ),
                   }}
-                  width={435}
-                  placement='bottom-start'
-                  theme='light'
+                  overlayInnerStyle={{ width: '435px' }}
+                  placement='bottom-left'
                   trigger='click'
                 >
                   <TButton
@@ -201,7 +192,7 @@ export default defineComponent({
                   >
                     {t('变量列表')}
                   </TButton>
-                </bk-popover>
+                </TPopup>
               </div>
               <TCheckbox
                 checked={formData.value.content_config.is_link_enabled}
@@ -210,8 +201,8 @@ export default defineComponent({
                 {t('附带链接')}
               </TCheckbox>
             </div>
-          </bk-form-item>
-        </bk-form>
+          </t-form-item>
+        </t-form>
       </div>
     );
   },

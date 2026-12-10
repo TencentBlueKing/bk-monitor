@@ -31,7 +31,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
 import { Alert as TAlert } from 'tdesign-vue-next';
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Popconfirm as TPopconfirm } from 'tdesign-vue-next';
 import { WordBreakerEditor, type WordBreakerConfirmPayload } from './field-list';
 import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, computed, watch, onBeforeUnmount } from 'vue';
@@ -537,11 +537,11 @@ export default defineComponent({
         className: () => 'preview-editable-column',
         cell: (_h: any, { row }: { row: PreviewFieldRow }) => (
           <div class='field-name-cell'>
-            <bk-input
+            <t-input
               class='field-name-input'
-              behavior='simplicity'
               value={row.field_name}
               onChange={(val: string) => handleFieldNameChange(row, val)}
+              placeholder=''
             />
           </div>
         ),
@@ -553,21 +553,22 @@ export default defineComponent({
         className: () => 'preview-editable-column',
         cell: (_h: any, { row }: { row: PreviewFieldRow }) => (
           <div class='type-cell'>
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               class='type-select'
               clearable={false}
               value={row.field_type}
               onChange={(val: string) => handleTypeChange(row, val)}
             >
               {fieldTypeOptions.value.map((opt: { id: any; name?: any; }) => (
-                <bk-option
+                <t-option
                   key={opt.id}
-                  id={opt.id}
+                  value={opt.id}
                   disabled={isTypeDisabled(row, opt)}
-                  name={opt.name}
+                  label={String(opt.name ?? opt.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
             {row.typeErr && (
               <i
                 class='bk-icon icon-exclamation-circle-shape type-error-icon'
@@ -644,26 +645,25 @@ export default defineComponent({
     );
 
     return () => (
-      <bk-dialog
-        value={props.visible}
-        width={960}
-        title={t('清洗结果预览')}
-        header-position='left'
-        show-footer={true}
-        mask-close={false}
-        onValueChange={handleDialogValueChange}
+      <t-dialog
         onClosed={handleClose}
         v-slots={{
           footer: () => (
             <div>
               {hasTemplateConfigModified.value ? (
-                <bk-popconfirm
-                  width={288}
-                  content={t(
-                    '您已修改过模板配置，确认后将和模板解除绑定关系，本次清洗配置将保存并单独生效该索引集，是否确认。',
+                <TPopconfirm
+                  content={() => (
+                    <div class='bklog-popconfirm-copy'>
+                      <div class='bklog-popconfirm-desc'>
+                        {t('您已修改过模板配置，确认后将和模板解除绑定关系，本次清洗配置将保存并单独生效该索引集，是否确认。')}
+                      </div>
+                    </div>
                   )}
-                  trigger='click'
-                  onConfirm={handleConfirm}
+                  placement='top'
+                  theme='warning'
+                  confirmBtn={t('确定', {}, { locale: 'zh-cn' })}
+                  cancelBtn={t('取消', {}, { locale: 'zh-cn' })}
+                  onConfirm={() => handleConfirm()}
                 >
                   <TButton
                     class='mr-8'
@@ -672,7 +672,7 @@ export default defineComponent({
                   >
                     {hasException.value ? t('忽略冲突并继续填入') : t('确认并填入')}
                   </TButton>
-                </bk-popconfirm>
+                </TPopconfirm>
               ) : (
                 <TButton
                   class='mr-8'
@@ -687,6 +687,13 @@ export default defineComponent({
             </div>
           ),
         }}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        width={960}
+        attach={'body'}
+        visible={props.visible}
+        header={t('清洗结果预览')}
+        onClose={() => { (handleDialogValueChange)(false); }}
       >
         <div class='clean-result-preview-dialog'>
           {/* 调试样例 */}
@@ -717,11 +724,10 @@ export default defineComponent({
                 <i class='bklog-icon bklog-refresh2' />
               </span>
             </div>
-            <bk-input
+            <t-textarea
               class='log-example-textarea'
               v-loading={{ loading: props.logExampleLoading, indicator: renderCodeSampleSkeleton }}
-              type='textarea'
-              rows={4}
+              autosize={{ minRows: 4, maxRows: 4 }}
               value={logExampleText.value}
               onChange={(val: string) => {
                 logExampleText.value = val;
@@ -795,7 +801,7 @@ export default defineComponent({
             }
           />
         </div>
-      </bk-dialog>
+      </t-dialog>
     );
   },
 });

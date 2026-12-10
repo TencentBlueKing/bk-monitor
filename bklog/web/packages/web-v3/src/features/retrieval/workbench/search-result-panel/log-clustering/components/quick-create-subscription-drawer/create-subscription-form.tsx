@@ -25,14 +25,15 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Alert as TAlert } from 'tdesign-vue-next';
+import { Alert as TAlert, DatePicker as TDatePicker, TimePicker as TTimePicker } from 'tdesign-vue-next';
 
 import { Switch as TSwitch, RadioGroup as TRadioGroup, Radio as TRadio, RadioButton as TRadioButton, Checkbox as TCheckbox } from 'tdesign-vue-next';
 
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Button as TButton, Popup as TPopup, Table } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
-import type { LegacyFormInstance } from '@/shared/types/legacy-form';
+import type { FormInstanceFunctions } from 'tdesign-vue-next';
 import { asDictionary } from '@/shared/utils/typed-record';
 import { Component, Prop, Watch } from 'vue-property-decorator';
 import { Component as tsc, ofType } from 'vue-tsx-support';
@@ -208,11 +209,11 @@ class QuickCreateSubscription extends tsc<IProps> {
   indexSetIDList = [];
 
   /** 订阅内容 表单实例 */
-  refOfContentForm: LegacyFormInstance | null = null;
+  refOfContentForm: FormInstanceFunctions | null = null;
   /** 邮件订阅 表单实例 */
-  refOfEmailSubscription: LegacyFormInstance | null = null;
+  refOfEmailSubscription: FormInstanceFunctions | null = null;
   /** 发送配置 表单实例 */
-  refOfSendingConfigurationForm: LegacyFormInstance | null = null;
+  refOfSendingConfigurationForm: FormInstanceFunctions | null = null;
 
   isShowAdvancedOption = false;
   /** 展示同比 的 switcher */
@@ -256,6 +257,7 @@ class QuickCreateSubscription extends tsc<IProps> {
     /^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|.(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
 
   customHourInput = '';
+  frequencyHourVisible = false;
 
   /** 任务有效期，视图绑定用。 */
   timerange = {
@@ -483,19 +485,19 @@ class QuickCreateSubscription extends tsc<IProps> {
   /** 校验所有表单，若通过则返回 formData 值 */
   validateAllForms() {
     if (!this.refOfContentForm) {
-      this.refOfContentForm = this.$refs.refOfContentForm as unknown as LegacyFormInstance;
+      this.refOfContentForm = this.$refs.refOfContentForm as unknown as FormInstanceFunctions;
     }
     if (!this.refOfEmailSubscription) {
-      this.refOfEmailSubscription = this.$refs.refOfEmailSubscription as unknown as LegacyFormInstance;
+      this.refOfEmailSubscription = this.$refs.refOfEmailSubscription as unknown as FormInstanceFunctions;
     }
     if (!this.refOfSendingConfigurationForm) {
-      this.refOfSendingConfigurationForm = this.$refs.refOfSendingConfigurationForm as unknown as LegacyFormInstance;
+      this.refOfSendingConfigurationForm = this.$refs.refOfSendingConfigurationForm as unknown as FormInstanceFunctions;
     }
     this.collectFrequency();
     return Promise.all([
-      this.refOfContentForm?.validate?.(),
-      this.refOfEmailSubscription?.validate?.(),
-      this.refOfSendingConfigurationForm?.validate?.(),
+      (this.refOfContentForm ? assertValidForm(this.refOfContentForm) : undefined),
+      (this.refOfEmailSubscription ? assertValidForm(this.refOfEmailSubscription) : undefined),
+      (this.refOfSendingConfigurationForm ? assertValidForm(this.refOfSendingConfigurationForm) : undefined),
     ])
       .then(() => {
         let cloneFormData: Report = structuredClone(this.formData);
@@ -529,24 +531,7 @@ class QuickCreateSubscription extends tsc<IProps> {
         return cloneFormData;
       })
       .catch(error => {
-        // 表单验证失败后，聚焦到对应的元素。
-        const property = error.field;
-        // 订阅内容 表单若有某个内容验证有误将尽可能的聚焦到该元素上。
-        this.refOfContentForm?.formItems
-          ?.find((item: { property: any; }) => item.property === property)
-          ?.$children?.find?.((item: { focus?: () => void; }) => item.focus)
-          ?.focus?.();
-        // 邮件配置 表单若有某个内容验证有误将尽可能的聚焦到该元素上。
-        this.refOfEmailSubscription?.formItems
-          ?.find((item: { property: any; }) => item.property === property)
-          ?.$children?.find?.((item: { focus?: () => void; }) => item.focus)
-          ?.focus?.();
-        if (property !== 'channels') {
-          this.refOfSendingConfigurationForm?.formItems
-            ?.find((item: { property: any; }) => item.property === property)
-            ?.$children?.find?.((item: { focus?: () => void; }) => item.focus)
-            ?.focus?.();
-        } else if (this.formData.subscriber_type === 'others') {
+        if (error?.channels && this.formData.subscriber_type === 'others') {
           const targetChannel = this.formData.channels.find(
             item =>
               item.is_enabled &&
@@ -637,16 +622,6 @@ class QuickCreateSubscription extends tsc<IProps> {
       });
   }
 
-  /** 取消按钮文本设置为永久 */
-  handleDatePickerOpen(state: boolean) {
-    if (state) {
-      // @ts-expect-error
-      const ele = this.$refs.effectiveEndRef.$el.querySelector('.bk-picker-confirm a:nth-child(2)');
-      ele.innerText = this.$t('永久');
-      ele.setAttribute('class', 'confirm');
-    }
-  }
-
   @Watch('dataRange', { immediate: true })
   watchDataRange() {
     this.handleDataRangeExchange();
@@ -711,31 +686,32 @@ class QuickCreateSubscription extends tsc<IProps> {
       <div class='create-subscription-form-container'>
         <div class='card-container'>
           <div class='title'>{this.$t('订阅内容')}</div>
-          <bk-form
+          <t-form required-mark-position='right'
             ref='refOfContentForm'
+            scroll-to-first-error='auto'
             {...{
               ...{
-                model: this.formData,
+                data: this.formData,
                 rules: this.formDataRules(),
               },
             }}
             label-width={200}
           >
             {this.mode === 'create' && (
-              <bk-form-item
+              <t-form-item required-mark={false}
                 class='text-content'
                 label={this.$t('订阅场景')}
               >
                 {Scenario[this.scenario]}
-              </bk-form-item>
+              </t-form-item>
             )}
             {this.mode === 'create' && (
-              <bk-form-item
+              <t-form-item required-mark={false}
                 class='text-content'
                 label={this.$t('索引集')}
               >
                 {this.indexSetName}
-              </bk-form-item>
+              </t-form-item>
             )}
 
             <div>
@@ -763,26 +739,27 @@ class QuickCreateSubscription extends tsc<IProps> {
               <div>
                 {this.mode === 'create' && (
                   <div>
-                    <bk-form-item
+                    <t-form-item
                       style='margin-top: 20px;'
                       label={this.$t('时间范围')}
-                      required
+                      required-mark
                     >
-                      <bk-select
+                      <t-select
+                        popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                         style='width: 465px;'
                         v-model={this.dataRange}
                         clearable={false}
                       >
                         {timeRangeOption.map(item => {
                           return (
-                            <bk-option
-                              id={item.id}
+                            <t-option
+                              value={item.id}
                               key={item.id}
-                              name={item.name}
+                              label={String(item.name ?? item.id ?? '')}
                             />
                           );
                         })}
-                      </bk-select>
+                      </t-select>
                       <div style='margin-top: 8px;width: 100%;'>
                         <TAlert
                           style='width: 465px;'
@@ -790,7 +767,7 @@ class QuickCreateSubscription extends tsc<IProps> {
                           theme={'warning'} data-v2-display='alert'
                         />
                       </div>
-                    </bk-form-item>
+                    </t-form-item>
                   </div>
                 )}
 
@@ -814,31 +791,37 @@ class QuickCreateSubscription extends tsc<IProps> {
                   </div>
                 </bk-form-item> */}
 
-                <bk-form-item
+                <t-form-item
                   style='margin-top: 20px;'
-                  error-display-type='normal'
                   label={this.$t('最大展示数量')}
-                  property='scenario_config__log_display_count'
-                  required
+                  name='scenario_config__log_display_count'
+                  required-mark
                 >
-                  <bk-input
-                    v-slots={{ append: () => <div class='group-text'>{this.$t('条')}</div> }}
+                  <t-input-adornment
+                    v-slots={{ append: () => (
+                        <span class='t-input-adornment__text'>
+                          <div class='group-text'>{this.$t('条')}</div>
+                        </span>
+                      ) }}
                     style='width: 160px;'
-                    v-model={this.formData.scenario_config.log_display_count}
-                    max={500}
-                    min={0}
-                    type='number'
-                    onChange={() => {
-                      this.formData.scenario_config__log_display_count =
-                        this.formData.scenario_config.log_display_count;
-                    }}
-                  ></bk-input>
-                </bk-form-item>
+                  >
+                    <t-input
+                      v-model={this.formData.scenario_config.log_display_count}
+                      type='number'
+                      onChange={() => {
+                        this.formData.scenario_config__log_display_count =
+                          this.formData.scenario_config.log_display_count;
+                      }}
+                      style={{ flex: 1, minWidth: 0 }}
+                      placeholder=''
+                    />
+                  </t-input-adornment>
+                </t-form-item>
 
-                <bk-form-item
+                <t-form-item
                   label={this.$t('展示同比')}
-                  property='scenario_config.year_on_year_hour'
-                  required
+                  name='scenario_config.year_on_year_hour'
+                  required-mark
                 >
                   <div style='display: flex; align-items: center;'>
                     <TSwitch
@@ -848,7 +831,8 @@ class QuickCreateSubscription extends tsc<IProps> {
                         this.formData.scenario_config.year_on_year_hour = this.isShowYOY ? 1 : 0;
                       }}
                     />
-                    <bk-select
+                    <t-select
+                      popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                       style='width: 120px;margin-left: 24px;'
                       v-model={this.formData.scenario_config.year_on_year_hour}
                       clearable={false}
@@ -856,22 +840,22 @@ class QuickCreateSubscription extends tsc<IProps> {
                     >
                       {YOYList.map(item => {
                         return (
-                          <bk-option
-                            id={item.id}
+                          <t-option
+                            value={item.id}
                             key={item.id}
                             v-show={this.isShowYOY && item.id !== 0}
-                            name={item.name}
+                            label={String(item.name ?? item.id ?? '')}
                           />
                         );
                       })}
-                    </bk-select>
+                    </t-select>
                   </div>
-                </bk-form-item>
+                </t-form-item>
 
-                <bk-form-item
+                <t-form-item
                   label={this.$t('生成附件')}
-                  property='scenario_config.generate_attachment'
-                  required
+                  name='scenario_config.generate_attachment'
+                  required-mark
                 >
                   <TRadioGroup
                     v-model={this.isGenerateAttach}
@@ -882,12 +866,12 @@ class QuickCreateSubscription extends tsc<IProps> {
                     <TRadio value={1}>{this.$t('是')}</TRadio>
                     <TRadio value={0}>{this.$t('否')}</TRadio>
                   </TRadioGroup>
-                </bk-form-item>
+                </t-form-item>
 
-                <bk-form-item
+                <t-form-item
                   label={this.$t('只展示新类')}
-                  property='scenario_config.generate_attachment'
-                  required
+                  name='scenario_config.generate_attachment'
+                  required-mark
                 >
                   <TRadioGroup
                     v-model={this.isShowNewPattern}
@@ -898,32 +882,32 @@ class QuickCreateSubscription extends tsc<IProps> {
                     <TRadio value={1}>{this.$t('是')}</TRadio>
                     <TRadio value={0}>{this.$t('否')}</TRadio>
                   </TRadioGroup>
-                </bk-form-item>
+                </t-form-item>
               </div>
             )}
-          </bk-form>
+          </t-form>
         </div>
 
         <div class='card-container'>
           <div class='title'>{this.$t('邮件配置')}</div>
-          <bk-form
+          <t-form required-mark-position='right'
             ref='refOfEmailSubscription'
+            scroll-to-first-error='auto'
             {...{
               ...{
-                model: this.formData,
+                data: this.formData,
                 rules: this.formDataRules(),
               },
             }}
             label-width={200}
           >
-            <bk-form-item
-              error-display-type='normal'
+            <t-form-item
               label={this.$t('邮件标题')}
-              property='content_config__title'
-              required
+              name='content_config__title'
+              required-mark
             >
               <div style='display: flex;'>
-                <bk-input
+                <t-input
                   style='width: 465px;'
                   v-model={this.formData.content_config.title}
                   placeholder={this.$t('请输入')}
@@ -932,53 +916,42 @@ class QuickCreateSubscription extends tsc<IProps> {
                   }}
                 />
 
-                <bk-popover
+                <TPopup
+                  attach='body'
+                  showArrow
+                  popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                   v-slots={{
                     content: () => (
                       <div>
-                        <bk-table
+                        <Table
+                          columns={[
+                            { colKey: 'name', title: this.$t('变量名'), width: 160 },
+                            { colKey: 'description', title: this.$t('变量说明'), width: 90 },
+                            { colKey: 'example', title: this.$t('示例'), width: 160 },
+                          ]}
                           data={this.variableTable.data}
+                          empty={() => []}
+                          rowKey='name'
+                          hover
                           stripe
-                        >
-                          <bk-table-column
-                            nativeCellSlot={true}
-                            width='160px'
-                            v-slots={{
-                              default: ({ row }: import("@/shared/types/table-row-scope").TableRowScope<typeof this.variableTable.data>) => {
-                                return (
-                                  <div style='display: flex; align-items: center;'>
-                                    <span style='width: calc(100% - 20px);'>{row.name}</span>
-                                    <i
-                                      style='font-size: 16px; margin-left: 5px; color: var(--bklog-brand-primary); cursor: pointer;'
-                                      class='bklog-icon bklog-copy-2'
-                                      onClick={() => {
-                                        this.handleCopy(row.name);
-                                      }}
-                                    />
-                                  </div>
-                                );
-                              },
-                            }}
-                            label={this.$t('变量名')}
-                            prop='variable'
-                          />
-                          <bk-table-column
-                            width='90px'
-                            label={this.$t('变量说明')}
-                            prop='description'
-                          />
-                          <bk-table-column
-                            width='160px'
-                            label={this.$t('示例')}
-                            prop='example'
-                          />
-                        </bk-table>
+                          v-slots={{
+                            name: ({ row }: { row: { name: string } }) => (
+                              <div style='display: flex; align-items: center;'>
+                                <span style='width: calc(100% - 20px);'>{row.name}</span>
+                                <i
+                                  style='font-size: 16px; margin-left: 5px; color: var(--bklog-brand-primary); cursor: pointer;'
+                                  class='bklog-icon bklog-copy-2'
+                                  onClick={() => this.handleCopy(row.name)}
+                                />
+                              </div>
+                            ),
+                          }}
+                        />
                       </div>
                     ),
                   }}
-                  width='420px'
-                  placement='bottom-start'
-                  theme='light'
+                  overlayInnerStyle={{ width: '420px' }}
+                  placement='bottom-left'
                   trigger='click'
                 >
                   <TButton
@@ -992,14 +965,14 @@ class QuickCreateSubscription extends tsc<IProps> {
                     />
                     {this.$t('变量列表')}
                   </TButton>
-                </bk-popover>
+                </TPopup>
               </div>
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item
+            <t-form-item
               label={this.$t('附带链接')}
-              property='content_config.is_link_enabled'
-              required
+              name='content_config.is_link_enabled'
+              required-mark
             >
               <TRadioGroup
                 v-model={this.isLinkEnabled}
@@ -1010,43 +983,43 @@ class QuickCreateSubscription extends tsc<IProps> {
                 <TRadio value={1}>{this.$t('是')}</TRadio>
                 <TRadio value={0}>{this.$t('否')}</TRadio>
               </TRadioGroup>
-            </bk-form-item>
-          </bk-form>
+            </t-form-item>
+          </t-form>
         </div>
 
         <div class='card-container'>
           <div class='title'>{this.$t('发送配置')}</div>
 
-          <bk-form
+          <t-form required-mark-position='right'
             ref='refOfSendingConfigurationForm'
+            scroll-to-first-error='auto'
             {...{
               ...{
-                model: this.formData,
+                data: this.formData,
                 rules: this.formDataRules(),
               },
             }}
             label-width={200}
           >
-            <bk-form-item
-              error-display-type='normal'
+            <t-form-item
               label={this.$t('订阅名称')}
-              property='name'
-              required
+              name='name'
+              required-mark
             >
-              <bk-input
+              <t-input
                 style='width: 465px;'
                 v-model={this.formData.name}
+                placeholder=''
               />
-            </bk-form-item>
+            </t-form-item>
 
             {/* 需要自定义校验规则 */}
-            <bk-form-item
+            <t-form-item
               id='subscriptor-item'
-              error-display-type='normal'
               label={this.$t('订阅人')}
-              property='channels'
+              name='channels'
               tabindex='1'
-              required
+              required-mark
             >
               {this.mode === 'create' && (
                 <div>
@@ -1108,43 +1081,50 @@ class QuickCreateSubscription extends tsc<IProps> {
                     </TCheckbox>
                   </div>
                   <div>
-                    <bk-popover
+                    <TPopup
+                      attach='body'
+                      showArrow
+                      popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                       content={this.$t('多个邮箱使用逗号隔开')}
                       placement='right'
-                      theme='light'
                       trigger='click'
                     >
                       <div data-is-show-error-msg={String(this.errorTips.email.isShow)}>
-                        <bk-input
-                          v-slots={{
-                            prepend: () => (
-                              <>
+                        <t-input-adornment
+                          v-slots={{ prepend: () => (
+                              <span class='t-input-adornment__text'>
                                 <div class='group-text'>{this.$t('邮件列表')}</div>
-                              </>
-                            ),
-                          }}
+                              </span>
+                            ) }}
                           ref='email-input'
                           class='bklog-subscription-channel-field'
-                          v-model={this.subscriberInput.email}
-                          disabled={!this.formData.channels[1].is_enabled}
-                        ></bk-input>
+                        >
+                          <t-input
+                            v-model={this.subscriberInput.email}
+                            disabled={!this.formData.channels[1].is_enabled}
+                            style={{ flex: 1, minWidth: 0 }}
+                            placeholder=''
+                          />
+                        </t-input-adornment>
                       </div>
-                    </bk-popover>
+                    </TPopup>
 
                     <div data-is-show-error-msg='false'>
-                      <bk-input
-                        v-slots={{
-                          prepend: () => (
-                            <>
+                      <t-input-adornment
+                        v-slots={{ prepend: () => (
+                            <span class='t-input-adornment__text'>
                               <div class='group-text'>{this.$t('提示文案')}</div>
-                            </>
-                          ),
-                        }}
+                            </span>
+                          ) }}
                         class='bklog-subscription-channel-field bklog-subscription-channel-note'
-                        v-model={this.formData.channels[1].send_text}
-                        disabled={!this.formData.channels[1].is_enabled}
-                        placeholder={this.$t('请遵守公司规范，切勿泄露敏感信息，后果自负！')}
-                      ></bk-input>
+                      >
+                        <t-input
+                          v-model={this.formData.channels[1].send_text}
+                          disabled={!this.formData.channels[1].is_enabled}
+                          placeholder={this.$t('请遵守公司规范，切勿泄露敏感信息，后果自负！')}
+                          style={{ flex: 1, minWidth: 0 }}
+                        />
+                      </t-input-adornment>
                     </div>
                   </div>
                   {this.errorTips.email.isShow && <div class='form-error-tip'>{this.errorTips.email.message}</div>}
@@ -1159,7 +1139,10 @@ class QuickCreateSubscription extends tsc<IProps> {
                   </div>
 
                   <div data-is-show-error-msg={String(this.errorTips.wxbot.isShow)}>
-                    <bk-popover
+                    <TPopup
+                      attach='body'
+                      showArrow
+                      popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
                       v-slots={{
                         content: () => (
                           <div>
@@ -1172,37 +1155,38 @@ class QuickCreateSubscription extends tsc<IProps> {
                           </div>
                         ),
                       }}
-                      placement='bottom-start'
-                      theme='light'
+                      placement='bottom-left'
                       trigger='click'
                     >
-                      <bk-input
-                        v-slots={{
-                          prepend: () => (
-                            <>
+                      <t-input-adornment
+                        v-slots={{ prepend: () => (
+                            <span class='t-input-adornment__text'>
                               <div class='group-text'>{this.$t('群ID')}</div>
-                            </>
-                          ),
-                        }}
+                            </span>
+                          ) }}
                         ref='wxbot-input'
                         style='width: 465px;'
-                        v-model={this.subscriberInput.wxbot}
-                        disabled={!this.formData.channels[2].is_enabled}
-                      ></bk-input>
-                    </bk-popover>
+                      >
+                        <t-input
+                          v-model={this.subscriberInput.wxbot}
+                          disabled={!this.formData.channels[2].is_enabled}
+                          style={{ flex: 1, minWidth: 0 }}
+                          placeholder=''
+                        />
+                      </t-input-adornment>
+                    </TPopup>
                   </div>
                   {this.errorTips.wxbot.isShow && <div class='form-error-tip'>{this.errorTips.wxbot.message}</div>}
                 </div>
               )}
-            </bk-form-item>
+            </t-form-item>
 
             {/* 需要自定义校验规则 */}
-            <bk-form-item
+            <t-form-item
               class='no-relative'
-              error-display-type='normal'
               label={this.$t('发送频率')}
-              property='frequency'
-              required
+              name='frequency'
+              required-mark
             >
               <TRadioGroup v-model={this.formData.frequency.type}>
                 <TRadio value={FrequencyType.hourly}>{this.$t('按小时')}</TRadio>
@@ -1213,17 +1197,14 @@ class QuickCreateSubscription extends tsc<IProps> {
               </TRadioGroup>
 
               {this.formData.frequency.type === FrequencyType.hourly && (
-                <bk-select
+                <t-select
                   v-slots={{
-                    extension: () => (
+                    panelBottomContent: () => (
                       <div style='padding: 10px 0;'>
-                        <bk-input
+                        <t-input
                           id='customHourInput'
-                          v-model={this.customHourInput}
-                          max={24}
-                          min={1}
+                          value={this.customHourInput}
                           placeholder={this.$t('输入自定义小时，按 Enter 确认')}
-                          precision={0}
                           size='small'
                           type='number'
                           onEnter={() => {
@@ -1248,38 +1229,34 @@ class QuickCreateSubscription extends tsc<IProps> {
                             }
                             this.frequency.hour = inputNumber;
                             this.customHourInput = '';
-                            // @ts-expect-error
-                            this.$refs.refOfFrequencyHour?.close?.();
+                            this.frequencyHourVisible = false;
                           }}
-                          // @ts-expect-error 只允许输入正整数
-                          oninput={() => {
-                            this.customHourInput = this.customHourInput.replace(/^(0+)|[^\d]+/g, '');
+                          // 只允许输入正整数
+                          onChange={(value: string | number | undefined, context?: { e?: Event }) => {
+                            const rawValue = (context?.e?.target as HTMLInputElement | null)?.value ?? String(value ?? '');
+                            this.customHourInput = rawValue.replace(/^(0+)|[^\d]+/g, '');
                           }}
                         />
                       </div>
                     ),
                   }}
-                  ref='refOfFrequencyHour'
                   style='width: 240px;'
                   v-model={this.frequency.hour}
                   clearable={false}
-                  onToggle={() => {
-                    // 强行将 input 的type设置为number（组件库不允许直接设置）将操作逻辑改成和监控一样。
-                    const targetEle = document.querySelector('#customHourInput input');
-                    console.log(targetEle);
-                    targetEle.attributes.type.value = 'number';
-                  }}
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
+                  popupVisible={this.frequencyHourVisible}
+                  onPopupVisibleChange={(visible: boolean) => { this.frequencyHourVisible = visible; }}
                 >
                   {hourOption.map(item => {
                     return (
-                      <bk-option
-                        id={item.id}
+                      <t-option
                         key={item.id}
-                        name={item.name}
+                        value={item.id}
+                        label={item.name}
                       />
                     );
                   })}
-                </bk-select>
+                </t-select>
               )}
 
               {[FrequencyType.monthly, FrequencyType.weekly, FrequencyType.dayly].includes(
@@ -1287,7 +1264,8 @@ class QuickCreateSubscription extends tsc<IProps> {
               ) && (
                 <div style='display: flex; align-items: center;'>
                   {this.formData.frequency.type === 3 && (
-                    <bk-select
+                    <t-select
+                      popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                       style='width: 160px; margin-right: 10px; height: 32px;'
                       v-model={this.frequency.week_list}
                       clearable={false}
@@ -1295,17 +1273,18 @@ class QuickCreateSubscription extends tsc<IProps> {
                     >
                       {weekList.map(item => {
                         return (
-                          <bk-option
-                            id={item.id}
+                          <t-option
+                            value={item.id}
                             key={item.id}
-                            name={item.name}
+                            label={String(item.name ?? item.id ?? '')}
                           />
                         );
                       })}
-                    </bk-select>
+                    </t-select>
                   )}
                   {this.formData.frequency.type === FrequencyType.monthly && (
-                    <bk-select
+                    <t-select
+                      popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                       style='width: 160px; margin-right: 10px; height: 32px;'
                       v-model={this.frequency.day_list}
                       clearable={false}
@@ -1313,21 +1292,21 @@ class QuickCreateSubscription extends tsc<IProps> {
                     >
                       {new Array(31).fill('').map((item, index) => {
                         return (
-                          <bk-option
-                            id={index + 1}
+                          <t-option
+                            value={index + 1}
                             key={`${index + 1}-${item}`}
-                            name={index + 1 + this.$t('号').toString()}
+                            label={String(index + 1 + this.$t('号').toString() ?? index + 1 ?? '')}
                           />
                         );
                       })}
-                    </bk-select>
+                    </t-select>
                   )}
-                  <bk-time-picker
+                  <TTimePicker
                     style='width: 130px;'
                     v-model={this.frequency.run_time}
+                    format='HH:mm:ss'
                     clearable={false}
                     placeholder={this.$t('选择时间范围')}
-                    transfer
                   />
                   {/* 该复选值不需要提交，后续在编辑的时候需要通过 INCLUDES_WEEKEND 和 weekList 去判断即可 */}
                   {this.formData.frequency.type === FrequencyType.dayly && (
@@ -1343,60 +1322,58 @@ class QuickCreateSubscription extends tsc<IProps> {
 
               {this.formData.frequency.type === FrequencyType.onlyOnce && (
                 <div>
-                  <bk-date-picker
+                  <TDatePicker
                     style='width: 168px;'
-                    v-model={this.frequency.only_once_run_time}
+                    value={this.frequency.only_once_run_time}
                     clearable={false}
-                    type='datetime'
+                    enableTimePicker
+                    format='YYYY-MM-DD HH:mm:ss'
+                    valueType='YYYY-MM-DD HH:mm:ss'
+                    onChange={value => (this.frequency.only_once_run_time = String(value ?? ''))}
                   />
                 </div>
               )}
-            </bk-form-item>
+            </t-form-item>
 
             {this.formData.frequency.type !== FrequencyType.onlyOnce && (
-              <bk-form-item
+              <t-form-item
                 class='no-relative'
-                desc={this.$t('有效期内，订阅任务将正常发送；超出有效期，则任务失效，停止发送。')}
-                error-display-type='normal'
+                help={this.$t('有效期内，订阅任务将正常发送；超出有效期，则任务失效，停止发送。')}
                 label={this.$t('任务有效期')}
-                property='timerange'
-                required
+                name='timerange'
+                required-mark
               >
-                {/* <bk-date-picker
-                  v-model={this.formData.timerange}
-                  type='datetimerange'
-                  format={'yyyy-MM-dd HH:mm:ss'}
-                  clearable={false}
-                  style='width: 465px;'
-                  onChange={this.handleTimeRangeChange}
-                ></bk-date-picker> */}
-                <bk-date-picker
+                <TDatePicker
                   style='width: 220px;'
-                  v-model={this.timerange.start}
+                  value={this.timerange.start}
                   clearable={false}
                   placeholder={`${this.$t('如')}: 2019-01-30 12:12:21`}
-                  type='datetime'
-                  onChange={() => {
+                  enableTimePicker
+                  format='YYYY-MM-DD HH:mm:ss'
+                  valueType='YYYY-MM-DD HH:mm:ss'
+                  onChange={value => {
+                    this.timerange.start = String(value ?? '');
                     this.handleTimeRangeChange([this.timerange.start, this.timerange.end]);
                   }}
                 />
                 <span style='padding: 0 10px;'>-</span>
-                <bk-date-picker
-                  ref='effectiveEndRef'
+                <TDatePicker
                   style='width: 220px;'
                   class='effective-end'
-                  v-model={this.timerange.end}
+                  value={this.timerange.end}
                   placeholder={this.$t('永久')}
-                  type='datetime'
+                  enableTimePicker
+                  format='YYYY-MM-DD HH:mm:ss'
+                  valueType='YYYY-MM-DD HH:mm:ss'
                   clearable
-                  onChange={() => {
+                  onChange={value => {
+                    this.timerange.end = String(value ?? '');
                     this.handleTimeRangeChange([this.timerange.start, this.timerange.end]);
                   }}
-                  onOpen-change={this.handleDatePickerOpen}
                 />
-              </bk-form-item>
+              </t-form-item>
             )}
-          </bk-form>
+          </t-form>
         </div>
       </div>
     );

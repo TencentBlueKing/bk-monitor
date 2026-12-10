@@ -70,25 +70,23 @@
           class="problems-drag"
           @mousedown="handleMouseDown"
         ></div>
-        <template>
-          <div
-            v-for="(item, index) of problemList"
-            :key="index"
-            class="problem"
-            @click="handelClickProblemBtn(item.lineNumber, item.column)"
-          >
-            <div :class="`bk-icon ${item.codiconClass}`"></div>
-            <div class="problem-text">
-              <span>{{ item.problemMessage }}</span>
-              <span
-                v-if="item.lineNumber && item.column"
-                class="problem-line"
-              >
-                [{{ item.lineNumber }}, {{ item.column }}]
-              </span>
-            </div>
+        <div
+          v-for="(item, index) of problemList"
+          :key="index"
+          class="problem"
+          @click="handelClickProblemBtn(item.lineNumber, item.column)"
+        >
+          <div :class="`bk-icon ${item.codiconClass}`"></div>
+          <div class="problem-text">
+            <span>{{ item.problemMessage }}</span>
+            <span
+              v-if="item.lineNumber && item.column"
+              class="problem-line"
+            >
+              [{{ item.lineNumber }}, {{ item.column }}]
+            </span>
           </div>
-        </template>
+        </div>
       </div>
     </div>
   </div>
@@ -112,12 +110,7 @@
   };
 
   export default {
-  emits: ["get-problem-state","getProblemState","editorDidMount","contextMenu","blur","blurText","configuration","position","selection","change","modelDecorations","modelLanguage","modelOptions","afterDispose","focus","focusText","layout","scroll","keydown","keyup","mouseDown","mouseLeave","mouseMove","mouseUp"],
-
-    model: {
-      prop: 'value',
-      event: 'change',
-    },
+  emits: ["get-problem-state","getProblemState","editorDidMount","contextMenu","blur","blurText","configuration","position","selection","update:value","change","modelDecorations","modelLanguage","modelOptions","afterDispose","focus","focusText","layout","scroll","keydown","keyup","mouseDown","mouseLeave","mouseMove","mouseUp"],
     props: {
       options: {
         type: Object,
@@ -305,6 +298,7 @@
         this.editor.onDidChangeModelContent(event => {
           const value = this.editor.getValue();
           if (this.value !== value) {
+            this.$emit('update:value', value);
             this.$emit('change', value, event);
           }
         });

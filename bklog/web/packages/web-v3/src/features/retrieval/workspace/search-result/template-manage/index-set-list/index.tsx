@@ -87,12 +87,12 @@ export default defineComponent({
             ))}
           </div>
         ) : (
-          <bk-exception
+          <log-illustrated-exception
             type='empty'
             ext-cls='empty-tip-main'
           >
             <span style='font-size:12px'>{t('暂无使用该模板的索引集')}</span>
-          </bk-exception>
+          </log-illustrated-exception>
         )}
       </div>
     );

@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 
@@ -46,7 +47,6 @@ import {
   preloadCreateStepByType,
 } from './preload';
 
-import { bkInfoBox as bkInfoBox } from '@/platform/compat/tdesign/info-box';
 
 import './index.scss';
 
@@ -383,7 +383,7 @@ export default defineComponent({
       }
 
       return new Promise<boolean>(resolve => {
-        bkInfoBox({
+        showConfirmation({
           title: t('是否保存本次操作？'),
           confirmLoading: true,
           confirmFn: () => {

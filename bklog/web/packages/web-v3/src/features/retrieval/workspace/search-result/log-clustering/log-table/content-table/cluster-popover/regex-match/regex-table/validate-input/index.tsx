@@ -165,13 +165,13 @@ export default defineComponent({
         return validator(localValue.value).then(() => localValue.value);
       },
       focus() {
-        (rootRef.value as HTMLElement).querySelector('input')?.focus();
+        rootRef.value?.querySelector('input')?.focus();
       },
     });
 
     return () => (
       <div
-        ref='rootRef'
+        ref={rootRef}
         class={{
           'bk-ediatable-input': true,
           'is-error': Boolean(errorMessage.value),
@@ -179,18 +179,21 @@ export default defineComponent({
           'is-password': isPassword.value,
         }}
       >
-        <bk-input
+        <t-input
           class='input-box'
           clearable={false}
           disabled={props.disabled}
           placeholder={props.placeholder}
-          type={props.type}
+          type={props.type === 'number' || props.type === 'password' ? props.type : 'text'}
           value={localValue.value}
-          onBlur={handleBlur}
-          onChange={handleChange}
+          onBlur={(_value: string | number, { e }: { e: FocusEvent }) => handleBlur(e)}
+          onChange={(value: string | number) => {
+            const text = String(value ?? '');
+            handleInput(text);
+            handleChange(text);
+          }}
           onFocus={handleFocus}
-          onInput={handleInput}
-          onKeydown={handleKeydown}
+          onEnter={(value: string | number, { e }: { e: KeyboardEvent }) => handleKeydown(String(value ?? ''), e)}
         />
         {!props.disabled && props.clearable && localValue.value && (
           <log-icon

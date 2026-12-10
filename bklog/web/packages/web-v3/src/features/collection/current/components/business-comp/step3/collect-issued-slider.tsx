@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { tableCell } from '@/shared/ui/table/table-state';
+import { Table as TTable, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 import LoadingIcon from '@/shared/ui/loading/status-icon';
@@ -685,23 +686,16 @@ export default defineComponent({
                 <span>{renderItem.collector_config_name}</span>
               </div>
               <div class={['container-table-main', renderItem.isShowTable ? 'show' : 'hidden']}>
-                <bk-table
+                <TTable
                   data={renderItem[containerNavActive.value] as IContainerConfigItem[]}
-                  size='small'
-                >
-                  <bk-table-column
-                    width={80}
-                    label='id'
-                    prop='container_collector_config_id'
-                  />
-                  <bk-table-column
-                    label={t('名称')}
-                    prop='name'
-                  />
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    label={t('状态')}
-                    v-slots={{
+                  class={'bklog-legacy-table'}
+                  rowKey={'id'}
+                  size={'small'}
+                  hover={true}
+                  columns={[
+                    { colKey: 'container_collector_config_id', title: 'id', width: 80 },
+                    { colKey: 'name', title: t('名称') },
+                    { colKey: 'column-3', title: t('状态'), cell: tableCell({
                       default: ({ row }: { row: IContainerConfigItem }) => (
                         <div class='container-status-cell'>
                           {row.status === 'running' ? (
@@ -712,16 +706,9 @@ export default defineComponent({
                           <span>{containerStatusNameMap.value[row.status]}</span>
                         </div>
                       ),
-                    }}
-                  />
-                  <bk-table-column
-                    label={t('详情')}
-                    prop='message'
-                  />
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    width={80}
-                    v-slots={{
+                    }) },
+                    { colKey: 'message', title: t('详情') },
+                    { colKey: 'column-5', title: '', width: 80, cell: tableCell({
                       default: ({ row }: { row: IContainerConfigItem }) =>
                         row.status === 'failed' ? (
                           <a
@@ -735,9 +722,9 @@ export default defineComponent({
                             {t('重试')}
                           </a>
                         ) : null,
-                    }}
-                  />
-                </bk-table>
+                    }) },
+                  ]}
+                />
               </div>
             </div>
           ))}
@@ -800,19 +787,22 @@ export default defineComponent({
     );
 
     return () => (
-      <bk-sideslider
-        width={960}
-        ext-cls='collect-issued-slider-main'
-        before-close={() => {
-          emit('change', false);
-        }}
+      <t-drawer
         v-slots={{
           header: renderHeader,
           content: renderContent,
         }}
-        is-show={props.isShow}
-        quick-close
-        transfer
+        size={typeof (960) === 'number' ? (960) + 'px' : (960)}
+        drawerClassName={['bklog-compat-drawer', 'collect-issued-slider-main'].filter(Boolean).join(' ')}
+        closeOnOverlayClick={true}
+        closeOnEscKeydown={true}
+        closeBtn={true}
+        footer={false}
+        attach={'body'}
+        visible={props.isShow}
+        onClose={() => (() => {
+          emit('change', false);
+        })()}
       />
     );
   },

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { ref, type Ref } from 'vue';
+import { h as nativeH, ref, type Ref } from 'vue';
 import type { CreateElement } from '@legacy-vue';
 
 import useLocale from '@/shared/composables/use-locale';
@@ -35,7 +35,7 @@ export interface SpaceSelectorOption<Id> {
   is_use?: boolean;
   space_full_code_name: string;
   space_type_name?: string;
-  tags: { id: keyof typeof SPACE_TYPE_MAP; name: string }[];
+  tags?: { id?: string; name?: string }[];
 }
 export interface SpaceSelectorOptions<Id> {
   spaceMultiple?: boolean;
@@ -59,18 +59,17 @@ export function useSpaceSelector<Id extends string | number>(
     }
   }
 
-  // 空间选择器下拉选择面板渲染
-  function virtualscrollSpaceList(item: SpaceSelectorOption<Id>, h: CreateElement) {
+  function renderSpaceOption(
+    item: SpaceSelectorOption<string | number>,
+    selected: boolean,
+    h: CreateElement,
+    onClick?: (event: Event) => void,
+  ) {
     return h(
       'div',
       {
-        class: `space-code-option ${spaceMultiple.value && visibleBkBiz.value.includes(item.bk_biz_id) ? 'is-selected' : ''}`,
-        on: {
-          click: (e: Event) => {
-            e.stopPropagation();
-            (options.onSelect ?? handleSelectSpaceChange)(item.bk_biz_id);
-          },
-        },
+        class: `space-code-option ${spaceMultiple.value && selected ? 'is-selected' : ''}`,
+        ...(onClick ? { on: { click: onClick } } : {}),
       },
       [
         h('div', { class: 'list-item-left' }, [
@@ -83,25 +82,47 @@ export function useSpaceSelector<Id extends string | number>(
         ]),
         h('div', { class: 'list-item-right' }, [
           item.space_type_name &&
-            item.tags.map(tag =>
+            item.tags?.map(tag =>
               h(
                 'span',
                 {
                   class: 'list-item-tag light-theme',
-                  style: {
-                    ...SPACE_TYPE_MAP[tag.id].light,
-                  },
+                  style: SPACE_TYPE_MAP[tag.id as keyof typeof SPACE_TYPE_MAP]?.light,
                 },
                 tag.name,
               ),
             ),
-          spaceMultiple.value &&
+          onClick && spaceMultiple.value &&
             h('span', {
-              class: visibleBkBiz.value.includes(item.bk_biz_id) && 'bk-icon icon-check-1',
+              class: selected && 'bk-icon icon-check-1',
             }),
         ]),
       ],
     );
+  }
+
+  // 旧选项仍由调用方处理点击；原生 Select 由自身统一处理鼠标和键盘选择。
+  function virtualscrollSpaceList(item: SpaceSelectorOption<Id>, h: CreateElement) {
+    return renderSpaceOption(item, visibleBkBiz.value.includes(item.bk_biz_id), h, event => {
+      event.stopPropagation();
+      (options.onSelect ?? handleSelectSpaceChange)(item.bk_biz_id);
+    });
+  }
+
+  function nativeSpaceOptions(
+    list: SpaceSelectorOption<string | number>[],
+    selected: readonly (string | number)[] = visibleBkBiz.value,
+  ) {
+    // 空间列表将 ID 标准化成字符串，但已保存的选择仍可能是数字。
+    const selectedIds = new Map(selected.map(id => [String(id), id]));
+    return list.map(item => {
+      const key = String(item.bk_biz_id);
+      return {
+        value: selectedIds.get(key) ?? item.bk_biz_id,
+        label: String(item.space_full_code_name ?? item.bk_biz_id ?? ''),
+        content: () => renderSpaceOption(item, selectedIds.has(key), nativeH as CreateElement),
+      };
+    });
   }
 
   return {
@@ -110,5 +131,6 @@ export function useSpaceSelector<Id extends string | number>(
     visibleBkBiz,
     handleSelectSpaceChange,
     virtualscrollSpaceList,
+    nativeSpaceOptions,
   };
 }

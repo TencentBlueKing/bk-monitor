@@ -482,7 +482,7 @@ export default defineComponent({
 
     return () => (
       <div>
-        <bk-dialog
+        <t-dialog
           v-slots={{
             footer: () => (
               <div class='bottom-operations'>
@@ -526,14 +526,14 @@ export default defineComponent({
               </div>
             ),
           }}
+          closeOnOverlayClick={false}
+          closeOnEscKeydown={true}
+          dialogClassName={'regex-match-dialog-main'}
           width={960}
-          mask-close={false}
-          render-directive='if'
-          ext-cls='regex-match-dialog-main'
-          value={isShowRuleDialog.value}
-          header-position='left'
-          onValueChange={handleDialogChangeShow}
-          title={t('正则匹配')}
+          attach={'body'}
+          visible={isShowRuleDialog.value}
+          header={t('正则匹配')}
+          onClose={() => { (handleDialogChangeShow)(false); }}
         >
           <div class='sample-box'>
             <div class='title'>{t('日志样例')}</div>
@@ -564,7 +564,7 @@ export default defineComponent({
               onOpenClusterConfig={() => emit('open-cluster-config')}
             />
           </div>
-        </bk-dialog>
+        </t-dialog>
         <OccupyInput
           ref={occupyRef}
           onCancel={handleCancelOccupy}

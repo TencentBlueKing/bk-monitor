@@ -1314,6 +1314,7 @@
   "来源采集项": "label_source_collection_item_7de088e21089",
   "未启动": "label_not_started_e6fc5eb8c3b8",
   "采集名 / 数据名": "label_collection_name_data_name_45d8b91dc46c",
+  "无法打开采集项：{0}": "tooltip_collection_item_unavailable",
   "日用量 / 总用量": "label_daily_usage_total_usage_df8217ca8894",
   "存储集群 / 过期时间": "label_storage_cluster_expiration_time_089222dc8074",
   "最近更新": "label_last_updated_b067526e73e5",

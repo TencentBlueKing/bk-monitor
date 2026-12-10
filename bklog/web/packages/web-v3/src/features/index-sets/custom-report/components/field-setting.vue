@@ -8,45 +8,43 @@
       </span>
     </div>
     <!-- 目标字段 -->
-    <bk-form-item
+    <t-form-item :required-mark="false"
       :label="$t('目标字段')"
-      :property="'target_fields'"
-      :desc="$t('用于标识日志文件来源及唯一性')"
+      :name="'target_fields'"
+      :help="$t('用于标识日志文件来源及唯一性')"
     >
-      <bk-select
-        v-model="targetFields"
+      <t-select
+        clearable
+        :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+        v-model:value="targetFields"
         style="width: 500px"
-        :collapse-tag="false"
-        :is-tag-width-limit="false"
-        display-tag
         multiple
-        searchable
+        filterable
       >
-        <bk-option
+        <t-option
           v-for="option in targetFieldSelectList"
-          :id="option.id"
+          :value="option.id"
           :key="option.id"
-          :name="option.name"
+          :label="String(option.name ?? option.id ?? '')"
         >
-        </bk-option>
-      </bk-select>
-    </bk-form-item>
+        </t-option>
+      </t-select>
+    </t-form-item>
     <!-- 排序字段 -->
-    <bk-form-item
+    <t-form-item :required-mark="false"
       :label="$t('排序字段')"
-      :property="'sort_fields'"
-      :desc="$t('用于控制日志排序的字段')"
+      :name="'sort_fields'"
+      :help="$t('用于控制日志排序的字段')"
     >
       <div class="collection-select sort-box">
         <vue-draggable
           v-model="sortFields"
+          :item-key="(item: string) => item"
           animation="150"
           handle=".icon-grag-fill"
         >
-          <transition-group>
+          <template #item="{ element: item, index }">
             <t-tag variant="light" data-v2-display="tag"
-              v-for="(item, index) in sortFields"
-              :key="item"
               :class="'tag-items'"
               closable
               @close="({e}) => handleCloseSortFiled(item, index)"
@@ -54,38 +52,37 @@
               <i class="bk-icon icon-grag-fill"></i>
               {{ item }}
             </t-tag>
-          </transition-group>
-        </vue-draggable>
-        <bk-select
-          :ext-cls="`add-sort-btn ${!sortFields.length && 'not-sort'}`"
-          :popover-min-width="240"
-          searchable
-          style="width: 500px"
-          @selected="handleAddSortFields"
-        >
-          <template #trigger>
-            <t-button
-              class="king-button"
-              
-            ><template #icon><span :class="`bk-icon icon-${'plus'}`"></span></template></t-button>
           </template>
-          <bk-option
+        </vue-draggable>
+        <t-select
+          :class="`add-sort-btn ${!sortFields.length && 'not-sort'}`"
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '240px' } }"
+          :clearable="false"
+          filterable
+          style="width: 500px"
+          @change="handleAddSortFields"
+        >
+          <template #valueDisplay>
+            <t-button class="king-button">
+              <template #icon><span :class="`bk-icon icon-${'plus'}`"></span></template>
+            </t-button>
+          </template>
+          <t-option
             v-for="option in targetFieldSelectList"
-            :id="option.id"
+            :value="option.id"
             :key="option.id"
             :disabled="getSortDisabledState(option.id)"
-            :name="option.name"
-          >
-          </bk-option>
-        </bk-select>
+            :label="option.name"
+          />
+        </t-select>
       </div>
-    </bk-form-item>
+    </t-form-item>
   </div>
 </template>
 <script setup lang="ts">import { ServicesInstance } from '@/platform/services';
 
   import { computed, ref, watch } from 'vue';
-  import VueDraggable from 'vuedraggable';
+  import VueDraggable from 'vuedraggable-vue3';
   
 
   const props = defineProps({
@@ -96,15 +93,15 @@
     },
   });
 
-  const emit = defineEmits(['input']);
+  const emit = defineEmits(['update:value']);
 
   const targetFields = computed({
     get: () => props.value.targetFields || [],
-    set: value => emit('input', { ...props.value, targetFields: value }),
+    set: value => emit('update:value', { ...props.value, targetFields: value }),
   });
   const sortFields = computed({
     get: () => props.value.sortFields || [],
-    set: value => emit('input', { ...props.value, sortFields: value }),
+    set: value => emit('update:value', { ...props.value, sortFields: value }),
   });
 
   // 获取字段设置数据列表

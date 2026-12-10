@@ -61,15 +61,17 @@
     </div> -->
 
     <div class="fl-sb">
-      <bk-dropdown-menu
-        ref="refOfSubscriptionDropdown"
-        align="right"
-        overlay-inner-class-name="bklog-dropdown-popup"
+      <TPopup
+        v-if="isCurrentIndexSetIdCreateSubscription"
+        v-model:visible="subscriptionMenuVisible"
+        attach="body"
+        placement="bottom-right"
+        overlay-class-name="bklog-dropdown-popup"
+        :popper-options="{ strategy: 'fixed' }"
         trigger="click"
       >
-        <template #dropdown-trigger>
+        <template #default>
           <i
-            v-if="isCurrentIndexSetIdCreateSubscription"
             v-log-tooltip.bottom-end="$t('已订阅当前页面')"
             class="bk-icon icon-email btn-subscription"
             :class="{
@@ -77,12 +79,12 @@
             }"
           />
         </template>
-        <template #dropdown-content>
+        <template #content>
           <ul class="bk-dropdown-list">
             <li>
               <a
                 href="javascript:;"
-                @click="isShowQuickCreateSubscriptionDrawer = true"
+                @click="openSubscriptionDrawer"
                 >{{ $t('新建订阅') }}</a
               >
             </li>
@@ -95,7 +97,7 @@
             </li>
           </ul>
         </template>
-      </bk-dropdown-menu>
+      </TPopup>
       <i
         v-if="!isCurrentIndexSetIdCreateSubscription"
         v-log-tooltip.bottom-end="$t('邮件订阅')"
@@ -110,19 +112,21 @@
       scenario="clustering"
     />
 
-    <bk-popover
-      ref="groupPopover"
-      width="400"
-      ext-cls="popover-content"
+    <TPopup
+      :visible="isShowPopoverInstance && clusterSwitch"
+      attach="body"
+      trigger="click"
+      placement="bottom-left"
+      show-arrow
+      overlay-class-name="finger-operate-popup"
+      :overlay-inner-style="{ width: '400px' }"
+      :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [16, 8] } }] }"
       :disabled="!clusterSwitch"
-      :on-show="handleShowMorePopover"
-      :tippy-options="tippyOptions"
-      placement="bottom-start"
+      @visible-change="handleGroupVisibleChange"
     >
       <div
         v-log-tooltip="$t('更多')"
         :class="{ 'operation-icon': true, 'disabled-icon': !clusterSwitch }"
-        @click="handleClickGroupPopover"
       >
         <span class="bk-icon icon-more"></span>
       </div>
@@ -136,19 +140,18 @@
                 class="notice bklog-icon bklog-help"
               ></i>
             </span>
-            <bk-select
-              v-model="dimension"
-              :scroll-height="140"
-              ext-popover-cls="selected-ext"
-              display-tag
+            <t-select
+              clearable
+              v-model:value="dimension"
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup selected-ext', overlayInnerStyle: { maxHeight: '140px', overflowY: 'auto' } }"
               multiple
-              searchable
+              filterable
             >
-              <bk-option
+              <t-option
                 v-for="option in dimensionList"
-                :id="option.id"
+                :value="option.id"
                 :key="option.id"
-                :name="option.name"
+                :label="String(option.name ?? option.id ?? '')"
               >
                 <t-checkbox
                   class="ext-box"
@@ -157,8 +160,8 @@
                 >
                   {{ option.name }}
                 </t-checkbox>
-              </bk-option>
-            </bk-select>
+              </t-option>
+            </t-select>
             <div class="group-alert">
               <i class="bk-icon icon-info"></i>
               <span>{{ $t('如需根据某些维度拆分聚类结果，可将字段设置为维度。') }}</span>
@@ -166,19 +169,18 @@
           </div>
           <div class="piece">
             <span class="title">{{ $t('分组') }}</span>
-            <bk-select
-              v-model="group"
-              :scroll-height="140"
-              ext-popover-cls="selected-ext"
-              display-tag
+            <t-select
+              clearable
+              v-model:value="group"
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup selected-ext', overlayInnerStyle: { maxHeight: '140px', overflowY: 'auto' } }"
               multiple
-              searchable
+              filterable
             >
-              <bk-option
+              <t-option
                 v-for="option in groupList"
-                :id="option.id"
+                :value="option.id"
                 :key="option.id"
-                :name="option.name"
+                :label="String(option.name ?? option.id ?? '')"
               >
                 <t-checkbox
                   class="ext-box"
@@ -187,8 +189,8 @@
                 >
                   {{ option.name }}
                 </t-checkbox>
-              </bk-option>
-            </bk-select>
+              </t-option>
+            </t-select>
           </div>
           <div class="piece">
             <span class="title">{{ $t('同比') }}</span>
@@ -198,22 +200,22 @@
 
               >
               </t-switch>
-              <bk-select
-                v-model="yearOnYearHour"
-                ext-cls="compared-select"
+              <t-select
+                v-model:value="yearOnYearHour"
+                class="compared-select"
                 :clearable="false"
                 :disabled="!yearSwitch"
-                ext-popover-cls="compared-select-option"
-                @toggle="toggleYearSelect"
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup compared-select-option' }"
+                @popup-visible-change="toggleYearSelect"
               >
-                <bk-option
+                <t-option
                   v-for="option in fingerOperateData.comparedList"
-                  :id="option.id"
+                  :value="option.id"
                   :key="option.id"
-                  :name="option.name"
+                  :label="String(option.name ?? option.id ?? '')"
                 >
-                </bk-option>
-                <template #extension>
+                </t-option>
+                <template #panelBottomContent>
                   <div class="compared-customize">
                     <div
                       v-if="fingerOperateData.isShowCustomize"
@@ -239,7 +241,7 @@
                     </div>
                   </div>
                 </template>
-              </bk-select>
+              </t-select>
             </div>
           </div>
           <div class="popover-button">
@@ -261,14 +263,15 @@
           </div>
         </div>
       </template>
-    </bk-popover>
+    </TPopup>
   </div>
 </template>
 
 <script>
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Popup as TPopup } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
   import { debounce } from 'throttle-debounce';
@@ -279,6 +282,7 @@ import { ServicesInstance } from '@/platform/services';
 
     components: {
       QuickCreateSubscription,
+      TPopup,
     },
     props: {
       fingerOperateData: {
@@ -315,16 +319,9 @@ import { ServicesInstance } from '@/platform/services';
         patternSize: 0,
         yearOnYearHour: 1,
         isNear24: false,
-        popoverInstance: null,
         isShowPopoverInstance: false,
         yearSwitch: false,
-        tippyOptions: {
-          theme: 'light',
-          trigger: 'manual',
-          hideOnClick: false,
-          offset: '16',
-          interactive: true,
-        },
+        subscriptionMenuVisible: false,
         isCurrentIndexSetIdCreateSubscription: false,
         isShowQuickCreateSubscriptionDrawer: false,
         /** 打开设置弹窗时的维度 */
@@ -346,6 +343,9 @@ import { ServicesInstance } from '@/platform/services';
       },
     },
     watch: {
+      clusterSwitch(active) {
+        if (!active) this.cancelPopover();
+      },
       group: {
         deep: true,
         handler(list) {
@@ -363,9 +363,6 @@ import { ServicesInstance } from '@/platform/services';
       if (!this.isClusterActive) return;
       this.handleShowMorePopover();
       this.checkReportIsExistedDebounce();
-    },
-    beforeUnmount() {
-      this.popoverInstance = null;
     },
     methods: {
       /**
@@ -408,9 +405,10 @@ import { ServicesInstance } from '@/platform/services';
       changeCustomizeState(val) {
         this.$emit('handle-finger-operate', 'fingerOperateData', { isShowCustomize: val });
       },
-      handleClickGroupPopover() {
-        !this.isShowPopoverInstance ? this.$refs.groupPopover.instance.show() : this.$refs.groupPopover.instance.hide();
-        this.isShowPopoverInstance = !this.isShowPopoverInstance;
+      handleGroupVisibleChange(visible, context) {
+        if (!visible && context?.trigger === 'document') return;
+        this.isShowPopoverInstance = visible;
+        if (visible) this.handleShowMorePopover();
       },
       async submitPopover() {
         // 设置过维度 进行二次确认弹窗判断
@@ -419,7 +417,8 @@ import { ServicesInstance } from '@/platform/services';
           const catchDimensionSortStr = this.catchDimension.sort().join(',');
           const isShowInfo = dimensionSortStr !== catchDimensionSortStr;
           if (isShowInfo) {
-            this.$bkInfo({
+            this.cancelPopover();
+            showConfirmation({
               type: 'warning',
               title: this.$t('修改维度字段会影响已有备注、告警配置，如无必要，请勿随意变动。请确定是否修改？'),
               confirmFn: async () => {
@@ -470,7 +469,6 @@ import { ServicesInstance } from '@/platform/services';
       },
       cancelPopover() {
         this.isShowPopoverInstance = false;
-        this.$refs.groupPopover.instance.hide();
       },
       toggleYearSelect(val) {
         !val && this.changeCustomizeState(true);
@@ -505,10 +503,15 @@ import { ServicesInstance } from '@/platform/services';
        * 空方法 checkReportIsExisted 的 debounce 版。
        */
       checkReportIsExistedDebounce() {},
+      openSubscriptionDrawer() {
+        this.subscriptionMenuVisible = false;
+        this.isShowQuickCreateSubscriptionDrawer = true;
+      },
       /**
        * 打开 我的订阅 全局弹窗
        */
       goToMySubscription() {
+        this.subscriptionMenuVisible = false;
         window.bus.$emit('showGlobalDialog');
       },
     },
@@ -587,7 +590,7 @@ import { ServicesInstance } from '@/platform/services';
     }
   }
 
-  .popover-content {
+  :global(.finger-operate-popup) {
     .group-popover {
       padding-top: 8px;
 

@@ -48,6 +48,18 @@ body .bk-dialog-wrapper {
   z-index: var(--bklog-el-z, var(--bklog-z-dialog)) !important;
 }
 
+// 结果预览等 tippy appendTo body；必须可点且能压过全屏 dialog wrapper（由 watcher 写入 --bklog-el-z）
+body [data-tippy-root] {
+  z-index: var(--bklog-el-z, var(--bklog-z-dropdown));
+}
+
+body [data-tippy-root]:has(.ip-selector-extend-action-popover),
+body [data-tippy-root]:has(.ip-selector-extend-flod-box-popover),
+body [data-tippy-root]:has(.tippy-box[data-theme~='bk-ip-selector-extend-action']) {
+  z-index: var(--bklog-el-z, var(--bklog-z-dropdown)) !important;
+  pointer-events: auto;
+}
+
 body .t-message__list,
 body .t-notification {
   z-index: var(--bklog-el-z, var(--bklog-z-message-current));

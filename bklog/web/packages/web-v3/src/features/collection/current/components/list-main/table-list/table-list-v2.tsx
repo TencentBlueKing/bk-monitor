@@ -25,6 +25,7 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton, Input as TInput, Drawer as TDrawer, Option as TOption, Select as TSelect } from 'tdesign-vue-next';
@@ -58,7 +59,7 @@ import useResizeObserver from '@/shared/composables/use-resize-observe';
 import AddIndexSet from '../../business-comp/step2/add-index-set';
 import CollectIssuedSlider from '../../business-comp/step3/collect-issued-slider';
 
-import { useCollectList } from '../../../hook/useCollectList';
+import { getCollectionNameOperation, useCollectList } from '../../../hook/useCollectList';
 import { useTableLocalSetting } from '../../../hook/use-table-local-setting';
 import TagMore, { type ITagMoreContentBounds, type ITagMoreTriggerSlotData } from '../../common-comp/tag-more';
 import type { IListItemData } from '../../../type';
@@ -1113,9 +1114,17 @@ export default defineComponent({
           colKey: 'name',
           fixed: 'left',
           width: 310,
-          ellipsis: true,
+          ellipsisTitle: true,
           cell: (h: unknown, { row }: { row: ITableRowData }) => {
             const logTypeIcon = LOG_TYPE_ICON_MAP[row.log_access_type || ''] || '';
+            const nameOperation = getCollectionNameOperation(row);
+            const name = row.name || '--';
+            const nameContent = (
+              <>
+                {row.storage_cluster_id === -1 && <span class='link-tag'>{t('未完成')}</span>}
+                {name}
+              </>
+            );
             return (
               <div class='collection-name-cell'>
                 {showSpaceSource && <span class={['space-source-bar', row.is_related_space ? 'related' : 'current']} />}
@@ -1125,18 +1134,25 @@ export default defineComponent({
                   </span>
                 )}
                 <span class='collection-name-content'>
-                  <span
-                    class='link collection-name-link'
-                    v-log-overflow-tips
-                    onClick={() => {
-                      const isBkDataOrEs = includesValue(['bkdata', 'es'], row.log_access_type);
-                      const type = isBkDataOrEs || row.storage_cluster_id !== -1 ? 'view' : 'edit';
-                      handleEditOperation(row, type);
-                    }}
-                  >
-                    {row.storage_cluster_id === -1 && <span class='link-tag'>{t('未完成')}</span>}
-                    {row.name || '--'}
-                  </span>
+                  {nameOperation ? (
+                    <button
+                      type='button'
+                      class='collection-name-link'
+                      v-log-overflow-tips
+                      onClick={() => handleEditOperation(row, nameOperation)}
+                    >
+                      {nameContent}
+                    </button>
+                  ) : (
+                    <span
+                      class='collection-name-link'
+                      role='link'
+                      aria-disabled='true'
+                      v-log-tooltip={{ content: t('无法打开采集项：{0}', [name]), delay: 300 }}
+                    >
+                      {nameContent}
+                    </span>
+                  )}
                   <span class='collection-data-name'>
                     {row.bk_data_id !== undefined && row.bk_data_id !== null && row.bk_data_id !== '' && (
                       <span
@@ -2159,7 +2175,7 @@ export default defineComponent({
 
       // 删除操作（getOperatorCanClick 已做前置校验，这里直接弹确认框）
       if (key === 'delete') {
-        window.mainComponent?.$bkInfo({
+        showConfirmation({
           type: 'warning',
           subTitle: t('当前采集项名称为{n}，确认要删除？', { n: row.collector_config_name || row.name }),
           confirmFn: () => {

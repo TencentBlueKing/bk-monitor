@@ -40,7 +40,7 @@ interface LogExportEvents {
   onChange: (data: any) => void;
 }
 
-@Component
+@Component({ emits: ['change'] })
 export default class LogExport extends tsc<LogExportProps, LogExportEvents> {
   @Ref('fileInput') readonly fileInputRef!: HTMLElement;
 

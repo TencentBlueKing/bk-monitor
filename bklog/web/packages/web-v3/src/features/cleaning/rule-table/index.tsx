@@ -24,13 +24,13 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
-import { defineComponent, ref, watch } from 'vue';
+import { Button as TButton, Popconfirm as TPopconfirm } from 'tdesign-vue-next';
+import { defineComponent, ref, watch, toRaw } from 'vue';
 
 import { copyMessage, base64Encode } from '@/shared/lib/util';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
-import VueDraggable from 'vuedraggable';
+import VueDraggable from 'vuedraggable-vue3';
 
 import AddRule from './add-rule/index';
 import Regexopover from './regex-popover/index';
@@ -43,7 +43,6 @@ export default defineComponent({
   name: 'RuleTable',
   components: {
     EmptyStatus,
-    VueDraggable,
     Regexopover,
     AddRule,
   },
@@ -68,10 +67,11 @@ export default defineComponent({
 
     let currentRowIndex = 0;
     let localRuleList: any[] = [];
+    const cloneRules = (rules: any[]) => rules.map(rule => structuredClone(toRaw(rule)));
 
     const initTableList = () => {
-      ruleList.value = structuredClone(props.ruleList);
-      localRuleList = structuredClone(props.ruleList);
+      ruleList.value = cloneRules(props.ruleList);
+      localRuleList = cloneRules(props.ruleList);
     };
 
     watch(
@@ -82,20 +82,9 @@ export default defineComponent({
       { immediate: true },
     );
 
-    const handleDragChange = (data: {
-      moved: {
-        oldIndex: number;
-        newIndex: number;
-        element: any;
-      };
-    }) => {
-      const tmpList = structuredClone(ruleList.value);
-      const { oldIndex, newIndex } = data.moved;
-      const oldItem = tmpList[oldIndex];
-      tmpList.splice(oldIndex, 1);
-      tmpList.splice(newIndex, 0, oldItem);
-      ruleList.value = tmpList;
-      localRuleList = structuredClone(ruleList.value);
+    const handleDragChange = (nextList: any[]) => {
+      ruleList.value = nextList;
+      localRuleList = cloneRules(nextList);
       emit('rule-list-change', ruleList.value);
     };
 
@@ -112,19 +101,19 @@ export default defineComponent({
 
     const handleAddRule = (item: any) => {
       ruleList.value.splice(currentRowIndex + 1, 0, item);
-      localRuleList = structuredClone(ruleList.value);
+      localRuleList = cloneRules(ruleList.value);
       emit('rule-list-change', ruleList.value);
     };
 
     const handleEditRule = (item: any) => {
       ruleList.value[currentRowIndex] = item;
-      localRuleList = structuredClone(ruleList.value);
+      localRuleList = cloneRules(ruleList.value);
       emit('rule-list-change', ruleList.value);
     };
 
     const handleClickRemoveRule = (index: number) => {
       ruleList.value.splice(index, 1);
-      localRuleList = structuredClone(ruleList.value);
+      localRuleList = cloneRules(ruleList.value);
       emit('rule-list-change', ruleList.value);
     };
 
@@ -173,21 +162,20 @@ export default defineComponent({
 
         {ruleList.value.length > 0 ? (
           <div>
-            <vue-draggable
-              disabled={props.readonly}
+            <VueDraggable
               {...{
                 animation: 150,
+                disabled: props.readonly,
                 tag: 'ul',
                 handle: '.bklog-drag-dots',
                 'ghost-class': 'sortable-ghost-class',
+                'onUpdate:modelValue': handleDragChange,
               }}
-              value={ruleList.value}
-              onChange={handleDragChange}
-            >
-              <transition-group>
-                {ruleList.value.map((item, index) => (
+              itemKey='__Index__'
+              modelValue={ruleList.value}
+              v-slots={{
+                item: ({ element: item, index }: { element: any; index: number }) => (
                   <li
-                    key={item.__Index__}
                     class={['table-row-content', { 'is-readonly': props.readonly }]}
                   >
                     <div class='index-column'>
@@ -230,12 +218,17 @@ export default defineComponent({
                             common
                           />
                         </TButton>
-                        <bk-popconfirm
-                          width={280}
-                          content={t('删除操作无法撤回，请谨慎操作！')}
+                        <TPopconfirm
+                          content={() => (
+                            <div class='bklog-popconfirm-copy'>
+                              <div class='bklog-popconfirm-title'>{t('确认删除该规则？')}</div>
+                              <div class='bklog-popconfirm-desc'>{t('删除操作无法撤回，请谨慎操作！')}</div>
+                            </div>
+                          )}
                           placement='bottom'
-                          title={t('确认删除该规则？')}
-                          trigger='click'
+                          theme='warning'
+                          confirmBtn={t('确定', {}, { locale: 'zh-cn' })}
+                          cancelBtn={t('取消', {}, { locale: 'zh-cn' })}
                           onConfirm={() => handleClickRemoveRule(index)}
                         >
                           <TButton  variant={(true) ? 'text' : ('base')}>
@@ -245,25 +238,25 @@ export default defineComponent({
                               common
                             />
                           </TButton>
-                        </bk-popconfirm>
+                        </TPopconfirm>
                       </div>
                     )}
                   </li>
-                ))}
-              </transition-group>
-            </vue-draggable>
+                ),
+              }}
+            />
           </div>
         ) : (
           <div class='no-cluster-rule'>
             {searchValue.value ? (
-              <bk-exception
+              <log-illustrated-exception
                 scene='part'
                 type='search-empty'
               >
                 <span style='font-size:12px;'>{t('搜索为空')}</span>
-              </bk-exception>
+              </log-illustrated-exception>
             ) : (
-              <bk-exception
+              <log-illustrated-exception
                 scene='part'
                 type='empty'
               >
@@ -277,7 +270,7 @@ export default defineComponent({
                 >
                   {t('立即新建')}
                 </TButton>
-              </bk-exception>
+              </log-illustrated-exception>
             )}
           </div>
         )}

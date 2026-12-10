@@ -23,41 +23,42 @@
           {{ $t('显示内置字段') }}
         </t-checkbox>
 
-        <bk-input
+        <t-input
           v-model="keyword"
           style="width: 220px"
           class="field-header-search"
           :placeholder="$t('请输入字段名/别名')"
-          right-icon="bk-icon icon-search"
           clearable
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
     </div>
     <div>
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="fieldsForm"
         :label-width="0"
-        :model="formData"
+        :data="formData"
       >
-        <bk-table
+        <t-table
           ref="fieldsTable"
-          class="field-table add-field-table"
           :data="changeTableList"
-          :empty-text="$t('暂无内容')"
           row-key="field_index"
-          size="small"
           :bordered="true"
           :expand-row-keys="expandRowKeys"
+          :class="['bklog-legacy-table', 'field-table add-field-table']"
+          :size="'small'"
+          :hover="true"
+          :columns="[
+            { colKey: 'column-1', title: tableTitle(renderHeaderFieldName, ''), width: '250' },
+            { colKey: 'column-2', title: tableTitle(renderHeaderDataType, ''), width: '160', align: 'center' },
+            { colKey: 'column-3', title: tableTitle(renderHeaderParticipleName, ''), width: '200', align: 'left' },
+          ]"
         >
-            <!-- 字段名 -->
-            <bk-table-column
-              native-cell-slot
-              :render-header="renderHeaderFieldName"
-              :resizable="true"
-              width="250"
-            >
-              <template #default="props">
+          <template #column-1="props">
                 <div
                   v-if="!props.row.is_edit"
                   v-log-overflow-tips
@@ -131,7 +132,7 @@
                     </template>
                   </div>
                 </div>
-                <bk-form-item
+                <t-form-item :required-mark="false"
                   v-else
                   :class="{ 'is-required is-error': props.row.fieldErr }"
                 >
@@ -149,18 +150,9 @@
                     >
                     </i>
                   </template>
-                </bk-form-item>
+                </t-form-item>
               </template>
-            </bk-table-column>
-            <!-- 类型 -->
-            <bk-table-column
-              native-cell-slot
-              :render-header="renderHeaderDataType"
-              :resizable="true"
-              align="center"
-              width="160"
-            >
-              <template #default="props">
+          <template #column-2="props">
                 <div
                   v-if="!props.row.is_edit"
                   v-log-overflow-tips
@@ -168,29 +160,30 @@
                 >
                   <span v-log-tooltip.top="$t('字段类型不支持快速修改')">{{ props.row.field_type }}</span>
                 </div>
-                <bk-form-item
+                <t-form-item :required-mark="false"
                   v-else
                   :class="{ 'is-required is-error': props.row.typeErr }"
                 >
-                  <bk-select
-                    v-model="props.row.field_type"
+                  <t-select
+                    :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                    v-model:value="props.row.field_type"
                     :clearable="false"
                     :disabled="props.row.is_delete || isSetDisabled"
-                    @selected="
+                    @change="
                       value => {
-                        fieldTypeSelect(value, props.row, props.$index);
+                        fieldTypeSelect(value, props.row, props.rowIndex);
                       }
                     "
                   >
-                    <bk-option
+                    <t-option
                       v-for="option in globalsData.field_data_type"
-                      :id="option.id"
+                      :value="option.id"
                       :key="option.id"
                       :disabled="isTypeDisabled(props.row, option)"
-                      :name="option.name"
+                      :label="String(option.name ?? option.id ?? '')"
                     >
-                    </bk-option>
-                  </bk-select>
+                    </t-option>
+                  </t-select>
                   <template v-if="props.row.typeErr">
                     <i
                       v-log-tooltip.top="$t('必填项')"
@@ -198,18 +191,9 @@
                       class="bk-icon icon-exclamation-circle-shape tooltips-icon"
                     ></i>
                   </template>
-                </bk-form-item>
+                </t-form-item>
               </template>
-            </bk-table-column>
-            <!-- 分词符 -->
-            <bk-table-column
-              native-cell-slot
-              :render-header="renderHeaderParticipleName"
-              :resizable="true"
-              align="left"
-              width="200"
-            >
-              <template #default="props">
+          <template #column-3="props">
                 <!-- 预览模式-->
                 <template
                   v-if="(isPreviewMode && !props.row.is_edit) || (tableType === 'indexLog' && props.row.is_built_in)"
@@ -241,7 +225,7 @@
                   <div v-if="props.row.field_type === 'string'">
                     <BklogPopover
                       v-if="isTemplateBound"
-                      :ref="`templateBoundPopover-${props.$index}`"
+                      :ref="`templateBoundPopover-${props.rowIndex}`"
                       class="participle-template-bound-popover"
                       :options="templateBoundPopoverOptions"
                       trigger="hover"
@@ -251,7 +235,7 @@
                           <span>{{ $t('当前清洗配置处于模版绑定状态，无法修改采集配置。如需修改，请点击') }}</span>
                           <span
                             class="template-unbind-link"
-                            @click.stop="handleTemplateUnbind(props.$index)"
+                            @click.stop="handleTemplateUnbind(props.rowIndex)"
                           >
                             {{ $t('解除绑定') }}
                           </span>
@@ -281,26 +265,29 @@
                         <div class="participle-select-icon bk-icon icon-angle-down"></div>
                       </div>
                     </BklogPopover>
-                    <bk-popconfirm
+                    <t-popconfirm
                       v-else
                       class="participle-popconfirm"
-                      :is-show="isShowParticiple"
                       :icon="() => []"
                       :popup-props="{ overlayInnerClassName: 'index-participle-popconfirm' }"
-                      trigger="click"
-                      @confirm="handleConfirmParticiple(props.row, props.$index)"
+                      placement="top"
+                      theme="warning"
+                      :confirm-btn="$t('确定', {}, { locale: 'zh-cn' })"
+                      :cancel-btn="$t('取消', {}, { locale: 'zh-cn' })"
+                      @confirm="handleConfirmParticiple(props.row, props.rowIndex)"
                     >
                       <template #content>
                         <div>
                           <div>
-                            <bk-form
+                            <t-form
+                              required-mark-position="right"
                               class="participle-form"
                               :label-width="95"
-                              :model="formData"
+                              :data="formData"
                             >
-                              <bk-form-item
+                              <t-form-item :required-mark="false"
                                 :label="$t('分词')"
-                                :property="'source_name'"
+                                :name="'source_name'"
                               >
                                 <t-switch
                                   v-model:value="currentIsAnalyzed"
@@ -308,11 +295,11 @@
 
                                   @change="() => handelChangeAnalyzed()"
                                 ></t-switch>
-                              </bk-form-item>
-                              <bk-form-item
+                              </t-form-item>
+                              <t-form-item :required-mark="false"
                                 class="participle-mode-form-item"
                                 :label="$t('分词符')"
-                                :property="'participle'"
+                                :name="'participle'"
                               >
                                 <div class="bk-button-group" data-bklog-button-group="connected">
                                   <t-button
@@ -323,7 +310,7 @@
                                     :aria-pressed="currentParticipleState === option.id"
                                     :data-test-id="`fieldExtractionBox_button_filterMethod${option.id}`"
                                     :disabled="getCustomizeDisabled(props.row)"
-                                    @click="handleChangeParticipleState(option.id, props.$index)"
+                                    @click="handleChangeParticipleState(option.id, props.rowIndex)"
                                   >
                                     {{ option.name }}
                                   </t-button>
@@ -335,24 +322,24 @@
                                   :disabled="getCustomizeDisabled(props.row)"
                                 >
                                 </t-input>
-                              </bk-form-item>
-                              <bk-form-item
+                              </t-form-item>
+                              <t-form-item :required-mark="false"
                                 :label="$t('大小写敏感')"
-                                :property="'is_case_sensitive'"
+                                :name="'is_case_sensitive'"
                               >
                                 <t-switch
                                   v-model:value="currentIsCaseSensitive"
                                   :disabled="getCustomizeDisabled(props.row)"
 
                                 ></t-switch>
-                              </bk-form-item>
-                            </bk-form>
+                              </t-form-item>
+                            </t-form>
                           </div>
                         </div>
                       </template>
                       <div
                         class="participle-cell-wrap"
-                        @click="handlePopover(props.row, props.$index)"
+                        @click="handlePopover(props.row, props.rowIndex)"
                       >
                         <div
                           v-if="props.row.is_analyzed"
@@ -373,7 +360,7 @@
                         </div>
                         <div class="participle-select-icon bk-icon icon-angle-down"></div>
                       </div>
-                    </bk-popconfirm>
+                    </t-popconfirm>
                   </div>
                   <div v-else>
                     <t-input
@@ -385,19 +372,22 @@
                   </div>
                 </template>
               </template>
-            </bk-table-column>
-            <div
+          <div
               slot="empty"
               class="empty-text"
             >
               {{ $t('暂无数据') }}
             </div>
-        </bk-table>
-      </bk-form>
+          <template #empty>{{ $t('暂无内容') }}</template>
+        </t-table>
+      </t-form>
     </div>
   </div>
 </template>
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableTitle } from '@/shared/ui/table/table-state';
+
 import { mapState as mapPiniaState } from 'pinia';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
@@ -493,7 +483,6 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
         formData: {
           tableList: [],
         },
-        isShowParticiple: false,
         // timeCheckResult: false,
         checkLoading: false,
         retainOriginalText: true, // 保留原始日志
@@ -609,6 +598,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
       this.addObject();
     },
     methods: {
+    tableTitle,
       reset() {
         const arr = [];
         const copyFields = cloneReactiveData(this.fields); // option指向地址bug
@@ -695,7 +685,7 @@ import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
           const row = this.fields.find(item => item.field_name === fieldName);
           if (row?.field_type && row.field_type !== val) {
             const h = this.$createElement;
-            this.$bkInfo({
+            showConfirmation({
               // title: '修改',
               // subTitle: '修改类型后，会影响到之前采集的数据',
               subHeader: h(

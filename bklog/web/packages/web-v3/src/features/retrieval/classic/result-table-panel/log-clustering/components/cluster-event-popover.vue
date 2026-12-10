@@ -25,18 +25,19 @@
 -->
 
 <template>
-  <bk-popover
-    ref="eventPopover"
-    ext-cls="event-tippy"
-    :class="['retrieve-event-popover', { 'is-inline': !isCluster }]"
-    :on-hide="handlePopoverHide"
-    :on-show="handlePopoverShow"
+  <TPopup
+    :visible="popupVisible"
+    attach="body"
+    :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+    show-arrow
+    overlay-class-name="event-tippy"
+    @visible-change="handleVisibleChange"
     :placement="placement"
-    :tippy-options="tippyOptions"
     :trigger="trigger"
-    theme="light"
   >
-    <slot />
+    <span ref="eventAnchor" :class="['retrieve-event-popover', { 'is-inline': !isCluster }]" class="event-anchor">
+      <slot />
+    </span>
     <template #content>
       <div class="event-icons">
         <div
@@ -69,12 +70,15 @@
         </div>
       </div>
     </template>
-  </bk-popover>
+  </TPopup>
 </template>
 
 <script>
+  import { Popup as TPopup } from 'tdesign-vue-next';
+
   export default {
   emits: ["event-click","eventClick"],
+    components: { TPopup },
 
     props: {
       placement: {
@@ -98,6 +102,12 @@
         require: true,
       },
     },
+    data() {
+      return { popupVisible: false };
+    },
+    beforeUnmount() {
+      this.unregisterObserver();
+    },
     computed: {
       isHavePattern() {
         return this.context !== '';
@@ -107,34 +117,26 @@
       handleClick(id, isLink = false) {
         this.$emit('event-click', id, isLink);
       },
-      unregisterOberver() {
+      unregisterObserver() {
         if (this.intersectionObserver) {
-          this.intersectionObserver.unobserve(this.$el);
           this.intersectionObserver.disconnect();
           this.intersectionObserver = null;
         }
       },
       // 注册Intersection监听
       registerObserver() {
-        if (this.intersectionObserver) {
-          this.unregisterOberver();
-        }
+        this.unregisterObserver();
+        const anchor = this.$refs.eventAnchor;
+        if (!anchor) return;
         this.intersectionObserver = new IntersectionObserver(entries => {
-          entries.forEach(entry => {
-            if (this.intersectionObserver) {
-              if (entry.intersectionRatio <= 0) {
-                this.$refs.eventPopover.instance.hide();
-              }
-            }
-          });
+          if (entries.some(entry => !entry.isIntersecting)) this.handleVisibleChange(false);
         });
-        this.intersectionObserver.observe(this.$el);
+        this.intersectionObserver.observe(anchor);
       },
-      handlePopoverShow() {
-        setTimeout(this.registerObserver, 20);
-      },
-      handlePopoverHide() {
-        this.unregisterOberver();
+      handleVisibleChange(visible) {
+        this.popupVisible = visible;
+        if (visible) this.registerObserver();
+        else this.unregisterObserver();
       },
     },
   };
@@ -186,7 +188,7 @@
       }
     }
 
-    .tippy-tooltip {
+    > .t-popup__content {
       padding: 6px 2px;
     }
 
@@ -211,7 +213,8 @@
   }
 
   .retrieve-event-popover {
-    .bk-tooltip-ref {
+    &.event-anchor {
+      display: inline-block;
       cursor: pointer;
 
       &:hover {
@@ -226,14 +229,6 @@
 
     &.is-inline {
       display: inline;
-
-      .bk-tooltip-ref {
-        display: inline;
-      }
-
-      .tippy-tooltip {
-        padding-left: 0;
-      }
     }
   }
 </style>

@@ -127,13 +127,19 @@
 
 [data-tippy-root] .tippy-box[data-theme~='bk-select-dropdown'],
 [data-tippy-root] .tippy-box:has(.bklog-warning-wrapper),
-[data-tippy-root] .tippy-box:has(.fields-setting-container) {
+[data-tippy-root] .tippy-box:has(.fields-setting-container),
+.bklog-fields-setting-popup > .t-popup__content {
   overflow: hidden;
   color: var(--bk-text-body);
   background-color: var(--bklog-surface);
   border: var(--bklog-border-width) solid var(--bk-border-weak);
   border-radius: var(--bklog-standard-control-radius);
   box-shadow: var(--bklog-shadow-popup);
+}
+
+.bklog-fields-setting-popup > .t-popup__content {
+  overflow: visible;
+  padding: 0;
 }
 
 .retrieve-setting-container {

@@ -178,9 +178,9 @@ export default defineComponent({
                       
                       onChange={(value) => { if (typeof value === 'boolean') ((val: boolean) => (yearSwitch.value = val))(value); }}
                     />
-                    <bk-select
+                    <t-select
                       v-slots={{
-                        extension: () => (
+                        panelBottomContent: () => (
                           <div>
                             <div class='compared-customize'>
                               {props.fingerOperateData.isShowCustomize ? (
@@ -192,7 +192,7 @@ export default defineComponent({
                                 </div>
                               ) : (
                                 <div>
-                                  <bk-input
+                                  <t-input
                                     placeholder={t('输入自定义同比，按 Enter 确认')}
                                     onEnter={handleEnterCompared}
                                   />
@@ -210,22 +210,22 @@ export default defineComponent({
                           </div>
                         ),
                       }}
-                      ext-cls='compared-select'
+                      class='compared-select'
                       value={yearOnYearHour.value}
                       clearable={false}
                       disabled={!yearSwitch.value}
-                      ext-popover-cls='compared-select-option'
-                      onToggle={toggleYearSelect}
+                      popupProps={{ overlayClassName: 'bklog-native-select-popup compared-select-option' }}
+                      onPopupVisibleChange={toggleYearSelect}
                       onChange={(val: number) => (yearOnYearHour.value = val)}
                     >
                       {props.fingerOperateData.comparedList.map((option: { id: any; name: any; }) => (
-                        <bk-option
-                          id={option.id}
+                        <t-option
+                          value={option.id}
                           key={option.id}
-                          name={option.name}
+                          label={String(option.name ?? option.id ?? '')}
                         />
                       ))}
-                    </bk-select>
+                    </t-select>
                   </div>
                 </div>
                 <div class='popover-button'>

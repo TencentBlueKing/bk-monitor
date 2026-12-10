@@ -25,6 +25,8 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -34,6 +36,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import {
   MessagePlugin as TDesignMessage,
   Button as TButton,
+  DatePicker as TDatePicker,
   DateRangePicker as TDateRangePicker,
   type DateRangeValue,
 } from 'tdesign-vue-next';
@@ -46,7 +49,6 @@ import useLocale from '@/shared/composables/use-locale';
 
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 import ValidateUserSelector from '@/shared/ui/user-selector/index';
 
 import './restore-slider.scss';
@@ -109,11 +111,8 @@ export default defineComponent({
     };
 
     // 过期时间选择器配置
-    const expiredDatePicker = reactive({
-      disabledDate(time: Date) {
-        return time.getTime() < Date.now();
-      },
-    });
+    const disableExpiredDate = (time: string | number | Date) =>
+      (time instanceof Date ? time : new Date(time)).getTime() < Date.now();
 
     const bkBizId = computed(() => store.bkBizId); // 业务ID
     const globalsData = computed(() => useGlobalsStore().globalsData); // 全局数据
@@ -173,7 +172,7 @@ export default defineComponent({
 
     // 取消处理
     const handleCancel = () => {
-      InfoBox({
+      showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
         okText: t('离开'),
@@ -188,7 +187,7 @@ export default defineComponent({
       confirmLoading.value = true;
       try {
         // 验证表单
-        await validateForm.value?.validate();
+        await assertValidForm(validateForm.value);
 
         // 确定请求URL和参数
         let url = ServicesInstance.archive.createRestore;
@@ -237,14 +236,14 @@ export default defineComponent({
     // 渲染归档项选项
     const renderArchiveOptions = () => {
       return archiveList.value.map(option => (
-        <bk-option
-          id={option.archive_config_id}
+        <t-option
+          value={option.archive_config_id}
           key={option.archive_config_id}
           disabled={!option.permission[authorityMapComputed.value.MANAGE_COLLECTION_AUTH]}
-          name={option.instance_name}
+          label={String(option.instance_name ?? option.archive_config_id ?? '')}
         >
           {option.instance_name}
-        </bk-option>
+        </t-option>
       ));
     };
 
@@ -349,9 +348,9 @@ export default defineComponent({
     // 侧滑组件主渲染
     return () => (
       <div class='restore-slider-container'>
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (props.showSlider) ? (
               <>
                 <div
                   class='restore-slider-content'
@@ -367,40 +366,43 @@ export default defineComponent({
                     </div>
                   )}
                   {!sliderLoading.value && !initializationFailed.value && (
-                    <bk-form
+                    <t-form required-mark-position='right'
                       ref={validateForm}
                       class='king-form'
                       data-test-id='restore_div_addNewRestore'
-                      form-type='vertical'
+                      label-align='top'
                       label-width={150}
                       {...{
                         ...{
-                          model: formData,
+                          data: formData,
                           rules: basicRules,
                         },
                       }}
                     >
                       {/* 索引集名称 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('索引集名称')}
-                        property='index_set_name'
-                        required
+                        name='index_set_name'
+                        required-mark
                       >
-                        <bk-input
+                        <t-input
                           data-test-id='addNewRestore_input_indexSetName'
                           disabled={isEdit.value}
                           value={formData.index_set_name}
                           onChange={(val: string) => (formData.index_set_name = val)}
+                          placeholder=''
                         />
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 归档项 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('归档项')}
-                        property='archive_config_id'
-                        required
+                        name='archive_config_id'
+                        required-mark
                       >
-                        <bk-select
+                        <t-select
+                          clearable
+                          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                           data-test-id='addNewRestore_select_selectCollector'
                           disabled={isEdit.value}
                           value={formData.archive_config_id}
@@ -410,14 +412,14 @@ export default defineComponent({
                           }}
                         >
                           {renderArchiveOptions()}
-                        </bk-select>
-                      </bk-form-item>
+                        </t-select>
+                      </t-form-item>
 
                       {/* 时间范围 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('时间范围')}
-                        property='datePickerValue'
-                        required
+                        name='datePickerValue'
+                        required-mark
                       >
                         <TDateRangePicker
                           disabled={isEdit.value}
@@ -430,31 +432,33 @@ export default defineComponent({
                           value={formData.datePickerValue}
                           onChange={handleTimeChange}
                         />
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 过期时间 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('过期时间')}
-                        property='datePickerExpired'
-                        required
+                        name='datePickerExpired'
+                        required-mark
                       >
-                        <bk-date-picker
+                        <TDatePicker
                           data-test-id='addNewRestore_div_datePickerExpired'
-                          format='yyyy-MM-dd HH:mm'
-                          options={expiredDatePicker}
+                          format='YYYY-MM-DD HH:mm'
+                          valueType='YYYY-MM-DD HH:mm'
+                          clearable
+                          disableDate={disableExpiredDate}
                           value={formData.datePickerExpired}
-                          onChange={(val: string) => {
-                            formData.datePickerExpired = val;
-                            handleExpiredChange(val);
+                          onChange={value => {
+                            formData.datePickerExpired = String(value ?? '');
+                            handleExpiredChange(formData.datePickerExpired);
                           }}
                         />
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 结果通知人 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('结果通知人')}
-                        property='notice_user'
-                        required
+                        name='notice_user'
+                        required-mark
                       >
                         <ValidateUserSelector
                           customStyle='width: min(500px, 100%)'
@@ -463,10 +467,10 @@ export default defineComponent({
                           disabled={isEdit.value}
                           data-test-id='addNewRestore_input_notifiedUser'
                         />
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 提交/取消按钮 */}
-                      <bk-form-item style='margin-top: 30px'>
+                      <t-form-item required-mark={false} style='margin-top: 30px'>
                         <TButton
                           class='king-button mr10'
                           data-test-id='addNewRestore_button_submit'
@@ -483,21 +487,25 @@ export default defineComponent({
                         >
                           {t('取消')}
                         </TButton>
-                      </bk-form-item>
-                    </bk-form>
+                      </t-form-item>
+                    </t-form>
                   )}
                 </div>
               </>
-            ),
+            ) : null,
           }}
-          width='min(676px, 100vw)'
-          is-show={props.showSlider}
-          quick-close={true}
-          show-mask={true}
-          title={isEdit.value ? t('编辑回溯') : t('新建回溯')}
-          transfer
-          onAnimation-end={handleCancel}
-        ></bk-sideslider>
+          size={'min(676px, 100vw)'}
+          drawerClassName={'bklog-compat-drawer'}
+          closeOnOverlayClick={true}
+          showOverlay={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={props.showSlider}
+          header={isEdit.value ? t('编辑回溯') : t('新建回溯')}
+          onClose={() => { (handleCancel)(); }}
+        ></t-drawer>
       </div>
     );
   },

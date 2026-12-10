@@ -77,14 +77,14 @@
                   <span class="icon bklog-icon bklog-filled-right-arrow"></span>
                 </li>
               </ul>
-              <bk-exception
+              <log-illustrated-exception
                 v-else
                 style="justify-content: center; height: 260px"
                 scene="part"
                 type="500"
               >
                 搜索为空
-              </bk-exception>
+              </log-illustrated-exception>
           </div>
           <div class="sort-icon">
             <span class="icon bklog-icon bklog-double-arrow"></span>

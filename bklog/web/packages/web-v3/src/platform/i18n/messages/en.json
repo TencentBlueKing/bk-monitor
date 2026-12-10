@@ -1,4 +1,9 @@
 {
+  "batch_input_source_label": "Text to parse",
+  "batch_input_placeholder": "Separate values with commas, semicolons, pipes, or line breaks",
+  "batch_input_results_label": "Select parsed values",
+  "batch_input_empty": "Enter text and select Parse",
+  "batch_input_missing_text": "Enter the text you want to parse",
   "management_sidebar_pin": "Pin sidebar",
   "control_bk_lang_e1ca51862a91": "en-US",
   "control_bk_datepicker_selectdate_cd44b2713623": "Select Date",
@@ -1317,6 +1322,7 @@
   "label_source_collection_item_7de088e21089": "Source Collection Item",
   "label_not_started_e6fc5eb8c3b8": "Not Started",
   "label_collection_name_data_name_45d8b91dc46c": "Collection Name / Data Name",
+  "tooltip_collection_item_unavailable": "Cannot open collection item: {0}",
   "label_daily_usage_total_usage_df8217ca8894": "Daily Usage / Total Usage",
   "label_storage_cluster_expiration_time_089222dc8074": "Storage Cluster / Expiration Time",
   "label_last_updated_b067526e73e5": "Last Updated",

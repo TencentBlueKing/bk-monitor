@@ -140,23 +140,23 @@ export default defineComponent({
             class='filter-rule-item'
           >
             {filterRules.value.length && index > 0 && (
-              <bk-select
+              <t-select
                 class='icon-box'
                 clearable={false}
-                ext-popover-cls='filter-rule-operator-popup'
+                popupProps={{ overlayClassName: 'bklog-native-select-popup filter-rule-operator-popup' }}
                 value={item.logic_operator}
                 onChange={(value: string) => {
                   item.logic_operator = value;
                 }}
               >
                 {comparedList.map(option => (
-                  <bk-option
-                    id={option.id}
+                  <t-option
+                    value={option.id}
                     key={option.id}
-                    name={option.name}
+                    label={String(option.name ?? option.id ?? '')}
                   />
                 ))}
-              </bk-select>
+              </t-select>
             )}
             <config-rule
               ref={setConfigRulesRef(index)}

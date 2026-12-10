@@ -25,6 +25,7 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
@@ -72,7 +73,7 @@ export default defineComponent({
 
     const fieldListMainRef = ref(null);
     const popoverVisible = ref(false);
-    const formRef = ref<import('@/shared/types/legacy-form').LegacyFormInstance | null>(null);
+    const formRef = ref<import('tdesign-vue-next').FormInstanceFunctions | null>(null);
     const controlOperateRef = ref<{
       bindKeyEvent(): void;
       unbindKeyEvent(): void;
@@ -223,8 +224,7 @@ export default defineComponent({
     };
 
     const handelClickConfirm = () => {
-      formRef.value
-        .validate()
+      assertValidForm(formRef.value)
         .then(() => {
           localFormData.value = {
             op: formData.value.op,
@@ -291,7 +291,7 @@ export default defineComponent({
     };
 
     const handlePopoverShow = () => {
-      formRef.value?.clearError();
+      formRef.value?.clearValidate();
       controlOperateRef.value?.bindKeyEvent();
       isMatchListShown.value = true;
       initData();
@@ -411,7 +411,7 @@ export default defineComponent({
                         ),
                       )}
                       {(isFieldListEmpty.value || isSearchEmpty.value) && (
-                        <bk-exception
+                        <log-illustrated-exception
                           style='justify-content: center; height: 260px'
                           scene='part'
                           type={exceptionType.value}
@@ -420,19 +420,20 @@ export default defineComponent({
                     </div>
                   </div>
                   <div class='value-list'>
-                    <bk-form
+                    <t-form required-mark-position='right'
                       ref={formRef}
-                      form-type='vertical'
+                      label-align='top'
                       {...{
                         ...{
-                          model: formData.value,
+                          data: formData.value,
                           rules: formRules,
                         },
                       }}
                     >
-                      <bk-form-item label={t('条件')} property='op' required>
+                      <t-form-item label={t('条件')} name='op' required-mark>
                         <div class='setting-item'>
-                          <bk-select
+                          <t-select
+                            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                             style='width: 314px'
                             clearable={false}
                             value={formData.value.op}
@@ -441,12 +442,12 @@ export default defineComponent({
                             }}
                           >
                             {conditionList.map((option) => (
-                              <bk-option id={option.id} key={option.id} name={option.name} />
+                              <t-option value={option.id} key={option.id} label={String(option.name ?? option.id ?? '')} />
                             ))}
-                          </bk-select>
+                          </t-select>
                         </div>
-                      </bk-form-item>
-                      <bk-form-item label={t('检索值')} property='values' required>
+                      </t-form-item>
+                      <t-form-item label={t('检索值')} name='values' required-mark>
                         <div ref={contentInputWrapperRef} class='content-input-wraper'>
                           <bk-tag-input
                             clearable={false}
@@ -492,8 +493,8 @@ export default defineComponent({
                             </div>
                           )}
                         </div>
-                      </bk-form-item>
-                    </bk-form>
+                      </t-form-item>
+                    </t-form>
                   </div>
                 </div>
                 <control-operate

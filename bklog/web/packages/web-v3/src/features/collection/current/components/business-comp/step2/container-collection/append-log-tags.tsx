@@ -164,7 +164,7 @@ export default defineComponent({
               key={index}
               class='add-log-label'
             >
-              <bk-input
+              <t-input
                 class={{
                   'extra-error': (item.key === '' || (item.key !== '' && item.value === '')) && isExtraError.value,
                 }}
@@ -174,10 +174,10 @@ export default defineComponent({
                   // 失焦时重新校验
                   handleChangeSubmit();
                 }}
-                onInput={(val: string) => handleExtraLabelChange(index, 'key', val)}
+                onChange={(val: string) => handleExtraLabelChange(index, 'key', val)}
               />
               <span class='symbol'>=</span>
-              <bk-input
+              <t-input
                 class={{ 'extra-error': item.key !== '' && item.value === '' && isExtraError.value }}
                 placeholder={t('请输入Value')}
                 value={item.value}
@@ -185,7 +185,7 @@ export default defineComponent({
                   // 失焦时重新校验
                   handleChangeSubmit();
                 }}
-                onInput={(val: string) => handleExtraLabelChange(index, 'value', val)}
+                onChange={(val: string) => handleExtraLabelChange(index, 'value', val)}
               />
               <div class='ml9'>
                 <i

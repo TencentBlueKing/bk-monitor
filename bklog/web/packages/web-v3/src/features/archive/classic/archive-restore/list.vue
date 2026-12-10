@@ -39,105 +39,67 @@
         {{ $t('回溯') }}
       </t-button>
       <div class="restore-search fr">
-        <bk-input
+        <t-input
           v-model="params.keyword"
           :clearable="true"
-          :right-icon="'bk-icon icon-search'"
           data-test-id="restoreContainer_input_searchRestoreItem"
           @change="handleSearchChange"
           @enter="search"
+          placeholder=""
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
     </section>
     <section class="log-restore-table">
-      <bk-table
-        :loading="isTableLoading"
-        class="restore-table"
+      <management-list-loading :loading="isTableLoading">
+        <t-table
         :data="dataList"
-        :limit-list="pagination.limitList"
-        :pagination="pagination"
         data-test-id="restoreContainer_div_restoreTable"
-        @page-change="handlePageChange"
-        @page-limit-change="handleLimitChange"
+        :class="['bklog-legacy-table', 'restore-table']"
+        :row-key="'archive_restore_id'"
+        :hover="true"
+        :pagination="tablePagination(pagination, pagination.limitList)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'column-1', title: tableTitle($renderHeader, $t('索引集名称')), minWidth: '200' },
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('归档项')) },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('时间范围')), minWidth: '240' },
+          { colKey: 'column-4', title: tableTitle($renderHeader, $t('资源占用')), className: 'filter-column' },
+          { colKey: 'column-5', title: tableTitle($renderHeader, $t('过期时间')), minWidth: '120' },
+          { colKey: 'column-6', title: tableTitle($renderHeader, $t('回溯状态')) },
+          { colKey: 'column-7', title: tableTitle($renderHeader, $t('是否过期')) },
+          { colKey: 'column-8', title: tableTitle($renderHeader, $t('操作')), width: '180' },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
       >
-        <bk-table-column
-          native-cell-slot
-          :label="$t('索引集名称')"
-          :render-header="$renderHeader"
-          min-width="200"
-        >
-          <template #default="props">
+        <template #column-1="props">
             {{ props.row.index_set_name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('归档项')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-2="props">
             {{ props.row.instance_name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('时间范围')"
-          :render-header="$renderHeader"
-          min-width="240"
-        >
-          <template #default="props">
+        <template #column-3="props">
             {{ `${props.row.start_time} - ${props.row.end_time}` }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('资源占用')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-        >
-          <template #default="props">
+        <template #column-4="props">
             {{ getFileSize(props.row.total_store_size) }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('过期时间')"
-          :render-header="$renderHeader"
-          min-width="120"
-        >
-          <template #default="props">
+        <template #column-5="props">
             {{ props.row.expired_time }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('回溯状态')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-6="props">
             <div class="restore-status">
               <span :class="`status-icon is-${props.row.status}`"></span>
               <span class="status-text">{{ props.row.status_name }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('是否过期')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-7="props">
             {{ props.row.is_expired ? $t('是') : $t('否') }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="180"
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-8="props">
             <div class="restore-table-operate">
               <!-- 检索 -->
               <log-button
@@ -178,7 +140,6 @@
               </t-button>
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div>
             <empty-status
@@ -187,19 +148,24 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
     <!-- 新增/编辑回溯 -->
     <RestoreSlider
       v-if="isRenderSlider"
       :edit-restore="editRestore"
-      :show-slider.sync="showSlider"
+      v-model:show-slider="showSlider"
       @updated="handleUpdated"
     />
   </section>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -216,6 +182,7 @@ import { ServicesInstance } from '@/platform/services';
   export default {
     name: 'ArchiveRestore',
     components: {
+    ManagementListLoading,
       RestoreSlider,
       EmptyStatus,
     },
@@ -258,6 +225,9 @@ import { ServicesInstance } from '@/platform/services';
       this.stopStatusPolling();
     },
     methods: {
+    tableTitle,
+    tablePagination,
+    updateTablePage,
       search() {
         this.pagination.current = 1;
         this.stopStatusPolling();
@@ -460,7 +430,7 @@ import { ServicesInstance } from '@/platform/services';
         }
 
         if (operateType === 'delete') {
-          this.$bkInfo({
+          showConfirmation({
             type: 'warning',
             title: this.$t('确认删除该回溯？'),
             confirmFn: () => {

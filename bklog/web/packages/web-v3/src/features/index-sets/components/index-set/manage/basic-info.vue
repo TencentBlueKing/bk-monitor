@@ -45,7 +45,12 @@
           >
             {{ $t('编辑') }}
           </t-button>
-          <bk-popover placement="bottom-end">
+          <TPopup
+            attach="body"
+            placement="bottom-right"
+            show-arrow
+            :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+          >
             <t-button theme="default" class="history-record-button bklog-icon bklog-lishijilu" />
             <template #content>
               <div class="create-name-and-time">
@@ -65,7 +70,7 @@
                 </div>
               </div>
             </template>
-          </bk-popover>
+          </TPopup>
         </div>
       </div>
       <dl class="description-list">
@@ -125,67 +130,44 @@
           {{ $t('刷新') }}
         </TButton>
       </div>
-      <bk-table
-        :loading="tableLoading1"
+      <management-list-loading :loading="tableLoading1">
+        <t-table
         :data="pagedIndexesList"
         :max-height="526"
-        :pagination="indexesPagination"
-        auto-scroll-to-top
-        @page-change="handleIndexesPageChange"
-        @page-limit-change="handleIndexesLimitChange"
+        :class="['bklog-legacy-table']"
+        :row-key="'result_table_id'"
+        :hover="true"
+        :pagination="tablePagination(indexesPagination)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'result_table_id', title: $t('索引') },
+          { colKey: 'column-2', title: $t('状态') },
+          { colKey: 'column-3', title: $t('主分片') },
+          { colKey: 'column-4', title: $t('副本分片') },
+          { colKey: 'column-5', title: $t('文档计数') },
+          { colKey: 'column-6', title: $t('存储大小') },
+          { colKey: 'column-7', title: $t('操作'), width: '150' },
+        ]"
+        @page-change="next => updateTablePage(indexesPagination, next, handleIndexesPageChange, handleIndexesLimitChange)"
       >
-        <bk-table-column
-          :label="$t('索引')"
-          prop="result_table_id"
-        ></bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('状态')"
-        >
-          <template #default="{ row }">
+        <template #column-2="{ row }">
             <div :class="['status-text', row.stat.health]">
               {{ healthMap[row.stat.health] }}
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('主分片')"
-        >
-          <template #default="{ row }">
+        <template #column-3="{ row }">
             {{ row.stat.pri }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('副本分片')"
-        >
-          <template #default="{ row }">
+        <template #column-4="{ row }">
             {{ row.stat.rep }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('文档计数')"
-        >
-          <template #default="{ row }">
+        <template #column-5="{ row }">
             {{ row.stat['docs.count'] }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('存储大小')"
-        >
-          <template #default="{ row }">
+        <template #column-6="{ row }">
             {{ getFileSize(row.stat['store.size']) }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="150"
-          :label="$t('操作')"
-        >
-          <template #default="{ row }">
+        <template #column-7="{ row }">
             <t-button :variant="(true) ? 'text' : ('base')"
               :disabled="pagedIndexesList.length === 1"
               theme="primary"
@@ -195,7 +177,6 @@
               {{ $t('删除') }}
             </t-button>
           </template>
-        </bk-table-column>
         <template #empty>
           <div class="bklog-table-empty-region">
             <empty-status
@@ -205,7 +186,8 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
     <section class="partial-content">
       <div class="main-title">
@@ -215,50 +197,34 @@
           {{ $t('刷新') }}
         </TButton>
       </div>
-      <bk-table
-        :loading="tableLoading2"
-        class="king-table"
+      <management-list-loading :loading="tableLoading2">
+        <t-table
         :data="recordsData"
         :max-height="526"
-        :pagination="recordsPagination"
-        auto-scroll-to-top
-        @page-change="handleRecordsPageChange"
-        @page-limit-change="handleRecordsLimitChange"
+        :class="['bklog-legacy-table', 'king-table']"
+        :row-key="'id'"
+        :hover="true"
+        :pagination="tablePagination(recordsPagination)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'column-1', title: $t('操作日期'), width: '200' },
+          { colKey: 'content', title: $t('操作内容') },
+          { colKey: 'created_by', title: $t('操作人'), width: '160' },
+          { colKey: 'column-4', title: $t('操作结果'), width: '140' },
+        ]"
+        @page-change="next => updateTablePage(recordsPagination, next, handleRecordsPageChange, handleRecordsLimitChange)"
       >
-        <bk-table-column
-          native-cell-slot
-          width="200"
-          :label="$t('操作日期')"
-        >
-          <template #default="{ row }">
+        <template #column-1="{ row }">
             {{ row.created_at }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          :label="$t('操作内容')"
-          prop="content"
-        ></bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="160"
-          :label="$t('操作人')"
-          prop="created_by"
-        >
-          <template #default="{ row }">
+        <template #created_by="{ row }">
             <bk-user-display-name :user-id="row.created_by"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="140"
-          :label="$t('操作结果')"
-        >
-          <template #default="{ row }">
+        <template #column-4="{ row }">
             <div :class="['status-text', row.result && 'success-status']">
               {{ row.result ? $t('成功') : $t('失败') }}
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div class="bklog-table-empty-region">
             <empty-status
@@ -268,13 +234,18 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
   </div>
 </template>
 
 <script>
-import { Button as TButton } from 'tdesign-vue-next';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tablePagination, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
+import { Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import EmptyStatus from '@/shared/ui/empty-status/index';
 import { mapState as mapPiniaState } from 'pinia';
 
@@ -290,7 +261,8 @@ import { ServicesInstance } from '@/platform/services';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 
   export default {
-    components: { EmptyStatus, TButton },
+    components: {
+    ManagementListLoading, EmptyStatus, TButton, TPopup },
     props: {
       indexSetData: {
         type: Object,
@@ -370,6 +342,8 @@ import { ServicesInstance } from '@/platform/services';
       }
     },
     methods: {
+    tablePagination,
+    updateTablePage,
       deferFetchTables() {
         const fetchTables = () => {
           if (this._isDestroyed || this._isBeingDestroyed) {
@@ -473,7 +447,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       // 移除索引（采集项）
       removeIndex(row) {
-        this.$bkInfo({
+        showConfirmation({
           title: `${this.$t('确认删除索引')}【${row.result_table_id}】`,
           maskClose: true,
           confirmLoading: true,

@@ -74,474 +74,372 @@
     </div>
 
     <div class="preview-panel-left">
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="fieldsForm"
         :label-width="0"
-        :model="formData"
+        :data="formData"
       >
         <management-list-loading :loading="isExtracting" :row-height="isPreviewMode ? 43 : 51">
-          <bk-table
-            class="field-table"
-            :class="!isPreviewMode ? 'add-field-table' : ''"
+          <t-table
             :data="changeTableList"
-            :empty-text="$t('暂无内容')"
             row-key="field_index"
-            size="small"
-            col-border
+            :class="['bklog-legacy-table', 'field-table', !isPreviewMode ? 'add-field-table' : '']"
+            :size="'small'"
+            :hover="true"
+            :bordered="true"
+            :columns="[
+              { colKey: 'column-1', title: $t('来源'), width: '60', align: 'center' },
+              { colKey: 'column-2', title: tableTitle($renderHeader, $t('字段名')), minWidth: '140' },
+              { colKey: 'column-3', title: tableTitle($renderHeader, $t('类型')), minWidth: '100' },
+              { colKey: 'column-4', title: tableTitle(renderHeaderParticipleName, ''), minWidth: '200', align: 'left' },
+              ...((getOperatorDisabled && !isPreviewMode) ? [{ colKey: 'plugin_version', title: tableTitle($renderHeader, $t('操作')), width: '60', align: 'center' }] : []),
+            ]"
           >
-            <template>
-              <!-- <bk-table-column
-                v-if="!isPreviewMode && extractMethod === 'bk_log_delimiter'"
-                width="40"
-                :resizable="false"
-                align="center"
-                label=""
-              >
-                <template #default="props">
-                  <span>{{ props.row.field_index }}</span>
-                </template>
-              </bk-table-column> -->
-              <!-- 来源 -->
-              <bk-table-column
-                native-cell-slot
-                :label="$t('来源')"
-                align="center"
-                :resizable="false"
-                width="60"
-              >
-                <template #default="props">
-                  <div class="source-box">
-                    <span
-                      v-if="props.row.is_built_in"
-                      class="source-built"
-                      >{{ $t('内置') }}</span
-                    >
-                    <span
-                      v-else-if="props.row.is_add_in"
-                      class="source-add"
-                      >{{ $t('添加') }}</span
-                    >
-                    <span
-                      v-else
-                      class="source-debug"
-                      >{{ $t('调试') }}</span
-                    >
-                  </div>
-                </template>
-              </bk-table-column>
-              <!-- 字段名 -->
-              <bk-table-column
-                native-cell-slot
-                :label="$t('字段名')"
-                :render-header="$renderHeader"
-                :resizable="false"
-                min-width="140"
-              >
-                <template #default="props">
-                  <div
-                    v-if="isPreviewMode || props.row.is_objectKey"
-                    v-log-tooltip.top="props.row.field_name"
-                    class="overflow-tips-field-name"
+            <template #column-1="props">
+                <div class="source-box">
+                  <span
+                    v-if="props.row.is_built_in"
+                    class="source-built"
+                    >{{ $t('内置') }}</span
                   >
-                    <span
-                      v-if="props.row.is_objectKey"
-                      class="ext-btn bklog-icon bklog-subnode"
-                    ></span>
-                    <span>{{ props.row.field_name }}</span>
-                  </div>
-                  <bk-form-item
+                  <span
+                    v-else-if="props.row.is_add_in"
+                    class="source-add"
+                    >{{ $t('添加') }}</span
+                  >
+                  <span
                     v-else
-                    :class="{ 'is-required is-error': props.row.fieldErr, 'disable-background': props.row.is_built_in }"
-                    class="participle-form-item"
+                    class="source-debug"
+                    >{{ $t('调试') }}</span
                   >
-                    <span
-                      v-if="canExpandObjectField(props.row) && !props.row.expand"
-                      class="ext-btn rotate bklog-icon bklog-arrow-down-filled"
-                      @click="expandObject(props.row, true)"
-                    ></span>
-                    <span
-                      v-if="canExpandObjectField(props.row) && props.row.expand"
-                      class="ext-btn bklog-icon bklog-arrow-down-filled"
-                      @click="expandObject(props.row, false)"
-                    ></span>
-                    <!-- 如果为内置字段且有alias_name则优先展示alias_name -->
-                    <t-input
-                      v-if="props.row.is_built_in && props.row.alias_name"
-                      v-model.trim="props.row.alias_name"
-                      class="participle-field-name-input-pl5"
-                      :disabled="getFieldEditDisabled(props.row)"
-                      :status="props.row.fieldErr && !props.row.btnShow ? 'error' : 'default'"
-                      @blur="checkFieldNameItem(props.row)"
-                    >
-                      <template v-if="props.row.fieldErr && !props.row.btnShow" #suffixIcon>
-                        <i
-                          v-log-tooltip.top="props.row.fieldErr"
-                          :aria-label="props.row.fieldErr"
-                          class="bk-icon icon-exclamation-circle-shape field-name-error-icon"
-                        ></i>
-                      </template>
-                    </t-input>
-                    <t-input
-                      v-else
-                      v-model.trim="props.row.field_name"
-                      :class="props.row.alias_name || props.row.alias_name_show ? 'participle-field-name-input' : ''"
-                      class="participle-field-name-input-pl5"
-                      :disabled="getFieldEditDisabled(props.row)"
-                      :status="props.row.fieldErr && !props.row.btnShow ? 'error' : 'default'"
-                      @blur="checkFieldNameItem(props.row)"
-                    >
-                      <template v-if="props.row.fieldErr && !props.row.btnShow" #suffixIcon>
-                        <i
-                          v-log-tooltip.top="props.row.fieldErr"
-                          :aria-label="props.row.fieldErr"
-                          class="bk-icon icon-exclamation-circle-shape field-name-error-icon"
-                        ></i>
-                      </template>
-                    </t-input>
-                    <template v-if="(props.row.alias_name || props.row.alias_name_show) && !props.row.is_built_in">
-                      <div
-                        class="participle-icon"
-                        :class="getFieldEditDisabled(props.row) ? 'participle-icon-color' : ''"
-                      >
-                        <i
-                          style="color: var(--bklog-brand-primary); margin: 0 10px"
-                          class="bk-icon bklog-icon bklog-yingshe"
-                        ></i>
-                      </div>
-                      <t-input
-                        v-model.trim="props.row.alias_name"
-                        class="participle-alias-name-input"
-                        :disabled="getFieldEditDisabled(props.row)"
-                        @blur="checkAliasNameItem(props.row)"
-                      ></t-input>
-                    </template>
-                    <!-- 重命名按钮，在json格式下重复内置字段或非法字符触发 -->
-                    <!-- <template v-if="selectEtlConfig === 'bk_log_json' && props.row.btnShow && !props.row.alias_name"> -->
-                    <template
-                      v-if="
-                        selectEtlConfig === 'bk_log_json' &&
-                        props.row.fieldAliasErr &&
-                        !props.row.alias_name &&
-                        !props.row.alias_name_show
-                      "
-                    >
-                      <t-button
-                        v-log-tooltip.top="
-                          {
-                            width: props.row.width,
-                            content: props.row.fieldAliasErr,
-                          } || '点击定义字段名映射'
-                        "
-                        :theme="'danger'"
-                        class="tooltips-btn"
-                        @click="handlePopoverRename(props.row)"
-                      >
-                        {{ $t('字段映射') }}
-                      </t-button>
-                    </template>
-                  </bk-form-item>
-                </template>
-              </bk-table-column>
-
-              <!-- 字段说明 -->
-              <!-- <bk-table-column
-                :render-header="renderHeaderDescription"
-                :resizable="false"
-                min-width="100"
-              >
-                <template #default="props">
-                  <div
-                    v-if="isPreviewMode"
-                    class="overflow-tips"
-                    v-log-overflow-tips
+                </div>
+              </template>
+            <template #column-2="props">
+                <div
+                  v-if="isPreviewMode || props.row.is_objectKey"
+                  v-log-tooltip.top="props.row.field_name"
+                  class="overflow-tips-field-name"
+                >
+                  <span
+                    v-if="props.row.is_objectKey"
+                    class="ext-btn bklog-icon bklog-subnode"
+                  ></span>
+                  <span>{{ props.row.field_name }}</span>
+                </div>
+                <t-form-item :required-mark="false"
+                  v-else
+                  :class="{ 'is-required is-error': props.row.fieldErr, 'disable-background': props.row.is_built_in }"
+                  class="participle-form-item"
+                >
+                  <span
+                    v-if="canExpandObjectField(props.row) && !props.row.expand"
+                    class="ext-btn rotate bklog-icon bklog-arrow-down-filled"
+                    @click="expandObject(props.row, true)"
+                  ></span>
+                  <span
+                    v-if="canExpandObjectField(props.row) && props.row.expand"
+                    class="ext-btn bklog-icon bklog-arrow-down-filled"
+                    @click="expandObject(props.row, false)"
+                  ></span>
+                  <!-- 如果为内置字段且有alias_name则优先展示alias_name -->
+                  <t-input
+                    v-if="props.row.is_built_in && props.row.alias_name"
+                    v-model.trim="props.row.alias_name"
+                    class="participle-field-name-input-pl5"
+                    :disabled="getFieldEditDisabled(props.row)"
+                    :status="props.row.fieldErr && !props.row.btnShow ? 'error' : 'default'"
+                    @blur="checkFieldNameItem(props.row)"
                   >
-                    <span>{{ props.row.description }}</span>
-                  </div>
-                  <bk-input
-                    v-else
-                    v-model.trim="props.row.description"
-                    :disabled="props.row.is_delete || isSetDisabled"
-                  ></bk-input>
-                </template>
-              </bk-table-column> -->
-              <!-- 类型 -->
-              <bk-table-column
-                native-cell-slot
-                :label="$t('类型')"
-                :render-header="$renderHeader"
-                :resizable="false"
-                min-width="100"
-              >
-                <template #default="props">
-                  <div
-                    v-if="isPreviewMode"
-                    v-log-overflow-tips
-                    class="overflow-tips"
-                  >
-                    <span>{{ props.row.field_type }}</span>
-                  </div>
-                  <!-- <bk-form-item v-else
-                    :required="true"
-                    :rules="props.row.is_delete ? notCheck : rules.field_type"
-                    :property="'tableList.' + props.$index + '.field_type'">
-                    <bk-select
-                      :clearable="false"
-                      :disabled="props.row.is_delete"
-                      v-model="props.row.field_type"
-                      @selected="(value) => {
-                        fieldTypeSelect(value, props.row, props.$index)
-                      }">
-                      <bk-option v-for="option in globalsData.field_data_type"
-                        :key="option.id"
-                        :id="option.id"
-                        :name="option.name">
-                      </bk-option>
-                    </bk-select>
-                  </bk-form-item> -->
-                  <!-- 替代方案 -->
-                  <!-- <bk-form-item v-else
-                  :class="{ 'is-required is-error': props.row.typeErr }"
-                   :rules="props.row.is_delete ? notCheck : rules.field_type"
-                   :property="'tableList.' + props.$index + '.field_type'"> -->
-                  <bk-form-item
-                    v-else
-                    :class="{ 'is-required is-error': props.row.typeErr }"
-                  >
-                    <div class="field-type-control">
-                      <bk-select
-                        v-model="props.row.field_type"
-                        class="field-type-select"
-                        :clearable="false"
-                        :disabled="props.row.is_delete || isSetDisabled || props.row.is_built_in"
-                        :status="props.row.typeErr ? 'error' : 'default'"
-                        @selected="
-                          value => {
-                            fieldTypeSelect(value, props.row, props.$index);
-                          }
-                        "
-                      >
-                        <bk-option
-                          v-for="option in globalsData.field_data_type"
-                          :id="option.id"
-                          :key="option.id"
-                          :disabled="isTypeDisabled(props.row, option)"
-                          :name="option.name"
-                        >
-                        </bk-option>
-                      </bk-select>
+                    <template v-if="props.row.fieldErr && !props.row.btnShow" #suffixIcon>
                       <i
-                        v-if="props.row.typeErr"
-                        v-log-tooltip.top="$t('必填项')"
-                        :aria-label="$t('必填项')"
+                        v-log-tooltip.top="props.row.fieldErr"
+                        :aria-label="props.row.fieldErr"
                         class="bk-icon icon-exclamation-circle-shape field-name-error-icon"
                       ></i>
-                    </div>
-                  </bk-form-item>
-                </template>
-              </bk-table-column>
-              <!--<bk-table-column :label="聚合" align="center" :resizable="false" width="50">
-                <template slot-scope="props">
-                  <bk-popover v-if="props.row.is_time" :content="$t('时间字段默认设置可以聚合')">
-                    <bk-checkbox
-                      disabled
-                      v-model="props.row.is_dimension">
-                    </bk-checkbox>
-                  </bk-popover>
-                  <bk-checkbox v-else
-                    :disabled="isPreviewMode || props.row.is_delete || props.row.is_analyzed"
-                    v-model="props.row.is_dimension">
-                  </bk-checkbox>
-                </template>
-              </bk-table-column>-->
-              <!-- 字符串类型下才能设置分词， 分词和维度只能选其中一个，且分词和时间不能同时存在, 选定时间后就同时勾选维度-->
-              <!-- 分词 -->
-              <!-- <bk-table-column
-                :render-header="renderHeaderParticipleName"
-                :resizable="false"
-                :width="getParticipleWidth"
-                align="center"
-              >
-                <template #default="props">
-                  <bk-checkbox
-                    v-model="props.row.is_analyzed"
-                    :disabled="getCustomizeDisabled(props.row, 'analyzed')"
-                    @change="() => handelChangeAnalyzed(props.row.is_analyzed, props.$index)"
-                  >
-                  </bk-checkbox>
-                </template>
-              </bk-table-column> -->
-              <!-- 分词符 -->
-              <bk-table-column
-                native-cell-slot
-                :render-header="renderHeaderParticipleName"
-                :resizable="false"
-                align="left"
-                min-width="200"
-              >
-                <template #default="props">
-                  <!-- 预览模式-->
-                  <template v-if="isPreviewMode">
-                    <template v-if="props.row.is_analyzed">
-                      <div>
-                        {{ props.row.participleState === 'custom' ? props.row.tokenize_on_chars : '自然语言分词' }}；
-                        {{ $t('大小写敏感') }}: {{ props.row.is_case_sensitive ? '是' : '否' }}
-                      </div>
                     </template>
-                    <div v-else>{{ $t('不分词') }}</div>
+                  </t-input>
+                  <t-input
+                    v-else
+                    v-model.trim="props.row.field_name"
+                    :class="props.row.alias_name || props.row.alias_name_show ? 'participle-field-name-input' : ''"
+                    class="participle-field-name-input-pl5"
+                    :disabled="getFieldEditDisabled(props.row)"
+                    :status="props.row.fieldErr && !props.row.btnShow ? 'error' : 'default'"
+                    @blur="checkFieldNameItem(props.row)"
+                  >
+                    <template v-if="props.row.fieldErr && !props.row.btnShow" #suffixIcon>
+                      <i
+                        v-log-tooltip.top="props.row.fieldErr"
+                        :aria-label="props.row.fieldErr"
+                        class="bk-icon icon-exclamation-circle-shape field-name-error-icon"
+                      ></i>
+                    </template>
+                  </t-input>
+                  <template v-if="(props.row.alias_name || props.row.alias_name_show) && !props.row.is_built_in">
+                    <div
+                      class="participle-icon"
+                      :class="getFieldEditDisabled(props.row) ? 'participle-icon-color' : ''"
+                    >
+                      <i
+                        style="color: var(--bklog-brand-primary); margin: 0 10px"
+                        class="bk-icon bklog-icon bklog-yingshe"
+                      ></i>
+                    </div>
+                    <t-input
+                      v-model.trim="props.row.alias_name"
+                      class="participle-alias-name-input"
+                      :disabled="getFieldEditDisabled(props.row)"
+                      @blur="checkAliasNameItem(props.row)"
+                    ></t-input>
                   </template>
-                  <template v-else>
-                    <div v-if="props.row.field_type === 'string' && !props.row.is_built_in">
-                      <bk-popconfirm
-                        class="participle-popconfirm"
-                        :is-show="isShowParticiple"
-                        trigger="click"
-                        @confirm="handleConfirmParticiple(props.row, props.$index)"
+                  <!-- 重命名按钮，在json格式下重复内置字段或非法字符触发 -->
+                  <!-- <template v-if="selectEtlConfig === 'bk_log_json' && props.row.btnShow && !props.row.alias_name"> -->
+                  <template
+                    v-if="
+                      selectEtlConfig === 'bk_log_json' &&
+                      props.row.fieldAliasErr &&
+                      !props.row.alias_name &&
+                      !props.row.alias_name_show
+                    "
+                  >
+                    <t-button
+                      v-log-tooltip.top="
+                        {
+                          width: props.row.width,
+                          content: props.row.fieldAliasErr,
+                        } || '点击定义字段名映射'
+                      "
+                      :theme="'danger'"
+                      class="tooltips-btn"
+                      @click="handlePopoverRename(props.row)"
+                    >
+                      {{ $t('字段映射') }}
+                    </t-button>
+                  </template>
+                </t-form-item>
+              </template>
+            <template #column-3="props">
+                <div
+                  v-if="isPreviewMode"
+                  v-log-overflow-tips
+                  class="overflow-tips"
+                >
+                  <span>{{ props.row.field_type }}</span>
+                </div>
+                <!-- <bk-form-item v-else
+                  :required="true"
+                  :rules="props.row.is_delete ? notCheck : rules.field_type"
+                  :property="'tableList.' + props.rowIndex + '.field_type'">
+                  <bk-select
+                    :clearable="false"
+                    :disabled="props.row.is_delete"
+                    v-model="props.row.field_type"
+                    @selected="(value) => {
+                      fieldTypeSelect(value, props.row, props.rowIndex)
+                    }">
+                    <bk-option v-for="option in globalsData.field_data_type"
+                      :key="option.id"
+                      :id="option.id"
+                      :name="option.name">
+                    </bk-option>
+                  </bk-select>
+                </bk-form-item> -->
+                <!-- 替代方案 -->
+                <!-- <bk-form-item v-else
+                :class="{ 'is-required is-error': props.row.typeErr }"
+                 :rules="props.row.is_delete ? notCheck : rules.field_type"
+                 :property="'tableList.' + props.rowIndex + '.field_type'"> -->
+                <t-form-item :required-mark="false"
+                  v-else
+                  :class="{ 'is-required is-error': props.row.typeErr }"
+                >
+                  <div class="field-type-control">
+                    <t-select
+                      :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                      v-model:value="props.row.field_type"
+                      class="field-type-select"
+                      :clearable="false"
+                      :disabled="props.row.is_delete || isSetDisabled || props.row.is_built_in"
+                      :status="props.row.typeErr ? 'error' : 'default'"
+                      @change="
+                        value => {
+                          fieldTypeSelect(value, props.row, props.rowIndex);
+                        }
+                      "
+                    >
+                      <t-option
+                        v-for="option in globalsData.field_data_type"
+                        :value="option.id"
+                        :key="option.id"
+                        :disabled="isTypeDisabled(props.row, option)"
+                        :label="String(option.name ?? option.id ?? '')"
                       >
-                        <div slot="content">
-                          <div>
-                            <bk-form
-                              class="participle-form"
-                              :label-width="95"
-                              :model="formData"
+                      </t-option>
+                    </t-select>
+                    <i
+                      v-if="props.row.typeErr"
+                      v-log-tooltip.top="$t('必填项')"
+                      :aria-label="$t('必填项')"
+                      class="bk-icon icon-exclamation-circle-shape field-name-error-icon"
+                    ></i>
+                  </div>
+                </t-form-item>
+              </template>
+            <template #column-4="props">
+                <!-- 预览模式-->
+                <template v-if="isPreviewMode">
+                  <template v-if="props.row.is_analyzed">
+                    <div>
+                      {{ props.row.participleState === 'custom' ? props.row.tokenize_on_chars : '自然语言分词' }}；
+                      {{ $t('大小写敏感') }}: {{ props.row.is_case_sensitive ? '是' : '否' }}
+                    </div>
+                  </template>
+                  <div v-else>{{ $t('不分词') }}</div>
+                </template>
+                <template v-else>
+                  <div v-if="props.row.field_type === 'string' && !props.row.is_built_in">
+                    <t-popconfirm
+                      class="participle-popconfirm"
+                      :popup-props="{ zIndex: participleZIndex }"
+                      theme="warning"
+                      trigger="click"
+                      @confirm="handleConfirmParticiple(props.row, props.rowIndex)"
+                      @visible-change="handleParticipleVisibility"
+                    >
+                      <template #content>
+                        <div>
+                          <t-form
+                            required-mark-position="right"
+                            class="participle-form"
+                            :label-width="95"
+                            :data="formData"
+                          >
+                            <t-form-item :required-mark="false"
+                              :label="$t('分词')"
+                              :name="'source_name'"
                             >
-                              <bk-form-item
-                                :label="$t('分词')"
-                                :property="'source_name'"
-                              >
-                                <t-switch
-                                  v-model="currentIsAnalyzed"
-                                  :disabled="getCustomizeDisabled(props.row, 'analyzed')"
+                              <t-switch
+                                v-model="currentIsAnalyzed"
+                                :disabled="getCustomizeDisabled(props.row, 'analyzed')"
 
-                                  @change="() => handelChangeAnalyzed()"
-                                ></t-switch>
-                              </bk-form-item>
-                              <bk-form-item
-                                :label="$t('分词符')"
-                                :property="'participle'"
-                              >
-                                <div class="bk-button-group" data-bklog-button-group="connected">
-                                  <t-button
-                                    v-for="option in participleList"
-                                    :key="option.id"
-                                    class="participle-btn"
-                                    :aria-pressed="currentParticipleState === option.id"
-                                    :data-test-id="`fieldExtractionBox_button_filterMethod${option.id}`"
-                                    :disabled="getCustomizeDisabled(props.row)"
-                                    @click="handleChangeParticipleState(option.id, props.$index)"
-                                  >
-                                    {{ option.name }}
-                                  </t-button>
-                                </div>
-                                <t-input
-                                  v-if="currentParticipleState === 'custom'"
-                                  v-model="currentTokenizeOnChars"
-                                  style="margin-top: 10px"
+                                @change="() => handelChangeAnalyzed()"
+                              ></t-switch>
+                            </t-form-item>
+                            <t-form-item :required-mark="false"
+                              :label="$t('分词符')"
+                              :name="'participle'"
+                            >
+                              <div class="bk-button-group" data-bklog-button-group="connected">
+                                <t-button
+                                  v-for="option in participleList"
+                                  :key="option.id"
+                                  class="participle-btn"
+                                  :aria-pressed="currentParticipleState === option.id"
+                                  :data-test-id="`fieldExtractionBox_button_filterMethod${option.id}`"
                                   :disabled="getCustomizeDisabled(props.row)"
+                                  @click="handleChangeParticipleState(option.id, props.rowIndex)"
                                 >
-                                </t-input>
-                              </bk-form-item>
-                              <bk-form-item
-                                :label="$t('大小写敏感')"
-                                :property="'is_case_sensitive'"
+                                  {{ option.name }}
+                                </t-button>
+                              </div>
+                              <t-input
+                                v-if="currentParticipleState === 'custom'"
+                                v-model="currentTokenizeOnChars"
+                                style="margin-top: 10px"
+                                :disabled="getCustomizeDisabled(props.row)"
                               >
-                                <t-switch
-                                  v-model="currentIsCaseSensitive"
-                                  :disabled="getCustomizeDisabled(props.row)"
+                              </t-input>
+                            </t-form-item>
+                            <t-form-item :required-mark="false"
+                              :label="$t('大小写敏感')"
+                              :name="'is_case_sensitive'"
+                            >
+                              <t-switch
+                                v-model="currentIsCaseSensitive"
+                                :disabled="getCustomizeDisabled(props.row)"
 
-                                ></t-switch>
-                              </bk-form-item>
-                            </bk-form>
+                              ></t-switch>
+                            </t-form-item>
+                          </t-form>
+                        </div>
+                      </template>
+                      <div
+                        class="participle-cell-wrap"
+                        @click="handlePopover(props.row, props.rowIndex)"
+                      >
+                        <div
+                          v-if="props.row.is_analyzed"
+                          style="width: 85%"
+                        >
+                          <div
+                            v-log-tooltip="
+                              props.row.participleState === 'custom' ? props.row.tokenize_on_chars : '自然语言分词'
+                            "
+                            class="participle_content"
+                          >
+                            {{ props.row.participleState === 'custom' ? props.row.tokenize_on_chars : '自然语言分词' }}
+                          </div>
+                          <div style="margin-top: -10px">
+                            {{ $t('大小写敏感') }}: {{ props.row.is_case_sensitive ? '是' : '否' }}
                           </div>
                         </div>
                         <div
-                          class="participle-cell-wrap"
-                          @click="handlePopover(props.row, props.$index)"
+                          v-else
+                          style="width: 85%"
                         >
-                          <div
-                            v-if="props.row.is_analyzed"
-                            style="width: 85%"
-                          >
-                            <div
-                              v-log-tooltip="
-                                props.row.participleState === 'custom' ? props.row.tokenize_on_chars : '自然语言分词'
-                              "
-                              class="participle_content"
-                            >
-                              {{ props.row.participleState === 'custom' ? props.row.tokenize_on_chars : '自然语言分词' }}
-                            </div>
-                            <div style="margin-top: -10px">
-                              {{ $t('大小写敏感') }}: {{ props.row.is_case_sensitive ? '是' : '否' }}
-                            </div>
-                          </div>
-                          <div
-                            v-else
-                            style="width: 85%"
-                          >
-                            {{ $t('不分词') }}
-                          </div>
-                          <div class="participle-select-icon bk-icon icon-angle-down"></div>
+                          {{ $t('不分词') }}
                         </div>
-                      </bk-popconfirm>
-                    </div>
-                    <div v-else>
-                      <t-input
-                        class="participle-disabled-input"
-                        :placeholder="$t('无需设置')"
-                        disabled
-                      >
-                      </t-input>
-                    </div>
-                  </template>
+                        <div class="participle-select-icon bk-icon icon-angle-down"></div>
+                      </div>
+                    </t-popconfirm>
+                  </div>
+                  <div v-else>
+                    <t-input
+                      class="participle-disabled-input"
+                      :placeholder="$t('无需设置')"
+                      disabled
+                    >
+                    </t-input>
+                  </div>
                 </template>
-              </bk-table-column>
-              <!-- 操作 -->
-              <bk-table-column
-                native-cell-slot
-                v-if="getOperatorDisabled && !isPreviewMode"
-                width="60"
-                :label="$t('操作')"
-                :render-header="$renderHeader"
-                :resizable="false"
-                align="center"
-                prop="plugin_version"
-              >
-                <template #default="props">
-                  <span
-                    :style="`color:${isSetDisabled ? 'var(--bk-border-strong)' : 'var(--bklog-brand-primary)'};`"
-                    class="table-link"
-                    @click="isDisableOperate(props.row)"
-                  >
-                    <!-- {{ props.row.is_delete ? $t('复原') : $t('隐藏') }} -->
-                    <i
-                      v-if="props.row.is_delete"
-                      v-log-tooltip.top="$t('复原')"
-                      class="bk-icon bklog-icon bklog-eye"
-                    ></i>
-                    <i
-                      v-else
-                      v-log-tooltip.top="$t('隐藏')"
-                      class="bk-icon bklog-icon bklog-eye-slash"
-                    ></i>
-                  </span>
-
+              </template>
+            <template #plugin_version="props" v-if="(getOperatorDisabled && !isPreviewMode)">
+                <span
+                  :style="`color:${isSetDisabled ? 'var(--bk-border-strong)' : 'var(--bklog-brand-primary)'};`"
+                  class="table-link"
+                  @click="isDisableOperate(props.row)"
+                >
+                  <!-- {{ props.row.is_delete ? $t('复原') : $t('隐藏') }} -->
                   <i
-                    v-if="props.row.is_add_in"
-                    v-log-tooltip.top="$t('删除')"
-                    class="bk-icon bklog-icon bklog-log-delete"
-                    @click="deleteField(props.row)"
+                    v-if="props.row.is_delete"
+                    v-log-tooltip.top="$t('复原')"
+                    class="bk-icon bklog-icon bklog-eye"
                   ></i>
-                </template>
-              </bk-table-column>
-              <div
-                slot="empty"
-                class="empty-text"
-              >
-                {{ $t('请先选择字段提取模式') }}
-              </div>
-            </template>
-          </bk-table>
+                  <i
+                    v-else
+                    v-log-tooltip.top="$t('隐藏')"
+                    class="bk-icon bklog-icon bklog-eye-slash"
+                  ></i>
+                </span>
+
+                <i
+                  v-if="props.row.is_add_in"
+                  v-log-tooltip.top="$t('删除')"
+                  class="bk-icon bklog-icon bklog-log-delete"
+                  @click="deleteField(props.row)"
+                ></i>
+              </template>
+            <div
+              slot="empty"
+              class="empty-text"
+            >
+              {{ $t('请先选择字段提取模式') }}
+            </div>
+            <template #empty>{{ $t('暂无内容') }}</template>
+          </t-table>
         </management-list-loading>
-      </bk-form>
+      </t-form>
     </div>
 
     <div class="preview-panel-right" :class="{ 'is-editable': !isPreviewMode }">
@@ -575,21 +473,26 @@
       </template>
     </div>
 
-    <bk-dialog
-      v-model="isReset"
-      :title="$t('重置确认')"
-      theme="primary"
+    <t-dialog
+      v-model:visible="isReset"
+      attach="body"
+      :header="$t('重置确认')"
       @confirm="resetField"
     >
       {{ $t('重置将丢失当前的配置信息，重置为上一次保存的配置内容。确认请继续。') }}
-    </bk-dialog>
+    </t-dialog>
   </div>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableTitle } from '@/shared/ui/table/table-state';
+
 import { mapState as mapPiniaState } from 'pinia';
+import { Popconfirm as TPopconfirm } from 'tdesign-vue-next';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -601,7 +504,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
   emits: ["handle-table-data","handleTableData","reset","delete-visible","deleteVisible","handle-keep-log","handleKeepLog","handle-built-field","handleBuiltField","delete-field","deleteField"],
 
     name: 'FieldTable',
-    components: { ItemSkeleton, ManagementListLoading },
+    components: { ItemSkeleton, ManagementListLoading, TPopconfirm },
     props: {
       isEditJson: {
         type: Boolean,
@@ -663,7 +566,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         formData: {
           tableList: [],
         },
-        isShowParticiple: false,
+        participleZIndex: undefined,
         // timeCheckResult: false,
         checkLoading: false,
         retainOriginalText: true, // 保留原始日志
@@ -769,6 +672,10 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       this.$emit('handle-table-data', this.changeTableList);
     },
     methods: {
+    tableTitle,
+      handleParticipleVisibility(visible) {
+        if (visible) this.participleZIndex = allocateOverlayZIndex('DROPDOWN');
+      },
       reset() {
         const arr = [];
         const copyFields = structuredClone(this.fields); // option指向地址bug
@@ -812,6 +719,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         this.formData.tableList.splice(0, this.formData.tableList.length, ...arr);
       },
       resetField() {
+        this.isReset = false;
         this.$emit('reset');
       },
       // 当前字段类型是否禁用（公共实现见 @/common/util）
@@ -837,7 +745,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
           const row = this.fields.find(item => item.field_name === fieldName);
           if (row?.field_type && row.field_type !== val) {
             const h = this.$createElement;
-            this.$bkInfo({
+            showConfirmation({
               // title: '修改',
               // subTitle: '修改类型后，会影响到之前采集的数据',
               subHeader: h(

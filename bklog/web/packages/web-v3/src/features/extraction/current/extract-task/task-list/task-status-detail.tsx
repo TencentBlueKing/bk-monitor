@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { defineComponent, ref } from 'vue';
+import { Table, type PrimaryTableCol } from 'tdesign-vue-next';
+import { computed, defineComponent, ref } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 
@@ -40,6 +41,8 @@ export default defineComponent({
   },
   setup(props) {
     const { t } = useLocale();
+    const tableRows = computed(() => (props.statusData as Record<string, unknown>[])
+      .map((row, index) => ({ ...row, stepRowKey: `step-${index}` })));
 
     // 成功状态列表
     const successState = ref(['CREATED', 'RUNNING', 'FINISHED']);
@@ -53,7 +56,27 @@ export default defineComponent({
     };
 
     // 表头渲染函数
-    const renderHeader = (_: any, { column }: any) => <span>{column.label}</span>;
+    const renderHeader = (label: string) => () => <span>{label}</span>;
+    const columns = computed<PrimaryTableCol[]>(() => [
+      { colKey: 'name_display', title: renderHeader(t('步骤')) },
+      { colKey: 'start_time', title: renderHeader(t('开始时间')), width: 150 },
+      {
+        colKey: 'duration',
+        title: renderHeader(t('耗时(s)')),
+        width: 100,
+        cell: (_, { row }) => <span>{calculateDuration(row)}</span>,
+      },
+      {
+        colKey: 'state_display',
+        title: renderHeader(t('执行情况')),
+        cell: (_, { row }) => (
+          <div>
+            <span class={['bk-icon', successState.value.includes(row.state) ? 'icon-check-circle' : 'icon-close-circle']} />
+            <span>{row.state_display}</span>
+          </div>
+        ),
+      },
+    ]);
 
     return () =>
       props.statusData &&
@@ -65,55 +88,13 @@ export default defineComponent({
             <h2 class='text'>{t('任务状态')}</h2>
           </div>
 
-          {/* 表格 */}
-          <bk-table data={props.statusData}>
-            {/* 步骤列 */}
-            <bk-table-column
-              label={t('步骤')}
-              prop='name_display'
-              renderHeader={renderHeader}
-            />
-
-            {/* 开始时间列 */}
-            <bk-table-column
-              width='150'
-              label={t('开始时间')}
-              prop='start_time'
-              renderHeader={renderHeader}
-            />
-
-            {/* 耗时列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              width='100'
-              v-slots={{
-                default: ({ row }: any) => <span>{calculateDuration(row)}</span>,
-              }}
-              label={t('耗时(s)')}
-              renderHeader={renderHeader}
-            />
-
-            {/* 执行情况列 */}
-            <bk-table-column
-              nativeCellSlot={true}
-              v-slots={{
-                default: ({ row }: any) => (
-                  <div>
-                    <span
-                      class={[
-                        'bk-icon',
-                        successState.value.includes(row.state) ? 'icon-check-circle' : 'icon-close-circle',
-                      ]}
-                    />
-                    <span>{row.state_display}</span>
-                  </div>
-                ),
-              }}
-              label={t('执行情况')}
-              prop='state_display'
-              renderHeader={renderHeader}
-            />
-          </bk-table>
+          <Table
+            class='bklog-legacy-table'
+            columns={columns.value}
+            data={tableRows.value}
+            rowKey='stepRowKey'
+            hover
+          />
         </div>
       );
   },

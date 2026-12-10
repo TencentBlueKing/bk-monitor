@@ -25,15 +25,25 @@
  */
 
 
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
 
 import { Tag as TTag } from 'tdesign-vue-next';
+import { TabPanel, Tabs } from 'tdesign-vue-next';
 
 import { Checkbox as TCheckbox } from 'tdesign-vue-next';
 
-import { Button as TButton } from 'tdesign-vue-next';
+import {
+  Button as TButton,
+  Option as TOption,
+  OptionGroup as TOptionGroup,
+  Popup as TPopup,
+  Select as TSelect,
+} from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import type { IndexSetOption, IndexSetTag } from '@/app/state/retrieval-state.type';
 import type { Instance, Props } from 'tippy.js';
@@ -57,9 +67,10 @@ type ActiveType = 'favorite' | 'history';
 
 const MAX_UNION_INDEXSET_LIMIT = 20;
 
-@Component
+@Component({ emits: ['change', 'selected', 'update:basic-loading', 'collection'] })
 export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
   @Prop({ default: {} }) popoverOptions: unknown;
+  selectPopupZIndex?: number = undefined;
 
   /** 表示集合数据是否正在加载 */
   isCollectionLoading = false;
@@ -158,18 +169,9 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
     ],
   };
 
-  tippyOptions = {
-    trigger: 'click',
-    interactive: true,
-    theme: 'light',
-    placement: 'left-start',
-    arrow: true,
-  };
+  favoritePopoverVisible = false;
 
-  @Ref('selectIndexBox') private readonly selectIndexBoxRef!: HTMLElement;
   @Ref('tagBox') private readonly tagBoxRef!: HTMLElement;
-  @Ref('selectInput') private readonly selectInputRef!: any;
-  @Ref('favoritePopover') private readonly favoritePopoverRef!: any;
   @Ref('checkInputForm') private readonly checkInputFormRef!: any;
 
   get indexSetList() {
@@ -428,11 +430,8 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
 
     if (isCtrlO || isCmdO) {
       event.preventDefault();
-      if (this.isShowSelectPopover) {
-        this.selectInputRef.close();
-      } else {
-        this.selectInputRef.show();
-      }
+      if (this.isShowSelectPopover) this.handleCloseSelectPopover();
+      else this.toggleSelect(true);
     }
   }
 
@@ -478,9 +477,12 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
   }
 
   toggleSelect(val: boolean) {
+    if (this.isShowSelectPopover === val) return;
     // 当前是否展示下拉列表
     this.isShowSelectPopover = val;
+    if (!val) this.favoritePopoverVisible = false;
     if (val) {
+      this.selectPopupZIndex = allocateOverlayZIndex('DROPDOWN');
       // 打开索引集下拉框 初始化单选的数据
       this.selectAloneVal = this.indexId ? [this.indexId] : [];
       if (this.isUnionSearch) {
@@ -559,7 +561,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
 
   handleCloseSelectPopover() {
     this.destroyPopoverInstance();
-    this.selectInputRef.close();
+    this.toggleSelect(false);
   }
 
   /** 获取checkbox的布尔值 */
@@ -721,7 +723,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
   /** 收藏该组合 */
   handleClickFavoritePopoverBtn(type: string) {
     if (type === 'add') {
-      this.checkInputFormRef.validate().then(
+      assertValidForm(this.checkInputFormRef).then(
         async () => {
           await ServicesInstance.unionSearch.unionCreateFavorite({
               data: {
@@ -732,7 +734,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
             })
             .then(res => {
               this.verifyData.favoriteName = '';
-              this.favoritePopoverRef.hideHandler();
+              this.favoritePopoverVisible = false;
               this.getMultipleFavoriteList();
               this.multipleFavoriteSelectID = res.data.id;
             });
@@ -740,7 +742,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
         () => {},
       );
     } else {
-      this.favoritePopoverRef.hideHandler();
+      this.favoritePopoverVisible = false;
     }
   }
 
@@ -876,12 +878,11 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
     const str = isOverflowing ? `${item.indexName} <br/> ${item.lightenName}` : item.lightenName;
     this.destroyPopoverInstance();
     if (!this.namePopoverInstance) {
-      this.namePopoverInstance = this.$bkPopover(e.target, {
+      this.namePopoverInstance = createAnchorPopover(e.target, {
         content: `<span style='font-size: 12px;'>${xssFilter(str)}</span>`,
         arrow: true,
         boundary: 'viewport',
         placement: 'top-start',
-        zIndex: window.__bk_zIndex_manager?.nextZIndex?.(),
         onHidden: () => {
           this.destroyPopoverInstance();
         },
@@ -1088,13 +1089,17 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
       }
       return (
         <div class='favorite-and-history'>
-          <bk-tab
-            active={this.activeTab}
-            type='card'
-            onTabChange={this.handleTabChange}
+          <Tabs
+            value={this.activeTab}
+            theme='card'
+            onChange={value => {
+              if (value === 'favorite' || value === 'history') this.handleTabChange(value);
+            }}
           >
-            {this.tabPanels.map((panel, index) => (
-              <bk-tab-panel
+            {this.tabPanels.map(panel => (
+              <TabPanel
+                key={panel.name}
+                value={panel.name}
                 v-slots={{
                   label: () => (
                     <div class='top-label'>
@@ -1103,12 +1108,10 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                     </div>
                   ),
                 }}
-                {...{ ...panel }}
-                key={`${index}-${panel}`}
-              ></bk-tab-panel>
+              />
             ))}
-            {this.activeTab === 'favorite' ? favoriteListDom() : historyListDom()}
-          </bk-tab>
+          </Tabs>
+          {this.activeTab === 'favorite' ? favoriteListDom() : historyListDom()}
         </div>
       );
     };
@@ -1118,7 +1121,6 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
       }
       return (
         <div
-          ref='selectIndexBox'
           class='select-index-container'
           v-show={!!this.selectedItemList.length && !this.isAloneType}
         >
@@ -1132,30 +1134,39 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
               </i18n>
               {this.isOverSelect && <span class='over-select'>{this.$t('每次最多可选择20项')}</span>}
             </div>
-            <bk-popover
+            <TPopup
+              attach='body'
+              placement='bottom-left'
+              trigger='click'
+              showArrow
+              overlayClassName='new-favorite-popover'
+              popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }}
+              visible={this.favoritePopoverVisible && !!this.selectedItemList.length && !this.isAloneType}
+              onVisibleChange={visible => (this.favoritePopoverVisible = visible)}
               v-slots={{
                 content: () => (
                   <div>
-                    <bk-form
+                    <t-form required-mark-position='right'
                       ref='checkInputForm'
                       style={{ width: '100%' }}
                       labelWidth={0}
                       {...{
                         ...{
-                          model: this.verifyData,
+                          data: this.verifyData,
                           rules: this.rules,
                         },
                       }}
                     >
-                      <bk-form-item property='favoriteName'>
+                      <t-form-item required-mark={false} name='favoriteName'>
                         <span style='color: var(--bk-text-body);'>{this.$t('收藏名称')}</span>
-                        <bk-input
+                        <t-input
                           v-model={this.verifyData.favoriteName}
                           clearable
                           onEnter={() => this.handleClickFavoritePopoverBtn('add')}
+                          placeholder=''
                         />
-                      </bk-form-item>
-                    </bk-form>
+                      </t-form-item>
+                    </t-form>
                     <div class='operate-button'>
                       <TButton
 
@@ -1173,14 +1184,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                   </div>
                 ),
               }}
-              ref='favoritePopover'
-              ext-cls='new-favorite-popover'
-              tippy-options={{
-                ...this.tippyOptions,
-                appendTo: () => this.selectIndexBoxRef,
-              }}
               disabled={!!this.multipleFavoriteSelectID}
-              placement='bottom-start'
             >
               <span class='favorite-btn'>
                 <i
@@ -1190,7 +1194,7 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                 />
                 <span>{this.$t('收藏该组合')}</span>
               </span>
-            </bk-popover>
+            </TPopup>
           </div>
           <div
             id='union-tag-box'
@@ -1237,47 +1241,31 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
     };
     const selectGroupDom = () => {
       return (
-        <div
-          style={this.groupListStyle}
-          class='group-list custom-group'
-        >
-          {this.basicLoading && !this.indexSetList.length && renderDropdownListSkeleton()}
-          {this.renderOptionList.map(group => (
-            <bk-option-group
-              id={(group as any).id}
+        <>
+          {this.renderOptionList.filter(group => group.children.length).map(group => (
+            <TOptionGroup
               key={group.name}
-              class={{ 'not-child': !group.children.length }}
-              v-slots={{
-                'group-name': () => {
-                  return group.name && group.children.length ? (
-                    <div
-                      style={{ color: 'var(--bk-text-body)' }}
-                      class='group-title'
-                    >
-                      <span>{group.name}</span>
-                      <span>{group.children[0].no_data_check_time}</span>
-                    </div>
-                  ) : undefined;
-                },
-              }}
-              name={group.name}
-              show-count={false}
+              label={[group.name, group.children[0]?.no_data_check_time].filter(Boolean).join(' · ')}
             >
               {group.children.map(item => (
-                <bk-option
-                  id={String(item.index_set_id)}
+                <TOption
                   key={item.index_set_id}
+                  value={String(item.index_set_id)}
                   class={['custom-no-padding-option', { 'union-select-item': !this.isAloneType }]}
-                  disabled={this.getDisabled(item.index_set_id)}
-                  name={this.getOptionName(item)}
+                  disabled={this.getDisabled(item.index_set_id) || !this.isHaveAuthority(item)}
+                  label={this.getOptionName(item)}
                 >
                   {this.isHaveAuthority(item) ? (
                     <div
                       class='authority'
-                      onClick={() => this.handelClickIndexSet(item)}
+                      onClick={event => {
+                        if (item.index_set_id !== '-1') return;
+                        event.stopPropagation();
+                        this.handelClickIndexSet(item);
+                      }}
                     >
                       <span class='index-info'>
-                        {indexHandDom(item)}
+                        {(this.isAloneType || item.index_set_id === '-1') && indexHandDom(item)}
                         {item.isNotVal && <i class='not-val' />}
                         <span
                           style={{ color: 'var(--bk-text-body)' }}
@@ -1303,11 +1291,11 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
                       </span>
                     </div>
                   )}
-                </bk-option>
+                </TOption>
               ))}
-            </bk-option-group>
+            </TOptionGroup>
           ))}
-        </div>
+        </>
       );
     };
     const getLabelDom = (tags: IndexSetTag[] = []) => {
@@ -1335,41 +1323,59 @@ export default class SelectIndexSet extends tsc<{ popoverOptions?: object }> {
     );
 
     return (
-      <bk-select
-        ref='selectInput'
+      <TSelect
         style='max-width: 600px;'
         class={[
           'retrieve-index-select',
-          { 'is-default-trigger': !(this.selectedItemList.length || this.selectedItem.index_set_name) },
+          { 'is-default-trigger': !(this.selectedItemList.length || this.selectedItem?.index_set_name) },
         ]}
-        v-model={this.selectTagCatchIDList}
+        value={this.isAloneType ? (this.selectAloneVal ?? this.selectTagCatchIDList)[0] : this.selectTagCatchIDList}
+        popupVisible={this.isShowSelectPopover}
         v-loading={{
-          loading: this.basicLoading && !(this.selectedItemList.length || this.selectedItem.index_set_name),
+          loading: this.basicLoading && !(this.selectedItemList.length || this.selectedItem?.index_set_name),
           indicator: () => <DropdownLoadingSkeleton rows={1} />,
           size: 'small',
           zIndex: 10,
         }}
-        v-slots={{
-          trigger: () => triggerSlot(),
-        }}
         clearable={false}
         data-test-id='dataQuery_div_indexSetSelect'
-        display-tag={!this.isAloneType}
-        ext-popover-cls='retrieve2-index-select-popover'
+        filterable
+        multiple={!this.isAloneType}
         placeholder={this.placeholderText}
-        popover-min-width={600}
-        popover-options={{ boundary: 'window', ...(this.popoverOptions ?? {}) }}
-        scroll-height={440}
-        multiple
-        searchable
-        onSelected={this.handleSelectIndex}
-        onToggle={this.toggleSelect}
+        popupProps={{
+          overlayClassName: 'retrieve2-index-select-popover',
+          overlayInnerStyle: { minWidth: '600px', maxHeight: '440px', overflowY: 'auto' },
+          ...(this.popoverOptions ?? {}),
+          zIndex: this.selectPopupZIndex,
+        }}
+        valueDisplay={() => triggerSlot()}
+        onChange={value => {
+          if (Array.isArray(value)) {
+            const ids = value.map(String);
+            if (ids.includes('-1')) {
+              const allOption = this.renderOptionList.flatMap(group => group.children).find(item => item.index_set_id === '-1');
+              if (allOption) this.handelClickIndexSet(allOption);
+            } else {
+              this.handleSelectIndex(ids);
+            }
+          } else if (typeof value === 'string') {
+            this.handleSelectIndex([value]);
+          }
+        }}
+        onPopupVisibleChange={this.toggleSelect}
+        v-slots={{
+          panelTopContent: () => (
+            <>
+              {labelFilter()}
+              {favoriteAndHistory()}
+              {selectIndexContainer()}
+              {this.basicLoading && !this.indexSetList.length && renderDropdownListSkeleton()}
+            </>
+          ),
+        }}
       >
-        {labelFilter()}
-        {favoriteAndHistory()}
-        {selectIndexContainer()}
         {selectGroupDom()}
-      </bk-select>
+      </TSelect>
     );
   }
 }

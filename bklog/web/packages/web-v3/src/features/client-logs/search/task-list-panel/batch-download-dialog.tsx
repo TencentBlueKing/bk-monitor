@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { useOverlayZIndex } from '@/shared/global/overlay';
+import { Button as TButton, Dialog as TDialog } from 'tdesign-vue-next';
 
 import { defineComponent } from 'vue';
 
@@ -54,8 +55,12 @@ export default defineComponent({
   /** 关闭与确认事件由页面层处理；确认后页面层清空勾选、关闭弹窗并发起批量下载 */
   emits: ['close', 'confirm'],
   setup(props, { emit }) {
+    const dialogZIndex = useOverlayZIndex(() => props.visible);
     return () => (
-      <bk-dialog
+      <TDialog
+        attach='body'
+        closeOnEscKeydown
+        zIndex={dialogZIndex.value}
         v-slots={{
           footer: () => (
             <div>
@@ -73,20 +78,16 @@ export default defineComponent({
         }}
         class='batch-download-dialog'
         width={640}
-        header-position='left'
-        mask-close={false}
-        render-directive='if'
-        title={t('下载 {n} 个采集任务', { n: props.selectedItems.length })}
-        value={props.visible}
-        onValueChange={(visible: boolean) => {
-          if (!visible) emit('close');
-        }}
+        closeOnOverlayClick={false}
+        header={t('下载 {n} 个采集任务', { n: props.selectedItems.length })}
+        visible={props.visible}
+        onClose={() => emit('close')}
       >
         <SelectedTaskTable
           items={props.selectedItems}
           timezone={props.timezone}
         />
-      </bk-dialog>
+      </TDialog>
     );
   },
 });

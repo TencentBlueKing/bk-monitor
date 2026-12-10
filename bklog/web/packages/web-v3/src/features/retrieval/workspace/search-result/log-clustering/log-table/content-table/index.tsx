@@ -25,6 +25,7 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Switch as TSwitch } from 'tdesign-vue-next';
 
@@ -50,7 +51,6 @@ import useLocale from '@/shared/composables/use-locale';
 // import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 import BkUserSelector from '@/shared/ui/user-selector/legacy-contract';
 
-import { bkInfoBox as bkInfoBox } from '@/platform/compat/tdesign/info-box';
 import { createRawTippyOverlay } from '@/shared/global/overlay/index';
 
 import ClusterEventPopover from './cluster-popover/index';
@@ -485,7 +485,7 @@ export default defineComponent({
 
     const changeStrategy = (enabled: boolean, row: LogPattern) => {
       currentRowId.value = row.id;
-      bkInfoBox({
+      showConfirmation({
         title: enabled ? t('确认开启告警策略？') : t('确认关闭告警策略？'),
         confirmFn: () => requestChangeStrategy(enabled, row),
         cancelFn: () => revertStrategySwitcher(row, enabled),

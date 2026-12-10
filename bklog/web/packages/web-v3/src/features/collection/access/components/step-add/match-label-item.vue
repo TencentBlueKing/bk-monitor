@@ -26,73 +26,74 @@
 
 <template>
   <div class="match-container justify-sb">
-    <template>
-      <div
-        v-if="isEdit || onlyShowSelectEdit"
-        class="customize-box"
-      >
-        <div class="customize-left justify-sb">
-          <bk-form
-            ref="keyRef"
-            ext-cls="fill-key"
-            :label-width="0"
-            :model="verifyData"
-            :rules="rules"
+    <div
+      v-if="isEdit || onlyShowSelectEdit"
+      class="customize-box"
+    >
+      <div class="customize-left justify-sb">
+        <t-form
+          required-mark-position="right"
+          ref="keyRef"
+          class="fill-key"
+          :label-width="0"
+          :data="verifyData"
+          :rules="rules"
+        >
+          <t-form-item :required-mark="false" name="matchKey">
+            <t-input
+              v-model="verifyData.matchKey"
+              clearable
+              placeholder=""
+            ></t-input>
+          </t-form-item>
+        </t-form>
+        <t-select
+          v-model:value="matchOperator"
+          class="fill-operate"
+          :clearable="false"
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '116px' } }"
+          @change="() => handleOperateChange(false)"
+        >
+          <t-option
+            v-for="item of expressOperatorList"
+            :value="item.id"
+            :key="item.id"
+            :label="String(item.name ?? item.id ?? '')"
           >
-            <bk-form-item property="matchKey">
-              <bk-input
-                v-model="verifyData.matchKey"
-                clearable
-              ></bk-input>
-            </bk-form-item>
-          </bk-form>
-          <bk-select
-            v-model="matchOperator"
-            ext-cls="fill-operate"
-            :clearable="false"
-            :popover-min-width="116"
-            @selected="() => handleOperateChange(false)"
-          >
-            <bk-option
-              v-for="item of expressOperatorList"
-              :id="item.id"
-              :key="item.id"
-              :name="item.name"
-            >
-            </bk-option>
-          </bk-select>
-        </div>
-        <div class="customize-right justify-sb">
-          <bk-input
-            v-show="!expressInputIsDisabled && !isHaveCompared"
-            v-model.trim="matchValue"
-            :ext-cls="`fill-value ${isValueError && 'input-error'}`"
-            clearable
-          >
-          </bk-input>
-          <bk-tag-input
-            v-show="isHaveCompared"
-            v-model="matchValueArr"
-            :ext-cls="`fill-value ${isValueError && 'tag-input-error'}`"
-            allow-create
-            free-paste
-            has-delete-icon
-            @blur="handleValueBlur"
-          >
-          </bk-tag-input>
-          <div class="add-operate flex-ac">
-            <span
-              class="bk-icon icon-check-line"
-              @click="handleAddMatch"
-            ></span>
-            <span
-              class="bk-icon icon-close-line-2"
-              @click="handleCancelMatch"
-            ></span>
-          </div>
+          </t-option>
+        </t-select>
+      </div>
+      <div class="customize-right justify-sb">
+        <t-input
+          v-show="!expressInputIsDisabled && !isHaveCompared"
+          v-model.trim="matchValue"
+          :class="`fill-value ${isValueError && 'input-error'}`"
+          clearable
+          placeholder=""
+        >
+        </t-input>
+        <bk-tag-input
+          v-show="isHaveCompared"
+          v-model="matchValueArr"
+          :ext-cls="`fill-value ${isValueError && 'tag-input-error'}`"
+          allow-create
+          free-paste
+          has-delete-icon
+          @blur="handleValueBlur"
+        >
+        </bk-tag-input>
+        <div class="add-operate flex-ac">
+          <span
+            class="bk-icon icon-check-line"
+            @click="handleAddMatch"
+          ></span>
+          <span
+            class="bk-icon icon-close-line-2"
+            @click="handleCancelMatch"
+          ></span>
         </div>
       </div>
-    </template>
+    </div>
     <template v-if="!onlyShowSelectEdit">
       <div
         v-show="!isEdit"
@@ -107,23 +108,23 @@
             >
           </div>
           <div class="specify-container">
-            <bk-select
+            <t-select
               v-if="!isDialogItem"
-              v-model="matchOperator"
-              ext-cls="select-operator"
+              v-model:value="matchOperator"
+              class="select-operator"
               :clearable="false"
-              :popover-min-width="116"
-              @selected="() => handleOperateChange(true)"
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '116px' } }"
+              @change="() => handleOperateChange(true)"
             >
-              <bk-option
+              <t-option
                 v-for="item of expressOperatorList"
-                :id="item.id"
+                :value="item.id"
                 :key="item.id"
                 :disabled="checkOperatorDisabled(item.id)"
-                :name="item.name"
+                :label="String(item.name ?? item.id ?? '')"
               >
-              </bk-option>
-            </bk-select>
+              </t-option>
+            </t-select>
             <div
               v-else
               class="operator"
@@ -155,6 +156,8 @@
   </div>
 </template>
 <script>
+  import { assertValidForm } from '@/shared/ui/form/validate';
+
   export default {
   emits: ["cancel-edit","cancelEdit","delete-item","deleteItem"],
 
@@ -295,7 +298,7 @@
     created() {},
     methods: {
       handleAddMatch() {
-        this.$refs.keyRef.validate().then(() => {
+        assertValidForm(this.$refs.keyRef).then(() => {
           if (!this.validateFrontCheck) return;
 
           let goodJob = true;

@@ -7,6 +7,7 @@ import LogView from '@/features/retrieval/log-view/index.vue';
 import CommonHeader from '../components/common-header/index';
 import DataFilter from '../components/data-filter/index';
 import LogResult from '../components/origin-log-result/index';
+import RelatedLogSplitPane from './related-log-split-pane';
 
 export interface RelatedLogViewModel {
   t: (_key: string) => string;
@@ -79,7 +80,7 @@ export default defineComponent({
       const handleChooseRow = vm.chooseRow || noop;
 
       return (
-        <bk-resize-layout
+        <RelatedLogSplitPane
           v-slots={{
             main: () => (
               <div class='standalone-related-log-content'>
@@ -156,11 +157,10 @@ export default defineComponent({
           }}
           class='standalone-related-log-resize'
           style='height: 100%'
-          border={false}
-          initial-divide={initialDivide.value}
+          initialDivide={initialDivide.value}
           min={collapsedDivide}
           placement='bottom'
-        ></bk-resize-layout>
+        />
       );
     };
   },

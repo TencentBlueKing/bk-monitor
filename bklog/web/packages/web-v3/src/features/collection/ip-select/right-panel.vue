@@ -75,13 +75,9 @@
 
 <script>
   export default {
-  emits: ["change"],
+    emits: ['update:collapse'],
 
     name: 'RightPanel',
-    model: {
-      prop: 'collapse',
-      event: 'change',
-    },
     props: {
       collapse: Boolean,
       title: {
@@ -155,7 +151,7 @@
         }, 300);
       },
       handleTitleClick() {
-        this.$emit('change');
+        this.$emit('update:collapse', !this.collapse);
       },
     },
   };

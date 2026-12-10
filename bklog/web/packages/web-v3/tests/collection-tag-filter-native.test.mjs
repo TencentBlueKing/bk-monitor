@@ -31,9 +31,18 @@ import { loadTypeScript } from './helpers/load-typescript.mjs';
 
 const Popup = { name: 'NativePopup' };
 class ComponentBase {}
+let componentOptions;
 const Component = loadTypeScript(new URL('../src/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.tsx', import.meta.url), {
   'tdesign-vue-next': { Popup, Button: {}, Checkbox: {}, Input: {} },
-  'vue-property-decorator': { Component: value => value, Prop: () => () => {}, Emit: () => () => {}, Watch: () => () => {} },
+  'vue-property-decorator': {
+    Component: options => {
+      componentOptions = options;
+      return ctor => ctor;
+    },
+    Prop: () => () => {},
+    Emit: () => () => {},
+    Watch: () => () => {},
+  },
   'vue-tsx-support': { Component: ComponentBase },
   './cluster-filter.scss': {},
 }, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue', experimentalDecorators: true }).default;
@@ -77,6 +86,7 @@ test('popup focus inside does not reset draft; search and selected events preser
 });
 
 test('cancel closes with a copied draft and submit retains original selected payload', () => {
+  assert.deepEqual(componentOptions.emits, ['selected', 'submit']);
   const { vm, toggles } = fixture();
   vm.toggleSelect(true);
   vm.selectValue = ['cluster-1'];

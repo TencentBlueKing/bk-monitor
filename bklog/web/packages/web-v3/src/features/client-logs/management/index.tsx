@@ -259,14 +259,14 @@ export default defineComponent({
       if (isGrayRelease.value) {
         return (
           <div class='client-log-main gray-release-content'>
-            <bk-exception
+            <log-illustrated-exception
               class='exception-wrap-item'
               type='403'
               scene='part'
             >
               <span>{t('灰度业务')}</span>
               <div class='text-subtitle'>{t('本功能为灰度业务，请联系管理员开通')}</div>
-            </bk-exception>
+            </log-illustrated-exception>
           </div>
         );
       }

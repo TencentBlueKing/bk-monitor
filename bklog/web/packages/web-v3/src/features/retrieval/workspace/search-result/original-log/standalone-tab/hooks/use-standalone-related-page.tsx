@@ -130,7 +130,7 @@ export const useStandaloneRelatedPage = () => {
   };
 
   const renderError = () => (
-    <bk-exception
+    <log-illustrated-exception
       scene='part'
       type='500'
     >
@@ -141,7 +141,7 @@ export const useStandaloneRelatedPage = () => {
       >
         {t('返回检索')}
       </TButton>
-    </bk-exception>
+    </log-illustrated-exception>
   );
 
   return {

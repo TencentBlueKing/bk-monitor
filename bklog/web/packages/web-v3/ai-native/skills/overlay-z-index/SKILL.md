@@ -69,6 +69,10 @@ description: BKLog Web V3 unified overlay / popup / z-index management. Use WHEN
    3. 同步在 `overlay.scss` 用 `var(--bklog-el-z, var(--bklog-z-dialog))`（必要时 `!important`）兜住 mask + wrapper。  
    4. 禁止只在业务 SCSS 写死一个更大的静态数字“盖过去”。
 
+6. **Tippy 浅色主题弹层特异性与内容背景兜底（防黑底回归）**  
+   - 宿主（如 Monitor / Vue2 主站）或旧版依赖（`@blueking/log-web` 等）存在特异性为 `(0, 2, 0)` 的 `[data-tippy-root] .tippy-box { background-color: #333; color: #fff; }`；若业务仅写 `.tippy-box[data-theme~='xxx']`（同样为 `(0, 2, 0)`），在样式加载顺序变化时会被盖回 `#333` 黑底，同时 `(0, 3, 0)` 的 `.tippy-arrow` / `.tippy-content` 仍生效，表现为“白箭头 + 暗黑底 + 暗色文字不可读”。
+   - **强制写法**：自定义 Tippy 主题一律加 `[data-tippy-root]` 前缀抬升至 `(0, 3, 0)`（如 `[data-tippy-root] .tippy-box[data-theme~='xxx']`），且**弹层根内容容器本身必须声明 `background-color: var(--bklog-surface, var(--td-bg-color-container))`**，不得假设外层 `.tippy-box` 背景永远有效。
+
 ### Step 3 · Overlay Registry Contracts（必须满足）
 
 来源：`OVERLAY_RULES`（`overlay-registry.js`）
@@ -111,6 +115,7 @@ getComputedStyle(document.querySelector('.bk-dialog-wrapper, .t-dialog__ctx')).z
 | 第三方 IP 选择器等 | watcher 识别 + theme 兜底 `--bklog-el-z` | 业务里 `z-index: 10000 !important` |
 | 打开模态前已有 Option 面板 | 先 hide tippy，再开 dialog | 只 `reposition` tippy 并 focus 输入框 |
 | 页面内局部叠层（表头吸顶） | `--bklog-z-sticky` 等布局层 | 用 `9999` 冒充浮层 |
+| Tippy 浅色业务弹层样式 | `[data-tippy-root] .tippy-box[data-theme~='xxx']` + 内容根设 `--bklog-surface` | 仅写 `.tippy-box[data-theme~='xxx']` 且内容根背景透明 |
 
 ---
 
@@ -121,6 +126,7 @@ getComputedStyle(document.querySelector('.bk-dialog-wrapper, .t-dialog__ctx')).z
 3. Vendor dialog `style.zIndex = 2000` 被当成“显式合法值”而跳过重分配。  
 4. 只抬 wrapper、不抬 mask/父级，导致遮罩仍低于 tippy。  
 5. 打开 dialog 后 focus 原输入框 → tippy 再次 show → 视觉重合。
+6. 自定义 Tippy 浅色主题仅用 `.tippy-box[data-theme~='...']` `(0,2,0)` 且内容容器无背景色，被宿主/依赖的 `[data-tippy-root] .tippy-box` 盖成 `#333` 黑底。
 
 ---
 
@@ -146,5 +152,25 @@ const tippy = createOverlayTippy({
 // 新浮层根节点兜底（配合 watcher 写 --bklog-el-z）
 .my-vendor-dialog-root {
   z-index: var(--bklog-el-z, var(--bklog-z-dialog));
+}
+
+// Tippy 浅色业务弹层：抬高到 (0,3,0) + 内容根自带背景兜底
+[data-tippy-root] .tippy-box[data-theme~='my-light-popover'] {
+  color: var(--bklog-text-primary, var(--td-text-color-primary));
+  background-color: var(--bklog-surface, var(--td-bg-color-container));
+  border: var(--bklog-border-width) solid var(--bklog-border-muted, var(--td-component-stroke));
+  box-shadow: var(--bklog-shadow-popup, var(--td-shadow-2));
+
+  .tippy-arrow {
+    color: var(--bklog-surface, var(--td-bg-color-container));
+  }
+
+  .tippy-content {
+    padding: 0 !important;
+  }
+}
+
+.my-light-popover-content {
+  background-color: var(--bklog-surface, var(--td-bg-color-container));
 }
 ```

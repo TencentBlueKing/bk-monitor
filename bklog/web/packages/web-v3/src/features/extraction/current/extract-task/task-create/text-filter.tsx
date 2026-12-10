@@ -115,24 +115,26 @@ export default defineComponent({
     return () => (
       <div class='extract-text-filter'>
         {/* 过滤类型选择器 */}
-        <bk-select
+        <t-select
+          clearable
+          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
           style='width: 174px; margin-right: 20px; background-color: var(--bklog-surface, #fff)'
           value={filterType.value}
           onChange={(val: string) => (filterType.value = val)}
         >
           {filterList.value.map(option => (
-            <bk-option
-              id={option.id}
+            <t-option
+              value={option.id}
               key={option.id}
-              name={option.name}
+              label={String(option.name ?? option.id ?? '')}
             />
           ))}
-        </bk-select>
+        </t-select>
 
         {/* 关键字过滤 */}
         {filterType.value === 'match_word' && (
           <div style='display: flex; align-items: center'>
-            <bk-input
+            <t-input
               style='width: 300px'
               data-test-id='addNewExtraction_input_filterKeyword'
               maxlength={64}
@@ -140,7 +142,8 @@ export default defineComponent({
               value={filterContent.value.keyword}
               onChange={(val: string) => (filterContent.value.keyword = val)}
             />
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               style='width: 70px; margin-right: 10px; background-color: var(--bklog-surface, #fff)'
               clearable={false}
               data-test-id='addNewExtraction_select_filterCondition'
@@ -148,13 +151,13 @@ export default defineComponent({
               onChange={(val: string) => (filterContent.value.keyword_type = val)}
             >
               {keywordTypeList.value.map(option => (
-                <bk-option
-                  id={option.id}
+                <t-option
+                  value={option.id}
                   key={option.id}
-                  name={option.name}
+                  label={String(option.name ?? option.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
             {t('关键字匹配模式')}
           </div>
         )}
@@ -165,14 +168,14 @@ export default defineComponent({
             class='filter-range-group keyword-range-group'
             path='从匹配{0}开始到匹配{1}之间的所有行'
           >
-            <bk-input
+            <t-input
               class='filter-range-input'
               maxlength={64}
               placeholder={t('请输入')}
               value={filterContent.value.start}
               onChange={(val: string) => (filterContent.value.start = val)}
             />
-            <bk-input
+            <t-input
               class='filter-range-input'
               maxlength={64}
               placeholder={t('请输入')}
@@ -184,15 +187,22 @@ export default defineComponent({
 
         {/* 最新行数 */}
         {filterType.value === 'tail_line' && (
-          <bk-input
-            v-slots={{ append: () => <div class='group-text'>{t('行')}</div> }}
+          <t-input-adornment
+            v-slots={{ append: () => (
+                <span class='t-input-adornment__text'>
+                  <div class='group-text'>{t('行')}</div>
+                </span>
+              ) }}
             class='latest-lines-input'
-            placeholder={t('请输入整数')}
-            precision={0}
-            type='number'
-            value={filterContent.value.line_num}
-            onChange={(val: any) => handleChangeNumber('line_num', val)}
-          ></bk-input>
+          >
+            <t-input
+              placeholder={t('请输入整数')}
+              type='number'
+              value={filterContent.value.line_num}
+              onChange={(val: any) => handleChangeNumber('line_num', val)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+          </t-input-adornment>
         )}
 
         {/* 按行过滤 */}
@@ -201,18 +211,16 @@ export default defineComponent({
             class='filter-range-group line-range-group'
             path='从第{0}行到第{1}行'
           >
-            <bk-input
+            <t-input
               class='filter-range-input'
               placeholder={t('请输入整数')}
-              precision={0}
               type='number'
               value={filterContent.value.start_line}
               onChange={(val: any) => handleChangeNumber('start_line', val)}
             />
-            <bk-input
+            <t-input
               class='filter-range-input'
               placeholder={t('请输入整数')}
-              precision={0}
               type='number'
               value={filterContent.value.end_line}
               onChange={(val: any) => handleChangeNumber('end_line', val)}

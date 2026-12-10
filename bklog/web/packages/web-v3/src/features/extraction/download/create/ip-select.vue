@@ -25,14 +25,17 @@
 -->
 
 <template>
-  <bk-dialog
-    :close-icon="false"
-    :confirm-fn="handleConfirm"
-    :mask-close="false"
-    :value="showSelectDialog"
+  <t-dialog
+    :close-on-overlay-click="false"
+    :close-on-esc-keydown="true"
+    :close-btn="false"
     :width="880"
-    header-position="left"
-    @value-change="handleValueChange"
+    :footer="true"
+    :attach="'body'"
+    :visible="showSelectDialog"
+    @close="() => { (handleValueChange)(false); }"
+    :confirm-loading="isDialogConfirming(handleConfirm)"
+    @confirm="() => runDialogConfirmation(handleConfirm)"
   >
     <div
       v-loading="{ loading: isLoading, indicator: renderListRefreshSkeleton }"
@@ -74,48 +77,37 @@
           </div>
         </div>
         <div class="selected-ip-list">
-          <bk-table
-            class="king-table scroll-table"
+          <TTable
+            class="king-table scroll-table bklog-legacy-table"
             :data="selectedIpNodes"
-            :empty-text="$t('暂无数据')"
+            :columns="[
+              { colKey: 'ip', title: 'IP' },
+              { colKey: 'bk_cloud_name', title: renderTableHeader($t('管控区域')) },
+              { colKey: 'operation', title: renderTableHeader($t('操作')), align: 'center' },
+            ]"
             :height="400"
+            row-key="ip"
+            hover
           >
-            <bk-table-column
-              label="IP"
-              prop="ip"
-            ></bk-table-column>
-            <bk-table-column
-              :label="$t('管控区域')"
-              :render-header="$renderHeader"
-              prop="bk_cloud_name"
-            ></bk-table-column>
-            <bk-table-column
-              native-cell-slot
-              :label="$t('操作')"
-              :render-header="$renderHeader"
-              align="center"
-            >
-              <template #default="scope">
-                <t-button :variant="(true) ? 'text' : ('base')"
-
-                  @click="handleRemoveIp(scope)"
-                  >{{ $t('移除') }}</t-button
-                >
-              </template>
-            </bk-table-column>
+            <template #operation="{ row, rowIndex }">
+              <t-button variant="text" @click="handleRemoveIp(row, rowIndex)">{{ $t('移除') }}</t-button>
+            </template>
             <template #empty>
               <div class="bklog-table-empty-region">
                 <empty-status empty-type="empty" />
               </div>
             </template>
-          </bk-table>
+          </TTable>
         </div>
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+
+import { Table as TTable } from 'tdesign-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
@@ -128,6 +120,7 @@ import { ServicesInstance } from '@/platform/services';
 
     components: {
       EmptyStatus,
+      TTable,
     },
     props: {
       showSelectDialog: {
@@ -157,8 +150,13 @@ import { ServicesInstance } from '@/platform/services';
       this.initTopoTemplate();
     },
     methods: {
+    runDialogConfirmation,
+    isDialogConfirming,
       renderFieldListSkeleton,
       renderListRefreshSkeleton,
+      renderTableHeader(label) {
+        return h => this.$renderHeader(h, { column: { label } });
+      },
       async initTopoTemplate() {
         try {
           this.topologyLoading = true;
@@ -219,10 +217,10 @@ import { ServicesInstance } from '@/platform/services';
             this.isLoading = false;
           });
       },
-      handleRemoveIp(scope) {
-        this.selectedIpNodes.splice(scope.$index, 1);
+      handleRemoveIp(row, rowIndex) {
+        this.selectedIpNodes.splice(rowIndex, 1);
         this.$refs.treeRef.nodes.forEach(node => {
-          if (node.data?.ip === scope.row.ip) {
+          if (node.data?.ip === row.ip) {
             node.checked = false;
           }
         });

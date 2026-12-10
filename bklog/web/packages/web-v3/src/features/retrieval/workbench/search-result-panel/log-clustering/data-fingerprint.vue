@@ -59,21 +59,28 @@
         >{{ $t('批量停用告警') }}</span
       >
     </div>
-    <bk-table
+    <t-table
       ref="fingerTableRef"
-      class="finger-cluster-table table-no-data"
       :data="fingerList"
-      :outer-border="false"
       data-test-id="cluster_div_fingerTable"
       row-key="$index"
-      reserve-selection
+      :class="[['bklog-legacy-table', { 'is-borderless': (false) === false }], 'finger-cluster-table table-no-data']"
+      :hover="true"
+      :columns="[
+        { colKey: 'column-1', title: tableTitle(renderHeader, ''), width: '50' },
+        { colKey: 'column-2', title: tableTitle($renderHeader, $t('数据指纹')), width: '150' },
+        { colKey: 'count', title: tableTitle($renderHeader, $t('数量')), width: getTableWidth.number },
+        { colKey: 'percentage', title: tableTitle($renderHeader, $t('占比')), width: getTableWidth.percentage },
+        ...((requestData.year_on_year_hour >= 1) ? [{ colKey: 'column-5', title: tableTitle($renderHeader, $t('同比数量')), width: getTableWidth.year_on_year_count, align: 'center' }] : []),
+        ...((requestData.year_on_year_hour >= 1) ? [{ colKey: 'column-6', title: tableTitle($renderHeader, $t('同比变化')), width: getTableWidth.year_on_year_percentage, align: 'center' }] : []),
+        { colKey: 'column-7', title: 'Pattern', minWidth: '350', className: 'symbol-column' },
+        ...((isGroupSearch) ? (requestData.group_by).map((item, index) => ({ colKey: `group-${index}`, title: tableTitle($renderHeader, item), width: '130', className: 'symbol-column' })) : []),
+        { colKey: 'column-9', title: tableTitle(renderUserHeader, $t('责任人')), width: '200' },
+        ...((!isExternal) ? [{ colKey: 'column-10', title: tableTitle(renderAlertPolicyHeader, $t('创建告警策略')), width: '200' }] : []),
+        { colKey: 'column-11', title: tableTitle(renderRemarkHeader, $t('备注')), width: '260', align: 'center' },
+      ]"
     >
-      <bk-table-column
-        native-cell-slot
-        width="50"
-        :render-header="renderHeader"
-      >
-        <template #default="{ row }">
+      <template #column-1="{ row }">
           <t-checkbox
             :checked="getCheckedStatus(row)"
             :disabled="isRequestAlarm"
@@ -81,15 +88,7 @@
           >
           </t-checkbox>
         </template>
-      </bk-table-column>
-
-      <bk-table-column
-        native-cell-slot
-        width="150"
-        :label="$t('数据指纹')"
-        :render-header="$renderHeader"
-      >
-        <template #default="{ row }">
+      <template #column-2="{ row }">
           <div class="fl-ac signature-box">
             <span v-log-overflow-tips>{{ row.signature }}</span>
             <div
@@ -100,17 +99,7 @@
             </div>
           </div>
         </template>
-      </bk-table-column>
-
-      <bk-table-column
-        native-cell-slot
-        :label="$t('数量')"
-        :render-header="$renderHeader"
-        :width="getTableWidth.number"
-        prop="count"
-        sortable
-      >
-        <template #default="{ row }">
+      <template #count="{ row }">
           <span
             class="link-color"
             @click="handleMenuBatchClick(row)"
@@ -118,17 +107,7 @@
             {{ row.count }}</span
           >
         </template>
-      </bk-table-column>
-
-      <bk-table-column
-        native-cell-slot
-        :label="$t('占比')"
-        :render-header="$renderHeader"
-        :width="getTableWidth.percentage"
-        prop="percentage"
-        sortable
-      >
-        <template #default="{ row }">
+      <template #percentage="{ row }">
           <span
             class="link-color"
             @click="handleMenuBatchClick(row)"
@@ -136,50 +115,16 @@
             {{ `${toFixedNumber(row.percentage, 2)}%` }}
           </span>
         </template>
-      </bk-table-column>
-
-      <template v-if="requestData.year_on_year_hour >= 1">
-        <bk-table-column
-          native-cell-slot
-          :label="$t('同比数量')"
-          :render-header="$renderHeader"
-          :sort-by="'year_on_year_count'"
-          :width="getTableWidth.year_on_year_count"
-          align="center"
-          header-align="center"
-          sortable
-        >
-          <template #default="{ row }">
+      <template #column-5="{ row }" v-if="(requestData.year_on_year_hour >= 1)">
             <span>{{ row.year_on_year_count }}</span>
           </template>
-        </bk-table-column>
-
-        <bk-table-column
-          native-cell-slot
-          :label="$t('同比变化')"
-          :render-header="$renderHeader"
-          :sort-by="'year_on_year_percentage'"
-          :width="getTableWidth.year_on_year_percentage"
-          align="center"
-          header-align="center"
-          sortable
-        >
-          <template #default="{ row }">
+      <template #column-6="{ row }" v-if="(requestData.year_on_year_hour >= 1)">
             <div class="fl-ac compared-change">
               <span>{{ `${toFixedNumber(row.year_on_year_percentage, 2)}%` }}</span>
               <span :class="['bk-icon', showArrowsClass(row)]"></span>
             </div>
           </template>
-        </bk-table-column>
-      </template>
-
-      <bk-table-column
-        class-name="symbol-column"
-        label="Pattern"
-        min-width="350"
-      >
-        <!-- eslint-disable-next-line -->
-        <template #default="{ row, $index }">
+      <template #column-7="{ row, rowIndex: $index }">
           <div class="pattern">
             <div :class="['pattern-content', { 'is-limit': getLimitState($index) }]">
               <cluster-event-popover @event-click="(option, isLink) => handleMenuClick(option, row, isLink)">
@@ -210,33 +155,12 @@
             </div>
           </div>
         </template>
-      </bk-table-column>
-
-      <template v-if="isGroupSearch">
-        <bk-table-column
-          native-cell-slot
-          v-for="(item, index) of requestData.group_by"
-          :key="index"
-          width="130"
-          :label="item"
-          :render-header="$renderHeader"
-          class-name="symbol-column"
-        >
-          <template #default="{ row }">
+      <template #[`group-${index}`]="{ row }" v-for="(item, index) of requestData.group_by" v-if="(isGroupSearch)">
             <div v-log-overflow-tips>
               <span class="monospace-text">{{ row.group[index] }}</span>
             </div>
           </template>
-        </bk-table-column>
-      </template>
-
-      <bk-table-column
-        native-cell-slot
-        width="200"
-        :label="$t('责任人')"
-        :render-header="renderUserHeader"
-      >
-        <template #default="{ row }">
+      <template #column-9="{ row }">
           <div
             v-log-tooltip.top="{
               content: row.owners.join(', '),
@@ -269,16 +193,7 @@
             </bk-tag-input>
           </div>
         </template>
-      </bk-table-column>
-
-      <bk-table-column
-        native-cell-slot
-        v-if="!isExternal"
-        width="200"
-        :label="$t('创建告警策略')"
-        :render-header="renderAlertPolicyHeader"
-      >
-        <template #default="{ row }">
+      <template #column-10="{ row }" v-if="(!isExternal)">
           <div>
             <div
               v-if="row.owners.length"
@@ -304,15 +219,7 @@
             ></t-switch>
           </div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        width="260"
-        :label="$t('备注')"
-        :render-header="renderRemarkHeader"
-        align="center"
-      >
-        <template #default="{ row }">
+      <template #column-11="{ row }">
           <div
             class="auto-height-container"
             @mouseenter="e => handleHoverRemarkIcon(e, row)"
@@ -322,26 +229,6 @@
             </span>
           </div>
         </template>
-      </bk-table-column>
-
-      <template
-        v-if="fingerList.length && isPageOver"
-        slot="append"
-      >
-        <clustering-loader :width-list="loaderWidthList" />
-      </template>
-
-      <template
-        v-if="isShowBottomTips"
-        slot="append"
-      >
-        <div class="bottom-tips">
-          <i18n path="已加载完全部数据，如需查看更多查询条件可以{0}">
-            <span @click="handleReturnTop">{{ $t('返回顶部') }}</span>
-          </i18n>
-        </div>
-      </template>
-
       <template #empty>
         <empty-status
           :show-text="false"
@@ -362,7 +249,7 @@
           <p v-else>{{ $t('暂无数据') }}</p>
         </empty-status>
       </template>
-    </bk-table>
+    </t-table>
 
     <div v-show="false">
       <div
@@ -414,38 +301,44 @@
       </div>
     </div>
 
-    <bk-dialog
-      v-model="isShowStrInputDialog"
-      :confirm-fn="confirmDialogStr"
-      :title="$t('备注')"
+    <t-dialog
+      v-model:visible="isShowStrInputDialog"
+      attach="body"
+      :header="$t('备注')"
       :width="480"
-      header-position="left"
+      :confirm-btn="{ loading: isDialogConfirming(confirmDialogStr) }"
+      @confirm="runDialogConfirmation(confirmDialogStr)"
     >
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="labelRef"
         style="width: 100%"
         :label-width="0"
-        :model="verifyData"
+        :data="verifyData"
         :rules="rules"
       >
-        <bk-form-item property="labelRules">
-          <bk-input
+        <t-form-item :required-mark="false" name="labelRules">
+          <t-textarea
             v-model="verifyData.textInputStr"
             :maxlength="100"
             :placeholder="$t('请输入')"
-            :rows="5"
-            type="textarea"
+            :autosize="{ minRows: 5, maxRows: 5 }"
           >
-          </bk-input>
-        </bk-form-item>
-      </bk-form>
-    </bk-dialog>
+          </t-textarea>
+        </t-form-item>
+      </t-form>
+    </t-dialog>
   </div>
 </template>
 
 <script lang="jsx">
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { isDialogConfirming, runDialogConfirmation } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { tableTitle } from '@/shared/ui/table/table-state';
 
-import { useApplicationStore } from '@/app/state/domains/application-store';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 
   import { h as createVNode } from 'vue';import { ServicesInstance } from '@/platform/services';
@@ -660,6 +553,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       }
     },
     methods: {
+    tableTitle,
       handleMenuClick(option, row, isLink = false) {
         switch (option) {
           // pattern 下钻
@@ -775,7 +669,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           return;
         }
         const title = option ? this.$t('是否批量开启告警') : this.$t('是否批量关闭告警');
-        this.$bkInfo({
+        showConfirmation({
           title,
           confirmFn: () => {
             let alarmList = this.selectList;
@@ -1043,7 +937,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
               showTime: item.create_time > 0 ? formatDate(item.create_time) : '',
             }))
             .sort((a, b) => b.create_time - a.create_time);
-          this.popoverInstance = this.$bkPopover(e.target, {
+          this.popoverInstance = createAnchorPopover(e.target, {
             content: this.$refs.remarkTips,
             allowHTML: true,
             arrow: true,
@@ -1069,9 +963,11 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         this.popoverInstance.show();
       },
       /** 提交新的备注 */
+      isDialogConfirming,
+      runDialogConfirmation,
       async confirmDialogStr() {
         try {
-          await this.$refs.labelRef.validate();
+          await assertValidForm(this.$refs.labelRef);
           const queryType = Object.keys(this.catchOperatorVal).length ? 'update' : 'add';
           this.remarkQuery(queryType);
           this.isShowStrInputDialog = false;
@@ -1252,7 +1148,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         return !this.cacheExpandStr.includes(index);
       },
       changeStrategy(val, row) {
-        this.$bkInfo({
+        showConfirmation({
           title: val ? this.$t('确认开启告警策略？') : this.$t('确认关闭告警策略？'),
           confirmFn: () => {
             this.curEditUniqueVal = {

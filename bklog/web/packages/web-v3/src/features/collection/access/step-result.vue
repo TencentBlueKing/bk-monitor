@@ -64,7 +64,7 @@
     v-else
     class="approval-detail-container"
   >
-    <bk-exception
+    <log-illustrated-exception
       v-if="applyData"
       type="building"
       data-bklog-exception-layout="illustrated"
@@ -81,7 +81,7 @@
           <span class="bklog-icon bklog-lianjie"></span>
         </a>
       </div>
-    </bk-exception>
+    </log-illustrated-exception>
   </div>
 </template>
 

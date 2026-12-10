@@ -512,7 +512,7 @@ export default defineComponent({
     });
 
     return () => (
-      <bk-dialog
+      <t-dialog
         v-slots={{
           footer: () => (
             <div>
@@ -529,14 +529,15 @@ export default defineComponent({
             </div>
           ),
         }}
-        width={1200}
         class='index-config-import-dialog'
-        header-position='left'
-        mask-close={false}
-        position={{ top: 100 }}
-        title={t('索引配置导入')}
-        value={props.showDialog}
-        onCancel={handleCancel}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        width={1200}
+        top={100}
+        attach={'body'}
+        visible={props.showDialog}
+        header={t('索引配置导入')}
+        onClose={() => { (handleCancel)(); }}
       >
         <div class='index-config-import-dialog-content'>
           <div class='content-top'>
@@ -556,9 +557,9 @@ export default defineComponent({
                 </TCheckbox>
               ))}
             </TCheckboxGroup>
-            <bk-input
+            <t-input
               placeholder={t('搜索名称')}
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
               value={searchKeyword.value}
               onChange={(val: string) => {
                 searchKeyword.value = val;
@@ -584,7 +585,7 @@ export default defineComponent({
             />
           </div>
         </div>
-      </bk-dialog>
+      </t-dialog>
     );
   },
 });

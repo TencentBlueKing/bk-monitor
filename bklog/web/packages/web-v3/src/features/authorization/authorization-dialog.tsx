@@ -24,12 +24,12 @@
  * IN THE SOFTWARE.
  */
 
-import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox } from 'tdesign-vue-next';
+import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox, DatePicker as TDatePicker } from 'tdesign-vue-next';
 
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { Component, Emit, Model, Prop, Ref, Watch } from 'vue-property-decorator';
+import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 
@@ -45,7 +45,7 @@ import './authorization-dialog.scss';
 const { $i18n } = window.mainComponent;
 
 interface IProps {
-  value?: boolean;
+  modelValue?: boolean;
   rowData?: EditModel | null;
   spaceUid: number | string;
   viewType: AngleType;
@@ -53,7 +53,7 @@ interface IProps {
 
   // Public props/events already installed by the source decorators.
   "actionList": { id: string; name: string }[];
-  "onChange"?: (value: boolean, arg0?: boolean) => void;
+  'onUpdate:modelValue'?: (value: boolean) => void;
 }
 
 interface IEvents {
@@ -64,9 +64,9 @@ type AddType = 'alone' | 'batch';
 interface ActionSelection { id: string; name: string; select: ResourceId[]; list: ResourceOption[]; }
 interface UserAuthorization { authorized_user: string; action_id: string; resources: ResourceId[]; }
 
-@Component
+@Component({ emits: ['update:modelValue'] })
 export default class AuthorizationDialog extends tsc<IProps, IEvents> {
-  @Model('change', { type: Boolean, default: false }) value!: IProps['value'];
+  @Prop({ type: Boolean, default: false }) modelValue!: boolean;
   @Prop({ required: true, type: [Number, String] }) spaceUid!: number | string;
   @Prop({ required: true, type: String }) viewType!: AngleType;
   @Prop({ required: true, type: String }) authorizer!: string;
@@ -146,7 +146,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
     return userList;
   }
 
-  @Watch('value')
+  @Watch('modelValue')
   async handleValueChange(val: boolean) {
     if (val) {
       this.authorizedUsersList = await this.getAuthListData();
@@ -182,8 +182,8 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
       this.formRef?.validate(),
       this.actionFormRef?.validate(),
     ]);
-    this.formRef?.clearError();
-    this.actionFormRef?.clearError();
+    this.formRef?.clearValidate();
+    this.actionFormRef?.clearValidate();
   }
 
   async handleActionChange(val: string) {
@@ -260,7 +260,7 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
     this.formData.expire_time = dayjs(val).format('YYYY-MM-DD 23:59:59');
   }
 
-  @Emit('change')
+  @Emit('update:modelValue')
   handleCancel(val?: boolean) {
     this.loading = false;
     setTimeout(() => {
@@ -271,54 +271,44 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
       this.authorizedUsersList = [];
       this.exportUser = '';
     }, 300);
-    return val ?? !this.value;
+    return val ?? !this.modelValue;
   }
 
   async handleConfirm() {
-    let checkActionMultiple = true;
-    if (!this.isAloneAddForm && !!this.actionData.actionShowList.length) {
-      try {
-        await this.actionFormRef?.validate();
-      } catch {
-        checkActionMultiple = false;
-      }
-    }
     try {
+      const needsActionValidation = !this.isAloneAddForm && this.actionData.actionShowList.length > 0;
+      const actionsValid = !needsActionValidation || (await this.actionFormRef?.validate()) === true;
       if (this.isAloneAddForm) {
         this.formData.action_multiple = ['-'];
       } else {
         this.formData.resources = [0];
         this.formData.action_id = '-';
       }
-      await this.formRef.validate(async (valid: unknown) => {
-        if (!checkActionMultiple) {
-          return;
+      if ((await this.formRef.validate()) !== true || !actionsValid) return;
+
+      this.loading = true;
+      let res: Record<string, any> | null = null;
+      try {
+        if (this.isAloneAddForm) {
+          res = await this.authorizedRequest(this.formData);
+        } else {
+          const { action_multiple: actionMultiple, ...reset } = this.formData;
+          const requestData = (actionMultiple ?? []).map(item => ({
+            ...reset,
+            action_id: item,
+            resources: this.actionData.actionShowList.find(aItem => aItem.id === item)?.select || [],
+          }));
+          const resList = await Promise.all(requestData.map(item => this.authorizedRequest(item)));
+          res = resList[0];
         }
-        if (valid) {
-          this.loading = true;
-          let res: Record<string, any> | null = null;
-          try {
-            if (this.isAloneAddForm) {
-              res = await this.authorizedRequest(this.formData);
-            } else {
-              const { action_multiple: actionMultiple, ...reset } = this.formData;
-              const requestData = (actionMultiple ?? []).map(item => ({
-                ...reset,
-                action_id: item,
-                resources: this.actionData.actionShowList.find(aItem => aItem.id === item)?.select || [],
-              }));
-              const resList = await Promise.all(requestData.map(item => this.authorizedRequest(item)));
-              res = resList[0];
-            }
-            TDesignMessage("info", { content: res?.need_approval ? this.$t('已提交审批') : this.$t('操作成功') });
-            this.handleCancel(false);
-            this.$emit('success', res?.need_approval);
-          } catch {
-            // 授权失败时保留当前弹窗，错误由请求层统一处理
-          }
-          this.loading = false;
-        }
-      });
+        TDesignMessage('info', { content: res?.need_approval ? this.$t('已提交审批') : this.$t('操作成功') });
+        this.handleCancel(false);
+        this.$emit('success', res?.need_approval);
+      } catch {
+        // 授权失败时保留当前弹窗，错误由请求层统一处理
+      } finally {
+        this.loading = false;
+      }
     } catch (error) {
       console.info(error);
     }
@@ -390,10 +380,9 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
     const aloneAuthorizeSlot = () => {
       return (
         <div class='alone-authorize-fields'>
-          <bk-form-item
+          <t-form-item required-mark={false}
             v-show={this.isAloneAddForm}
-            error-display-type='normal'
-            property='authorized_users'
+            name='authorized_users'
           >
             <div class='custom-label'>
               <span class='label required'>{this.$t('被授权人')}</span>
@@ -411,12 +400,11 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
               has-delete-icon
               onChange={this.handleUsersChange}
             />
-          </bk-form-item>
+          </t-form-item>
 
-          <bk-form-item
+          <t-form-item required-mark={false}
             v-show={this.isAloneAddForm}
-            error-display-type='normal'
-            property='action_id'
+            name='action_id'
           >
             <div class='custom-label'>
               <span class='label required'>{this.$t('操作权限')}</span>
@@ -424,26 +412,26 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                 ({this.$t('来源于授权人:')} {this.authorizer})
               </span>
             </div>
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               v-model={this.formData.action_id}
               clearable={false}
               disabled={!!this.rowData}
               onChange={this.handleActionChange}
             >
               {this.actionList.map(item => (
-                <bk-option
-                  id={item.id}
+                <t-option
+                  value={item.id}
                   key={item.id}
-                  name={item.name}
+                  label={String(item.name ?? item.id ?? '')}
                 />
               ))}
-            </bk-select>
-          </bk-form-item>
+            </t-select>
+          </t-form-item>
 
-          <bk-form-item
+          <t-form-item required-mark={false}
             v-show={this.isAloneAddForm}
-            error-display-type='normal'
-            property='resources'
+            name='resources'
           >
             <div class='custom-label'>
               <span class='label required'>{this.$t('操作实例')}</span>
@@ -451,22 +439,24 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                 ({this.$t('来源于授权人:')} {this.authorizer})
               </span>
             </div>
-            <bk-select
+            <t-select
+              clearable
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               v-model={this.formData.resources}
               minCollapsedNum={1}
               disabled={!!this.rowData && this.viewType === 'resource'}
               multiple
-              searchable
+              filterable
             >
               {this.resourceList.map(item => (
-                <bk-option
-                  id={item.uid}
+                <t-option
+                  value={item.uid}
                   key={item.uid}
-                  name={item.text}
+                  label={String(item.text ?? item.uid ?? '')}
                 />
               ))}
-            </bk-select>
-          </bk-form-item>
+            </t-select>
+          </t-form-item>
         </div>
       );
     };
@@ -485,29 +475,29 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
             v-show={!(this.isAloneAddForm || this.rowData)}
             path='导入{0}的权限配置'
           >
-            <bk-select
+            <t-select
+              clearable
               style='width: 120px; display: inline-block; vertical-align: middle;'
               v-model={this.exportUser}
               placeholder={this.$t('请选择')}
               size='small'
-              popover-min-width={200}
-              searchable
-              onSelected={this.handleSelectExportConfig}
+              popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '200px' } }}
+              filterable
+              onChange={this.handleSelectExportConfig}
             >
               {this.authorizedFilterUsersList.map(item => (
-                <bk-option
-                  id={item.id}
+                <t-option
+                  value={item.id}
                   key={item.id}
-                  name={item.name}
+                  label={String(item.name ?? item.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
           </i18n>
 
-          <bk-form-item
+          <t-form-item required-mark={false}
             v-show={!this.isAloneAddForm}
-            error-display-type='normal'
-            property='authorized_users'
+            name='authorized_users'
           >
             <div class='custom-label'>
               <span class='label required'>{this.$t('被授权人')}</span>
@@ -525,12 +515,11 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
               has-delete-icon
               onChange={this.handleUsersChange}
             />
-          </bk-form-item>
+          </t-form-item>
 
-          <bk-form-item
+          <t-form-item required-mark={false}
             v-show={!(this.isAloneAddForm || this.rowData)}
-            error-display-type='normal'
-            property='action_multiple'
+            name='action_multiple'
           >
             <div class='custom-label'>
               <span class='label required'>{this.$t('操作权限')}</span>
@@ -549,53 +538,54 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
                 </TCheckbox>
               ))}
             </TCheckboxGroup>
-          </bk-form-item>
+          </t-form-item>
 
-          <bk-form
+          <t-form required-mark-position='right'
             ref='actionFormRef'
-            form-type='vertical'
+            label-align='top'
             {...{
               ...{
-                model: this.actionData,
+                data: this.actionData,
               },
             }}
           >
             {this.actionData.actionShowList.map((action, index) => (
-              <bk-form-item
+              <t-form-item required-mark={false}
                 key={action.name}
                 v-show={!(this.isAloneAddForm || this.rowData)}
-                error-display-type='normal'
-                property={`actionShowList.${index}.select`}
+                name={`actionShowList.${index}.select`}
                 rules={this.actionRules.select}
               >
                 <div class='custom-label'>
                   <span class='label required'>{action.name}</span>
                 </div>
-                <bk-select
+                <t-select
+                  clearable
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   v-model={action.select}
                   minCollapsedNum={1}
                   disabled={!!this.rowData && this.viewType === 'resource'}
                   multiple
-                  searchable
-                  onSelected={(v: ResourceId[]) => this.handleSelectAction(v, action)}
+                  filterable
+                  onChange={(v: ResourceId[]) => this.handleSelectAction(v, action)}
                 >
                   {action.list.map((item: { uid: any; text: any; }) => (
-                    <bk-option
-                      id={item.uid}
+                    <t-option
+                      value={item.uid}
                       key={item.uid}
-                      name={item.text}
+                      label={String(item.text ?? item.uid ?? '')}
                     />
                   ))}
-                </bk-select>
-              </bk-form-item>
+                </t-select>
+              </t-form-item>
             ))}
-          </bk-form>
+          </t-form>
         </div>
       );
     };
 
     return (
-      <bk-dialog
+      <t-dialog
         v-slots={{
           footer: () => (
             <div>
@@ -616,24 +606,23 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
             </div>
           ),
         }}
-        width={480}
-        auto-close={false}
         draggable={false}
-        header-position='left'
-        loading={this.loading}
-        mask-close={false}
-        title={this.$t(this.rowData ? '编辑授权' : '添加授权')}
-        value={this.value}
-        onValueChange={this.initUsersVal}
-        onCancel={this.handleCancel}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        confirmLoading={this.loading}
+        width={480}
+        attach={'body'}
+        visible={this.modelValue}
+        header={this.$t(this.rowData ? '编辑授权' : '添加授权')}
+        onClose={() => { (this.initUsersVal)(false); (this.handleCancel)(); }}
       >
-        <bk-form
+        <t-form required-mark-position='right'
           ref='formRef'
           class='authorization-form'
-          form-type='vertical'
+          label-align='top'
           {...{
             ...{
-              model: this.formData,
+              data: this.formData,
               rules: this.rules,
             },
           }}
@@ -663,25 +652,26 @@ export default class AuthorizationDialog extends tsc<IProps, IEvents> {
           {batchAuthorizeSlot()}
 
           {!this.isResource && (
-            <bk-form-item
-              error-display-type='normal'
-              property='expire_time'
+            <t-form-item required-mark={false}
+              name='expire_time'
             >
               <div class='custom-label'>
                 <span class='label required'>{this.$t('截止时间')}</span>
               </div>
-              <bk-date-picker
+              <TDatePicker
                 clearable={false}
-                format='yyyy-MM-dd HH:mm:ss'
-                options={{ disabledDate: this.disabledDate }}
-                type='date'
+                format='YYYY-MM-DD HH:mm:ss'
+                valueType='YYYY-MM-DD HH:mm:ss'
+                disableDate={date => this.disabledDate(date instanceof Date ? date : new Date(date))}
                 value={this.formData.expire_time}
-                onChange={this.handleDateChange}
+                onChange={value => {
+                  if (typeof value === 'string') this.handleDateChange(value);
+                }}
               />
-            </bk-form-item>
+            </t-form-item>
           )}
-        </bk-form>
-      </bk-dialog>
+        </t-form>
+      </t-dialog>
     );
   }
 }

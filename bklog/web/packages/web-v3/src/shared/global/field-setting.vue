@@ -10,13 +10,16 @@
       ></span>
       <span class="field-settin-text">{{ t('索引配置') }}</span>
     </div>
-    <bk-sideslider
-      v-model:is-show="showSlider"
-      drawer-class-name="index-config-slider"
-      :quick-close="true"
+    <t-drawer
+      :visible="showSlider"
+      :z-index="drawerZIndex"
+      drawer-class-name="bklog-compat-drawer index-config-slider"
+      close-on-esc-keydown
+      close-on-overlay-click
+      :footer="false"
       attach="body"
-      :width="800"
-      @animation-end="closeSlider"
+      size="800px"
+      @close="handleDrawerClose"
     >
       <template #header>
         <div class="index-config-slider-header">
@@ -31,8 +34,9 @@
           </t-button>
         </div>
       </template>
-      <template #content>
+      <template #body>
         <div
+          v-if="showSlider"
           v-loading="{ loading: sliderLoading, indicator: renderDrawerInlineFormSkeleton }"
           class="bklog-v3 field-slider-content"
         >
@@ -42,22 +46,22 @@
               {{ t('重试') }}
             </t-button>
           </div>
-          <bk-form
+          <t-form
+            required-mark-position="right"
             v-else-if="!sliderLoading"
             ref="validateForm"
             class="field-setting-form"
             :class="!isEdit ? 'field-preview-form' : ''"
             :label-width="labelWidth"
-            :model="formData"
+            :data="formData"
             :rules="basicRules"
           >
             <div class="add-collection-title">{{ $t('基础信息') }}</div>
-            <bk-form-item
-              ext-cls="en-bk-form"
-              :icon-offset="120"
+            <t-form-item
+              class="en-bk-form"
               :label="formLableFormatter($t('采集名'))"
-              :property="'collector_config_name'"
-              :required="isEdit || isEditConfigName"
+              :name="'collector_config_name'"
+              :required-mark="isEdit || isEditConfigName"
               :rules="basicRules.collector_config_name"
             >
               <div
@@ -80,13 +84,12 @@
                   ></i> -->
                 </div>
               </div>
-            </bk-form-item>
-            <bk-form-item
-              ext-cls="en-bk-form"
-              :icon-offset="120"
+            </t-form-item>
+            <t-form-item
+              class="en-bk-form"
               :label="formLableFormatter($t('数据名'))"
-              :property="'collector_config_name_en'"
-              :required="isEdit"
+              :name="'collector_config_name_en'"
+              :required-mark="isEdit"
               :rules="basicRules.collector_config_name_en"
             >
               <div class="en-name-box field-setting-input-wrap">
@@ -100,12 +103,12 @@
                 </t-input>
                 <div v-else>{{ formData.collector_config_name_en }}</div>
               </div>
-            </bk-form-item>
-            <bk-form-item
-              ext-cls="en-bk-form"
+            </t-form-item>
+            <t-form-item
+              class="en-bk-form"
               :label="formLableFormatter($t('数据ID'))"
-              :property="'bk_data_id'"
-              :required="isEdit"
+              :name="'bk_data_id'"
+              :required-mark="isEdit"
               :rules="basicRules.bk_data_id"
             >
               <t-input
@@ -116,58 +119,63 @@
               >
               </t-input>
               <div v-else>{{ formData.bk_data_id }}</div>
-            </bk-form-item>
+            </t-form-item>
             <div class="add-collection-title">{{ $t('存储配置') }}</div>
-            <bk-form-item
-              ext-cls="en-bk-form"
+            <t-form-item
+              class="en-bk-form"
               :label="formLableFormatter($t('集群名称'))"
-              :property="'storage_cluster_id'"
-              :required="isEdit"
+              :name="'storage_cluster_id'"
+              :required-mark="isEdit"
               :rules="basicRules.storage_cluster_id"
             >
-              <bk-select
+              <t-select
+                clearable
                 v-if="isEdit"
-                v-model="formData.storage_cluster_id"
-                :popover-min-width="160"
+                v-model:value="formData.storage_cluster_id"
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '160px' } }"
               >
-                <bk-option
+                <t-option
                   v-for="option in storageList"
-                  :id="option.storage_cluster_id"
+                  :value="option.storage_cluster_id"
                   :key="option.storage_cluster_id"
-                  :name="option.storage_display_name"
+                  :label="String(option.storage_display_name ?? option.storage_cluster_id ?? '')"
                 >
-                </bk-option>
-              </bk-select>
+                </t-option>
+              </t-select>
               <div v-else>{{ formData.storage_display_name || '--' }}</div>
-            </bk-form-item>
-            <bk-form-item
-              ext-cls="en-bk-form"
+            </t-form-item>
+            <t-form-item
+              class="en-bk-form"
               :label="formLableFormatter($t('日志保存天数'))"
-              :property="'retention'"
-              :required="isEdit || isEditRetention"
+              :name="'retention'"
+              :required-mark="isEdit || isEditRetention"
               :rules="basicRules.retention"
             >
               <div @click.stop="() => ({})">
-                <bk-input
-                  v-if="isEdit || isEditRetention"
-                  v-model="formData.retention"
-                >
+                <t-input-adornment v-if="isEdit || isEditRetention">
                   <template #append>
-                    <div
-                      style="
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        width: 40px;
-                        height: 100%;
-                        font-size: 12px;
-                        background-color: #f2f4f8;
-                      "
-                    >
-                      {{ $t('天') }}
-                    </div>
+                    <span class="t-input-adornment__text">
+                      <div
+                        style="
+                          display: flex;
+                          align-items: center;
+                          justify-content: center;
+                          width: 40px;
+                          height: 100%;
+                          font-size: 12px;
+                          background-color: var(--bklog-surface-subtle);
+                        "
+                      >
+                        {{ $t('天') }}
+                      </div>
+                    </span>
                   </template>
-                </bk-input>
+                  <t-input
+                    v-model="formData.retention"
+                    :style="{ flex: 1, minWidth: 0 }"
+                    placeholder=""
+                  />
+                </t-input-adornment>
                 <div v-else>
                   {{ formData.retention }}
                   <!-- <i
@@ -176,7 +184,7 @@
                   ></i> -->
                 </div>
               </div>
-            </bk-form-item>
+            </t-form-item>
             <div class="add-collection-title">{{ $t('索引配置') }}</div>
             <div class="setting-title">{{ $t('原始日志配置') }}</div>
             <setting-table
@@ -229,7 +237,7 @@
                 <span class="text">{{ $t('新增字段') }}</span>
               </div>
             </div>
-          </bk-form>
+          </t-form>
           <div v-if="isEdit && !sliderLoadFailed" class="submit-container">
             <t-button
               v-if="isEdit"
@@ -251,12 +259,14 @@
           </div>
         </div>
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { useApplicationStore } from '@/app/state/domains/application-store';
+  import { useOverlayZIndex } from '@/shared/global/overlay';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
 import { ServicesInstance } from '@/platform/services';
@@ -281,6 +291,7 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
   const route = useRoute();
   const router = useRouter();
   const showSlider = ref(false);
+  const drawerZIndex = useOverlayZIndex(showSlider, 'DRAWER');
   const sliderLoading = ref(false);
   const sliderLoadFailed = ref(false);
   const openInEditMode = ref(false);
@@ -597,7 +608,7 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
   const originfieldTable = ref(null);
 
   const submit = () => {
-    validateForm.value.validate().then((res: unknown) => {
+    assertValidForm(validateForm.value).then((res: unknown) => {
       if (res) {
         const promises: unknown[] = [];
         // if (formData.value.etl_config === 'bk_log_json') {
@@ -657,6 +668,10 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
   };
   const closeSlider = () => {
     isEdit.value = false;
+  };
+  const handleDrawerClose = () => {
+    showSlider.value = false;
+    closeSlider();
   };
 
   const isOriginTableSaved = computed(() => {

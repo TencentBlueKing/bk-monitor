@@ -41,12 +41,14 @@ export type TagItem = {
   [key: string]: any;
 };
 
+type TagEntry = TagItem | string | number;
+
 export default defineComponent({
   name: 'DragTag',
   components: { draggable },
   props: {
     value: {
-      type: Array,
+      type: Array as PropType<TagEntry[]>,
       default: () => [],
     },
     editable: {
@@ -78,7 +80,7 @@ export default defineComponent({
       default: true,
     },
     selectList: {
-      type: Array,
+      type: Array as PropType<{ id: string | number; name: string }[]>,
       default: () => [],
     },
     nameKey: {
@@ -99,7 +101,7 @@ export default defineComponent({
 
   setup(props, { emit, slots }) {
     const { t } = useLocale();
-    const tagList = ref<TagItem[]>([]);
+    const tagList = ref<TagEntry[]>([]);
     const isAdding = ref(false);
     const newTagInput = ref('');
     const tagInput = ref<{ focus(): void; } | null>(null);
@@ -121,7 +123,7 @@ export default defineComponent({
       emit('add', tag);
     };
 
-    const emitRemove = (tag: TagItem, index: number) => {
+    const emitRemove = (tag: TagEntry, index: number) => {
       emit('remove', { tag, index });
     };
     const emitChange = () => {
@@ -148,7 +150,7 @@ export default defineComponent({
       }
 
       // 检查是否重复
-      const isDuplicate = tagList.value.some(tag => tag.label === newTagInput.value.trim());
+      const isDuplicate = tagList.value.some(tag => (typeof tag === 'object' ? tag.label : tag) === newTagInput.value.trim());
       if (isDuplicate) {
         // 可以在这里添加提示
         return;
@@ -252,40 +254,44 @@ export default defineComponent({
     };
     /** 下拉选中 */
     const handleAddSortFields = (value: unknown) => {
-      const options = props.selectList.find(item => item.id === value);
-      tagList.value.push(options.id);
+      const option = props.selectList.find(item => item.id === value);
+      if (!option || isDisabled(option.id)) return;
+      tagList.value.push(option.id);
       emitChange();
     };
 
-    const isDisabled = (id: string) => {
+    const isDisabled = (id: string | number) => {
       return tagList.value.some(item => item === id);
     };
 
     const renderSelect = () => (
-      <bk-select
-        v-slots={{
-          trigger: () => (
-            <div class='tag-add-btn'>
-              <i class='bk-icon icon-plus left-icon' />
-            </div>
-          ),
-        }}
+      <t-select
         class='tag-select-add'
-        searchable
-        onSelected={handleAddSortFields}
+        clearable={false}
+        filterable
+        value={null}
+        showArrow={false}
+        placeholder={t('请选择')}
+        popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
+        valueDisplay={() => (
+          <div class='tag-add-btn'>
+            <i class='bk-icon icon-plus left-icon' />
+          </div>
+        )}
+        onChange={handleAddSortFields}
       >
         {props.selectList.map(item => (
-          <bk-option
-            id={item.id}
+          <t-option
             key={item.id}
+            value={item.id}
             disabled={isDisabled(item.id)}
-            name={item.name}
+            label={item.name}
           />
         ))}
-      </bk-select>
+      </t-select>
     );
 
-    const getItemKey = (item: TagItem | string) => {
+    const getItemKey = (item: TagEntry) => {
       if (item && typeof item === 'object' && item[props.idKey] != null) {
         return item[props.idKey];
       }
@@ -358,13 +364,13 @@ export default defineComponent({
           list={tagList.value}
           onEnd={onDragEnd}
           v-slots={{
-            item: ({ element, index }: { element: TagItem; index: number }) => [
+            item: ({ element, index }: { element: TagEntry; index: number }) => [
               <div
                 key={getItemKey(element)}
                 class={getTagClass()}
               >
                 {props.sortable && <span class='bklog-icon drag-icon bklog-ketuodong' />}
-                <span class='tag-label'>{element[props.nameKey] || element}</span>
+                <span class='tag-label'>{typeof element === 'object' ? element[props.nameKey] ?? element.label : element}</span>
                 {props.editable && props.closable && (
                   <span
                     class='bk-icon icon-close tag-close'

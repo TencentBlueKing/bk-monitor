@@ -43,16 +43,18 @@
           {{ $t('新建自定义上报') }}
         </t-button>
         <div class="collect-search fr">
-          <bk-input
+          <t-input
             v-model="inputKeyWords"
             :placeholder="$t('搜索名称、存储索引名')"
-            :right-icon="'bk-icon icon-search'"
             data-test-id="customContainer_input_searchTableItem"
             clearable
             @change="handleSearchChange"
             @enter="search"
           >
-          </bk-input>
+            <template #suffix>
+              <i class="bk-icon icon-search"></i>
+            </template>
+          </t-input>
         </div>
       </div>
 
@@ -60,35 +62,34 @@
         class="table-operation"
         data-test-id="customContainer_table_container"
       >
-        <bk-table
-          :loading="isRequest"
-          class="custom-table"
+        <management-list-loading :loading="isRequest">
+          <t-table
           :data="collectList"
-          :limit-list="pagination.limitList"
-          :pagination="pagination"
-          @page-change="handlePageChange"
-          @page-limit-change="handleLimitChange"
+          :class="['bklog-legacy-table', 'custom-table']"
+          :row-key="'collector_config_id'"
+          :hover="true"
+          :pagination="tablePagination(pagination, pagination.limitList)"
+          :disable-data-page="true"
+          :columns="[
+            { colKey: 'collector_config_id', title: tableTitle($renderHeader, $t('数据ID')), width: '100' },
+            { colKey: 'collector_config_name', title: tableTitle($renderHeader, $t('名称')) },
+            { colKey: 'column-3', title: tableTitle($renderHeader, $t('日用量/总用量')), minWidth: '180' },
+            { colKey: 'category_name', title: tableTitle($renderHeader, $t('监控对象')) },
+            { colKey: 'custom_name', title: tableTitle($renderHeader, $t('数据类型')) },
+            { colKey: 'column-6', title: tableTitle($renderHeader, $t('标签')), width: '200', minWidth: '200' },
+            { colKey: 'column-7', title: tableTitle($renderHeader, $t('过期时间')), minWidth: '50' },
+            { colKey: 'created_at', title: tableTitle($renderHeader, $t('创建记录')), width: '190' },
+            { colKey: 'updated_at', title: tableTitle($renderHeader, $t('更新记录')), width: '190' },
+            { colKey: 'column-10', title: tableTitle($renderHeader, $t('操作')), width: '202', className: 'operate-column' },
+          ]"
+          @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
         >
-          <bk-table-column
-            native-cell-slot
-            width="100"
-            :label="$t('数据ID')"
-            :render-header="$renderHeader"
-            prop="collector_config_id"
-          >
-            <template #default="props">
+          <template #collector_config_id="props">
               <span>
                 {{ props.row.bk_data_id || '--' }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('名称')"
-            :render-header="$renderHeader"
-            prop="collector_config_name"
-          >
-            <template #default="props">
+          <template #collector_config_name="props">
               <div class="custom-name-box">
                 <span
                   class="collector-config-name"
@@ -104,51 +105,22 @@
                 </span>
               </div>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('日用量/总用量')"
-            :render-header="$renderHeader"
-            min-width="180"
-          >
-            <template #default="props">
+          <template #column-3="props">
               <span :class="{ 'text-disabled': props.row.status === 'stop' }">
                 {{ formatUsage(props.row.daily_usage, props.row.total_usage) }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('监控对象')"
-            :render-header="$renderHeader"
-            prop="category_name"
-          >
-            <template #default="props">
+          <template #category_name="props">
               <span>
                 {{ props.row.category_name || '--' }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('数据类型')"
-            :render-header="$renderHeader"
-            prop="custom_name"
-          >
-            <template #default="props">
+          <template #custom_name="props">
               <span>
                 {{ props.row.custom_name || '--' }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            width="200"
-            :label="$t('标签')"
-            :render-header="$renderHeader"
-            min-width="200"
-          >
-            <template #default="props">
+          <template #column-6="props">
               <index-set-label-select
                 v-model:label="props.row.tags"
                 :row-data="props.row"
@@ -156,53 +128,22 @@
                 @refresh-label-list="initLabelSelectList"
               />
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('过期时间')"
-            :render-header="$renderHeader"
-            min-width="50"
-          >
-            <template #default="props">
+          <template #column-7="props">
               <span>
                 {{ props.row.retention ? `${props.row.retention} ${$t('天')}` : '--' }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            width="190"
-            :label="$t('创建记录')"
-            :render-header="$renderHeader"
-            prop="created_at"
-          >
-            <template #default="props">
+          <template #created_at="props">
               <span>
                 {{ props.row.created_at || '--' }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            width="190"
-            :label="$t('更新记录')"
-            :render-header="$renderHeader"
-            prop="updated_at"
-          >
-            <template #default="props">
+          <template #updated_at="props">
               <span>
                 {{ props.row.updated_at || '--' }}
               </span>
             </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            width="202"
-            :label="$t('操作')"
-            :render-header="$renderHeader"
-            class-name="operate-column"
-          >
-            <template #default="props">
+          <template #column-10="props">
               <div class="collect-table-operate">
                 <t-button :variant="(true) ? 'text' : ('base')"
                   v-cursor="{ active: !(props.row.permission && props.row.permission[authorityMap.SEARCH_LOG_AUTH]) }"
@@ -238,17 +179,15 @@
                 >
                   {{ $t('清洗') }}
                 </t-button>
-                <bk-popover
-                  class="dot-menu"
-                  :arrow="false"
-                  :distance="0"
-                  offset="15"
-                  placement="bottom-start"
-                  theme="dot-menu light"
+                <TPopup
+                  attach="body"
+                  placement="bottom-left"
+                  :overlay-inner-style="{ padding: 0 }"
+                  :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [15, 0] } }] }"
                 >
                   <i
                     style="margin-left: 5px; font-size: 14px; font-weight: bold"
-                    class="bk-icon icon-more"
+                    class="bk-icon icon-more dot-menu"
                   >
                   </i>
                   <template #content>
@@ -341,10 +280,9 @@
                       </li>
                     </ul>
                   </template>
-                </bk-popover>
+                </TPopup>
               </div>
             </template>
-          </bk-table-column>
           <template #empty>
             <div>
               <empty-status
@@ -353,13 +291,19 @@
               />
             </div>
           </template>
-        </bk-table>
+        </t-table>
+        </management-list-loading>
       </div>
     </section>
   </div>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -382,6 +326,8 @@ import { ServicesInstance } from '@/platform/services';
     },
     name: 'CustomReportList',
     components: {
+    ManagementListLoading,
+      TPopup,
       EmptyStatus,
       IndexSetLabelSelect,
     },
@@ -442,6 +388,9 @@ import { ServicesInstance } from '@/platform/services';
       !this.authGlobalInfo && this.search();
     },
     methods: {
+    tableTitle,
+    tablePagination,
+    updateTablePage,
       search() {
         this.pagination.current = 1;
         this.requestData();
@@ -451,7 +400,7 @@ import { ServicesInstance } from '@/platform/services';
         if (operateType === 'start' || operateType === 'stop') {
           if (!this.collectProject) return;
           if (operateType === 'stop') {
-            this.$bkInfo({
+            showConfirmation({
               type: 'warning',
               title: this.$t('确认停用当前采集项？'),
               confirmFn: () => {
@@ -535,7 +484,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       // 删除
       deleteCollect(row) {
-        this.$bkInfo({
+        showConfirmation({
           type: 'warning',
           subTitle: this.$t('当前上报名称为{n}，确认要删除？', { n: row.collector_config_name }),
           confirmFn: () => {
@@ -713,16 +662,6 @@ import { ServicesInstance } from '@/platform/services';
   .dot-menu {
     display: inline-block;
     vertical-align: middle;
-  }
-
-  .dot-menu-theme {
-    /* stylelint-disable-next-line declaration-no-important */
-    padding: 0 !important;
-
-    &::before {
-      /* stylelint-disable-next-line declaration-no-important */
-      background: var(--bklog-surface) !important;
-    }
   }
 
   .collection-operation-list {

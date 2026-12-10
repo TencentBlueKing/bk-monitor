@@ -26,106 +26,114 @@
 
 <template>
   <div class="restore-slider-container">
-    <bk-sideslider
-      :before-close="handleCloseSidebar"
-      :is-show="showSlider"
-      :quick-close="true"
-      :title="isEdit ? $t('编辑回溯') : $t('新建回溯')"
-      :width="676"
-      transfer
-      @animation-end="updateIsShow"
+    <t-drawer
+      :size="typeof (676) === 'number' ? (676) + 'px' : (676)"
+      :drawer-class-name="'bklog-compat-drawer'"
+      :close-on-overlay-click="true"
+      :close-on-esc-keydown="true"
+      :close-btn="true"
+      :footer="false"
+      :attach="'body'"
+      :visible="showSlider"
+      :header="isEdit ? $t('编辑回溯') : $t('新建回溯')"
+      @close="async () => { if (await (handleCloseSidebar)() === false) return; (updateIsShow)(); }"
     >
-      <template #content>
+      <template #body v-if="showSlider">
         <div
           v-loading="{ loading: sliderLoading, indicator: renderDrawerInlineFormSkeleton }"
           class="restore-slider-content"
         >
-          <bk-form
+          <t-form
+            required-mark-position="right"
             v-if="!sliderLoading"
             ref="validateForm"
             class="king-form"
             :label-width="150"
-            :model="formData"
+            :data="formData"
             :rules="basicRules"
             data-test-id="restore_div_addNewRestore"
-            form-type="vertical"
+            label-align="top"
           >
-            <bk-form-item
+            <t-form-item
               :label="$t('索引集名称')"
-              property="index_set_name"
-              required
+              name="index_set_name"
+              required-mark
             >
               <t-input
                 v-model="formData.index_set_name"
                 :disabled="isEdit"
                 data-test-id="addNewRestore_input_indexSetName"
               ></t-input>
-            </bk-form-item>
+            </t-form-item>
             <!-- <bk-alert type="info" :title="$t('COS的自动创建和关联，只能用于腾讯云')"></bk-alert> -->
-            <bk-form-item
+            <t-form-item
               :label="$t('归档项')"
-              property="archive_config_id"
-              required
+              name="archive_config_id"
+              required-mark
             >
-              <bk-select
-                v-model="formData.archive_config_id"
+              <t-select
+                clearable
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                v-model:value="formData.archive_config_id"
                 :disabled="isEdit"
                 data-test-id="addNewRestore_select_selectCollector"
-                @selected="handleArchiveChange"
+                @change="handleArchiveChange"
               >
-                <bk-option
+                <t-option
                   v-for="option in archiveList"
-                  :id="option.archive_config_id"
+                  :value="option.archive_config_id"
                   :key="option.archive_config_id"
                   :disabled="!option.permission[authorityMap.MANAGE_COLLECTION_AUTH]"
-                  :name="option.instance_name"
+                  :label="String(option.instance_name ?? option.archive_config_id ?? '')"
                 >
-                </bk-option>
-              </bk-select>
-            </bk-form-item>
-            <bk-form-item
+                </t-option>
+              </t-select>
+            </t-form-item>
+            <t-form-item
               :label="$t('时间范围')"
-              property="datePickerValue"
-              required
+              name="datePickerValue"
+              required-mark
             >
-              <bk-date-picker
+              <DateRangePicker
                 v-model="formData.datePickerValue"
                 :disabled="isEdit"
                 :placeholder="$t('选择日期时间范围')"
-                :type="'datetimerange'"
-                format="yyyy-MM-dd HH:mm"
+                enable-time-picker
+                clearable
+                format="YYYY-MM-DD HH:mm"
+                value-type="YYYY-MM-DD HH:mm"
                 @change="handleTimeChange"
-              >
-              </bk-date-picker>
-            </bk-form-item>
-            <bk-form-item
+              />
+            </t-form-item>
+            <t-form-item
               :label="$t('过期时间')"
-              property="datePickerExpired"
-              required
+              name="datePickerExpired"
+              required-mark
             >
-              <bk-date-picker
+              <DatePicker
                 v-model="formData.datePickerExpired"
-                :options="expiredDatePicker"
+                :disable-date="disableExpiredDate"
                 data-test-id="addNewRestore_div_datePickerExpired"
-                format="yyyy-MM-dd HH:mm"
+                clearable
+                format="YYYY-MM-DD HH:mm"
+                value-type="YYYY-MM-DD HH:mm"
                 @change="handleExpiredChange"
-              >
-              </bk-date-picker>
-            </bk-form-item>
-            <bk-form-item
+              />
+            </t-form-item>
+            <t-form-item
               :label="$t('结果通知人')"
-              property="notice_user"
-              required
+              name="notice_user"
+              required-mark
             >
               <validate-user-selector
-                v-model="formData.notice_user"
+                v-model:value="formData.notice_user"
                 style="width: 500px"
                 :api="userApi"
                 :disabled="isEdit"
                 data-test-id="addNewRestore_input_notifiedUser"
               />
-            </bk-form-item>
-            <bk-form-item style="margin-top: 30px">
+            </t-form-item>
+            <t-form-item :required-mark="false" style="margin-top: 30px">
               <t-button
                 class="king-button mr10"
                 :loading="confirmLoading"
@@ -140,21 +148,23 @@
                 @click="handleCancel"
                 >{{ $t('取消') }}</t-button
               >
-            </bk-form-item>
-          </bk-form>
+            </t-form-item>
+          </t-form>
         </div>
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </div>
 </template>
 
 <script>
-import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { mapState as mapPiniaState } from 'pinia';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
+import { DatePicker, DateRangePicker, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
+import dayjs from 'dayjs';
 import { ServicesInstance } from '@/platform/services';
 
   import { getCurrentInstance } from 'vue';
@@ -177,6 +187,8 @@ import { ServicesInstance } from '@/platform/services';
   emits: ["hidden","update:show-slider","update:showSlider","updated"],
 
     components: {
+      DatePicker,
+      DateRangePicker,
       ValidateUserSelector,
     },
 
@@ -217,11 +229,6 @@ import { ServicesInstance } from '@/platform/services';
           required: true,
           trigger: 'blur',
         },
-        expiredDatePicker: {
-          disabledDate(time) {
-            return time.getTime() < Date.now();
-          },
-        },
       };
     },
     computed: {
@@ -260,7 +267,7 @@ import { ServicesInstance } from '@/platform/services';
               start_time: startTime,
               end_time: endTime,
 
-              datePickerValue: [startTime, endTime],
+              datePickerValue: [startTime, endTime].map(time => time ? dayjs(time).format('YYYY-MM-DD HH:mm') : ''),
               datePickerExpired: expiredTime,
             });
           } else {
@@ -341,9 +348,12 @@ import { ServicesInstance } from '@/platform/services';
       handleCancel() {
         this.$emit('update:show-slider', false);
       },
+      disableExpiredDate(time) {
+        return (time instanceof Date ? time : new Date(time)).getTime() < Date.now();
+      },
       handleTimeChange(val) {
-        this.formData.start_time = val[0];
-        this.formData.end_time = val[1];
+        this.formData.start_time = val[0] || '';
+        this.formData.end_time = val[1] || '';
       },
       handleExpiredChange(val) {
         this.formData.expired_time = val;
@@ -388,7 +398,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       async handleConfirm() {
         try {
-          await this.$refs.validateForm.validate();
+          await assertValidForm(this.$refs.validateForm);
           let url = ServicesInstance.archive.createRestore;
           let paramsData = {
             ...this.formData,
@@ -448,7 +458,8 @@ import { ServicesInstance } from '@/platform/services';
       }
 
       .bk-select,
-      .bk-date-picker {
+      .t-date-picker,
+      .t-date-range-picker {
         width: 300px;
       }
 

@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { tableCell, tableFilterOptions, tableFilterValues, tablePagination, tableSortValue, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import { Table as TTable, Button as TButton } from 'tdesign-vue-next';
 
 import { computed, defineComponent, ref, type PropType } from 'vue';
 
@@ -427,16 +428,10 @@ export default defineComponent({
 
     return () => (
       <ManagementListLoading class='log-table' loading={props.loading}>
-        <bk-table
+        <TTable
           data={props.data}
-          pagination={props.pagination}
-          outer-border={false}
           filter-row={() => null}
           ref={logTableRef}
-          onPage-change={handlePageChange}
-          onPage-limit-change={handlePageLimitChange}
-          onFilter-change={handleFilterChange}
-          onSort-change={handleSortChange}
           v-slots={{
             empty: () => (
               <div class='bklog-table-empty-region'>
@@ -444,150 +439,36 @@ export default defineComponent({
               </div>
             ),
           }}
-        >
-          {checkFields('task_id') && (
-            <bk-table-column
-              key='task_id'
-              class-name='filter-column overflow-hidden-text'
-              width='100'
-              label={t('任务 ID')}
-              prop='task_id'
-              v-slots={textSlot('task_id')}
-            />
-          )}
-          <bk-table-column
-            nativeCellSlot={true}
-            key='task_name'
-            class-name='filter-column'
-            min-width='140'
-            label={t('任务名称')}
-            prop='task_name'
-            v-slots={nameSlot}
-          />
-          <bk-table-column
-            nativeCellSlot={true}
-            key='openid'
-            class-name='filter-column overflow-hidden-text'
-            min-width='140'
-            label='openid'
-            prop='openid'
-            v-slots={openidSlot}
-          />
-          {checkFields('status_name') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='status_name'
-              class-name='filter-column overflow-hidden-text'
-              width='120'
-              label={t('任务状态')}
-              prop='status_name'
-              column-key='status'
-              filters={taskStatuses}
-              filter-multiple={false}
-              v-slots={statusSlot}
-            />
-          )}
-          {checkFields('scene_name') && (
-            <bk-table-column
-              key='scene_name'
-              class-name='filter-column overflow-hidden-text'
-              width='120'
-              label={t('任务阶段')}
-              prop='scene_name'
-              column-key='scene'
-              filters={taskScenes}
-              filter-multiple={false}
-              v-slots={textSlot('scene_name')}
-            />
-          )}
-          {checkFields('created_by') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='created_by'
-              class-name='filter-column overflow-hidden-text'
-              min-width='100'
-              label={t('创建人')}
-              prop='created_by'
-              column-key='created_by'
-              filters={[allFilterOption, ...props.createdBys]}
-              filter-multiple={false}
-              filter-searchable
-              v-slots={creatorSlot}
-            />
-          )}
-          {checkFields('created_at') && (
-            <bk-table-column
-              key='created_at'
-              class-name='filter-column overflow-hidden-text'
-              width='190'
-              label={t('创建时间')}
-              prop='created_at'
-              sortable='custom'
-              v-slots={textSlot('created_at')}
-            />
-          )}
-          {checkFields('log_path') && (
-            <bk-table-column
-              key='log_path'
-              class-name='filter-column overflow-hidden-text'
-              min-width='160'
-              label={t('日志路径')}
-              prop='log_path'
-              v-slots={textSlot('log_path')}
-            />
-          )}
-          {checkFields('frequency') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='frequency'
-              class-name='filter-column overflow-hidden-text'
-              width='100'
-              label={t('触发频率')}
-              prop='frequency'
-              v-slots={frequencySlot}
-            />
-          )}
-          {checkFields('platform') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='platform'
-              class-name='filter-column overflow-hidden-text'
-              width='100'
-              label={t('客户端类型')}
-              prop='platform'
-              v-slots={platformSlot}
-            />
-          )}
-          {checkFields('max_file_num') && (
-            <bk-table-column
-              key='max_file_num'
-              class-name='filter-column overflow-hidden-text'
-              width='120'
-              label={t('最大文件个数')}
-              prop='max_file_num'
-              v-slots={textSlot('max_file_num')}
-            />
-          )}
-          <bk-table-column
-            nativeCellSlot={true}
-            label={t('操作')}
-            width='190'
-            fixed='right'
-            v-slots={operateSlot}
-          />
-          <bk-table-column
-            key='setting'
-            width='44'
-            fixed='right'
-            render-header={() => (
+          class={['bklog-legacy-table', { 'is-borderless': (false) === false }]}
+          rowKey={'task_id'}
+          hover={true}
+          pagination={tablePagination(props.pagination)}
+          disableDataPage={true}
+          columns={[
+            ...(checkFields('task_id') ? [{ colKey: 'task_id', title: t('任务 ID'), width: '100', className: 'filter-column overflow-hidden-text', cell: tableCell(textSlot('task_id')) }] : []),
+            { colKey: 'task_name', title: t('任务名称'), minWidth: '140', className: 'filter-column', cell: tableCell(nameSlot) },
+            { colKey: 'openid', title: 'openid', minWidth: '140', className: 'filter-column overflow-hidden-text', cell: tableCell(openidSlot) },
+            ...(checkFields('status_name') ? [{ colKey: 'status', title: t('任务状态'), width: '120', className: 'filter-column overflow-hidden-text', filter: tableFilterOptions(taskStatuses, false), cell: tableCell(statusSlot) }] : []),
+            ...(checkFields('scene_name') ? [{ colKey: 'scene', title: t('任务阶段'), width: '120', className: 'filter-column overflow-hidden-text', filter: tableFilterOptions(taskScenes, false), cell: tableCell(textSlot('scene_name')) }] : []),
+            ...(checkFields('created_by') ? [{ colKey: 'created_by', title: t('创建人'), minWidth: '100', className: 'filter-column overflow-hidden-text', filter: tableFilterOptions([allFilterOption, ...props.createdBys], false), cell: tableCell(creatorSlot) }] : []),
+            ...(checkFields('created_at') ? [{ colKey: 'created_at', title: t('创建时间'), width: '190', sorter: true, className: 'filter-column overflow-hidden-text', cell: tableCell(textSlot('created_at')) }] : []),
+            ...(checkFields('log_path') ? [{ colKey: 'log_path', title: t('日志路径'), minWidth: '160', className: 'filter-column overflow-hidden-text', cell: tableCell(textSlot('log_path')) }] : []),
+            ...(checkFields('frequency') ? [{ colKey: 'frequency', title: t('触发频率'), width: '100', className: 'filter-column overflow-hidden-text', cell: tableCell(frequencySlot) }] : []),
+            ...(checkFields('platform') ? [{ colKey: 'platform', title: t('客户端类型'), width: '100', className: 'filter-column overflow-hidden-text', cell: tableCell(platformSlot) }] : []),
+            ...(checkFields('max_file_num') ? [{ colKey: 'max_file_num', title: t('最大文件个数'), width: '120', className: 'filter-column overflow-hidden-text', cell: tableCell(textSlot('max_file_num')) }] : []),
+            { colKey: 'column-12', title: t('操作'), width: '190', fixed: 'right', cell: tableCell(operateSlot) },
+            { colKey: 'column-13', title: tableTitle(() => (
               <TableColumnSetting
                 fields={columnSetting.value.fields}
                 selected={columnSetting.value.selectedFields}
                 onChange={handleSettingChange}
               />
-            )}
-          />
-        </bk-table>
+            ), ''), width: '44', fixed: 'right' },
+          ]}
+          onPageChange={next => updateTablePage(props.pagination, next, handlePageChange, handlePageLimitChange)}
+          onFilterChange={value => (handleFilterChange)(tableFilterValues(value))}
+          onSortChange={sort => (handleSortChange)(tableSortValue(sort))}
+        />
       </ManagementListLoading>
     );
   },

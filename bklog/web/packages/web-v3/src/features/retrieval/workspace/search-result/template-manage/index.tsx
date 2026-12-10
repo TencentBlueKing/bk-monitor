@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { MessagePlugin as TDesignMessage, Button as TButton, Popup as TPopup } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, onMounted, ref } from 'vue';
@@ -221,10 +221,13 @@ export default defineComponent({
                 </div>
                 <div class='rule-operate-main'>
                   <div class='operate-btns'>
-                    <bk-dropdown-menu
-                      overlayInnerClassName='bklog-dropdown-popup'
+                    <TPopup
+                      attach='body'
+                      placement='bottom-left'
+                      popperOptions={{ strategy: 'fixed' }}
+                      overlayClassName='bklog-dropdown-popup'
                       v-slots={{
-                        'dropdown-trigger': () => (
+                        default: () => (
                           <div>
                             <TButton theme='default' variant='outline'
                               class='operate-btn'
@@ -234,7 +237,7 @@ export default defineComponent({
                             </TButton>
                           </div>
                         ),
-                        'dropdown-content': () => (
+                        content: () => (
                           <ul class='bk-dropdown-list'>
                             <li>
                               <a
@@ -255,7 +258,7 @@ export default defineComponent({
                           </ul>
                         ),
                       }}
-                    ></bk-dropdown-menu>
+                    />
                     <TButton theme='default' variant='outline'
                       class='operate-btn'
                       onClick={handleExportRule}
@@ -263,16 +266,15 @@ export default defineComponent({
                       {t('导出')}
                     </TButton>
                   </div>
-                  <bk-input
+                  <t-input
                     style='width: 480px'
                     placeholder={t('搜索 占位符')}
-                    right-icon='bk-icon icon-search'
+                    v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearchPlaceholder()} /> }}
                     value={searchPlaceholderValue.value}
                     clearable
                     onChange={(value: string) => (searchPlaceholderValue.value = value)}
-                    onClear={handleSearchPlaceholder}
+                    onClear={() => handleSearchPlaceholder()}
                     onEnter={handleSearchPlaceholder}
-                    onRightIconClick={handleSearchPlaceholder}
                   />
                 </div>
                 <rule-table

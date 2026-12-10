@@ -42,6 +42,23 @@ export default defineComponent({
   },
 });
 
+export const ClientLogCollectionSkeleton = defineComponent({
+  name: 'ClientLogCollectionSkeleton',
+  setup() {
+    return () => (
+      <div class='client-log-collection-loading'>
+        <div class='client-log-collection-loading__status' role='status'>
+          <span class='client-log-collection-loading__dot' aria-hidden='true' />
+          {t('正在采集目标日志文件，预计2-3分钟')}
+        </div>
+        <div class='client-log-collection-loading__preview' aria-hidden='true'>
+          <ListLoadingSkeleton variant='log' />
+        </div>
+      </div>
+    );
+  },
+});
+
 export const ClientLogDetailSkeleton = defineComponent({
   name: 'ClientLogDetailSkeleton',
   props: { files: Boolean, leaving: Boolean },

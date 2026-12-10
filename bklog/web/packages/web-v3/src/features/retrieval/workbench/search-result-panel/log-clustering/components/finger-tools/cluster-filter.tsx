@@ -52,7 +52,7 @@ interface ISelectOption {
   name: string;
 }
 
-@Component
+@Component({ emits: ['selected', 'submit'] })
 export default class ClusterFilter extends tsc<IProps> {
   @Prop({ type: String, required: true }) title!: string;
   @Prop({ type: Boolean, default: true }) searchable!: boolean;

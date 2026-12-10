@@ -29,7 +29,6 @@ import { computed, defineComponent, ref, nextTick } from 'vue';
 
 import { messageError } from '@/shared/lib/message';
 import useLocale from '@/shared/composables/use-locale';
-import './style.scss';
 import { useOverlayZIndex } from '@/shared/global/overlay/use-overlay-z-index';
 
 import './index.scss';
@@ -38,25 +37,19 @@ export default defineComponent({
   name: 'BatchInput',
   emits: ['value-change', 'show-change', "showChange", "valueChange"],
   setup(_, { emit }) {
-    const showBtachDialog = ref(false);
-    const dialogZIndex = useOverlayZIndex(showBtachDialog);
+    const showBatchDialog = ref(false);
+    const dialogZIndex = useOverlayZIndex(showBatchDialog);
     const textValue = ref('');
     const splitResult = ref<string[]>([]);
     const selectResult = ref<string[]>([]);
     const selectedRowKeys = ref<number[]>([]);
     const tableData = computed(() => splitResult.value.map((text, index) => ({ id: index, text })));
     const { $t } = useLocale();
-    const style = {
-      color: 'var(--bklog-brand-primary)',
-      padding: '2px 4px',
-      cursor: 'pointer',
-    };
-
     const handleDialogValueChange = (isShow: boolean) => {
       nextTick(() => {
         handleClearBtnClick();
       });
-      showBtachDialog.value = isShow;
+      showBatchDialog.value = isShow;
       emit('show-change', isShow);
     };
 
@@ -100,7 +93,7 @@ export default defineComponent({
         return;
       }
 
-      messageError('请输入需要解析的文本');
+      messageError($t('batch_input_missing_text'));
     };
 
     const handleClearBtnClick = () => {
@@ -123,95 +116,84 @@ export default defineComponent({
       handleDialogValueChange(true);
     };
     return () => (
-      <span
-        style={style}
-        onClick={openDialog}
-      >
-        {$t('批量输入')}
+      <span>
+        <span class='batch-input-trigger' onClick={openDialog}>
+          {$t('批量输入')}
+        </span>
         {/* Allocate after the condition panel opens; both share one counter. */}
         <TDialog
           v-slots={{
             footer: () => (
-              <div>
+              <div class='batch-input-footer'>
                 <TButton
-                  class='btn-confirm'
                   disabled={!selectResult.value.length}
                   theme='primary'
                   onClick={handleConfirm}
                 >
-                  确认
+                  {$t('确认')}
                 </TButton>
                 <TButton
-                  class='btn-cancel'
                   theme='default'
                   onClick={() => handleDialogValueChange(false)}
                 >
-                  取消
+                  {$t('取消')}
                 </TButton>
               </div>
             ),
           }}
-          width='860px'
+          width={960}
           attach='body'
           closeOnOverlayClick={false}
-          dialogClassName='batch-input-dialog'
+          dialogClassName='bklog-dialog-preview batch-input-dialog'
           header={$t('批量输入')}
           mode='modal'
           placement='center'
-          visible={showBtachDialog.value}
+          visible={showBatchDialog.value}
           zIndex={dialogZIndex.value}
           onClose={() => handleDialogValueChange(false)}
         >
-          <div class='batch-input-content'>
-            <div class='batch-input-source batch-input-editor'>
-              <div class='batch-input-label'>
-                解析文本<span class='batch-input-required'>*</span>
-              </div>
+          <div class='batch-input-column'>
+            <div class='batch-input-label'>
+              {$t('batch_input_source_label')}<span class='batch-input-required'>*</span>
+            </div>
+            <div class='batch-input-editor'>
               <TTextarea
-                placeholder='请使用，；｜换行等进行分隔'
-                class='batch-input-textarea batch-input-editor__textarea bklog-textarea--fill'
+                placeholder={$t('batch_input_placeholder')}
+                class='bklog-textarea--fill'
                 value={textValue.value}
                 onChange={handleInputTextChange}
               />
-              <div class='batch-input-actions'>
-                <TButton
-                  class='batch-input-parse'
-                  theme='primary'
-                  variant='outline'
-                  onClick={handleResolveBtnClick}
-                >
-                  点击解析
-                </TButton>
-                <TButton
-                  theme='default'
-                  onClick={handleClearBtnClick}
-                >
-                  清空
-                </TButton>
-              </div>
             </div>
-            <div class='batch-input-result'>
-              <div class='batch-input-label'>选择解析结果</div>
-              <TTable
-                class='batch-input-table'
-                columns={[
-                  { colKey: 'row-select', type: 'multiple', width: 46 },
-                  { colKey: 'text', title: '解析结果' },
-                ]}
-                data={tableData.value}
-                empty={() => (
-                  <div class='batch-input-empty'>
-                    <bk-exception type='empty' scene='part'>
-                      {$t('请先在左侧输入并解析')}
-                    </bk-exception>
-                  </div>
-                )}
-                maxHeight={316}
-                rowKey='id'
-                selectedRowKeys={selectedRowKeys.value}
-                onSelectChange={handleSelectChange}
-              />
+            <div class='batch-input-actions'>
+              <TButton theme='primary' variant='outline' onClick={handleResolveBtnClick}>
+                {$t('点击解析')}
+              </TButton>
+              <TButton theme='default' onClick={handleClearBtnClick}>
+                {$t('清空')}
+              </TButton>
             </div>
+          </div>
+          <div class='batch-input-column'>
+            <div class='batch-input-label'>{$t('batch_input_results_label')}</div>
+            <TTable
+              class='batch-input-table'
+              columns={[
+                { colKey: 'row-select', type: 'multiple', width: 46 },
+                { colKey: 'text', title: $t('解析结果') },
+              ]}
+              data={tableData.value}
+              empty={() => (
+                <div class='batch-input-empty'>
+                  <log-illustrated-exception type='empty' scene='part'>
+                    {$t('batch_input_empty')}
+                  </log-illustrated-exception>
+                </div>
+              )}
+              height='calc(var(--batch-input-panel-height) - 2 * var(--bklog-border-width))'
+              rowKey='id'
+              selectedRowKeys={selectedRowKeys.value}
+              onSelectChange={handleSelectChange}
+            />
           </div>
         </TDialog>
       </span>

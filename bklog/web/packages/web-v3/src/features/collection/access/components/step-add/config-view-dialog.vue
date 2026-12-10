@@ -25,16 +25,14 @@
 -->
 
 <template>
-  <bk-dialog
+  <t-dialog
     width="600"
-    :auto-close="false"
-    :mask-close="false"
-    :show-footer="false"
-    :title="$t('label-预览').replace('label-', '')"
-    :value="isShowDialog"
-    header-position="left"
-    theme="primary"
-    @cancel="handelCancelDialog"
+    attach="body"
+    :close-on-overlay-click="false"
+    :footer="false"
+    :header="$t('label-预览').replace('label-', '')"
+    :visible="isShowDialog"
+    @close="handelCancelDialog"
   >
     <div
       v-loading="{ loading: loading, indicator: renderFieldListSkeleton }"
@@ -87,7 +85,7 @@
         </empty-status>
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 <script>
   import { ServicesInstance } from '@/platform/services';

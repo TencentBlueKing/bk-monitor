@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { tableCell, tableFilterOptions, tableFilterValues, tablePagination, tableSortValue, updateTablePage } from '@/shared/ui/table/table-state';
+import { Table as TTable, Button as TButton } from 'tdesign-vue-next';
 
 import { computed, defineComponent, ref } from 'vue';
 
@@ -260,15 +261,13 @@ export default defineComponent({
           data-testid='grok-table-loading'
           loading={props.loading}
         >
-          <bk-table
+          <TTable
             filterRow={() => null}
             data={props.data}
-            pagination={props.pagination}
-            filterValue={tableFilters.value}
-            onPage-change={handlePageChange}
-            onPage-limit-change={handlePageLimitChange}
-            onSort-change={handleSortChange}
-            onFilter-change={handleFilterChange}
+            filterValue={{
+              ...tableFilters.value,
+              is_builtin: typeof tableFilters.value.is_builtin === 'boolean' ? Number(tableFilters.value.is_builtin) : '',
+            }}
             v-slots={{
               empty: () => (
                 <div class='bklog-table-empty-region'>
@@ -284,109 +283,34 @@ export default defineComponent({
                 </div>
               ),
             }}
-          >
-            <bk-table-column
-              nativeCellSlot={true}
-              key='name'
-              class-name='filter-column'
-              label={t('名称')}
-              prop='name'
-              fixed='left'
-              width='180'
-              min-width='180'
-              v-slots={nameSlot}
-            />
-          {checkFields('is_builtin') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='is_builtin'
-              class-name='filter-column'
-              label={t('来源')}
-              prop='is_builtin'
-              width='100'
-              column-key='is_builtin'
-              filters={[{ text: t('全部'), value: '' }, ...originFilterList]}
-              filter-multiple={false}
-              v-slots={originSlot}
-            />
-          )}
-          {checkFields('pattern') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='pattern'
-              class-name='filter-column'
-              label={t('定义')}
-              prop='pattern'
-              min-width='200'
-              v-slots={patternSlot}
-            />
-          )}
-          {checkFields('sample') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='sample'
-              class-name='filter-column'
-              label={t('样例')}
-              prop='sample'
-              min-width='150'
-              v-slots={sampleSlot}
-            />
-          )}
-          {checkFields('description') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='description'
-              class-name='filter-column'
-              label={t('描述')}
-              prop='description'
-              min-width='150'
-              v-slots={descriptionSlot}
-            />
-          )}
-          {checkFields('updated_by') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='updated_by'
-              class-name='filter-column'
-              label={t('更新人')}
-              prop='updated_by'
-              width='120'
-              column-key='updated_by'
-              filters={[{ text: t('全部'), value: '' }, ...props.updatedBys]}
-              filter-multiple={false}
-              filter-searchable
-              v-slots={updatedBySlot}
-            />
-          )}
-          {checkFields('updated_at') && (
-            <bk-table-column
-              key='updated_at'
-              class-name='filter-column'
-              label={t('更新时间')}
-              prop='updated_at'
-              width='190'
-              sortable='custom'
-            />
-          )}
-          <bk-table-column
-            nativeCellSlot={true}
-            label={t('操作')}
-            width='120'
-            fixed='right'
-            v-slots={operateSlot}
-          />
-            <bk-table-column
-              type='setting'
-              key='setting'
-            >
-              <bk-table-setting-content
+            class={'bklog-legacy-table'}
+            rowKey={'name'}
+            hover={true}
+            pagination={tablePagination(props.pagination)}
+            disableDataPage={true}
+            columns={[
+              { colKey: 'name', title: t('名称'), width: '180', minWidth: '180', fixed: 'left', className: 'filter-column', cell: tableCell(nameSlot) },
+              ...(checkFields('is_builtin') ? [{ colKey: 'is_builtin', title: t('来源'), width: '100', className: 'filter-column', filter: tableFilterOptions([{ text: t('全部'), value: '' }, ...originFilterList.map(item => ({ ...item, value: Number(item.value) }))], false), cell: tableCell(originSlot) }] : []),
+              ...(checkFields('pattern') ? [{ colKey: 'pattern', title: t('定义'), minWidth: '200', className: 'filter-column', cell: tableCell(patternSlot) }] : []),
+              ...(checkFields('sample') ? [{ colKey: 'sample', title: t('样例'), minWidth: '150', className: 'filter-column', cell: tableCell(sampleSlot) }] : []),
+              ...(checkFields('description') ? [{ colKey: 'description', title: t('描述'), minWidth: '150', className: 'filter-column', cell: tableCell(descriptionSlot) }] : []),
+              ...(checkFields('updated_by') ? [{ colKey: 'updated_by', title: t('更新人'), width: '120', className: 'filter-column', filter: tableFilterOptions([{ text: t('全部'), value: '' }, ...props.updatedBys], false), cell: tableCell(updatedBySlot) }] : []),
+              ...(checkFields('updated_at') ? [{ colKey: 'updated_at', title: t('更新时间'), width: '190', sorter: true, className: 'filter-column' }] : []),
+              { colKey: 'column-8', title: t('操作'), width: '120', fixed: 'right', cell: tableCell(operateSlot) },
+              { colKey: 'table-settings', title: () => (<bk-table-setting-content
                 v-en-style='width: 530px'
                 fields={columnSetting.value.fields}
                 selected={columnSetting.value.selectedFields}
                 onSettingChange={handleSettingChange}
-              />
-            </bk-table-column>
-          </bk-table>
+              />), width: 42, fixed: 'right', className: 'bklog-table-setting-column', cell: () => '' },
+            ]}
+            onPageChange={next => updateTablePage(props.pagination, next, handlePageChange, handlePageLimitChange)}
+            onFilterChange={value => {
+              const { is_builtin: origin = [], ...filters } = tableFilterValues(value);
+              handleFilterChange({ ...filters, is_builtin: origin.map(item => item === 1) });
+            }}
+            onSortChange={sort => (handleSortChange)(tableSortValue(sort))}
+          />
         </ManagementListLoading>
       </div>
     );

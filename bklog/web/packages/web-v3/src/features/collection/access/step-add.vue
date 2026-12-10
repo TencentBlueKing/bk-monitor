@@ -44,21 +44,21 @@
         </div>
       </template>
     </t-alert>
-    <bk-form
+    <t-form
+      required-mark-position="right"
       ref="validateForm"
       :label-width="labelWidth"
-      :model="formData"
+      :data="formData"
       data-test-id="addNewCollectionItem_form_acquisitionConfig"
     >
       <!-- 基础信息 -->
       <div data-test-id="acquisitionConfig_div_baseMessageBox">
         <div class="add-collection-title">{{ $t('基础信息') }}</div>
-        <bk-form-item
-          ext-cls="en-bk-form"
-          :icon-offset="120"
+        <t-form-item
+          class="en-bk-form"
           :label="$t('采集名')"
-          :property="'collector_config_name'"
-          :required="true"
+          :name="'collector_config_name'"
+          :required-mark="true"
           :rules="rules.collector_config_name"
         >
           <t-input
@@ -69,13 +69,12 @@
             :show-limit-number="true"
           >
           </t-input>
-        </bk-form-item>
-        <bk-form-item
-          ext-cls="en-bk-form"
-          :icon-offset="120"
+        </t-form-item>
+        <t-form-item
+          class="en-bk-form"
           :label="$t('数据名')"
-          :property="'collector_config_name_en'"
-          :required="true"
+          :name="'collector_config_name_en'"
+          :required-mark="true"
           :rules="rules.collector_config_name_en"
         >
           <div class="en-name-box">
@@ -110,17 +109,16 @@
               {{ $t('数据名用于索引和数据源') }}
             </p>
           </template>
-        </bk-form-item>
-        <bk-form-item :label="$t('备注说明')">
-          <bk-input
+        </t-form-item>
+        <t-form-item :required-mark="false" :label="$t('备注说明')">
+          <t-textarea
             v-model="formData.description"
             class="w520"
             data-test-id="baseMessage_input_fillDetails"
             maxlength="100"
-            type="textarea"
           >
-          </bk-input>
-        </bk-form-item>
+          </t-textarea>
+        </t-form-item>
       </div>
 
       <!-- 源日志信息 -->
@@ -158,9 +156,9 @@
           ></IndexImportModal>
         </div>
         <!-- 环境选择 -->
-        <bk-form-item
+        <t-form-item
           :label="$t('环境选择')"
-          required
+          required-mark
         >
           <div class="environment-box">
             <div
@@ -186,74 +184,74 @@
               </div>
             </div>
           </div>
-        </bk-form-item>
+        </t-form-item>
         <!-- 数据分类 -->
-        <bk-form-item
+        <t-form-item
           :label="$t('数据分类')"
-          :property="'category_id'"
+          :name="'category_id'"
           :rules="rules.category_id"
-          required
+          required-mark
         >
-          <bk-select
-            v-model="formData.category_id"
+          <t-select
+            clearable
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.category_id"
             style="width: 320px"
             :disabled="isUpdate"
             data-test-id="sourceLogBox_div_selectDataClassification"
-            @selected="chooseDataClass"
+            @change="chooseDataClass"
           >
-            <template>
-              <bk-option-group
-                v-for="(item, index) in globalsData.category"
-                :id="item.id"
-                :key="index"
-                :name="item.name"
+            <t-option-group
+              v-for="(item, index) in globalsData.category"
+              :key="index"
+              :label="item.name"
+            >
+              <t-option
+                v-for="(option, key) in item.children"
+                :value="option.id"
+                :key="key"
+                :label="`${item.name}-${option.name}`"
               >
-                <bk-option
-                  v-for="(option, key) in item.children"
-                  :id="option.id"
-                  :key="key"
-                  :name="`${item.name}-${option.name}`"
-                >
-                  {{ option.name }}
-                </bk-option>
-              </bk-option-group>
-            </template>
-          </bk-select>
-        </bk-form-item>
+                {{ option.name }}
+              </t-option>
+            </t-option-group>
+          </t-select>
+        </t-form-item>
 
-        <bk-form-item
+        <t-form-item
           v-if="!isPhysicsEnvironment"
           class="cluster-select-box"
           :label="$t('集群选择')"
-          :property="'bcs_cluster_id'"
+          :name="'bcs_cluster_id'"
           :rules="rules.bcs_cluster_id"
-          required
+          required-mark
         >
           <div class="cluster-select">
-            <bk-select
-              v-model="formData.bcs_cluster_id"
+            <t-select
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+              v-model:value="formData.bcs_cluster_id"
               :clearable="false"
               :disabled="isUpdate || isRequestCluster"
-              searchable
+              filterable
               @change="handelClusterChange"
             >
-              <bk-option
+              <t-option
                 v-for="(cluItem, cluIndex) of localClusterList"
-                :id="cluItem.id"
+                :value="cluItem.id"
                 :key="cluIndex"
-                :name="`${cluItem.name} (${cluItem.id})`"
+                :label="`${cluItem.name} (${cluItem.id})`"
               >
-              </bk-option>
-            </bk-select>
+              </t-option>
+            </t-select>
             <!-- <span class="tips">说明详情</span> -->
           </div>
-        </bk-form-item>
+        </t-form-item>
 
         <!-- 物理环境 日志类型 -->
-        <bk-form-item
+        <t-form-item
           v-if="isPhysicsEnvironment"
           :label="$t('日志类型')"
-          required
+          required-mark
         >
           <div class="bk-button-group log-type" data-bklog-button-group="connected">
             <t-button
@@ -266,12 +264,12 @@
               >{{ item.name }}
             </t-button>
           </div>
-        </bk-form-item>
+        </t-form-item>
         <!-- 容器环境 日志类型 -->
-        <bk-form-item
+        <t-form-item
           v-else-if="!isPhysicsEnvironment && !isYaml"
           :label="$t('日志类型')"
-          required
+          required-mark
         >
           <div class="bk-button-group log-type" data-bklog-button-group="connected">
             <t-button
@@ -284,20 +282,20 @@
               >{{ item.name }}
             </t-button>
           </div>
-        </bk-form-item>
+        </t-form-item>
 
         <!-- 采集目标 -->
         <div
           v-if="isPhysicsEnvironment"
           class="form-div mt"
         >
-          <bk-form-item
+          <t-form-item
             ref="formItemTarget"
             class="item-target"
             :label="$t('采集目标')"
-            :property="'target_nodes'"
+            :name="'target_nodes'"
             :rules="rules.nodes"
-            required
+            required-mark
           >
             <t-button
               style="font-size: var(--bklog-font-body, 12px)"
@@ -316,7 +314,7 @@
               :value="formData.target_nodes"
               type="text"
             />
-          </bk-form-item>
+          </t-form-item>
           <div
             v-if="formData.target_nodes.length"
             class="count"
@@ -358,22 +356,22 @@
         <yaml-editor
           v-if="isYaml && !isPhysicsEnvironment"
           ref="yamlEditorRef"
-          v-model="formData.yaml_config"
+          v-model:value="formData.yaml_config"
           :cluster-id="formData.bcs_cluster_id"
-          :yaml-form-data.sync="yamlFormData"
+          v-model:yaml-form-data="yamlFormData"
           value-type="base64"
         ></yaml-editor>
 
         <template v-else>
           <!-- 配置项  容器环境才显示配置项 -->
-          <bk-form-item
+          <t-form-item
             v-if="!isPhysicsEnvironment"
             :label="$t('配置项')"
-            required
+            required-mark
           >
             <ConfigsSelect
               ref="configsSelectRef"
-              :form-data.sync="formData"
+              v-model:form-data="formData"
               :is-node="isNode"
               :config-change-length="configChangeLength"
               :current-environment="currentEnvironment"
@@ -382,7 +380,7 @@
               :is-physics-environment="isPhysicsEnvironment"
               :is-update="isUpdate"
             ></ConfigsSelect>
-          </bk-form-item>
+          </t-form-item>
 
           <div v-if="!isPhysicsEnvironment">
             <!-- <div v-show="isConfigConflict" class="conflict-container flex-ac">
@@ -400,7 +398,7 @@
             >
               <div><span class="bk-icon icon-plus"></span> {{ $t('添加配置项') }}</div>
             </div>
-            <bk-form-item :label="$t('附加日志标签')">
+            <t-form-item :required-mark="false" :label="$t('附加日志标签')">
               <div
                 v-for="(item, index) in formData.extra_labels"
                 :key="index"
@@ -445,7 +443,7 @@
               >
                 {{ $t('自动添加Pod中的{n}', { n: 'annotation' }) }}
               </t-checkbox>
-            </bk-form-item>
+            </t-form-item>
           </div>
         </template>
       </div>
@@ -453,28 +451,29 @@
       <!-- 上报链路配置 -->
       <template v-if="!isCloseDataLink">
         <div class="add-collection-title">{{ $t('链路配置') }}</div>
-        <bk-form-item
+        <t-form-item
           :label="$t('上报链路')"
           :rules="rules.linkConfig"
-          property="data_link_id"
-          required
+          name="data_link_id"
+          required-mark
         >
-          <bk-select
-            v-model="formData.data_link_id"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.data_link_id"
             class="w520"
             :clearable="false"
             :disabled="isUpdate"
             data-test-id="acquisitionConfig_div_selectReportLink"
           >
-            <bk-option
+            <t-option
               v-for="item in linkConfigurationList"
-              :id="item.data_link_id"
+              :value="item.data_link_id"
               :key="item.data_link_id"
-              :name="item.link_group_name"
+              :label="String(item.link_group_name ?? item.data_link_id ?? '')"
             >
-            </bk-option>
-          </bk-select>
-        </bk-form-item>
+            </t-option>
+          </t-select>
+        </t-form-item>
       </template>
 
       <!-- <bk-dialog
@@ -506,12 +505,13 @@
           {{ $t('取消') }}
         </t-button>
       </div>
-    </bk-form>
+    </t-form>
   </div>
 </template>
 
 <script>
-import { mapState as mapPiniaState } from 'pinia';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { mapState as mapPiniaState } from 'pinia';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
@@ -1148,7 +1148,7 @@ import { ServicesInstance } from '@/platform/services';
           }
           return;
         }
-        this.$refs.validateForm.validate().then(
+        assertValidForm(this.$refs.validateForm).then(
           () => {
             const params = this.handleParams();
             this.isCloseDataLink && delete params.data_link_id;
@@ -1168,7 +1168,7 @@ import { ServicesInstance } from '@/platform/services';
       async submitDataValidate() {
         try {
           // 基础信息表格验证
-          await this.$refs.validateForm.validate();
+          await assertValidForm(this.$refs.validateForm);
         } catch {
           // 基础表单错误由组件展示，继续执行其他配置校验
         }
@@ -1701,8 +1701,7 @@ import { ServicesInstance } from '@/platform/services';
           return (pre += cur);
         }, '');
         this.formData.collector_config_name_en = convertStr;
-        this.$refs.validateForm
-          .validate()
+        assertValidForm(this.$refs.validateForm)
           .then(() => {
             this.isTextValid = true;
           })

@@ -25,8 +25,11 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableCell, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { Table as TTable, MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, reactive, computed, onMounted } from 'vue';
@@ -37,7 +40,6 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 import RestoreSlider from '../archive-restore/restore-slider.tsx';
 import ListSlider from './list-slider.tsx';
@@ -194,7 +196,7 @@ export default defineComponent({
       }
 
       if (operateType === 'delete') {
-        InfoBox({
+        showConfirmation({
           type: 'warning',
           subTitle: t('当前归档ID为{n}，确认要删除？', { n: row.archive_config_id }),
           confirmFn: () => {
@@ -279,13 +281,12 @@ export default defineComponent({
             {t('新建')}
           </TButton>
           <div class='fr list-search'>
-            <bk-input
+            <t-input
               data-test-id='archiveList_input_searchListItem'
               placeholder={t('搜索 名称')}
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => search()} /> }}
               value={keyword.value}
               clearable
-              onRightIconClick={search}
               onChange={(val: string) => (keyword.value = val)}
               onEnter={search}
             />
@@ -294,17 +295,16 @@ export default defineComponent({
 
         {/* 表格区域 */}
         <section class='log-archive-table'>
-          <bk-table
+          <ManagementListLoading loading={isTableLoading.value || isPermissionLoading.value}>
+            <TTable
             ref={archiveTable}
-            class='archive-table'
             rowKey='archive_config_id'
             expandIcon={() => <i class='bk-icon icon-play-shape archive-expand-icon' aria-hidden='true' />}
-            expandedRow={(_h: unknown, { row }: { row: { archive_config_id: number } }) => (
+            expandedRow={(_h, { row }) => (
               <div class='state-table-wrapper'>
                 <StateTable archiveConfigId={row.archive_config_id} />
               </div>
             )}
-            loading={isTableLoading.value || isPermissionLoading.value}
             v-slots={{
               empty: () => (
                 <div class='bklog-table-empty-region'>
@@ -319,52 +319,18 @@ export default defineComponent({
             }}
             data={emptyType.value === '500' ? [] : dataList.value}
             data-test-id='archiveList_section_tableList'
-            limit-list={pagination.limitList}
-            pagination={pagination}
-            onPage-change={handlePageChange}
-            onPage-limit-change={handleLimitChange}
-          >
-            <bk-table-column
-              nativeCellSlot={true}
-              width='100'
-              label='ID'
-              v-slots={{ default: (props: any) => props.row.archive_config_id }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('名称')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.instance_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('过期设置')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => getExpiredDays(props) }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('总大小')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => getFileSize(props.row.store_size) }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('索引数量')}
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.index_count }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              label={t('归档仓库')}
-              prop='target_snapshot_repository_name'
-              renderHeader={renderHeader}
-              v-slots={{ default: (props: any) => props.row.target_snapshot_repository_name }}
-            />
-            <bk-table-column
-              nativeCellSlot={true}
-              width='200'
-              v-slots={{
+            class={['bklog-legacy-table', 'archive-table']}
+            hover={true}
+            pagination={tablePagination(pagination, pagination.limitList)}
+            disableDataPage={true}
+            columns={[
+              { colKey: 'column-1', title: 'ID', width: '100', cell: tableCell({ default: (props: any) => props.row.archive_config_id }) },
+              { colKey: 'column-2', title: tableTitle(renderHeader, t('名称')), cell: tableCell({ default: (props: any) => props.row.instance_name }) },
+              { colKey: 'column-3', title: tableTitle(renderHeader, t('过期设置')), cell: tableCell({ default: (props: any) => getExpiredDays(props) }) },
+              { colKey: 'column-4', title: tableTitle(renderHeader, t('总大小')), cell: tableCell({ default: (props: any) => getFileSize(props.row.store_size) }) },
+              { colKey: 'column-5', title: tableTitle(renderHeader, t('索引数量')), cell: tableCell({ default: (props: any) => props.row.index_count }) },
+              { colKey: 'target_snapshot_repository_name', title: tableTitle(renderHeader, t('归档仓库')), cell: tableCell({ default: (props: any) => props.row.target_snapshot_repository_name }) },
+              { colKey: 'column-7', title: tableTitle(renderHeader, t('操作')), width: '200', cell: tableCell({
                 default: (props: any) => (
                   <div class='collect-table-operate'>
                     {/* 回溯 */}
@@ -399,11 +365,11 @@ export default defineComponent({
                     </TButton>
                   </div>
                 ),
-              }}
-              label={t('操作')}
-              renderHeader={renderHeader}
-            />
-          </bk-table>
+              }) },
+            ]}
+            onPageChange={next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)}
+          />
+          </ManagementListLoading>
         </section>
 
         {/* 新增/编辑归档 */}
@@ -416,7 +382,7 @@ export default defineComponent({
 
         {/* 新建回溯 */}
         <RestoreSlider
-          archiveId={editArchiveId.value}
+          archiveId={editArchiveId.value ?? undefined}
           showSlider={showRestoreSlider.value}
           onHandleCancelSlider={handleCancelRestoreSlider}
           onHandleUpdatedTable={handleUpdatedRestore}

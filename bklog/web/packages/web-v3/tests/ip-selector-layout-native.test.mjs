@@ -28,6 +28,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 
+const { createBlock, createRenderer, h, nextTick, openBlock, ref, useAttrs } =
+  loadTypeScript(new URL('../src/platform/compat/vue-runtime.mjs', import.meta.url));
+
 test('IP selector Vue3 wrapper delegates to @blueking/ip-selector-vue3 with MODE 3 compatConfig', () => {
   const props = { mode: { type: String, default: 'dialog' } };
   const emits = ['change', 'close-dialog'];
@@ -55,4 +58,91 @@ test('IP selector Vue3 wrapper delegates to @blueking/ip-selector-vue3 with MODE
   assert.equal(component.emits, emits);
   assert.equal(component.setup, setup);
   assert.deepEqual(component.compatConfig, { MODE: 3 });
+});
+
+const renderer = createRenderer({
+  createElement: () => ({}),
+  createText: () => ({}),
+  createComment: () => ({}),
+  insert: (node, parent) => { node.parent = parent; },
+  remove: node => { node.parent = null; },
+  parentNode: node => node.parent,
+  nextSibling: () => null,
+  patchProp() {},
+  setText() {},
+  setElementText() {},
+});
+
+test('host keeps undeclared slot listeners on an SDK child without a local compat override', () => {
+  const calls = [];
+  const keys = ['onClear', 'onChange', 'onSyncDataDetail', 'onOutputFieldChange'];
+  const listeners = Object.fromEntries(keys.map(key => [key, payload => calls.push([key, payload])]));
+  const observed = [];
+  const PreviewContent = {
+    props: { field: String },
+    emits: ['clear', 'change', 'syncDataDetail', 'outputFieldChange'],
+    setup(props, { emit }) {
+      for (const event of ['clear', 'change', 'syncDataDetail', 'outputFieldChange']) emit(event, props.field);
+      return () => h('div');
+    },
+  };
+  // The SDK marks its public entry MODE 3, but its private preview does not
+  // inherit that setting. Its listeners must survive useAttrs() forwarding.
+  const Receiver = {
+    inheritAttrs: false,
+    props: { field: String },
+    setup(props) {
+      const attrs = useAttrs();
+      return () => h(PreviewContent, { field: props.field, ...attrs });
+    },
+  };
+  const SlotContainer = { compatConfig: { MODE: 3 }, setup: (_, { slots }) => () => slots.default()[0] };
+  const app = renderer.createApp({
+    render: () => h(SlotContainer, null, {
+      default: () => {
+        openBlock();
+        const vnode = createBlock(Receiver, { field: 'label', ...listeners });
+        observed.push(...keys.map(key => vnode.props[key]));
+        return vnode;
+      },
+    }),
+  });
+  app.mount({});
+  assert.deepEqual(observed, keys.map(key => listeners[key]));
+  assert.deepEqual(calls, keys.map(key => [key, 'label']));
+  app.unmount();
+});
+
+test('host passes default and named Vue 3 models without rewriting props or listeners', async () => {
+  const value = ref('initial');
+  const visible = ref(true);
+  let update;
+  const observations = [];
+  const Child = {
+    props: ['modelValue', 'visible'],
+    emits: ['update:modelValue', 'update:visible'],
+    setup(props, { emit, attrs }) {
+      update = () => {
+        emit('update:modelValue', 'updated');
+        emit('update:visible', false);
+      };
+      return () => {
+        observations.push([props.modelValue, props.visible, Object.keys(attrs)]);
+        return h('div');
+      };
+    },
+  };
+  const app = renderer.createApp({
+    render: () => h(Child, {
+      modelValue: value.value,
+      'onUpdate:modelValue': next => { value.value = next; },
+      visible: visible.value,
+      'onUpdate:visible': next => { visible.value = next; },
+    }),
+  });
+  app.mount({});
+  update();
+  await nextTick();
+  assert.deepEqual(observations, [['initial', true, []], ['updated', false, []]]);
+  app.unmount();
 });

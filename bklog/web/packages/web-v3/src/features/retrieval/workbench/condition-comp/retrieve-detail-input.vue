@@ -226,9 +226,6 @@
     components: {
       MonacoDetailInput,
     },
-    model: {
-      event: 'change',
-    },
     props: {
       value: {
         type: String,

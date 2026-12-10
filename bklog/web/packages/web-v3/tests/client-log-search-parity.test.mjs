@@ -61,7 +61,7 @@ test('task restoration, paging retry, batch download and source changes keep cor
     const tasks=()=>['a','b'].map((id,i)=>({id:i,file_name:`synthetic-${id}.zip`,source:'report',process_status:'success',openid:''}));
     assert.ok(find(render(),'client-loading'));
     assert.equal(child('./task-list-panel/index'),undefined);
-    assert.equal(find(render(),'bk-exception'),undefined);
+    assert.equal(find(render(),'log-illustrated-exception'),undefined);
     child('./search-bar/index').onSearch({conditions:[],timeRange:['start','end'],timezone:'UTC'});
     assert.ok(find(render(),'client-loading'));
     assert.equal(child('./task-list-panel/index'),undefined);
@@ -85,24 +85,24 @@ test('task restoration, paging retry, batch download and source changes keep cor
     pending[4].resolve({data:{list:[],total:0}});await settle();assert.equal(panel().selectedLogItem,null);
     pending[3].resolve({data:{list:tasks(),total:2}});await settle();assert.equal(panel().taskList.length,0);
     panel().onSourceChange('');
-    assert.equal(find(render(),'bk-exception'),undefined, 'empty result must not render during a request');
+    assert.equal(find(render(),'log-illustrated-exception'),undefined, 'empty result must not render during a request');
     pending[5].resolve({data:{list:[],total:0}});await settle();
-    assert.ok(find(render(),'bk-exception'), 'empty result renders only after the response');
+    assert.ok(find(render(),'log-illustrated-exception'), 'empty result renders only after the response');
   }finally{scope.stop();globalThis.window=previous;}
 });
 
-test('collected logs use the native file tree and preserve URL file selection, expansion and filtering', async () => {
+test('collection skeleton yields to the native file tree and preserves URL file selection, expansion and filtering', async () => {
   const previous=globalThis.window;globalThis.window={timezone:'UTC'};
   const calls=[],events=[],treeComponent={name:'NativeFileTree'},detailSkeleton={name:'DetailSkeleton'},logViewer={name:'LogViewer'};
+  const collectionSkeleton={name:'CollectionSkeleton'};
   const scope=Vue.effectScope();
   try {
     const component=loadTypeScript(new URL('../src/features/client-logs/search/log-detail-panel/index.tsx',import.meta.url),{
       ...common,
       'tdesign-vue-next':{Tree:treeComponent,Button:{name:'Button'},MessagePlugin(){}},
-      '@/shared/ui/loading/native':{Loading:{name:'Loading'}},
       '@/shared/ui/empty-status/index.vue':{__esModule:true,default:{name:'Empty'}},
       '../../management/hooks/use-download-file':{useDownloadFile:()=>({downloadFile(){}})},
-      '../loading-skeleton':{ClientLogDetailSkeleton:detailSkeleton},
+      '../loading-skeleton':{ClientLogDetailSkeleton:detailSkeleton,ClientLogCollectionSkeleton:collectionSkeleton},
       './log-viewer/index':{__esModule:true,default:logViewer},
       './toolbar/index':{__esModule:true,default:'toolbar'},
       '@/platform/services':{ServicesInstance:{retrieve:{
@@ -110,8 +110,15 @@ test('collected logs use the native file tree and preserve URL file selection, e
         getLogTableList:async args=>{calls.push(['logs',args]);return{data:{list:[{message:'Synthetic log entry'}]}};},
       }}},
     },options).default;
-    const props=Vue.reactive({selectedLogItem:{file_name:'synthetic-archive.zip',process_status:'success'},indexSetId:'synthetic-index',initialUrlState:{fileId:'synthetic/b.log'},timezone:'UTC',searchTimeRange:['start','end']});
+    const props=Vue.reactive({selectedLogItem:{file_name:'synthetic-archive.zip',process_status:'running'},indexSetId:'synthetic-index',initialUrlState:{fileId:'synthetic/b.log'},timezone:'UTC',searchTimeRange:['start','end']});
     const render=scope.run(()=>component.setup(props,{emit:(...args)=>events.push(args)}));
+    assert.ok(find(render(),collectionSkeleton), 'only the detail region shows a collection placeholder');
+    assert.equal(find(render(),treeComponent),undefined);
+    await settle();
+    assert.equal(calls.length,0, 'file and log requests wait for collection to finish');
+    props.selectedLogItem.process_status='success';
+    await Vue.nextTick();
+    assert.equal(find(render(),collectionSkeleton),undefined);
     assert.ok(find(render(),detailSkeleton).props.files, 'file loading stays inside the navigator');
     assert.ok(find(render(),'toolbar'), 'loading must not replace the toolbar');
     await settle();

@@ -25,17 +25,19 @@
  */
 
 
+import { tableCell, tablePagination, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 
 
-import { Button as TButton, Checkbox as TCheckbox, CheckboxGroup as TCheckboxGroup } from 'tdesign-vue-next';
+import { Table as TTable, Button as TButton, Checkbox as TCheckbox, CheckboxGroup as TCheckboxGroup } from 'tdesign-vue-next';
 
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { Component, ModelSync, Watch, Emit } from 'vue-property-decorator';
+import { Component, Prop, Watch, Emit } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { Dialog, Table } from 'tdesign-vue-next';
@@ -45,7 +47,7 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import './index.scss';
 
 interface IProps {
-  value: boolean;
+  modelValue?: boolean;
 
   // Public props/events already installed by the source decorators.
   "onSyncExport"?: () => void;
@@ -55,9 +57,21 @@ const { $i18n } = window.mainComponent;
 
 @Component({
   components: { Dialog, Table },
+  emits: ['update:modelValue', 'sync-export'],
 })
 export default class IndexImportModal extends tsc<IProps> {
-  @ModelSync('value', 'change', { type: Boolean }) localIsShowValue!: boolean;
+  @Prop(Boolean) modelValue!: boolean;
+
+  get localIsShowValue() {
+    return this.modelValue;
+  }
+
+  set localIsShowValue(value: boolean) {
+    this.updateVisibility(value);
+  }
+
+  @Emit('update:modelValue')
+  updateVisibility(_value: boolean) {}
 
   syncTypeList = [
     { name: $i18n.t('同步源日志信息'), id: 'source_log_info' },
@@ -283,15 +297,8 @@ export default class IndexImportModal extends tsc<IProps> {
       ),
     };
     return (
-      <bk-dialog
-        width={1200}
-        ext-cls='index-import-modal'
-        v-model={this.localIsShowValue}
-        position={{
-          top: 100,
-        }}
+      <t-dialog
         closeBtn={!this.submitLoading}
-        esc-close={!this.submitLoading}
         v-slots={{
           footer: () => (
             <>
@@ -305,23 +312,26 @@ export default class IndexImportModal extends tsc<IProps> {
             </>
           ),
         }}
-        header-position='left'
-        mask-close={false}
-        render-directive='if'
-        theme='primary'
-        title={this.$t('索引配置导入')}
-        onValueChange={this.dialogValueChange}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={!this.submitLoading}
+        dialogClassName={'index-import-modal'}
+        width={1200}
+        top={100}
+        attach={'body'}
+        visible={this.localIsShowValue}
+        header={this.$t('索引配置导入')}
+        onClose={() => { this.localIsShowValue = false; (this.dialogValueChange)(false); }}
       >
         <div
           class='content'
           aria-busy={this.submitLoading}
           inert={this.submitLoading}
         >
-          <bk-form
-            form-type='vertical'
+          <t-form required-mark-position='right'
+            label-align='top'
             label-width={200}
           >
-            <bk-form-item required={true}>
+            <t-form-item required-mark={true}>
               <div class='top-sync-select'>
                 <TCheckboxGroup v-model={this.syncType}>
                   {this.syncTypeList.map(item => (
@@ -334,18 +344,18 @@ export default class IndexImportModal extends tsc<IProps> {
                     </TCheckbox>
                   ))}
                 </TCheckboxGroup>
-                <bk-input
+                <t-input
                   v-model={this.searchKeyword}
                   placeholder={$i18n.t('搜索名称')}
-                  right-icon='bk-icon icon-search'
+                  v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
                   onChange={this.handleSearchChange}
                   onEnter={this.search}
                 />
               </div>
-            </bk-form-item>
-            <bk-form-item label={this.$t('请选择目标索引集')}>
-              <bk-table
-                loading={this.isTableLoading}
+            </t-form-item>
+            <t-form-item required-mark={false} label={this.$t('请选择目标索引集')}>
+              <ManagementListLoading loading={this.isTableLoading}>
+                <TTable
                 v-slots={{
                   empty: () => !this.isTableLoading && (
                     <div class='bklog-table-empty-region'>
@@ -360,50 +370,27 @@ export default class IndexImportModal extends tsc<IProps> {
                   ),
                 }}
                 data={this.collectShowList}
-                limit-list={this.pagination.limitList}
-                pagination={this.pagination}
-                onPageChange={this.handleCollectPageChange}
-                onPageLimitChange={this.handleCollectLimitChange}
-                onRowClick={this.handleRowCheckChange}
-              >
-                <bk-table-column
-                  nativeCellSlot={true}
-                  width='60'
-                  label=''
-                  prop=''
-                  v-slots={checkBoxSlot}
-                />
-                <bk-table-column
-                  nativeCellSlot={true}
-                  label='索引集'
-                  prop='collector_config_name'
-                  v-slots={spanSlot}
-                />
-                <bk-table-column
-                  nativeCellSlot={true}
-                  label='采集路径'
-                  prop='paths'
-                  v-slots={spanSlot}
-                />
-                <bk-table-column
-                  label='采集模式'
-                  prop='etl_config'
-                />
-                <bk-table-column
-                  nativeCellSlot={true}
-                  label='存储集群'
-                  prop='storage_display_name'
-                  v-slots={spanSlot}
-                />
-                <bk-table-column
-                  label='存储时长'
-                  prop='retention'
-                />
-              </bk-table>
-            </bk-form-item>
-          </bk-form>
+                class={'bklog-legacy-table'}
+                rowKey={'collector_config_id'}
+                hover={true}
+                pagination={tablePagination(this.pagination, this.pagination.limitList)}
+                disableDataPage={true}
+                columns={[
+                  { colKey: '', title: '', width: '60', cell: tableCell(checkBoxSlot) },
+                  { colKey: 'collector_config_name', title: '索引集', cell: tableCell(spanSlot) },
+                  { colKey: 'paths', title: '采集路径', cell: tableCell(spanSlot) },
+                  { colKey: 'etl_config', title: '采集模式' },
+                  { colKey: 'storage_display_name', title: '存储集群', cell: tableCell(spanSlot) },
+                  { colKey: 'retention', title: '存储时长' },
+                ]}
+                onPageChange={next => updateTablePage(this.pagination, next, this.handleCollectPageChange, this.handleCollectLimitChange)}
+                onRowClick={({ row }) => (this.handleRowCheckChange)(row)}
+              />
+              </ManagementListLoading>
+            </t-form-item>
+          </t-form>
         </div>
-      </bk-dialog>
+      </t-dialog>
     );
   }
 }

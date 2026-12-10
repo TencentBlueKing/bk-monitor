@@ -25,6 +25,7 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
@@ -171,7 +172,7 @@ export default defineComponent({
           }
         }
 
-        await formRef.value.validate();
+        await assertValidForm(formRef.value);
 
         if (isError || isAdminError.value) {
           return;
@@ -264,65 +265,67 @@ export default defineComponent({
           data-test-id='extractLinkCreateBox_article_basicInformation'
         >
           <h3 class='title'>{t('基础信息')}</h3>
-          <bk-form
+          <t-form required-mark-position='right'
             ref={formRef}
             class='king-form'
             label-width={160}
             {...{
               ...{
-                model: formData.value,
+                data: formData.value,
                 rules: formRules,
               },
             }}
           >
             {/* 链路名称 */}
-            <bk-form-item
+            <t-form-item
               label={t('链路名称')}
-              property='name'
-              required
+              name='name'
+              required-mark
             >
-              <bk-input
+              <t-input
                 data-test-id='basicInformation_input_linkName'
                 value={formData.value.name}
                 onChange={(val: unknown) => (formData.value.name = val)}
+                placeholder=''
               />
-            </bk-form-item>
+            </t-form-item>
 
             {/* 链路类型 */}
-            <bk-form-item
+            <t-form-item
               label={t('链路类型')}
-              property='link_type'
-              required
+              name='link_type'
+              required-mark
             >
-              <bk-select
+              <t-select
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                 clearable={false}
                 data-test-id='basicInformation_select_selectLinkType'
                 value={formData.value.link_type}
                 onChange={(val: unknown) => (formData.value.link_type = val)}
               >
                 {(!isK8sDeploy.value || isShowCommon.value) && (
-                  <bk-option
-                    id='common'
+                  <t-option
+                    value='common'
                     disabled={isDisableCommon.value}
-                    name={t('内网链路')}
+                    label={String(t('内网链路') ?? 'common' ?? '')}
                   />
                 )}
-                <bk-option
-                  id='qcloud_cos'
-                  name={t('腾讯云链路')}
+                <t-option
+                  value='qcloud_cos'
+                  label={String(t('腾讯云链路') ?? 'qcloud_cos' ?? '')}
                 />
-                <bk-option
-                  id='bk_repo'
-                  name={t('蓝鲸制品库')}
+                <t-option
+                  value='bk_repo'
+                  label={String(t('蓝鲸制品库') ?? 'bk_repo' ?? '')}
                 />
-              </bk-select>
-            </bk-form-item>
+              </t-select>
+            </t-form-item>
 
             {/* 执行人 */}
-            <bk-form-item
+            <t-form-item
               label={t('执行人')}
-              property='operator'
-              required
+              name='operator'
+              required-mark
             >
               <ValidateUserSelector
                 class={isAdminError.value ? 'is-error' : ''}
@@ -335,80 +338,85 @@ export default defineComponent({
                 onChange={handleUserChange}
                 onFocus={handleClearOperator}
               />
-            </bk-form-item>
+            </t-form-item>
 
             {/* 执行bk_biz_id */}
-            <bk-form-item
+            <t-form-item
               label={t('执行bk_biz_id')}
-              property='op_bk_biz_id'
-              required
+              name='op_bk_biz_id'
+              required-mark
             >
-              <bk-input
+              <t-input
                 data-test-id='basicInformation_input_executivebk_biz_id'
                 value={formData.value.op_bk_biz_id}
                 onChange={(val: unknown) => (formData.value.op_bk_biz_id = val)}
+                placeholder=''
               />
-            </bk-form-item>
+            </t-form-item>
 
             {/* 腾讯云相关表单项，仅在qcloud_cos时显示 */}
             {formData.value.link_type === 'qcloud_cos' && [
-              <bk-form-item
+              <t-form-item
                 key='qcloud_secret_id'
                 label={t('腾讯云SecretId')}
-                property='qcloud_secret_id'
-                required
+                name='qcloud_secret_id'
+                required-mark
               >
-                <bk-input
+                <t-input
                   data-test-id='basicInformation_input_SecretId'
                   value={formData.value.qcloud_secret_id}
                   onChange={(val: unknown) => (formData.value.qcloud_secret_id = val)}
+                  placeholder=''
                 />
-              </bk-form-item>,
-              <bk-form-item
+              </t-form-item>,
+              <t-form-item
                 key='qcloud_secret_key'
                 label={t('腾讯云SecretKey')}
-                property='qcloud_secret_key'
-                required
+                name='qcloud_secret_key'
+                required-mark
               >
-                <bk-input
+                <t-input
                   data-test-id='basicInformation_input_SecretKey'
+                  placeholder=''
                   type='password'
                   value={formData.value.qcloud_secret_key}
                   onChange={(val: unknown) => (formData.value.qcloud_secret_key = val)}
                 />
-              </bk-form-item>,
-              <bk-form-item
+              </t-form-item>,
+              <t-form-item
                 key='qcloud_cos_bucket'
                 label={t('腾讯云Cos桶名称')}
-                property='qcloud_cos_bucket'
-                required
+                name='qcloud_cos_bucket'
+                required-mark
               >
-                <bk-input
+                <t-input
                   data-test-id='basicInformation_input_cosBucket'
                   value={formData.value.qcloud_cos_bucket}
                   onChange={(val: unknown) => (formData.value.qcloud_cos_bucket = val)}
+                  placeholder=''
                 />
-              </bk-form-item>,
-              <bk-form-item
+              </t-form-item>,
+              <t-form-item
                 key='qcloud_cos_region'
                 label={t('腾讯云Cos区域')}
-                property='qcloud_cos_region'
-                required
+                name='qcloud_cos_region'
+                required-mark
               >
-                <bk-input
+                <t-input
                   data-test-id='basicInformation_input_cosRegion'
                   value={formData.value.qcloud_cos_region}
                   onChange={(val: unknown) => (formData.value.qcloud_cos_region = val)}
+                  placeholder=''
                 />
-              </bk-form-item>,
+              </t-form-item>,
             ]}
 
             {/* 是否启用 */}
-            <bk-form-item
+            <t-form-item
               class='is-enable-group'
               label={t('是否启用')}
-              property='is_enable'
-              required
+              name='is_enable'
+              required-mark
             >
               <TRadioGroup
                 data-test-id='basicInformation_radio_whetherToEnable'
@@ -423,8 +431,8 @@ export default defineComponent({
                 </TRadio>
                 <TRadio value={false}>{t('否')}</TRadio>
               </TRadioGroup>
-            </bk-form-item>
-          </bk-form>
+            </t-form-item>
+          </t-form>
         </article>
 
         {/* 链路中转机 */}
@@ -477,27 +485,30 @@ export default defineComponent({
                     class='host-item'
                   >
                     <div class='min-box dir-container'>
-                      <bk-input
+                      <t-input
                         class='king-input'
                         value={item.target_dir}
-                        onBlur={(e: any) => handleInputBlur(item.target_dir, e)}
+                        onBlur={(_value: unknown, { e }: { e: FocusEvent }) => handleInputBlur(item.target_dir, e)}
                         onChange={(val: unknown) => (item.target_dir = val)}
+                        placeholder=''
                       />
                     </div>
                     <div class='min-box id-container'>
-                      <bk-input
+                      <t-input
                         class='king-input'
                         value={item.bk_cloud_id}
-                        onBlur={(e: any) => handleInputBlur(item.bk_cloud_id, e)}
+                        onBlur={(_value: unknown, { e }: { e: FocusEvent }) => handleInputBlur(item.bk_cloud_id, e)}
                         onChange={(val: unknown) => (item.bk_cloud_id = val)}
+                        placeholder=''
                       />
                     </div>
                     <div class='min-box ip-container'>
-                      <bk-input
+                      <t-input
                         class='king-input'
                         value={item.ip}
-                        onBlur={(e: any) => handleInputBlur(item.ip, e)}
+                        onBlur={(_value: unknown, { e }: { e: FocusEvent }) => handleInputBlur(item.ip, e)}
                         onChange={(val: unknown) => (item.ip = val)}
+                        placeholder=''
                       />
                     </div>
                     <div class='min-box operation-container'>

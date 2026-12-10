@@ -25,6 +25,8 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -44,7 +46,6 @@ import * as authorityMap from '@/shared/lib/authority-map';
 import useLocale from '@/shared/composables/use-locale';
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 
 
@@ -204,7 +205,7 @@ export default defineComponent({
 
     // 取消操作/关闭侧滑弹窗
     const handleCancel = () => {
-      InfoBox({
+      showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
         okText: t('离开'),
@@ -216,7 +217,7 @@ export default defineComponent({
     // 切换仓库类型
     const changeRepository = (card: any) => {
       if (formData.es_config.type !== card.id) {
-        validateForm.value?.clearError();
+        validateForm.value?.clearValidate();
         formData.es_config.type = card.id;
       }
     };
@@ -240,7 +241,7 @@ export default defineComponent({
       confirmLoading.value = true;
       try {
         // 验证表单
-        await validateForm.value?.validate();
+        await assertValidForm(validateForm.value);
         const url = ServicesInstance.archive.createRepository;
 
         // 解构表单数据
@@ -342,10 +343,11 @@ export default defineComponent({
     // 渲染ES集群选项
     const renderEsClusterOptions = () => {
       return esClusterList.value.map(option => (
-        <bk-option
-          id={option.storage_cluster_id}
+        <t-option
+          value={option.storage_cluster_id}
           key={option.storage_cluster_id}
-          name={option.storage_display_name}
+          disabled={!option.permission?.[authorityMap.MANAGE_ES_SOURCE_AUTH]}
+          label={String(option.storage_display_name ?? option.storage_cluster_id ?? '')}
         >
           {option.permission?.[authorityMap.MANAGE_ES_SOURCE_AUTH] ? (
             <div
@@ -370,7 +372,7 @@ export default defineComponent({
               </span>
             </div>
           )}
-        </bk-option>
+        </t-option>
       ));
     };
 
@@ -404,35 +406,37 @@ export default defineComponent({
 
       return (
         <div key='hdfs'>
-          <bk-form-item
+          <t-form-item
             label={t('归档目录')}
-            property='hdfsFormData.path'
+            name='hdfsFormData.path'
             rules={basicRules.path}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_archiveCatalog'
               value={formData.hdfsFormData.path}
               onChange={(val: string) => (formData.hdfsFormData.path = val)}
+              placeholder=''
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={t('HDFS地址')}
-            property='hdfsFormData.uri'
+            name='hdfsFormData.uri'
             rules={basicRules.uri}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_HDFSurl'
               value={formData.hdfsFormData.uri}
               onChange={(val: string) => (formData.hdfsFormData.uri = val)}
+              placeholder=''
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label='Principal'
-            property='hdfsFormData.security.principal'
+            name='hdfsFormData.security.principal'
             rules={basicRules.principal}
-            required
+            required-mark
           >
             <div class='principal-item'>
               <TSwitch
@@ -441,13 +445,14 @@ export default defineComponent({
                 value={formData.hdfsFormData.isSecurity}
                 onChange={(value) => { if (typeof value === 'boolean') ((val: boolean) => (formData.hdfsFormData.isSecurity = val))(value); }}
               />
-              <bk-input
+              <t-input
                 data-test-id='addNewStorehouse_input_principal'
                 value={formData.hdfsFormData.security.principal}
                 onChange={(val: string) => (formData.hdfsFormData.security.principal = val)}
+                placeholder=''
               />
             </div>
-          </bk-form-item>
+          </t-form-item>
         </div>
       );
     };
@@ -460,18 +465,19 @@ export default defineComponent({
 
       return (
         <div key='fs'>
-          <bk-form-item
+          <t-form-item
             data-test-id='addNewStorehouse_input_archiveCatalog'
             label={t('归档目录')}
-            property='fsFormData.location'
+            name='fsFormData.location'
             rules={basicRules.location}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               value={formData.fsFormData.location}
               onChange={(val: string) => (formData.fsFormData.location = val)}
+              placeholder=''
             />
-          </bk-form-item>
+          </t-form-item>
         </div>
       );
     };
@@ -484,79 +490,85 @@ export default defineComponent({
 
       return (
         <div key='cos'>
-          <bk-form-item
+          <t-form-item
             label={t('归档目录')}
-            property='cosFormData.base_path'
+            name='cosFormData.base_path'
             rules={basicRules.base_path}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_archiveCatalog'
               value={formData.cosFormData.base_path}
               onChange={(val: string) => (formData.cosFormData.base_path = val)}
+              placeholder=''
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={t('区域')}
-            property='cosFormData.region'
+            name='cosFormData.region'
             rules={basicRules.region}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_region'
               value={formData.cosFormData.region}
               onChange={(val: string) => (formData.cosFormData.region = val)}
+              placeholder=''
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label='Secretld'
-            property='cosFormData.access_key_id'
+            name='cosFormData.access_key_id'
             rules={basicRules.access_key_id}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_Secretld'
               value={formData.cosFormData.access_key_id}
               onChange={(val: string) => (formData.cosFormData.access_key_id = val)}
+              placeholder=''
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label='SecretKey'
-            property='cosFormData.access_key_secret'
+            name='cosFormData.access_key_secret'
             rules={basicRules.access_key_secret}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_SecretKey'
+              placeholder=''
               type='password'
               value={formData.cosFormData.access_key_secret}
               onChange={(val: string) => (formData.cosFormData.access_key_secret = val)}
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label='APPID'
-            property='cosFormData.app_id'
+            name='cosFormData.app_id'
             rules={basicRules.app_id}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_APPID'
               value={formData.cosFormData.app_id}
               onChange={(val: string) => (formData.cosFormData.app_id = val)}
+              placeholder=''
             />
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             label={t('Bucket名字')}
-            property='cosFormData.bucket'
+            name='cosFormData.bucket'
             rules={basicRules.bucket}
-            required
+            required-mark
           >
-            <bk-input
+            <t-input
               data-test-id='addNewStorehouse_input_BucketName'
               value={formData.cosFormData.bucket}
               onChange={(val: string) => (formData.cosFormData.bucket = val)}
+              placeholder=''
             />
-          </bk-form-item>
+          </t-form-item>
         </div>
       );
     };
@@ -602,9 +614,9 @@ export default defineComponent({
         class='repository-slider-container'
         data-test-id='archive_div_addNewStorehouse'
       >
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (props.showSlider) ? (
               <>
                 <div
                   class='repository-slider-content'
@@ -621,14 +633,14 @@ export default defineComponent({
                     </div>
                   )}
                   {!sliderLoading.value && !clusterListFailed.value && (
-                    <bk-form
+                    <t-form required-mark-position='right'
                       ref={validateForm}
                       class='king-form bklog-form--drawer-compact'
-                      form-type='vertical'
+                      label-align='top'
                       label-width={150}
                       {...{
                         ...{
-                          model: formData,
+                          data: formData,
                           rules: basicRules,
                         },
                       }}
@@ -636,24 +648,26 @@ export default defineComponent({
                       {/* 基础信息标题 */}
                       <h3 class='form-title'>{t('基础信息')}</h3>
                       {/* ES集群选择 */}
-                      <bk-form-item
-                        ext-cls='es-cluster-item'
+                      <t-form-item
+                        class='es-cluster-item'
                         label={t('ES集群')}
-                        property='cluster_id'
+                        name='cluster_id'
                         rules={basicRules.cluster_id}
-                        required
+                        required-mark
                       >
-                        <bk-select
+                        <t-select
+                          clearable
+                          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                           data-test-id='addNewStorehouse_select_selectEsCluster'
                           value={formData.cluster_id}
-                          searchable
+                          filterable
                           onChange={(val: string) => {
                             formData.cluster_id = val;
                             handleChangeCluster(val);
                           }}
                         >
                           {renderEsClusterOptions()}
-                        </bk-select>
+                        </t-select>
                         {/* 显示ES集群来源 */}
                         {esClusterSource.value && (
                           <p class='es-source'>
@@ -661,34 +675,34 @@ export default defineComponent({
                             <span>{esClusterSource.value}</span>
                           </p>
                         )}
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 仓库类型选择 */}
                       <h3 class='form-title'>{t('配置')}</h3>
-                      <bk-form-item
-                        ext-cls='repository-item'
+                      <t-form-item
+                        class='repository-item'
                         label={t('类型')}
-                        required
+                        required-mark
                       >
                         {renderRepositoryCards()}
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 配置说明提示 */}
                       {renderConfigAlert()}
 
                       {/* 仓库名称输入 */}
-                      <bk-form-item
+                      <t-form-item
                         label={t('仓库名称')}
-                        property='snapshot_repository_name'
-                        required
+                        name='snapshot_repository_name'
+                        required-mark
                       >
-                        <bk-input
+                        <t-input
                           data-test-id='addNewStorehouse_input_repoName'
                           placeholder={t('只能输入英文、数字或者下划线')}
                           value={formData.snapshot_repository_name}
                           onChange={(val: string) => (formData.snapshot_repository_name = val)}
                         />
-                      </bk-form-item>
+                      </t-form-item>
 
                       {/* 根据仓库类型动态渲染配置表单 */}
                       {renderHdfsConfig()}
@@ -696,7 +710,7 @@ export default defineComponent({
                       {renderCosConfig()}
 
                       {/* 提交/取消按钮 */}
-                      <bk-form-item style='margin-top: 40px'>
+                      <t-form-item required-mark={false} style='margin-top: 40px'>
                         <TButton
                           class='king-button mr10'
                           data-test-id='addNewStorehouse_button_submit'
@@ -713,21 +727,25 @@ export default defineComponent({
                         >
                           {t('取消')}
                         </TButton>
-                      </bk-form-item>
-                    </bk-form>
+                      </t-form-item>
+                    </t-form>
                   )}
                 </div>
               </>
-            ),
+            ) : null,
           }}
-          width='min(676px, 100vw)'
-          is-show={props.showSlider}
-          quick-close={true}
-          show-mask={true}
-          title={isEdit.value ? t('编辑归档仓库') : t('新建归档仓库')}
-          transfer
-          onAnimation-end={handleCancel}
-        ></bk-sideslider>
+          size={'min(676px, 100vw)'}
+          drawerClassName={'bklog-compat-drawer'}
+          closeOnOverlayClick={true}
+          showOverlay={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={props.showSlider}
+          header={isEdit.value ? t('编辑归档仓库') : t('新建归档仓库')}
+          onClose={() => { (handleCancel)(); }}
+        ></t-drawer>
       </div>
     );
   },

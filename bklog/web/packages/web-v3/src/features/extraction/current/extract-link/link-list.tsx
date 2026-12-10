@@ -25,8 +25,11 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableCell, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { Table as TTable, MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, computed, onMounted } from 'vue';
@@ -37,7 +40,6 @@ import useLocale from '@/shared/composables/use-locale';
 import useRouter from '@/shared/composables/use-router';
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 
 
@@ -176,7 +178,7 @@ export default defineComponent({
 
     // 删除链路
     const handleDeleteStrategy = (row: any) => {
-      InfoBox({
+      showConfirmation({
         title: `${t('确定要删除')}【${row.name}】？`,
         confirmLoading: true,
         confirmFn: () => confirmDeleteStrategy(row.link_id),
@@ -238,9 +240,8 @@ export default defineComponent({
           </TButton>
         </div>
         {/* 链路表格 */}
-        <bk-table
-          loading={isLoading.value}
-          class='king-table'
+        <ManagementListLoading loading={isLoading.value}>
+          <TTable
           v-slots={{
             empty: () => (
               <div>
@@ -253,36 +254,23 @@ export default defineComponent({
           }}
           data={extractLinkList.value}
           data-test-id='extractLinkListBox_table_LinkListTableBox'
-          pagination={pagination.value}
           row-key='strategy_id'
-          onPage-change={handlePageChange}
-          onPage-limit-change={handleLimitChange}
-        >
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+          class={['bklog-legacy-table', 'king-table']}
+          hover={true}
+          pagination={tablePagination(pagination.value)}
+          disableDataPage={true}
+          columns={[
+            { colKey: 'column-1', title: tableTitle(renderHeader, t('链路名称')), cell: tableCell({
               default: ({ row }: any) => (
                 <div class='table-ceil-container'>
                   <span v-log-overflow-tips>{row.name}</span>
                 </div>
               ),
-            }}
-            label={t('链路名称')}
-            renderHeader={renderHeader}
-          />
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+            }) },
+            { colKey: 'created_at', title: tableTitle(renderHeader, t('链路类型')), cell: tableCell({
               default: ({ row }: any) => <div>{linkNameMap.value[row.link_type]}</div>,
-            }}
-            label={t('链路类型')}
-            prop='created_at'
-            renderHeader={renderHeader}
-          />
-          <bk-table-column
-            nativeCellSlot={true}
-            width='200'
-            v-slots={{
+            }) },
+            { colKey: 'column-3', title: tableTitle(renderHeader, t('操作')), width: '200', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='task-operation-container'>
                   <span
@@ -299,11 +287,11 @@ export default defineComponent({
                   </span>
                 </div>
               ),
-            }}
-            label={t('操作')}
-            renderHeader={renderHeader}
-          />
-        </bk-table>
+            }) },
+          ]}
+          onPageChange={next => updateTablePage(pagination.value, next, handlePageChange, handleLimitChange)}
+        />
+        </ManagementListLoading>
       </div>
     );
   },

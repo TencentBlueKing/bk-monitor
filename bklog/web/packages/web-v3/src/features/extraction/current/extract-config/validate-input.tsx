@@ -64,7 +64,7 @@ export default defineComponent({
 
     return () => (
       <div class='validate-input'>
-        <bk-input
+        <t-input
           class={isError.value ? 'is-error' : ''}
           placeholder={props.placeholder}
           value={props.value}

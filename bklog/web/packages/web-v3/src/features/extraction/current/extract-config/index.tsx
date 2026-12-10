@@ -25,9 +25,12 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableCell, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
+import { Table as TTable, MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, computed, onMounted } from 'vue';
@@ -37,7 +40,6 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 import ConfigSlider from './config-slider.tsx';
 
@@ -188,7 +190,7 @@ export default defineComponent({
 
     // 处理删除策略
     const handleDeleteStrategy = (row: any) => {
-      InfoBox({
+      showConfirmation({
         title: `${t('确定要删除')}【${row.strategy_name}】？`,
         closeIcon: false,
         confirmFn: () => confirmDeleteStrategy(row.strategy_id),
@@ -263,7 +265,7 @@ export default defineComponent({
 
     // 处理关闭侧边栏
     const handleCloseSidebar = () => {
-      InfoBox({
+      showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
         okText: t('离开'),
@@ -314,9 +316,8 @@ export default defineComponent({
         </div>
 
         {/* 策略列表表格 */}
-        <bk-table
-          loading={isLoading.value}
-          class='king-table'
+        <ManagementListLoading loading={isLoading.value}>
+          <TTable
           v-slots={{
             empty: () => (
               <div>
@@ -328,110 +329,52 @@ export default defineComponent({
             ),
           }}
           data={strategyList.value}
-          pagination={pagination.value}
           row-key='strategy_id'
-          onPage-change={handlePageChange}
-          onPage-limit-change={handleLimitChange}
-        >
-          {/* 名称列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+          class={['bklog-legacy-table', 'king-table']}
+          hover={true}
+          pagination={tablePagination(pagination.value)}
+          disableDataPage={true}
+          columns={[
+            { colKey: 'column-1', title: tableTitle(renderHeader, t('名称')), minWidth: '100', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='table-ceil-container'>
                   <span v-log-overflow-tips>{row.strategy_name}</span>
                 </div>
               ),
-            }}
-            label={t('名称')}
-            min-width='100'
-            renderHeader={renderHeader}
-          />
-
-          {/* 授权目标列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+            }) },
+            { colKey: 'column-2', title: tableTitle(renderHeader, t('授权目标')), minWidth: '100', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='table-ceil-container'>
                   <span v-log-overflow-tips>{row.modules.map((item: any) => item.bk_inst_name).join('; ')}</span>
                 </div>
               ),
-            }}
-            label={t('授权目标')}
-            min-width='100'
-            renderHeader={renderHeader}
-          />
-
-          {/* 文件目录列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+            }) },
+            { colKey: 'column-3', title: tableTitle(renderHeader, t('文件目录')), minWidth: '100', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='table-ceil-container'>
                   <span v-log-overflow-tips>{row.visible_dir.join('; ')}</span>
                 </div>
               ),
-            }}
-            label={t('文件目录')}
-            min-width='100'
-            renderHeader={renderHeader}
-          />
-
-          {/* 文件后缀列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+            }) },
+            { colKey: 'column-4', title: tableTitle(renderHeader, t('文件后缀')), minWidth: '100', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='table-ceil-container'>
                   <span v-log-overflow-tips>{row.file_type.join('; ')}</span>
                 </div>
               ),
-            }}
-            label={t('文件后缀')}
-            min-width='100'
-            renderHeader={renderHeader}
-          />
-
-          {/* 执行人列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+            }) },
+            { colKey: 'column-5', title: tableTitle(renderHeader, t('执行人')), minWidth: '100', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='table-ceil-container'>
                   <bk-user-display-name user-id={row.operator || '--'}></bk-user-display-name>
                 </div>
               ),
-            }}
-            label={t('执行人')}
-            min-width='100'
-            renderHeader={renderHeader}
-          />
-
-          {/* 创建时间列 */}
-          <bk-table-column
-            label={t('创建时间')}
-            width='190'
-            prop='created_at'
-            renderHeader={renderHeader}
-          />
-
-          {/* 创建人列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            label={t('创建人')}
-            min-width='80'
-            prop='created_by'
-            renderHeader={renderHeader}
-            v-slots={{
+            }) },
+            { colKey: 'created_at', title: tableTitle(renderHeader, t('创建时间')), width: '190' },
+            { colKey: 'created_by', title: tableTitle(renderHeader, t('创建人')), minWidth: '80', cell: tableCell({
               default: (props: any) => <bk-user-display-name user-id={props.row.created_by}></bk-user-display-name>,
-            }}
-          />
-
-          {/* 操作列 */}
-          <bk-table-column
-            nativeCellSlot={true}
-            v-slots={{
+            }) },
+            { colKey: 'column-8', title: tableTitle(renderHeader, t('操作')), minWidth: '80', cell: tableCell({
               default: ({ row }: any) => (
                 <div class='task-operation-container'>
                   <span
@@ -448,17 +391,16 @@ export default defineComponent({
                   </span>
                 </div>
               ),
-            }}
-            label={t('操作')}
-            min-width='80'
-            renderHeader={renderHeader}
-          />
-        </bk-table>
+            }) },
+          ]}
+          onPageChange={next => updateTablePage(pagination.value, next, handlePageChange, handleLimitChange)}
+        />
+        </ManagementListLoading>
 
         {/* 侧边栏弹窗 - 用于新增/编辑策略 */}
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (showManageDialog.value) ? (
               <>
                 {/* 侧边栏内容组件 */}
                 <ConfigSlider
@@ -471,16 +413,20 @@ export default defineComponent({
                   onHandleUpdatedTable={handleUpdatedTable}
                 />
               </>
-            ),
+            ) : null,
           }}
-          width={520}
-          is-show={showManageDialog.value}
-          quick-close={true}
-          show-mask={true}
-          title={type.value === 'create' ? t('新增') : t('编辑')}
-          transfer
-          onAnimation-end={handleCloseSidebar}
-        ></bk-sideslider>
+          size={typeof (520) === 'number' ? (520) + 'px' : (520)}
+          drawerClassName={'bklog-compat-drawer'}
+          closeOnOverlayClick={true}
+          showOverlay={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={showManageDialog.value}
+          header={type.value === 'create' ? t('新增') : t('编辑')}
+          onClose={() => { (handleCloseSidebar)(); }}
+        ></t-drawer>
       </div>
     );
   },

@@ -33,7 +33,7 @@
     <!-- 容器日志状态页 -->
     <container-status
       v-if="isContainer"
-      :is-loading.sync="basicLoading"
+      v-model:is-loading="basicLoading"
     />
     <template v-else>
       <div
@@ -96,26 +96,26 @@
             </button>
           </div>
           <div v-show="!collapsedGroups.has(i)" class="table-calc">
-            <bk-table
-              :class="{ 'status-table-with-rows': clickSec.data[i]?.length }"
-              :loading="reloadTable"
+            <management-list-loading :loading="reloadTable">
+              <t-table
               :data="clickSec.data[i]"
-              :empty-text="$t('暂无内容')"
-              size="small"
+              :class="['bklog-legacy-table', { 'status-table-with-rows': clickSec.data[i]?.length }]"
+              :row-key="'id'"
+              :size="'small'"
+              :hover="true"
+              :columns="[
+                { colKey: 'column-1', title: $t('目标') },
+                { colKey: 'column-2', title: $t('状态') },
+                { colKey: 'create_time', title: $t('更新时间') },
+                { colKey: 'plugin_version', title: $t('插件版本') },
+                { colKey: 'column-5', title: $t('详情'), width: '280' },
+                { colKey: 'column-6', title: '', width: '120' },
+              ]"
             >
-              <bk-table-column
-                native-cell-slot
-                :label="$t('目标')"
-              >
-                <template #default="props">
+              <template #column-1="props">
                   <span>{{ getShowIp(props.row) }}</span>
                 </template>
-              </bk-table-column>
-              <bk-table-column
-                native-cell-slot
-                :label="$t('状态')"
-              >
-                <template #default="props">
+              <template #column-2="props">
                   <span class="collection-status-cell" @click="reset(props.row)">
                     <span class="collection-status-icon" aria-hidden="true">
                       <span v-if="props.row.status === 'SUCCESS'" class="collection-status-dot is-success" />
@@ -141,21 +141,7 @@
                     >
                   </span>
                 </template>
-              </bk-table-column>
-              <bk-table-column
-                :label="$t('更新时间')"
-                prop="create_time"
-              ></bk-table-column>
-              <bk-table-column
-                :label="$t('插件版本')"
-                prop="plugin_version"
-              ></bk-table-column>
-              <bk-table-column
-                native-cell-slot
-                width="280"
-                :label="$t('详情')"
-              >
-                <template #default="props">
+              <template #column-5="props">
                   <div class="text-style">
                     <span @click.stop="viewDetail(props.row)">{{ $t('部署详情') }}</span>
                     <span
@@ -166,13 +152,7 @@
                     </span>
                   </div>
                 </template>
-              </bk-table-column>
-              <bk-table-column
-                native-cell-slot
-                width="120"
-                label=""
-              >
-                <template #default="props">
+              <template #column-6="props">
                   <t-button :variant="(true) ? 'text' : ('base')"
                     v-if="props.row.status === 'FAILED'"
                     theme="primary"
@@ -182,7 +162,6 @@
                     {{ $t('重试') }}
                   </t-button>
                 </template>
-              </bk-table-column>
               <template #empty>
                 <div class="bklog-table-empty-region">
                   <empty-status
@@ -194,7 +173,8 @@
                   </empty-status>
                 </div>
               </template>
-            </bk-table>
+            </t-table>
+            </management-list-loading>
           </div>
         </div>
         <div v-if="!basicLoading && !reloadTable && !renderTableList.length" class="bklog-table-empty-region">
@@ -207,37 +187,43 @@
             style="height: 40px"
           ></div>
         </template>
-        <bk-sideslider
-          :ext-cls="'issued-detail'"
-          :is-show.sync="detail.isShow"
-          :quick-close="true"
-          :width="800"
-          transfer
-          @animation-end="closeSlider"
+        <t-drawer
+          :visible="detail.isShow"
+          :z-index="detailDrawerZIndex"
+          drawer-class-name="bklog-compat-drawer issued-detail"
+          attach="body"
+          close-on-esc-keydown
+          close-on-overlay-click
+          :footer="false"
+          size="800px"
+          @close="onDetailDrawerClose"
         >
           <template #header>
             <div>{{ detail.title }}</div>
           </template>
           <!-- eslint-disable-next-line vue/no-v-html -->
-          <template #content>
+          <template #body>
             <div
+              v-if="detail.isShow"
               v-loading="{ loading: detail.loading, indicator: renderCodeSampleSkeleton }"
               class="p20 detail-content"
               v-html="$xss(detail.content)"
             ></div>
           </template>
-        </bk-sideslider>
+        </t-drawer>
       </div>
     </template>
     <collection-report-view
-      v-model="reportDetailShow"
+      v-model:value="reportDetailShow"
       :check-record-id="checkRecordId"
-      @close-report="() => (reportDetailShow = false)"
     />
   </div>
 </template>
 
 <script>
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
 import { renderFieldListSkeleton, renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
 
@@ -255,6 +241,7 @@ import { ServicesInstance } from '@/platform/services';
 
   export default {
     components: {
+    ManagementListLoading,
       containerStatus,
       CollectionReportView,
       EmptyStatus,
@@ -278,6 +265,7 @@ import { ServicesInstance } from '@/platform/services';
         collapsedGroups: new Set(),
         statusFailed: false,
         renderTableList: [],
+        detailDrawerZIndex: undefined,
         detail: {
           isShow: false,
           title: this.$t('详情'),
@@ -330,6 +318,14 @@ import { ServicesInstance } from '@/platform/services';
         // 一键检测采集项标识
         checkRecordId: '',
       };
+    },
+    watch: {
+      'detail.isShow': {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.detailDrawerZIndex = allocateOverlayZIndex('DRAWER');
+        },
+      },
     },
     computed: {
       collectProject() {
@@ -608,6 +604,10 @@ import { ServicesInstance } from '@/platform/services';
       closeSlider() {
         this.detail.content = '';
         this.detail.loading = false;
+      },
+      onDetailDrawerClose() {
+        this.detail.isShow = false;
+        this.closeSlider();
       },
       jsonFormatClick() {
         // this.$router.push({

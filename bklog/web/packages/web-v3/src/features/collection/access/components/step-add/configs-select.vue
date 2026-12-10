@@ -93,36 +93,37 @@
               class="operator-box"
               :disabled="!!formData.bcs_cluster_id"
             >
-              <bk-select
-                v-model="conItem.noQuestParams.namespacesExclude"
+              <t-select
+                v-model:value="conItem.noQuestParams.namespacesExclude"
                 class="operate-select"
                 :clearable="false"
                 :disabled="isNode || !formData.bcs_cluster_id || nameSpaceRequest"
-                :popover-width="100"
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { width: '100px' } }"
                 placeholder=" "
               >
-                <bk-option
+                <t-option
                   v-for="oItem in operatorSelectList"
-                  :id="oItem.id"
+                  :value="oItem.id"
                   :key="oItem.id"
-                  :name="oItem.name"
-                ></bk-option>
-              </bk-select>
-              <bk-select
-                v-model="conItem.namespaces"
+                  :label="String(oItem.name ?? oItem.id ?? '')"
+                ></t-option>
+              </t-select>
+              <t-select
+                clearable
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                v-model:value="conItem.namespaces"
                 :disabled="isNode || !formData.bcs_cluster_id || nameSpaceRequest"
-                display-tag
                 multiple
-                searchable
-                @selected="option => handleNameSpaceSelect(option, conIndex)"
+                filterable
+                @change="option => handleNameSpaceSelect(option, conIndex)"
               >
-                <bk-option
+                <t-option
                   v-for="oItem in showNameSpacesSelectList(conIndex)"
-                  :id="oItem.id"
+                  :value="oItem.id"
                   :key="oItem.id"
-                  :name="oItem.name"
-                ></bk-option>
-              </bk-select>
+                  :label="String(oItem.name ?? oItem.id ?? '')"
+                ></t-option>
+              </t-select>
             </div>
           </div>
           <template v-if="isShowScopeItem(conIndex, 'label')">
@@ -159,7 +160,7 @@
             <container-target-item
               :bcs-cluster-id="formData.bcs_cluster_id"
               :con-item="conItem"
-              :container.sync="conItem.container"
+              v-model:container="conItem.container"
               :type-list="typeList"
             />
           </div>
@@ -177,20 +178,20 @@
               </span>
             </div>
             <div class="operator-box">
-              <bk-select
-                v-model="conItem.noQuestParams.containerExclude"
+              <t-select
+                v-model:value="conItem.noQuestParams.containerExclude"
                 class="operate-select"
                 :clearable="false"
-                :popover-width="100"
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { width: '100px' } }"
                 placeholder=" "
               >
-                <bk-option
+                <t-option
                   v-for="oItem in operatorSelectList"
-                  :id="oItem.id"
+                  :value="oItem.id"
                   :key="oItem.id"
-                  :name="oItem.name"
-                ></bk-option>
-              </bk-select>
+                  :label="String(oItem.name ?? oItem.id ?? '')"
+                ></t-option>
+              </t-select>
               <bk-tag-input
                 v-model="conItem.containerNameList"
                 ext-cls="container-input"
@@ -203,14 +204,16 @@
             </div>
           </div>
 
-          <bk-dropdown-menu
+          <TPopup
             v-if="isShowAddScopeButton(conIndex)"
-            style="margin-left: 12px"
             :disabled="!formData.bcs_cluster_id"
-            overlay-inner-class-name="bklog-dropdown-popup"
+            attach="body"
+            placement="bottom-left"
+            :popper-options="{ strategy: 'fixed' }"
+            overlay-class-name="bklog-dropdown-popup"
           >
-            <template #dropdown-trigger>
-              <div>
+            <template #default>
+              <div style="margin-left: 12px">
                 <div
                   v-log-tooltip.top="{ content: $t('请先选择集群'), delay: 500 }"
                   :disabled="!!formData.bcs_cluster_id"
@@ -227,7 +230,7 @@
                 </div>
               </div>
             </template>
-            <template #dropdown-content>
+            <template #content>
               <ul class="bk-dropdown-list">
                 <li
                   v-for="(isShowScope, scopeStr) in conItem.noQuestParams.scopeSelectShow"
@@ -239,7 +242,7 @@
                 </li>
               </ul>
             </template>
-          </bk-dropdown-menu>
+          </TPopup>
         </div>
 
         <div
@@ -276,6 +279,8 @@
   </div>
 </template>
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { mapState as mapPiniaState } from 'pinia';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
@@ -293,6 +298,7 @@ import { ServicesInstance } from '@/platform/services';
   emits: ["update:formData"],
 
     components: {
+      TPopup,
       containerTargetItem,
       configLogSetItem,
       labelTargetDialog,
@@ -435,7 +441,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       handleDeleteConfig(index, letterIndex) {
         // 删除配置项
-        this.$bkInfo({
+        showConfirmation({
           subTitle: this.$t('确定要删除配置项{n}？', { n: this.getFromCharCode(letterIndex) }),
           type: 'warning',
           confirmFn: () => {

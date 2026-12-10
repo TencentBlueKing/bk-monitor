@@ -25,6 +25,7 @@
 -->
 
 <script setup>
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { renderDropdownListSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
@@ -51,12 +52,9 @@ import { ServicesInstance } from '@/platform/services';
   const isUnionSearch = computed(() => store.isUnionSearch);
   const isSceneMode = computed(() => store.isSceneMode);
 
-  const dropdownShow = () => {
-    isDropdownShow.value = true;
-    getFiledConfigList();
-  };
-  const dropdownHide = () => {
-    isDropdownShow.value = false;
+  const handleVisibleChange = visible => {
+    isDropdownShow.value = visible;
+    if (visible) getFiledConfigList();
   };
 
   const getFiledConfigList = async () => {
@@ -85,6 +83,7 @@ import { ServicesInstance } from '@/platform/services';
     }
   };
   const handleClickManagementConfig = () => {
+    isDropdownShow.value = false;
     store.updateShowFieldsConfigPopoverNum(1);
   };
 
@@ -103,21 +102,22 @@ import { ServicesInstance } from '@/platform/services';
 </script>
 <template>
   <div class="field-select-config">
-    <bk-dropdown-menu
-      ref="dropdown"
-      align="left"
-      overlay-inner-class-name="bklog-dropdown-popup"
+    <TPopup
+      :visible="isDropdownShow"
+      attach="body"
+      placement="bottom-left"
+      :popper-options="{ strategy: 'fixed' }"
+      overlay-class-name="bklog-dropdown-popup"
       trigger="click"
-      @hide="dropdownHide"
-      @show="dropdownShow"
+      @visible-change="handleVisibleChange"
     >
-      <template #dropdown-trigger>
+      <template #default>
         <div class="dropdown-trigger-text">
           <span class="bklog-icon bklog-overview1"></span>
           <span> {{ $t('字段模板') }} </span>
         </div>
       </template>
-      <template #dropdown-content>
+      <template #content>
         <ul
           v-loading="{ loading: isLoading, size: 'small', indicator: renderDropdownListSkeleton }"
           class="bk-dropdown-list field-config-menu"
@@ -143,7 +143,7 @@ import { ServicesInstance } from '@/platform/services';
           </li>
         </ul>
       </template>
-    </bk-dropdown-menu>
+    </TPopup>
   </div>
 </template>
 <style lang="scss">

@@ -25,6 +25,7 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { AddIcon } from 'tdesign-icons-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
@@ -309,7 +310,7 @@ export default defineComponent({
         }
       >
     >({});
-    const indexSetSelectRef = ref<{ close?: () => void } | null>(null);
+    const indexSetPopupVisible = ref(false);
     const pendingIndexSetSubmitRowId = ref<number | string>('');
     const editingIndexSetRowMap = new Map<string, ITableRowData>();
 
@@ -700,11 +701,7 @@ export default defineComponent({
       return !!target.closest(
         [
           '.index-set-inline-select-wrap',
-          '.bk-select-dropdown',
-          '.bk-select-popover',
-          '.bk-select-extension',
-          '.bk-option',
-          '.bk-options',
+          '.index-set-inline-select-popup',
           '.bk-popover',
           '.bk-pop2-content',
           '.tippy-box',
@@ -729,7 +726,7 @@ export default defineComponent({
       }
 
       pendingIndexSetSubmitRowId.value = rowId;
-      indexSetSelectRef.value?.close?.();
+      indexSetPopupVisible.value = false;
       await waitIndexSetSelectPopoverClosed();
 
       if (editingIndexSetRowId.value !== rowId) {
@@ -749,6 +746,7 @@ export default defineComponent({
       const editingRow = editingIndexSetRowMap.get(String(rowId));
       if (!editingRow) {
         clearEditingIndexSetDraftIds(rowId);
+        indexSetPopupVisible.value = false;
         editingIndexSetRowId.value = '';
         return;
       }
@@ -788,33 +786,34 @@ export default defineComponent({
             class='index-set-inline-select-wrap'
             aria-busy={isUpdating}
           >
-            <bk-select
-              ref={indexSetSelectRef}
+            <t-select
               class='index-set-inline-select'
               disabled={isUpdating}
-              display-tag
+              clearable
+              filterable
               loading={isUpdating}
               multiple
-              searchable
+              popupProps={{ overlayClassName: 'bklog-native-select-popup index-set-inline-select-popup' }}
+              popupVisible={indexSetPopupVisible.value}
               value={draftSelectedIds}
-              auto-height={false}
               onChange={(val: Array<number | string>) => {
                 setEditingIndexSetDraftIds(rowId, val || []);
               }}
-              onToggle={(isOpen: boolean) => {
+              onPopupVisibleChange={(isOpen: boolean) => {
+                indexSetPopupVisible.value = isOpen;
                 if (!isOpen) {
                   void submitParentIndexSetAfterSelectClose(row);
                 }
               }}
             >
               {(props.indexGroupList || []).map((option: IListItemData) => (
-                <bk-option
-                  id={option.index_set_id}
+                <t-option
                   key={option.index_set_id}
-                  name={option.index_set_name}
+                  value={option.index_set_id}
+                  label={option.index_set_name}
                 />
               ))}
-            </bk-select>
+            </t-select>
           </div>
         );
       }
@@ -1705,7 +1704,7 @@ export default defineComponent({
 
       // 删除操作（getOperatorCanClick 已做前置校验，这里直接弹确认框）
       if (key === 'delete') {
-        window.mainComponent?.$bkInfo({
+        showConfirmation({
           type: 'warning',
           subTitle: t('当前采集项名称为{n}，确认要删除？', { n: row.collector_config_name || row.name }),
           confirmFn: () => {
@@ -2017,13 +2016,13 @@ export default defineComponent({
               </TButton>
             </AddExistingCollectDialog>
           </div>
-          <bk-input
+          <t-input
             class='tool-search-select'
             value={searchKey.value}
             placeholder={t('搜索 数据ID、采集名、存储名')}
             clearable
-            right-icon={'bk-icon icon-search'}
-            onInput={(val: string) => {
+            v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => reloadList()} /> }}
+            onChange={(val: string) => {
               searchKey.value = val;
             }}
             onClear={() => {
@@ -2033,7 +2032,6 @@ export default defineComponent({
             onEnter={() => {
               reloadList();
             }}
-            onRightIconClick={reloadList}
           />
         </div>
         <div
@@ -2060,19 +2058,22 @@ export default defineComponent({
           />
 
           {/* 一键检测弹窗 */}
-          <bk-sideslider
-            width={800}
-            class='collection-report-detail'
-            before-close={() => {
-              isShowDetection.value = false;
-            }}
+          <t-drawer
             v-slots={{
               header: () => <span class='title'>{t('一键检测')}</span>,
-              content: () => <div class='check-info'>{checkInfo.value}</div>,
+              body: () => (isShowDetection.value) ? <div class='check-info'>{checkInfo.value}</div> : null,
             }}
-            is-show={isShowDetection.value}
-            quick-close={true}
-            transfer
+            size={typeof (800) === 'number' ? (800) + 'px' : (800)}
+            drawerClassName={['bklog-compat-drawer', 'collection-report-detail'].filter(Boolean).join(' ')}
+            closeOnOverlayClick={true}
+            closeOnEscKeydown={true}
+            closeBtn={true}
+            footer={false}
+            attach={'body'}
+            visible={isShowDetection.value}
+            onClose={() => (() => {
+              isShowDetection.value = false;
+            })()}
           />
           {/* 停用 */}
           <CollectIssuedSlider

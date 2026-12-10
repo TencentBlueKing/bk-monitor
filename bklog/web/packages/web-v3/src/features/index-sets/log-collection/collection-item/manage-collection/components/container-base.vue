@@ -197,15 +197,13 @@
                   v-if="isContainerHaveValue(configItem.containerName)"
                   class="container justify-bt"
                 >
-                  <template>
-                    <div
-                      v-for="(conItem, conIndex) in configItem.containerName"
-                      :key="conIndex"
-                      class="container-item"
-                    >
-                      {{ conItem }}
-                    </div>
-                  </template>
+                  <div
+                    v-for="(conItem, conIndex) in configItem.containerName"
+                    :key="conIndex"
+                    class="container-item"
+                  >
+                    {{ conItem }}
+                  </div>
                 </div>
                 <span v-else>--</span>
               </div>
@@ -357,6 +355,7 @@
 </template>
 
 <script>
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
@@ -412,7 +411,7 @@ import { ServicesInstance } from '@/platform/services';
         const cWidth = e.target.clientWidth;
         const sWidth = e.target.scrollWidth;
         if (sWidth > cWidth) {
-          this.instance = this.$bkPopover(e.target, {
+          this.instance = createAnchorPopover(e.target, {
             content: e.target.innerText,
             arrow: true,
             placement: 'right',
