@@ -794,6 +794,19 @@ class TestQuixEnableRunner(TestCase):
         self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.RUNNING.value)
         self.assertEqual(runtime.sink, SET_RESULT["sink"])
 
+    def test_existing_stopped_task_without_sink_is_restarted(self):
+        LogClusteringRuntime.objects.filter(index_set_id=INDEX_SET_ID).update(bkfara_task_id="old-task", sink={})
+        self.bkfara.get_clustering.return_value["state"] = "STOPPED"
+        self.bkfara.restart_clustering.return_value = {"state": "RUNNING", "control_version": 4}
+
+        self.assertIsNone(self.run_operation())
+
+        self.bkfara.create_task.assert_not_called()
+        self.bkfara.restart_clustering.assert_called_once()
+        runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
+        self.assertEqual(runtime.bkfara_task_id, "old-task")
+        self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.RUNNING.value)
+
     def test_waiting_step_reschedules_without_recreating_task(self):
         self.bkfara.get_task.return_value = {"status": "TRAINING"}
 
