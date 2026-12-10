@@ -527,14 +527,21 @@ function buildSpanVM(
 /**
  * @description 按固定顺序构造 View 头部的指标列表，口径与列表侧 vital 卡片一致
  *
- * 缺失的指标保留占位，保证不同 View 卡片的指标位置对齐。
+ * 缺失的指标保留占位，保证不同 View 卡片的指标位置对齐；占位同样带上指标说明，
+ * 与有值时一致展示点线下划与 hover 说明窗。
  */
 function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] {
   return TIMELINE_VITAL_ORDER.map(key => {
     const vital = data?.[key];
     const rawValue = vital?.['attributes.vital.value'];
     if (!vital || !isValidNumber(rawValue)) {
-      return { key, label: key.toUpperCase(), valueText: '--', color: VITAL_PLACEHOLDER_COLOR };
+      return {
+        key,
+        label: key.toUpperCase(),
+        valueText: '--',
+        color: VITAL_PLACEHOLDER_COLOR,
+        hover: vital?.hover,
+      };
     }
     const value = Number(rawValue);
     const rating = matchRating(value, vital['display.rating_config'] || []);
