@@ -1,0 +1,37 @@
+.monitor-whale-prompt-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 0;
+  font-size: 12px;
+  color: #4d4f56;
+
+  &[hidden] {
+    display: none;
+  }
+
+  button {
+    max-width: 100%;
+    min-height: 28px;
+    padding: 3px 9px;
+    color: inherit;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    background: var(--bk-color-bg, #fff);
+    border: 1px solid var(--bk-color-border, #c4c6cc);
+    border-radius: 14px;
+
+    &:hover,
+    &:focus-visible {
+      color: #1768d4;
+      border-color: #3a84ff;
+    }
+  }
+
+  kbd {
+    margin-left: 6px;
+    font: inherit;
+    color: #555b66;
+  }
+}

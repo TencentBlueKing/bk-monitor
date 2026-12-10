@@ -94,3 +94,33 @@ def test_bk_incident_get_alert_analysis_result_resource_contract():
     assert serializer.is_valid(), serializer.errors
     assert serializer.validated_data["alert_id"] == "10086"
     assert serializer.validated_data["mock"] is True
+
+
+def test_prompt_suggestion_http_route(request_view):
+    from ai_whale.resources.resources import CreatePromptSuggestionsResource
+
+    res = request_view(
+        "POST", "/chat/prompt_suggestion/", CreatePromptSuggestionsResource, {"suggestions": ["查看错误率"]}
+    )
+    assert res.status_code == 200
+    assert json.loads(res.render().content)["data"] == {"suggestions": ["查看错误率"]}
+
+
+def test_prompt_suggestions_check_ownership_before_access(monkeypatch, settings):
+    from rest_framework.exceptions import NotFound
+
+    from ai_agent.services import prompt_suggestions
+    from ai_whale.resources import resources
+
+    settings.AI_AGENT_BACKEND = "hermes"
+    monkeypatch.setattr(resources, "get_request_username", lambda: "sample-user")
+    require_owner = Mock(side_effect=NotFound())
+    generate = Mock()
+    monkeypatch.setattr(resources.aidev_interface, "retrieve_owned_chat_session", require_owner)
+    monkeypatch.setattr(prompt_suggestions, "suggest_for_session", generate)
+
+    with pytest.raises(NotFound):
+        resources.CreatePromptSuggestionsResource().perform_request({"session_code": "sample-session"})
+
+    require_owner.assert_called_once_with("sample-session", username="sample-user")
+    generate.assert_not_called()
