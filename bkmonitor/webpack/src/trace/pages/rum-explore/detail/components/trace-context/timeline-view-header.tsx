@@ -165,7 +165,7 @@ export default defineComponent({
               </span>
               {data.errorCount > 0 ? (
                 <span class='count-tag is-error'>
-                  <i class='icon-monitor count-error-icon'>!</i>
+                  <i class='count-error-icon'>!</i>
                   {data.errorCount}
                 </span>
               ) : null}
@@ -174,7 +174,7 @@ export default defineComponent({
           {data.urlText || data.url ? (
             <div class='view-url'>
               <i
-                class='icon-monitor icon-mc-copy'
+                class='icon-monitor icon-mc-copy view-url-icon'
                 v-bk-tooltips={{ content: t('复制') }}
                 onClick={handleCopy}
               />
@@ -205,7 +205,7 @@ export default defineComponent({
               <span
                 key={vital.key}
                 style={{ '--metric-color': vital.color }}
-                class={['vital-metric', 'has-hover']}
+                class={['vital-metric', { 'has-hover': !!vital.hover }]}
                 {...hoverBindings(hoverInfoRef.value, vital.hover)}
               >
                 <span class='vital-label'>{vital.label}</span>
