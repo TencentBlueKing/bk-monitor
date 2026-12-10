@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2021 THL A29 Limited, a Tencent company. All rights reserved.
@@ -8,42 +7,77 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-from datetime import datetime
-from functools import partial
+
+import json
+from datetime import datetime, timezone
 from secrets import token_hex
 
-from apps.iam import Permission, ActionEnum, ResourceEnum
-from apps.log_commons.exceptions import TokenDeletedException, TokenExpiredException, TokenValidatedException
-from apps.log_commons.models import ApiAuthToken, TokenAccessRecord
-from apps.utils.local import get_request_tenant_id, get_request, get_request_username
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
-ShareAuthMap = {
-    # 日志检索
-    "search": [{
-        "action": ActionEnum.SEARCH_LOG,
-        "resource": ResourceEnum.INDICES,
-        "instance_id": "index_set_id"
-    }]
-}
+from apps.constants import ApiTokenAuthType
+from apps.iam import ActionEnum, ResourceEnum
+from apps.iam.exceptions import PermissionDeniedError
+from apps.iam.handlers.drf import IAMPermission, PlatformAwareIndexSearchPermission
+from apps.log_commons.exceptions import TokenExpiredException, TokenValidatedException
+from apps.log_commons.models import ApiAuthToken, TokenAccessRecord
+from apps.utils.local import get_request
+from bkm_space.utils import space_uid_to_bk_biz_id
 
 
 class ShareHandler:
     @staticmethod
+    def _check_search_permission(request, space_uid, data):
+        # The web client stores the single index in route.params and the
+        # union selection as a JSON list in route.query. Older links may
+        # have a top-level data.index_set_id.
+        route = data.get("route") or {}
+        try:
+            route_params = route.get("params") or {}
+            route_query = route.get("query") or {}
+            union_ids = route_query.get("unionList") or []
+            if isinstance(union_ids, str):
+                union_ids = json.loads(union_ids)
+            if not isinstance(union_ids, list):
+                raise ValueError
+            index_ids = {
+                int(index_id)
+                for index_id in [
+                    data.get("index_set_id"),
+                    route_params.get("indexId"),
+                    route_query.get("indexId"),
+                    *union_ids,
+                ]
+                if index_id not in (None, "")
+            }
+        except (AttributeError, TypeError, ValueError) as error:
+            raise ValidationError("Invalid share index set selection") from error
+
+        if index_ids:
+            permission = PlatformAwareIndexSearchPermission([ActionEnum.SEARCH_LOG], ResourceEnum.INDICES)
+            for index_id in index_ids:
+                permission.has_index_permission(request, index_id, scope=(None, space_uid))
+        else:
+            # An empty selection can still share the space and time range.
+            bk_biz_id = space_uid_to_bk_biz_id(space_uid)
+            if not bk_biz_id:
+                raise ValidationError("Invalid share space")
+            IAMPermission(
+                [ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)]
+            ).has_permission(request, None)
+
+    @staticmethod
     def create_or_update(data):
+        ShareHandler._check_search_permission(get_request(), data["space_uid"], data["data"])
         # 创建唯一token，长度8位
-        exist_tokens = list(
-            ApiAuthToken.objects.all().values_list("token", flat=True).distinct()
-        )
-        token = partial(token_hex, 8)()
+        exist_tokens = set(ApiAuthToken.objects.values_list("token", flat=True).distinct())
+        token = token_hex(8)
         while token in exist_tokens:
-            token = partial(token_hex, 8)()
-        # 检索类型解析处理
-        name = data["type"]
+            token = token_hex(8)
         create_params = {
             "space_uid": data["space_uid"],
-            "type": data["type"],
+            "type": ApiTokenAuthType.SEARCH.value.lower(),
             "token": token,
-            "expire_time": datetime.fromtimestamp(data["expire_time"]),
+            "expire_time": datetime.fromtimestamp(data["expire_time"], tz=timezone.utc),
             "params": {
                 "lock_search": data["lock_search"],
                 "start_time": data["start_time"],
@@ -59,45 +93,27 @@ class ShareHandler:
     @staticmethod
     def get_share_params(token):
         try:
-            token_obj = ApiAuthToken.objects.get(token=token)
-            # token过期校验
-            if token_obj.is_expired():
-                raise TokenExpiredException
-            space_uid = token_obj.space_uid
-            # 判定该用户是否有相关权限
-            request = get_request(peaceful=True)
-            if request:
+            token_obj = ApiAuthToken.objects.get(token=token, type__iexact=ApiTokenAuthType.SEARCH.value)
+        except (ApiAuthToken.DoesNotExist, ApiAuthToken.MultipleObjectsReturned) as error:
+            raise TokenValidatedException from error
+        if token_obj.is_expired():
+            raise TokenExpiredException
+        request = get_request(peaceful=True)
+        has_permission = False
+        if request and request.user.is_authenticated:
+            try:
+                ShareHandler._check_search_permission(request, token_obj.space_uid, token_obj.params["data"])
                 has_permission = True
-                request.token = None
-                for auth_instance in ShareAuthMap[token_obj.type]:
-                    resource = auth_instance["resource"]
-                    instance_id = token_obj.params["data"].get(auth_instance["instance_id"], None)
-                    action = auth_instance["action"]
-                    attribute = {
-                        "space_uid": space_uid,
-                    }
-                    permission_result = Permission(username=get_request_username()).is_allowed(
-                        action=action, resources=[
-                            resource.create_simple_instance(instance_id=instance_id, attribute=attribute)
-                        ])
-                    if not permission_result:
-                        has_permission = False
-                        TokenAccessRecord.objects.update_or_create(
-                            defaults={"updated_at": datetime.now()},
-                            created_by=get_request_username() or "unknown",
-                            token=token_obj.token,
-                        )
-                        break
-            else:
-                # request获取失败默认无权限，展示分享界面
-                has_permission = False
-
-            return {
-                "has_permission": has_permission,
-                "token": token_obj.token,
-                "type": token_obj.type,
-                "expire_time": int(token_obj.expire_time.timestamp()),
-                **token_obj.params,
-            }
-        except ApiAuthToken.DoesNotExist:
-            raise TokenValidatedException
+            except (PermissionDenied, PermissionDeniedError, ValidationError):
+                TokenAccessRecord.objects.update_or_create(
+                    defaults={"updated_at": datetime.now(tz=timezone.utc)},
+                    created_by=request.user.username or "unknown",
+                    token=token_obj.token,
+                )
+        return {
+            "has_permission": has_permission,
+            "token": token_obj.token,
+            "type": token_obj.type,
+            "expire_time": int(token_obj.expire_time.timestamp()),
+            **token_obj.params,
+        }

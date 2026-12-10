@@ -288,6 +288,19 @@ class TestLogCollectorHandlerRelatedSpaces(TestCase):
         self.assertEqual(related["space_name"], RELATED_SPACE_NAME)
         self.assertTrue(related["is_related_space"])
 
+    def test_list_returns_toggle_biz_id(self):
+        """列表行返回开关判定业务 ID，数据归属业务优先于采集项自身业务。"""
+        CollectorConfig.objects.filter(collector_config_id=self.current_collector.collector_config_id).update(
+            bkdata_biz_id=3
+        )
+        self._setup_related_space_mocks()
+
+        result = self._run_get_log_collectors(include_related_spaces=True)
+        collectors = {item["collector_config_id"]: item for item in self._collectors_from_result(result)}
+
+        self.assertEqual(collectors[self.current_collector.collector_config_id]["toggle_biz_id"], 3)
+        self.assertEqual(collectors[self.related_collector.collector_config_id]["toggle_biz_id"], RELATED_BK_BIZ_ID)
+
     def test_collector_source_current_space_only(self):
         """collector_source=[current_space] 时只返回当前空间的采集项。"""
         self._setup_related_space_mocks()

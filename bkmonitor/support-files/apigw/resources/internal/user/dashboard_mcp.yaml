@@ -65,6 +65,175 @@ paths:
           appVerifiedRequired: false
           resourcePermissionRequired: true
           oauth2PersonalClientEnabled: true
+  /mcp/get_dashboard_variable_value/:
+    post:
+      operationId: get_dashboard_variable_value
+      description: 'Query live selectable options for a Grafana dashboard template variable (consistent with dashboard dropdown values). Read variable definitions from get_dashboard_detail_by_uid first, then pass scenario, type, and params (including upstream selected values in where for cascading variables). For prometheus variables use type=prometheus instead of type=dimension. 查询 Grafana 仪表盘模板变量的实时可选值（与页面下拉框一致）。先通过 get_dashboard_detail_by_uid 读取变量定义，再传入 scenario、type 和 params（级联变量通过 where 传入上游已选值）。PromQL 变量请使用 type=prometheus 而非 type=dimension。'
+      tags:
+      - dashboard_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - type
+              - params
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: 'Concrete BlueKing Monitor business or space ID (non-zero, non-global; negative BCS space IDs are supported). 具体的蓝鲸监控业务或空间 ID（不能为 0 或全局查询空间，支持负数 BCS 空间 ID）。'
+                type:
+                  type: string
+                  enum:
+                  - dimension
+                  - host
+                  - module
+                  - set
+                  - service_instance
+                  - collect
+                  - prometheus
+                  - cluster
+                  - namespace
+                  - pod
+                  - container
+                  - node
+                  - service
+                  description: 'Variable query type. Under scenario=os: dimension, host, module, set, service_instance, collect, prometheus. Under scenario=kubernetes: cluster, namespace, pod, container, node, service. 变量查询类型。scenario=os 支持 dimension、host、module、set、service_instance、collect、prometheus；scenario=kubernetes 支持 cluster、namespace、pod、container、node、service。'
+                scenario:
+                  type: string
+                  enum:
+                  - os
+                  - kubernetes
+                  default: os
+                  description: 'Variable query scenario, defaults to os. Use kubernetes for cluster/namespace/pod/container/node/service types. 变量查询场景，默认为 os；查询 cluster、namespace、pod、container、node、service 时传 kubernetes。'
+                params:
+                  type: object
+                  additionalProperties: false
+                  description: 'Type-specific variable query parameters. For dimension: data_source_label, data_type_label, field, metric_field, result_table_id (optional: data_label, where, start_time, end_time, interval, index_set_id). For CMDB/Kubernetes types: label_field, value_field (optional: where). For prometheus: promql, start_time, end_time. For collect: {}. When start_time and end_time are provided, the maximum time span is 86400 seconds (24 hours). 按变量类型传入的查询参数。dimension 必填 data_source_label、data_type_label、field、metric_field、result_table_id；CMDB/Kubernetes 类型必填 label_field、value_field；prometheus 必填 promql、start_time、end_time；collect 传 {}。传入 start_time 与 end_time 时最大时间跨度不超过 86400 秒（24 小时）。'
+                  properties:
+                    data_source_label:
+                      type: string
+                      description: 'Data source label for type=dimension (e.g. bk_monitor, custom, bk_log_search, bk_data; legacy alias log is mapped to bk_log_search). type=dimension 时的数据源标签（如 bk_monitor、custom、bk_log_search、bk_data；兼容旧别名 log）。'
+                    data_type_label:
+                      type: string
+                      description: 'Data type label for type=dimension (e.g. time_series, log, event; empty string defaults to time_series). type=dimension 时的数据类型标签（如 time_series、log、event；空字符串默认 time_series）。'
+                    field:
+                      type: string
+                      description: 'Target dimension field name for type=dimension (supports "|" concatenation for multi-field values where backend supports it). type=dimension 时待查询的维度字段名（部分数据源支持 "|" 拼接多字段）。'
+                    metric_field:
+                      type: string
+                      description: 'Metric field name for type=dimension (e.g. usage, _index). type=dimension 时的指标字段名（如 usage、_index）。'
+                    result_table_id:
+                      type: string
+                      description: 'Result table ID for type=dimension (e.g. system.cpu_summary). type=dimension 时的结果表 ID（如 system.cpu_summary）。'
+                    data_label:
+                      type: string
+                      description: 'Optional data label for type=dimension. type=dimension 时可选的数据标签。'
+                    label_field:
+                      type: string
+                      description: 'Display label field for CMDB or Kubernetes variable types (supports "|" concatenation; empty string falls back to value_field). CMDB 或 Kubernetes 类型的显示标签字段（支持 "|" 拼接；为空时回退使用 value_field）。'
+                    value_field:
+                      type: string
+                      description: 'Option value field for CMDB or Kubernetes variable types (required non-empty; supports "|" concatenation). CMDB 或 Kubernetes 类型的值字段（必填且非空，支持 "|" 拼接）。'
+                    where:
+                      type: array
+                      default: []
+                      description: 'Optional filter conditions (used for cascading parent variable values). 可选的过滤条件列表（用于级联查询传入上游变量已选值）。'
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required:
+                        - key
+                        - method
+                        - value
+                        properties:
+                          key:
+                            type: string
+                            description: 'Condition field name. 过滤条件字段名。'
+                          method:
+                            type: string
+                            description: 'Condition operator (e.g. eq, neq, reg, nreg, include, exclude, gt, gte, lt, lte). 匹配操作符（如 eq、neq、reg、nreg、include、exclude、gt、gte、lt、lte）。'
+                          value:
+                            type: array
+                            description: 'List of filter values. 过滤值列表。'
+                            items:
+                              oneOf:
+                              - type: string
+                              - type: number
+                              - type: boolean
+                          condition:
+                            type: string
+                            enum:
+                            - and
+                            - or
+                            description: 'Logical connector with previous condition (and or or). 与前一条条件的逻辑关系（and 或 or）。'
+                    start_time:
+                      type: integer
+                      description: 'Start timestamp in Unix seconds (required for type=prometheus; optional pair with end_time for type=dimension, defaults to recent 30 minutes; max time span with end_time is 86400 seconds). 开始时间（Unix 秒时间戳；type=prometheus 必填，type=dimension 可与 end_time 成对选填，默认最近 30 分钟；与 end_time 跨度上限 86400 秒）。'
+                    end_time:
+                      type: integer
+                      description: 'End timestamp in Unix seconds, must be greater than start_time and within 86400 seconds of start_time (required for type=prometheus; optional pair with start_time for type=dimension). 结束时间（Unix 秒时间戳，须大于 start_time 且跨度不超过 86400 秒；type=prometheus 必填，type=dimension 可与 start_time 成对选填）。'
+                    interval:
+                      type: integer
+                      description: 'Optional query step interval in seconds for type=dimension. type=dimension 时可选的查询步长（秒）。'
+                    index_set_id:
+                      type: integer
+                      description: 'Optional log index set ID for type=dimension with bk_log_search. type=dimension 且数据源为 bk_log_search 时可选的日志索引集 ID。'
+                    promql:
+                      type: string
+                      description: 'PromQL variable query for type=prometheus (supports label_values, label_names, query_result; multiple lines are unioned; query_result queries recent 15 minutes). type=prometheus 时的 PromQL 变量语句（支持 label_values、label_names、query_result，多行取并集，query_result 固定查近 15 分钟）。'
+      responses:
+        '200':
+          description: 'Selectable dashboard variable options. 返回仪表盘变量可选值列表。'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                    description: 'Whether the request succeeded. 请求是否成功。'
+                  code:
+                    type: integer
+                    description: 'Status code. 返回状态码。'
+                  message:
+                    type: string
+                    description: 'Status message. 状态描述。'
+                  data:
+                    type: array
+                    description: 'List of selectable variable options. 变量可选值列表。'
+                    items:
+                      type: object
+                      required:
+                      - label
+                      - value
+                      properties:
+                        label:
+                          type: string
+                          description: 'Display label shown in the dropdown. 下拉框显示标签。'
+                        value:
+                          type: string
+                          description: 'Actual variable value used in queries. 实际用于查询的变量值。'
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/mcp/get_dashboard_variable_value/
+          matchSubpath: false
+          timeout: 63
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/create_dashboard/:
     post:
       operationId: create_dashboard

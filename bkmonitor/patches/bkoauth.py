@@ -23,10 +23,10 @@ def update_user_access_token(sender, request, user, *args, **kwargs):
     from bkoauth.exceptions import TokenAPIError
 
     try:
-        access_token = oauth_client.get_access_token(request)
-        LOG.info(f"user logged in get access_token success: {access_token}")
-    except TokenAPIError as error:
-        LOG.error(f"user logged in get access_token failed: {error}")  # 改用error级别记录，消除MissingSchema异常堆栈
+        oauth_client.get_access_token(request)
+        LOG.info("user logged in get access_token success")
+    except TokenAPIError:
+        LOG.error("user logged in get access_token failed")
 
 
 def patch_bkoauth_update_user_access_token(*args, **kwargs):

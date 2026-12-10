@@ -1,0 +1,3424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "root": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "elements": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/__schema0"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/__schema1"
+      },
+      "minProperties": 1,
+      "maxProperties": 128
+    },
+    "state": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    }
+  },
+  "required": [
+    "root",
+    "elements"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "__schema1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.conclusion"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "variant": {
+                          "type": "string",
+                          "enum": [
+                            "linked",
+                            "unlinked"
+                          ]
+                        },
+                        "fields": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "value": {
+                                "$ref": "#/$defs/__schema6"
+                              },
+                              "panel": {
+                                "type": "string"
+                              },
+                              "alertCount": {
+                                "type": "object",
+                                "properties": {
+                                  "style": {
+                                    "type": "string",
+                                    "enum": [
+                                      "andMore",
+                                      "contains"
+                                    ]
+                                  },
+                                  "count": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "interaction": {
+                                    "$ref": "#/$defs/__schema8"
+                                  }
+                                },
+                                "required": [
+                                  "style"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "treatmentPlans": {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "content": {
+                                    "$ref": "#/$defs/__schema6"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "failed",
+                                      "success"
+                                    ]
+                                  },
+                                  "time": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "content",
+                                  "status"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "items"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "variant",
+                        "fields"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.dimension"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "defaultExpanded": {
+                          "$ref": "#/$defs/__schema14"
+                        },
+                        "summary": {
+                          "$ref": "#/$defs/__schema15"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "addToChat": {
+                                "$ref": "#/$defs/__schema16"
+                              },
+                              "addToChatPrompt": {
+                                "$ref": "#/$defs/__schema17"
+                              },
+                              "interaction": {
+                                "$ref": "#/$defs/__schema18"
+                              },
+                              "promptAction": {
+                                "$ref": "#/$defs/__schema19"
+                              },
+                              "reference": {
+                                "$ref": "#/$defs/__schema20"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "dimensions": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "items": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number"
+                                          },
+                                          {
+                                            "type": "string"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              "alertCount": {
+                                "type": "number"
+                              },
+                              "fieldInteractions": {
+                                "$ref": "#/$defs/__schema21"
+                              },
+                              "score": {
+                                "type": "number"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "dimensions"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "prompt": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.event"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "defaultExpanded": {
+                          "$ref": "#/$defs/__schema14"
+                        },
+                        "summary": {
+                          "$ref": "#/$defs/__schema15"
+                        },
+                        "groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "addToChat": {
+                                      "$ref": "#/$defs/__schema16"
+                                    },
+                                    "addToChatPrompt": {
+                                      "$ref": "#/$defs/__schema17"
+                                    },
+                                    "interaction": {
+                                      "$ref": "#/$defs/__schema18"
+                                    },
+                                    "promptAction": {
+                                      "$ref": "#/$defs/__schema19"
+                                    },
+                                    "reference": {
+                                      "$ref": "#/$defs/__schema20"
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "eventName": {
+                                      "type": "string"
+                                    },
+                                    "fieldInteractions": {
+                                      "$ref": "#/$defs/__schema21"
+                                    },
+                                    "reason": {
+                                      "type": "string"
+                                    },
+                                    "time": {
+                                      "type": "string"
+                                    },
+                                    "title": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "promptAction": {
+                                "$ref": "#/$defs/__schema10"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "top": {
+                                "type": "number"
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "title",
+                              "items"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "groups"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "prompt": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.log"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "defaultExpanded": {
+                          "$ref": "#/$defs/__schema14"
+                        },
+                        "summary": {
+                          "$ref": "#/$defs/__schema15"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "addToChat": {
+                                "$ref": "#/$defs/__schema16"
+                              },
+                              "addToChatPrompt": {
+                                "$ref": "#/$defs/__schema17"
+                              },
+                              "interaction": {
+                                "$ref": "#/$defs/__schema18"
+                              },
+                              "promptAction": {
+                                "$ref": "#/$defs/__schema19"
+                              },
+                              "reference": {
+                                "$ref": "#/$defs/__schema20"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "fieldInteractions": {
+                                "$ref": "#/$defs/__schema21"
+                              },
+                              "logCount": {
+                                "type": "number"
+                              },
+                              "pattern": {
+                                "type": "string"
+                              },
+                              "sample": {
+                                "type": "string"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "prompt": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.trace"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "defaultExpanded": {
+                          "$ref": "#/$defs/__schema14"
+                        },
+                        "summary": {
+                          "$ref": "#/$defs/__schema15"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "addToChat": {
+                                "$ref": "#/$defs/__schema16"
+                              },
+                              "addToChatPrompt": {
+                                "$ref": "#/$defs/__schema17"
+                              },
+                              "interaction": {
+                                "$ref": "#/$defs/__schema18"
+                              },
+                              "promptAction": {
+                                "$ref": "#/$defs/__schema19"
+                              },
+                              "reference": {
+                                "$ref": "#/$defs/__schema20"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "appName": {
+                                "type": "string"
+                              },
+                              "error": {
+                                "type": "string"
+                              },
+                              "fieldInteractions": {
+                                "$ref": "#/$defs/__schema21"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "logCount": {
+                                "type": "number"
+                              },
+                              "pattern": {
+                                "type": "string"
+                              },
+                              "serviceName": {
+                                "type": "string"
+                              },
+                              "spanId": {
+                                "type": "string"
+                              },
+                              "spanName": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "traceId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "prompt": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.alert_list"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "referenceIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "requestMessageId": {
+                          "type": "string"
+                        },
+                        "result": {
+                          "type": "object",
+                          "properties": {
+                            "alerts": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  },
+                                  "beginTime": {
+                                    "type": "number"
+                                  },
+                                  "severity": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fatal",
+                                      "remind",
+                                      "warning"
+                                    ]
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "abnormal",
+                                      "closed",
+                                      "recovered"
+                                    ]
+                                  },
+                                  "notifyText": {
+                                    "type": "string"
+                                  },
+                                  "fields": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "addToChat": {
+                                          "$ref": "#/$defs/__schema22"
+                                        },
+                                        "addToChatPrompt": {
+                                          "$ref": "#/$defs/__schema23"
+                                        },
+                                        "interaction": {
+                                          "$ref": "#/$defs/__schema24"
+                                        },
+                                        "reference": {
+                                          "$ref": "#/$defs/__schema25"
+                                        },
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "value": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "key",
+                                        "value"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "title",
+                                  "beginTime",
+                                  "severity",
+                                  "status",
+                                  "fields"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "alerts"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "result"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.event_records"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "referenceIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "requestMessageId": {
+                          "type": "string"
+                        },
+                        "result": {
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "type": "number"
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "eventName": {
+                                    "type": "string"
+                                  },
+                                  "time": {
+                                    "type": "number"
+                                  },
+                                  "source": {
+                                    "type": "object",
+                                    "properties": {
+                                      "alias": {
+                                        "type": "string"
+                                      },
+                                      "type": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "alias",
+                                      "type"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "fields": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "addToChat": {
+                                          "$ref": "#/$defs/__schema22"
+                                        },
+                                        "addToChatPrompt": {
+                                          "$ref": "#/$defs/__schema23"
+                                        },
+                                        "interaction": {
+                                          "$ref": "#/$defs/__schema24"
+                                        },
+                                        "reference": {
+                                          "$ref": "#/$defs/__schema25"
+                                        },
+                                        "key": {
+                                          "type": "string"
+                                        },
+                                        "value": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "key",
+                                        "value"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "eventName",
+                                  "time",
+                                  "source",
+                                  "fields"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "items"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "result"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.log_records"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "referenceIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "requestMessageId": {
+                          "type": "string"
+                        },
+                        "result": {
+                          "type": "object",
+                          "properties": {
+                            "matchCount": {
+                              "type": "number"
+                            },
+                            "pattern": {
+                              "$ref": "#/$defs/__schema26"
+                            },
+                            "samples": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/$defs/__schema26"
+                              }
+                            },
+                            "series": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "datapoints": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "prefixItems": [
+                                        {
+                                          "type": "number"
+                                        },
+                                        {
+                                          "type": "number"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "color": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "key",
+                                  "datapoints"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "matchCount",
+                            "pattern",
+                            "samples",
+                            "series"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "result"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "alert.metric_series"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema5"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "referenceIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "requestMessageId": {
+                          "type": "string"
+                        },
+                        "result": {
+                          "type": "object",
+                          "properties": {
+                            "title": {
+                              "type": "string"
+                            },
+                            "dimensions": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "addToChat": {
+                                    "$ref": "#/$defs/__schema22"
+                                  },
+                                  "addToChatPrompt": {
+                                    "$ref": "#/$defs/__schema23"
+                                  },
+                                  "interaction": {
+                                    "$ref": "#/$defs/__schema24"
+                                  },
+                                  "reference": {
+                                    "$ref": "#/$defs/__schema25"
+                                  },
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "value": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "key",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "series": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "datapoints": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "prefixItems": [
+                                        {
+                                          "type": "number"
+                                        },
+                                        {
+                                          "type": "number"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "color": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "key",
+                                  "datapoints"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "title",
+                            "dimensions",
+                            "series"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "result"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "detail": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "incident.hypothesis"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema28"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema29"
+                    }
+                  ]
+                },
+                "eventId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema30"
+                    }
+                  ]
+                },
+                "showAddToChat": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema31"
+                    }
+                  ]
+                },
+                "subject": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema32"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "type": "string",
+                          "enum": [
+                            "unverified",
+                            "verified"
+                          ]
+                        },
+                        "addToChat": {
+                          "$ref": "#/$defs/__schema33"
+                        },
+                        "category": {
+                          "type": "string"
+                        },
+                        "conclusion": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "title",
+                        "description",
+                        "verification"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "readonly": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "stale": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "incident.execution"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema28"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema29"
+                    }
+                  ]
+                },
+                "eventId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema30"
+                    }
+                  ]
+                },
+                "showAddToChat": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema31"
+                    }
+                  ]
+                },
+                "subject": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema32"
+                    }
+                  ]
+                },
+                "tasks": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "agentLabel": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "$ref": "#/$defs/__schema34"
+                          },
+                          "evaluation": {
+                            "type": "string",
+                            "enum": [
+                              "support",
+                              "refute",
+                              "none"
+                            ]
+                          },
+                          "addToChat": {
+                            "$ref": "#/$defs/__schema33"
+                          },
+                          "conclusion": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "errorMessage": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "agentLabel",
+                          "status",
+                          "evaluation"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  ]
+                },
+                "activeTaskId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "expanded": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "neutralExpanded": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "readonly": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "stale": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "tasks"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "incident.conclusion"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema28"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema29"
+                    }
+                  ]
+                },
+                "eventId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema30"
+                    }
+                  ]
+                },
+                "showAddToChat": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema31"
+                    }
+                  ]
+                },
+                "subject": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema32"
+                    }
+                  ]
+                },
+                "data": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "taskId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "evaluation": {
+                          "type": "string",
+                          "enum": [
+                            "support",
+                            "refute",
+                            "none"
+                          ]
+                        },
+                        "addToChat": {
+                          "$ref": "#/$defs/__schema33"
+                        },
+                        "conclusion": {
+                          "type": "string"
+                        },
+                        "errorMessage": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "taskId",
+                        "evaluation"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "data"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "incident.tool"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema34"
+                    }
+                  ]
+                },
+                "durationMs": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "input": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "const": "input"
+                        },
+                        "value": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "addToChat": {
+                          "$ref": "#/$defs/__schema33"
+                        },
+                        "blockId": {
+                          "type": "string"
+                        },
+                        "blockType": {
+                          "type": "string"
+                        },
+                        "eventId": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "type": "string",
+                          "enum": [
+                            "json",
+                            "text"
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "sourceId": {
+                          "type": "string"
+                        },
+                        "subject": {
+                          "$ref": "#/$defs/__schema13"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "output": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "const": "output"
+                        },
+                        "value": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "addToChat": {
+                          "$ref": "#/$defs/__schema33"
+                        },
+                        "blockId": {
+                          "type": "string"
+                        },
+                        "blockType": {
+                          "type": "string"
+                        },
+                        "eventId": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "type": "string",
+                          "enum": [
+                            "json",
+                            "text"
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "sourceId": {
+                          "type": "string"
+                        },
+                        "subject": {
+                          "$ref": "#/$defs/__schema13"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "incident.value"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  ]
+                },
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema28"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema29"
+                    }
+                  ]
+                },
+                "eventId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema30"
+                    }
+                  ]
+                },
+                "showAddToChat": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema31"
+                    }
+                  ]
+                },
+                "subject": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema32"
+                    }
+                  ]
+                },
+                "addToChat": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema33"
+                    }
+                  ]
+                },
+                "collapsedLines": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "json",
+                        "text"
+                      ]
+                    }
+                  ]
+                },
+                "label": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "role": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "input",
+                        "output"
+                      ]
+                    }
+                  ]
+                },
+                "sourceId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {
+                "addToChat": {
+                  "$ref": "#/$defs/__schema12"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "incident.stopped"
+            },
+            "props": {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "content"
+              ],
+              "additionalProperties": false
+            },
+            "children": {
+              "maxItems": 0,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "slots": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "on": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema2": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/__schema3"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "$bindState": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "$bindState"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema3": {
+      "type": "object",
+      "properties": {
+        "$state": {
+          "$ref": "#/$defs/__schema4"
+        }
+      },
+      "required": [
+        "$state"
+      ],
+      "additionalProperties": false
+    },
+    "__schema4": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^(?:\\/(?!\\$|(?:__proto__|prototype|constructor|toString|toLocaleString|hasOwnProperty|valueOf|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__|-)(?:\\/|$))(?:[^~/]|~[01])+)+$"
+    },
+    "__schema5": {
+      "type": "string"
+    },
+    "__schema6": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "json",
+                "markdown",
+                "text"
+              ]
+            },
+            "addToChat": {
+              "type": "boolean"
+            },
+            "addToChatPrompt": {
+              "$ref": "#/$defs/__schema7"
+            },
+            "interaction": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "promptAction": {
+              "$ref": "#/$defs/__schema10"
+            },
+            "reference": {
+              "$ref": "#/$defs/__schema11"
+            }
+          },
+          "required": [
+            "content"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema7": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "__schema8": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "link"
+            },
+            "target": {
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/__schema9"
+            }
+          },
+          "required": [
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "drawer"
+            },
+            "detailRef": {
+              "$ref": "#/$defs/__schema9"
+            },
+            "payload": {
+              "$ref": "#/$defs/__schema9"
+            }
+          },
+          "required": [
+            "type",
+            "detailRef"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "error"
+            },
+            "message": {
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/__schema9"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "none"
+            },
+            "payload": {
+              "$ref": "#/$defs/__schema9"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema9": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema9"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema9"
+          }
+        }
+      ]
+    },
+    "__schema10": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "reference": {
+          "$ref": "#/$defs/__schema11"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "__schema11": {
+      "type": "object",
+      "properties": {
+        "displayText": {
+          "type": "string"
+        },
+        "detailRef": {
+          "$ref": "#/$defs/__schema9"
+        },
+        "fieldKey": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "panel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "displayText"
+      ],
+      "additionalProperties": false
+    },
+    "__schema12": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "alert.addToChat"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "content": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reference": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema11"
+                    }
+                  ]
+                },
+                "label": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "prompt": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema7"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "blockId",
+                "blockType",
+                "content",
+                "reference"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "alert.detail"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "interaction": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema8"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "blockId",
+                "blockType",
+                "interaction"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "alert.prompt"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "text": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "label": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reference": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema11"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "blockId",
+                "blockType",
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "incident.addToChat"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "number",
+                      "const": 1
+                    }
+                  ]
+                },
+                "content": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "displayText": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "type": "string",
+                          "enum": [
+                            "json",
+                            "markdown",
+                            "text"
+                          ]
+                        },
+                        "value": {
+                          "$ref": "#/$defs/__schema9"
+                        }
+                      },
+                      "required": [
+                        "displayText",
+                        "format",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "source": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "hypothesis",
+                            "execution-task",
+                            "task-conclusion",
+                            "tool-input",
+                            "tool-output"
+                          ]
+                        },
+                        "fieldPath": {
+                          "type": "string"
+                        },
+                        "parentId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "type"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "blockId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "blockType": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "eventId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "prompt": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "subject": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "$ref": "#/$defs/__schema13"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "version",
+                "content",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "params"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema13": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "incident"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "__schema14": {
+      "type": "boolean"
+    },
+    "__schema15": {
+      "$ref": "#/$defs/__schema6"
+    },
+    "__schema16": {
+      "type": "boolean"
+    },
+    "__schema17": {
+      "$ref": "#/$defs/__schema7"
+    },
+    "__schema18": {
+      "$ref": "#/$defs/__schema8"
+    },
+    "__schema19": {
+      "$ref": "#/$defs/__schema10"
+    },
+    "__schema20": {
+      "$ref": "#/$defs/__schema11"
+    },
+    "__schema21": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/__schema8"
+      }
+    },
+    "__schema22": {
+      "type": "boolean"
+    },
+    "__schema23": {
+      "$ref": "#/$defs/__schema7"
+    },
+    "__schema24": {
+      "$ref": "#/$defs/__schema8"
+    },
+    "__schema25": {
+      "$ref": "#/$defs/__schema11"
+    },
+    "__schema26": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema27"
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "addToChat": {
+              "$ref": "#/$defs/__schema22"
+            },
+            "addToChatPrompt": {
+              "$ref": "#/$defs/__schema23"
+            },
+            "interaction": {
+              "$ref": "#/$defs/__schema24"
+            },
+            "reference": {
+              "$ref": "#/$defs/__schema25"
+            },
+            "tokens": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema27"
+              }
+            }
+          },
+          "required": [
+            "tokens"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema27": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "highlight": {
+          "type": "string",
+          "enum": [
+            "value",
+            "wildcard"
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "__schema28": {
+      "type": "string"
+    },
+    "__schema29": {
+      "type": "string"
+    },
+    "__schema30": {
+      "type": "string"
+    },
+    "__schema31": {
+      "type": "boolean"
+    },
+    "__schema32": {
+      "$ref": "#/$defs/__schema13"
+    },
+    "__schema33": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "__schema34": {
+      "type": "string",
+      "enum": [
+        "success",
+        "failed",
+        "running",
+        "pending",
+        "suspended",
+        "skipped"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:chat-x:generative-ui:spec",
+      "title": "ChatXUISpec",
+      "description": "通用 Generative UI spec。宿主按已注册目录校验节点、初始状态引用和动作参数，并检查单根树和资源上限。",
+      "type": "object",
+      "required": [
+        "root",
+        "elements"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/elementId"
+        },
+        "elements": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 128,
+          "propertyNames": {
+            "$ref": "#/$defs/elementId"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/element"
+          }
+        },
+        "state": {
+          "type": "object",
+          "$ref": "#/$defs/literal"
+        }
+      },
+      "$defs": {
+        "elementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "allOf": [
+            {
+              "$ref": "#/$defs/safeKey"
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/elementId"
+          },
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "safeKey": {
+          "not": {
+            "pattern": "^(?:\\$|(?:__proto__|prototype|constructor|toString|toLocaleString|hasOwnProperty|valueOf|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__)$)",
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S",
+          "allOf": [
+            {
+              "$ref": "#/$defs/safeKey"
+            }
+          ]
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/literal"
+              }
+            },
+            {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/safeDataKey"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/literal"
+              },
+              "properties": {
+                "onText": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "element": {
+          "type": "object",
+          "required": [
+            "type",
+            "props",
+            "children"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/name"
+            },
+            "props": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/safeDataKey"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/literal"
+                  },
+                  {
+                    "$ref": "#/$defs/readState"
+                  },
+                  {
+                    "$ref": "#/$defs/bindState"
+                  }
+                ]
+              },
+              "properties": {
+                "onText": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/$defs/readState"
+                    },
+                    {
+                      "$ref": "#/$defs/bindState"
+                    }
+                  ]
+                }
+              }
+            },
+            "children": {
+              "$ref": "#/$defs/children"
+            },
+            "slots": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/name",
+                "not": {
+                  "const": "default"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/children"
+              }
+            },
+            "on": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/name"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/binding"
+              }
+            }
+          }
+        },
+        "binding": {
+          "type": "object",
+          "required": [
+            "action",
+            "params"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "enum": [
+                  "setState",
+                  "pushState",
+                  "removeState",
+                  "validateForm",
+                  "push",
+                  "pop"
+                ]
+              }
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/safeDataKey"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/literal"
+                  },
+                  {
+                    "$ref": "#/$defs/readState"
+                  }
+                ]
+              },
+              "properties": {
+                "onText": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/$defs/readState"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "pointer": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 512,
+          "pattern": "^(?:/(?!\\$|(?:__proto__|prototype|constructor|toString|toLocaleString|hasOwnProperty|valueOf|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__|-)(?:/|$))(?:[^~/]|~[01])+)+$"
+        },
+        "readState": {
+          "type": "object",
+          "properties": {
+            "$state": {
+              "$ref": "#/$defs/pointer"
+            }
+          },
+          "required": [
+            "$state"
+          ],
+          "additionalProperties": false
+        },
+        "bindState": {
+          "type": "object",
+          "properties": {
+            "$bindState": {
+              "$ref": "#/$defs/pointer"
+            }
+          },
+          "required": [
+            "$bindState"
+          ],
+          "additionalProperties": false
+        },
+        "safeDataKey": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/safeKey"
+            },
+            {
+              "not": {
+                "type": "string",
+                "pattern": "^(?!onText$)(?:__v_|[.\\^]|[oO][nN](?![lL][yY])|(?:[iI][nN][nN][eE][rR][hH][tT][mM][lL]|[oO][uU][tT][eE][rR][hH][tT][mM][lL]|[sS][rR][cC][dD][oO][cC])$)"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

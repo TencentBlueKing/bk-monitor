@@ -13,8 +13,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from bkmonitor.data_source import q_to_dict
 from bkmonitor.data_source.utils.apm import FilterOperator
 from bkmonitor.data_source.utils.query import BaseQuery
+from constants.apm import ApmGlobalTablePrefix
 from core.drf_resource import Resource
 from rum_web.handlers.query.base import BaseRumQuery
 from rum_web.query.resources import (
@@ -575,7 +577,81 @@ class TestRumRecordDetailResource:
         get_application.assert_called_once_with(2, "my_app")
         query_detail.assert_called_once_with("id")
         assert result["origin_data"] is span
-        assert result["sections"][0]["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
+        key_info = next(section for section in result["sections"] if section["key"] == "key_info")
+        assert key_info["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
+
+    @pytest.mark.parametrize(
+        "session_user, close_time, view_activity, expected_user",
+        [
+            pytest.param(None, None, [(3000, "alice"), (4000, ""), (3500, "bob")], "bob", id="open-session"),
+            (None, None, [(3000, None), (None, None)], None),
+            (None, None, [(900, None)], None),
+            (None, None, [], None),
+            ("alice", None, [(3000, "bob")], "alice"),
+            (None, 2000, [(3000, "bob")], "bob"),
+            ("alice", 2000, [(3000, "bob")], "alice"),
+        ],
+    )
+    def test_session_detail_uses_same_overview_for_both_ids(
+        self, mocker, session_user, close_time, view_activity, expected_user
+    ):
+        table_id = ApmGlobalTablePrefix.SHARED + "test"
+        app = MagicMock(bk_biz_id=2, app_name="my_app", span_result_table_id=table_id, retention_days=7)
+        mocker.patch("rum_web.query.resources._get_application", return_value=app)
+        start = {
+            "span_id": "start",
+            "span_name": "session.start",
+            "start_time": 1000,
+            "end_time": 1000,
+            "attributes": {"span_type": "session", "session.id": "s1", "session.phase": "start"},
+        }
+        if session_user:
+            start["attributes"]["user.id"] = session_user
+        lifecycle = [start]
+        if close_time:
+            lifecycle.append(
+                {
+                    **start,
+                    "span_id": "end",
+                    "span_name": "session.end",
+                    "end_time": close_time,
+                    "attributes": {**start["attributes"], "session.phase": "end"},
+                }
+            )
+        views = [
+            {
+                "span_id": f"view-{index}",
+                "end_time": end_time,
+                "attributes": {"span_type": "view", "session.id": "s1", "user.id": user},
+            }
+            for index, (end_time, user) in enumerate(view_activity)
+        ]
+
+        request_data = {"bk_biz_id": 2, "app_name": "my_app"}
+        session_query_results = [lifecycle[-1:], [*views, *lifecycle]]
+        query_results = [*session_query_results, [start], *session_query_results]
+        with (
+            patch.object(BaseQuery, "_query_list", side_effect=query_results) as query_list,
+            patch.object(BaseQuery, "_query_statistic_group", return_value=[]),
+        ):
+            result = RumRecordDetailResource().request({**request_data, "mode": "session", "record_id": "s1"})
+            assert query_list.call_count == 2
+            span_result = RumRecordDetailResource().request({**request_data, "mode": "span", "record_id": "start"})
+            assert query_list.call_count == 5
+
+        for call in query_list.call_args_list:
+            config = call.args[0][0].query
+            where = q_to_dict(config.where)
+            assert config.table_name == table_id
+            assert where["bk_biz_id__eq"] == 2 and where["app_name__eq"] == "my_app"
+
+        assert result == span_result
+        items = {item["field_name"]: item["value"] for item in result["overview"]["items"]}
+        assert items["start_time"] == 1000
+        assert items["attributes.user.id"] == expected_user
+        assert items["end_time"] == close_time
+        assert result["origin_data"] == lifecycle[-1]
+        assert result["origin_data"]["attributes"].get("user.id") == session_user
 
 
 # ─────────────────────────────────────────────────────────────────────────────

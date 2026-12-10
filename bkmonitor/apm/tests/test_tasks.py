@@ -230,3 +230,55 @@ def test_profile_handler_logs_query_failure(mocker) -> None:
     log = mocker.patch("apm.task.tasks.logger.error")
     tasks.profile_handler(2, "app")
     assert "query failed" in log.call_args.args[0]
+
+
+def _mock_tail_sampling_es_sync(mocker: MockerFixture, settings, *, should_sync=True, trace_exists=True):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    trace = SimpleNamespace(bk_biz_id=2, app_name="demo") if trace_exists else None
+    queryset = mocker.Mock()
+    queryset.first.return_value = trace
+    mocker.patch.object(tasks.TraceDataSource.objects, "filter", return_value=queryset)
+    flow = mocker.Mock()
+    flow_cls = mocker.patch.object(tasks, "TailSamplingFlow", return_value=flow)
+    flow_cls.should_sync_v4_es_storage.return_value = should_sync
+    report = mocker.patch.object(tasks.EventReportHelper, "report")
+    return trace, flow_cls, flow, report
+
+
+def test_sync_tail_sampling_es_storage_reports_switched_flow(mocker: MockerFixture, settings) -> None:
+    trace, flow_cls, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
+    flow.sync_v4_es_storage.return_value = ("es-old(10)", "es-new(20)")
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    flow_cls.assert_called_once_with(trace, {})
+    # 通知中带切换前后的集群，便于确认切换结果
+    assert report.call_args.args[0] == "应用：(2)demo 尾部采样 Flow 已切换存储集群：es-old(10) -> es-new(20)"
+
+
+def test_sync_tail_sampling_es_storage_unchanged_flow_does_not_report(mocker: MockerFixture, settings) -> None:
+    _, _, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
+    flow.sync_v4_es_storage.return_value = None
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    report.assert_not_called()
+
+
+def test_sync_tail_sampling_es_storage_logs_failure_without_raising(mocker: MockerFixture, settings) -> None:
+    _, _, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
+    flow.sync_v4_es_storage.side_effect = ValueError("boom")
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    flow.logger.exception.assert_called_once()
+    assert "切换存储集群失败" in report.call_args.args[0]
+
+
+def test_sync_tail_sampling_es_storage_skips_disabled_tail_sampling(mocker: MockerFixture, settings) -> None:
+    _, flow_cls, _, report = _mock_tail_sampling_es_sync(mocker, settings, should_sync=False)
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    flow_cls.assert_not_called()
+    report.assert_not_called()

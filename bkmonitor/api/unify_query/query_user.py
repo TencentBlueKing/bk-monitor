@@ -1,17 +1,18 @@
-"""策略取数使用的可选 BKBase 执行账号。"""
+"""后台取数使用的可选 BKBase 执行账号。"""
 
-import hmac
 import logging
-import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Lock
 
-import requests
-from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
+from bkmonitor.utils.local import local
 
 logger = logging.getLogger(__name__)
 QUERY_USERNAME_HEADER = "X-Bk-Query-Username"
-QUERY_SIGNATURE_HEADER = "X-Bk-Query-Signature"
-SIGNATURE_DOMAIN = "bk-monitor/uq-query-user/v1"
+
+_lookup_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uq-username")
+_lookup_slot = Lock()
+_OUTSIDE_BATCH = object()
 
 
 def get_query_username(bk_tenant_id: str) -> str | None:
@@ -23,6 +24,10 @@ def get_query_username(bk_tenant_id: str) -> str | None:
         logger.exception("resolve UQ execution username for tenant %s failed", bk_tenant_id)
         return None
 
+    return _header_username(username)
+
+
+def _header_username(username: str | None) -> str | None:
     # 无法用于 HTTP 请求头的账号必须省略，避免影响原查询。
     if (
         isinstance(username, str)
@@ -35,47 +40,82 @@ def get_query_username(bk_tenant_id: str) -> str | None:
     return None
 
 
-def add_query_user_headers(headers: dict[str, str], method: str, url: str) -> bool:
-    """用后台应用身份签发此请求的租户、账号和空间。账号与签名一起发送。"""
-    app_code = getattr(settings, "APP_CODE", "")
+def _warm_username(bk_tenant_id: str, attempted: set[str]) -> None:
+    # 查号挂起时不排队，也不占用查询线程。
+    if not _lookup_slot.acquire(blocking=False):
+        return
+    # 同一批次的并行查询共享记录。槽位忙时跳过的租户仍可在后续查询中补取。
+    if bk_tenant_id in attempted:
+        _lookup_slot.release()
+        return
+    attempted.add(bk_tenant_id)
     try:
-        secret = settings.SECRET_KEY
-    except ImproperlyConfigured:
-        # Django 在 SECRET_KEY 为空时抛出异常，旧配置继续发送原请求。
-        return False
-    if not app_code or not secret:
-        return False
+        future = _lookup_executor.submit(get_query_username, bk_tenant_id)
+    except Exception:
+        _lookup_slot.release()
+        logger.exception("submit UQ username lookup failed for tenant %s", bk_tenant_id)
+        return
+    future.add_done_callback(lambda _: _lookup_slot.release())
 
-    tenant = headers["X-Bk-Tenant-Id"]
-    username = get_query_username(tenant)
+
+@contextmanager
+def backend_query_batch(*, warm: bool = True):
+    """仅在后台任务内启用执行账号。项目查询线程会继承 local，共享本轮已尝试的租户。"""
+    previous = getattr(local, "uq_username_lookups", _OUTSIDE_BATCH)
+    local.uq_username_lookups = set() if warm else None
+    try:
+        yield
+    finally:
+        if previous is _OUTSIDE_BATCH:
+            del local.uq_username_lookups
+        else:
+            local.uq_username_lookups = previous
+
+
+def in_backend_query_batch() -> bool:
+    return hasattr(local, "uq_username_lookups")
+
+
+def query_thread_func(func):
+    """后台沿用任务上下文。页面只传 UQ 来源，避免 Cookie 和时区改变查询条件。"""
+    from bkmonitor.utils.request import get_request
+    from bkmonitor.utils.thread_backend import ThreadPool
+
+    if in_backend_query_batch():
+        return ThreadPool.get_func_with_local(func)
+    user = getattr(get_request(peaceful=True), "user", None)
+    username = _header_username(getattr(user, "username", None))
     if not username:
-        return False
+        return func
 
-    timestamp = str(int(time.time()))
-    signing_key = hmac.digest(secret.encode(), f"{SIGNATURE_DOMAIN}:{app_code}".encode(), "sha256")
-    # 与实际发送的请求采用同一套 URL 编码；只准备 URL，不重复准备查询正文。
-    prepared_url = requests.PreparedRequest()
-    prepared_url.prepare_url(url, None)
-    fields = (
-        SIGNATURE_DOMAIN,
-        app_code,
-        timestamp,
-        method.upper(),
-        prepared_url.path_url.partition("?")[0],
-        tenant,
-        username,
-        headers["Bk-Query-Source"],
-        headers.get("X-Bk-Scope-Space-Uid", ""),
-        headers.get("X-Bk-Scope-Skip-Space", ""),
-    )
-    signature = hmac.digest(signing_key, "\n".join(fields).encode(), "sha256").hex()
-    headers[QUERY_USERNAME_HEADER] = username
-    headers[QUERY_SIGNATURE_HEADER] = f"{app_code}:{timestamp}:{signature}"
-    return True
+    def run(arg):
+        local.uq_source_username = username
+        try:
+            return func(arg)
+        finally:
+            del local.uq_source_username
+
+    return run
+
+
+def get_backend_query_username(bk_tenant_id: str) -> str | None:
+    attempted = getattr(local, "uq_username_lookups", _OUTSIDE_BATCH)
+    if attempted is _OUTSIDE_BATCH:
+        return None
+
+    from bkmonitor.utils.user import get_cached_backend_username
+
+    try:
+        username = get_cached_backend_username(bk_tenant_id)
+        if username is None and attempted is not None:
+            _warm_username(bk_tenant_id, attempted)
+        return _header_username(username)
+    except Exception:
+        logger.exception("read UQ username failed for tenant %s", bk_tenant_id)
+        return None
 
 
 def strip_query_user_on_redirect(response, **kwargs):
     if response.is_redirect:
-        # requests 会复制上一跳的 PreparedRequest；仅原始 UQ 请求有权携带此次委托。
+        # requests 会复制上一跳的 PreparedRequest，只向原始 UQ 地址发送执行账号。
         response.request.headers.pop(QUERY_USERNAME_HEADER, None)
-        response.request.headers.pop(QUERY_SIGNATURE_HEADER, None)

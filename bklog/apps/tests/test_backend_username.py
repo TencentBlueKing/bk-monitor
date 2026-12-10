@@ -242,6 +242,28 @@ class BackendUsernameTest(SimpleTestCase):
             self.assertEqual(local.get_local_param("request.username"), "outer-user")
         self.assertEqual(observed, ["task-user", None, "poll-user"])
 
+    @override_settings(RUN_VER="open", IS_K8S_DEPLOY_MODE=True, MENUS=[], FEATURE_TOGGLE={})
+    def test_k8s_startup_scopes_probe_request(self):
+        from apps.api import BKPAASApi
+        from apps.log_search.apps import ApiConfig
+        from apps.utils.thread import generate_request
+
+        with patch.object(BKPAASApi, "uni_apps_query_by_id", return_value=[{"id": "app"}]) as probe:
+            previous = local.get_request(peaceful=True)
+            ApiConfig.check_feature(None)
+            self.assertIs(local.get_request(peaceful=True), previous)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "on")
+
+            outer = generate_request()
+            with local.temporary_request(outer):
+                request_id = outer.request_id
+                probe.side_effect = TimeoutError()
+                ApiConfig.check_feature(None)
+                self.assertIs(local.get_request(), outer)
+                self.assertEqual(outer.request_id, request_id)
+                self.assertEqual(settings.FEATURE_TOGGLE["scenario_bkdata"], "off")
+
     @override_settings(RUN_VER="open", IS_K8S_DEPLOY_MODE=False, MENUS=[{"id": "monitor"}], FEATURE_TOGGLE={})
     def test_startup_can_continue_without_paas_discovery(self):
         from apps.exceptions import ApiResultError

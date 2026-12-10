@@ -2366,3 +2366,53 @@ paths:
           appVerifiedRequired: false
           resourcePermissionRequired: true
 
+  /mcp/find_apm_applications/:
+    get:
+      operationId: find_apm_applications
+      description: 'Find APM applications in a business by keyword and return app_name, alias, description and enabled data types (trace/metric/log/profiling), paged; report tokens and storage configs are not returned. Then pass app_name to get_apm_filter_fields, search_spans or list_apm_services. 按关键字查找业务下的 APM 应用，分页返回 app_name、别名、描述和已开启的数据类型（trace/metric/log/profiling），不返回上报 Token 和存储配置。随后把 app_name 交给 get_apm_filter_fields、search_spans 或 list_apm_services。'
+      tags:
+      - apm_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID 业务ID
+      - in: query
+        name: keyword
+        schema:
+          type: string
+        description: 'Case-insensitive match on app_name, alias or description; empty lists all. 不区分大小写匹配应用名、别名或描述；为空时列出全部。'
+      - in: query
+        name: page
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+        description: Page number, starts from 1. 页码，从 1 开始。
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+        description: Items per page, at most 100. 每页条数，最多 100。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/resource_find/find_apm_applications/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

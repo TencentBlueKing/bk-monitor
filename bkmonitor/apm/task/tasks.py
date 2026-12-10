@@ -24,6 +24,7 @@ from opentelemetry.trace import get_current_span
 
 from alarm_backends.core.lock.service_lock import renewing_redis_lock
 from alarm_backends.service.scheduler.app import app
+from api.unify_query.query_user import backend_query_batch
 from apm.core.application_config import ApplicationConfig
 from apm.core.cluster_config import BkCollectorInstaller
 from apm.core.discover.base import DiscoverContainer, TopoHandler
@@ -45,6 +46,7 @@ from apm.models import (
     MetricDataSource,
     ProfileDataSource,
     QpsConfig,
+    TraceDataSource,
 )
 from apm.task import DISCOVERY_SCHEDULED_AT, TOPO_DISCOVER_TASK_NAME
 from apm.utils.report_event import EventReportHelper
@@ -59,6 +61,7 @@ logger = logging.getLogger("apm")
 
 
 @app.task(bind=True, ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def handler(self, bk_biz_id, app_name):
     start: float = time.monotonic()
     started_at: float = time.time()
@@ -178,6 +181,7 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
 
 
 @app.task(ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def datasource_discover_handler(
     datasource: MetricDataSource | LogDataSource,
     interval: int,
@@ -320,6 +324,26 @@ def create_or_update_tail_sampling(trace_datasource, data, operator=None):
         )
     except Exception as e:  # noqa
         EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 开启尾部采样失败，操作人：{operator_display_name}")
+
+
+@app.task(ignore_result=True, queue="celery_cron")
+def sync_tail_sampling_es_storage(bk_biz_id, app_name):
+    """存储配置变更后，让尾部采样 Flow 的 ES 写入目标跟随 Trace 结果表当前集群"""
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        set_local_tenant_id(bk_biz_id_to_bk_tenant_id(bk_biz_id))
+    trace_datasource = TraceDataSource.objects.filter(bk_biz_id=bk_biz_id, app_name=app_name).first()
+    if not trace_datasource or not TailSamplingFlow.should_sync_v4_es_storage(bk_biz_id, app_name):
+        return
+
+    flow = TailSamplingFlow(trace_datasource, {})
+    try:
+        switched = flow.sync_v4_es_storage()
+        if switched:
+            before, after = switched
+            EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 已切换存储集群：{before} -> {after}")
+    except Exception as e:  # noqa
+        flow.logger.exception(f"sync tail sampling es storage failed: {e}")
+        EventReportHelper.report(f"应用：({bk_biz_id}){app_name} 尾部采样 Flow 切换存储集群失败")
 
 
 @app.task(ignore_result=True, queue="celery_cron")
@@ -479,6 +503,7 @@ def create_application_async(application_id, storage_config, options, cur_retry_
 
 
 @app.task(ignore_result=True, queue="celery_cron")
+@backend_query_batch()
 def bmw_task_cron():
     """
     定时检测所有应用的 BMW 预计算任务是否正常运行

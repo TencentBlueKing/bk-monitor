@@ -517,7 +517,9 @@ class StrategyCacheManager(CacheManager):
             elif len(item.get("algorithms", [])) > 1 and strict_kpi_access_delay(item) is not None:
                 # The old result table can override the aggregation period of the raw metric.
                 # Keep the effective period for every algorithm sharing this query.
-                legacy = query_config["intelligent_detect"][KPI_STRICT_LEGACY_ROUTE_KEY]["intelligent_detect"]
+                legacy = (query_config["intelligent_detect"].get(KPI_STRICT_LEGACY_ROUTE_KEY) or {}).get(
+                    "intelligent_detect", {}
+                )
                 interval = (legacy.get("extend_fields") or {}).get("agg_interval", legacy.get("agg_interval"))
                 if interval is not None:
                     query_config["agg_interval"] = interval

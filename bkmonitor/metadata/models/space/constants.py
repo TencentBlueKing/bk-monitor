@@ -149,6 +149,12 @@ class EtlConfigs(Enum):
 # 数据源 ETL 配置
 SPACE_DATASOURCE_ETL_LIST = [item[0] for item in EtlConfigs._choices_labels.value]
 
+UPTIMECHECK_V4_ETL_CONFIGS = {
+    EtlConfigs.BK_UPTIMECHECK_HTTP.value,
+    EtlConfigs.BK_UPTIMECHECK_TCP.value,
+    EtlConfigs.BK_UPTIMECHECK_UDP.value,
+}
+
 # 现阶段默认使用V4方式申请Dataid的清洗类型
 ENABLE_V4_DATALINK_ETL_CONFIGS = [
     EtlConfigs.BK_STANDARD_V2_TIME_SERIES.value,

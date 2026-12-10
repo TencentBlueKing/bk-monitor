@@ -8,18 +8,198 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import tarfile
+import zipfile
+from functools import partial
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.test import APIRequestFactory, force_authenticate
 
+from bkmonitor.iam import ActionEnum
 from bkmonitor.models import ActionConfig, ActionPlugin
+from bkmonitor.utils.archive import iter_archive_files
+from bkmonitor.utils.common_utils import fetch_biz_id_from_request
 from constants.action import GLOBAL_BIZ_ID, ActionPluginType
 from constants.strategy import TargetFieldType
-from core.errors.export_import import ExportImportError
+from core.errors.export_import import ExportImportError, UploadPackageError
+from core.errors.plugin import PluginParseError
+from monitor_web.as_code import resources as as_code_resources
 from monitor_web.export_import.constant import ImportDetailStatus
 from monitor_web.export_import.import_config import import_strategy
-from monitor_web.export_import.resources import ExportPackageResource, GetAllConfigListResource
+from monitor_web.export_import.resources import (
+    ExportPackageRequestSerializer,
+    ExportPackageResource,
+    GetAllConfigListResource,
+    UploadPackageResource,
+)
+from monitor_web.export_import.views import ExportImportViewSet
+from monitor_web.plugin import resources as plugin_resources
+
+
+def test_export_local_data_without_business():
+    serializer = ExportPackageRequestSerializer(data={"json_list_data": [{"id": 1, "name": "example"}]})
+    assert serializer.is_valid(), serializer.errors
+
+
+def test_export_business_configs_need_business_even_with_local_data():
+    serializer = ExportPackageRequestSerializer(
+        data={"strategy_config_ids": [1], "json_list_data": [{"id": 1, "name": "example"}]}
+    )
+    assert not serializer.is_valid()
+
+
+def test_read_configuration_archive_within_limits(monkeypatch):
+    monkeypatch.setattr(UploadPackageResource, "MAX_PACKAGE_BYTES", 4)
+    contents = BytesIO()
+    with zipfile.ZipFile(contents, "w") as package:
+        package.writestr("strategy_config_directory/example.json", "{}")
+    file = SimpleNamespace(name="example.zip", file=contents)
+    assert UploadPackageResource().parse_package_without_decompress(file) == {
+        "strategy_config_directory/example.json": b"{}"
+    }
+
+
+def test_read_configuration_archive_rejects_oversized_entries(monkeypatch):
+    monkeypatch.setattr(UploadPackageResource, "MAX_PACKAGE_BYTES", 1)
+    contents = BytesIO()
+    with zipfile.ZipFile(contents, "w") as package:
+        package.writestr("strategy_config_directory/example.json", "{}")
+    file = SimpleNamespace(name="example.zip", file=contents)
+    with pytest.raises(UploadPackageError):
+        UploadPackageResource().parse_package_without_decompress(file)
+
+
+@pytest.mark.parametrize("setting", ["MAX_PACKAGE_MEMBERS", "MAX_PACKAGE_METADATA_BYTES"])
+def test_configuration_zip_checks_directory_before_opening(monkeypatch, setting):
+    monkeypatch.setattr(UploadPackageResource, setting, 1)
+    contents = BytesIO()
+    with zipfile.ZipFile(contents, "w") as package:
+        package.writestr("strategy_config_directory/a.json", "{}")
+        package.writestr("strategy_config_directory/b.json", "{}")
+    file = SimpleNamespace(name="example.zip", file=contents)
+    with mock.patch.object(zipfile, "ZipFile") as open_package, pytest.raises(UploadPackageError):
+        UploadPackageResource().parse_package_without_decompress(file)
+    open_package.assert_not_called()
+
+
+def test_read_configuration_tar_preserves_pax_paths():
+    contents = BytesIO()
+    name = "strategy_config_directory/" + "example" * 15 + ".json"
+    with tarfile.open(fileobj=contents, mode="w:gz", format=tarfile.PAX_FORMAT) as package:
+        directory = tarfile.TarInfo("strategy_config_directory")
+        directory.type = tarfile.DIRTYPE
+        package.addfile(directory)
+        link = tarfile.TarInfo("strategy_config_directory/example-link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "example.json"
+        package.addfile(link)
+        member = tarfile.TarInfo(name)
+        member.size = 2
+        package.addfile(member, BytesIO(b"{}"))
+    contents.seek(0)
+    file = SimpleNamespace(name="example.tar.gz", file=contents)
+    assert UploadPackageResource().parse_package_without_decompress(file) == {name: b"{}"}
+
+
+def test_read_configuration_tar_rejects_data_on_non_regular_member(monkeypatch):
+    def open_package(*, fileobj, tarinfo):
+        member = tarinfo("strategy_config_directory")
+        member.type = tarfile.DIRTYPE
+        member.size = 1
+        member.check_skipped_size()
+
+    monkeypatch.setattr(tarfile, "open", open_package)
+    with pytest.raises(UploadPackageError):
+        UploadPackageResource().parse_package_without_decompress(SimpleNamespace(name="example.tar", file=BytesIO()))
+
+
+@pytest.mark.parametrize(
+    ("biz_id", "granted", "status"),
+    [("42", True, 200), ("42", False, 403), (None, False, 403)],
+)
+def test_upload_package_checks_import_permission(biz_id, granted, status):
+    path = "/export_import/upload_package/"
+    params = {"file_data": SimpleUploadedFile("example.zip", b"example")}
+    if biz_id is not None:
+        params["bk_biz_id"] = biz_id
+    request = APIRequestFactory().post(path, params, format="multipart")
+    request.biz_id = fetch_biz_id_from_request(request, {})
+    force_authenticate(request, user=SimpleNamespace(username="example", tenant_id="example"))
+    ExportImportViewSet.generate_endpoint()
+    view = ExportImportViewSet.as_view({"post": "upload_package"})
+
+    with (
+        mock.patch("bkmonitor.iam.drf.is_biz_in_tenant", return_value=True),
+        mock.patch("bkmonitor.iam.drf._fw_check_any", side_effect=None if granted else PermissionDenied) as authorize,
+        mock.patch.object(UploadPackageResource, "request", return_value={}) as upload,
+    ):
+        response = view(request)
+
+    assert response.status_code == status
+    if biz_id is not None:
+        authorize.assert_called_once()
+        assert authorize.call_args.args[1] == [ActionEnum.IMPORT_CONFIG]
+        assert authorize.call_args.args[2][0].id == biz_id
+    else:
+        authorize.assert_not_called()
+    if granted:
+        upload.assert_called_once()
+    else:
+        upload.assert_not_called()
+
+
+def make_import_archive(extension, files):
+    contents = BytesIO()
+    if extension == "zip":
+        with zipfile.ZipFile(contents, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+    else:
+        with tarfile.open(fileobj=contents, mode="w:gz") as archive:
+            for name, data in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                archive.addfile(member, BytesIO(data))
+    contents.seek(0)
+    return SimpleNamespace(name=f"example.{extension}", file=contents)
+
+
+@pytest.mark.parametrize("extension", ["zip", "tgz"])
+def test_as_code_import_reads_supported_configs(extension):
+    file = make_import_archive(extension, {"./configs/example.yml": b"name: example", "notes.txt": b"notes"})
+    assert as_code_resources.ImportConfigFileResource().decompression_and_read(file) == {"example.yml": "name: example"}
+
+
+@pytest.mark.parametrize("extension", ["zip", "tgz"])
+@pytest.mark.parametrize("limits", [{"max_members": 1}, {"max_bytes": 4}])
+def test_as_code_import_applies_archive_limits(monkeypatch, extension, limits):
+    monkeypatch.setattr(as_code_resources, "iter_archive_files", partial(iter_archive_files, **limits))
+    file = make_import_archive(extension, {"configs/example.yml": b"ok", "notes.txt": b"notes"})
+    with pytest.raises(ValidationError):
+        as_code_resources.ImportConfigFileResource().decompression_and_read(file)
+
+
+def test_plugin_import_reads_archive_as_paths_and_bytes():
+    file = make_import_archive("tar.gz", {"./plugin/info/meta.yaml": b"name: example"})
+    resource = plugin_resources.PluginImportResource()
+    resource.un_tar_gz_file(file.file)
+    assert resource.filename_dict == {Path("plugin/info/meta.yaml"): b"name: example"}
+
+
+@pytest.mark.parametrize("limits", [{"max_members": 1}, {"max_bytes": 4}])
+def test_plugin_import_applies_archive_limits(monkeypatch, limits):
+    monkeypatch.setattr(plugin_resources, "iter_archive_files", partial(iter_archive_files, **limits))
+    file = make_import_archive("tar.gz", {"plugin/info/meta.yaml": b"ok", "release.md": b"notes"})
+    resource = plugin_resources.PluginImportResource()
+    with pytest.raises(PluginParseError):
+        resource.un_tar_gz_file(file.file)
+    assert not resource.filename_dict
 
 
 @pytest.fixture

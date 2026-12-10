@@ -23,30 +23,33 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { SPAN_TYPE_META } from '../../constants';
+import { type MaybeRefOrGetter, type Ref, readonly, shallowRef, toValue, watch } from 'vue';
 
 /**
- * 链路上下文里 Span 行的类型差异配置。
- * 链路本身与 span 类型无关，只有行内展示随类型变化；新增差异时在 TIMELINE_SPAN_TYPE_CONFIG 补一条即可。
+ * @description useLatch — 首次命中 true 后保持 true 的只读状态
+ *
+ * 适用于「首次需要时挂载、之后只隐藏不卸载」的懒挂载场景：
+ * 显隐状态仍由调用方实时控制，挂载条件由本 Hook 锁定，避免组件在
+ * 显隐状态尚未同步到子组件时被父级卸载。
+ *
+ * 边界：仅支持同步布尔条件；命中后不再复位；不负责卸载和资源释放。
+ *
+ * @param source 原始显隐或打开条件，支持 ref 或 getter
+ * @returns 首次为 true 后恒为 true 的只读引用
  */
-export interface IRumTimelineSpanTypeConfig {
-  /** 是否在行尾展示 HTTP 状态码 */
-  showStatusCode?: boolean;
-  /** 类型标签文案，入参为 origin_data.attributes，未登记时取 SPAN_TYPE_META 的 label */
-  tagLabel?: (attributes: Record<string, unknown>) => string;
-}
+export const useLatch = (source: MaybeRefOrGetter<boolean>): Readonly<Ref<boolean>> => {
+  /** 首次命中后保持为 true 的只读状态源 */
+  const latched = shallowRef(toValue(source));
+  if (latched.value) return readonly(latched);
 
-const TIMELINE_SPAN_TYPE_CONFIG: Record<string, IRumTimelineSpanTypeConfig> = {
-  resource: {
-    showStatusCode: true,
-    tagLabel: attributes => {
-      const resourceType = attributes['resource.type'];
-      return resourceType ? `Resource(${resourceType})` : (SPAN_TYPE_META.resource.label ?? 'Resource');
-    },
-  },
+  const stop = watch(
+    () => toValue(source),
+    value => {
+      if (!value) return;
+      latched.value = true;
+      stop();
+    }
+  );
+
+  return readonly(latched);
 };
-
-/** @description 取 span 类型在链路上下文里的展示配置，未登记的类型走默认展示 */
-export function getTimelineSpanTypeConfig(spanType: string): IRumTimelineSpanTypeConfig {
-  return TIMELINE_SPAN_TYPE_CONFIG[spanType] ?? {};
-}

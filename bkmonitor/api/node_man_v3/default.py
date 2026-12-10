@@ -163,3 +163,96 @@ class ListDeployPoliciesResource(NodeManV3Resource):
     class RequestSerializer(serializers.Serializer):
         page = serializers.DictField()
         exact_include_conditions = serializers.DictField()
+
+
+class ListProcessesResource(NodeManV3Resource):
+    """分页查询 V3 插件进程。"""
+
+    action = "api/v3/process/list"
+
+    class RequestSerializer(serializers.Serializer):
+        page = serializers.DictField()
+        exact_include_conditions = serializers.DictField()
+
+
+class ListV2ProcessesResource(NodeManV3Resource):
+    """分页查询节点管理中的 V2 插件进程记录，用于 V2 迁移 V3。"""
+
+    action = "api/v3/process/list_v2"
+
+    class RequestSerializer(serializers.Serializer):
+        page = serializers.DictField()
+        exact_include_conditions = serializers.DictField()
+
+
+class _PluginHostSerializer(serializers.Serializer):
+    bk_host_id = serializers.IntegerField()
+    plugin_name = serializers.CharField()
+
+
+class InstallPluginNoStartResource(NodeManV3Resource):
+    """下发并安装插件包和配置但不启动进程，返回 workflow_id；进程记录最终为 stopped。"""
+
+    action = "api/v3/plugin/install_no_start"
+
+    class RequestSerializer(serializers.Serializer):
+        plugin = _PluginHostSerializer(many=True, allow_empty=False)
+
+
+class StopPluginV2Resource(NodeManV3Resource):
+    """停止 V2 插件进程并解除 GSE 托管，返回 workflow_id；不卸载 V2 文件。"""
+
+    action = "api/v3/plugin/stop_v2"
+
+    class RequestSerializer(serializers.Serializer):
+        plugin = _PluginHostSerializer(many=True, allow_empty=False)
+
+
+class StartPluginResource(NodeManV3Resource):
+    """启动已安装的 V3 插件进程，返回 workflow_id。"""
+
+    action = "api/v3/plugin/start"
+
+    class RequestSerializer(serializers.Serializer):
+        plugin = _PluginHostSerializer(many=True, allow_empty=False)
+
+
+class ListPluginWorkflowsResource(NodeManV3Resource):
+    """分页查询插件任务流状态。"""
+
+    action = "api/v3/plugin/workflow/list"
+
+    class RequestSerializer(serializers.Serializer):
+        page = serializers.DictField()
+        exact_include_conditions = serializers.DictField()
+
+
+class ListPluginWorkflowOperationsResource(NodeManV3Resource):
+    """分页查询插件任务流中每台主机的操作状态。"""
+
+    action = "api/v3/plugin/workflow/operation/list"
+
+    class RequestSerializer(serializers.Serializer):
+        page = serializers.DictField()
+        workflow_id = serializers.CharField()
+        exact_include_conditions = serializers.DictField(required=False)
+
+
+class ListDeployPolicyWorkflowsResource(NodeManV3Resource):
+    """分页查询部署策略执行的父流程；父流程只代表派发，子流程需另行查询。"""
+
+    action = "api/v3/deploy_policy/workflow/list"
+
+    class RequestSerializer(serializers.Serializer):
+        page = serializers.DictField()
+        exact_include_conditions = serializers.DictField()
+
+
+class ListPluginConfigFilesResource(NodeManV3Resource):
+    """查询主机上指定插件的配置文件记录。"""
+
+    action = "api/v3/plugin/list_config_files"
+
+    class RequestSerializer(serializers.Serializer):
+        bk_host_id = serializers.IntegerField()
+        plugin_name = serializers.CharField()

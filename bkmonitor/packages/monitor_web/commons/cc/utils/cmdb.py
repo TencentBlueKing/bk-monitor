@@ -162,7 +162,7 @@ class CmdbUtil:
             for bk_host_id, host_data in biz_data["host_info"].items()
         ]
 
-        agent_status_dict = resource.cc.get_agent_status(bk_biz_id, host_list)
+        agent_status_dict = resource.cc.get_agent_status(bk_biz_id, host_list, push_host_target=False)
 
         for bk_host_id, host_data in biz_data["host_info"].items():
             agent_status = agent_status_dict.get(bk_host_id, -1)

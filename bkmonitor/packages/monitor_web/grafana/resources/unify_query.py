@@ -1459,8 +1459,15 @@ class GraphPromqlQueryResource(Resource):
         return promql
 
     def perform_request(self, params):
+        return self._perform_query(params, allow_cookies_filter=True)
+
+    def _perform_query(self, params, *, allow_cookies_filter: bool = True):
         # cookies filter
-        cookies_filter = PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
+        cookies_filter = (
+            PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
+            if allow_cookies_filter
+            else ""
+        )
         interval = -parse_time_compare_abbreviation(params["step"])
 
         # instant模式查询最近五分钟
@@ -1509,7 +1516,7 @@ class DimensionPromqlQueryResource(Resource):
         end_time = serializers.CharField(required=False)
 
     @classmethod
-    def get_query_result(cls, bk_biz_id: int, promql: str) -> list[str]:
+    def get_query_result(cls, bk_biz_id: int, promql: str, *, allow_cookies_filter: bool = True) -> list[str]:
         """
         查询query_result函数
         """
@@ -1521,9 +1528,16 @@ class DimensionPromqlQueryResource(Resource):
         end_time = arrow.now().timestamp
         start_time = end_time - 900
 
-        graph_data = resource.grafana.graph_promql_query(
-            bk_biz_id=bk_biz_id, promql=promql, start_time=start_time, end_time=end_time
-        )
+        if allow_cookies_filter:
+            graph_data = resource.grafana.graph_promql_query(
+                bk_biz_id=bk_biz_id, promql=promql, start_time=start_time, end_time=end_time
+            )
+        else:
+            graph_resource = GraphPromqlQueryResource()
+            validated = graph_resource.validate_request_data(
+                {"bk_biz_id": bk_biz_id, "promql": promql, "start_time": start_time, "end_time": end_time}
+            )
+            graph_data = graph_resource._perform_query(validated, allow_cookies_filter=False)
 
         result = []
         for row in graph_data["series"]:
@@ -1547,11 +1561,23 @@ class DimensionPromqlQueryResource(Resource):
         return label.replace("__bk_46__", ".") if label else ""
 
     @classmethod
-    def get_label_values(cls, bk_biz_id: int, promql: str, start_time: str, end_time: str) -> list[str]:
+    def get_label_values(
+        cls,
+        bk_biz_id: int,
+        promql: str,
+        start_time: str,
+        end_time: str,
+        *,
+        allow_cookies_filter: bool = True,
+    ) -> list[str]:
         """
         查询label_values函数
         """
-        cookies_filter = PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
+        cookies_filter = (
+            PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
+            if allow_cookies_filter
+            else ""
+        )
 
         match = cls.re_label_value.match(promql)
         promql = match.group(2)
@@ -1602,17 +1628,26 @@ class DimensionPromqlQueryResource(Resource):
         return []
 
     def perform_request(self, params):
+        return self.execute_dimension_query(params, allow_cookies_filter=True)
+
+    def execute_dimension_query(self, params, *, allow_cookies_filter: bool = True):
         promql = params["promql"].strip()
 
         if self.re_label_value.match(promql):
-            return self.get_label_values(params["bk_biz_id"], promql, params.get("start_time"), params.get("end_time"))
+            return self.get_label_values(
+                params["bk_biz_id"],
+                promql,
+                params.get("start_time"),
+                params.get("end_time"),
+                allow_cookies_filter=allow_cookies_filter,
+            )
         elif self.re_query_result.match(promql):
-            return self.get_query_result(params["bk_biz_id"], promql)
+            return self.get_query_result(params["bk_biz_id"], promql, allow_cookies_filter=allow_cookies_filter)
         elif self.re_label_names.match(promql):
             return self.get_label_names(params["bk_biz_id"], promql)
         else:
             # 默认query_result模式
-            return self.get_query_result(params["bk_biz_id"], promql)
+            return self.get_query_result(params["bk_biz_id"], promql, allow_cookies_filter=allow_cookies_filter)
 
 
 class GetDrillDimensionsResource(Resource):

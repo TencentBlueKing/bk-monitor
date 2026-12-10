@@ -76,6 +76,11 @@ export default defineComponent({
       type: Array as PropType<BaseTableColumn[]>,
       required: true,
     },
+    /** Span 类型变化时重建底层表格并重新测量列宽。 */
+    refreshKey: {
+      type: String,
+      default: '',
+    },
     /** 默认展示列字段名（顺序即列顺序），列设置「恢复默认」的回填来源 */
     defaultFieldKeys: {
       type: Array as PropType<string[]>,
@@ -549,6 +554,7 @@ export default defineComponent({
             horizontalScrollAffixedBottom={this.horizontalScrollAffixedBottom}
             loading={showSkeleton}
             loadingCell={this.renderLoadingCell}
+            refreshKey={this.refreshKey}
             rowKey={this.tableRowKey}
             sort={this.tableSort}
             onActiveChange={(rowKeys: Array<number | string>) => this.$emit('activeChange', rowKeys)}

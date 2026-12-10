@@ -315,6 +315,19 @@ export default defineComponent({
       if (target) sendShortcut(fillSelectedText(target, text));
     };
 
+    // 历史消息里的 Markdown 追问链接需要把卡片引用随问题发送给后端。
+    const handleCardFollowup = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>('a[href^="#whale-followup="]');
+      if (!link) return;
+      const match = /^#whale-followup=([a-f0-9]{32}\.[0-9]{1,2})$/.exec(link.hash);
+      if (!match) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (chat.loading.value || chat.messageStatus.value !== MessageStatus.Complete) return;
+      chat.sendExternal(`${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`);
+    };
+
     const generativeUi = createWhaleCardsGenerativeUi({
       onAddToChat: (event: AddToChatEvent) => {
         chat.inputValue.value = appendDiagnosisReference(
@@ -544,6 +557,7 @@ export default defineComponent({
       frame,
       generativeUi,
       handleAsideResize,
+      handleCardFollowup,
       handleNewChat,
       handleSelectSession,
       handleSelectionShortcut,
@@ -856,7 +870,7 @@ export default defineComponent({
             v-show={this.visible}
           >
             {renderHeader()}
-            <div class='ai-whale-window__body'>
+            <div class='ai-whale-window__body' onClickCapture={this.handleCardFollowup}>
               <ChatContainer
                 v-slots={{ message: renderMessage }}
                 asideCollapsed={this.asideCollapsed}

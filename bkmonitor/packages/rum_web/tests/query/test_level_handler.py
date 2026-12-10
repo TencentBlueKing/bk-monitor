@@ -459,13 +459,13 @@ class TestSpanRecordDetail:
             "span_id": "main",
             "start_time": 100000,
             "end_time": 100000,
-            "attributes": {"span_type": "view", "view.id": "view-1", "view.started_at": 100},
+            "attributes": {"span_type": "view", "view.id": "view-1"},
         }
         related = [
             {
                 "span_id": "end",
                 "end_time": 400000,
-                "attributes": {"span_type": "view", "view.version": 3, "view.started_at": 100},
+                "attributes": {"span_type": "view"},
             },
             {"span_id": "lcp", "attributes": {"span_type": "vital", "vital.metric": "LCP", "vital.value": 2840}},
         ]
@@ -483,6 +483,9 @@ class TestSpanRecordDetail:
             ],
         )
         assert result["origin_data"] is span
-        assert result["overview"]["badges"] == [{"field_name": "display.view.duration", "value": 300}]
+        assert result["overview"]["badges"] == [
+            {"field_name": "duration", "value": 300000},
+            {"field_name": "is_active", "value": False},
+        ]
         vitals = next(section for section in result["sections"] if section["key"] == "web_vitals")["data"]
         assert vitals["lcp"]["attributes.vital.value"] == 2840

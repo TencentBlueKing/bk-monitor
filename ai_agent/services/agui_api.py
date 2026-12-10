@@ -2,9 +2,12 @@
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
+from ai_agent.services.card_followup import resolve_followup, split_followup_input
+from ai_agent.services.generative_ui import hydrate_history_records
 
 
 def enabled():
@@ -26,7 +29,7 @@ def response_data(response):
     return platform_data(response) if enabled() else response
 
 
-def frontend_history(response):
+def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None):
     if not enabled():
         return response
     records = platform_data(response)
@@ -63,22 +66,22 @@ def frontend_history(response):
             continue
         builtin = (record.get("property") or {}).get("builtin_property") or {}
         result.append({**builtin, **record})
-    return result
+    return hydrate_history_records(
+        result,
+        session_code=str(session_code or ""),
+        username=str(username or ""),
+        bk_biz_id=bk_biz_id,
+    )
 
 
-def prepare_history(interface, session_code, username, message_id=None):
+def prepare_history(interface, session_code, username, message_id=None, *, bk_biz_id=None):
     if not username:
         raise ValueError("缺少登录用户身份")
-    session = platform_data(interface.retrieve_chat_session(session_code, username=username))
-    if not isinstance(session, dict):
-        raise ValueError("会话不可用")
-    # Platform deployments may expose the owner under either field.
-    owner = session.get("username") or session.get("bk_username")
-    if owner and str(owner) != str(username):
-        raise ValueError("无权访问该会话")
-    records = platform_data(interface.get_chat_session_contents(session_code, username=username))
-    if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
-        raise ValueError("会话历史不可用")
+    try:
+        interface.retrieve_owned_chat_session(session_code, username=username)
+    except NotFound as error:
+        raise ValueError("会话不可用") from error
+    records = list(interface.iter_chat_session_contents(session_code, username=username))
     user = next((item for item in reversed(records) if item.get("role") == "user"), None)
     prop = (user or {}).get("property") or {}
     current_id = (prop.get("builtin_property") or {}).get("message_id") or (user or {}).get("message_id")
@@ -87,4 +90,9 @@ def prepare_history(interface, session_code, username, message_id=None):
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
+    _, ref = split_followup_input((user or {}).get("content"))
+    if ref:
+        history.followup_context = resolve_followup(
+            ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id
+        )
     return history, ChatRun(session_code, username)

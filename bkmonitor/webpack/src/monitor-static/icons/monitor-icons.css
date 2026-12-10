@@ -1,8 +1,8 @@
 @font-face {
   font-family: "icon-monitor"; /* Project id 1185924 */
-  src: url('monitor-icons.woff2?t=1795746057896') format('woff2'),
-       url('monitor-icons.woff?t=1795746057896') format('woff'),
-       url('monitor-icons.ttf?t=1795746057896') format('truetype');
+  src: url('monitor-icons.woff2?t=1796698303668') format('woff2'),
+       url('monitor-icons.woff?t=1796698303668') format('woff'),
+       url('monitor-icons.ttf?t=1796698303668') format('truetype');
 }
 
 .icon-monitor {
@@ -11,6 +11,18 @@
   font-style: normal;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+.icon-collapse:before {
+  content: "\e8ac";
+}
+
+.icon-sub:before {
+  content: "\e8ad";
+}
+
+.icon-shixutu:before {
+  content: "\e8ab";
 }
 
 .icon-a-Property1yz:before {

@@ -23,9 +23,11 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, ref } from 'vue';
+import { defineComponent, inject, ref } from 'vue';
 import useLocale from '@/hooks/use-locale';
+import $http from '@/api';
 import clusterImg from '@/images/cluster-img/cluster.png';
+import { quixPage } from '../quix-page';
 import ClusterAccess from './cluster-access';
 
 import './index.scss';
@@ -47,10 +49,28 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useLocale();
+    const quix = inject(quixPage, undefined);
     const isShowDialog = ref(false);
+    const restarting = ref(false);
+    const canRestart = () => quix?.value?.phase === 'stopped' && quix.value.can_reopen;
 
-    const handleAccessCluster = () => {
-      isShowDialog.value = true;
+    const handleAccessCluster = async () => {
+      if (!canRestart()) {
+        isShowDialog.value = true;
+        return;
+      }
+      if (restarting.value) return;
+      restarting.value = true;
+      try {
+        const result = await $http.request('retrieve/reopenClusteringAccess', {
+          params: { index_set_id: props.indexSetId },
+        });
+        if (result.code === 0) emit('create-cluster');
+      } catch (error) {
+        console.warn(error);
+      } finally {
+        restarting.value = false;
+      }
     };
 
     return () => (
@@ -65,9 +85,10 @@ export default defineComponent({
           <bk-button
             style='margin-top: 32px;'
             theme='primary'
+            loading={restarting.value}
             onClick={handleAccessCluster}
           >
-            {t('接入日志聚类')}
+            {canRestart() ? t('重新接入') : t('接入日志聚类')}
           </bk-button>
         </div>
         <div class='right-box'>

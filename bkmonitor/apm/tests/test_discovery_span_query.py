@@ -1,7 +1,9 @@
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import call
 
 import pytest
+from elasticsearch.exceptions import ConnectionTimeout
 
 from apm.core.discover.base import TopoHandler, TracePageStats
 
@@ -19,6 +21,7 @@ def handler(mocker):
     instance.bk_biz_id = 2
     instance.app_name = "test-app"
     instance.datasource = SimpleNamespace(es_client=mocker.Mock(), result_table_id="2_trace.test")
+    instance.TRACE_ID_SCAN_SLICES = 1
     mocker.patch("apm.core.discover.base.constants.DISCOVER_BATCH_SIZE", 2)
     return instance
 
@@ -27,40 +30,189 @@ def query(handler):
     return handler.list_span_by_trace_ids(["trace-a", "trace-b"], 3, "trace-index")
 
 
-@pytest.mark.parametrize("processing_s,budget_exhausted", [(60, False), (596, True)])
-def test_trace_pages_keep_original_window_and_separate_processing_time(handler, mocker, processing_s, budget_exhausted):
+@pytest.mark.parametrize("processing_s,budget_exhausted", [(60, False), (598, True)])
+@pytest.mark.parametrize("shared", [False, True])
+def test_trace_id_scan_uses_one_fixed_window(handler, mocker, processing_s, budget_exhausted, shared):
     elapsed = 0
     end_ms = 1_000_123
     clock = mocker.patch("apm.core.discover.base.time")
-    clock.time_ns.side_effect = lambda: (end_ms + elapsed * 1000) * 1_000_000
+    clock.time_ns.return_value = end_ms * 1_000_000
     clock.monotonic.side_effect = lambda: elapsed
-    # B is on the inclusive lower bound and C on the exclusive upper bound.
-    records = {"A": end_ms - 1, "B": end_ms - 600_000, "C": end_ms}
-    handler.datasource.result_table_id = "apm_global.shared_trace"
+    client = handler.datasource.es_client
+    handler.PER_ROUND_TRACE_ID_MAX_SIZE = 1
+    handler.datasource.result_table_id = "apm_global.shared_trace" if shared else "2_trace.test"
 
-    def search(index, body, request_timeout):
+    def search(index, body, scroll, request_timeout):
         nonlocal elapsed
-        assert index == "trace-index" and request_timeout == 60
-        query = body["query"]["bool"]
-        assert query["filter"] == [{"term": {"bk_biz_id": 2}}, {"term": {"app_name": "test-app"}}]
-        bounds = query["must"][0]["range"]["time"]
-        assert bounds == {"gte": end_ms - 600_000, "lt": end_ms, "format": "epoch_millis"}
-        cursor = body["aggs"]["unique_trace_id"]["composite"].get("after", {}).get("trace_id_source", "")
-        ids = [key for key, ts in records.items() if bounds["gte"] <= ts < bounds["lt"] and key > cursor]
-        key = {"trace_id_source": ids[0]}
-        agg = {"buckets": [{"key": key}]}
-        if len(ids) > 1:
-            agg["after_key"] = key
+        assert (index, scroll, request_timeout) == ("trace-index", "600s", 60)
+        filters = [{"range": {"time": {"gte": end_ms - 600_000, "lt": end_ms, "format": "epoch_millis"}}}]
+        if shared:
+            filters.extend([{"term": {"bk_biz_id": 2}}, {"term": {"app_name": "test-app"}}])
+        assert body == {
+            "size": 20,
+            "_source": ["trace_id"],
+            "sort": ["_doc"],
+            "query": {"bool": {"filter": filters}},
+        }
         elapsed += 2
-        return {"aggregations": {"unique_trace_id": agg}}
+        return response([{"trace_id": "A"}], "cursor-0")
 
-    handler.datasource.es_client.search.side_effect = search
+    def scroll(scroll_id, scroll, request_timeout):
+        nonlocal elapsed
+        assert (scroll, request_timeout) == (f"{600 - elapsed}s", 60)
+        elapsed += 2
+        if scroll_id == "cursor-0":
+            return response([{"trace_id": "B"}], "cursor-1")
+        return response([], "cursor-2")
+
+    client.search.side_effect = search
+    client.scroll.side_effect = scroll
     stats = TracePageStats()
-    pages = handler.list_trace_ids("trace-index", stats)
-    assert next(pages) == ["A"]
-    elapsed += processing_s
-    assert list(pages) == ([] if budget_exhausted else [["B"]])
-    assert stats == TracePageStats(requests=2, query_duration_s=4, budget_exhausted=budget_exhausted)
+    with closing(handler.list_trace_ids("trace-index", stats, 20)) as pages:
+        assert next(pages) == ["A"]
+        elapsed += processing_s
+        assert list(pages) == ([] if budget_exhausted else [["B"]])
+
+    client.search.assert_called_once()
+    clock.time_ns.assert_called_once()
+    assert client.scroll.call_count == (0 if budget_exhausted else 2)
+    client.clear_scroll.assert_called_once_with(
+        scroll_id="cursor-0" if budget_exhausted else "cursor-2", request_timeout=1
+    )
+    assert stats == TracePageStats(
+        requests=1 if budget_exhausted else 3,
+        query_duration_s=2 if budget_exhausted else 6,
+        scanned_hits=1 if budget_exhausted else 2,
+        budget_exhausted=budget_exhausted,
+    )
+
+
+@pytest.mark.parametrize("limit,expected,scrolled", [(3, [["A"], ["B", "C"]], 2), (10, [["A"], ["B", "C"], ["D"]], 3)])
+def test_trace_id_scan_deduplicates_across_pages_before_counting_limit(handler, mocker, limit, expected, scrolled):
+    client = handler.datasource.es_client
+    mocker.patch("apm.core.discover.base.time.monotonic", return_value=0)
+    handler.PER_ROUND_TRACE_ID_MAX_SIZE = 2
+    handler.TRACE_ID_MAX_SIZE = limit
+    client.search.return_value = response([{"trace_id": "A"}, {"trace_id": ""}, {}], "cursor-0")
+    client.scroll.side_effect = [
+        response([{"trace_id": "A"}, {"trace_id": "B"}], "cursor-1"),
+        response([{"trace_id": "B"}, {"trace_id": "C"}, {"trace_id": "D"}], "cursor-2"),
+        response([]),
+    ]
+
+    stats = TracePageStats()
+    assert list(handler.list_trace_ids("trace-index", stats, 10000)) == expected
+
+    assert client.search.call_args.kwargs["body"]["size"] == handler.TRACE_ID_SCAN_PAGE_SIZE
+    assert client.scroll.call_args_list == [
+        call(scroll_id=f"cursor-{i}", scroll="600s", request_timeout=60) for i in range(scrolled)
+    ]
+    client.clear_scroll.assert_called_once_with(scroll_id="cursor-2", request_timeout=1)
+    assert stats.limit_reached is (limit == 3)
+    assert stats.scanned_hits == 8
+
+
+@pytest.mark.parametrize(
+    "next_page",
+    [RuntimeError("scroll failed"), {"timed_out": True, "_scroll_id": "cursor-1"}, {"_shards": {"failed": 1}}],
+)
+def test_trace_id_scan_failure_releases_latest_cursor(handler, next_page):
+    client = handler.datasource.es_client
+    client.search.return_value = response([{"trace_id": "A"}], "cursor-0")
+    if isinstance(next_page, Exception):
+        client.scroll.side_effect = next_page
+    else:
+        client.scroll.return_value = next_page
+    client.clear_scroll.side_effect = RuntimeError("clear failed")
+    with pytest.raises(RuntimeError, match="scroll failed" if isinstance(next_page, Exception) else "partial results"):
+        list(handler.list_trace_ids("trace-index", TracePageStats(), 10000))
+    cursor = next_page.get("_scroll_id", "cursor-0") if isinstance(next_page, dict) else "cursor-0"
+    client.clear_scroll.assert_called_once_with(scroll_id=cursor, request_timeout=1)
+
+
+def test_trace_id_scan_releases_cursor_when_consumer_stops(handler):
+    client = handler.datasource.es_client
+    handler.PER_ROUND_TRACE_ID_MAX_SIZE = 1
+    client.search.return_value = response([{"trace_id": "A"}], "cursor-0")
+    with closing(handler.list_trace_ids("trace-index", TracePageStats(), 10000)) as pages:
+        assert next(pages) == ["A"]
+    client.scroll.assert_not_called()
+    client.clear_scroll.assert_called_once_with(scroll_id="cursor-0", request_timeout=1)
+
+
+def test_trace_id_scan_releases_cursor_when_empty(handler):
+    client = handler.datasource.es_client
+    client.search.return_value = response([], "cursor-0")
+    assert list(handler.list_trace_ids("trace-index", TracePageStats(), 10000)) == []
+    client.scroll.assert_not_called()
+    client.clear_scroll.assert_called_once_with(scroll_id="cursor-0", request_timeout=1)
+
+
+@pytest.mark.parametrize("end_ms,first", [(3_000_123, 0), (3_120_123, 1), (3_600_123, 1)])
+def test_busy_slice_cannot_consume_other_slices_quota(handler, mocker, end_ms, first):
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.monotonic.return_value = 0
+    clock.time_ns.return_value = end_ms * 1_000_000
+    handler.TRACE_ID_SCAN_SLICES = 5
+    handler.TRACE_ID_MAX_SIZE = 10
+    window_start_ms = end_ms - handler.TRACE_ID_LOOKBACK_MS
+    client = handler.datasource.es_client
+    visited = []
+
+    def search(index, body, request_timeout, scroll):
+        bounds = body["query"]["bool"]["filter"][0]["range"]["time"]
+        slice_index, remainder = divmod(bounds["gte"] - window_start_ms, 120_000)
+        assert not remainder and bounds["lt"] == bounds["gte"] + 120_000
+        assert client.clear_scroll.call_count == len(visited)
+        visited.append(slice_index)
+        return response(
+            [{"trace_id": trace} for trace in ["shared", f"a{slice_index}", f"b{slice_index}", f"c{slice_index}"]],
+            f"slice-{slice_index}",
+        )
+
+    client.search.side_effect = search
+    stats = TracePageStats()
+    batches = list(handler.list_trace_ids("trace-index", stats, 10000))
+    assert visited == [(first + offset) % 5 for offset in range(5)]
+    assert batches == [["shared", f"a{first}"], *([f"a{i}", f"b{i}"] for i in visited[1:])]
+    assert sum(map(len, batches)) == handler.TRACE_ID_MAX_SIZE
+    assert stats.limit_reached and not stats.budget_exhausted
+    client.scroll.assert_not_called()
+    assert client.clear_scroll.call_args_list == [call(scroll_id=f"slice-{i}", request_timeout=1) for i in visited]
+
+
+def test_slow_slice_does_not_prevent_later_slices_from_sampling(handler, mocker):
+    elapsed = 0.0
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.monotonic.side_effect = lambda: elapsed
+    clock.time_ns.return_value = 3_000_123_000_000
+    handler.TRACE_ID_SCAN_SLICES = 5
+    handler.TRACE_ID_CHUNK_MAX_DURATION = 40
+    client = handler.datasource.es_client
+    client.search.side_effect = [
+        response([{"trace_id": "busy"}] * 5, "slice-0"),
+        response([{"trace_id": "later"}], "slice-1"),
+        response([], "slice-2"),
+        response([], "slice-3"),
+        response([], "slice-4"),
+    ]
+
+    def scroll(scroll_id, request_timeout, scroll):
+        nonlocal elapsed
+        assert (request_timeout, scroll) == (8, "8s")
+        if scroll_id == "slice-0":
+            elapsed += request_timeout
+            raise ConnectionTimeout("TIMEOUT", "slice timeout")
+        return response([], "slice-1-end")
+
+    client.scroll.side_effect = scroll
+    stats = TracePageStats()
+    assert list(handler.list_trace_ids("trace-index", stats, 10000)) == [["busy"], ["later"]]
+    assert client.search.call_count == 5 and stats.budget_exhausted
+    assert client.clear_scroll.call_args_list[:2] == [
+        call(scroll_id="slice-0", request_timeout=1),
+        call(scroll_id="slice-1-end", request_timeout=1),
+    ]
 
 
 @pytest.mark.parametrize("count", [0, 1, 2])

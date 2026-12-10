@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,7 +15,15 @@ from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import RumSpanType, ViewLoadingTimeSource, ViewLoadingType
-from rum_web.handlers.builder.base import BaseSection, DictItem, KeyInfoSection, KeyValueItem, WaterfallSection, group
+from rum_web.handlers.builder.base import (
+    BaseSection,
+    DictItem,
+    KeyInfoSection,
+    KeyValueItem,
+    KeyValueListSection,
+    WaterfallSection,
+    group,
+)
 from rum_web.handlers.builder.constants import SectionType
 from rum_web.handlers.builder.hover import (
     VIEW_NAVIGATION_PHASE_HOVERS,
@@ -25,6 +32,7 @@ from rum_web.handlers.builder.hover import (
     get_milestone_hover,
     get_vital_hover,
 )
+from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, view_time_range
 from rum_web.handlers.builder.span.base import (
     RatingConfigItem,
     SpanBuilder,
@@ -36,10 +44,10 @@ from rum_web.handlers.builder.span.base import (
 from rum_web.handlers.builder.span.timing.view import ViewTimingLayout
 from rum_web.handlers.builder.utils import (
     build_rating_config,
-    get_safe_number,
     phase,
     safe_diff,
     select_latest_vitals,
+    view_snapshot_key,
     waterfall,
 )
 
@@ -63,21 +71,20 @@ def vital_key(metric: str, field: str) -> str:
     return f"display.vitals.{metric}.{field}"
 
 
-def _finite(value: Any) -> int | float | None:
-    number = get_safe_number(value, None)
-    return number if number is not None and math.isfinite(number) else None
-
-
 class ViewSpanOverview(SpanOverview):
-    BADGES = named("display.view.duration")
+    BADGES = named("duration", "is_active")
     ITEMS = insert_after(
         SpanOverview.ITEMS, "attributes.view.url_template", *named("attributes.view.previous_url_template")
     )
 
 
+class ViewKeyInfoListSection(KeyValueListSection):
+    ITEMS = named("attributes.view.url", "attributes.view.loading_type")
+
+
 class ViewKeyInfoSection(KeyInfoSection):
     DATA = (
-        group("duration", "display.view.duration"),
+        group("duration", "duration", "is_active"),
         group(
             "loading",
             "attributes.view.loading_time",
@@ -100,7 +107,7 @@ class ViewKeyInfoSection(KeyInfoSection):
 
 class ViewNavigationKeyInfoSection(KeyInfoSection):
     DATA = (
-        group("duration", "display.view.duration"),
+        group("duration", "duration", "is_active"),
         group(
             "loading",
             "attributes.view.loading_time",
@@ -271,7 +278,7 @@ class ViewSpanBuilder(SpanBuilder):
     RECORD_ID_FIELD = "attributes.view.id"
     RELATED_SPAN_TYPES = (RumSpanType.VIEW.value, RumSpanType.VITAL.value)
     OVERVIEW = ViewSpanOverview
-    SECTIONS = (ViewKeyInfoSection, ViewWebVitalsSection, ViewLoadingTimingSection)
+    SECTIONS = (ViewKeyInfoListSection, ViewKeyInfoSection, ViewWebVitalsSection, ViewLoadingTimingSection)
 
     @classmethod
     def _prepare_flatten_data(
@@ -281,9 +288,9 @@ class ViewSpanBuilder(SpanBuilder):
         flat_related = [flatten_dict_data(item) for item in related_spans]
         views = [item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
         views.append(flatten_data)
-        views.sort(key=lambda item: get_safe_number(item.get("attributes.view.version")), reverse=True)
+        views.sort(key=view_snapshot_key, reverse=True)
         latest_view = views[0]
-        # 导航时间点随 View 生命周期补报，按版本覆盖已上报的字段。
+        # 导航时间点随 View 生命周期补报，按快照顺序从早到晚合并。
         flatten_data.update(
             {
                 field: value
@@ -293,16 +300,13 @@ class ViewSpanBuilder(SpanBuilder):
             }
         )
         flatten_data.update({field: latest_view[field] for field in VIEW_SNAPSHOT_FIELDS if field in latest_view})
-        # 瞬时 View 的根级 start_time 是上报时刻，优先使用最新快照的导航开始时间（ms）。
-        started_at = _finite(latest_view.get("attributes.view.started_at")) or _finite(
-            flatten_data.get("attributes.view.started_at")
-        )
-        if started_at is not None:
-            flatten_data["start_time"] = int(started_at * 1000)
-        duration = safe_diff(
-            get_safe_number(flatten_data.get("end_time"), None), get_safe_number(flatten_data.get("start_time"), None)
-        )
-        flatten_data["display.view.duration"] = None if duration is None else duration / 1000
+        start_time: int | float | None
+        lifecycle_end: int | float | None
+        start_time, lifecycle_end = view_time_range(views)
+        lifecycle: Lifecycle = resolve_lifecycle(views, start_time, lifecycle_end)
+        flatten_data["start_time"] = start_time
+        flatten_data["duration"] = lifecycle.duration
+        flatten_data["is_active"] = lifecycle.is_active
         vital_map = cls._build_vital_map(flat_related)
         for metric, snapshot in vital_map.items():
             flatten_data.update(

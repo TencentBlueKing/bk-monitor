@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,9 +7,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-from rest_framework.authentication import SessionAuthentication
 
-from bkmonitor.middlewares.authentication import NoCsrfSessionAuthentication
 from bkmonitor.views.renderers import PlainTextRenderer
 from core.drf_resource import resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
@@ -20,14 +17,6 @@ class EventViewSet(ResourceViewSet):
     """
     获取全部通知对象
     """
-
-    def get_authenticators(self):
-        authenticators = super(EventViewSet, self).get_authenticators()
-        authenticators = [
-            authenticator for authenticator in authenticators if not isinstance(authenticator, SessionAuthentication)
-        ]
-        authenticators.append(NoCsrfSessionAuthentication())
-        return authenticators
 
     def get_permissions(self):
         return []
