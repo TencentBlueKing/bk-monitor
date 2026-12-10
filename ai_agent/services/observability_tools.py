@@ -502,6 +502,18 @@ def check_inprocess_tool_permission(
         if native_client is not None and native_query is not None:
             native_allowed = _iam_allowed(native_client, native_query)
             if native_allowed:
+                log_mcp_event(
+                    "permission_check",
+                    scoped_request,
+                    channel="ai_whale_inline",
+                    tool=tool.name,
+                    phase="final",
+                    decision="allowed",
+                    source="native",
+                    bk_biz_id=str(bk_biz_id),
+                    system_id=spec["system_id"],
+                    action_id=spec["action_id"],
+                )
                 return {
                     **result,
                     "state": "granted",
@@ -517,6 +529,18 @@ def check_inprocess_tool_permission(
                 for action_id in tool.legacy_action_ids
             )
             if legacy_allowed:
+                log_mcp_event(
+                    "permission_check",
+                    scoped_request,
+                    channel="ai_whale_inline",
+                    tool=tool.name,
+                    phase="final",
+                    decision="allowed",
+                    source="legacy",
+                    bk_biz_id=str(bk_biz_id),
+                    system_id="bk_monitorv3",
+                    action_id=tool.iam_action,
+                )
                 return {
                     **result,
                     "state": "granted",
@@ -527,6 +551,18 @@ def check_inprocess_tool_permission(
 
         # 3) Denied: attach actionable apply_url guide when requested.
         denied_action_id = spec["action_id"] if native_client is not None else tool.iam_action
+        log_mcp_event(
+            "permission_check",
+            scoped_request,
+            channel="ai_whale_inline",
+            tool=tool.name,
+            phase="final",
+            decision="denied",
+            source="none",
+            bk_biz_id=str(bk_biz_id),
+            system_id=spec["system_id"] if native_client is not None else "bk_monitorv3",
+            action_id=denied_action_id,
+        )
         result["action_id"] = denied_action_id
         result["action_name"] = _action_display_name(denied_action_id)
         if include_apply_guide:

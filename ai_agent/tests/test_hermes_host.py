@@ -203,6 +203,99 @@ def test_mcp_config_strips_unknown_aidev_metadata_keys(monkeypatch, agent_client
     assert "selected_tools" not in server_cfg
     assert "credential_type" not in server_cfg
     assert "future_extra_field" not in server_cfg
+    assert config.mcp_server_selected_tools == {"synthetic-metadata": ["list_clusters"]}
+
+
+def test_real_config_manager_preserves_selected_tools_for_hermes_legacy_mcp(monkeypatch, agent_client):
+    import sys
+    import types
+
+    import aidev_agent.packages.langchain.tools.base as tools_base
+
+    from ai_agent.core import custom_config_manager
+    from ai_agent.services import hermes_executor
+
+    source = {
+        "agent_name": "Synthetic agent",
+        "prompt_setting": {
+            "content": [{"role": "system", "content": "只读查询"}],
+            "llm_code": "synthetic-model",
+            "non_thinking_llm": "",
+        },
+        "knowledgebase_settings": {"knowledgebases": []},
+        "related_tools": [],
+        "conversation_settings": {"opening_remark": "", "commands": []},
+        "mcp_server_config": {
+            "mcpServers": {
+                "synthetic-metadata": {
+                    "url": "https://mcp.example.com/sse/",
+                    "transport": "sse",
+                    "credential_type": "null",
+                    "selected_tools": ["list_clusters"],
+                }
+            }
+        },
+    }
+    agent_client.retrieve_agent_config.side_effect = lambda code: deepcopy(source)
+    request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="default"))
+    monkeypatch.setattr(custom_config_manager, "get_local_request", lambda: request)
+    monkeypatch.setattr(custom_config_manager, "ENV_MODE", "open")
+    monkeypatch.setattr(
+        custom_config_manager, "_create_access_token_open", Mock(return_value={"access_token": "token-default"})
+    )
+
+    captured = {}
+    mcp_calls = []
+
+    class FakeAgentConfig:
+        def __init__(self, **kwargs):
+            captured["agent_config_kwargs"] = kwargs
+
+    class FakeHermesAgent:
+        def __init__(self, config, tools=None, telemetry=None):
+            captured["tools"] = tools
+
+    fake_hermes = types.ModuleType("hermes_core")
+    fake_hermes.AgentConfig = FakeAgentConfig
+    fake_hermes.HermesAgent = FakeHermesAgent
+    fake_hermes.HermesTool = lambda **kwargs: SimpleNamespace(**kwargs)
+    fake_hermes.TelemetryConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes)
+    monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
+
+    def fake_make_mcp_tools(server_cfg):
+        mcp_calls.append(deepcopy(server_cfg))
+        return [
+            SimpleNamespace(name="list_clusters", description="clusters", args_schema=None, func=lambda: "ok"),
+            SimpleNamespace(name="unselected_tool", description="other", args_schema=None, func=lambda: "no"),
+        ]
+
+    monkeypatch.setattr(tools_base, "make_mcp_tools", fake_make_mcp_tools)
+
+    interface = SimpleNamespace(app_code="app", app_secret="sec", api_client=agent_client)
+    config_manager = custom_config_manager.CustomConfigManager.for_request()
+    with override_settings(
+        ENABLE_MULTI_TENANT_MODE=False,
+        AI_AGENT_HERMES_LLM_API_KEY="synthetic-key",
+        AI_AGENT_HERMES_LLM_BASE_URL="https://llm.example.com/v1",
+        AI_AGENT_HERMES_LLM_MODEL="synthetic-model",
+        AI_AGENT_HERMES_LLM_PROVIDER="synthetic",
+        AI_AGENT_OTEL_ENABLED=False,
+    ):
+        executor = HermesChatExecutor(
+            interface,
+            "session-real-cfg",
+            "agent",
+            "alice",
+            [{"role": "user", "content": "查集群"}],
+            config_manager,
+            host_tools_only=False,
+        )
+        executor.prepare()
+
+    assert len(mcp_calls) == 1
+    assert "selected_tools" not in mcp_calls[0]["synthetic-metadata"]
+    assert [tool.name for tool in captured["tools"]] == ["list_clusters"]
 
 
 def test_create_chat_session_skips_hidden_role_when_custom_prompt_has_no_role_content():

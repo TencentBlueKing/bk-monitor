@@ -374,10 +374,13 @@ class HermesChatExecutor:
             if config.mcp_server_config:
                 from ai_agent.core.custom_config_manager import MCP_CONNECTION_ALLOWED_KEYS
 
+                selected_map = getattr(config, "mcp_server_selected_tools", None) or {}
                 for server_name, raw_server_cfg in config.mcp_server_config.items():
                     if not isinstance(raw_server_cfg, dict):
                         continue
-                    selected_tools = raw_server_cfg.get("selected_tools")
+                    selected_tools = selected_map.get(server_name)
+                    if selected_tools is None:
+                        selected_tools = raw_server_cfg.get("selected_tools")
                     sanitized_cfg = {k: v for k, v in raw_server_cfg.items() if k in MCP_CONNECTION_ALLOWED_KEYS}
                     try:
                         loaded_tools = make_mcp_tools({server_name: sanitized_cfg})
