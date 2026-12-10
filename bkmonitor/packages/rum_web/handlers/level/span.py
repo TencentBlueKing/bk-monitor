@@ -16,12 +16,12 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.data_source.utils import types
 from bkmonitor.data_source.utils.apm import FilterOperator, TraceDatasourceTarget
 from bkmonitor.data_source.format import flatten_dict_data
-from semconv.rum.constants import SPAN_TYPE_COMMON_DISPLAY_FIELDS, RumSpanType, ViewPhase
+from semconv.rum.constants import SPAN_TYPE_COMMON_DISPLAY_FIELDS, RumSpanType
+from rum_web.handlers.builder.lifecycle import view_time_range
 from rum_web.handlers.level.base import BaseRumLevelHandler
 from rum_web.handlers.query.span import SpanQuery
 from rum_web.handlers.builder.timeline import build as build_timeline
 from rum_web.handlers.builder.timeline import summary as build_timeline_summary
-from rum_web.handlers.builder.utils import get_safe_number, view_start_time
 
 
 class SpanLevelHandler(BaseRumLevelHandler):
@@ -107,10 +107,4 @@ class SpanLevelHandler(BaseRumLevelHandler):
             for span in spans
             if (view := flatten_dict_data(span)).get("attributes.span_type") == RumSpanType.VIEW.value
         ]
-        end_times = (
-            end
-            for view in views
-            if view.get("attributes.view.phase") == ViewPhase.END.value
-            and (end := get_safe_number(view.get("end_time"), None)) is not None
-        )
-        return view_start_time(views), max(end_times, default=None)
+        return view_time_range(views)

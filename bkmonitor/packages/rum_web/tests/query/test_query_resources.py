@@ -577,7 +577,8 @@ class TestRumRecordDetailResource:
         get_application.assert_called_once_with(2, "my_app")
         query_detail.assert_called_once_with("id")
         assert result["origin_data"] is span
-        assert result["sections"][0]["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
+        key_info = next(section for section in result["sections"] if section["key"] == "key_info")
+        assert key_info["data"]["error_type"] == {"events.attributes.exception.type": "TypeError"}
 
     @pytest.mark.parametrize(
         "session_user, close_time, view_activity, expected_user",
@@ -629,7 +630,10 @@ class TestRumRecordDetailResource:
         request_data = {"bk_biz_id": 2, "app_name": "my_app"}
         session_query_results = [lifecycle[-1:], [*views, *lifecycle]]
         query_results = [*session_query_results, [start], *session_query_results]
-        with patch.object(BaseQuery, "_query_list", side_effect=query_results) as query_list:
+        with (
+            patch.object(BaseQuery, "_query_list", side_effect=query_results) as query_list,
+            patch.object(BaseQuery, "_query_statistic_group", return_value=[]),
+        ):
             result = RumRecordDetailResource().request({**request_data, "mode": "session", "record_id": "s1"})
             assert query_list.call_count == 2
             span_result = RumRecordDetailResource().request({**request_data, "mode": "span", "record_id": "start"})
