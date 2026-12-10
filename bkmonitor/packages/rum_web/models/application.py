@@ -112,7 +112,12 @@ class Application(AbstractRecordModel):
         application.set_init_qps_config()
 
         recipients = cls.normalize_owners([application.create_user, *owners])
-        application.grant_owners_after_commit(recipients, operator=application.create_user)
+        # 创建者已通过空间入口校验，旧调用不传 owners 时不新增空间授权。
+        application.grant_owners_after_commit(
+            recipients,
+            operator=application.create_user,
+            space_access_owners=[owner for owner in recipients if owner != application.create_user],
+        )
         return Application.objects.get(application_id=application.application_id)
 
     @staticmethod
@@ -120,12 +125,14 @@ class Application(AbstractRecordModel):
         names = (str(owner).strip() for owner in (owners or []) if owner)
         return list(dict.fromkeys(name for name in names if name and name != "unknown"))
 
-    def grant_owners_after_commit(self, owners: list[str], *, operator: str | None):
+    def grant_owners_after_commit(
+        self, owners: list[str], *, operator: str | None, space_access_owners: list[str] | None = None
+    ):
         if not owners or not operator or operator == "unknown":
             return
+        space_access_owners = owners if space_access_owners is None else space_access_owners
 
         def grant():
-            # 创建接口只校验空间查看权；负责人授权不能扩大到整个空间。
             resource = ResourceEnum.RUM_APPLICATION.create_instance_by_info(
                 {"application_id": self.application_id, "bk_biz_id": self.bk_biz_id, "app_name": self.app_name}
             )
@@ -135,6 +142,10 @@ class Application(AbstractRecordModel):
                     permission.grant_creator_action(resource, creator=owner)
                 except Exception:
                     logger.exception(f"RUM app {self.application_id}: failed to grant permissions to owner {owner}")
+
+            # 列表和页面入口检查 view_business，应用实例的管理权限仍只作用于该应用。
+            if space_access_owners:
+                permission.grant_space_access_batch(self.bk_biz_id, space_access_owners)
 
         # 授权失败不影响已提交的配置，回滚时不发放权限。
         on_commit(grant, robust=True)

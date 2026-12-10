@@ -878,6 +878,29 @@ class Permission:
 
         return grant_result
 
+    def grant_space_access_batch(self, bk_biz_id: int, subjects: list[str]) -> None:
+        """只授予空间入口的 view_business，按当前模式写入 IAM。"""
+        subjects = list(dict.fromkeys(subject for subject in subjects if subject))
+        if not subjects:
+            return
+
+        space = ResourceEnum.BUSINESS.create_simple_instance(str(bk_biz_id))
+        mode = self.mode_provider.get_mode()
+        writers = MigrationPolicy.resolve_authorization_writers(mode, self.provider_bundles)
+        space_name = (space.attribute or {}).get("name") or space.id
+        for subject in subjects:
+            for version, writer in writers:
+                try:
+                    writer.grant_space_access(space_id=space.id, subject_id=subject, space_name=space_name)
+                except Exception:
+                    logger.exception(
+                        "[IAM SpaceAccess] grant failed: version=%s tenant=%s space=%s subject=%s",
+                        version,
+                        self.bk_tenant_id,
+                        space.id,
+                        subject,
+                    )
+
     # ================================================================
     # SaaS 空间全家桶 — V3 业务逻辑，框架无关
     # ================================================================
