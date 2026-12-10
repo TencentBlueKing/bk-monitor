@@ -12,6 +12,9 @@
 import logging
 from typing import Any, final
 
+from django.db import transaction
+from django.db.models import QuerySet
+
 from bk_monitor_base.domains.uptime_check.constants import UPTIME_CHECK_BEAT_PLUGIN_NAME
 from bk_monitor_base.domains.uptime_check.define import UptimeCheckTaskStatus
 from bk_monitor_base.domains.uptime_check.models import (
@@ -33,6 +36,22 @@ logger = logging.getLogger(__name__)
 
 POLICY_NAME_PREFIX = "bkmonitor-uptimecheck"
 
+# 状态刷新只改启动相关的状态；停用中、已停用等状态由启停流程维护，不被执行结果覆盖
+_REFRESHABLE_STATUSES = (
+    UptimeCheckTaskStatus.STARTING.value,
+    UptimeCheckTaskStatus.RUNNING.value,
+    UptimeCheckTaskStatus.START_FAILED.value,
+)
+
+
+def created_policy_bindings() -> QuerySet[UptimeCheckTaskDeployPolicy]:
+    """已创建部署策略的绑定。
+
+    首次下发在拿到策略 ID 前失败只留下空绑定，这类任务可能在关闭开关后回退为 V2 订阅。
+    下发、启停的路由和状态刷新都按这里判断是否为部署策略任务，口径保持一致。
+    """
+    return UptimeCheckTaskDeployPolicy.objects.filter(deploy_policy_id__isnull=False)
+
 
 def use_deploy_policy(task_id: int) -> bool:
     """判断拨测任务是否走部署策略。
@@ -40,7 +59,7 @@ def use_deploy_policy(task_id: int) -> bool:
     已创建过部署策略的任务始终走部署策略；已有 V2 订阅的存量任务继续走订阅，不在这里迁移；
     其余任务按 V3 开关决定（首次下发在创建策略前失败、只留下空绑定的任务也按开关决定）。
     """
-    if UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id=task_id, deploy_policy_id__isnull=False).exists():
+    if created_policy_bindings().filter(uptimecheck_id=task_id).exists():
         return True
     if UptimeCheckTaskSubscription.objects.filter(uptimecheck_id=task_id, is_deleted=False).exists():
         return False
@@ -93,6 +112,7 @@ class UptimeCheckDeployPolicy:
             uptimecheck_id=self.task.pk,
             defaults={"bk_tenant_id": self.bk_tenant_id, "policy_name": self.policy_name(self.task.pk)},
         )
+        self._discard_last_execution(record)
         declaration = SubConfigDeclaration(
             name=record.policy_name,
             description=f"bkmonitor uptime check task {self.task.pk} ({self.task.protocol})",
@@ -128,6 +148,7 @@ class UptimeCheckDeployPolicy:
         record = self.binding()
         if not record or not record.deploy_policy_id:
             return ""
+        self._discard_last_execution(record)
         self.policies.ensure_absent(self.bk_tenant_id, record.deploy_policy_id)
         record.ensure_absent = True
         record.save(update_fields=["ensure_absent", "update_time"])
@@ -143,6 +164,25 @@ class UptimeCheckDeployPolicy:
         )
         return workflow_id
 
+    def discard_last_execution(self) -> None:
+        """开始新一轮下发前作废上一次的执行记录。
+
+        上一次执行对应旧声明（停用时的反相或旧配置）。本轮数据接入、回填主机 ID、声明或执行请求失败
+        （超时也可能已在节点管理侧生效），或者这期间发生轮询，都不能用它确认本轮结果；本轮执行提交后
+        再记下新的执行记录。
+        """
+        record = self.binding()
+        if record:
+            self._discard_last_execution(record)
+
+    @staticmethod
+    def _discard_last_execution(record: UptimeCheckTaskDeployPolicy) -> None:
+        """作废执行记录；状态刷新写入时锁定了绑定，这里会等进行中的写入完成。"""
+        if not record.last_workflow_id:
+            return
+        record.last_workflow_id = ""
+        record.save(update_fields=["last_workflow_id", "update_time"])
+
     def execution_state(self) -> ExecutionState | None:
         """最近一次执行的状态；没有执行记录时返回 None。"""
         record = self.binding()
@@ -151,28 +191,57 @@ class UptimeCheckDeployPolicy:
         return self.policies.execution_state(self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids)
 
     def refresh_status(self) -> str | None:
-        """按最近一次正向执行的结果推导任务状态，失败时记录节点日志。
+        """按最近一次正向执行的结果刷新任务状态，失败时记录节点日志。
 
-        反相（停止、删除）后的执行不改变任务状态，返回 None。
+        反相（停止、删除）后的执行不改变任务状态；本轮还没有提交执行（下发中，或下发失败）时也不更新，
+        保留下发时记下的状态。查询节点管理时不持锁，写入前锁定绑定并确认执行记录仍属于当前轮次：
+        查询期间开始或完成了新一轮下发时放弃本次结果，状态和失败日志都不写。
 
         Returns:
-            任务状态；无需更新时返回 None
+            写入的任务状态；未更新时返回 None
         """
         record = self.binding()
         if not record or record.ensure_absent or not record.last_workflow_id:
             return None
         state = self.policies.execution_state(self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids)
+        failure_messages: list[str] = []
         if state.state in (DeployState.DISPATCHING, DeployState.RUNNING):
-            return UptimeCheckTaskStatus.STARTING.value
-        if state.state is DeployState.SUCCESS:
-            return UptimeCheckTaskStatus.RUNNING.value
-        self._record_failure_logs(state)
-        return UptimeCheckTaskStatus.START_FAILED.value
+            status = UptimeCheckTaskStatus.STARTING.value
+        elif state.state is DeployState.SUCCESS:
+            status = UptimeCheckTaskStatus.RUNNING.value
+        else:
+            status = UptimeCheckTaskStatus.START_FAILED.value
+            failure_messages = self._collect_failure_messages(state)
 
-    def _record_failure_logs(self, state: ExecutionState) -> None:
-        """记录失败节点的日志；同一次下发只记录一次（下发时会清空旧日志）。"""
+        current_round = UptimeCheckTaskDeployPolicy.objects.select_for_update().filter(
+            pk=record.pk, ensure_absent=False, last_workflow_id=record.last_workflow_id
+        )
+        # 事务、加锁重查和写入使用同一个连接
+        db_alias = current_round.db
+        with transaction.atomic(using=db_alias):
+            if current_round.using(db_alias).first() is None:
+                return None
+            updated = (
+                UptimeCheckTaskModel.objects.using(db_alias)
+                .filter(pk=self.task.pk, is_deleted=False, status__in=_REFRESHABLE_STATUSES)
+                .update(status=status)
+            )
+            if not updated:
+                return None
+            logs = UptimeCheckTaskCollectorLog.objects.using(db_alias)
+            if failure_messages and not logs.filter(task_id=self.task.pk, is_deleted=False).exists():
+                logs.bulk_create(
+                    [
+                        UptimeCheckTaskCollectorLog(task_id=self.task.pk, error_log=message)
+                        for message in failure_messages
+                    ]
+                )
+        return status
+
+    def _collect_failure_messages(self, state: ExecutionState) -> list[str]:
+        """查询失败节点的日志；同一次下发只记录一次（下发时会清空旧日志），已记录过就不再查询。"""
         if UptimeCheckTaskCollectorLog.objects.filter(task_id=self.task.pk, is_deleted=False).exists():
-            return
+            return []
 
         node_names = {node.bk_host_id: node.name for node in self.task.nodes.all() if node.bk_host_id}
         messages: list[str] = []
@@ -188,7 +257,4 @@ class UptimeCheckDeployPolicy:
                 logger.warning("uptime check task(%s) fetch failure logs failed: %s", self.task.pk, e)
                 lines = []
             messages.extend(f"{node}: {line}" for line in lines or ["deploy failed"])
-
-        UptimeCheckTaskCollectorLog.objects.bulk_create(
-            [UptimeCheckTaskCollectorLog(task_id=self.task.pk, error_log=message) for message in messages]
-        )
+        return messages

@@ -13,7 +13,10 @@ from bk_monitor_base.domains.uptime_check.models import (
     UptimeCheckTaskModel,
     UptimeCheckTaskSubscription,
 )
-from bk_monitor_base.domains.uptime_check.services.deploy_policy import UptimeCheckDeployPolicy
+from bk_monitor_base.domains.uptime_check.services.deploy_policy import (
+    UptimeCheckDeployPolicy,
+    created_policy_bindings,
+)
 from bk_monitor_base.infras.exception import BaseError as BKAPIError
 from bk_monitor_base.infras.third_party_api.nodeman.api import (
     batch_get_subscription_task_result,
@@ -94,15 +97,16 @@ def update_task_running_status(task_id: int) -> None:
     bk_biz_id = task.bk_biz_id
     bk_tenant_id = bk_biz_id_to_bk_tenant_id(bk_biz_id)
 
-    if UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id=task_id).exists():
-        # 节点管理 V3 部署策略：按最近一次执行汇总，反相（停止、删除）后不更新
-        status = UptimeCheckDeployPolicy(task=task, bk_tenant_id=bk_tenant_id).refresh_status()
-        if status:
-            task.status = status
-            task.save()
+    if created_policy_bindings().filter(uptimecheck_id=task_id).exists():
+        # 节点管理 V3 部署策略：按最近一次执行汇总，写入时确认仍是当前轮次；反相（停止、删除）后不更新
+        UptimeCheckDeployPolicy(task=task, bk_tenant_id=bk_tenant_id).refresh_status()
         return
 
     subscriptions = UptimeCheckTaskSubscription.objects.filter(uptimecheck_id=task_id)
+    if UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id=task_id).exists() and not subscriptions.exists():
+        # 首次 V3 下发在创建策略前失败、只留下空绑定又没有订阅：没有可汇总的结果，保留下发时记下的状态。
+        # 空绑定但已回退为订阅的任务按订阅刷新；没有绑定的订阅任务保持原有逻辑
+        return
     has_fail = False
 
     # 遍历所有订阅，获取全部的状态

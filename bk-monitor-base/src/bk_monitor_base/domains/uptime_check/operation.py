@@ -41,12 +41,11 @@ from bk_monitor_base.domains.uptime_check.models import (
     UptimeCheckGroupModel,
     UptimeCheckNodeModel,
     UptimeCheckTaskCollectorLog,
-    UptimeCheckTaskDeployPolicy,
     UptimeCheckTaskModel,
     UptimeCheckTaskSubscription,
 )
 from bk_monitor_base.domains.uptime_check.services.config_generator import ConfigGeneratorService
-from bk_monitor_base.domains.uptime_check.services.deploy_policy import UptimeCheckDeployPolicy
+from bk_monitor_base.domains.uptime_check.services.deploy_policy import UptimeCheckDeployPolicy, created_policy_bindings
 from bk_monitor_base.domains.uptime_check.services.task_manager import TaskManager
 from bk_monitor_base.infras.third_party_api.nodeman.api import batch_get_subscription_task_result
 
@@ -490,19 +489,18 @@ def refresh_task_status(
     if not task_ids:
         return {}
 
-    # 走节点管理 V3 部署策略的任务按最近一次执行汇总状态，其余任务继续按订阅刷新
-    policy_status_updates, subscription_task_ids = _build_deploy_policy_status_updates(
-        bk_tenant_id, bk_biz_id, task_ids
-    )
-    updates = _batch_update_task_status(policy_status_updates)
+    # 走节点管理 V3 部署策略的任务按最近一次执行汇总状态，写入时确认仍是当前轮次；其余任务继续按订阅刷新
+    updates, subscription_task_ids = _refresh_deploy_policy_task_status(bk_tenant_id, bk_biz_id, task_ids)
     updates.update(_refresh_subscription_task_status(bk_tenant_id, bk_biz_id, subscription_task_ids))
     return updates
 
 
-def _build_deploy_policy_status_updates(
+def _refresh_deploy_policy_task_status(
     bk_tenant_id: str, bk_biz_id: int, task_ids: list[int]
 ) -> tuple[dict[int, str], list[int]]:
-    """汇总走部署策略的任务状态
+    """刷新走部署策略的任务状态
+
+    状态由部署策略在写入时确认执行记录仍属于当前轮次后落库，不再经过批量写入。
 
     Args:
         bk_tenant_id: 租户ID
@@ -510,13 +508,12 @@ def _build_deploy_policy_status_updates(
         task_ids: 任务ID列表
 
     Returns:
-        (部署策略任务的状态更新映射, 仍按订阅刷新的任务ID列表)
+        (部署策略任务实际写入的状态映射, 仍按订阅刷新的任务ID列表)
     """
+    # 只有已创建策略的绑定算部署策略任务，与下发路由一致（空绑定的任务可能已回退为 V2 订阅）。
     # 部署策略属于创建时的租户，查询执行记录用绑定里保存的租户
     binding_tenants: dict[int, str] = dict(
-        UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id__in=task_ids).values_list(
-            "uptimecheck_id", "bk_tenant_id"
-        )
+        created_policy_bindings().filter(uptimecheck_id__in=task_ids).values_list("uptimecheck_id", "bk_tenant_id")
     )
     bound_task_ids = set(binding_tenants)
     if not bound_task_ids:

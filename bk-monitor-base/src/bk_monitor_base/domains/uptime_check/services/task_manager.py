@@ -387,6 +387,12 @@ class TaskManager:
         logger.info(f"开始部署拨测任务: task_id={self.task.pk}, protocol={self.task.protocol}")
 
         try:
+            by_policy = use_deploy_policy(self.task.pk)
+            if by_policy:
+                # 本轮下发的任何步骤之前先作废上一轮的执行记录：数据接入、回填主机 ID 失败或期间发生
+                # 轮询时，都不能用上一轮的结果确认本轮
+                self.deploy_policy.discard_last_execution()
+
             # 数据接入(获取或创建DataID)
             use_custom, data_id = self.data_access_service.get_or_create_data_id(
                 independent=self.task.indepentent_dataid
@@ -400,7 +406,7 @@ class TaskManager:
 
             UptimeCheckTaskCollectorLog.objects.filter(task_id=self.task.pk).update(is_deleted=True)
 
-            if use_deploy_policy(self.task.pk):
+            if by_policy:
                 # 节点管理 V3：声明部署策略并执行，结果由状态刷新按执行记录汇总
                 self._deploy_by_policy(data_id=data_id, use_custom_report=use_custom)
             else:

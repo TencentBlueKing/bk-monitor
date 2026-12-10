@@ -27,6 +27,7 @@ from bk_monitor_base.domains.uptime_check.operation import refresh_task_status
 from bk_monitor_base.domains.uptime_check.services.deploy_policy import use_deploy_policy
 from bk_monitor_base.domains.uptime_check.services.subscription import SubscriptionService
 from bk_monitor_base.domains.uptime_check.services.task_manager import DeployTaskError, TaskManager
+from bk_monitor_base.domains.uptime_check.tasks import update_task_running_status
 from bk_monitor_base.infras.constant import DEFAULT_TENANT_ID
 from bk_monitor_base.infras.nodeman_control import (
     DeployState,
@@ -71,6 +72,7 @@ def common_mocks() -> Iterator[None]:
             return_value=(False, DATA_ID),
         ),
         patch("bk_monitor_base.domains.uptime_check.operation.bk_biz_id_to_bk_tenant_id", return_value="default"),
+        patch("bk_monitor_base.domains.uptime_check.tasks.bk_biz_id_to_bk_tenant_id", return_value=DEFAULT_TENANT_ID),
     ):
         yield
 
@@ -295,7 +297,10 @@ def test_refresh_ignores_absent_policy(task, policies, v3_enabled):
 def test_refresh_keeps_subscription_tasks_on_v2(mock_batch_result: Mock, task, policies, v3_enabled):
     """同一批刷新里，存量订阅任务继续按订阅查询，部署策略任务不查订阅。"""
     v2_task = UptimeCheckTaskModel.objects.create(
-        bk_biz_id=2, name="V2 任务", protocol=UptimeCheckTaskModel.Protocol.HTTP, status="STARTING"
+        bk_biz_id=2,
+        name="V2 任务",
+        protocol=UptimeCheckTaskModel.Protocol.HTTP,
+        status=UptimeCheckTaskStatus.STARTING.value,
     )
     UptimeCheckTaskSubscription.objects.create(uptimecheck_id=v2_task.pk, subscription_id=9527, bk_biz_id=2)
     mock_batch_result.return_value = ([{"status": "SUCCESS"}], None)
@@ -305,3 +310,199 @@ def test_refresh_keeps_subscription_tasks_on_v2(mock_batch_result: Mock, task, p
 
     assert result == {task.pk: UptimeCheckTaskStatus.RUNNING.value, v2_task.pk: UptimeCheckTaskStatus.RUNNING.value}
     assert [call.kwargs["params"]["subscription_id"] for call in mock_batch_result.call_args_list] == [9527]
+
+
+@pytest.mark.parametrize("failing_call", ["save", "execute"])
+@pytest.mark.parametrize("stop_first", [True, False], ids=["restart_after_stop", "redeploy_while_running"])
+def test_refresh_ignores_previous_workflow_after_redeploy_fails(task, policies, v3_enabled, stop_first, failing_call):
+    """重新下发时保存声明或执行超时：上一次执行（停用的反相或旧配置的下发）不能确认本次启用成功。
+
+    保存超时也可能已在节点管理侧生效，所以开始声明前就作废上一次的执行记录。
+    """
+    TaskManager(task=task).deploy()
+    if stop_first:
+        TaskManager(task=_reload(task)).stop(operator="admin")
+    getattr(policies, failing_call).side_effect = TimeoutError(f"{failing_call} timeout")
+
+    with pytest.raises(TimeoutError):
+        if stop_first:
+            TaskManager(task=_reload(task)).start(operator="admin")
+        else:
+            TaskManager(task=_reload(task)).deploy()
+
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == ""
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+    policies.execution_state.reset_mock()
+    assert refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk]) == {}
+    update_task_running_status(task.pk)
+    policies.execution_state.assert_not_called()
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+
+def test_refresh_during_redeploy_keeps_starting(task, policies, v3_enabled):
+    """运行中的任务重新下发，保存声明期间发生轮询：不能用上一轮的成功结果把「启动中」刷成「运行中」，
+    否则只轮询「启动中」任务的定时任务不会再确认本次执行。"""
+    TaskManager(task=task).deploy()
+    refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+    assert _reload(task).status == UptimeCheckTaskStatus.RUNNING.value
+
+    polled: dict[str, Any] = {}
+
+    def save_while_polling(*args: Any) -> int:
+        polled["batch"] = refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+        update_task_running_status(task.pk)
+        polled["status"] = _reload(task).status
+        return 88
+
+    policies.save.side_effect = save_while_polling
+    policies.execution_state.reset_mock()
+    TaskManager(task=_reload(task)).deploy()
+
+    assert polled == {"batch": {}, "status": UptimeCheckTaskStatus.STARTING.value}
+    policies.execution_state.assert_not_called()
+    assert _reload(task).status == UptimeCheckTaskStatus.STARTING.value
+
+
+def test_refresh_discards_result_when_new_round_starts_during_query(task, policies, v3_enabled):
+    """轮询读到上一轮的工作流后、查询执行状态期间开始了新一轮声明：不采信这次查询结果。"""
+    TaskManager(task=task).deploy()
+
+    def new_round_during_query(*args: Any) -> ExecutionState:
+        UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id=task.pk).update(last_workflow_id="")
+        return ExecutionState(DeployState.SUCCESS)
+
+    policies.execution_state.side_effect = new_round_during_query
+
+    assert refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk]) == {}
+    update_task_running_status(task.pk)
+    assert _reload(task).status == UptimeCheckTaskStatus.STARTING.value
+
+
+def test_refresh_ignores_previous_workflow_when_data_access_fails(task, policies, v3_enabled):
+    """运行中的任务重新下发、数据接入就失败了：上一轮的成功结果不能把「启动失败」刷回「运行中」。"""
+    TaskManager(task=task).deploy()
+    refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+    assert _reload(task).status == UptimeCheckTaskStatus.RUNNING.value
+
+    with patch(
+        "bk_monitor_base.domains.uptime_check.services.data_access.DataAccessService.get_or_create_data_id",
+        side_effect=RuntimeError("data access failed"),
+    ):
+        with pytest.raises(RuntimeError):
+            TaskManager(task=_reload(task)).deploy()
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+    policies.execution_state.reset_mock()
+    assert refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk]) == {}
+    update_task_running_status(task.pk)
+    policies.execution_state.assert_not_called()
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+
+def test_refresh_while_backfilling_host_ids_keeps_starting(task, policies, v3_enabled):
+    """重新下发时回填拨测节点的主机 ID 期间发生轮询：不能用上一轮的结果把本轮提前刷成「运行中」。"""
+    TaskManager(task=task).deploy()
+    refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+    UptimeCheckNodeModel.objects.filter(bk_host_id=202).update(bk_host_id=None)
+    polled: dict[str, Any] = {}
+
+    def backfill_while_polling() -> int:
+        polled["batch"] = refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+        update_task_running_status(task.pk)
+        polled["status"] = _reload(task).status
+        return 202
+
+    policies.execution_state.reset_mock()
+    with patch.object(UptimeCheckNodeModel, "set_host_id", side_effect=backfill_while_polling):
+        TaskManager(task=_reload(task)).deploy()
+
+    assert polled == {"batch": {}, "status": UptimeCheckTaskStatus.STARTING.value}
+    policies.execution_state.assert_not_called()
+    assert _reload(task).status == UptimeCheckTaskStatus.STARTING.value
+
+
+@pytest.mark.parametrize("entry", ["batch", "single"])
+def test_refresh_discards_failure_when_new_round_finishes_during_log_query(task, policies, v3_enabled, entry):
+    """查询失败日志期间完成了一次新下发：旧一轮的失败日志和「启动失败」都不能写到新一轮上。"""
+    TaskManager(task=task).deploy()
+    policies.execution_state.return_value = ExecutionState(
+        DeployState.FAILED, [HostDeployState(101, DeployState.FAILED, "inst-101")]
+    )
+
+    def redeploy_during_log_query(*args: Any) -> list[str]:
+        TaskManager(task=_reload(task)).deploy()
+        return ["[渲染配置] 模板渲染失败"]
+
+    policies.failure_logs.side_effect = redeploy_during_log_query
+
+    if entry == "batch":
+        assert refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk]) == {}
+    else:
+        update_task_running_status(task.pk)
+
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).last_workflow_id == "wf-2"
+    assert not UptimeCheckTaskCollectorLog.objects.filter(task_id=task.pk, is_deleted=False).exists()
+    assert _reload(task).status == UptimeCheckTaskStatus.STARTING.value
+
+
+@patch("bk_monitor_base.domains.uptime_check.tasks.check_single_task_status")
+def test_single_refresh_without_subscription_unchanged_for_v2_tasks(mock_check_single: Mock, task):
+    """没有部署策略绑定的 V2 任务，单任务刷新保持原有行为（这里只锁定现状，不在本次改动）。"""
+    UptimeCheckTaskModel.objects.filter(pk=task.pk).update(status=UptimeCheckTaskStatus.STARTING.value)
+
+    update_task_running_status(task.pk)
+
+    mock_check_single.assert_not_called()
+    assert _reload(task).status == UptimeCheckTaskStatus.RUNNING.value
+
+
+def test_single_refresh_keeps_failed_task_without_policy_or_subscription(task, policies, v3_enabled):
+    """首次 V3 下发在拿到策略 ID 前失败、也没有 V2 订阅：单任务刷新不能把没有结果当成成功。"""
+    policies.save.side_effect = TimeoutError("save timeout")
+    with pytest.raises(TimeoutError):
+        TaskManager(task=task).deploy()
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+    update_task_running_status(task.pk)
+    assert refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk]) == {}
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+
+@patch("bk_monitor_base.domains.uptime_check.tasks.check_single_task_status")
+@patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+@patch("bk_monitor_base.domains.uptime_check.services.task_manager.switch_subscription")
+@patch("bk_monitor_base.domains.uptime_check.services.task_manager.create_subscription")
+def test_refresh_falls_back_to_v2_after_policy_never_created(
+    mock_create_subscription: Mock,
+    mock_switch_subscription: Mock,
+    mock_batch_result: Mock,
+    mock_check_single: Mock,
+    task,
+    policies,
+):
+    """首次 V3 下发在拿到策略 ID 前失败只留下空绑定；关闭开关后按 V2 建了订阅，状态刷新要按订阅走。"""
+    policies.save.side_effect = TimeoutError("save timeout")
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=True), pytest.raises(TimeoutError):
+        TaskManager(task=task).deploy()
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).deploy_policy_id is None
+
+    mock_create_subscription.side_effect = [{"subscription_id": 9527}, {"subscription_id": 9528}]
+    with patch(f"{MODULE}.nodeman_v3_enabled", return_value=False):
+        TaskManager(task=_reload(task)).deploy()
+    assert _reload(task).status == UptimeCheckTaskStatus.STARTING.value
+
+    mock_batch_result.return_value = ([{"status": "SUCCESS"}], None)
+    result = refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+    assert result == {task.pk: UptimeCheckTaskStatus.RUNNING.value}
+    assert sorted(call.kwargs["params"]["subscription_id"] for call in mock_batch_result.call_args_list) == [
+        9527,
+        9528,
+    ]
+
+    UptimeCheckTaskModel.objects.filter(pk=task.pk).update(status=UptimeCheckTaskStatus.STARTING.value)
+    mock_check_single.return_value = (UptimeCheckTaskStatus.RUNNING.value, [], 0)
+    update_task_running_status(task.pk)
+    assert sorted(call.kwargs["subscription_id"] for call in mock_check_single.call_args_list) == [9527, 9528]
+    assert _reload(task).status == UptimeCheckTaskStatus.RUNNING.value
+    policies.execution_state.assert_not_called()
