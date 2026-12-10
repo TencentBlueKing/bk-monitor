@@ -951,17 +951,20 @@ class AuthenticationMiddleware(MiddlewareMixin):
         return
 
     def process_view(self, request, view, *args, **kwargs):
-        from kernel_api.mcp_read_routes import MCP_READ_PREFIX, is_application_read_route
+        from kernel_api.mcp_read_routes import MCP_READ_PREFIX, is_application_read_route, is_user_gateway_route
 
         # Django resolves path_info after stripping SCRIPT_NAME on mounted deployments.
         backend_path = getattr(request, "path_info", request.path)
         is_application = is_application_read_route(request.method, backend_path)
         is_mcp_read = backend_path.startswith(MCP_READ_PREFIX)
+        is_user_gateway = is_user_gateway_route(backend_path)
         if is_application and not self.use_apigw_auth(request):
             return HttpResponseForbidden("Application read APIs require an authenticated gateway application")
+        if is_user_gateway and not self.use_apigw_auth(request):
+            return HttpResponseForbidden("User gateway APIs require an authenticated gateway user")
 
         # 登录豁免
-        if not is_application and not is_mcp_read and getattr(view, "login_exempt", False):
+        if not is_application and not is_mcp_read and not is_user_gateway and getattr(view, "login_exempt", False):
             return None
 
         if self.use_apigw_auth(request):
@@ -972,7 +975,10 @@ class AuthenticationMiddleware(MiddlewareMixin):
                     log_mcp_event("gateway_auth_denied", request, level=logging.WARNING, reason="invalid_jwt")
                 return HttpResponseForbidden(error_message)
 
-            if not is_application and ("app_code" not in request.jwt.app or "username" not in request.jwt.user):
+            if is_user_gateway:
+                if "username" not in request.jwt.user:
+                    return HttpResponseForbidden("Gateway user claims are incomplete")
+            elif not is_application and ("app_code" not in request.jwt.app or "username" not in request.jwt.user):
                 return HttpResponseForbidden("Gateway identity claims are incomplete")
             app_code = request.jwt.app.get("app_code")
             username = request.jwt.user.get("username")
@@ -995,6 +1001,24 @@ class AuthenticationMiddleware(MiddlewareMixin):
             app_code = request.META.get("HTTP_BK_APP_CODE")
             username = request.META.get("HTTP_BK_USERNAME")
             bk_tenant_id = DEFAULT_TENANT_ID
+
+        if is_user_gateway:
+            jwt_client = getattr(request, "jwt", None)
+            if not (getattr(jwt_client, "is_valid", False) and jwt_client.user.get("verified") is True and username):
+                return HttpResponseForbidden("User gateway APIs require a verified gateway user")
+            request.user = auth.authenticate(username=username, bk_tenant_id=bk_tenant_id)
+            user = request.user
+            if not user or not getattr(user, "is_authenticated", False):
+                return HttpResponseForbidden("Failed to authenticate gateway user")
+            if settings.ENABLE_MULTI_TENANT_MODE and user.tenant_id != bk_tenant_id:
+                logger.error(f"user({user.username}) tenant_id is {user.tenant_id} not match {bk_tenant_id}")
+                return HttpResponseForbidden(
+                    f"user({user.username}) tenant_id is {user.tenant_id} not match {bk_tenant_id}"
+                )
+            # 网关已验证个人用户身份（含个人 access_token 透传的 Bearer Header），
+            # 禁止落入 ApiAuthToken 或应用态放行，交由用户态 Resource 执行业务 IAM 校验。
+            request.skip_check = False
+            return None
 
         # Resolve standalone read-only tools independently of transport markers/app identity.
         # Registry/configuration errors fail closed instead of silently using the ordinary API path.
