@@ -15,6 +15,7 @@ from constants.aiops import SDKDetectStatus
 KPI_STRICT_PLAN_ID = 5
 KPI_STRICT_LEGACY_ROUTE_KEY = "kpi_strict_legacy_route"
 BKFARA_RESOURCE = "bkfara_resource"
+# 已持久化的逻辑路由标记，不能随环境部署名变化。
 KPI_BKM = "kpi-bkm"
 
 
@@ -25,7 +26,7 @@ def is_strict_kpi(type_: str, config: dict) -> bool:
 
 
 def kpi_resource_control(config: dict) -> dict:
-    # 部署名只允许后端支持的固定值，不接受任意主机或 URL。
+    # 策略只能选择已知路由，不能指定上游地址。
     return {BKFARA_RESOURCE: KPI_BKM} if config.get(BKFARA_RESOURCE) == KPI_BKM else {}
 
 

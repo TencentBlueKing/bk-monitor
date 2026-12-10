@@ -520,6 +520,7 @@ def test_grey_disabled_keeps_sdk_urls_with_deployment_marker(settings, monkeypat
 
 
 @pytest.mark.parametrize("gateway", [False, True])
+@pytest.mark.parametrize("configured_resource", ["kpi-bkm", "synthetic-strict"])
 @pytest.mark.parametrize(
     "plan,model,route,upstream,expected_model",
     [
@@ -531,7 +532,7 @@ def test_grey_disabled_keeps_sdk_urls_with_deployment_marker(settings, monkeypat
     ],
 )
 def test_kpi_request_target_model_and_tenant(
-    monkeypatch, settings, gateway, plan, model, route, upstream, expected_model
+    monkeypatch, settings, gateway, configured_resource, plan, model, route, upstream, expected_model
 ):
     from alarm_backends.core.control.mixins.detect import algorithm_extra_config
     from alarm_backends.service.detect.strategy.intelligent_detect import IntelligentDetect
@@ -542,6 +543,9 @@ def test_kpi_request_target_model_and_tenant(
     settings.BKFARA_AIOPS_SERVICE_USE_APIGW = gateway
     settings.BKFARA_AIOPS_SERVICE_APIGW_HOST = "https://gateway.invalid"
     settings.BKFARA_AIOPS_SERVICE_HOST_PREFIX = "synthetic"
+    settings.BKFARA_AIOPS_STRICT_KPI_RESOURCE = configured_resource
+    if upstream == "kpi-bkm":
+        upstream = configured_resource
     config = {"plan_id": plan, "args": {}, "service_name": model, "grey_to_bkfara": True}
     algorithm = {"type": "IntelligentDetect", "config": config}
     strategy = SimpleNamespace(id=1, name="synthetic", bk_biz_id=1, bk_tenant_id="tenant-a" if gateway else "tenant-b")

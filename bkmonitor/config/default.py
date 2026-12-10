@@ -2191,6 +2191,8 @@ AIOPS_KPI_PREDICTION_LOG_STRATEGY_IDS = {
 BKFARA_AIOPS_SERVICE_USE_APIGW = bool(str(os.getenv("BKFARA_AIOPS_SERVICE_USE_APIGW", False)).lower() == "true")
 BKFARA_AIOPS_SERVICE_APIGW_HOST = os.getenv("BKFARA_AIOPS_SERVICE_APIGW_HOST", "")
 BKFARA_AIOPS_SERVICE_HOST_PREFIX = os.getenv("BKFARA_AIOPS_SERVICE_HOST_PREFIX", "")
+# 严格 KPI 的部署资源名（网关路径段 / 直连 Service 后缀），不改变算法模型名。
+BKFARA_AIOPS_STRICT_KPI_RESOURCE = os.getenv("BKFARA_AIOPS_STRICT_KPI_RESOURCE", "").strip() or "kpi-bkm"
 
 # 在同步bkbase集群信息时，是否进行更新
 SYNC_BKBASE_CLUSTER_INFO_UPDATE = os.getenv("SYNC_BKBASE_CLUSTER_INFO_UPDATE", "false").lower() == "true"
