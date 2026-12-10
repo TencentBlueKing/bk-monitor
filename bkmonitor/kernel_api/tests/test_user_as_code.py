@@ -1002,3 +1002,319 @@ def test_p2_audit_distinguishes_iam_permission_denied_error_from_dependency_fail
 
     assert f'"decision": "{expected_decision}"' in caplog.text
     assert f'"error_type": "{type(exc).__name__}"' in caplog.text
+
+
+def test_p1_assign_rule_cleanup_and_export_preserve_and_hide_cross_biz_rows(authenticated, mocker):
+    """分派子规则在导出与全量清理时均必须限定 bk_biz_id：异业务存量行不得进入导出，也不得在清理中被误删。"""
+    group_biz2 = SimpleNamespace(
+        id=10, bk_biz_id=2, name="biz2-group", priority=1, app="as_code", path="old.yaml", source=""
+    )
+    rule_biz2 = SimpleNamespace(id=101, assign_group_id=10, bk_biz_id=2, metric="biz2_metric")
+    rule_biz3_dirty = SimpleNamespace(id=102, assign_group_id=10, bk_biz_id=3, metric="biz3_secret_metric")
+
+    groups_store = [group_biz2]
+    rules_store = [rule_biz2, rule_biz3_dirty]
+
+    class StoreQS:
+        def __init__(self, store, items=None):
+            self._store = store
+            self._items = list(store if items is None else items)
+
+        def filter(self, **kwargs):
+            matched = []
+            for item in self._items:
+                ok = True
+                for key, val in kwargs.items():
+                    if key.endswith("__in"):
+                        ok = ok and getattr(item, key[:-4], None) in val
+                    else:
+                        ok = ok and getattr(item, key, None) == val
+                if ok:
+                    matched.append(item)
+            return StoreQS(self._store, matched)
+
+        def exclude(self, **kwargs):
+            matched = []
+            for item in self._items:
+                excluded = True
+                for key, val in kwargs.items():
+                    if key.endswith("__in"):
+                        excluded = excluded and getattr(item, key[:-4], None) in val
+                    else:
+                        excluded = excluded and getattr(item, key, None) == val
+                if not excluded:
+                    matched.append(item)
+            return StoreQS(self._store, matched)
+
+        def only(self, *args):
+            return self
+
+        def values_list(self, field, flat=False):
+            return [getattr(item, field) for item in self._items]
+
+        def delete(self):
+            to_remove = set(id(item) for item in self._items)
+            self._store[:] = [item for item in self._store if id(item) not in to_remove]
+            return (len(to_remove), {})
+
+        def update(self, **kwargs):
+            return len(self._items)
+
+        def __iter__(self):
+            return iter(self._items)
+
+    mocker.patch.object(as_code_resources.AlertAssignGroup, "objects", StoreQS(groups_store))
+    mocker.patch.object(as_code_resources.AlertAssignRule, "objects", StoreQS(rules_store))
+    mocker.patch.object(
+        as_code_resources.UserGroup,
+        "objects",
+        StoreQS([SimpleNamespace(id=1, pk=1, bk_biz_id=2, name="ops", path="")]),
+    )
+    mocker.patch.object(as_code_resources.ActionConfig, "objects", StoreQS([]))
+
+    def fake_assign_rule_slz(instance, many=False):
+        return SimpleNamespace(
+            data=[
+                {
+                    "id": item.id,
+                    "assign_group_id": item.assign_group_id,
+                    "bk_biz_id": item.bk_biz_id,
+                    "user_groups": [1],
+                    "is_enabled": True,
+                    "conditions": [
+                        {"field": item.metric, "method": "eq", "value": ["1"], "condition": "and"},
+                    ],
+                    "actions": [{"action_type": "notice", "is_enabled": True, "upgrade_config": {}}],
+                }
+                for item in instance
+            ]
+        )
+
+    mocker.patch.object(as_code_resources, "AssignRuleSlz", side_effect=fake_assign_rule_slz)
+
+    exported = user_as_code.UserExportConfigResource().request(
+        bk_biz_id=2,
+        rule_ids=[],
+        action_ids=[],
+        notice_group_ids=[],
+        recording_rule_ids=[],
+        dashboard_uids=[],
+        assign_group_ids=[10],
+    )
+    exported_yaml = exported["assign_group"]["old.yaml"]
+    assert "biz2_metric" in exported_yaml
+    assert "biz3_secret_metric" not in exported_yaml
+
+    # 全量导入清理旧分派组时，只能删除本业务子规则，异业务存量行必须保留
+    mocker.patch.object(as_code_parse.AlertAssignGroup, "objects", StoreQS(groups_store))
+    mocker.patch.object(as_code_parse.AlertAssignRule, "objects", StoreQS(rules_store))
+    mocker.patch.object(as_code_parse.StrategyModel, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.UserGroup, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.ActionConfig, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.DutyRule, "objects", StoreQS([]))
+    mocker.patch.object(
+        as_code_parse.ActionPlugin,
+        "objects",
+        SimpleNamespace(all=lambda: [], get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist)),
+    )
+    mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
+    mocker.patch.object(as_code_parse, "convert_duty_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_notices", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_actions", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_assign_groups", return_value=[])
+    mocker.patch.object(as_code_parse, "get_user_group_strategies", return_value={})
+    mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_strategy_dict", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    result = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={"rule/keep.yaml": "name: keep"},
+        incremental=False,
+    )
+    assert result["result"] is True
+    assert groups_store == []
+    assert [rule.id for rule in rules_store] == [102]
+    assert rules_store[0].bk_biz_id == 3
+
+
+def test_p1_action_snippets_matches_full_directory_segment_without_dropping_prefixed_action(authenticated, mocker):
+    """snippets 必须按完整目录段匹配：action/snippets_notify.yaml 属于普通套餐且全量同步不被误删，action/snippets/base.yaml 归入片段。"""
+    existing_action = SimpleNamespace(
+        id=201,
+        bk_biz_id=2,
+        name="notify",
+        plugin_id="1",
+        app="as_code",
+        path="snippets_notify.yaml",
+        hash="h1",
+        snippet="",
+    )
+    actions_store = [existing_action]
+
+    class StoreQS:
+        def __init__(self, store, items=None):
+            self._store = store
+            self._items = list(store if items is None else items)
+
+        def filter(self, **kwargs):
+            matched = []
+            for item in self._items:
+                ok = True
+                for key, val in kwargs.items():
+                    if key.endswith("__in"):
+                        ok = ok and getattr(item, key[:-4], None) in val
+                    else:
+                        ok = ok and getattr(item, key, None) == val
+                if ok:
+                    matched.append(item)
+            return StoreQS(self._store, matched)
+
+        def exclude(self, **kwargs):
+            matched = []
+            for item in self._items:
+                excluded = True
+                for key, val in kwargs.items():
+                    if key.endswith("__in"):
+                        excluded = excluded and getattr(item, key[:-4], None) in val
+                    else:
+                        excluded = excluded and getattr(item, key, None) == val
+                if not excluded:
+                    matched.append(item)
+            return StoreQS(self._store, matched)
+
+        def only(self, *args):
+            return self
+
+        def values_list(self, field, flat=False):
+            return [getattr(item, field) for item in self._items]
+
+        def delete(self):
+            to_remove = set(id(item) for item in self._items)
+            self._store[:] = [item for item in self._store if id(item) not in to_remove]
+            return (len(to_remove), {})
+
+        def update(self, **kwargs):
+            for item in self._items:
+                for key, val in kwargs.items():
+                    setattr(item, key, val)
+            return len(self._items)
+
+        def __iter__(self):
+            return iter(self._items)
+
+    captured_actions = {}
+    captured_assigns = {}
+
+    def spy_convert_actions(**kwargs):
+        captured_actions["configs"] = kwargs["configs"]
+        captured_actions["snippets"] = kwargs["snippets"]
+        # 模拟 hash 未变化跳过重建（全量清理阶段靠 action_configs.keys() 保护旧套餐不被删）
+        return []
+
+    def spy_convert_assigns(**kwargs):
+        captured_assigns["configs"] = kwargs["configs"]
+        captured_assigns["snippets"] = kwargs["snippets"]
+        return []
+
+    mocker.patch.object(as_code_parse, "convert_duty_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_notices", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_actions", side_effect=spy_convert_actions)
+    mocker.patch.object(as_code_parse, "convert_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_assign_groups", side_effect=spy_convert_assigns)
+    mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
+    mocker.patch.object(as_code_parse.StrategyModel, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.AlertAssignGroup, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.AlertAssignRule, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.UserGroup, "objects", StoreQS([]))
+    mocker.patch.object(as_code_parse.ActionConfig, "objects", StoreQS(actions_store))
+    mocker.patch.object(as_code_parse.DutyRule, "objects", StoreQS([]))
+    mocker.patch.object(
+        as_code_parse.ActionPlugin,
+        "objects",
+        SimpleNamespace(all=lambda: [], get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist)),
+    )
+    mocker.patch.object(as_code_parse, "get_user_group_strategies", return_value={})
+    mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_strategy_dict", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    result = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={
+            "action/snippets_notify.yaml": "name: notify",
+            "action/snippets/base.yaml": "timeout: 60",
+            "assign_group/snippets_group.yaml": "name: grp",
+            "assign_group/snippets/common.yaml": "priority: 1",
+        },
+        incremental=False,
+    )
+
+    assert result["result"] is True
+    assert list(captured_actions["configs"].keys()) == ["snippets_notify.yaml"]
+    assert list(captured_actions["snippets"].keys()) == ["base.yaml"]
+    assert list(captured_assigns["configs"].keys()) == ["snippets_group.yaml"]
+    assert list(captured_assigns["snippets"].keys()) == ["common.yaml"]
+    assert len(actions_store) == 1
+    assert existing_action.app == "as_code"
+    assert existing_action.path == "snippets_notify.yaml"
+
+
+@pytest.mark.parametrize(
+    "folders_res,datasources_res,expected_msg",
+    [
+        (
+            {"result": False, "data": None, "message": "grafana folder api 502"},
+            {"result": True, "data": []},
+            "grafana folder api 502",
+        ),
+        (
+            {"result": True, "data": []},
+            {"result": False, "data": None, "message": "grafana datasource api 503"},
+            "grafana datasource api 503",
+        ),
+    ],
+)
+def test_p2_grafana_preflight_query_failure_returns_file_errors_instead_of_type_error(
+    authenticated, mocker, folders_res, datasources_res, expected_msg
+):
+    """Grafana 前置目录/数据源查询返回 result=False, data=None 时，必须返回按文件定位的 errors 而非抛出 TypeError。"""
+    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse.api.grafana, "search_folder_or_dashboard", return_value=folders_res)
+    mocker.patch.object(as_code_parse.api.grafana, "get_all_data_source", return_value=datasources_res)
+    mocker.patch.object(as_code_parse, "convert_duty_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_notices", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_actions", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_rules", return_value=[])
+    mocker.patch.object(as_code_parse, "convert_assign_groups", return_value=[])
+    mocker.patch.object(
+        as_code_parse.DutyRule, "objects", Mock(filter=Mock(return_value=Mock(only=Mock(return_value=[]))))
+    )
+    mocker.patch.object(
+        as_code_parse.UserGroup, "objects", Mock(filter=Mock(return_value=Mock(only=Mock(return_value=[]))))
+    )
+    mocker.patch.object(
+        as_code_parse.ActionPlugin, "objects", Mock(get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist))
+    )
+    mocker.patch.object(
+        as_code_parse.ActionConfig, "objects", Mock(filter=Mock(return_value=Mock(only=Mock(return_value=[]))))
+    )
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    result = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={
+            "grafana/a.json": json.dumps({"title": "A"}),
+            "grafana/dir/b.json": json.dumps({"title": "B"}),
+        },
+        incremental=True,
+    )
+
+    assert result["result"] is False
+    assert result["errors"] == {
+        "grafana/a.json": expected_msg,
+        "grafana/dir/b.json": expected_msg,
+    }

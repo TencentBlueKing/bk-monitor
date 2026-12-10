@@ -356,11 +356,46 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
     同步Grafana仪表盘配置，返回按完整文件路径聚合的导入错误。
     """
     errors: dict[str, str] = {}
-    org_id = get_or_create_org(bk_biz_id)["id"]
-    folders = api.grafana.search_folder_or_dashboard(type="dash-folder", org_id=org_id)["data"]
+    affected_paths = [f"grafana/{orig_path}" for orig_path in dashboards.keys()]
+
+    def fail_all(message: str) -> dict[str, str]:
+        if not affected_paths:
+            return {"grafana": message}
+        return dict.fromkeys(affected_paths, message)
+
+    org = get_or_create_org(bk_biz_id)
+    if not isinstance(org, dict) or not org.get("id"):
+        return fail_all("get or create grafana org failed")
+    org_id = org["id"]
+
+    folders_result = api.grafana.search_folder_or_dashboard(type="dash-folder", org_id=org_id)
+    if (
+        not isinstance(folders_result, dict)
+        or folders_result.get("result") is False
+        or not isinstance(folders_result.get("data"), list)
+    ):
+        message = (
+            (folders_result.get("message") or "search grafana folders failed")
+            if isinstance(folders_result, dict)
+            else str(folders_result)
+        )
+        return fail_all(str(message))
+    folders = folders_result["data"]
     folder_names_to_ids = {folder["title"].replace("/", "-"): folder["id"] for folder in folders}
 
-    datasources: list = api.grafana.get_all_data_source(org_id=org_id)["data"]
+    datasources_result = api.grafana.get_all_data_source(org_id=org_id)
+    if (
+        not isinstance(datasources_result, dict)
+        or datasources_result.get("result") is False
+        or not isinstance(datasources_result.get("data"), list)
+    ):
+        message = (
+            (datasources_result.get("message") or "list grafana datasources failed")
+            if isinstance(datasources_result, dict)
+            else str(datasources_result)
+        )
+        return fail_all(str(message))
+    datasources: list = datasources_result["data"]
 
     # 获取数据源信息
     datasource_types = {}
@@ -658,16 +693,16 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
             notice_snippets[path[len("notice/snippets/") :]] = config
         elif path.startswith("notice/"):
             notice_configs[path[len("notice/") :]] = config
-        elif path.startswith("action/snippets"):
-            action_snippets[path[len("action/snippets") :]] = config
+        elif path.startswith("action/snippets/"):
+            action_snippets[path[len("action/snippets/") :]] = config
         elif path.startswith("action/"):
             action_configs[path[len("action/") :]] = config
         elif path.startswith("grafana/"):
             dashboards[path[len("grafana/") :]] = config
+        elif path.startswith("assign_group/snippets/"):
+            assign_snippets[path[len("assign_group/snippets/") :]] = config
         elif path.startswith("assign_group/"):
             assign_configs[path[len("assign_group/") :]] = config
-        elif path.startswith("assign_group/snippets"):
-            assign_snippets[path[len("assign_group/snippets") :]] = config
         elif path.startswith("recording_rule/"):
             recording_rule_configs[path[len("recording_rule/") :]] = config
 
@@ -823,8 +858,8 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
             .values_list("id", flat=True)
         )
         if old_rule_group_ids:
-            AlertAssignGroup.objects.filter(id__in=old_rule_group_ids).delete()
-            AlertAssignRule.objects.filter(assign_group_id__in=old_rule_group_ids).delete()
+            AlertAssignGroup.objects.filter(bk_biz_id=bk_biz_id, id__in=old_rule_group_ids).delete()
+            AlertAssignRule.objects.filter(bk_biz_id=bk_biz_id, assign_group_id__in=old_rule_group_ids).delete()
 
         # 删除多余的通知组和套餐
         all_user_group_ids = UserGroup.objects.filter(bk_biz_id=bk_biz_id, app=app).values_list("id", flat=True)
