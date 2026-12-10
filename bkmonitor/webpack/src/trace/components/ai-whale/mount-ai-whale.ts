@@ -53,27 +53,6 @@ export function mountAiWhale(el: HTMLElement, options: AiWhaleMountOptions): AiW
   app.use(directives);
   app.config.globalProperties.$api = Api;
   app.config.globalProperties.$Message = Message;
-  // 临时诊断：打印小鲸内部最初的异常和组件链路，定位后移除
-  const nameOf = (options: { __name?: string; name?: string }) => options.name || options.__name || '匿名组件';
-  const findUnmounted = (vnode: any, trail: string[], found: string[]) => {
-    if (!vnode || typeof vnode !== 'object') return found;
-    if (vnode.component) {
-      const next = [...trail, nameOf(vnode.component.type)];
-      if (!vnode.component.update) found.push(next.join(' > '));
-      findUnmounted(vnode.component.subTree, next, found);
-    } else if (Array.isArray(vnode.children)) {
-      for (const child of vnode.children) findUnmounted(child, trail, found);
-    }
-    return found;
-  };
-  app.config.errorHandler = (error, vm, info) => {
-    const path: string[] = [];
-    for (let current = vm; current; current = current.$parent) path.unshift(nameOf(current.$options));
-    console.error(`[ai-whale] ${info} @ ${path.join(' > ')}`, error);
-    if (String(error).includes('instance.update')) {
-      console.error(`[ai-whale] 未挂载完成: ${findUnmounted((el as any)._vnode, [], []).join(' | ')}`);
-    }
-  };
   const whale = app.mount(el) as unknown as AiWhaleExposed;
   setActivePinia(pagePinia);
 

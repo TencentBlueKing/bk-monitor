@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent, shallowRef } from 'vue';
+import { type PropType, defineComponent, onMounted, shallowRef, watch } from 'vue';
 
 import { CHAT_Z_INDEX, DeleteIcon, EditIcon } from '@blueking/chat-x';
 import { Exception, Input, OverflowTitle, PopConfirm } from 'bkui-vue';
@@ -110,7 +110,15 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
+    const panel = shallowRef<HTMLElement>();
     const searchKey = shallowRef('');
+    // 历史按用户分页，过滤其他业务后可能不足一屏，此时无法通过滚动加载下一页。
+    const fillPanel = () => {
+      const el = panel.value;
+      if (el?.clientHeight && el.scrollHeight <= el.clientHeight && props.hasMore && !props.loadingMore) emit('loadMore');
+    };
+    onMounted(fillPanel);
+    watch([() => props.sessions, () => props.hasMore], fillPanel, { flush: 'post' });
     const editingCode = shallowRef('');
     const editingName = shallowRef('');
 
@@ -156,6 +164,7 @@ export default defineComponent({
       editingName,
       handleScroll,
       handleSelect,
+      panel,
       searchKey,
       startEdit,
       t,
@@ -240,6 +249,7 @@ export default defineComponent({
 
     return (
       <div
+        ref='panel'
         class='ai-whale-history'
         data-no-drag
         onScroll={this.handleScroll}

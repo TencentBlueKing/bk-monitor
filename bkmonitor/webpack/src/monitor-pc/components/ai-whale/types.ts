@@ -79,6 +79,8 @@ export interface AiWhaleHandle {
   registerSidebar: (target: AiWhaleSidebarTarget) => AiWhaleSidebarHandle;
   sendMessage: (content: string) => void;
   sendShortcut: (shortcut: AIBluekingShortcut) => void;
+  /** 宿主立即返回当前开关，并通知已挂载的子应用后续变更 */
+  subscribeEntryEnabled?: (listener: (enabled: boolean) => void) => () => void;
   toggle: () => void;
 }
 
@@ -86,7 +88,7 @@ export interface AiWhaleHandle {
 export interface AiWhaleInstance extends AiWhaleHandle {
   /** 切换业务后清空会话 */
   reset: () => void;
-  /** 宿主是否展示小鲸入口：控制划词弹窗，关闭时一并收起浮窗，不影响内嵌的 AI 诊断 */
+  /** 宿主是否启用小鲸入口及告警诊断 */
   setEntryEnabled: (enabled: boolean) => void;
   unmount: () => void;
 }

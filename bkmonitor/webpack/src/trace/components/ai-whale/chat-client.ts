@@ -30,7 +30,8 @@ export type AiWhaleChatHelper = ReturnType<typeof useChatHelper>;
 
 export interface AiWhaleRequestContext {
   /** 当前请求归属的业务 ID */
-  getBizId: () => number | string;
+  getBizId: () => number | null;
+  isActive?: () => boolean;
   /** 当前页面路由名，后端用它区分提问来源 */
   getRouteName?: () => string;
 }
@@ -53,7 +54,16 @@ const HEX = 'abcdef0123456789';
 const isRecord = (value: unknown): value is Payload =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-export const createSessionCode = () => `monitor-${random(32, HEX)}`;
+/** 监控的非 CMDB 空间使用负数 ID；0、-1 不代表可用于小鲸的具体业务。 */
+export const normalizeBizId = (value: unknown): number | null => {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^-?[0-9]+$/.test(value.trim()))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id !== 0 && id !== -1 ? id : null;
+};
+
+// 历史列表按用户返回。新会话在编号中保留所属业务，供重新打开时识别。
+export const createSessionCode = (bizId: number) => `monitor-${bizId}-${random(32, HEX)}`;
+export const getSessionBizId = (code: string) => normalizeBizId(/^monitor-(-?\d+)-[a-f0-9]{32}$/.exec(code)?.[1]);
 
 export const getAiWhaleUrlPrefix = () => {
   const runtime = window as RuntimeWindow;
@@ -118,6 +128,8 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
   const pendingMessageIds = new Map<string, string>();
 
   const handleRequest = (config: IRequestConfig): IRequestConfig => {
+    const bizId = normalizeBizId(context.getBizId());
+    if (bizId === null || context.isActive?.() === false) throw new Error('Invalid AI chat request context');
     const url = config.url || '';
     const method = (config.method || 'GET').toUpperCase();
     const runtime = window as RuntimeWindow;
@@ -147,7 +159,7 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
         pendingMessageIds.delete(data.session_code);
       }
     }
-    return { ...config, data, headers, params: { ...config.params, bk_biz_id: context.getBizId() } };
+    return { ...config, data, headers, params: { ...config.params, bk_biz_id: bizId } };
   };
 
   const handleResponse = (response: IResponse): IResponse => {

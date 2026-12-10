@@ -28,6 +28,14 @@ import type { AiWhaleHandle, AiWhaleInstance } from 'monitor-pc/components/ai-wh
 /** 主站提供的小鲸：子应用经 weweb 数据拿到，与主站同页的组件读全局变量 */
 export const getHostAiWhale = () => window.__BK_WEWEB_DATA__?.aiWhale || window.__MONITOR_AI_WHALE__;
 
+/** 跨应用的 Vue2 状态不能被 Vue3 直接追踪。独立详情没有宿主，保留本地按需诊断。 */
+export const subscribeAiWhaleEntryEnabled = (listener: (enabled: boolean) => void) => {
+  const host = getHostAiWhale();
+  if (host?.subscribeEntryEnabled) return host.subscribeEntryEnabled(listener);
+  const configured = window.__BK_WEWEB_DATA__?.enableAiAssistant;
+  listener(configured !== false && (!window.__POWERED_BY_BK_WEWEB__ || Boolean(host && configured)));
+};
+
 let local: null | { el: HTMLElement; whale: Promise<AiWhaleInstance> } = null;
 
 /** 没有主站小鲸时（独立访问、分享页等）在当前应用内挂载一个 */

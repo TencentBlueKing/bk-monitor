@@ -23,14 +23,14 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, shallowRef, watch } from 'vue';
+import { computed, effectScope, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { type IMessage, type IUserMessage, MessageRole, MessageStatus } from '@blueking/chat-helper';
 import { type Message, type Shortcut, type TagSchema, MessageStatus as ChatStatus } from '@blueking/chat-x';
 import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS } from 'monitor-pc/components/ai-whale/types';
 import { useI18n } from 'vue-i18n';
 
-import { createAiWhaleChatHelper, createSessionCode } from './chat-client';
+import { createAiWhaleChatHelper, createSessionCode, getSessionBizId, normalizeBizId } from './chat-client';
 import {
   type ShortcutValues,
   buildShortcutMessage,
@@ -73,18 +73,40 @@ const toResendProperty = (property?: MessageProperty): MessageProperty => {
   return rest;
 };
 
-export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
-  const { t } = useI18n();
+const createChatSession = (
+  bizId: number | null,
+  restoreLatest: boolean,
+  options: UseAiWhaleChatOptions,
+  t: ReturnType<typeof useI18n>['t']
+) => {
+  let active = true;
+  let draftContext: AiWhaleAlertContext | null = null;
   const alertContext = shallowRef<AiWhaleAlertContext | null>(null);
   const helper = createAiWhaleChatHelper({
-    getBizId: () => alertContext.value?.bizId || options.getBizId(),
+    getBizId: () => bizId,
+    isActive: () => active,
     getRouteName: options.getRouteName,
   });
   const { agent, message, session } = helper;
   // 流式接口的错误会作为消息出现在对话里，不再额外提示
-  helper.onError(error => options.onError(error.message), { ignoreErrors: ['chat_completion/'] });
+  helper.onError(error => {
+    if (active) options.onError(error.message);
+  }, { ignoreErrors: ['chat_completion/'] });
+
+  onScopeDispose(() => {
+    active = false;
+    agent.abortChat();
+  });
 
   const inputValue = shallowRef<string | TagSchema>('');
+  // 用户清空了诊断草稿后，新输入的普通问题不应再携带前一条告警。
+  watch(inputValue, value => {
+    const empty = typeof value === 'string'
+      ? !value.trim()
+      : value.every(line => line.every(node => node.type === 'text' && !node.text?.trim()));
+    if (empty) draftContext = null;
+  }, { flush: 'sync' });
+
   const cite = shallowRef('');
   const selectedShortcut = shallowRef<null | Shortcut>(null);
   const sending = shallowRef(false);
@@ -113,7 +135,13 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   const currentSession = computed(
     () => session.list.value.find(item => item.sessionCode === currentSessionCode.value) || session.current.value
   );
-  const sessions = computed(() => session.list.value.filter(item => !item.isTemporary));
+  // 旧会话没有业务字段，允许用户主动打开，由后端按当前业务复核历史卡片。
+  const belongsHere = (code: string) => {
+    const owner = getSessionBizId(code);
+    return bizId !== null && (owner === null || owner === bizId);
+  };
+  const sessions = computed(() => session.list.value.filter(item => !item.isTemporary && belongsHere(item.sessionCode)));
+  const latestOwned = () => sessions.value.find(item => getSessionBizId(item.sessionCode) === bizId);
   const isLastUserMessage = () => message.list.value.at(-1)?.role === MessageRole.User;
   const isGenerating = computed(() => sending.value || agent.isChatting.value || isLastUserMessage());
   const messageStatus = computed(() => {
@@ -152,6 +180,7 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   };
 
   const init = () => {
+    if (!active || bizId === null) return Promise.resolve();
     initPromise ||= enqueue(async () => {
       switching.value = true;
       try {
@@ -166,8 +195,8 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
           initPromise = null;
           return;
         }
-        const latest = sessions.value[0];
-        if (!latest) return;
+        const latest = restoreLatest && latestOwned();
+        if (!active || !latest) return;
         await openSession(latest.sessionCode);
         persistentSessionCode = latest.sessionCode;
       } finally {
@@ -187,7 +216,8 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   };
 
   const createSession = async (isTemporary: boolean) => {
-    const sessionCode = createSessionCode();
+    if (!active || bizId === null) throw new Error(t('请选择空间'));
+    const sessionCode = createSessionCode(bizId);
     await session.createSession({ isTemporary, sessionCode, sessionName: t('新会话') });
     if (!isTemporary) {
       persistentSessionCode = sessionCode;
@@ -228,13 +258,17 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   };
 
   /** 保存用户消息并开始生成回答；prepare 返回本次使用的会话 */
-  const dispatch = async (content: string, property: MessageProperty, prepare: () => Promise<string>) => {
-    if (sending.value) return false;
+  const dispatch = async (content: string, property: MessageProperty, prepare: () => Promise<string | null>) => {
+    if (!active || bizId === null || sending.value) return false;
     sending.value = true;
     cancelRequested = false;
     try {
       await init();
       const sessionCode = await prepare();
+      if (!active || !sessionCode) {
+        sending.value = false;
+        return false;
+      }
       await agent.chat(content, sessionCode, undefined, undefined, property);
     } catch {
       sending.value = false;
@@ -251,18 +285,22 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     if (typeof content !== 'string' || !content.trim() || isGenerating.value) return;
     const extra: Record<string, unknown> = {};
     if (cite.value) extra.cite = cite.value;
-    if (alertContext.value) extra.context = buildAlertExtraContext(alertContext.value);
+    const context = draftContext || alertContext.value;
+    if (context) extra.context = buildAlertExtraContext(context);
     const property: Record<string, unknown> = {};
     if (Object.keys(extra).length) property.extra = extra;
     if (hasTag(docSchema)) property.docSchema = docSchema;
     const draft = inputValue.value;
     const quoted = cite.value;
+    const pendingContext = draftContext;
+    draftContext = null;
     inputValue.value = '';
     cite.value = '';
     const sent = await dispatch(content, Object.keys(property).length ? property : undefined, () =>
       ensureSession(false)
     );
-    if (!sent && !inputValue.value) {
+    if (!sent && active && !inputValue.value) {
+      draftContext = pendingContext;
       inputValue.value = draft;
       cite.value = quoted;
     }
@@ -278,19 +316,26 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     );
   };
 
+  // 链接和卡片按钮只在原会话追问，解析卡片所需的告警上下文由后端从发布记录恢复。
+  const sendCardFollowup = async (content: string) => {
+    const code = currentSessionCode.value;
+    if (!code || loading.value || isGenerating.value) return;
+    await dispatch(content, undefined, async () => code === currentSessionCode.value && !loading.value ? code : null);
+  };
+
   /**
    * 业务侧发起提问，在当前会话继续对话：正在回复时只把内容填进输入框，
    * 不打断本轮回答，也不创建会话。
    */
-  const ask = async (content: string, context: AiWhaleAlertContext | null = alertContext.value) => {
+  const ask = async (content: string, context: AiWhaleAlertContext) => {
     await init();
+    if (!active) return;
     if (isGenerating.value) {
+      draftContext = context;
       inputValue.value = content;
       return;
     }
-    await dispatch(content, context ? { extra: { context: buildAlertExtraContext(context) } } : undefined, () =>
-      ensureSession(false)
-    );
+    await dispatch(content, { extra: { context: buildAlertExtraContext(context) } }, () => ensureSession(false));
   };
 
   const sendShortcut = async (shortcut: AIBluekingShortcut, values?: ShortcutValues) => {
@@ -432,17 +477,25 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     await resend(user, content, property);
   };
 
+  const clearDraft = () => {
+    draftContext = null;
+    inputValue.value = '';
+    cite.value = '';
+  };
+
   const newChat = async () => {
     await init();
     if (isGenerating.value) await stop();
     activeShortcut = null;
     selectedShortcut.value = null;
     persistentSessionCode = '';
+    clearDraft();
     resetView();
   };
 
   const switchSession = async (sessionCode: string) => {
-    if (sessionCode === currentSessionCode.value) return;
+    if (!belongsHere(sessionCode) || sessionCode === currentSessionCode.value) return;
+    clearDraft();
     activeShortcut = null;
     selectedShortcut.value = null;
     switching.value = true;
@@ -460,42 +513,26 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
 
   const deleteSession = (sessionCode: string) =>
     enqueue(async () => {
+      if (!belongsHere(sessionCode)) return;
       const isCurrent = sessionCode === currentSessionCode.value;
       // 先离开当前会话，否则 chat-helper 会自动选中并续传下一个会话
-      if (isCurrent) resetView();
+      if (isCurrent) {
+        clearDraft();
+        resetView();
+      }
       if (persistentSessionCode === sessionCode) persistentSessionCode = '';
       await session.deleteSession(sessionCode);
-      const next = sessions.value[0];
+      const next = latestOwned();
       if (!isCurrent || !next) return;
       await openSession(next.sessionCode);
       persistentSessionCode = next.sessionCode;
     }).catch(noop);
 
   const renameSession = (sessionCode: string, sessionName: string) =>
-    session.updateSession({ sessionCode, sessionName })?.catch(noop);
-
-  const clearSessionData = () => {
-    agent.info.value = null;
-    session.reset();
-    message.reset();
-    persistentSessionCode = '';
-    pendingRename.clear();
-  };
-
-  /** 切换业务后清空会话状态，下次打开时重新加载 */
-  const reset = () => {
-    agent.abortChat();
-    initPromise = null;
-    activeShortcut = null;
-    selectedShortcut.value = null;
-    inputValue.value = '';
-    cite.value = '';
-    clearSessionData();
-    // 进行中的会话请求返回后会写回旧业务的数据，排在它后面再清一次
-    enqueue(async () => clearSessionData());
-  };
+    belongsHere(sessionCode) ? session.updateSession({ sessionCode, sessionName })?.catch(noop) : undefined;
 
   const autoRename = async (sessionCode: string) => {
+    if (!belongsHere(sessionCode)) return;
     try {
       await session.renameSession(sessionCode);
     } catch {
@@ -526,6 +563,7 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
   return {
     agentName,
     alertContext,
+    bizId,
     ask,
     /** 按会话内容重新生成会话名称 */
     autoRenameSession: autoRename,
@@ -552,10 +590,10 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     newChat,
     openShortcut,
     renameSession,
-    reset,
     selectedShortcut,
     selectShortcut,
     send,
+    sendCardFollowup,
     sendExternal,
     sendShortcut,
     sessions,
@@ -563,6 +601,61 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     stop,
     submitShortcut,
     switchSession,
+  };
+};
+
+export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
+  const { t } = useI18n();
+  let scope = effectScope(true);
+  const create = (bizId: number | null, restoreLatest: boolean) =>
+    scope.run(() => createChatSession(bizId, restoreLatest, options, t))!;
+  const active = shallowRef(create(normalizeBizId(options.getBizId()), true));
+  let lastAlarmId = '';
+
+  // 每个业务/告警持有独立的请求器、队列和响应式状态。延迟返回的旧请求无法覆盖新会话。
+  const replaceSession = (bizId: number | null) => {
+    scope.stop();
+    scope = effectScope(true);
+    active.value = create(bizId, false);
+    lastAlarmId = '';
+  };
+  onScopeDispose(() => scope.stop());
+
+  const selectAlert = ({ alarmId, bizId }: AiWhaleAlertContext) => {
+    const id = normalizeBizId(bizId);
+    if (id === null || !alarmId) return null;
+    if (active.value.bizId !== id || (lastAlarmId && alarmId !== lastAlarmId)) replaceSession(id);
+    lastAlarmId = alarmId;
+    return { alarmId, bizId: id };
+  };
+
+  const setDockContext = (context: AiWhaleAlertContext | null) => {
+    if (!context) {
+      active.value.alertContext.value = null;
+      return;
+    }
+    const selected = selectAlert(context);
+    if (!selected) {
+      replaceSession(null);
+      return;
+    }
+    active.value.alertContext.value = selected;
+    void active.value.init();
+  };
+
+  const ask = (content: string, context: AiWhaleAlertContext) => {
+    const selected = selectAlert(context);
+    if (selected) return active.value.ask(content, selected);
+    options.onError(t('请选择空间'));
+  };
+
+  return {
+    get session() {
+      return active.value;
+    },
+    ask,
+    reset: () => replaceSession(normalizeBizId(options.getBizId())),
+    setDockContext,
   };
 };
 

@@ -2,7 +2,7 @@ import { type MaybeRefOrGetter, onBeforeUnmount, shallowRef, toValue, watch } fr
 
 import { storeToRefs } from 'pinia';
 
-import { getAiWhale, getExistingAiWhale } from '@/components/ai-whale/handle';
+import { getAiWhale, getExistingAiWhale, subscribeAiWhaleEntryEnabled } from '@/components/ai-whale/handle';
 import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
 
 import type { AiWhaleSidebarHandle } from 'monitor-pc/components/ai-whale/types';
@@ -16,6 +16,10 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
   const { alarmId, bizId } = storeToRefs(useAlarmCenterDetailStore());
   /** 是否渲染侧边栏占位节点，小鲸贴合到它上面 */
   const docked = shallowRef(false);
+  const entryEnabled = shallowRef(false);
+  const stop = subscribeAiWhaleEntryEnabled(value => {
+    entryEnabled.value = value;
+  });
   let registration: AiWhaleSidebarHandle | null = null;
   let version = 0;
 
@@ -28,7 +32,7 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
   /** 小鲸还没加载时不注册，等首次诊断加载完再补 */
   const register = async () => {
     unregister();
-    if (!toValue(enabled) || !alarmId.value) {
+    if (!entryEnabled.value || !toValue(enabled) || !alarmId.value) {
       docked.value = false;
       return;
     }
@@ -45,8 +49,10 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
   };
 
   const diagnose = async () => {
-    if (!alarmId.value) return;
+    if (!entryEnabled.value || !toValue(enabled) || !alarmId.value) return;
+    const current = version;
     const whale = await getAiWhale();
+    if (current !== version || !entryEnabled.value || !toValue(enabled)) return;
     whale.diagnoseAlert({ alarmId: alarmId.value, bizId: bizId.value });
     if (!registration) register();
   };
@@ -55,8 +61,11 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
     docked.value = false;
   };
 
-  watch([() => toValue(enabled), alarmId, bizId], register, { immediate: true });
-  onBeforeUnmount(unregister);
+  watch([entryEnabled, () => toValue(enabled), alarmId, bizId], register, { immediate: true });
+  onBeforeUnmount(() => {
+    stop?.();
+    unregister();
+  });
 
-  return { closeSidebar, diagnose, docked };
+  return { closeSidebar, diagnose, docked, entryEnabled };
 };

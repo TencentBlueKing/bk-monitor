@@ -24,6 +24,8 @@ const available = process.env.APP !== 'external' && !window.__POWERED_BY_BK_WEWE
 let instance: AiWhaleInstance | null = null;
 let loading: null | Promise<AiWhaleInstance | null> = null;
 let entryEnabled = false;
+let entryVersion = 0;
+const entryListeners = new Set<(enabled: boolean) => void>();
 let getRouteName = () => '';
 /** 侧边栏只记最后一次注册的位置，小鲸加载完再交给它，不为此提前加载小鲸 */
 let sidebar: null | { registration: AiWhaleSidebarHandle | null; target: AiWhaleSidebarTarget } = null;
@@ -41,7 +43,7 @@ const createInstance = async () => {
     const el = document.createElement('div');
     document.body.appendChild(el);
     return mountAiWhale(el, {
-      entryEnabled,
+      entryEnabled: entryEnabled && aiWhaleStore.enableAiAssistant,
       getBizId: () => store.getters.bizId || window.cc_biz_id,
       getRouteName: () => getRouteName(),
       onVisibleChange: visible => aiWhaleStore.setShowAIBlueking(visible),
@@ -66,13 +68,16 @@ const load = () => {
 };
 
 const run = (task: (whale: AiWhaleInstance) => void) => {
-  if (!available) return;
+  if (!available || !entryEnabled || !aiWhaleStore.enableAiAssistant) return;
+  const version = entryVersion;
   if (instance) {
     task(instance);
     return;
   }
   load()
-    .then(whale => whale && task(whale))
+    .then(whale => {
+      if (whale && version === entryVersion && entryEnabled && aiWhaleStore.enableAiAssistant) task(whale);
+    })
     .catch(error => console.error(error));
 };
 
@@ -105,6 +110,11 @@ const aiWhale: AiWhaleHandle = {
   },
   sendMessage: content => run(whale => whale.sendMessage(content)),
   sendShortcut: shortcut => run(whale => whale.sendShortcut(shortcut)),
+  subscribeEntryEnabled: listener => {
+    listener(entryEnabled);
+    entryListeners.add(listener);
+    return () => entryListeners.delete(listener);
+  },
   toggle: () => run(whale => whale.toggle()),
 };
 
@@ -113,7 +123,11 @@ export const getAiWhaleHandle = () => (available ? aiWhale : undefined);
 
 /** 小鲸入口出现或收起时调用；出现后在空闲时预加载，划词弹窗才能生效 */
 export const setAiWhaleEntryEnabled = (enabled: boolean) => {
-  entryEnabled = enabled;
+  if (entryEnabled !== enabled) {
+    entryEnabled = enabled;
+    entryVersion += 1;
+    for (const listener of entryListeners) listener(enabled);
+  }
   if (instance) {
     instance.setEntryEnabled(enabled);
     return;

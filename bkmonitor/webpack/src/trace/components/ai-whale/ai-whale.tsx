@@ -221,7 +221,7 @@ export default defineComponent({
       const current = dock.value;
       if (current?.token !== token) return;
       dock.value = null;
-      chat.alertContext.value = null;
+      chat.setDockContext(null);
       frame.stopFollow();
       visible.value = current.previousVisible;
     };
@@ -235,7 +235,7 @@ export default defineComponent({
     const open = () => {
       releaseStaleDock();
       visible.value = true;
-      chat.init();
+      chat.session.init();
     };
 
     /** 只在用户选择侧边栏模式后由告警详情调用 */
@@ -243,7 +243,7 @@ export default defineComponent({
       const token = Symbol('ai-whale-dock');
       const previousVisible = dock.value ? dock.value.previousVisible : visible.value;
       dock.value = { options, previousVisible, token };
-      chat.alertContext.value = { alarmId: options.alarmId, bizId: options.bizId };
+      chat.setDockContext({ alarmId: options.alarmId, bizId: options.bizId });
       historyVisible.value = false;
       rendered.value = true;
       visible.value = true;
@@ -279,7 +279,8 @@ export default defineComponent({
     };
 
     const diagnoseAlert = ({ alarmId, bizId }: AiWhaleAlertOptions) => {
-      open();
+      releaseStaleDock();
+      visible.value = true;
       chat.ask(t('帮我诊断分析这个告警，告警 id: {alarmId}，业务 id: {bizId}', { alarmId, bizId }), { alarmId, bizId });
     };
 
@@ -291,12 +292,12 @@ export default defineComponent({
 
     const sendMessage = (content: string) => {
       open();
-      chat.sendExternal(content);
+      chat.session.sendExternal(content);
     };
 
     const sendShortcut = (shortcut: AIBluekingShortcut) => {
       open();
-      chat.openShortcut(shortcut);
+      chat.session.openShortcut(shortcut);
     };
 
     const selectionShortcuts = computed<Shortcut[]>(() => [
@@ -307,7 +308,7 @@ export default defineComponent({
     const handleSelectionShortcut = (shortcut: Shortcut, text: string) => {
       selectionVisible.value = false;
       if (shortcut.id === CITE_SHORTCUT_ID) {
-        chat.cite.value = text;
+        chat.session.cite.value = text;
         open();
         return;
       }
@@ -324,14 +325,14 @@ export default defineComponent({
       if (!match) return;
       event.preventDefault();
       event.stopPropagation();
-      if (chat.loading.value || chat.messageStatus.value !== MessageStatus.Complete) return;
-      chat.sendExternal(`${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`);
+      if (chat.session.loading.value || chat.session.messageStatus.value !== MessageStatus.Complete) return;
+      chat.session.sendCardFollowup(`${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`);
     };
 
     const generativeUi = createWhaleCardsGenerativeUi({
       onAddToChat: (event: AddToChatEvent) => {
-        chat.inputValue.value = appendDiagnosisReference(
-          toChatDraft(chat.inputValue.value),
+        chat.session.inputValue.value = appendDiagnosisReference(
+          toChatDraft(chat.session.inputValue.value),
           event
         ) as unknown as TagSchema;
       },
@@ -343,17 +344,17 @@ export default defineComponent({
         if (interaction.type === 'error') BkMessage({ message: interaction.message, theme: 'error' });
       },
       onPrompt: (event: PromptEvent) => {
-        if (chat.messageStatus.value === MessageStatus.Complete) chat.sendExternal(event.text);
+        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete) chat.session.sendCardFollowup(event.text);
       },
       services: cardServices,
     });
 
     const handleSelectSession = (sessionCode: string) => {
       historyVisible.value = false;
-      chat.switchSession(sessionCode);
+      chat.session.switchSession(sessionCode);
     };
 
-    const hasSessionContents = computed(() => Boolean(chat.currentSessionCode.value && chat.messages.value.length));
+    const hasSessionContents = computed(() => Boolean(chat.session.currentSessionCode.value && chat.session.messages.value.length));
 
     /** 当前已是新会话或正在创建时不再新建 */
     const handleNewChat = async () => {
@@ -361,7 +362,7 @@ export default defineComponent({
       historyVisible.value = false;
       creatingChat.value = true;
       try {
-        await chat.newChat();
+        await chat.session.newChat();
       } finally {
         creatingChat.value = false;
       }
@@ -433,7 +434,7 @@ export default defineComponent({
     };
 
     const sessionTitle = computed(
-      () => `${chat.agentName.value || t('AI 小鲸')}-${chat.currentSession.value?.sessionName || t('新会话')}`
+      () => `${chat.session.agentName.value || t('AI 小鲸')}-${chat.session.currentSession.value?.sessionName || t('新会话')}`
     );
 
     const cancelRename = () => {
@@ -445,7 +446,7 @@ export default defineComponent({
     const startRename = () => {
       if (!hasSessionContents.value) return;
       moreMenuRef.value?.hide();
-      renameDraft.value = chat.currentSession.value?.sessionName || '';
+      renameDraft.value = chat.session.currentSession.value?.sessionName || '';
       renameVisible.value = true;
       nextTick(() => {
         const input = renameInputRef.value?.$el?.querySelector('input');
@@ -456,12 +457,12 @@ export default defineComponent({
 
     const confirmRename = () => {
       const name = renameDraft.value.trim();
-      const session = chat.currentSession.value;
+      const session = chat.session.currentSession.value;
       if (!name || !session) {
         cancelRename();
         return;
       }
-      if (name !== session.sessionName) chat.renameSession(session.sessionCode, name);
+      if (name !== session.sessionName) chat.session.renameSession(session.sessionCode, name);
       cancelRename();
     };
 
@@ -481,18 +482,18 @@ export default defineComponent({
 
     /** 自动命名期间菜单保持打开显示加载，完成后自动收起 */
     const autoRename = async () => {
-      const sessionCode = chat.currentSessionCode.value;
+      const sessionCode = chat.session.currentSessionCode.value;
       if (!hasSessionContents.value || autoRenaming.value || !sessionCode) return;
       autoRenaming.value = true;
       try {
-        await chat.autoRenameSession(sessionCode);
+        await chat.session.autoRenameSession(sessionCode);
       } finally {
         autoRenaming.value = false;
         moreMenuRef.value?.hide();
       }
     };
 
-    watch([chat.currentSessionCode, hasSessionContents], () => {
+    watch([() => chat.session.currentSessionCode.value, hasSessionContents], () => {
       if (!hasSessionContents.value) cancelRename();
     });
 
@@ -505,27 +506,28 @@ export default defineComponent({
     const setEntryEnabled = (enabled: boolean) => {
       isEntryEnabled.value = enabled;
       if (enabled) {
-        chat.init();
+        chat.session.init();
         return;
       }
       selectionVisible.value = false;
       historyVisible.value = false;
-      // 内嵌中的诊断面板由告警详情控制，这里只保证退出内嵌后不再弹出浮窗
-      if (dock.value) dock.value = { ...dock.value, previousVisible: false };
-      else visible.value = false;
+      if (dock.value) exitDock(false);
+      visible.value = false;
+      chat.reset();
     };
 
     const reset = () => {
       historyVisible.value = false;
-      if (!dock.value) visible.value = false;
+      if (dock.value) exitDock(false);
+      visible.value = false;
       chat.reset();
       // 划词弹窗依赖智能体配置，清空后重新拉取
-      if (isEntryEnabled.value) chat.init();
+      if (isEntryEnabled.value) chat.session.init();
     };
 
     onMounted(() => {
       // 划词弹窗是否可用取决于智能体配置
-      if (isEntryEnabled.value) chat.init();
+      if (isEntryEnabled.value) chat.session.init();
     });
 
     const exposed: AiWhaleExposed = {
@@ -588,7 +590,8 @@ export default defineComponent({
     };
   },
   render() {
-    const { chat, frame } = this;
+    const { frame } = this;
+    const chat = this.chat.session;
     const fullScreen = frame.fullScreen.value;
 
     const renderIconButton = (options: {

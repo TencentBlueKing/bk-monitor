@@ -144,6 +144,7 @@ export default defineComponent({
         case AlarmType.ALERT:
           return (
             <EventDetailHead
+              showAiDiagnosis={aiWhaleSidebar.entryEnabled.value}
               isFullscreen={isFullscreen.value}
               showStepBtn={props.showStepBtn}
               onAiAnalysisShowChange={aiWhaleSidebar.diagnose}

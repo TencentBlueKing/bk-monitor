@@ -54,6 +54,7 @@ import './event-detail-head.scss';
 export default defineComponent({
   name: 'EventDetailHead',
   props: {
+    showAiDiagnosis: Boolean,
     isFullscreen: {
       type: Boolean,
       default: false,
@@ -336,21 +337,23 @@ export default defineComponent({
                 <span class='btn-text'>{item.title}</span>
               </div>
             ))}
-          <Button
-            class='btn-group-item ai'
-            text
-            onClick={this.handleAiAnalysisShowChange}
-          >
-            <div class='ai-entry-content'>
-              <div class='ai-favicon'>
-                <img
-                  alt=''
-                  src={AIFavicon}
-                />
+          {this.showAiDiagnosis && (
+            <Button
+              class='btn-group-item ai'
+              text
+              onClick={this.handleAiAnalysisShowChange}
+            >
+              <div class='ai-entry-content'>
+                <div class='ai-favicon'>
+                  <img
+                    alt=''
+                    src={AIFavicon}
+                  />
+                </div>
+                <span class='text'>{this.t('AI 诊断')}</span>
               </div>
-              <span class='text'>{this.t('AI 诊断')}</span>
-            </div>
-          </Button>
+            </Button>
+          )}
         </div>
         <ChatGroup
           alarmEventName={this.chatGroupDialog.alertName}

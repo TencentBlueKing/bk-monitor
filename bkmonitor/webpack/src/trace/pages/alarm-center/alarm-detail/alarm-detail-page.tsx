@@ -94,6 +94,7 @@ export default defineComponent({
     return (
       <div class='alarm-center-detail-page'>
         <EventDetailHead
+          showAiDiagnosis={this.aiWhaleSidebar.entryEnabled.value}
           isFullscreen={true}
           showBlankBtn={false}
           showFullScreenBtn={false}
