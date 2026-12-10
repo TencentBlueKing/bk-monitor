@@ -358,20 +358,51 @@ const updateClusteringConfig = defineEndpoint({
   url: '/clustering_config/:index_set_id/access/update/',
   method: 'post',
 });
+export type QuixOperationStatus = 'pending' | 'running' | 'awaiting_receipt' | 'failed' | 'success' | 'canceled';
+export interface QuixOperationStep {
+  step: string;
+  status: QuixOperationStatus;
+  message: string;
+  time: string;
+}
+export interface QuixOperation {
+  operation_id: string;
+  operation_type: 'enable' | 'update' | 'update_model' | 'disable' | 'reopen';
+  status: QuixOperationStatus;
+  step?: string;
+  steps?: QuixOperationStep[];
+  last_error: string;
+}
 export interface QuixStatus {
   phase: 'enabling' | 'running' | 'updating' | 'disabling' | 'stopped' | 'reopening';
   distance_threshold: string | null;
   can_reopen: boolean;
-  operation: {
-    operation_id: string;
-    operation_type: 'enable' | 'update' | 'update_model' | 'disable' | 'reopen';
-    status: 'pending' | 'running' | 'awaiting_receipt' | 'failed' | 'success' | 'canceled';
-    last_error: string;
-  } | null;
+  operation: QuixOperation | null;
   bkfara: { state?: string; error?: string; pending_result_count?: number } | null;
 }
 const previewClusteringAccess = defineEndpoint({
   url: '/clustering_config/:index_set_id/access/preview/',
+  method: 'post',
+});
+export interface ClusteringDisablePreview {
+  new_cls_strategy_count: number;
+  normal_strategy_count: number;
+  pattern_strategy_count: number;
+  subscription_count: number;
+}
+/** 停用聚类 */
+const closeClusteringAccess = defineEndpoint({
+  url: '/clustering_config/:index_set_id/access/close/',
+  method: 'post',
+});
+/** 停用前待删除的告警策略与订阅数量 */
+const previewCloseClusteringAccess = defineEndpoint({
+  url: '/clustering_config/:index_set_id/access/close/preview/',
+  method: 'get',
+});
+/** 从失败步骤续跑聚类操作 */
+const retryClusteringAccess = defineEndpoint({
+  url: '/clustering_config/:index_set_id/access/retry/:operation_id/',
   method: 'post',
 });
 
@@ -645,6 +676,9 @@ export {
   updateClusteringConfig,
   getClusteringConfigStatus,
   previewClusteringAccess,
+  closeClusteringAccess,
+  previewCloseClusteringAccess,
+  retryClusteringAccess,
   updateUserFiledTableConfig,
   generateQueryString,
   setIndexSetCustomConfig,

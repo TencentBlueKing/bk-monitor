@@ -24,7 +24,7 @@
     "@blueking/login-userinfo": "0.0.16",
     "@blueking/notice-component-vue2": "^2.0.7",
     "@blueking/platform-config": "^1.0.5",
-    "@blueking/rum-web": "0.1.5",
+    "@blueking/rum-web": "0.1.9",
     "@blueking/search-select-v3": "0.0.1-beta.10",
     "apm": "workspace:*",
     "async-validator": "^3.5.2",

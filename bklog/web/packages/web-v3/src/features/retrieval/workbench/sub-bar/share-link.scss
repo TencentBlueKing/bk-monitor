@@ -103,6 +103,16 @@
   border-radius: 0 var(--bklog-standard-control-radius) var(--bklog-standard-control-radius) 0;
 }
 
+.bklog-share-expire-custom {
+  gap: var(--bklog-space-8);
+  padding-block: var(--bklog-space-8);
+  white-space: nowrap;
+
+  .bklog-share-expire-input {
+    min-width: 0;
+  }
+}
+
 .bk-select-dropdown-content.bklog-v3-select-popover,
 .bklog-v3-select-popover {
   overflow: hidden;

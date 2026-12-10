@@ -498,7 +498,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         @show-index-config-slider="handleIndexConfigSliderOpen"
       />
       <div
-        v-if="!isExternal && !isSceneMode"
+        v-if="!isExternal && !isSceneMode && !store.isUnionSearch"
         class="more-setting"
       >
         <MoreSetting v-model:is-show-cluster-setting="isShowClusterSetting" />

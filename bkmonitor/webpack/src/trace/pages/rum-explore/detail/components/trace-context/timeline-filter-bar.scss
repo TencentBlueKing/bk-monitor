@@ -3,8 +3,8 @@
 
   .timeline-filter-bar-header {
     display: flex;
-    align-items: center;
     gap: 6px;
+    align-items: center;
     margin-bottom: 16px;
 
     .timeline-title {
@@ -26,34 +26,62 @@
 
     .timeline-header-tools {
       display: flex;
+      gap: 12px;
       align-items: center;
       margin-left: auto;
+    }
+  }
 
-      .sort-btn {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        height: 24px;
-        padding: 0 6px;
-        margin-left: 4px;
-        border-radius: 4px;
-        font-size: 12px;
-        color: #4d4f56;
-        cursor: pointer;
+  /* 排序方式 / 省略方式：文案 + 胶囊 Tab */
+  .timeline-tool {
+    display: flex;
+    gap: 4px;
+    align-items: center;
 
-        .sort-icon {
-          font-size: 20px;
-        }
+    .timeline-tool-label {
+      font-size: 12px;
+      line-height: 20px;
+      color: #49576b;
+      white-space: nowrap;
+    }
 
-        &.active {
-          color: #3a84ff;
-          background-color: #f0f5ff;
-        }
+    .timeline-tool-capsule {
+      display: flex;
+      align-items: center;
+
+      .icon-monitor {
+        margin-right: 4px;
+        font-size: 14px;
       }
 
-      .collapse-middle-view {
-        margin-left: 12px;
+      /* 省略方式只展示图标，按钮收成 24×24 */
+      &.is-icon-only {
+        .icon-monitor {
+          margin-right: 0;
+          font-size: 16px;
+        }
+      }
+    }
+
+    /* 折叠：文案 + 两个默认勾选的 Checkbox */
+    &.is-fold {
+      gap: 12px;
+      height: 32px;
+      padding: 0 12px;
+      background-color: #edf1f7;
+      border-radius: 4px;
+
+      .timeline-tool-label {
+        line-height: 20px;
+      }
+
+      .bk-checkbox {
         font-size: 12px;
+
+        /* bkui-vue 默认给相邻 checkbox 加 24px margin-left，会与容器 gap 叠加，这里归零以对齐设计稿的 12px */
+        & + .bk-checkbox {
+          margin-left: 0;
+        }
       }
     }
   }
@@ -63,9 +91,11 @@
     gap: 16px;
     align-items: center;
     justify-content: space-between;
+
     .filter-search {
       flex: 1;
     }
+
     .filter-categories {
       display: flex;
       align-items: center;

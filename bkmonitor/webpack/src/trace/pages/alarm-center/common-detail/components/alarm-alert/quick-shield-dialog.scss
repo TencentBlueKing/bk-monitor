@@ -11,19 +11,17 @@
     font-size: 14px;
     color: #63656e;
 
-    .stratrgy-item {
+    .strategy-item {
       display: flex;
       flex-direction: column;
-      max-height: 500px;
       padding: 0 0 0 1px;
       margin-bottom: 20px;
-      overflow-y: auto;
 
-      &.m0 {
-        margin-bottom: 0;
+      &.shield-content {
+        margin-bottom: 10px;
       }
 
-      &.stratrgy-item {
+      &.shield-time {
         margin-bottom: 10px;
         overflow: initial;
 
@@ -269,6 +267,11 @@
           font-size: 14px;
           color: #3a84ff;
         }
+      }
+
+      .item-content-list {
+        max-height: 360px;
+        overflow: hidden auto;
       }
 
       .bk-date-picker.long {

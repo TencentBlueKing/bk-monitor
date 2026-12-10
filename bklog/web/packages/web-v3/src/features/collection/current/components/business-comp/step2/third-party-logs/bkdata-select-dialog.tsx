@@ -112,6 +112,13 @@ export default defineComponent({
     /**
      * 同时按结果表别名与英文结果表 ID 搜索匹配
      */
+    const bkdataOptionLabel = (item: { result_table_name_alias?: string; result_table_id?: string }) => {
+      const alias = String(item?.result_table_name_alias ?? '').trim();
+      const resultTableId = String(item?.result_table_id ?? '').trim();
+      if (!alias) return resultTableId;
+      if (!resultTableId) return alias;
+      return `${alias}(${resultTableId})`;
+    };
     const filterBkdataOption = (searchWords: string, option: { label?: string; value?: string }) => {
       const keyword = String(searchWords ?? '').trim().toLowerCase();
       if (!keyword) return true;
@@ -221,7 +228,7 @@ export default defineComponent({
                   value={item.result_table_id}
                   key={item.result_table_id}
                   disabled={isSetDisabled(item.result_table_id)}
-                  label={String(item.result_table_name_alias ?? item.result_table_id ?? '')}
+                  label={bkdataOptionLabel(item)}
                 />
               ))}
             </t-select>

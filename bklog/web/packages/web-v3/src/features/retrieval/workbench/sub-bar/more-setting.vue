@@ -18,7 +18,6 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
   const router = useRouter();
   const store = useApplicationStore();
 
-  const isExternal = computed(() => store.isExternal);
   const spaceUid = computed(() => store.spaceUid);
   const indexSetId = computed(() => store.indexId);
   const indexSetItem = computed(() =>
@@ -31,8 +30,6 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
   });
   const isPopoverShow = ref(false);
 
-  const isUnionSearch = computed(() => store.isUnionSearch);
-  const isShowRetrieveSetting = computed(() => !isExternal.value && !isUnionSearch.value);
   const isShowMaskingTemplate = computed(() => store.isShowMaskingTemplate);
   const clusterIsActive = computed(() => store.indexSetFieldConfig.clustering_config.is_active);
   const storeIsShowClusterStep = computed(() => store.storeIsShowClusterStep);
@@ -217,7 +214,6 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 </script>
 <template>
   <TPopup
-    v-if="isShowRetrieveSetting"
     :visible="isPopoverShow"
     :overlay-inner-style="{ padding: 0, margin: 0 }"
     overlay-inner-class-name="bk-select-dropdown-expand-theme"

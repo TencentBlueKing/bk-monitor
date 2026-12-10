@@ -283,13 +283,14 @@ for _name, _target in ACTIVE_PROFILING_TARGETS.items():
     if _target:
         NATIVE_PERMISSIONS[_name].update(target_kind=_target[0], target_arg=_target[1])
 
-# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
+# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权，变量查询入口按业务角色授权（实际数据权限在执行层校验）。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
 NATIVE_PERMISSIONS["get_dashboard_detail_by_uid"] = _native_permission(
     "view_single_dashboard",
     resource_type="grafana_dashboard",
     resource_arg="dashboard_uid",
 )
+NATIVE_PERMISSIONS["get_dashboard_variable_value"] = _native_permission("view_dashboard_v2")
 
 # 告警处置中的只读工具复用各自原页面的查看权限。
 for _name in (
@@ -307,8 +308,10 @@ NATIVE_PERMISSIONS["search_alarm_notice_groups"] = _native_permission("view_noti
 # 日志采集查询复用原 ViewSet 已有的业务访问或采集查看权限。
 for _name in (
     "list_log_collectors",
+    "find_log_collectors",
     "get_log_collector",
     "get_log_index_set",
+    "list_log_storage_clusters",
     "list_third_party_es_clusters",
     "list_result_tables",
     "list_log_index_set_groups",
@@ -349,6 +352,7 @@ for _name in ("create_dashboard", "update_dashboard"):
 # 日志采集写工具复用 Unified 旧路径已补回的采集管理权限。
 for _name in (
     "update_log_collector_clean_config",
+    "update_log_collector_storage",
     "fast_create_log_collector",
     "create_custom_report",
     "create_bkdata_index_set",
@@ -507,6 +511,7 @@ CAPABILITIES = {
     # 仪表盘
     "get_dashboard_tree_list": ("discovery",),
     "get_dashboard_detail_by_uid": ("detail",),
+    "get_dashboard_variable_value": ("query",),
     # 资源关联
     "find_relations": ("relation",),
     "find_relations_range": ("relation",),
@@ -565,9 +570,12 @@ CAPABILITIES.update(
         "delete_alarm_assign_group": ("mutation",),
         # 日志采集
         "list_log_collectors": ("discovery",),
+        "find_log_collectors": ("discovery",),
         "get_log_collector": ("detail",),
         "get_log_index_set": ("detail",),
         "update_log_collector_clean_config": ("mutation",),
+        "update_log_collector_storage": ("mutation",),
+        "list_log_storage_clusters": ("discovery",),
         "fast_create_log_collector": ("mutation",),
         "list_third_party_es_clusters": ("discovery",),
         "list_result_tables": ("discovery",),
@@ -606,9 +614,11 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("view_business_v2",)
         for name in (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_log_index_set_groups",
+            "list_log_storage_clusters",
             "list_third_party_es_clusters",
             "list_result_tables",
         )
@@ -624,6 +634,7 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("manage_collection_v2",)
         for name in (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",
@@ -709,6 +720,7 @@ TITLES = {
     "llm_mcp_calculate_by_range": "分析 LLM 指标",
     "get_dashboard_tree_list": "获取仪表盘目录树",
     "get_dashboard_detail_by_uid": "获取仪表盘详情",
+    "get_dashboard_variable_value": "获取仪表盘变量可选值",
     "find_relations": "查询资源关联",
     "find_relations_range": "查询资源关联变化",
 }
@@ -735,9 +747,12 @@ TITLES.update(
         "save_alarm_assign_group": "保存告警分派组",
         "delete_alarm_assign_group": "删除告警分派组",
         "list_log_collectors": "列出日志采集项",
+        "find_log_collectors": "查找日志采集项",
         "get_log_collector": "获取日志采集项",
         "get_log_index_set": "获取日志索引集",
         "update_log_collector_clean_config": "更新日志清洗配置",
+        "update_log_collector_storage": "修改日志采集存储配置",
+        "list_log_storage_clusters": "列出日志存储集群",
         "fast_create_log_collector": "快速创建日志采集项",
         "list_third_party_es_clusters": "列出第三方 ES 集群",
         "list_result_tables": "列出结果表",
@@ -850,6 +865,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "llm_mcp_search_spans": ("llm_mcp_search_flows",),
     "llm_mcp_calculate_by_range": ("list_apm_services",),
     "get_dashboard_detail_by_uid": ("get_dashboard_tree_list",),
+    "get_dashboard_variable_value": ("get_dashboard_detail_by_uid",),
 }
 PREREQUISITES.update(
     {
@@ -874,6 +890,8 @@ PREREQUISITES.update(
         "get_log_collector": ("list_log_collectors",),
         "get_log_index_set": ("list_log_collectors",),
         "update_log_collector_clean_config": ("get_log_collector",),
+        "update_log_collector_storage": ("get_log_collector",),
+        "fast_create_log_collector": ("list_log_storage_clusters",),
         "create_bkdata_index_set": ("list_result_tables",),
         "create_third_party_es": ("list_third_party_es_clusters", "list_result_tables"),
         "update_custom_report": ("get_log_collector",),

@@ -3072,17 +3072,14 @@ class DataLink(models.Model):
         return labels
 
     def _get_databus_prefer_cluster(self) -> dict[str, str] | None:
-        """聚类链路使用已绑定的专用集群，否则读取原单表优先集群。"""
-        clustering_sink = LogClusteringSinkConfig.objects.filter(
+        """聚类链路沿用 Databus 的调度配置，普通链路读取单表优先集群。"""
+        if LogClusteringSinkConfig.objects.filter(
             bk_tenant_id=self.bk_tenant_id,
             namespace=self.namespace,
             data_link_name=self.data_link_name,
             attached=True,
-        ).first()
-        if clustering_sink is not None:
-            if not clustering_sink.runtime_cluster:
-                raise ValueError(f"log clustering sink({clustering_sink.name}) missing runtime_cluster")
-            return dict(clustering_sink.runtime_cluster)
+        ).exists():
+            return None
 
         from metadata.models import ResultTableOption
 
@@ -3151,6 +3148,7 @@ class DataLink(models.Model):
 
         databus_option_labels = self._get_databus_option_labels()
         consumer_group: str | None = kwargs.pop("consumer_group", None)
+        attach_clustering_cluster = kwargs.pop("attach_clustering_cluster", None)
         force_cleanup_absent_components = kwargs.pop("cleanup_absent_components", False)
         raise_on_cleanup_error = kwargs.pop("raise_on_cleanup_error", False)
         storage_type = kwargs.pop("storage_type", None)
@@ -3278,12 +3276,20 @@ class DataLink(models.Model):
 
         # 本地组件及引用已提交；后续合并远端配置或下发失败时，重试仍读取同一组资源名称。
         configs = self.merge_existing_component_configs(configs)
-        if databus_prefer_cluster is not None:
-            for config in configs:
-                if config.get("kind") != DataLinkKind.DATABUS.value:
-                    continue
+        for config in configs:
+            if config.get("kind") != DataLinkKind.DATABUS.value:
+                continue
+            spec = config.get("spec", {})
+            if any(sink.get("kind") == DataLinkKind.LOGCLUSTERINGSINK.value for sink in spec.get("sinks", [])):
+                # Let BKBase preserve its current placement instead of sending the merged snapshot.
+                config["metadata"].get("annotations", {}).pop("Cluster", None)
+                if attach_clustering_cluster is not None:
+                    spec["preferCluster"] = dict(attach_clustering_cluster)
+                else:
+                    spec.pop("preferCluster", None)
+            elif databus_prefer_cluster is not None:
                 if self.data_link_strategy == self.UPTIMECHECK_TIME_SERIES and not any(
-                    transform.get("kind") == "Clean" for transform in config["spec"]["transforms"]
+                    transform.get("kind") == "Clean" for transform in spec["transforms"]
                 ):
                     continue
                 # 配置优先；共享拨测的 shipper 仍由 VM 集群调度。
@@ -3607,9 +3613,13 @@ class DataLink(models.Model):
     @staticmethod
     def _is_remote_component_not_found(error: Exception) -> bool:
         if isinstance(error, BKAPIError):
-            code = str(error.data.get("code", "")).lower()
-            message = str(error.data.get("message", "")).lower()
-            return code in {"404", "not_found", "resource_not_found"} or "not found" in message
+            error_data = error.data if isinstance(error.data, dict) else {}
+            code = str(error_data.get("code", "")).lower()
+            message = str(error_data.get("message", "")).lower()
+            detail = str(error_data.get("data", "")).lower()
+            return code in {"404", "1558025", "not_found", "resource_not_found"} or any(
+                marker in text for text in (message, detail) for marker in ("not found", "资源不存在")
+            )
         return False
 
     def _cleanup_absent_components(

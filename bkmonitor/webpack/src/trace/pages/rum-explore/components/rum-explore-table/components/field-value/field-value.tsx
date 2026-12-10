@@ -130,8 +130,8 @@ export default defineComponent({
        * @param event 当前字段节点的鼠标移入事件
        */
       onMouseenter: (event: MouseEvent) => {
-        const { content, theme } = getTooltip(this.context, text, this.t);
-        tools.showPopover(event, content, { theme });
+        const { content, tippyOptions } = getTooltip(this.context, text, this.t);
+        tools.showPopover(event, content, tippyOptions);
       },
       onMouseleave: tools.clearPopoverTimer,
     };

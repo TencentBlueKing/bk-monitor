@@ -40,6 +40,7 @@ from apps.log_clustering.exceptions import (
     QuixClusteringParamsInvalidException,
 )
 from apps.log_clustering.handlers.quix.adapter import build_binding, build_store_targets
+from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
@@ -82,9 +83,11 @@ class QuixClusteringOperationRunner:
     """
 
     STEPS = {
+        # 停用后再次接入沿用原聚类 Sink：先在 Databus 解绑状态下打开业务开关，再用新任务绑定挂回 Databus
         ClusteringOperationTypeEnum.ENABLE.value: [
             "create_task",
             "read_binding",
+            "enable_clustering",
             "metadata_set",
             "register_query_routes",
         ],
@@ -100,11 +103,13 @@ class QuixClusteringOperationRunner:
             "confirm_model_parameters",
         ],
         # Databus 恢复原存储绑定后即可停 Worker，允许放弃尚未处理的聚类积压。
+        # 告警与订阅在原存储恢复后清理，关闭失败时不会出现告警已删但仍在聚类。
         ClusteringOperationTypeEnum.DISABLE.value: [
             "disable_clustering",
             "clear_local_clustering",
             "detach",
             "wait_detached",
+            "clear_alert_subscriptions",
             "stop_completed",
         ],
         # 复用原任务、Topic、消费组和运行态模型，继续原消费位置
@@ -376,14 +381,31 @@ class QuixClusteringOperationRunner:
 
     def _step_metadata_set(self) -> bool:
         clustering_config = self.runtime.pending_config or self.runtime.active_config
-        params = self.operation.get_request_payload(
-            "metadata_set",
-            lambda: self._clustering_config_params(
+
+        def build_payload():
+            params = self._clustering_config_params(
                 binding=build_binding(self.runtime, clustering_config, self.quix_config.get("max_message_bytes")),
-                runtime_cluster=self.quix_config["runtime_cluster"],
                 result_mode=clustering_config.get("result_mode", "update_original"),
-            ),
-        )
+            )
+            if (
+                self.operation.operation_type == ClusteringOperationTypeEnum.ENABLE.value
+                and self.operation.request_snapshot.get("prepare_source")
+            ):
+                source = TransferApi.get_log_clustering_status(
+                    self._metadata_params(source_data_id=self.runtime.bk_data_id)
+                )
+                if source.get("databus_placement") == "ordinary":
+                    runtime_cluster = self.quix_config.get("runtime_cluster")
+                    if not runtime_cluster:
+                        raise QuixClusteringConfigInvalidException(
+                            QuixClusteringConfigInvalidException.MESSAGE.format(
+                                detail="runtime_cluster is required to move the source Databus from an ordinary cluster"
+                            )
+                        )
+                    params["runtime_cluster"] = runtime_cluster
+            return params
+
+        params = self.operation.get_request_payload("metadata_set", build_payload)
         result = TransferApi.set_log_clustering_config(params.copy())
         self._save_runtime(sink=result["sink"])
         return True
@@ -537,6 +559,10 @@ class QuixClusteringOperationRunner:
         status = TransferApi.get_log_clustering_status(self._metadata_params())
         return not status.get("errors") and bool(status.get("detached"))
 
+    def _step_clear_alert_subscriptions(self) -> bool:
+        ClusteringAlertCleaner(self.runtime.index_set_id).run()
+        return True
+
     def _step_stop_completed(self) -> bool:
         if not self.runtime.bkfara_task_id:
             return True
@@ -578,7 +604,8 @@ class QuixClusteringOperationRunner:
         return True
 
     def _step_enable_clustering(self) -> bool:
-        return self._operate_metadata("enable")
+        # 首次接入还没有聚类 Sink，由 metadata_set 创建时默认打开
+        return self._operate_metadata("enable") if self.runtime.sink else True
 
     def _finish_reopen(self):
         self._save_runtime(phase=ClusteringRuntimePhaseEnum.RUNNING.value, candidate_boundary=None)

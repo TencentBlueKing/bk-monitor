@@ -42,8 +42,9 @@ const OverflowTips: ObjectDirective<OverflowElement, Props & { disabled: boolean
   mounted(el, binding) {
     let instance: Instance<Props> = null;
     let isMouseenter = false;
-    function getIsEllipsis(el: Element) {
-      return el.scrollWidth > el.clientWidth;
+    function getIsEllipsis(el: HTMLElement) {
+      // 省略文本组件中间省略会截断 DOM，截断后不再溢出，改按组件留下的完整文本标记判断
+      return !!el.dataset.fullText || el.scrollWidth > el.clientWidth;
     }
     function mouseenter(event?: MouseEvent) {
       event?.stopPropagation();
@@ -56,7 +57,7 @@ const OverflowTips: ObjectDirective<OverflowElement, Props & { disabled: boolean
         instance = tippy(el, {
           trigger: 'mouseenter',
           delay: [DelayMs, 0],
-          content: binding.value?.text || binding.value?.content || el.innerText,
+          content: binding.value?.text || binding.value?.content || el.dataset.fullText || el.innerText,
           placement: binding.value?.placement || 'auto',
           onShow: () => {
             if (!getIsEllipsis(el)) {

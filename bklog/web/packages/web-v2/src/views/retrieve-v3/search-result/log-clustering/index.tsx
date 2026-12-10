@@ -25,6 +25,7 @@
  */
 import { computed, defineComponent, provide, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import axios from 'axios';
+import { bkMessage } from 'bk-magic-vue';
 import useLocale from '@/hooks/use-locale';
 import { quixPage } from './quix-page';
 import ClusteringLoader from '@/skeleton/clustering-loader.vue';
@@ -36,6 +37,7 @@ import { RetrieveUrlResolver } from '@/store/url-resolver';
 import TopOperation from './top-operation';
 import QuickOpenCluster from './quick-open-cluster';
 import ClusterStartFail from './cluster-start-fail';
+import ClusterDisableProgress from './cluster-disable-progress';
 import { type IResponseData } from '@/services/type';
 import { type ClusteringConfigStatus } from '@/services/retrieve';
 import EmptyCluster from './empty-cluster';
@@ -56,8 +58,11 @@ export default defineComponent({
     const { t } = useLocale();
     let statusTimer: ReturnType<typeof setTimeout> | null = null;
     let statusRequest = 0;
+    /** 本次页面内看到过停用进行中，完成时才提示已停用 */
+    let disableObserved = false;
     const initializedIndex = ref('');
     const statusError = ref('');
+    const statusFailCount = ref(0);
     const loadingWidthList = {
       global: [''],
       notCompared: [150, 90, 90, ''],
@@ -109,8 +114,18 @@ export default defineComponent({
     const clusteringConfig = computed(() => indexSetFieldConfig.value.clustering_config);
     const quix = computed(() => clusterStepData.value?.quix);
     provide(quixPage, quix);
+    // 后端在 disable_clustering 成功后就返回 phase=stopped，停用是否完成以停用操作本身的状态为准
+    const disableOperation = computed(() => {
+      const operation = quix.value?.operation;
+      return operation?.operation_type === 'disable' && operation.status !== 'success' ? operation : null;
+    });
+    const isDisableRunning = computed(
+      () => !!disableOperation.value && !['failed', 'canceled'].includes(disableOperation.value.status),
+    );
     const clusterSwitch = computed(() =>
-      quix.value ? Boolean(quix.value.distance_threshold) : Boolean(clusteringConfig.value?.is_active),
+      quix.value
+        ? Boolean(quix.value.distance_threshold) && !disableOperation.value && quix.value.phase !== 'stopped'
+        : Boolean(clusteringConfig.value?.is_active),
     );
     // 无字段提取或者聚类开关没开时直接不显示聚类nav和table，来源如果是数据平台并且日志聚类开关有打开则进入text判断，有text则提示去开启日志聚类, 无则显示跳转计算平台
     const exhibitAll = computed(() => totalFields.value.some(el => el.field_type === 'text'));
@@ -130,6 +145,8 @@ export default defineComponent({
       isShowClusterStep.value = true;
       clusterStepData.value = null;
       statusError.value = '';
+      statusFailCount.value = 0;
+      disableObserved = false;
       void clusterPolling();
     });
 
@@ -261,7 +278,18 @@ export default defineComponent({
         }
         if (res.code !== 0) throw new Error(res.message || t('获取聚类状态失败'));
         clusterStepData.value = res.data;
+        statusFailCount.value = 0;
         const state = res.data.quix;
+        if (disableOperation.value) {
+          disableObserved = true;
+          // 停用后再次接入时按新配置重新初始化表格参数
+          initializedIndex.value = '';
+        } else if (disableObserved) {
+          disableObserved = false;
+          if (state?.operation?.operation_type === 'disable') {
+            bkMessage({ theme: 'success', message: t('日志聚类已停用') });
+          }
+        }
         isShowClusterStep.value = state
           ? state.phase === 'enabling' && !state.distance_threshold
           : !res.data.access_finished;
@@ -277,12 +305,22 @@ export default defineComponent({
         }
       } catch (error) {
         if (seq !== statusRequest) return;
-        const transient =
-          axios.isAxiosError(error) && !axios.isCancel(error) && (!error.response || error.response.status >= 500);
-        if (!transient || !isShowClusterStep.value || !clusterStepData.value) {
-          statusError.value = error instanceof Error ? error.message : String(error);
-          return;
+        if (isDisableRunning.value) {
+          // 停用进度保持最后一次取得的状态，持续重试
+          statusFailCount.value += 1;
+        } else {
+          const transient =
+            axios.isAxiosError(error) && !axios.isCancel(error) && (!error.response || error.response.status >= 500);
+          if (!transient || !isShowClusterStep.value || !clusterStepData.value) {
+            statusError.value = error instanceof Error ? error.message : String(error);
+            return;
+          }
         }
+      }
+      if (seq !== statusRequest) return;
+      if (disableOperation.value) {
+        if (isDisableRunning.value && !document.hidden) statusTimer = setTimeout(clusterPolling, 5000);
+        return;
       }
       // 按最后一次成功取得的接入进度继续；一次网络错误不能判定后台任务失败。
       const progress = clusterStepData.value;
@@ -347,6 +385,16 @@ export default defineComponent({
       void clusterPolling();
     };
 
+    // 停用进度在页面隐藏时暂停轮询，恢复可见后立即刷新
+    const handleVisibilityChange = () => {
+      if (!isDisableRunning.value || !isClusterActive.value) return;
+      if (document.hidden) {
+        stopPolling();
+        return;
+      }
+      if (!statusTimer) void clusterPolling();
+    };
+
     const handleOpenClusterConfig = () => {
       topOperationRef.value.openClusterConfig();
     };
@@ -368,10 +416,12 @@ export default defineComponent({
     );
 
     onMounted(() => {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
       if (!statusRequest) void clusterPolling();
     });
 
     onBeforeUnmount(() => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (isClusterActive.value) {
         statusRequest += 1;
         isClusterActive.value = false;
@@ -405,10 +455,21 @@ export default defineComponent({
                 on-handle-finger-operate={handleFingerOperate}
                 on-close-group-tag={handleCloseGroupTag}
                 on-close-year-tag={handleCloseYearTag}
+                on-status-change={handleClusterCreate}
               />
             )}
             {exhibitAll.value ? (
               (() => {
+                if (disableOperation.value) {
+                  return (
+                    <ClusterDisableProgress
+                      indexId={indexSetId.value}
+                      operation={disableOperation.value}
+                      statusUnavailable={statusFailCount.value >= 3}
+                      on-status-change={handleClusterCreate}
+                    />
+                  );
+                }
                 if (statusError.value || isShowClusterStep.value) {
                   if (!statusError.value && !clusterStepData.value) return null;
                   return (
@@ -419,7 +480,7 @@ export default defineComponent({
                   );
                 }
                 if (!clusterSwitch.value || !clusterStepData.value) {
-                  if (quix.value && (quix.value.phase !== 'stopped' || quix.value.can_reopen)) return null;
+                  if (quix.value && quix.value.phase !== 'stopped') return null;
                   // 快速开启日志聚类
                   return (
                     <QuickOpenCluster

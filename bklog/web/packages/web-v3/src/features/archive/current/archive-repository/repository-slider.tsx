@@ -139,10 +139,11 @@ export default defineComponent({
 
     // 表单验证规则
     const basicRules = reactive({
-      cluster_id: [requiredRules],
+      cluster_id: [{ required: true, trigger: 'change' }],
       snapshot_repository_name: [
+        requiredRules,
         {
-          regex: /^[A-Za-z0-9_]+$/,
+          pattern: /^[A-Za-z0-9_]+$/,
           trigger: 'blur',
         },
       ],
@@ -407,7 +408,7 @@ export default defineComponent({
         <div key='hdfs'>
           <t-form-item
             label={t('归档目录')}
-            name={formData.hdfsFormData.path}
+            name='hdfsFormData.path'
             rules={basicRules.path}
             required-mark
           >
@@ -420,7 +421,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label={t('HDFS地址')}
-            name={formData.hdfsFormData.uri}
+            name='hdfsFormData.uri'
             rules={basicRules.uri}
             required-mark
           >
@@ -433,7 +434,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label='Principal'
-            name={formData.hdfsFormData.security.principal}
+            name='hdfsFormData.security.principal'
             rules={basicRules.principal}
             required-mark
           >
@@ -467,7 +468,7 @@ export default defineComponent({
           <t-form-item
             data-test-id='addNewStorehouse_input_archiveCatalog'
             label={t('归档目录')}
-            name={formData.fsFormData.location}
+            name='fsFormData.location'
             rules={basicRules.location}
             required-mark
           >
@@ -491,7 +492,7 @@ export default defineComponent({
         <div key='cos'>
           <t-form-item
             label={t('归档目录')}
-            name={formData.cosFormData.base_path}
+            name='cosFormData.base_path'
             rules={basicRules.base_path}
             required-mark
           >
@@ -504,7 +505,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label={t('区域')}
-            name={formData.cosFormData.region}
+            name='cosFormData.region'
             rules={basicRules.region}
             required-mark
           >
@@ -517,7 +518,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label='Secretld'
-            name={formData.cosFormData.access_key_id}
+            name='cosFormData.access_key_id'
             rules={basicRules.access_key_id}
             required-mark
           >
@@ -530,7 +531,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label='SecretKey'
-            name={formData.cosFormData.access_key_secret}
+            name='cosFormData.access_key_secret'
             rules={basicRules.access_key_secret}
             required-mark
           >
@@ -544,7 +545,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label='APPID'
-            name={formData.cosFormData.app_id}
+            name='cosFormData.app_id'
             rules={basicRules.app_id}
             required-mark
           >
@@ -557,7 +558,7 @@ export default defineComponent({
           </t-form-item>
           <t-form-item
             label={t('Bucket名字')}
-            name={formData.cosFormData.bucket}
+            name='cosFormData.bucket'
             rules={basicRules.bucket}
             required-mark
           >

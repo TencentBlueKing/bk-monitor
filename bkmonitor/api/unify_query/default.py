@@ -17,7 +17,14 @@ import requests
 from django.conf import settings
 from rest_framework import serializers
 
-from api.unify_query.query_user import add_query_user_headers, strip_query_user_on_redirect
+from api.unify_query.query_user import (
+    QUERY_USERNAME_HEADER,
+    backend_query_batch,
+    get_backend_query_username,
+    get_query_username,
+    in_backend_query_batch,
+    strip_query_user_on_redirect,
+)
 from api.unify_query.relation_routing import (
     RELATION_MULTI_RESOURCE_PATH,
     RELATION_MULTI_RESOURCE_RANGE_PATH,
@@ -89,7 +96,7 @@ class UnifyQueryAPIResource(Resource):
         if request and hasattr(request, "user"):
             username = request.user.username
         else:
-            username = ""
+            username = getattr(local, "uq_source_username", "")
 
         bk_biz_id = None
         space_uid = ""
@@ -122,7 +129,7 @@ class UnifyQueryAPIResource(Resource):
 
         resource_tenant_id = bk_tenant_id
         if params.get("bk_tenant_id") and space_uid and settings.ENABLE_MULTI_TENANT_MODE:
-            # 同时指定空间和租户时，签名还需要匹配该空间实际的租户。
+            # 同时指定空间和租户时，仅在空间属于该租户时传递执行账号。
             if getattr(space, "bk_tenant_id", None) != bk_tenant_id:
                 resource_tenant_id = None
         # 如果租户ID不存在，则使用请求的租户ID
@@ -143,19 +150,49 @@ class UnifyQueryAPIResource(Resource):
             headers["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
         elif space_uid:
             headers["X-Bk-Scope-Space-Uid"] = space_uid
-        if bk_tenant_id:
-            headers["X-Bk-Tenant-Id"] = bk_tenant_id
 
-        # 记录查询来源
+        # 查询来源与执行账号独立。后台取数由任务上下文开启。
+        query_tenant_id = params.pop("_query_tenant_id", None)
         headers["Bk-Query-Source"] = "backend"
+        query_username = None
         if username:
             headers["Bk-Query-Source"] = f"username:{username}"
+            # 后台仪表盘渲染按资源租户取执行账号，页面用户名只标识来源。
+            if (
+                resource_tenant_id
+                and resource_tenant_id == getattr(request, "grafana_query_tenant_id", None)
+                and resource_tenant_id == getattr(request.user, "tenant_id", None)
+            ):
+                if not hasattr(request, "grafana_query_username"):
+                    with backend_query_batch():
+                        request.grafana_query_username = get_backend_query_username(resource_tenant_id)
+                query_username = request.grafana_query_username
         elif getattr(local, "strategy_id", None):
             headers["Bk-Query-Source"] = f"strategy:{local.strategy_id}"
-            # 执行账号绑定资源租户，独立于查询来源及调用者的请求上下文。
             if resource_tenant_id and resource_tenant_id == getattr(local, "strategy_tenant_id", None):
-                if add_query_user_headers(headers, self.method, url):
-                    requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+                query_username = get_query_username(resource_tenant_id)
+        elif in_backend_query_batch():
+            # 跨业务统计按租户取数，既有租户头和实际空间归属优先。
+            if query_tenant_id:
+                if bk_tenant_id and query_tenant_id != bk_tenant_id:
+                    resource_tenant_id = None
+                elif (
+                    space
+                    and settings.ENABLE_MULTI_TENANT_MODE
+                    and getattr(space, "bk_tenant_id", None) != query_tenant_id
+                ):
+                    resource_tenant_id = None
+                elif space_uid is None or space_uid == bk_biz_id_to_space_uid(0):
+                    bk_tenant_id = resource_tenant_id = query_tenant_id
+            if resource_tenant_id:
+                query_username = get_backend_query_username(resource_tenant_id)
+
+        if bk_tenant_id:
+            headers["X-Bk-Tenant-Id"] = bk_tenant_id
+        if query_username:
+            headers[QUERY_USERNAME_HEADER] = query_username
+            requests_params["hooks"] = {"response": strip_query_user_on_redirect}
+
         if self.method in ["PUT", "POST", "PATCH"]:
             requests_params["json"] = params
         elif self.method in ["GET", "HEAD", "DELETE"]:
@@ -167,7 +204,25 @@ class UnifyQueryAPIResource(Resource):
         if not result:
             raise BKAPIError(system_name="unify-query", url=url, result=r.text)
 
-        return r.json()
+        data = r.json()
+        if isinstance(data, dict) and self.path in ("/query/ts", "/query/ts/promql", "/query/ts/reference"):
+            # 命名输出各自携带状态，顶层状态仅汇总其中一项。
+            outputs = data.get("outputs")
+            if not isinstance(outputs, list) or not outputs:
+                outputs = [data]
+            for output in outputs:
+                if not isinstance(output, dict):
+                    continue
+                status = output.get("status")
+                if isinstance(status, dict) and status.get("code") == "QUERY_TS_PARTIAL":
+                    logger.warning(
+                        "unify-query partial result: path=%s trace_id=%s reference=%s reason=%s",
+                        self.path,
+                        data.get("trace_id", ""),
+                        output.get("reference_name", ""),
+                        status.get("message", ""),
+                    )
+        return data
 
 
 class QueryDataResource(UnifyQueryAPIResource):
@@ -201,6 +256,13 @@ class QueryDataResource(UnifyQueryAPIResource):
 
     method = "POST"
     path = "/query/ts"
+
+    def validate_request_data(self, request_data):
+        params = super().validate_request_data(request_data)
+        # 仅在后台批次保留内部查询对象的租户，避免把它写入 TS 请求正文。
+        if in_backend_query_batch() and request_data.get("bk_tenant_id"):
+            params["_query_tenant_id"] = request_data["bk_tenant_id"]
+        return params
 
     class RequestSerializer(serializers.Serializer):
         query_list = serializers.ListField()

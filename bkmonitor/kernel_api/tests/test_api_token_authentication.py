@@ -38,6 +38,18 @@ def test_privileged_token_uses_tenant_admin(mocker, token_type):
     get_admin.assert_called_once_with(bk_tenant_id=TENANT_ID)
     authenticate.assert_called_once_with(username=TENANT_ADMIN, bk_tenant_id=TENANT_ID)
     login.assert_called_once_with(request, user)
+    assert getattr(request, "grafana_query_tenant_id", None) == (TENANT_ID if token_type == "grafana" else None)
+
+
+def test_grafana_render_marks_backend_tenant_without_changing_login(mocker, rf):
+    request = rf.post("/api/v4/grafana/time_series/unify_query/", HTTP_X_BK_TENANT_ID=TENANT_ID)
+    middleware = AuthenticationMiddleware(lambda _: None)
+    mocker.patch.object(middleware, "use_apigw_auth", return_value=False)
+    authenticate = mocker.patch("kernel_api.middlewares.authentication.auth.authenticate")
+
+    assert middleware.process_view(request, lambda: None) is None
+    authenticate.assert_called_once_with(username="admin", bk_tenant_id=TENANT_ID)
+    assert request.grafana_query_tenant_id == TENANT_ID
 
 
 @pytest.mark.parametrize("token_type", ["AS_CODE", "Grafana"])

@@ -469,7 +469,10 @@ class AuthenticationMiddleware(MiddlewareMixin):
         from bkmonitor.iam.action import get_action_by_id
         from bkmonitor.iam.drf import MCPPermission
         from constants.mcp import get_mcp_permission_action_by_server_name
+        from kernel_api.middlewares.mcp_rate_limit import check_mcp_rate_limit
         from kernel_api.unified_mcp.registry import is_unified_diagnostic_route, native_tool_names
+
+        report_metric = getattr(self, "_report_mcp_metric", None)
 
         # 提取MCP服务名称（用于指标上报）
         if not getattr(request, "mcp_usage_event_id", ""):
@@ -524,6 +527,16 @@ class AuthenticationMiddleware(MiddlewareMixin):
             request.openclaw_identity_scoped = True
             request.mcp_permission_action = "identity_scoped"
             request.mcp_permission_source = "identity_scoped"
+            rate_limit_response = check_mcp_rate_limit(
+                request,
+                username=username,
+                tool_name=tool_name,
+                mcp_server_name=mcp_server_name,
+                permission_action="identity_scoped",
+                report_metric=report_metric,
+            )
+            if rate_limit_response is not None:
+                return rate_limit_response
             log_mcp_event(
                 "openclaw_allowed",
                 request,
@@ -585,6 +598,16 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         if resolved_tool is not None:
             # The middleware resolved this server-owned ToolDefinition after gateway authentication.
+            rate_limit_response = check_mcp_rate_limit(
+                request,
+                username=username,
+                tool_name=resolved_tool.name,
+                mcp_server_name=mcp_server_name,
+                permission_action=resolved_tool.iam_action,
+                report_metric=report_metric,
+            )
+            if rate_limit_response is not None:
+                return rate_limit_response
             tool_args = (
                 resolved_tool.standalone_query_args(request.GET)
                 if request.method in {"GET", "HEAD"}
@@ -611,6 +634,16 @@ class AuthenticationMiddleware(MiddlewareMixin):
             except Exception as exc:
                 log_mcp_event("routing_failed", request, level=logging.WARNING, error_type=type(exc).__name__)
                 return JsonResponse({"result": False, "message": "MCP routing is unavailable"}, status=503)
+            rate_limit_response = check_mcp_rate_limit(
+                request,
+                username=username,
+                tool_name=unified_tool.name,
+                mcp_server_name=mcp_server_name,
+                permission_action=unified_tool.iam_action,
+                report_metric=report_metric,
+            )
+            if rate_limit_response is not None:
+                return rate_limit_response
             if unified_tool.permission_exempt:
                 log_mcp_event("tool_exempt", request, tool=nested_tool_name, permission_action="")
                 request.skip_check = True
@@ -638,6 +671,20 @@ class AuthenticationMiddleware(MiddlewareMixin):
             if standalone_tool is not None:
                 permission_action_id = standalone_tool.iam_action
                 permission_action_source = "tool_registry"
+            rate_limit_tool_name = standalone_tool.name if standalone_tool is not None else tool_name
+            rate_limit_action = permission_action_id or (
+                get_mcp_permission_action_by_server_name(mcp_server_name) if mcp_server_name else ""
+            )
+            rate_limit_response = check_mcp_rate_limit(
+                request,
+                username=username,
+                tool_name=rate_limit_tool_name,
+                mcp_server_name=mcp_server_name,
+                permission_action=rate_limit_action,
+                report_metric=report_metric,
+            )
+            if rate_limit_response is not None:
+                return rate_limit_response
 
         if not permission_action_id and mcp_server_name:
             permission_action_id = get_mcp_permission_action_by_server_name(mcp_server_name)
@@ -888,6 +935,8 @@ class AuthenticationMiddleware(MiddlewareMixin):
             username = get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, bk_tenant_id=record.bk_tenant_id)
             auth.login(request, user)
+            if token_type == "grafana":
+                request.grafana_query_tenant_id = record.bk_tenant_id
             request.skip_check = True
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
@@ -993,6 +1042,7 @@ class AuthenticationMiddleware(MiddlewareMixin):
         if "/grafana/" in request.path and not app_code:
             bk_tenant_id = request.META.get("HTTP_X_BK_TENANT_ID") or DEFAULT_TENANT_ID
             request.user = auth.authenticate(username="admin", bk_tenant_id=bk_tenant_id)
+            request.grafana_query_tenant_id = bk_tenant_id
             return
 
         # 校验app_code权限范围

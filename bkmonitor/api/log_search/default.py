@@ -610,6 +610,7 @@ class LogAccessCollectorResource(LogSearchAPIGWResource):
         exclude_not_completed = serializers.BooleanField(required=False, default=False)
         exclude_not_data = serializers.BooleanField(required=False, default=False)
         include_related_spaces = serializers.BooleanField(required=False, default=False)
+        visible_collectors_only = serializers.BooleanField(required=False)
 
 
 class LogCollectorTaskStatusResource(LogSearchAPIGWResource):
@@ -852,17 +853,30 @@ class UpdateLogCollectorCleanConfigResource(LogSearchAPIGWResource):
     method = "POST"
 
     class RequestSerializer(serializers.Serializer):
+        sync_result_table = serializers.BooleanField(required=False, label="是否同步更新结果表")
+        storage_only = serializers.BooleanField(required=False, label="是否仅更新存储配置")
         collector_config_id = serializers.IntegerField(required=True, label="采集项ID")
-        table_id = serializers.CharField(required=True, label="结果表ID")
-        etl_config = serializers.CharField(required=True, label="清洗类型")
-        etl_params = serializers.DictField(required=True, label="清洗参数")
-        fields = serializers.ListField(child=serializers.DictField(), required=True, label="清洗字段")
+        table_id = serializers.CharField(required=False, label="结果表ID")
+        etl_config = serializers.CharField(required=False, label="清洗类型")
+        etl_params = serializers.DictField(required=False, label="清洗参数")
+        fields = serializers.ListField(child=serializers.DictField(), required=False, label="清洗字段")
         storage_cluster_id = serializers.IntegerField(required=True, min_value=1, label="存储集群ID")
         retention = serializers.IntegerField(required=True, min_value=1, label="保留天数")
         allocation_min_days = serializers.IntegerField(required=True, min_value=0, label="冷热数据生效天数")
         storage_replies = serializers.IntegerField(required=True, min_value=0, label="ES副本数量")
         es_shards = serializers.IntegerField(required=True, min_value=1, label="ES分片数量")
         enforce_permission = serializers.BooleanField(required=False, default=False, label="是否强制用户权限校验")
+
+        def validate(self, attrs):
+            if not attrs.get("storage_only"):
+                missing = {
+                    key: ["This field is required."]
+                    for key in ("table_id", "etl_config", "etl_params", "fields")
+                    if key not in attrs
+                }
+                if missing:
+                    raise serializers.ValidationError(missing)
+            return attrs
 
     def get_request_url(self, validated_request_data):
         url = self.base_url.rstrip("/") + "/" + self.action.lstrip("/")

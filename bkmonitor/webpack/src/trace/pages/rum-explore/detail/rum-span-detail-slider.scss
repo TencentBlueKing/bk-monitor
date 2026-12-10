@@ -148,4 +148,53 @@
       margin-bottom: 40px;
     }
   }
+
+  /* 时间轴内容区：承载右下角不随内容滚动的「定位当前」悬浮按钮 */
+  .rum-detail-timeline {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+
+    .rum-detail-card {
+      width: 100%;
+    }
+  }
+
+  /* 「定位当前」悬浮胶囊：白底蓝色图标与文字，贴内容区右下角 */
+  .locate-current-btn {
+    position: absolute;
+    right: 24px;
+    bottom: 24px;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 68px;
+    padding: 0;
+    color: #3974ff;
+    cursor: pointer;
+    background: #fff;
+    border: none;
+    border-radius: 999px;
+    box-shadow: 0 2px 8px 0 rgb(25 25 41 / 14%);
+
+    .icon-monitor {
+      font-size: 18px;
+    }
+
+    .locate-current-text {
+      font-size: 11px;
+      line-height: 14px;
+      text-align: center;
+    }
+
+    &:hover {
+      color: #3a84ff;
+      box-shadow: 0 4px 12px 0 rgb(25 25 41 / 20%);
+    }
+  }
 }

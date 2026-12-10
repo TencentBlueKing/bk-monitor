@@ -24,7 +24,7 @@ from typing import Any
 import arrow
 import xxhash
 from django.conf import settings
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Model, QuerySet
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -3205,7 +3205,8 @@ class Strategy(AbstractConfig):
             history = None
 
         try:
-            with transaction.atomic():
+            # select_for_update uses the write router, which need not select the default connection.
+            with transaction.atomic(using=router.db_for_write(StrategyModel)):
                 if self.id > 0:
                     strategies = StrategyModel.objects
                     if strict_route_save:

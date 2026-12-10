@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.18
+  version: 0.0.21
   # 版本标题
-  title: "新增指标、索引集与 APM 应用检索 MCP 工具"
+  title: "仪表盘 MCP 支持获取变量可选值"
   # 版本描述
-  comment: "新增 find_metrics（附 PromQL 模板）、find_index_sets、find_apm_applications，分别加入指标、日志与 Trace 查询 Server"
+  comment: "dashboard-query 新增 get_dashboard_variable_value，支持按变量定义和筛选条件查询实时可选值。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -160,6 +160,7 @@ stages:
         resource_names:
           - get_dashboard_tree_list
           - get_dashboard_detail_by_uid
+          - get_dashboard_variable_value
       - <<: *mcp_server_defaults
         name: "dashboard-edit"
         title: "蓝鲸观测-仪表盘编辑MCP"
@@ -228,6 +229,7 @@ stages:
         category_names: ["Monitoring"]
         resource_names:
           - list_log_collectors
+          - find_log_collectors
           - get_log_collector
           - get_log_index_set
           - fast_create_log_collector
@@ -235,6 +237,8 @@ stages:
           - get_log_collector_status
           - preview_log_etl
           - update_log_collector_clean_config
+          - update_log_collector_storage
+          - list_log_storage_clusters
           - list_log_index_set_groups
           - list_third_party_es_clusters
           - list_result_tables

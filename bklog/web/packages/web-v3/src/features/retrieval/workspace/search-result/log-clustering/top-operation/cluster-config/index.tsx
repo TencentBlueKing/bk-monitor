@@ -24,17 +24,20 @@
  * IN THE SOFTWARE.
  */
 
-import { defineComponent } from 'vue';
-import { Drawer as TDrawer } from 'tdesign-vue-next';
+import { computed, defineComponent, inject, ref } from 'vue';
+import { Button as TButton, Drawer as TDrawer, Tooltip as TTooltip } from 'tdesign-vue-next';
 import useDialogVisible from '@/shared/global/overlay/use-dialog-visible';
 import useLocale from '@/shared/composables/use-locale';
+import { quixPage } from '../../quix-page';
 import EditConfig from './edit-config/index';
+import DisableDialog from './disable-dialog';
 import './index.scss';
 
 export default defineComponent({
   name: 'ClusterConfig',
   components: {
     EditConfig,
+    DisableDialog,
   },
   props: {
     indexId: {
@@ -50,10 +53,18 @@ export default defineComponent({
       default: false,
     },
   },
-  setup(props, { expose }) {
+  emits: ['status-change'],
+  setup(props, { emit, expose }) {
     const { t } = useLocale();
-
+    const quix = inject(quixPage, undefined);
     const { visible: showEditConfig, zIndex, setVisible } = useDialogVisible(false, { type: 'slider' });
+    const showDisableDialog = ref(false);
+    const disableEntry = computed(() => {
+      const phase = quix?.value?.phase;
+      if (phase === 'running' || phase === 'enabling') return 'enabled';
+      if (phase === 'updating') return 'disabled';
+      return null;
+    });
 
     const handleShowEditConfig = () => {
       setVisible(true);
@@ -63,6 +74,17 @@ export default defineComponent({
       setTimeout(() => {
         setVisible(false);
       });
+    };
+
+    const handleOpenDisableDialog = (event: MouseEvent) => {
+      event.stopPropagation();
+      if (disableEntry.value !== 'enabled') return;
+      showDisableDialog.value = true;
+    };
+
+    const handleDisableSuccess = () => {
+      setVisible(false);
+      emit('status-change');
     };
 
     expose({
@@ -91,6 +113,27 @@ export default defineComponent({
                   <log-icon common type='angle-right' />
                 </button>
                 <span>{t('聚类设置')}</span>
+                {disableEntry.value && (
+                  <TTooltip
+                    content={
+                      disableEntry.value === 'disabled'
+                        ? t('聚类配置正在更新，请完成后再停用')
+                        : t('停止聚类并删除聚类告警策略和邮件订阅，原始日志不受影响')
+                    }
+                    placement='bottom-right'
+                  >
+                    <TButton
+                      class='cluster-disable-entry'
+                      theme='danger'
+                      size='small'
+                      variant='outline'
+                      disabled={disableEntry.value === 'disabled'}
+                      onClick={handleOpenDisableDialog}
+                    >
+                      {t('停用聚类')}
+                    </TButton>
+                  </TTooltip>
+                )}
               </div>
             ),
             body: () =>
@@ -104,6 +147,17 @@ export default defineComponent({
               ) : null,
           }}
         />
+        {disableEntry.value && (
+          <DisableDialog
+            visible={showDisableDialog.value}
+            indexId={props.indexId}
+            onUpdate:visible={(visible: boolean) => {
+              showDisableDialog.value = visible;
+            }}
+            onSuccess={handleDisableSuccess}
+            onFailed={() => emit('status-change')}
+          />
+        )}
       </div>
     );
   },

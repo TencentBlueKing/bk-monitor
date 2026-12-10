@@ -19,11 +19,11 @@ from django.utils import timezone
 
 from apm.core.handlers.bk_data.constants import FlowStatus
 from apm.core.handlers.bk_data.flow import ApmFlow
-from apm.models import TraceDataSource
+from apm.models import BkdataFlowConfig, TraceDataSource
 from bkmonitor.dataflow.task.apm_tail_sampling import APMTailSamplingTask, TailSamplingFlinkNode
 from constants.apm import TRACE_RESULT_TABLE_OPTION, FlowType, normalize_app_name
 from core.drf_resource import api
-from metadata.models import ClusterInfo, DataIdConfig, ResultTableOption
+from metadata.models import ClusterInfo, DataIdConfig, ESStorage, ResultTableOption
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, DataLinkKind, DataLinkResourceStatus
 from metadata.models.data_link.data_link import DataLink
 from metadata.models.data_link.data_link_configs import ESStorageBindingConfig
@@ -379,25 +379,8 @@ class TailSamplingFlow(ApmFlow):
 
     def _update_existing_v4_flow(self) -> None:
         """从 BKBase 读取既有 Flow，更新采样参数后停启一次，让 Flink 作业按新参数重新提交。"""
-        flow_name = self._v4_flow_name()
-        flow_namespace = self._FLOW_NAMESPACE_FORMAT.format(project_id=self.flow.project_id)
-        remote = api.bkdata.get_data_link(
-            bk_tenant_id=self.bk_tenant_id,
-            kind="flows",
-            namespace=flow_namespace,
-            name=flow_name,
-        )
-        phase = (remote.get("status") or {}).get("phase")
-        if phase != DataLinkResourceStatus.OK.value:
-            raise ValueError(f"已有 Flow({flow_namespace}/{flow_name}) 状态为 {phase}，暂不更新")
-
-        metadata = {
-            key: copy.deepcopy(remote["metadata"][key])
-            for key in ("tenant", "namespace", "name", "labels", "annotations")
-            if key in remote["metadata"]
-        }
-        is_stopped = (metadata.get("annotations") or {}).get(self._TASK_STOPPED_ANNOTATION) == "true"
-        spec = copy.deepcopy(remote["spec"])
+        flow_namespace, flow_name, metadata, spec = self._get_existing_v4_flow()
+        is_stopped = self._is_v4_flow_stopped(metadata)
         flink_node = next(node for node in spec["nodes"] if node["kind"] == "FlinkCodeNode")
         old_args = json.loads(flink_node["programming_args"])
         new_args = {**old_args, **self._v4_programming_args(old_args["input_table_id"], flink_node["output"])}
@@ -407,16 +390,184 @@ class TailSamplingFlow(ApmFlow):
             return
 
         flink_node["programming_args"] = json.dumps(new_args, ensure_ascii=False, separators=(",", ":"))
+        self._prepare_v4_flow_spec(spec, flow_name)
+
+        # Flink 只在作业提交时读取 programming_args：运行中的 Flow 先带新参数停止，再启动以重新提交作业。
+        if not is_stopped:
+            self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=True)])
+        self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=False)])
+
+    @classmethod
+    def should_sync_v4_es_storage(cls, bk_biz_id: int, app_name: str) -> bool:
+        """V4 下已开启尾部采样（已记录 Flow 与清洗结果表）的应用，存储配置变更后需要对齐 Flow 的 ES 写入目标。"""
+        if not settings.ENABLE_APM_TRACE_TAIL_SAMPLING_V4:
+            return False
+        return (
+            BkdataFlowConfig.objects.filter(bk_biz_id=bk_biz_id, app_name=app_name, flow_type=cls._FLOW_TYPE)
+            .exclude(flow_id__isnull=True)
+            .exclude(flow_id="")
+            .exclude(databus_clean_result_table_id__isnull=True)
+            .exclude(databus_clean_result_table_id="")
+            .exists()
+        )
+
+    def sync_v4_es_storage(self) -> tuple[str, str] | None:
+        """将 Flow 的 ES 写入目标对齐到 Trace 结果表当前的存储集群，返回切换前、后的集群描述，无需切换时返回 None。
+
+        metadata 切换存储集群时只切换结果表、索引与查询路由，Flow 的 ES 节点仍指向创建时的集群，需由 APM 同步。
+        目标 ES 资源沿用 metadata 下发日志直写链路的规则：bklog 命名空间下与当前存储集群同名的资源。
+        """
+        # 存储页面改分片、副本等任一字段都会触发对齐：先比对集群，确需切换时才要求 Flow 可更新，避免误报失败。
+        flow_namespace, flow_name, phase, metadata, spec = self._read_existing_v4_flow()
+        es_node = next(node for node in spec["nodes"] if node["kind"] == "EsStorageNode")
+        current_storage = es_node.get("storage") or {}
+        es_storage, cluster = self._get_trace_es_storage()
+        if self._is_v4_storage_on_cluster(current_storage, cluster):
+            self.logger.info(
+                f"Flow({flow_namespace}/{flow_name}) es storage {current_storage.get('name')} "
+                f"already on cluster {cluster.cluster_id}, skip"
+            )
+            return None
+        self._ensure_v4_flow_updatable(flow_namespace, flow_name, phase)
+
+        target_storage = {
+            "kind": DataLinkKind.ELASTICSEARCH.value,
+            "tenant": self.bkbase_resource_tenant,
+            "namespace": BKBASE_NAMESPACE_BK_LOG,
+            "name": cluster.cluster_name,
+        }
+        # 目标资源不存在时 apply 会让 Flow 进入失败状态，先确认 BKBase 已注册该集群。
+        target_spec = self._get_v4_es_resource_spec(target_storage)
+        if not target_spec:
+            raise ValueError(f"BKBase ES 资源({BKBASE_NAMESPACE_BK_LOG}/{cluster.cluster_name}) 不存在")
+
+        es_node["storage"] = target_storage
+        # 与 metadata 在新集群上创建的写别名一致。
+        index_name = es_storage.table_id.replace(".", "_")
+        es_node["write_alias"] = {
+            "TimeBased": {"format": f"write_%Y%m%d_{index_name}", "timezone": es_storage.time_zone}
+        }
+        self._prepare_v4_flow_spec(spec, flow_name)
+        # 下发前确定切换前后的集群描述，避免下发成功后查询异常被当作切换失败上报。
+        before, after = self._describe_v4_es_storage(current_storage), self._describe_es_cluster(cluster)
+        self.logger.info(
+            f"Flow({flow_namespace}/{flow_name}) switch es storage "
+            f"{current_storage.get('namespace')}/{current_storage.get('name')}({before}) -> "
+            f"{BKBASE_NAMESPACE_BK_LOG}/{cluster.cluster_name}({after}, host: {target_spec.get('host')})"
+        )
+
+        # ES 节点只在作业提交时生效：运行中的 Flow 带新节点停启一次；已停止的 Flow 只更新配置，保持停止。
+        self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=True)])
+        if not self._is_v4_flow_stopped(metadata):
+            self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=False)])
+        return before, after
+
+    @staticmethod
+    def _describe_es_cluster(cluster: ClusterInfo) -> str:
+        """集群描述：优先用页面展示的集群名称，附集群 ID 便于定位。"""
+        return f"{cluster.display_name or cluster.cluster_name}({cluster.cluster_id})"
+
+    def _describe_v4_es_storage(self, storage: dict) -> str:
+        """将 Flow 的 ES 资源还原为监控侧集群描述，对应不上时返回 BKBase 资源名。"""
+        name = storage.get("name") or ""
+        clusters = ClusterInfo.objects.filter(cluster_type=ClusterInfo.TYPE_ES)
+        cluster_id_prefix = self._BKDATA_ES_CLUSTER_ID_FORMAT.format(cluster_id="")
+        cluster_id = name[len(cluster_id_prefix) :] if name.startswith(cluster_id_prefix) else ""
+        if cluster_id.isdigit():
+            # V3 迁移的 Flow 使用 APM 注册的 apm_storage_id_{集群 ID}
+            cluster = clusters.filter(cluster_id=int(cluster_id)).first()
+        else:
+            # metadata 注册的资源与集群同名
+            cluster = clusters.filter(bk_tenant_id=self.bk_tenant_id, cluster_name=name).first()
+        if cluster:
+            return self._describe_es_cluster(cluster)
+        return f"{storage.get('namespace')}/{name}"
+
+    def _get_existing_v4_flow(self) -> tuple[str, str, dict, dict]:
+        """读取已有 V4 Flow，返回命名空间、名称及可重新下发的 metadata 与 spec 副本；Flow 非 Ok 时不允许更新。"""
+        flow_namespace, flow_name, phase, metadata, spec = self._read_existing_v4_flow()
+        self._ensure_v4_flow_updatable(flow_namespace, flow_name, phase)
+        return flow_namespace, flow_name, metadata, spec
+
+    def _read_existing_v4_flow(self) -> tuple[str, str, str | None, dict, dict]:
+        """读取已有 V4 Flow，返回命名空间、名称、状态及可重新下发的 metadata 与 spec 副本，不校验状态。"""
+        flow_name = self._v4_flow_name()
+        flow_namespace = self._FLOW_NAMESPACE_FORMAT.format(project_id=self.flow.project_id)
+        remote = api.bkdata.get_data_link(
+            bk_tenant_id=self.bk_tenant_id,
+            kind="flows",
+            namespace=flow_namespace,
+            name=flow_name,
+        )
+        phase = (remote.get("status") or {}).get("phase")
+        metadata = {
+            key: copy.deepcopy(remote["metadata"][key])
+            for key in ("tenant", "namespace", "name", "labels", "annotations")
+            if key in remote["metadata"]
+        }
+        return flow_namespace, flow_name, phase, metadata, copy.deepcopy(remote["spec"])
+
+    @staticmethod
+    def _ensure_v4_flow_updatable(flow_namespace: str, flow_name: str, phase: str | None) -> None:
+        """Flow 调和中或失败时不重新下发，只在 Ok 状态下更新。"""
+        if phase != DataLinkResourceStatus.OK.value:
+            raise ValueError(f"已有 Flow({flow_namespace}/{flow_name}) 状态为 {phase}，暂不更新")
+
+    def _is_v4_flow_stopped(self, metadata: dict) -> bool:
+        return (metadata.get("annotations") or {}).get(self._TASK_STOPPED_ANNOTATION) == "true"
+
+    @staticmethod
+    def _prepare_v4_flow_spec(spec: dict, flow_name: str) -> None:
+        """补齐重新下发 Flow 所需的 spec 字段。"""
         # BKBase 不保存 desired_status，启停只认 annotations.task_stopped。
         spec.pop("desired_status", None)
         # BKBase 当前版本 Flow alias 为空时，更新不会下发，需显式补非空 alias。
         if not spec.get("alias"):
             spec["alias"] = flow_name
 
-        # Flink 只在作业提交时读取 programming_args：运行中的 Flow 先带新参数停止，再启动以重新提交作业。
-        if not is_stopped:
-            self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=True)])
-        self._apply_v4_resources([self._compose_flow_with_task_stopped(metadata, spec, stopped=False)])
+    def _get_trace_es_storage(self) -> tuple[ESStorage, ClusterInfo]:
+        """返回 Trace 结果表在 metadata 中的 ES 存储及其当前集群。"""
+        trace_datasource = TraceDataSource.objects.get(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
+        es_storage = ESStorage.objects.get(bk_tenant_id=self.bk_tenant_id, table_id=trace_datasource.result_table_id)
+        return es_storage, es_storage.storage_cluster
+
+    def _is_v4_storage_on_cluster(self, storage: dict, cluster: ClusterInfo) -> bool:
+        """判断 Flow 当前 ES 资源是否已指向该集群。
+
+        先按命名判断：metadata 注册的资源与集群同名，V3 迁移的 Flow 使用 APM 注册的 apm_storage_id_{集群 ID}；
+        平台迁移的直写资源命名可能不同，再比对 BKBase 资源地址，避免集群未变时误停启。
+        读不到当前资源时无法确认是否同集群，直接报错，不贸然停启。
+        """
+        if storage.get("name") in (
+            cluster.cluster_name,
+            self._BKDATA_ES_CLUSTER_ID_FORMAT.format(cluster_id=cluster.cluster_id),
+        ):
+            return True
+
+        storage_spec = self._get_v4_es_resource_spec(storage)
+        if not storage_spec:
+            raise ValueError(
+                f"BKBase ES 资源({storage.get('namespace')}/{storage.get('name')}) 读取失败，"
+                f"无法确认是否已在集群 {cluster.cluster_id}"
+            )
+        # BKBase 资源与 metadata 的端口类型可能不一致（字符串/整数），统一按字符串比对。
+        return (storage_spec.get("host"), str(storage_spec.get("port"))) == (cluster.domain_name, str(cluster.port))
+
+    def _get_v4_es_resource_spec(self, storage: dict) -> dict:
+        """读取 BKBase ES 资源 spec，资源不存在或读取失败时返回空字典。"""
+        if not storage.get("namespace") or not storage.get("name"):
+            return {}
+        try:
+            remote = api.bkdata.get_data_link(
+                bk_tenant_id=self.bk_tenant_id,
+                kind=DataLinkKind.get_choice_value(DataLinkKind.ELASTICSEARCH.value),
+                namespace=storage["namespace"],
+                name=storage["name"],
+            )
+        except Exception as error:  # noqa
+            self.logger.warning(f"get BKBase es resource {storage['namespace']}/{storage['name']} failed: {error}")
+            return {}
+        return (remote or {}).get("spec") or {}
 
     def _compose_flow_with_task_stopped(self, metadata: dict, spec: dict, stopped: bool) -> dict:
         """组装带启停 annotation 的 Flow 声明，不修改入参。"""

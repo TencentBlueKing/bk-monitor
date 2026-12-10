@@ -32,7 +32,7 @@ import type { RumModeType } from './enum';
 import type { IRumSpanRecord } from './record';
 import type { IRumField } from './view-config';
 import type { IUsePopoverTools } from '@/pages/alarm-center/components/alarm-table/hooks/use-popover';
-import type { TippyContent } from 'vue-tippy';
+import type { TippyContent, TippyOptions } from 'vue-tippy';
 
 /** 字段在复合标签位置使用的样式与图标。 */
 export interface BadgePresentation {
@@ -120,8 +120,8 @@ interface FieldModeRule {
   ) => {
     /** 传给表格悬浮层的提示内容。 */
     content: TippyContent;
-    /** 专用提示使用的悬浮层主题。 */
-    theme: string;
+    /** 专用提示使用的悬浮层配置（不要在此设置 content，内容由 content 字段提供）。 */
+    tippyOptions: TippyOptions;
   };
   /** 自定义复合正文渲染。返回 undefined 时使用标准字段值。 */
   renderItem?: (

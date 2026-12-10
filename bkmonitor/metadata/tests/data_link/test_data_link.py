@@ -8306,9 +8306,29 @@ def test_cleanup_failure_policy(mocker, strict):
     component.delete.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"code": "1558025", "message": "资源不存在.", "data": "Resource not found."}, True),
+        ({"code": 1558025}, True),
+        ({"message": "资源不存在."}, True),
+        ({"data": "资源不存在."}, True),
+        ({"data": "RESOURCE NOT FOUND"}, True),
+        ({"code": 500, "message": "internal error"}, False),
+        (None, False),
+    ],
+)
+def test_is_remote_component_not_found(data, expected):
+    error = BKAPIError(result={})
+    error.data = data
+    assert DataLink._is_remote_component_not_found(error) is expected
+
+
 def test_strict_cleanup_accepts_remote_absence(mocker):
     component = mocker.Mock(kind="Databus", name="old-databus")
-    component.delete_config.side_effect = RuntimeError("not found")
-    link = SimpleNamespace(data_link_name="test", _is_remote_component_not_found=lambda error: True)
+    component.delete_config.side_effect = BKAPIError(result={"code": "1558025", "message": "资源不存在."})
+    link = SimpleNamespace(
+        data_link_name="test", _is_remote_component_not_found=DataLink._is_remote_component_not_found
+    )
     DataLink._cleanup_absent_components(link, [component], raise_on_error=True)
     component.delete.assert_called_once()

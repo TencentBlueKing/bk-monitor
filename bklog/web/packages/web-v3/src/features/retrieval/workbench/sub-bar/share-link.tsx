@@ -205,11 +205,10 @@ export default defineComponent({
       expireTime.value = val;
     };
 
-    const handleCutomExpireTimeChange = (val: string) => {
+    const handleCustomExpireTimeChange = (val: string) => {
       // 处理自定义链接有效期变化
       // val = '\d+(d|w|m)'
       if (/^\d+(d|w|m)$/.test(val)) {
-        expireTime.value = val;
         const customNum = parseInt(val.slice(0, -1), 10);
         const customUnit = val.slice(-1);
         const validUnits = asDictionary({
@@ -223,8 +222,10 @@ export default defineComponent({
           return;
         }
 
-        expireTime.value = val;
-        expireTimeList.value.push({ id: val, name: val });
+        if (!expireTimeList.value.some(item => item.id === val)) {
+          expireTimeList.value.push({ id: val, name: val });
+        }
+        handleExpireTimeChange(val);
       } else {
         messageError(t('链接有效期格式错误，请输入数字和单位[{number}d|w|m]'));
       }

@@ -17,7 +17,6 @@ from rum_web.handlers.builder.span.resource import LoadingTimingSection
 
 
 REPORT_TIME = 1788451565500000
-NAVIGATION_TIME = 1788451565200
 
 
 def _span(span_type, attrs=None, **root):
@@ -45,7 +44,6 @@ def _base_view_span(**attrs):
     return _span(
         "view",
         {
-            "view.started_at": NAVIGATION_TIME,
             "view.previous_url_template": "/product/:id/",
             "view.loading_time": 200,
             "view.loading_time_source": "auto",
@@ -53,20 +51,13 @@ def _base_view_span(**attrs):
             "view.first_byte": 101.7,
             "view.dom_content_loaded": 140,
             "view.load_event": 175,
-            "view.version": 1,
             **attrs,
         },
     )
 
 
-def _view_snapshot(version=3, end_time=1788451565999999, started_at=NAVIGATION_TIME, **attrs):
-    return _span(
-        "view",
-        {"view.version": version, "view.started_at": started_at, **attrs},
-        span_id=f"view-{version}",
-        start_time=end_time,
-        end_time=end_time,
-    )
+def _view_snapshot(end_time=1788451565999999, **attrs):
+    return _span("view", attrs, span_id=f"view-{end_time}", start_time=end_time, end_time=end_time)
 
 
 def _vital_span(metric, value, end_time=1788451565328000, **ttfb):
@@ -853,9 +844,9 @@ class TestViewSpanBuilder:
     @pytest.mark.parametrize("selected", [0, 1, 2], ids=["start", "update", "end"])
     def test_stay_duration_is_independent_of_selected_snapshot(self, selected):
         snapshots = [
-            _view_snapshot(version=1, end_time=1788451565200000, **{"view.phase": "start"}),
-            _view_snapshot(version=2, end_time=1788451565909200, **{"view.phase": "update"}),
-            _view_snapshot(version=3, end_time=1788451576648200, **{"view.phase": "end"}),
+            _view_snapshot(end_time=1788451565200000, **{"view.phase": "start"}),
+            _view_snapshot(end_time=1788451565909200, **{"view.phase": "update"}),
+            _view_snapshot(end_time=1788451576648200, **{"view.phase": "end"}),
         ]
         before = deepcopy(snapshots)
         main = snapshots[selected]
@@ -867,48 +858,37 @@ class TestViewSpanBuilder:
         assert result["origin_data"] is main
         assert snapshots == before
 
-    @pytest.mark.parametrize(
-        "snapshot_start,main_start,expected",
-        [
-            (100, 50, 100000),
-            (100.125, 50, 100125),
-            (None, 50, 50000),
-            (0, 50, 50000),
-            ("invalid", 50, 50000),
-            ("NaN", 50, 50000),
-            ("Infinity", 50, 50000),
-            ("-Infinity", 50, 50000),
-            (None, None, REPORT_TIME),
-            ("NaN", "NaN", REPORT_TIME),
-            (None, "Infinity", REPORT_TIME),
-            (None, "-Infinity", REPORT_TIME),
-        ],
-    )
-    def test_navigation_start_fallback(self, snapshot_start, main_start, expected):
-        main = _base_view_span(**{"view.started_at": main_start})
-        result = build(main, [_view_snapshot(started_at=snapshot_start)])
-        assert _items(result)["start_time"] == expected
-        duration = (1788451565999999 - expected) / 1000
-        assert _items(result, "badges")["display.view.duration"] == pytest.approx(duration)
-        assert _section(result, "key_info")["data"]["duration"]["display.view.duration"] == pytest.approx(duration)
+    @pytest.mark.parametrize("legacy_start", [None, 1, "invalid"])
+    def test_partial_history_uses_first_observed_update(self, legacy_start):
+        first = _view_snapshot(end_time=REPORT_TIME, **{"view.phase": "update"})
+        last = _view_snapshot(end_time=REPORT_TIME + 2500, **{"view.phase": "end"})
+        if legacy_start is not None:
+            last["attributes"]["view.started_at"] = legacy_start
+        result = build(last, [first, _vital_span("LCP", 300, end_time=REPORT_TIME - 1000)])
+        assert _items(result)["start_time"] == REPORT_TIME
+        assert _items(result, "badges")["display.view.duration"] == 2.5
 
-    @pytest.mark.parametrize("started_at,expected", [(NAVIGATION_TIME, 300), (None, 0), ("NaN", 0), ("Infinity", 0)])
-    def test_duration_without_related_results(self, started_at, expected):
-        result = build(_base_view_span(**{"view.started_at": started_at}))
-        assert _items(result, "badges")["display.view.duration"] == expected
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_snapshots_without_version_use_latest_end_time(self, reverse):
+        snapshots = [_view_snapshot(end_time=REPORT_TIME + i * 1000) for i in range(3)]
+        result = build(snapshots[1], list(reversed(snapshots)) if reverse else snapshots)
+        assert _items(result)["end_time"] == REPORT_TIME + 2000
+        assert _items(result, "badges")["display.view.duration"] == 2
+
+    def test_duration_without_related_results(self):
+        assert _items(build(_base_view_span()), "badges")["display.view.duration"] == 0
 
     def test_missing_root_start_does_not_fabricate_duration(self):
-        span = _base_view_span(**{"view.started_at": None})
+        span = _base_view_span()
         del span["start_time"]
         result = build(span)
         assert result["overview"]["badges"] == []
         assert _section(result, "key_info")["data"]["duration"]["display.view.duration"] is None
 
-    def test_latest_view_version_overrides_display_fields(self):
+    def test_latest_view_snapshot_overrides_display_fields(self):
         main = _base_view_span()
-        old = _view_snapshot(version=1, end_time=REPORT_TIME + 1000, **{"view.loading_time": 300})
+        old = _view_snapshot(end_time=REPORT_TIME + 1000, **{"view.loading_time": 300})
         newest = _view_snapshot(
-            version=5,
             end_time=REPORT_TIME + 2000,
             **{
                 "view.loading_time": 333,
@@ -930,6 +910,27 @@ class TestViewSpanBuilder:
         assert milestone["field_name"] == "attributes.view.dom_complete"
         assert milestone["value"] == 180
         _assert_hover(milestone["hover"])
+
+    def test_navigation_timing_merges_snapshots_by_end_time(self):
+        first = _view_snapshot(
+            end_time=REPORT_TIME,
+            **{
+                "view.loading_type": "initial_load",
+                "timing.start_time": 0,
+                "timing.fetch_start": 10,
+                "timing.dom_complete": 120,
+            },
+        )
+        middle = _view_snapshot(
+            end_time=REPORT_TIME + 1000,
+            **{"timing.dom_complete": 150, "timing.load_event_end": 180},
+        )
+        latest = _view_snapshot(end_time=REPORT_TIME + 2000, **{"timing.dom_complete": 165})
+
+        result = build(first, [latest, middle])
+
+        milestones = _section(result, "loading_timing")["data"]["milestones"]
+        assert {item["key"]: item["value"] for item in milestones} == {"dom_complete": 165, "load_event": 180}
 
     def test_latest_vitals_are_selected_case_insensitively(self):
         related = [
@@ -1065,11 +1066,10 @@ def test_session_overview_without_end_uses_navigation_order(flatten):
     from bkmonitor.data_source.format import flatten_dict_data
 
     main = _span("session", {"session.phase": "start"})
-    enter = _span(
-        "view", {"view.started_at": 100, "view.url_template": "/enter"}, start_time=500000, end_time=REPORT_TIME + 1000
-    )
-    exit_view = _span("view", {"view.started_at": 200, "view.url_template": "/exit"}, start_time=300000)
-    related = [enter, exit_view]
+    enter = _span("view", {"view.id": "first", "view.url_template": "/enter"}, start_time=100000)
+    exit_view = _span("view", {"view.id": "last", "view.url_template": "/exit"}, start_time=300000)
+    late_update = _span("view", {"view.id": "first", "view.url_template": "/enter"}, start_time=500000)
+    related = [late_update, exit_view, enter]
     if flatten:
         main = flatten_dict_data(main)
         related = [flatten_dict_data(item) for item in related]
