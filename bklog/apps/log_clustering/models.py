@@ -337,6 +337,7 @@ class ClusteringConfig(SoftDeleteModel):
     max_child = models.IntegerField(_("搜索树最大子节点数"), default=100)
     clustering_fields = models.CharField(_("聚合字段"), max_length=128)
     filter_rules = models.JSONField(_("过滤规则"), null=True, blank=True)
+    log_replacements = models.JSONField(_("聚类日志替换规则"), default=list, blank=True)
     bk_biz_id = models.IntegerField(_("业务id"))
     related_space_pre_bk_biz_id = models.IntegerField(_("关联空间业务id之前的业务id"), null=True, blank=True)
     pre_treat_flow = models.JSONField(_("预处理flow配置"), null=True, blank=True)

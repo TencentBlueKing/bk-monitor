@@ -21,8 +21,10 @@ the project delivered to anyone in the future.
 
 import re
 
+from django.shortcuts import get_object_or_404
 from pipeline.service import task_service
 from rest_framework import permissions
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
@@ -34,9 +36,11 @@ from apps.log_clustering.constants import CLUSTERING_CONFIG_DEFAULT
 from apps.log_clustering.exceptions import ClusteringClosedException
 from apps.log_clustering.handlers.clustering_config import ClusteringConfigHandler
 from apps.log_clustering.handlers.quix.query import ClusteringPreviewQuery, apply_query_scope
+from apps.log_clustering.handlers.quix.replacement_import import import_log_replacements
 from apps.log_clustering.serializers import (
     ClusteringConfigSerializer,
     ClusteringDebugSerializer,
+    ImportClusteringLogReplacementsSerializer,
 )
 from apps.log_search.models import LogIndexSet
 from apps.log_trace.serializers import DateHistogramSerializer
@@ -62,6 +66,8 @@ class ClusteringConfigViewSet(APIViewSet):
     open_actions = {"get_default_config", "debug", "check", "list_configs"}
 
     def get_permissions(self):
+        if self.action == "import_log_replacements":
+            return [_IsSuperuser(), InstanceActionPermission([ActionEnum.SEARCH_LOG], ResourceEnum.INDICES)]
         if self.action in self.pipeline_admin_actions:
             return [_IsSuperuser()]
         if self.action in self.open_actions:
@@ -254,7 +260,19 @@ class ClusteringConfigViewSet(APIViewSet):
         }
         """
         params = self.params_valid(ClusteringConfigSerializer)
+        if "log_replacements" in params and not {"regex_rule_type", "regex_template_id"}.intersection(request.data):
+            params.pop("regex_rule_type", None)
+            params.pop("regex_template_id", None)
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).synchronous_update(params=params))
+
+    @detail_route(methods=["POST"], url_path="access/import_log_replacements")
+    def import_log_replacements(self, request, index_set_id):
+        """回填独立迁移链路中已生效的 V4 聚类日志替换规则。"""
+        params = self.params_valid(ImportClusteringLogReplacementsSerializer)
+        if str(index_set_id) != str(params["index_set_id"]):
+            raise ValidationError({"index_set_id": "must match the index set in the URL"})
+        index_set = get_object_or_404(LogIndexSet, index_set_id=index_set_id, is_active=True, is_group=False)
+        return Response(import_log_replacements(index_set, params))
 
     @detail_route(methods=["POST"], url_path="access/close")
     def close_access(self, request, index_set_id, *args, **kwargs):

@@ -55,7 +55,8 @@ print(response.json())
         "delimeter": "",
         "max_log_length": 1000,
         "clustering_fields": "log",
-        "filter_rules": []
+        "filter_rules": [],
+        "log_replacements": []
     }
 }
 ```
@@ -71,3 +72,4 @@ print(response.json())
 | max_dist_list       | string   | 聚类敏感度列表       |
 | max_log_length      | int      | 最大日志长度         |
 | filter_rules        | list     | 聚类过滤规则         |
+| log_replacements    | list     | 已保存的 V4 聚类日志替换规则，按顺序执行。每项包括 `method`、`pattern`、`replacement` |

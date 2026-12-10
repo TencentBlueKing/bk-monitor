@@ -96,9 +96,25 @@ class QuixClusteringHandler:
         )
         runtime = LogClusteringRuntime.objects.filter(index_set_id=self.index_set_id).first()
         if runtime and self._should_restart_existing_task(runtime):
+            if "log_replacements" in params and params["log_replacements"] != runtime.active_config.get(
+                "log_replacements", []
+            ):
+                raise QuixClusteringParamsInvalidException(
+                    QuixClusteringParamsInvalidException.MESSAGE.format(detail=_("请先恢复聚类，再修改日志替换规则"))
+                )
             # BKFara 按 index_id 只保留一个任务。停用只是 STOPPED，原任务还在，再次接入必须重开它。
             return self._restart_existing_task()
         if runtime:
+            if (
+                runtime.pending_config is not None
+                and "log_replacements" in params
+                and params["log_replacements"] != runtime.pending_config.get("log_replacements", [])
+            ):
+                raise QuixClusteringParamsInvalidException(
+                    QuixClusteringParamsInvalidException.MESSAGE.format(
+                        detail=_("已有待生效的日志替换规则，请先完成当前操作")
+                    )
+                )
             # 开启失败后再次提交时续跑原操作，沿用已申请的任务和幂等键
             operation = self._resume_failed_operation(ClusteringOperationTypeEnum.ENABLE.value)
             if operation:
@@ -115,6 +131,8 @@ class QuixClusteringHandler:
         filter_rules = params.get("filter_rules", [])
         # 先完成参数与环境配置校验，再落库并申请外部资源
         clustering_config = build_clustering_config(clustering_fields, filter_rules)
+        if params.get("log_replacements"):
+            clustering_config["log_replacements"] = params["log_replacements"]
         quix_config = get_quix_config()
         result_mode = (quix_config.get("result_modes") or {}).get(str(self.index_set_id), "update_original")
         if runtime:
@@ -148,7 +166,12 @@ class QuixClusteringHandler:
             _runtime, operation = LogClusteringRuntime.start_operation(
                 self.index_set_id,
                 ClusteringOperationTypeEnum.ENABLE.value,
-                {"clustering_fields": clustering_fields, "filter_rules": filter_rules, "prepare_source": True},
+                {
+                    "clustering_fields": clustering_fields,
+                    "filter_rules": filter_rules,
+                    "log_replacements": clustering_config.get("log_replacements", []),
+                    "prepare_source": True,
+                },
                 defaults={
                     "bk_biz_id": collector_config.bk_biz_id,
                     "bk_tenant_id": Space.get_tenant_id(space_uid=self.index_set.space_uid),
@@ -201,9 +224,13 @@ class QuixClusteringHandler:
             filter_rules = params.get("filter_rules", business_config.filter_rules or [])
             clustering_fields = params.get("clustering_fields") or runtime.active_config["input_mapping"]["log"]
             clustering_config = build_clustering_config(clustering_fields, filter_rules)
-            for key in ("result_mode", "kafka_cluster_id"):
+            for key in ("result_mode", "kafka_cluster_id", "log_replacements"):
                 if key in runtime.active_config:
                     clustering_config[key] = runtime.active_config[key]
+            if "log_replacements" in params and params["log_replacements"] != clustering_config.get(
+                "log_replacements", []
+            ):
+                clustering_config["log_replacements"] = params["log_replacements"]
             if clustering_config["input_mapping"] != runtime.active_config["input_mapping"]:
                 collector = CollectorConfig.objects.get(collector_config_id=runtime.collector_config_id)
                 ClusteringConfigHandler.pre_check_fields(
@@ -226,6 +253,8 @@ class QuixClusteringHandler:
                     not in (ClusteringOperationTypeEnum.UPDATE.value, ClusteringOperationTypeEnum.UPDATE_MODEL.value)
                     or (runtime.pending_config or runtime.active_config)["input_mapping"]
                     != clustering_config["input_mapping"]
+                    or (runtime.pending_config or runtime.active_config).get("log_replacements", [])
+                    != clustering_config.get("log_replacements", [])
                     or operation.request_snapshot.get("filter_rules") != filter_rules
                     or operation.request_snapshot.get("model_parameters") != model_parameters
                     or (
@@ -255,6 +284,7 @@ class QuixClusteringHandler:
                         else ClusteringOperationTypeEnum.UPDATE_MODEL.value,
                         {
                             "filter_rules": filter_rules,
+                            "log_replacements": clustering_config.get("log_replacements", []),
                             "model_parameters": model_parameters,
                             "update_model": model_changed,
                             "business_fields": business_fields if model_changed else {},
@@ -413,7 +443,8 @@ class QuixClusteringHandler:
                 updates["active_config"] = runtime.pending_config
                 if operation.operation_type == ClusteringOperationTypeEnum.UPDATE.value:
                     ClusteringConfig.objects.filter(index_set_id=self.index_set_id).update(
-                        filter_rules=operation.request_snapshot["filter_rules"]
+                        filter_rules=operation.request_snapshot["filter_rules"],
+                        log_replacements=runtime.pending_config.get("log_replacements", []),
                     )
             if applied or operation.operation_type == ClusteringOperationTypeEnum.UPDATE.value:
                 updates["pending_config"] = None
@@ -517,6 +548,7 @@ class QuixClusteringHandler:
             "bk_biz_id": space_uid_to_bk_biz_id(self.index_set.space_uid),
             "clustering_fields": clustering_fields,
             "filter_rules": filter_rules,
+            "log_replacements": params.get("log_replacements", []),
             "min_members": params.get("min_members", OnlineTaskTrainingArgs.MIN_MEMBERS),
             "max_dist_list": OnlineTaskTrainingArgs.MAX_DIST_LIST,
             "depth": OnlineTaskTrainingArgs.DEPTH,

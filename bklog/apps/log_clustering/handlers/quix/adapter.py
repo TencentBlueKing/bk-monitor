@@ -139,6 +139,8 @@ def build_binding(runtime: LogClusteringRuntime, clustering_config: dict, max_me
         "input_mapping": clustering_config["input_mapping"],
         "distance_threshold": clustering_config["distance_threshold"],
     }
+    if clustering_config.get("log_replacements"):
+        binding["log_replacements"] = clustering_config["log_replacements"]
     if max_message_bytes:
         binding["max_message_bytes"] = max_message_bytes
     return binding
