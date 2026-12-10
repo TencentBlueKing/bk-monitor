@@ -25,55 +25,67 @@ from ai_whale.resources.resources import (
     CreateFeedbackResource,
     GetFeedbackReasonsResource,
     GetMCPAccessTokenResource,
+    StopSessionContentResource,
 )
 from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.drf import BusinessActionPermission
+from bkmonitor.views.renderers import MonitorJSONRenderer
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 
 
-class AIAgentsPermissionMixin:
-    """业务权限控制Mixin"""
+class AIWhaleJSONRenderer(MonitorJSONRenderer):
+    def get_result(self, data, renderer_context=None):
+        result = super().get_result(data, renderer_context)
+        if result["result"] is True:
+            return {**result, "code": "success"}
+        return result
+
+
+class AIWhaleViewMixin:
+    renderer_classes = (AIWhaleJSONRenderer,)
 
     def get_permissions(self):
         return [BusinessActionPermission([ActionEnum.VIEW_BUSINESS])]
 
 
-class AgentViewSet(AIAgentsPermissionMixin, ResourceViewSet):
+class AgentViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [ResourceRoute("GET", GetAgentInfoResource, endpoint="info")]
 
 
-class SessionViewSet(AIAgentsPermissionMixin, ResourceViewSet):
+class SessionViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [
         ResourceRoute("POST", CreateChatSessionResource),
         ResourceRoute("GET", RetrieveChatSessionResource),
+        ResourceRoute("GET", RetrieveChatSessionResource, pk_field="session_code"),
         ResourceRoute("PUT", UpdateChatSessionResource, pk_field="session_code"),
         ResourceRoute("DELETE", DestroyChatSessionResource, pk_field="session_code"),
         ResourceRoute("POST", RenameChatSessionResource, pk_field="session_code", endpoint="ai_rename"),
     ]
 
 
-class SessionContentViewSet(AIAgentsPermissionMixin, ResourceViewSet):
+class SessionContentViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [
         ResourceRoute("POST", CreateChatSessionContentResource),
         ResourceRoute("GET", GetChatSessionContentsResource, endpoint="content"),
         ResourceRoute("PUT", UpdateChatSessionContentResource, pk_field="id"),
         ResourceRoute("DELETE", DestroyChatSessionContentResource, pk_field="id"),
         ResourceRoute("POST", BatchDeleteSessionContentResource, endpoint="batch_delete"),
+        ResourceRoute("POST", StopSessionContentResource, endpoint="stop"),
     ]
 
 
-class ChatCompletionViewSet(AIAgentsPermissionMixin, ResourceViewSet):
+class ChatCompletionViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [ResourceRoute("POST", CreateChatCompletionResource)]
 
 
-class SessionFeedbackViewSet(AIAgentsPermissionMixin, ResourceViewSet):
+class SessionFeedbackViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [
         ResourceRoute("POST", CreateFeedbackResource),
         ResourceRoute("GET", GetFeedbackReasonsResource, endpoint="reasons"),
     ]
 
 
-class MCPTokenViewSet(AIAgentsPermissionMixin, ResourceViewSet):
+class MCPTokenViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [
         ResourceRoute("GET", GetMCPAccessTokenResource, pk_field="access_token"),
     ]

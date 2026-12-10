@@ -697,19 +697,14 @@ def modify_result_table(params):
     更新结果表
     """
     try:
-        TransferApi.modify_result_table(params)
-        logger.info(
-            "[modify_result_table] executed successfully, table_id->%s",
-            params["table_id"],
-        )
-    except Exception as e:  # pylint: disable=broad-except
-        logger.exception(
-            "[modify_result_table] executed failed, table_id->%s, reason: %s",
-            params["table_id"],
-            e,
-        )
-        return
+        modify_result_table_sync(params)
+    except Exception:
+        logger.exception("[modify_result_table] update failed, table_id->%s", params["table_id"])
 
+
+def modify_result_table_sync(params):
+    TransferApi.modify_result_table(params)
+    logger.info("[modify_result_table] executed successfully, table_id->%s", params["table_id"])
     try:
         md5_key = md5_sum(CACHE_KEY_CLUSTER_INFO.format(params["table_id"]))
         cache.delete(md5_key)
@@ -719,6 +714,30 @@ def modify_result_table(params):
             params["table_id"],
             e,
         )
+
+
+@high_priority_task(bind=True, max_retries=3, default_retry_delay=10, ignore_result=True)
+def reconcile_collector_etl_local_state(self, collector_config_id, local_state, bk_tenant_id=None):
+    """metadata 已提交后本地状态落库失败时的可重试对账恢复任务。"""
+    if bk_tenant_id:
+        set_local_param("bk_tenant_id", bk_tenant_id)
+    try:
+        etl_handler = EtlHandler.get_instance(collector_config_id)
+        etl_handler.reconcile_local_state(**local_state)
+        logger.info(
+            "[reconcile_collector_etl_local_state] reconciled successfully, collector_config_id->%s",
+            collector_config_id,
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.exception(
+            "[reconcile_collector_etl_local_state] reconcile failed, collector_config_id->%s, reason: %s",
+            collector_config_id,
+            exc,
+        )
+        raise self.retry(exc=exc)
+    finally:
+        if bk_tenant_id:
+            del_local_param("bk_tenant_id")
 
 
 def batch_upsert_storage_used(storage_used_objects):

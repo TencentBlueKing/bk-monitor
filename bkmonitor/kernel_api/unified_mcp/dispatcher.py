@@ -19,18 +19,33 @@ from rest_framework.exceptions import ValidationError
 from bkmonitor.iam import ActionEnum, Permission, ResourceEnum
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import resource
-from kernel_api.resource import recording_rule_mcp
+from kernel_api.resource import metric_collector_mcp, recording_rule_mcp, resource_find, uptime_check_mcp
 from kernel_api.resource.apm import (
+    ExportActiveProfilingResultResource,
     ExportProfilePprofResource,
+    CancelActiveProfilingResource,
+    CreateActiveProfilingPlanResource,
+    DeleteActiveProfilingPlanResource,
+    GetActiveProfilingConfigResource,
+    GetActiveProfilingExecutionResource,
     GetApmSearchFiltersResource,
     GetProfileApplicationServiceResource,
     GetProfileLabelResource,
     GetProfileTypeResource,
+    ListActiveProfilingPlansResource,
     ListApmApplicationResource,
     ListApmSpanResource,
+    PreviewActiveProfilingProcessesResource,
+    QueryActiveProfilingResultResource,
     QueryApmSpanDetailResource,
     QueryApmTraceDetailResource,
     QueryGraphProfileResource,
+    SearchActiveProfilingExecutionsResource,
+    SearchActiveProfilingHostExecutionsResource,
+    StartActiveProfilingResource,
+    SwitchActiveProfilingPlanResource,
+    UpdateActiveProfilingExecutionNameResource,
+    UpdateActiveProfilingPlanResource,
 )
 from kernel_api.resource.alert import (
     CreateAlarmShieldResource,
@@ -62,6 +77,7 @@ from kernel_api.resource.alert import (
     UpdateMCPActionConfigResource,
     UpdateNoticeGroupResource,
 )
+from kernel_api.resource.dashboard_variable import GetDashboardVariableValueResource
 from kernel_api.resource.event import GetEventViewConfigResource, ListEventsResource, SearchEventLogResource
 from kernel_api.resource.grafana import CreateDashboardResource, UpdateDashboardResource
 from kernel_api.resource.log_collection import (
@@ -69,10 +85,18 @@ from kernel_api.resource.log_collection import (
     GetLogIndexSetResource,
     ListLogCollectorsResource,
 )
-from kernel_api.resource.log_collection_clean_config import UpdateLogCollectorCleanConfigResource
+from kernel_api.resource.log_collection_clean_config import (
+    UpdateLogCollectorCleanConfigResource,
+    UpdateLogCollectorStorageResource,
+)
 from kernel_api.resource.log_collection_create import FastCreateLogCollectorResource
-from kernel_api.resource.log_collection_discovery import ListResultTablesResource, ListThirdPartyESClustersResource
+from kernel_api.resource.log_collection_discovery import (
+    ListLogStorageClustersResource,
+    ListResultTablesResource,
+    ListThirdPartyESClustersResource,
+)
 from kernel_api.resource.log_collection_etl_preview import PreviewLogEtlResource
+from kernel_api.resource.log_collector_find import FindLogCollectorsResource
 from kernel_api.resource.log_collection_special_create import (
     CreateBkDataResource,
     CreateCustomReportResource,
@@ -110,6 +134,7 @@ from kernel_api.resource.metrics import (
     ExecuteRangeQueryResource,
     ExecuteSQLQueryResource,
     TimeSeriesGroupListResource,
+    ensure_bkbase_result_table_belongs_to_biz,
     ensure_sql_reads_declared_table,
     ensure_time_series_table_belongs_to_biz,
 )
@@ -139,9 +164,9 @@ def _time_series_metrics(tool_args: dict[str, Any]):
     )
 
 
-def _time_series_sql(tool_args: dict[str, Any]):
-    ensure_time_series_table_belongs_to_biz(tool_args["bk_biz_id"], tool_args["table_id"], allow_platform=False)
+def _bkbase_sql(tool_args: dict[str, Any]):
     ensure_sql_reads_declared_table(tool_args["sql"], tool_args["table_id"])
+    ensure_bkbase_result_table_belongs_to_biz(tool_args["bk_biz_id"], tool_args["table_id"])
     return ExecuteSQLQueryResource().request(**tool_args)
 
 
@@ -281,10 +306,12 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 指标查询
     "list_time_series_groups": _resource_executor(TimeSeriesGroupListResource),
     "list_time_series_metrics": _time_series_metrics,
+    "find_metrics": _resource_executor(resource_find.FindMetricsResource),
     "execute_range_query": _resource_executor(ExecuteRangeQueryResource),
-    "execute_sql_query": _time_series_sql,
+    "execute_sql_query": _bkbase_sql,
     # 日志查询
     "list_index_sets": _resource_executor(GetIndexSetListResource),
+    "find_index_sets": _resource_executor(resource_find.FindIndexSetsResource),
     "get_index_set_fields": _log_resource_executor(GetIndexSetFieldListResource),
     "search_logs": _log_resource_executor(SearchLogResource),
     "search_index_set_context": _log_resource_executor(SearchIndexSetContextResource),
@@ -331,6 +358,7 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "search_event_log": _event_resource_executor(SearchEventLogResource),
     # APM 链路与性能分析
     "list_apm_applications": _resource_executor(ListApmApplicationResource),
+    "find_apm_applications": _resource_executor(resource_find.FindApmApplicationsResource),
     "get_apm_filter_fields": _resource_executor(GetApmSearchFiltersResource),
     "search_spans": _resource_executor(ListApmSpanResource),
     "get_trace_detail": _resource_executor(QueryApmTraceDetailResource),
@@ -346,9 +374,26 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "llm_mcp_search_flows": _apm_application_resource_executor(LLMListFlowsResource),
     "llm_mcp_search_spans": _apm_application_resource_executor(LLMListSpansResource),
     "llm_mcp_calculate_by_range": _apm_application_resource_executor(LLMCalculateByRangeResource),
+    # Profiling 主动采集
+    "get_active_profiling_config": _resource_executor(GetActiveProfilingConfigResource),
+    "list_active_profiling_plans": _resource_executor(ListActiveProfilingPlansResource),
+    "search_active_profiling_executions": _resource_executor(SearchActiveProfilingExecutionsResource),
+    "search_active_profiling_host_executions": _resource_executor(SearchActiveProfilingHostExecutionsResource),
+    "get_active_profiling_execution": _resource_executor(GetActiveProfilingExecutionResource),
+    "query_active_profiling_result": _resource_executor(QueryActiveProfilingResultResource),
+    "export_active_profiling_result": _resource_executor(ExportActiveProfilingResultResource),
+    "preview_active_profiling_processes": _resource_executor(PreviewActiveProfilingProcessesResource),
+    "start_active_profiling": _resource_executor(StartActiveProfilingResource),
+    "create_active_profiling_plan": _resource_executor(CreateActiveProfilingPlanResource),
+    "update_active_profiling_plan": _resource_executor(UpdateActiveProfilingPlanResource),
+    "switch_active_profiling_plan": _resource_executor(SwitchActiveProfilingPlanResource),
+    "delete_active_profiling_plan": _resource_executor(DeleteActiveProfilingPlanResource),
+    "cancel_active_profiling": _resource_executor(CancelActiveProfilingResource),
+    "update_active_profiling_execution_name": _resource_executor(UpdateActiveProfilingExecutionNameResource),
     # 仪表盘
     "get_dashboard_tree_list": _resource_executor(GetDirectoryTree),
     "get_dashboard_detail_by_uid": _resource_executor(GetDashboardDetail),
+    "get_dashboard_variable_value": _resource_executor(GetDashboardVariableValueResource),
     "create_dashboard": _resource_executor(CreateDashboardResource),
     "update_dashboard": _resource_executor(UpdateDashboardResource),
     # 资源关联
@@ -356,9 +401,12 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     "find_relations_range": _resource_executor(QueryMultiResourceRelationRangeResource),
     # 日志采集
     "list_log_collectors": _resource_executor(ListLogCollectorsResource),
+    "find_log_collectors": _resource_executor(FindLogCollectorsResource),
     "get_log_collector": _resource_executor(GetLogCollectorResource),
     "get_log_index_set": _resource_executor(GetLogIndexSetResource),
     "update_log_collector_clean_config": _resource_executor(UpdateLogCollectorCleanConfigResource),
+    "update_log_collector_storage": _resource_executor(UpdateLogCollectorStorageResource),
+    "list_log_storage_clusters": _resource_executor(ListLogStorageClustersResource),
     "fast_create_log_collector": _resource_executor(FastCreateLogCollectorResource),
     "list_third_party_es_clusters": _resource_executor(ListThirdPartyESClustersResource),
     "list_result_tables": _resource_executor(ListResultTablesResource),
@@ -383,6 +431,33 @@ TOOL_EXECUTORS: dict[str, ToolExecutor] = {
     # 元数据
     "list_bcs_clusters": _resource_executor(ListBCSClusterInfoByBizResource),
     "search_spaces": _resource_executor(ListSpacesResource),
+    # 拨测
+    "list_uptime_check_nodes": _resource_executor(uptime_check_mcp.ListUptimeCheckNodesResource),
+    "list_uptime_check_tasks": _resource_executor(uptime_check_mcp.ListUptimeCheckTasksResource),
+    "get_uptime_check_task": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskResource),
+    "get_uptime_check_task_metrics": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskMetricsResource),
+    "get_uptime_check_task_status": _resource_executor(uptime_check_mcp.GetUptimeCheckTaskStatusResource),
+    "list_uptime_check_groups": _resource_executor(uptime_check_mcp.ListUptimeCheckGroupsResource),
+    "run_uptime_check_test": _resource_executor(uptime_check_mcp.RunUptimeCheckTestResource),
+    "add_uptime_check_task": _resource_executor(uptime_check_mcp.AddUptimeCheckTaskResource),
+    "update_uptime_check_task": _resource_executor(uptime_check_mcp.UpdateUptimeCheckTaskResource),
+    "apply_uptime_check_task": _resource_executor(uptime_check_mcp.ApplyUptimeCheckTaskResource),
+    "toggle_uptime_check_task": _resource_executor(uptime_check_mcp.ToggleUptimeCheckTaskResource),
+    "clone_uptime_check_task": _resource_executor(uptime_check_mcp.CloneUptimeCheckTaskResource),
+    "remove_uptime_check_task": _resource_executor(uptime_check_mcp.RemoveUptimeCheckTaskResource),
+    # 指标采集
+    "list_metric_collector_plugins": _resource_executor(metric_collector_mcp.ListMetricCollectorPluginsResource),
+    "get_metric_collector_plugin": _resource_executor(metric_collector_mcp.GetMetricCollectorPluginResource),
+    "list_metric_collectors": _resource_executor(metric_collector_mcp.ListMetricCollectorsResource),
+    "get_metric_collector": _resource_executor(metric_collector_mcp.GetMetricCollectorResource),
+    "get_metric_collector_status": _resource_executor(metric_collector_mcp.GetMetricCollectorStatusResource),
+    "get_metric_collector_log": _resource_executor(metric_collector_mcp.GetMetricCollectorLogResource),
+    "create_metric_collector": _resource_executor(metric_collector_mcp.CreateMetricCollectorResource),
+    "update_metric_collector": _resource_executor(metric_collector_mcp.UpdateMetricCollectorResource),
+    "toggle_metric_collector": _resource_executor(metric_collector_mcp.ToggleMetricCollectorResource),
+    "retry_metric_collector": _resource_executor(metric_collector_mcp.RetryMetricCollectorResource),
+    "clone_metric_collector": _resource_executor(metric_collector_mcp.CloneMetricCollectorResource),
+    "delete_metric_collector": _resource_executor(metric_collector_mcp.DeleteMetricCollectorResource),
 }
 
 

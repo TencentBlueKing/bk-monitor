@@ -21,7 +21,12 @@ the project delivered to anyone in the future.
 
 from django.utils.translation import gettext_lazy as _
 
-from apps.exceptions import BaseException, ErrorCode
+from apps.exceptions import BaseException, ErrorCode, ValidationError
+
+
+class ClusteringSourceTimeMismatch(ValidationError):
+    """重新生成的清洗规则会改变聚类源表的字段取值或时间语义。"""
+
 
 # =================================================
 # 采集配置

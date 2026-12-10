@@ -19,13 +19,19 @@ from django.http import HttpResponseForbidden
 from rest_framework.authentication import SessionAuthentication
 
 from bkmonitor.models import logger
-from bkmonitor.utils.user import get_admin_username
+from bkmonitor.utils.user import get_admin_username, get_backend_username
 from constants.common import DEFAULT_TENANT_ID
 
 
 class NoCsrfSessionAuthentication(SessionAuthentication):
     def enforce_csrf(self, request):
         request.csrf_processing_done = True
+
+
+class BrowserCsrfSessionAuthentication(SessionAuthentication):
+    def enforce_csrf(self, request):
+        if not getattr(request, "api_token_authenticated", False):
+            super().enforce_csrf(request)
 
 
 class ApiTokenAuthBackend(ModelBackend):
@@ -77,13 +83,13 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         token_type = record.type
         # grafana、as_code场景权限模式：使用当前租户的管理员用户
         if token_type in ["as_code", "grafana"]:
-            username = get_admin_username(record.bk_tenant_id)
+            username = get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.skip_check = True
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
-            username = record.create_user or get_admin_username(record.bk_tenant_id)
+            username = record.create_user or get_backend_username(bk_tenant_id=record.bk_tenant_id)
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.token = token
@@ -96,6 +102,9 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         else:
             # 观测场景、告警事件场景权限模式：保留原用户信息,判定action是否符合token鉴权场景
             request.token = token
+            # 此类令牌没有替换当前用户，浏览器仍须为会话身份提供 CSRF 令牌。
+            return
+        request.api_token_authenticated = True
         return
 
     def process_view(self, request, view, *args, **kwargs):

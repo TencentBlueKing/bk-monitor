@@ -166,3 +166,54 @@ def test_component_name_uses_config_tenant_when_request_tenant_is_wrong():
     assert len(rows) == 1
     assert rows[0]["bk_tenant_id"] == "tenant-real"
     assert rows[0]["data_id"] == 600105
+
+
+@pytest.mark.parametrize("created_from", ["bkdata", "bkgse"])
+def test_component_lookup_preserves_link_for_shared_trace_table(mocker, created_from):
+    tenant = "tenant-real"
+    ds, rt = _create_query_metadata_record(bk_tenant_id=tenant, created_from=created_from)
+    common = {"bk_tenant_id": tenant, "bk_data_id": ds.bk_data_id, "table_ids": [rt.table_id]}
+    direct = models.DataLink.objects.create(
+        **common, data_link_name="direct", namespace="bklog", data_link_strategy=models.DataLink.BK_LOG
+    )
+    tail = models.DataLink.objects.create(
+        **common, data_link_name="tail", namespace="biz", data_link_strategy=models.DataLink.BK_APM_TAIL_SAMPLING
+    )
+    for link in (direct, tail):
+        models.BkBaseResultTable.objects.create(
+            bk_tenant_id=tenant, data_link_name=link.pk, monitor_table_id=rt.table_id, bkbase_table_id=f"2_{link.pk}"
+        )
+        models.DataBusConfig.objects.create(
+            bk_tenant_id=tenant,
+            bk_biz_id=2,
+            bk_data_id=ds.bk_data_id,
+            status="Ok",
+            namespace=link.namespace,
+            name=f"{link.pk}_bus",
+            data_link_name=link.pk,
+        )
+    models.FlowConfig.objects.create(
+        bk_tenant_id=tenant, bk_biz_id=2, namespace="project", name="sample", status="Ok", data_link_name=tail.pk
+    )
+    mocker.patch.object(QueryDataLinkMetadataResource, "_enrich_with_runtime")
+    query = QueryDataLinkMetadataResource()
+
+    def lookup(**params):
+        (row,) = query.perform_request({"bk_tenant_id": tenant, **params})
+        return row
+
+    for params, link in (
+        ({"component_name": "bklog/direct_bus"}, direct),
+        ({"component_name": "bklog/direct"}, direct),
+        ({"component_name": "project/sample"}, tail),
+        ({"bk_data_id": str(ds.bk_data_id)}, tail),
+        ({"result_table_id": rt.table_id}, tail),
+    ):
+        row = lookup(**params)
+        assert (row["data_link_strategy"], row["bkbase_namespace"]) == (link.data_link_strategy, link.namespace)
+        assert (row["databus_name"], row["bkbase_table_id"]) == (f"{link.pk}_bus", f"2_{link.pk}")
+        assert {c["data_link_name"] for c in row["bkbase_components"]} == {link.pk}
+
+    models.BkBaseResultTable.objects.filter(data_link_name=direct.pk).delete()
+    row = lookup(component_name="bklog/direct_bus")
+    assert (row["bkbase_namespace"], row["databus_name"], row["bkbase_table_id"]) == ("bklog", "direct_bus", None)

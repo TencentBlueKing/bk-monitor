@@ -12,13 +12,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from bkmonitor.data_source.format import flatten_dict_data
 from django.utils.functional import Promise
 from django.utils.translation import gettext_lazy as _
 
 from rum_web.handlers.builder.base import BaseOverview, BaseSection, NamedKeyValueItem
 from rum_web.handlers.builder.hover import get_vital_hover
-from rum_web.handlers.builder.utils import build_rating_config
+from rum_web.handlers.builder.utils import build_rating_config, flatten_rum_data
 from semconv.rum.constants import RumSpanType
 
 
@@ -31,6 +30,12 @@ def insert_after(
 ) -> tuple[NamedKeyValueItem, ...]:
     index = next(i for i, item in enumerate(items) if item.field_name == field_name) + 1
     return (*items[:index], *extra, *items[index:])
+
+
+def _clean_text(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    return str(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +76,7 @@ class SpanTypeItem(NamedKeyValueItem):
         RumSpanType.CUSTOM.value: "Custom",
     }
 
-    def render(self, flatten_data: dict[str, Any]) -> Any:
+    def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {"field_name": self.field_name, "field_alias": self.field_alias}
         span_type: str = flatten_data.get("attributes.span_type", "")
         span_type_display: str = self.SPAN_TYPE_MAP.get(span_type, span_type)
@@ -85,15 +90,45 @@ class SpanTypeItem(NamedKeyValueItem):
         return result
 
 
+@dataclass(frozen=True, slots=True)
+class ServiceItem(NamedKeyValueItem):
+    field_name: str = "display.service"
+    field_alias: str | Promise = _("服务")
+
+    def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
+        name: str | None = _clean_text(flatten_data.get("resource.service.name"))
+        version: str | None = _clean_text(flatten_data.get("resource.service.version"))
+        value: str | None = f"{name}@{version}" if name and version else (name or version)
+        return {"field_name": self.field_name, "field_alias": self.field_alias, "value": value}
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalItem(NamedKeyValueItem):
+    field_name: str = "display.terminal"
+    field_alias: str | Promise = _("终端")
+
+    def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
+        ua_name: str | None = _clean_text(flatten_data.get("resource.user_agent.name"))
+        ua_version: str | None = _clean_text(flatten_data.get("resource.user_agent.version"))
+        os_name: str | None = _clean_text(flatten_data.get("resource.user_agent.os.name"))
+        browser: str | None = f"{ua_name or '--'} {ua_version or '--'}" if (ua_name or ua_version) else None
+        parts: list[str] = [part for part in (browser, os_name) if part]
+        return {
+            "field_name": self.field_name,
+            "field_alias": self.field_alias,
+            "value": " · ".join(parts) if parts else None,
+        }
+
+
 class SpanOverview(BaseOverview):
     BADGES: tuple[NamedKeyValueItem, ...] = ()
     ITEMS: tuple[NamedKeyValueItem, ...] = (
         SpanTypeItem(),
+        *named("app_name"),
+        ServiceItem(),
+        *named("attributes.view.url_template"),
+        TerminalItem(),
         *named(
-            "app_name",
-            "attributes.view.url_template",
-            "attributes.session.id",
-            "attributes.view.id",
             "start_time",
             "end_time",
             "attributes.user.id",
@@ -110,19 +145,13 @@ class SpanBuilder:
     公共头部 ``origin_data``、``span_id`` 与空 ``sections`` 在此统一处理。
     """
 
-    RECORD_ID_FIELD = ""
+    RECORD_ID_FIELD: str = ""
     RELATED_SPAN_TYPES: tuple[str, ...] = ()
     OVERVIEW: type[BaseOverview] = SpanOverview
     SECTIONS: tuple[type[BaseSection], ...] = ()
 
     @classmethod
-    def process(
-        cls,
-        span: dict[str, Any],
-        related_spans: Sequence[dict[str, Any]] = (),
-    ) -> dict[str, Any]:
-        """保留主记录，在准备后的展示数据上按声明渲染概览与区块。"""
-        flatten_data = cls._prepare_flatten_data(span, related_spans)
+    def _render(cls, span: dict[str, Any], flatten_data: dict[str, Any]) -> dict[str, Any]:
         return {
             "origin_data": span,
             "span_id": span.get("span_id", ""),
@@ -131,10 +160,19 @@ class SpanBuilder:
         }
 
     @classmethod
+    def process(
+        cls,
+        span: dict[str, Any],
+        related_spans: Sequence[dict[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """保留主记录，在准备后的展示数据上按声明渲染概览与区块。"""
+        return cls._render(span, cls._prepare_flatten_data(span, related_spans))
+
+    @classmethod
     def _prepare_flatten_data(
         cls,
         span: dict[str, Any],
         related_spans: Sequence[dict[str, Any]] = (),
     ) -> dict[str, Any]:
         """默认返回主 Span 打平后的字典；子类可注入关联 Span 附加信息。"""
-        return flatten_dict_data(span)
+        return flatten_rum_data(span)

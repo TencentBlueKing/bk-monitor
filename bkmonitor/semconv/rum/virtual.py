@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from django.utils.translation import gettext_lazy as _
 
-from semconv.rum import composite
+from semconv.rum import composite, hover
 from semconv.rum.field import FieldSpec
 
 
@@ -29,7 +29,7 @@ VIEWPORT = FieldSpec(
 )
 BROWSER = FieldSpec(
     field_name="virtual.browser",
-    field_alias=_("浏览器"),
+    field_alias=_("终端"),
     field_type="keyword",
     is_real=False,
     extra_config={
@@ -55,5 +55,6 @@ NETWORK = FieldSpec(
             "template": "{connection|--} / {quality|--}",
             "parse_pattern": r"(?P<connection>.*) / (?P<quality>.*)",
         },
+        "hover": hover.VIRTUAL_NETWORK,
     },
 )

@@ -17,13 +17,14 @@ from urllib.parse import unquote
 
 from bkstorages.utils import safe_join
 from django.core.files.storage import default_storage
-from django.http import FileResponse, Http404, StreamingHttpResponse
+from django.http import FileResponse, Http404, HttpResponseForbidden, StreamingHttpResponse
 from django.template import Context, Template
 from rest_framework import permissions
 
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.iam.drf import BusinessActionPermission, IAMPermission
 from bkmonitor.models import EventPluginV2
+from bkmonitor.utils.tenant import is_biz_in_tenant
 from core.drf_resource import resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from core.errors.iam import PermissionDeniedError
@@ -43,11 +44,24 @@ class EventPluginViewSet(ResourceViewSet):
         else:
             permission = IAMPermission([ActionEnum.MANAGE_GLOBAL_SETTING])
         try:
-            permission.has_permission(request, self)
+            if not permission.has_permission(request, self):
+                self.permission_denied(request)
             return
         except PermissionDeniedError:
+            if self.action == "instance/disable_collect":
+                # 批量按实例 ID 操作时，业务权限的授权范围必须传给资源层用于筛选实例。
+                if (
+                    not request.biz_id
+                    or str(request.biz_id) == "0"
+                    or str(request.data.get("bk_biz_id")) != str(request.biz_id)
+                ):
+                    raise
+                if not BusinessActionPermission([ActionEnum.MANAGE_COLLECTION]).has_permission(request, self):
+                    raise
+                return
             permission = BusinessActionPermission([ActionEnum.MANAGE_COLLECTION])
-        permission.has_permission(request, self)
+        if not permission.has_permission(request, self):
+            self.permission_denied(request)
 
     resource_routes = [
         ResourceRoute("GET", resource.event_plugin.list_event_plugin),
@@ -87,18 +101,23 @@ def serve(request, path, document_root=None, *args, **kwargs):
     return response
 
 
-def event_plugin_media(*args, **kwargs):
+def event_plugin_media(request, *args, **kwargs):
     """
     处理插件包中的静态文件转发
     """
     plugin_id = kwargs.pop("plugin_id")
     plugin_obj = EventPluginV2.objects.get(plugin_id=plugin_id, is_latest=True)
+    if plugin_obj.bk_biz_id and (
+        not is_biz_in_tenant(plugin_obj.bk_biz_id, getattr(request.user, "tenant_id", None))
+        or not Permission().is_allowed_by_biz(plugin_obj.bk_biz_id, ActionEnum.VIEW_BUSINESS)
+    ):
+        return HttpResponseForbidden()
     plugin = resource.event_plugin.get_event_plugin(plugin_id=plugin_id, version=plugin_obj.version)
     plugin_instances = resource.event_plugin.get_event_plugin_instance(
         plugin_id=plugin_id, bk_biz_id=plugin_obj.bk_biz_id, version=plugin_obj.version
     )
     document_root = os.path.join(PackageHandler.get_media_root(), plugin["package_dir"])
-    response = serve(document_root=document_root, *args, **kwargs)
+    response = serve(request, *args, document_root=document_root, **kwargs)
     if response.get("Content-Type", "").startswith("text/"):
         # 如果是文本，可能需要对当中的占位符进行替换
         try:
@@ -123,10 +142,14 @@ def event_plugin_media(*args, **kwargs):
             # 禁止使用危险的模板标签
             if DANGEROUS_TAGS.search(decoded_content):
                 logger.warning("[event_plugin_media] dangerous template tags detected, skip rendering")
-                return StreamingHttpResponse(content, content_type=response["Content-Type"])
-            template = Template(decoded_content)  # nosec
-            content = template.render(Context(context))
+            else:
+                template = Template(decoded_content)  # nosec
+                content = template.render(Context(context))
         except Exception as e:
             logger.exception("[event_plugin_media] render content error: %s", e)
-        return StreamingHttpResponse(content, content_type=response["Content-Type"])
+        response = StreamingHttpResponse(content, content_type=response["Content-Type"])
+    response["X-Content-Type-Options"] = "nosniff"
+    media_type = response["Content-Type"].partition(";")[0]
+    if media_type in {"text/html", "application/xhtml+xml", "image/svg+xml"}:
+        response["Content-Security-Policy"] = "sandbox"
     return response

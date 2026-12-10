@@ -1171,7 +1171,13 @@ class K8sCollectorHandler(CollectorHandler):
             collector_config_name=data["collector_config_name"],
             collector_config_name_en=data["collector_config_name_en"],
         )
-        bcs_rule = BcsRule.objects.create(rule_name=data["collector_config_name"], bcs_project_id=data["project_id"])
+        bcs_rule = BcsRule.objects.create(
+            rule_name=data["collector_config_name"],
+            bcs_project_id=data["project_id"],
+            bk_app_code=bk_app_code,
+            bk_biz_id=data["bk_biz_id"],
+            bcs_cluster_id=data["bcs_cluster_id"],
+        )
 
         # 默认设置为空,做为一个标识
         path_collector_config = std_collector_config = ""

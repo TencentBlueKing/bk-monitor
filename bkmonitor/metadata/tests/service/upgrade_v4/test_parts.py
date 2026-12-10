@@ -104,7 +104,6 @@ def test_registration_retry_preserves_source_owner(mocker, django_db_blocker):
     remote = mocker.patch(
         "metadata.models.data_source.api.bkdata.apply_data_link", side_effect=[RuntimeError("apply failed"), None, None]
     )
-    mocker.patch("metadata.models.data_link.service.apply_data_source_config")
     with django_db_blocker.unblock():
         with pytest.raises(RuntimeError):
             source.register_to_bkbase(2, bkbase_data_name="stable", update_created_from=False)
@@ -112,6 +111,7 @@ def test_registration_retry_preserves_source_owner(mocker, django_db_blocker):
     assert source.created_from == "bkgse"
     source.save.assert_not_called()
     assert remote.call_count == 2
+    config.compose_data_source_config.assert_not_called()
     with django_db_blocker.unblock():
         source.register_to_bkbase(2, bkbase_data_name="stable")
     assert source.created_from == DataIdCreatedFromSystem.BKDATA.value

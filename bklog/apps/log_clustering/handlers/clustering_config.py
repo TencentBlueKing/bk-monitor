@@ -108,15 +108,15 @@ class ClusteringConfigHandler:
 
     @staticmethod
     def _use_quix_clustering(log_index_set: LogIndexSet) -> bool:
-        return (
-            log_index_set.scenario_id == Scenario.LOG
-            and FeatureToggleObject.switch(
-                MINI_CLUSTERING_CONFIG, biz_id=space_uid_to_bk_biz_id(log_index_set.space_uid)
-            )
-            and CollectorConfig.objects.filter(
-                collector_config_id=log_index_set.collector_config_id, enable_v4=True
-            ).exists()
-        )
+        if log_index_set.scenario_id != Scenario.LOG or not FeatureToggleObject.switch(
+            MINI_CLUSTERING_CONFIG, biz_id=space_uid_to_bk_biz_id(log_index_set.space_uid)
+        ):
+            return False
+        if not CollectorConfig.objects.filter(pk=log_index_set.collector_config_id).exists():
+            return False
+        if LogClusteringRuntime.objects.filter(index_set_id=log_index_set.index_set_id).exists():
+            return True
+        return not ClusteringConfig.objects.filter(index_set_id=log_index_set.index_set_id).exists()
 
     def create(self, index_set_id, params):
         log_index_set = LogIndexSet.objects.get(index_set_id=index_set_id)
@@ -143,7 +143,6 @@ class ClusteringConfigHandler:
 
         clustering_fields = params.get("clustering_fields", DEFAULT_CLUSTERING_FIELDS)
 
-        es_storage = ""
         collector_config_name_en = ""
 
         # 非业务类型的项目空间业务 id 为负数，需要通过 Space 的关系拿到其关联的真正的业务ID。然后以这个关联业务ID在计算平台操作, 没有则不允许创建聚类
@@ -153,6 +152,9 @@ class ClusteringConfigHandler:
         default_conf = conf.get(CLUSTERING_CONFIG_DEFAULT) or {}
         storage_type = conf.get("storage_type", StorageTypeEnum.ELASTICSEARCH.value)
         doris_storage = conf.get("doris_storage", "") if storage_type == StorageTypeEnum.DORIS.value else ""
+        es_storage = (
+            (conf.get("predict_es_storage") or "") if storage_type == StorageTypeEnum.ELASTICSEARCH.value else ""
+        )
 
         if collector_config_id:
             # 配置检查
@@ -164,7 +166,7 @@ class ClusteringConfigHandler:
                 raise CollectorStorageNotExistException(
                     CollectorStorageNotExistException.MESSAGE.format(collector_config_id=collector_config_id)
                 )
-            es_storage = collector_clustering_es_storage.get("es_storage", "")
+            es_storage = es_storage or collector_clustering_es_storage.get("es_storage", "")
             if not es_storage:
                 raise CollectorEsStorageNotExistException(
                     CollectorEsStorageNotExistException.MESSAGE.format(collector_config_id=collector_config_id)
@@ -280,6 +282,9 @@ class ClusteringConfigHandler:
     def close(self) -> str:
         """关闭轻量化聚类，仅支持通过 BKBase LogClusteringSink 链路接入的索引集"""
         return self._get_quix_handler().disable()
+
+    def close_preview(self) -> dict:
+        return self._get_quix_handler().get_disable_preview()
 
     def retry(self, operation_id: str) -> str:
         return self._get_quix_handler().retry(operation_id)

@@ -39,7 +39,7 @@ from .common import BaseModel, Label, OptionBase
 from .data_source import DataSource, DataSourceOption, DataSourceResultTable
 from .result_table_manage import EnableManager
 from .space import SpaceDataSource
-from .space.constants import EtlConfigs
+from .space.constants import UPTIMECHECK_V4_ETL_CONFIGS, EtlConfigs
 from .storage import (
     ArgusStorage,
     BkDataStorage,
@@ -607,7 +607,11 @@ class ResultTable(models.Model):
         }
 
         # 获取数据源ID
-        datasource = self.get_related_datasource()
+        datasource = self.get_related_datasource(refresh=True)
+        is_uptimecheck_v4 = (
+            datasource.created_from == DataIdCreatedFromSystem.BKDATA.value
+            and datasource.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
+        )
 
         # 获取目标业务ID
         target_bk_biz_id = self.get_target_bk_biz_id()
@@ -646,16 +650,17 @@ class ResultTable(models.Model):
                 options[ResultTableOption.OPTION_GRAPH_RELATION_V4_DATA_LINK]
             )
             apply_graph_relation_v4_datalink(bk_tenant_id=self.bk_tenant_id, table_id=self.table_id)
-        elif self.default_storage == ClusterInfo.TYPE_INFLUXDB:
+        elif self.default_storage == ClusterInfo.TYPE_INFLUXDB or (
+            is_uptimecheck_v4 and self.default_storage == ClusterInfo.TYPE_VM
+        ):
             # 1. 如果influxdb被禁用，说明只能使用vm存储，此时需要使用bkbase v3链路
             # 2. 如果启用了新版数据链路，且etcl_config在启用的列表中，则使用vm存储，
             # NOTE:
             # - ENABLE_V4_DATALINK_ETL_CONFIGS 由全局开关控制（例如 ENABLE_PLUGIN_ACCESS_V4_DATA_LINK 会扩展插件 etl）
             # - 为避免开关开启后存量 data_id / 结果表在后续 create/modify 时被“回溯”切换链路，这里额外要求
             #   datasource 必须是 BKDATA 创建（created_from==BKDATA）才允许按 V4/新链路接入。
-            is_v4_datalink_etl_config = (
-                datasource.created_from == DataIdCreatedFromSystem.BKDATA.value
-                and datasource.etl_config in ENABLE_V4_DATALINK_ETL_CONFIGS
+            is_v4_datalink_etl_config = datasource.created_from == DataIdCreatedFromSystem.BKDATA.value and (
+                is_uptimecheck_v4 or datasource.etl_config in ENABLE_V4_DATALINK_ETL_CONFIGS
             )
 
             # 如果存在指标组维度配置或开启插件V4链路，则强制将数据链路更新为V4链路
@@ -681,6 +686,8 @@ class ResultTable(models.Model):
                 bk_data_id = datasource.bk_data_id
                 bk_tenant_id = self.bk_tenant_id
                 table_id = self.table_id
+                # 存量拨测已有 AccessVMRecord，重下发时仍需接入 V4。
+                force_update = force_update or is_uptimecheck_v4
                 if delay:
                     try:
                         on_commit(
@@ -1657,9 +1664,15 @@ class ResultTable(models.Model):
             # 目前rt的option存在清洗和查询两类option，清洗的option需要清理，查询的option需要保留。
             # 目前在option配置的时候并没有标记option的类型，因此只能通过名单的方式进行管理
             # TODO: 后续需要优化option的配置方式，增加option的类型标记
+            preserved_options = set(ResultTableOption.QUERY_OPTION_NAME_LIST) - set(option)
+            # 聚类接管状态由 metadata 管理。普通清洗保存期间也必须保留。
+            preserved_options.add(ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP)
+            option = {
+                key: value for key, value in option.items() if key != ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+            }
             result_table_option_ids = (
                 ResultTableOption.objects.filter(table_id=self.table_id, bk_tenant_id=self.bk_tenant_id)
-                .exclude(name__in=list(set(ResultTableOption.QUERY_OPTION_NAME_LIST) - set(option.keys())))
+                .exclude(name__in=preserved_options)
                 .values_list("id", flat=True)
             )
             self.raw_delete(result_table_option_ids)
@@ -3285,6 +3298,7 @@ class ResultTableOption(OptionBase):
     OPTION_ENABLE_V4_EVENT_GROUP_DATA_LINK = "enable_v4_event_group_data_link"
     OPTION_ENABLE_V4_LOG_DATA_LINK = "enable_log_v4_data_link"
     OPTION_V4_LOG_DATA_LINK = "log_v4_data_link"
+    OPTION_TRANSFER_TAKEOVER_GROUP = "log_clustering_transfer_takeover_group"
     OPTION_ENABLE_PLUGIN_V4_DATA_LINK = "enable_plugin_v4_data_link"
     OPTION_ENABLE_DATA_LINK_COMPONENT_REUSE = "enable_data_link_component_reuse"
     OPTION_GRAPH_RELATION_V4_DATA_LINK = "graph_relation_v4_data_link"

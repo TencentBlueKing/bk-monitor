@@ -31,10 +31,7 @@ from metadata.models.data_link.constants import (
     DataLinkResourceStatus,
 )
 from metadata.models.data_link.data_link import DataLink
-from metadata.models.data_link.data_link_configs import (
-    DorisStorageBindingConfig,
-    ESStorageBindingConfig,
-)
+from metadata.models.data_link.data_link_configs import DorisStorageBindingConfig
 from metadata.models.data_link.service import get_data_link_component_config
 from metadata.models.data_link.utils import (
     compose_transfer_consumer_group,
@@ -446,7 +443,9 @@ def apply_graph_relation_v4_datalink(bk_tenant_id: str, table_id: str) -> None:
 
 
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
-def apply_log_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = True):
+def apply_log_datalink(
+    bk_tenant_id: str, table_id: str, attach_clustering_cluster: dict | None = None, *, finalize: bool = True
+):
     """创建/更新日志V4数据链路
 
     Args:
@@ -476,12 +475,18 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = Tru
             raise ValueError(f"apply_log_v4_datalink: tenant({bk_tenant_id}) {table_id} cannot switch back to transfer")
         return
 
+    deferred_cleanup = ResultTableOption.objects.filter(
+        bk_tenant_id=bk_tenant_id, table_id=table_id, name=ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP
+    ).first()
     # 如果这次是从transfer链路切换到V4链路，则需要设置consumer_group，避免数据链路切换时消费组不一致
     consumer_group = (
         compose_transfer_consumer_group(ds)
         if not finalize or data_source_created_from != DataIdCreatedFromSystem.BKDATA.value
         else None
     )
+
+    if deferred_cleanup:
+        consumer_group = deferred_cleanup.get_value()
 
     # 如果datasource是gse创建的，需要在bkbase上注册
     if data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
@@ -587,7 +592,10 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = Tru
         bkbase_rt.status = DataLinkResourceStatus.CREATING.value
         bkbase_rt.save()
 
-    datalink.apply_data_link(bk_biz_id=rt.bk_biz_id, data_source=ds, table_id=table_id, consumer_group=consumer_group)
+    apply_options = {"attach_clustering_cluster": attach_clustering_cluster} if attach_clustering_cluster else {}
+    datalink.apply_data_link(
+        bk_biz_id=rt.bk_biz_id, data_source=ds, table_id=table_id, consumer_group=consumer_group, **apply_options
+    )
 
     # 回填 BkBaseResultTable 的 bkbase_rt_name / bkbase_table_id / bkbase_data_name 等。
     # 当 ES / Doris 两种存储同时存在时，按 ResultTable.default_storage 选择记录的存储类型；
@@ -611,39 +619,17 @@ def apply_log_datalink(bk_tenant_id: str, table_id: str, *, finalize: bool = Tru
             table_id,
         )
 
-    # 清理多余的存储链路
-    es_binding_config = ESStorageBindingConfig.objects.filter(
-        bk_tenant_id=bk_tenant_id, data_link_name=datalink.data_link_name
-    ).first()
-    if not datalink_config.es_storage_config and es_binding_config:
-        logger.info(
-            "apply_log_v4_datalink: tenant(%s) %s es storage binding config delete, data_link_name->[%s]",
-            bk_tenant_id,
-            table_id,
-            datalink.data_link_name,
-        )
-        es_binding_config.delete_config()
-    doris_binding_config = DorisStorageBindingConfig.objects.filter(
-        bk_tenant_id=bk_tenant_id, data_link_name=datalink.data_link_name
-    ).first()
-    if not datalink_config.doris_storage_config and doris_binding_config:
-        logger.info(
-            "apply_log_v4_datalink: tenant(%s) %s doris storage binding config delete, data_link_name->[%s]",
-            bk_tenant_id,
-            table_id,
-            datalink.data_link_name,
-        )
-        doris_binding_config.delete_config()
-
-    # 补充dorisstorage的表记录
-    if doris_storage and not doris_storage.bkbase_table_id and doris_binding_config:
-        doris_storage.bkbase_table_id = (
-            f"{doris_binding_config.datalink_biz_ids.data_biz_id}_{doris_binding_config.bkbase_result_table_name}"
-        )
-        doris_storage.save()
+    # 旧 Binding 保留给历史分段；仅在需要回填 BKBase 表名时读取 Doris Binding。
+    if doris_storage and not doris_storage.bkbase_table_id:
+        binding = DorisStorageBindingConfig.objects.filter(
+            bk_tenant_id=bk_tenant_id, data_link_name=datalink.data_link_name
+        ).first()
+        if binding:
+            doris_storage.bkbase_table_id = f"{binding.datalink_biz_ids.data_biz_id}_{binding.bkbase_result_table_name}"
+            doris_storage.save(update_fields=["bkbase_table_id"])
 
     # 清理transfer链路配置
-    if finalize and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
+    if finalize and not deferred_cleanup and data_source_created_from != DataIdCreatedFromSystem.BKDATA.value:
         logger.info(
             "apply_log_v4_datalink: tenant(%s) %s datasource created_from change to bkdata, clean consul config for datasource->[%s]",
             bk_tenant_id,

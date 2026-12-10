@@ -8,6 +8,9 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.utils.decorators import decorator_from_middleware_with_args, method_decorator
+
+from bkmonitor.middlewares.gzip import NegotiatedGZipMiddleware
 from core.drf_resource import resource
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from monitor_web.permissions import GlobalSettingPermission
@@ -39,7 +42,13 @@ class FetchBusinessInfoViewSet(ResourceViewSet):
 class ListSpacesViewSet(ResourceViewSet):
     permission_classes = ()
     resource_routes = [
-        ResourceRoute("GET", resource.commons.list_spaces),
+        ResourceRoute(
+            "GET",
+            resource.commons.list_spaces,
+            decorators=[
+                method_decorator(decorator_from_middleware_with_args(NegotiatedGZipMiddleware)(methods=("GET",)))
+            ],
+        ),
     ]
 
 

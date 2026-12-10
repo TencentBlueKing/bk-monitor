@@ -28,7 +28,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import AIBlueking from '@blueking/ai-blueking/vue2';
 import { getUrlHashValue } from 'monitor-common/utils/url';
-import { random } from 'monitor-common/utils/utils';
+import { getCookie, random } from 'monitor-common/utils/utils';
 
 import aiWhaleStore from '../../store/modules/ai-whale';
 import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS, AI_BLUEKING_SHORTCUTS_ID } from './types';
@@ -57,6 +57,25 @@ export default class AiBluekingWrapper extends tsc<object> {
   get shortcuts() {
     return [...AI_BLUEKING_SHORTCUTS];
   }
+  mounted() {
+    document.addEventListener('click', this.handleCardFollowup, true);
+  }
+  beforeDestroy() {
+    document.removeEventListener('click', this.handleCardFollowup, true);
+  }
+  handleCardFollowup = (event: Event) => {
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>('a[href^="#whale-followup="]');
+    if (!link?.closest('.monitor-whale-followup-host')) return;
+    const match = /^#whale-followup=([a-f0-9]{32}\.[0-9]{1,2})$/.exec(link.hash);
+    if (!match) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.aiBluekingRef.currentSessionLoading()?.value) return;
+    this.aiBluekingRef.handleSendMessage(
+      `${link.textContent?.trim() || this.$t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`
+    );
+  };
   @Watch('showDialog')
   handleShowDialogChange(newVal: boolean) {
     if (newVal) {
@@ -126,12 +145,21 @@ export default class AiBluekingWrapper extends tsc<object> {
       <div class='ai-blueking-wrapper'>
         <AIBlueking
           ref='aiBlueking'
+          extCls='monitor-whale-followup-host'
           requestOptions={{
             beforeRequest: data => {
+              const csrfToken = window.csrf_token || getCookie(window.csrf_cookie_name);
+              const url = new URL(data.url, window.location.origin);
+              const bizId = String(window.bk_biz_id || window.cc_biz_id || '');
+              if (/^-?[0-9]+$/.test(bizId) && url.origin === window.location.origin) {
+                url.searchParams.set('bk_biz_id', bizId);
+              }
               return {
                 ...data,
+                url: url.toString(),
                 headers: {
                   ...(data?.headers || {}),
+                  ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
                   Traceparent: `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`,
                   'Monitor-Route-Name': this.$route.name,
                 },

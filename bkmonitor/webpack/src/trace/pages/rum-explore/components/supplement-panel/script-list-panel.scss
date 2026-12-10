@@ -1,0 +1,101 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
+/* 
+ * 脚本列表面板的基础卡片外观：圆角 6、边框 #e6ebf5、白底，随 tippy 主题挂在 body 下
+ * 脚本列表面板：标题 + 「脚本耗时 | 脚本」两列表格，表头浅蓝底、行间浅分隔线 */
+[data-tippy-root] .tippy-box[data-theme~='rum-script-panel-popover'] {
+  --supplement-panel-border: #e6ebf5;
+
+  padding: 0;
+  color: #49576b;
+  background-color: #fff;
+  border: 0;
+  border-radius: 6px;
+  box-shadow:
+    0 2px 7px rgb(25 25 41 / 12%),
+    inset 0 0 0 1px var(--supplement-panel-border);
+
+  .rum-script-panel {
+    display: flex;
+    flex-direction: column;
+    width: min(398px, calc(100vw - 32px));
+    padding: 12px;
+    font-size: 12px;
+
+    .script-panel-title {
+      padding-bottom: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 22px;
+      color: #232529;
+    }
+
+    .script-panel-table {
+      overflow: hidden;
+      border-radius: 4px;
+    }
+
+    .script-panel-row {
+      display: flex;
+      border-bottom: 1px solid #dde3f0;
+
+      .script-panel-cell {
+        display: flex;
+        align-items: center;
+        height: 36px;
+        padding: 0 12px;
+        font-family: Arial, sans-serif;
+        line-height: 20px;
+        color: #49576b;
+      }
+
+      .is-duration {
+        flex-shrink: 0;
+        width: 108px;
+      }
+
+      .is-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* 表头：浅蓝底整行连续，文字加深加粗以区别于数据行 */
+      &.is-head {
+        background: #f7f9fc;
+
+        .script-panel-cell {
+          height: 36px;
+          font-weight: 500;
+          color: #232529;
+        }
+      }
+    }
+  }
+}

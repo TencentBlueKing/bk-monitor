@@ -24,7 +24,17 @@
  * IN THE SOFTWARE.
  */
 
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch, type PropType, type Ref } from 'vue';
+import {
+  computed,
+  defineComponent,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  inject,
+  type PropType,
+  type Ref,
+} from 'vue';
 
 import { getOsCommandLabel } from '../../../../common/util';
 import BklogPopover from '../../../../components/bklog-popover';
@@ -96,6 +106,9 @@ export default defineComponent({
   },
   emits: ['type-change', 'value-change', 'auth-request'],
   setup(props, { emit }) {
+    // #if MONITOR_APP === 'apm'
+    const handleIndexSetChange = inject<(bizId: number, indexSetId: number) => void>('handleIndexSetChange');
+    // #endif
     const store = useStore();
 
     const isOpened = ref(false);
@@ -168,6 +181,12 @@ export default defineComponent({
       () => props.indexSetValue,
       () => {
         selectedValues.value = getSelectedValues();
+        // #if MONITOR_APP === 'apm'
+        // 监控场景下的跨业务索引集变更使用
+        if (handleIndexSetChange && selectedValues.value) {
+          handleIndexSetChange(selectedValues.value[0].bk_biz_id, selectedValues.value[0].index_set_id);
+        }
+        // #endif
         if (selectedValues.value.length === 1 && window.__IS_MONITOR_APM__) {
           store.commit('updateSpace', selectedValues.value[0]);
         }

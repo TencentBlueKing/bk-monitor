@@ -596,6 +596,14 @@ def get_datasource_detail(params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def query_gse_routes(bk_data_id):
+    route_params = {
+        "condition": {"plat_name": config.DEFAULT_GSE_API_PLAT_NAME, "channel_id": bk_data_id},
+        "operation": {"operator_name": single_tenant_backend_username(getattr(settings, "COMMON_USERNAME", "system"))},
+    }
+    return api.gse.query_route(**route_params)
+
+
 @KernelRPCRegistry.register(
     FUNC_DATASOURCE_GSE_ROUTE,
     summary="Admin 查询 DataSource 的 GSE route 配置",
@@ -620,12 +628,8 @@ def get_datasource_gse_route(params: dict[str, Any]) -> dict[str, Any]:
     except models.DataSource.DoesNotExist as error:
         raise CustomException(message=f"未找到 DataSource: bk_data_id={bk_data_id}") from error
 
-    route_params = {
-        "condition": {"plat_name": config.DEFAULT_GSE_API_PLAT_NAME, "channel_id": datasource.bk_data_id},
-        "operation": {"operator_name": single_tenant_backend_username(getattr(settings, "COMMON_USERNAME", "system"))},
-    }
     try:
-        route_info_list = api.gse.query_route(**route_params)
+        route_info_list = query_gse_routes(datasource.bk_data_id)
     except Exception as error:
         raise CustomException(message=f"GSE query_route 失败: bk_data_id={bk_data_id}, error={error}") from error
 

@@ -1,145 +1,392 @@
 .timeline-span-row {
+  /* 形成层叠上下文：把行内当前旗标 / 展开箭头（z-index:1）困在本行内，
+     避免子行滚过吸顶父行时这些装饰冒泡到卡片层叠上下文、盖在父行之上 */
+  position: relative;
+  z-index: 0;
   display: flex;
   gap: 16px;
   align-items: center;
-  justify-content: space-between;
-  height: 42px;
-  padding: 0 8px;
+  min-height: 38px;
+  padding: 0 12px;
   font-size: 12px;
   line-height: 20px;
+  color: #232529;
   background: #fff;
-  border-bottom: 1px solid #e4e9f2;
+  border-bottom: 1px solid #e6ebf5;
 
-  &.is-current {
-    background: #f0f5ff;
-  }
-
-  /* 展开后的子节点行：浅色背景 + 下划线 */
-  &.is-child {
-    background: #f7f9fc;
-    border-bottom-color: #e4e9f2;
-  }
-
-  .row-main {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    min-width: 0;
-    height: 100%;
-  }
-
-  .row-time {
-    flex-shrink: 0;
-    font-family: Arial, sans-serif;
-    font-weight: 700;
-    color: #8f9fbd;
-  }
-
-  /* 时间与类型标签之间 24px 的间隔，同时承载子级展开箭头 */
-  .row-toggle {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-  }
-
-  .divider {
-    width: 1px;
-    height: 100%;
-    background-color: #c1cde5;
-  }
-
-  .toggle-icon {
-    font-size: 12px;
-    color: #8f9fbd;
-    cursor: pointer;
-    transform: rotate(-90deg);
-    transition: transform 0.2s;
-
-    &.is-expanded {
-      transform: rotate(0);
+  /* 当前定位：仅点击「定位当前」后展示的蓝色左缘竖线（旗标见 .current-flag） */
+  &.is-located {
+    &::before {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 1;
+      width: 2px;
+      content: '';
+      background: #3974ff;
     }
   }
 
-  .row-type-tag {
-    display: flex;
-    flex-shrink: 0;
-    gap: 4px;
-    align-items: center;
-    width: 116px;
-    padding: 0 4px;
-    border-radius: 4px;
-
-    .type-tag-icon {
-      flex-shrink: 0;
-      width: 12px;
-      height: 12px;
-    }
-
-    .type-tag-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-family: Arial, sans-serif;
-      color: #4d4f56;
-      white-space: nowrap;
-    }
-  }
-
-  .row-title-wrap {
-    display: flex;
-    gap: 4px;
-    align-items: center;
-    min-width: 0;
-    margin-left: 24px;
-  }
-
-  .row-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-family: Menlo, monospace;
-    color: #3a84ff;
-    white-space: nowrap;
-
-    &.is-clickable {
-      cursor: pointer;
-    }
-  }
-
-  .row-extra {
-    display: flex;
-    flex-shrink: 0;
-    gap: 16px;
-    align-items: center;
-  }
-
-  .row-trace-link {
-    display: flex;
+  /* 当前行左缘外伸的蓝色「当前」旗标：左缘圆角、右端尖角，尖角内侧一个白点 */
+  .current-flag {
+    position: absolute;
+    top: 50%;
+    right: 100%;
+    display: inline-flex;
     gap: 3px;
     align-items: center;
-    color: #3a84ff;
+    height: 15px;
+    padding: 0 0 0 4px;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 15px;
+    color: #fff;
     white-space: nowrap;
-    cursor: pointer;
+    background: #3974ff;
+    border-radius: 2px 0 0 2px;
 
-    .icon-monitor {
-      font-size: 14px;
+    /* 本体右缘与旗标尖角底边重合，整体向左让出尖角宽度，使尖角顶点贴住当前行左缘 */
+    transform: translate(-7px, -50%);
+
+    /* 右端尖角：与本体同色、悬在本体右缘之外，本体保留左圆角不被裁剪 */
+    &::after {
+      position: absolute;
+      top: 0;
+      left: 100%;
+      width: 0;
+      height: 0;
+      content: '';
+      border-top: 7.5px solid transparent;
+      border-bottom: 7.5px solid transparent;
+      border-left: 6px solid #3974ff;
+    }
+
+    .current-flag-dot {
+      flex-shrink: 0;
+      width: 4px;
+      height: 4px;
+      background: #fff;
+      border-radius: 50%;
     }
   }
 
-  .row-status-code {
-    min-width: 32px;
-    padding: 1px 4px;
-    font-family: Arial, sans-serif;
-    font-weight: 700;
-    text-align: center;
-    border-radius: 4px;
+  /* 错误行：浅红底，行首引导线转红 */
+  &.is-error {
+    padding: 0 12px;
+    background: rgb(255 240 240 / 40%);
+
+    --row-guide-color: #e54040;
   }
 
-  .row-duration {
-    width: 50px;
+  /* 非当前行整行可点击：点击任意位置打开该 Span 详情，悬浮高亮整行 */
+  &.is-clickable {
+    cursor: pointer;
+
+    &:hover {
+      background: #f7f9fc;
+    }
+  }
+
+  /* 错误行悬浮保留浅红底，与可点击高亮区分语义 */
+  &.is-clickable.is-error:hover {
+    background: rgb(255 240 240 / 70%);
+  }
+
+  .col-time {
     font-family: Arial, sans-serif;
-    color: #000;
+    font-size: 10px;
+    color: #7b8ba8;
+  }
+
+  .col-name {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    align-self: stretch;
+
+    /* 缩进引导线：每层一条竖向连接线，展开箭头居中压在当前层级竖线上 */
+    .row-guide {
+      position: relative;
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      align-self: stretch;
+      justify-content: center;
+      width: 18px;
+
+      /* 有展开箭头的层级：竖线在箭头处断开，与设计稿一致 */
+      &::before,
+      &::after {
+        position: absolute;
+        left: 50%;
+        width: 1px;
+        content: '';
+        background: var(--row-guide-color, #c1cde5);
+      }
+
+      &::before {
+        top: 0;
+        bottom: calc(50% + 6px);
+      }
+
+      &::after {
+        top: calc(50% + 6px);
+        bottom: 0;
+      }
+
+      /* 无箭头的层级：上下两段竖线接续为一条完整引导线 */
+      &:not(.has-caret) {
+        &::before {
+          bottom: 0;
+        }
+
+        &::after {
+          display: none;
+        }
+      }
+    }
+
+    /* 行首展开箭头：收起时指向右、展开时指向下，与「折叠」列的 Tag 共用折叠组 */
+    .row-caret {
+      position: relative;
+      z-index: 1;
+      font-size: 18px;
+      color: #49576b;
+      cursor: pointer;
+      transform: rotate(-90deg);
+      transition: transform 0.2s;
+
+      &.is-expanded {
+        transform: rotate(0);
+      }
+    }
+
+    .row-icon {
+      flex-shrink: 0;
+      width: 16px;
+      height: 16px;
+    }
+
+    .row-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 500;
+      color: #232529;
+      white-space: nowrap;
+    }
+
+    /* 名称后的灰色徽章，异常黄 / 错误红例外 */
+    .event-chip {
+      flex-shrink: 0;
+      padding: 0 4px;
+      font-family: 'Roboto Mono', monospace;
+      font-size: 10px;
+      line-height: 16px;
+      color: #7b8ba8;
+      background: rgb(143 159 189 / 10%);
+      border-radius: 4px;
+
+      &.is-warning {
+        color: #e58d05;
+        background: rgb(235 154 28 / 10%);
+      }
+
+      &.is-danger {
+        color: #e54040;
+        background: rgb(229 64 64 / 10%);
+      }
+    }
+
+    /* 关联 Trace 入口：蓝色文字 + 外链跳转箭头，无边框 */
+    .row-trace {
+      display: inline-flex;
+      flex-shrink: 0;
+      gap: 2px;
+      align-items: center;
+      font-size: 9px;
+      font-weight: 500;
+      line-height: 16px;
+      color: #4681c5;
+      cursor: pointer;
+
+      .icon-monitor {
+        font-size: 8px;
+      }
+    }
+  }
+
+  .col-fold {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    justify-content: flex-end;
+
+    /* 折叠 Tag：主段与错误段拼成一个 4px 圆角的胶囊（含错误时段间留 1px 缝隙） */
+    .event-fold-tag {
+      display: inline-flex;
+      gap: 1px;
+      align-items: center;
+      height: 16px;
+      overflow: hidden;
+      color: #fff;
+      cursor: pointer;
+      border-radius: 4px;
+
+      .icon-monitor {
+        font-size: 10px;
+      }
+
+      /* 主段：与数量同底，左圆角；错误段存在时右圆角收拢 */
+      .fold-main {
+        display: inline-flex;
+        flex-shrink: 0;
+        gap: 2px;
+        align-items: center;
+        height: 16px;
+        padding: 0 4px;
+        background: #637da0;
+        border-radius: 4px 0 0 4px;
+
+        .icon-plus-line {
+          font-weight: 600;
+        }
+      }
+
+      /* 无错误段：主段独占胶囊，补回右圆角 */
+      &:not(.has-error) .fold-main {
+        border-radius: 4px;
+      }
+
+      /* 展开态：蓝色 Tag，只展示向内双箭头收起图标，数量移至展开后的行本身 */
+      &.is-expanded .fold-main {
+        background: #3974ff;
+      }
+
+      .fold-count {
+        font-family: Arial, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      /* 折叠项含错误时追加红色错误数徽标，右圆角与主段拼接 */
+      .fold-error {
+        display: inline-flex;
+        flex-shrink: 0;
+        gap: 1px;
+        align-items: center;
+        height: 16px;
+        padding: 0 4px;
+        font-family: Arial, sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        background: #e54040;
+        border-radius: 0 4px 4px 0;
+
+        .icon-monitor {
+          font-size: 10px;
+        }
+      }
+    }
+  }
+
+  .col-supplement {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+
+    /* 复制图标常显（非 hover 才出现）：表头「补充信息」与该图标同缘，
+       图标常隐会导致表头看起来偏左、URL 文本被额外缩进 */
+    .supplement-copy {
+      flex-shrink: 0;
+      font-size: 12px;
+      color: #49576b;
+      cursor: pointer;
+    }
+
+    /* 省略方式（省略头部 / 中间 / 尾部）由 RumEllipsisText 组件承担，这里只保留列内布局与排版 */
+    .supplement-text {
+      min-width: 0;
+      font-family: Menlo, monospace;
+      font-size: 11px;
+      color: #49576b;
+    }
+
+    /* 多段 / 含交互段：撑满补充信息列宽度，段间以浅色竖线分隔，段按内容紧挨排列 */
+    .supplement-segments {
+      display: flex;
+      flex: 1 1 0;
+      gap: 6px;
+      align-items: center;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .supplement-value {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: Menlo, monospace;
+      font-size: 11px;
+      color: inherit;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .supplement-divider {
+      flex-shrink: 0;
+      color: #c1cde5;
+    }
+
+    .supplement-segment {
+      display: inline-flex;
+      flex: 0 1 auto;
+      gap: 4px;
+      align-items: center;
+      min-width: 0;
+
+      /* 可悬浮展开面板的交互段：整段蓝色 + 下划线（可交互提示），悬浮加深 */
+      &.is-interactive {
+        color: #3974ff;
+        text-decoration: underline;
+        text-decoration-color: #a8c0ff;
+        text-underline-offset: 3px;
+        cursor: default;
+
+        .supplement-value {
+          color: inherit;
+          text-decoration: inherit;
+          text-decoration-color: inherit;
+        }
+
+        &:hover {
+          color: #3a84ff;
+        }
+      }
+    }
+  }
+
+  .col-size {
+    font-family: Arial, sans-serif;
+    color: #49576b;
+    text-align: left;
+  }
+
+  .col-duration {
+    font-family: Arial, sans-serif;
+    color: #49576b;
     text-align: right;
     white-space: nowrap;
+  }
+}
+
+/* 折叠 Tag 的 hover 提示：文案含 \n 需换行展示。
+ * 全局 text-wrap 主题把 white-space 置为 normal 会吞掉换行，这里叠加私有 token 抬高特异性覆盖为 pre-line；
+ * 弹层由 tippy 挂载于 body，不可嵌套进 .timeline-span-row 内。 */
+.tippy-box[data-theme~='text-wrap'][data-theme~='timeline-fold-tip'] {
+  .tippy-content {
+    white-space: pre-line;
   }
 }

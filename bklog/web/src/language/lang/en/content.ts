@@ -25,19 +25,11 @@
  */
 
 export default {
-  '准备聚类任务及 Kafka 绑定': 'Preparing the clustering task and Kafka binding',
-  接入数据链路并注册查询路由: 'Configuring the data link and registering query routes',
-  链路就绪后展示聚类结果: 'Clustering results appear once the data link is ready',
-  聚类接入失败: 'Clustering setup failed',
-  正在开启聚类: 'Enabling clustering',
-  正在重新开启聚类: 'Restarting clustering',
   以指定值开头: 'Starts with',
   不以指定值开头: 'Does not start with',
   以指定值结尾: 'Ends with',
   不以指定值结尾: 'Does not end with',
-  重新开启聚类: 'Restart clustering',
   获取聚类状态失败: 'Could not retrieve clustering status',
-  重新获取状态: 'Refresh status',
   请选择业务: 'Please select a business',
   '正则匹配：': 'Regex matching:',
   '范围匹配：': 'Range matching:',
@@ -1641,4 +1633,31 @@ export default {
   '时间格式包含时区，但预览值中未识别到，请手动选择。':
     'The time format includes a timezone, but none was recognized in the preview value. Select one manually.',
   请先选择业务: 'Please select a business first',
+  '选择数据平台空间后，该日志数据自动同步至数据平台对应空间':
+    'After selecting a namespace, this log data will be synchronized to that namespace on the data platform.',
+  '该日志数据源将自动同步至 BKBase 指定空间「{space}」。':
+    'This log data source will be synchronized to the BKBase namespace "{space}". ',
+  '您可以针对这部分数据进行清洗配置等操作，不会影响该采集。是否确认？':
+    'You can configure data cleaning and other processing without affecting the original collection. Continue?',
+  '确认停用日志聚类？': 'Disable log clustering?',
+  '停止聚类并删除聚类告警策略和邮件订阅，原始日志不受影响':
+    'Stops clustering and deletes clustering alert strategies and email subscriptions. Raw logs are not affected.',
+  '聚类配置正在更新，请完成后再停用': 'Clustering settings are being updated. Disable it after the update finishes.',
+  '默认告警组、原始日志': 'Default alert group, raw logs',
+  '停用后页面回到未接入状态。再次接入会拉起原来的聚类任务，沿用已有模型和 Pattern。':
+    'After disabling, this page returns to the not-connected state. Connecting again restarts the existing clustering task and keeps the current model and Patterns.',
+  '待删除数量获取失败，请重新获取后再停用。': 'Failed to load the items to be deleted. Reload them before disabling.',
+  正在停用日志聚类: 'Disabling log clustering',
+  '操作在后台执行，可以离开当前页面': 'Running in the background. You can leave this page.',
+  '状态获取失败，正在重试': 'Failed to get the status. Retrying...',
+  '停用耗时较长，可稍后回来查看': 'Disabling is taking a while. You can come back later.',
+  '停用失败，请重试或联系 {0}': 'Disabling failed. Retry or contact {0}',
+  '不再向聚类模型投递新日志。': 'New logs are no longer sent to the clustering model.',
+  '原始日志按开启前的方式入库，检索不受影响。':
+    'Raw logs are stored as before clustering was enabled. Search is not affected.',
+  '删除该索引集的聚类告警策略和邮件订阅，保留默认告警组。':
+    'Deletes the clustering alert strategies and email subscriptions of this index set. The default alert group is kept.',
+  '停止后台聚类任务，完成后页面回到未接入状态。':
+    'Stops the background clustering task. This page then returns to the not-connected state.',
+  日志聚类已停用: 'Log clustering disabled',
 };

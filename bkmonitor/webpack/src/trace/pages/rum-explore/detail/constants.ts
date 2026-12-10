@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { RumRatingEnum } from '../constants';
+import { RumRatingEnum, RumViewLoadingTypeEnum } from '../constants';
 
 import type { RumCardToneType } from './typings/enum';
 
@@ -64,6 +64,14 @@ export const RumDetailTabEnum = {
   TRACE_CONTEXT: 'trace_context',
 } as const;
 
+/** 链路上下文单张 View 卡片内的子 tab */
+export const RumTimelineViewTabEnum = {
+  /** 事件列表 */
+  EVENTS: 'events',
+  /** 页面加载时序 */
+  WATERFALL: 'waterfall',
+} as const;
+
 /** 链路上下文列表的快捷筛选类别，取值口径见 timeline 接口协议 2.12.3 */
 export const RumTimelineFilterCategoryEnum = {
   /** 全部 */
@@ -88,16 +96,27 @@ export const RumTimelineSortEnum = {
   DESC: 'desc',
 } as const;
 
-/** View 的路由类型（view.loading_type）枚举，会话时间轴的类型图标按此取值 */
-export const RumViewLoadingTypeEnum = {
-  /** 初始加载 */
-  INITIAL_LOAD: 'initial_load',
-  /** 路由切换 */
-  ROUTE_CHANGE: 'route_change',
-  /** 续期重建 */
-  SESSION_RENEWAL: 'session_renewal',
-  /** 缓存恢复 */
-  BF_CACHE: 'bf_cache',
+/** 事件列表「事件名称」「补充信息」列文本超出时的省略位置 */
+export const RumTimelineEllipsisEnum = {
+  /** 省略尾部：保留开头，末尾省略 */
+  END: 'end',
+  /** 省略中间 */
+  MIDDLE: 'middle',
+  /** 省略头部：保留结尾，开头省略（设计稿默认） */
+  START: 'start',
+} as const;
+
+/**
+ * 事件列表标签语义色调：类型 Tag 与行内徽章统一取灰，仅异常黄 / 错误红例外。
+ * 具体色值由样式层决定。
+ */
+export const RumTimelineTagToneEnum = {
+  /** 默认灰 */
+  GRAY: 'gray',
+  /** 异常黄 */
+  WARNING: 'warning',
+  /** 错误红 */
+  DANGER: 'danger',
 } as const;
 
 /** 路由类型的默认别名，view_config 未配置枚举别名时兜底展示 */
@@ -106,13 +125,6 @@ export const RUM_VIEW_LOADING_TYPE_ALIAS: Record<string, string> = {
   [RumViewLoadingTypeEnum.ROUTE_CHANGE]: window.i18n.t('路由切换'),
   [RumViewLoadingTypeEnum.SESSION_RENEWAL]: window.i18n.t('续期重建'),
   [RumViewLoadingTypeEnum.BF_CACHE]: window.i18n.t('缓存恢复'),
-};
-
-export const RUM_VIEW_LOADING_TYPE_ICONS = {
-  [RumViewLoadingTypeEnum.INITIAL_LOAD]: 'icon-a-Property1chucijiazai',
-  [RumViewLoadingTypeEnum.ROUTE_CHANGE]: 'icon-a-Property1luyouqiehuan',
-  [RumViewLoadingTypeEnum.SESSION_RENEWAL]: 'icon-shuaxin1',
-  [RumViewLoadingTypeEnum.BF_CACHE]: 'icon-a-3yuan-bohui',
 };
 
 /** 后端计算字段的前缀，此类字段的别名与格式化值由后端直接给出 */
@@ -151,32 +163,42 @@ export const BADGE_COLOR = {
   default: { bgColor: '#8F9FBD', color: '#FFFFFF' },
 } as const;
 
-/** attributes.outcome.type 徽标配色，与表格列的状态语义保持一致 */
-export const OUTCOME_BADGE_COLOR: Record<string, { bgColor: string; color: string }> = {
-  success: { bgColor: '#21A380', color: '#FFFFFF' },
-  warning: { bgColor: '#FF9C01', color: '#FFFFFF' },
-  error: { bgColor: '#EA3636', color: '#FFFFFF' },
-  timeout: { bgColor: '#FF9C01', color: '#FFFFFF' },
-  abort: { bgColor: '#8F9FBD', color: '#FFFFFF' },
+/** status.code  */
+export const STATUS_CODE_META: Record<string, { bgColor: string; color: string; text: string }> = {
+  0: {
+    text: window.i18n.t('未设置'),
+    bgColor: '#8F9FBD',
+    color: '#FFFFFF',
+  },
+  1: {
+    text: window.i18n.t('正常'),
+    bgColor: '#21A380',
+    color: '#FFFFFF',
+  },
+  2: {
+    text: window.i18n.t('异常'),
+    bgColor: '#EA3636',
+    color: '#FFFFFF',
+  },
 };
 
 /** Web Vitals 评级的展示配置 */
 export const RATING_META: Record<string, { alias: string; badgeBgColor: string; barColor: string; color: string }> = {
   [RumRatingEnum.GOOD]: {
     alias: window.i18n.t('良好'),
-    color: '#21A380',
+    color: '#1D8F70',
     barColor: '#21A380',
     badgeBgColor: '#E5F6F0',
   },
   [RumRatingEnum.NEEDS_IMPROVEMENT]: {
     alias: window.i18n.t('需改进'),
-    color: '#E38B02',
+    color: '#E58D05',
     barColor: '#F8B64F',
     badgeBgColor: '#FDF4E8',
   },
   [RumRatingEnum.POOR]: {
     alias: window.i18n.t('差'),
-    color: '#EA3636',
+    color: '#DB2C2C',
     barColor: '#EA3636',
     badgeBgColor: '#FDE7E7',
   },
@@ -197,8 +219,8 @@ export const RATING_FALLBACK_META = {
 export const VITAL_METRIC_META: Record<string, { label: string; unit: string }> = {
   lcp: { label: window.i18n.t('最大内容绘制（Largest Contentful Paint，LCP）') as string, unit: 'ms' },
   fcp: { label: window.i18n.t('首次内容绘制（First Contentful Paint，FCP）') as string, unit: 'ms' },
-  inp: { label: window.i18n.t('下次绘制交互（Interaction to Next Paint，INP）') as string, unit: 'ms' },
-  ttfb: { label: window.i18n.t('首字节时间（Time to First Byte，TTFB）') as string, unit: 'ms' },
+  inp: { label: window.i18n.t('交互到下一次绘制（Interaction to Next Paint，INP）') as string, unit: 'ms' },
+  ttfb: { label: window.i18n.t('首字节响应（Time to First Byte，TTFB）') as string, unit: 'ms' },
   /** cls 为 0~1 的无量纲分数，unit 为空表示不拼时间单位 */
   cls: { label: window.i18n.t('累积布局偏移（Cumulative Layout Shift，CLS）') as string, unit: '' },
 };
@@ -222,22 +244,31 @@ export const OUTCOME_TYPE_TONE_MAP = {
 };
 
 /**
- * 瀑布图各阶段的色值。
- * 阶段集合由后端 phases[].key 决定，未登记的阶段按声明顺序取 WATERFALL_FALLBACK_COLORS 轮转。
+ * 瀑布图阶段色块的取色板，取自 Figma「新风格」两张色板（node 553-24828），共 20 个色值。
+ * 阶段集合由后端 groups[].phases[].key 决定，渲染时按阶段 key 从此色板中取色。
  */
-export const WATERFALL_PHASE_COLOR: Record<string, string> = {
-  prepare: '#51CFFD',
-  dns: '#85CDFF',
-  connect: '#7BC8A4',
-  tls: '#A3B8F0',
-  first_byte: '#FFC455',
-  download: '#FF7A55',
-  dom_processing: '#FFB980',
-  resource_load: '#8D98B3',
-  page_stable: '#C1CDE5',
-};
-
-export const WATERFALL_FALLBACK_COLORS = ['#51CFFD', '#FFC455', '#FF7A55', '#7BC8A4', '#A3B8F0', '#8D98B3'];
+export const WATERFALL_BLOCK_COLORS = [
+  '#3370EB',
+  '#56CCBC',
+  '#FAC20A',
+  '#FF7763',
+  '#FB99ED',
+  '#51CFFD',
+  '#A1E0E7',
+  '#986CFB',
+  '#FF9F43',
+  '#62BD88',
+  '#FF4757',
+  '#4B4ADE',
+  '#2DA6FF',
+  '#E3DAA3',
+  '#89D7C7',
+  '#D0B0DB',
+  '#FFA985',
+  '#77C5D9',
+  '#EAB543',
+  '#E2739E',
+];
 
 /**
  * 瀑布图中被合并成一条说明线的连续阶段。
@@ -302,24 +333,19 @@ export const MILESTONES_KEY_MAP = {
   page_stable: window.i18n.t('页面稳定'),
 };
 
-/** 链路上下文：当前 Span 同级前后各保留的条数，其余折叠 */
-export const TIMELINE_CONTEXT_SIZE = 2;
-
-/** 链路上下文：当前 Span 不在该层级时，从头保留的条数（与有锚点时的可见条数一致） */
-export const TIMELINE_HEAD_SIZE = TIMELINE_CONTEXT_SIZE * 2 + 1;
-
 /** 计入 View「请求数」的 resource.type */
 export const TIMELINE_REQUEST_RESOURCE_TYPES = new Set(['xhr', 'fetch']);
 
-/** 类型标签底色相对类型主色的透明度 */
-export const TIMELINE_TAG_BG_ALPHA = 0.2;
-
-/** 链路上下文行尾 HTTP 状态码标签配色，按状态码百位分组 */
-export const TIMELINE_STATUS_CODE_COLOR: Record<number, { bgColor: string; color: string }> = {
-  2: { bgColor: '#E1F5F0', color: '#21A380' },
-  3: { bgColor: '#E1ECFF', color: '#3A84FF' },
-  4: { bgColor: '#FFF3E1', color: '#F59500' },
-  5: { bgColor: '#FDE7E7', color: '#EA3636' },
+/**
+ * Action 异常点击枚举别名（口径同 2.12.4 徽章表），未命中直接展示原值。
+ */
+export const TIMELINE_ACTION_FRUSTRATION_ALIAS: Record<string, string> = {
+  dead_click: window.i18n.t('无响应点击'),
+  rage_click: window.i18n.t('愤怒点击'),
+  error_click: window.i18n.t('错误点击'),
 };
 
-export const TIMELINE_STATUS_CODE_FALLBACK_COLOR = { bgColor: '#F0F1F5', color: '#4D4F56' };
+/** Long Task 类型枚举别名（口径同 2.12.4 徽章表），未命中直接展示原值 */
+export const TIMELINE_LONG_TASK_ALIAS: Record<string, string> = {
+  'long-animation-frame': window.i18n.t('长动画帧'),
+};

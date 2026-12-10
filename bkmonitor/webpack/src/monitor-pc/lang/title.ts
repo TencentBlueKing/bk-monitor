@@ -192,6 +192,7 @@ export default {
   'Trace 检索': 'Trace Search',
   'Tracing 检索': 'Tracing Search',
   'RUM 检索': 'RUM Search',
+  'Profiling 检索': 'Profiling Search',
 
   流水线事件: 'Pipeline Event',
   '关联后，会自动获取相关观测数据，包括事件等。注意：流水线选择完成之后，必须同步配置启动参数。':
@@ -389,6 +390,12 @@ export default {
   渲染影响: 'Render Impact',
   交互类型: 'Interaction Type',
   目标元素: 'Target Element',
+  '目标元素 Selector': 'Target Element Selector',
+  '完整 Selector': 'Full Selector',
+  'DOM 层级 · 从外到内': 'DOM Hierarchy · Outermost to Innermost',
+  脚本列表: 'Script List',
+  脚本耗时: 'Script Duration',
+  脚本: 'Script',
   关联交互: 'Related Action',
   任务耗时: 'Task Duration',
   主要归因: 'Main Attribution',
@@ -402,8 +409,8 @@ export default {
   首次出现版本: 'First Seen Version',
   '最大内容绘制（Largest Contentful Paint，LCP）': 'Largest Contentful Paint (LCP)',
   '首次内容绘制（First Contentful Paint，FCP）': 'First Contentful Paint (FCP)',
-  '下次绘制交互（Interaction to Next Paint，INP）': 'Interaction to Next Paint (INP)',
-  '首字节时间（Time to First Byte，TTFB）': 'Time to First Byte (TTFB)',
+  '交互到下一次绘制（Interaction to Next Paint，INP）': 'Interaction to Next Paint (INP)',
+  '首字节响应（Time to First Byte，TTFB）': 'Time to First Byte (TTFB)',
   '累积布局偏移（Cumulative Layout Shift，CLS）': 'Cumulative Layout Shift (CLS)',
   链路上下文: 'Trace Context',
   页面加载时序: 'Page Load Timeline',
@@ -415,4 +422,7 @@ export default {
   '{0}月{1}日 {2}': '{0}/{1} {2}',
   '会话结束 · 总时长 {0}': 'Session End · Total Duration {0}',
   会话事件时间轴: 'Session Event Timeline',
+
+  // AIDev 嵌入 APM 权限等待页
+  暂未检测到访问权限: 'Access permission not detected yet',
 };

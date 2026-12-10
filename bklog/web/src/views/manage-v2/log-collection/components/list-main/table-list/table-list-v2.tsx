@@ -26,6 +26,7 @@
 
 import { defineComponent, onBeforeUnmount, onMounted, ref, nextTick, watch, computed, type PropType } from 'vue';
 import { useRouter, useRoute } from 'vue-router/composables';
+import { getFeatureToggleStatus, isFeatureToggleOn } from '@/hooks/use-feature-toggle';
 import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import * as authorityMap from '@/common/authority-map';
@@ -59,6 +60,7 @@ import ClusterFilter from '@/views/retrieve-v2/search-result-panel/log-clusterin
 import '@/views/retrieve-v2/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss';
 import BklogPopover from '@/components/bklog-popover';
 import RowMoreMenu from './row-more-menu';
+import DataProcessingDialog from '../data-processing-dialog';
 import './table-list-v2.scss';
 
 const CancelToken = axios.CancelToken;
@@ -96,6 +98,7 @@ interface ITableRowData {
   /** 数据名（采集项英文名） */
   name_en?: string;
   bk_data_id?: number | string;
+  toggle_biz_id?: number | null;
   parent_index_sets?: Array<{ index_set_id?: number | string; index_set_name: string; [key: string]: unknown }>;
   parent_index_set_ids?: Array<number | string>;
   scenario_id?: string;
@@ -280,6 +283,7 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const showStopTypeDialog = ref(false);
+    const processingCollector = ref<ITableRowData | null>(null);
     const showCollectIssuedSlider = ref(false);
     const currentRow = ref<ITableRowData>({} as ITableRowData);
     /**
@@ -297,6 +301,7 @@ export default defineComponent({
       authGlobalInfo,
       operateHandler,
       checkCreateAuth,
+      checkCollectionManageAuth,
       spaceUid,
       bkBizId,
       isAllowedCreate,
@@ -613,30 +618,31 @@ export default defineComponent({
     const renderMenu = (row: ITableRowData): IMenuItem[] => {
       const type = row?.log_access_type || 'linux';
       // status 是异步获取的，可能暂时为空，默认按非 terminated 状态处理
-      const status = row?.status || '';
-      const maskingKey = isShowMaskingTemplate.value ? 'masking' : '';
-      const filterMaskingByToggle = (list: IMenuItem[]) => {
-        return isShowMaskingTemplate.value ? list : list.filter(item => item.key !== 'masking');
-      };
-
-      if (!type) {
-        return filterMaskingByToggle(
-          MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')),
-        );
-      }
+      const excludeKey = row?.status === 'terminated' ? 'stop' : 'start';
+      const toggleKey = 'bkbase_v4_data_sync';
+      const syncBizId = row?.toggle_biz_id ?? undefined;
+      const isDataProcessingEnabled =
+        (getFeatureToggleStatus(toggleKey) !== 'debug' || syncBizId !== undefined) &&
+        isFeatureToggleOn(toggleKey, syncBizId);
+      const menuItems = MENU_LIST.filter(
+        item =>
+          (item.key !== 'masking' || isShowMaskingTemplate.value) &&
+          (item.key !== 'data_processing' || isDataProcessingEnabled),
+      );
 
       if (type === 'custom_report') {
-        const excludeKey = status !== 'terminated' ? 'start' : 'stop';
-        return MENU_LIST.filter(
-          item => ['clean', maskingKey, 'stop', 'start', 'delete'].includes(item.key) && item.key !== excludeKey,
+        return menuItems.filter(
+          item =>
+            ['clean', 'data_processing', 'masking', 'stop', 'start', 'delete'].includes(item.key) &&
+            item.key !== excludeKey,
         );
       }
 
       if (['bkdata', 'es'].includes(type)) {
-        return MENU_LIST.filter(item => [maskingKey, 'delete'].includes(item.key));
+        return menuItems.filter(item => ['masking', 'delete'].includes(item.key));
       }
 
-      return filterMaskingByToggle(MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')));
+      return menuItems.filter(item => item.key !== excludeKey);
     };
 
     /**
@@ -1957,6 +1963,12 @@ export default defineComponent({
       // 前置校验：视觉禁用的菜单项，点击也不应执行
       if (!getOperatorCanClick(row, key)) return;
 
+      if (key === 'data_processing') {
+        if (!checkCollectionManageAuth(row)) return;
+        processingCollector.value = row;
+        return;
+      }
+
       currentRow.value = row;
       // 启用
       if (key === 'start') {
@@ -2542,6 +2554,14 @@ export default defineComponent({
             on-refresh={() => {
               reloadList();
               showCollectIssuedSlider.value = false;
+            }}
+          />
+          <DataProcessingDialog
+            visible={!!processingCollector.value}
+            collectorConfigId={processingCollector.value?.collector_config_id ?? ''}
+            bkDataId={processingCollector.value?.bk_data_id ?? ''}
+            on-close={() => {
+              processingCollector.value = null;
             }}
           />
           <StopTypeDialog

@@ -31,10 +31,10 @@ import { formatUnitValue } from '../../utils';
 import {
   BADGE_COLOR,
   DURATION_BADGE_FIELDS,
-  OUTCOME_BADGE_COLOR,
   OVERVIEW_LINK_FIELDS,
   RATING_FALLBACK_META,
   RATING_META,
+  STATUS_CODE_META,
   TYPE_BADGE_FIELDS,
 } from '../constants';
 
@@ -89,9 +89,9 @@ export function useDetailOverview(
       const bgColor = HTTP_STATUS_BADGE_COLOR[Math.floor(Number(value) / 100)] || BADGE_COLOR.default.bgColor;
       return { key: fieldName, text: String(value ?? ''), bgColor, color: '#FFFFFF' };
     }
-    if (fieldName === 'attributes.outcome.type') {
-      const color = OUTCOME_BADGE_COLOR[String(value)] || BADGE_COLOR.default;
-      return { key: fieldName, text: badge.alias || formatField(fieldName, value) || String(value ?? ''), ...color };
+    if (fieldName === 'status.code') {
+      const meta = STATUS_CODE_META[value as number] || STATUS_CODE_META[0];
+      return { key: fieldName, ...meta };
     }
     if (fieldName === 'display.rating_level') {
       const meta = RATING_META[String(value)] || RATING_FALLBACK_META;

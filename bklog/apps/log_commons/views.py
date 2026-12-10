@@ -19,20 +19,28 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+import json
+import re
 import time
 
 import requests
+
 from blueapps.account.decorators import login_exempt
 from django.conf import settings
-from django.http import JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
+from django.views.decorators.http import require_GET
 from django.utils import translation
 from django.utils.translation import gettext_lazy as _
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from apps.api import BKLoginApi
-from apps.constants import ExternalPermissionActionEnum
+from apps.constants import ExternalPermissionActionEnum, OperateEnum
+from apps.exceptions import ApiError, PermissionError
 from apps.generic import APIViewSet
+from apps.iam import ActionEnum, ResourceEnum
+from apps.iam.handlers.drf import IAMPermission
 from apps.log_commons.cc import get_maintainers
 from apps.log_commons.exceptions import BaseCommonsException
 from apps.log_commons.handlers.external_permission import ExternalPermissionHandler
@@ -58,6 +66,7 @@ from apps.log_commons.serializers import (
 from apps.log_commons.share import ShareHandler
 from apps.utils.drf import list_route
 from apps.log_commons.token import TokenHandlerFactory
+from bkm_space.utils import space_uid_to_bk_biz_id
 
 # 用户白皮书在文档中心的根路径
 DOCS_USER_GUIDE_ROOT = f"LogSearch/{settings.VERSION[:3]}"
@@ -90,6 +99,28 @@ def get_docs_link(request):
 
 
 class ExternalPermissionViewSet(APIViewSet):
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if self.action == "list_action":
+            return
+
+        space_uid = (request.query_params if request.method == "GET" else request.data).get("space_uid")
+        if not space_uid:
+            if request.method == "GET" and request.user.is_superuser:
+                return
+            raise PermissionDenied(_("请指定空间"))
+
+        bk_biz_id = space_uid_to_bk_biz_id(space_uid)
+        if not bk_biz_id:
+            raise PermissionDenied(_("空间不存在"))
+        IAMPermission([ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)]).has_permission(
+            request, self
+        )
+
+    def _assert_space_maintainer(self, request, space_uid):
+        if not request.user.is_superuser and request.user.username not in get_maintainers(space_uid=space_uid):
+            raise PermissionDenied(_("需要空间运维权限"))
+
     def list(self, request):
         """
         @api {get} /external_permission/ 获取外部权限列表
@@ -201,6 +232,7 @@ class ExternalPermissionViewSet(APIViewSet):
         }
         """
         data = self.params_valid(CreateORUpdateMaintainersSLZ)
+        self._assert_space_maintainer(request, data["space_uid"])
         return Response(AuthorizerSettings.create_or_update(**data))
 
     @list_route(methods=["post"], url_path="create_or_update")
@@ -225,6 +257,9 @@ class ExternalPermissionViewSet(APIViewSet):
         }
         """
         data = self.params_valid(CreateORUpdateExternalPermissionSLZ)
+        # A request to create grants still goes through the existing ITSM approval flow.
+        if data["operate_type"] != OperateEnum.CREATE.value:
+            self._assert_space_maintainer(request, data["space_uid"])
         return Response(ExternalPermission.create_or_update(validated_request_data=data))
 
     @list_route(methods=["get"], url_path="resource_by_action")
@@ -301,7 +336,52 @@ class ExternalPermissionViewSet(APIViewSet):
         }
         """
         data = self.params_valid(DestroyExternalPermissionSLZ)
+        self._assert_space_maintainer(request, data["space_uid"])
         return Response(ExternalPermission.destroy(validated_request_data=data))
+
+
+@require_GET
+def list_users(request):
+    """为单租户的旧版选择器提供原账号和 JSONP 响应。"""
+    query = request.GET
+    callback = query.get("callback")
+    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+        raise Http404
+    if callback and not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", callback):
+        return JsonResponse({"result": False, "message": "Invalid callback"}, status=400)
+    if "exact_lookups" in query:
+        accounts = list(dict.fromkeys(filter(None, query["exact_lookups"].split(","))))
+        users = []
+        for start in range(0, len(accounts), 100):
+            users.extend(
+                BKLoginApi.lookup_users(
+                    {"lookup_field": "bk_username", "lookups": ",".join(accounts[start : start + 100])}
+                )
+            )
+        count = len(users)
+    elif keyword := query.get("fuzzy_lookups"):
+        try:
+            size = max(1, int(query.get("page_size", 20)))
+            page = max(1, int(query.get("page", 1)))
+        except ValueError:
+            return JsonResponse({"result": False, "message": "Invalid pagination"}, status=400)
+        users, count = BKLoginApi.search_users(keyword, page, size)
+    else:
+        result = BKLoginApi.list_users({key: query[key] for key in ("page", "page_size") if key in query})
+        users, count = result["results"], result["count"]
+
+    data = {
+        "count": count,
+        "results": [
+            {"username": user["bk_username"], "display_name": user["display_name"], "logo": ""} for user in users
+        ],
+    }
+    result = {"result": True, "code": 0, "message": "", "data": data}
+    if callback:
+        response = HttpResponse(f"{callback}({json.dumps(result)})", content_type="application/javascript")
+        response["Cross-Origin-Resource-Policy"] = "same-origin"
+        return response
+    return JsonResponse(result)
 
 
 class FrontendEventViewSet(APIViewSet):
@@ -318,16 +398,18 @@ class FrontendEventViewSet(APIViewSet):
         url = f"{host}/v2/push/"
 
         username = params["dimensions"]["user_name"]
-        info = BKLoginApi.list_department_profiles({"id": username, "with_family": True})
-        dept = info[0]
-        family = dept["family"]
         departments = []
-        for f in family:
-            departments.append(f["name"])
-        departments.append(dept["name"])
-        # 当前组织架构暂定层级5
-        while len(departments) < 5:
-            departments.append("")
+        if username:
+            try:
+                info = BKLoginApi.list_department_profiles({"id": username, "with_family": True})
+            except (ApiError, PermissionError):
+                if not settings.ESB_DISABLED:
+                    raise
+            else:
+                if info:
+                    department = info[0]
+                    departments = [item["name"] for item in department["family"]] + [department["name"]]
+                departments.extend([""] * (5 - len(departments)))
 
         for index, dept in enumerate(departments):
             params["dimensions"][f"department_{index}"] = dept
@@ -410,6 +492,12 @@ class GetApiTokenViewSet(APIViewSet):
         @apiDescription 返回的 token 可直接用于请求头 X-BKLOG-TOKEN 进行 API 调用
         """
         data = self.params_valid(GetApiTokenSerializer)
+        bk_biz_id = space_uid_to_bk_biz_id(data["space_uid"])
+        if not bk_biz_id:
+            raise PermissionDenied(_("空间不存在"))
+        IAMPermission([ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)]).has_permission(
+            request, self
+        )
         token_type = data.pop("type")
         handler = TokenHandlerFactory.get_handler(token_type)
         return Response(handler.generate_token(**data))

@@ -24,14 +24,14 @@
 
 ### 1.2 Hover
 
-加载阶段、里程碑、Web Vitals 和评级使用统一的 Hover 结构：
+核心关键字段、加载阶段、里程碑、Web Vitals 和评级使用统一的 Hover 结构：
 
 ```json
 {
   "hover": {
     "title": "LCP（最大内容绘制）",
-    "description": "从打开页面到视窗内最大的图片、文本块或视频画面渲染完成的时间。",
-    "user_experience": "页面主要内容已经出现，用户能够判断页面内容。",
+    "description": "从开始打开页面到视口内最大内容元素（图片、视频封面或文本块）完成渲染的耗时。",
+    "user_experience": "页面主要内容呈现完毕的时刻，用户由此判断页面已基本可用。",
     "source": {
       "label": "web.dev · Largest Contentful Paint",
       "url": "https://web.dev/articles/lcp"
@@ -53,7 +53,8 @@
 
 | 展示对象 | 字段路径 |
 | --- | --- |
-| Resource、View 加载阶段 | `sections.loading_timing.data.phases[].hover` |
+| 核心字段表头与详情标签 | `view_config.fields[].extra_config.hover` |
+| Resource、View 加载阶段 | `sections.loading_timing.data.groups[].phases[].hover` |
 | View 指标标记 | `sections.loading_timing.data.markers[].hover` |
 | View 累计里程碑 | `sections.loading_timing.data.milestones[].hover` |
 | View Web Vital | `sections.web_vitals.data.<metric>.hover` |
@@ -183,6 +184,7 @@ View 请求与响应节选：
 ```
 
 `frustration_count` 为挫败行为数：包含 `rage_click`、`dead_click`、`error_click` 任一类型的 Action 计一次，同一 Action 命中多个类型也只计一次，无匹配记录时为 `0`。
+`js_error_count` 为 JS 异常数量：统计 `attributes.error.source` 为 `window.error` 或 `unhandledrejection` 的 Error 记录数，无匹配记录时为 `0`。
 
 ### 2.2 view_config - 页面视图配置
 
@@ -210,7 +212,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 
 #### 2.2.2 Response
 
-`extra_config` 仅返回 `composite`，`virtual` 配置不返回前端。
+`extra_config` 仅返回 `composite` 和 `hover`，`virtual` 配置不返回前端。
 
 顶层结构：
 
@@ -236,11 +238,11 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | origin_field         | String              | 顶层字段名（如 `attributes.url.full` 对应 `attributes`，`virtual.viewport` 对应 `virtual`）                  |
 | is_real              | Boolean             | 是否为真实字段（`true` 表示数据中实际存在的字段，`false` 表示计算/虚拟字段）                                                  |
 | is_searchable        | Boolean             | 是否支持搜索                                                                                          |
-| is_agg               | Boolean             | 是否支持字段分析，时间展示字段和记录 ID 不作为分析维度                                                                   |
+| is_agg               | Boolean             | 是否支持字段分析。时间展示字段和记录 ID（含会话 ID、View ID）不作为分析维度。 |
 | is_list              | Boolean             | 是否支持在列表中展示                                                                                      |
 | supported_operations | Array[Operation]    | 支持的操作符列表                                                                                        |
 | option_values        | Array[OptionValue]  | 预设枚举值列表（可选，分析/候选值显示 {alias}（{value}），列表只显示 {alias}）                                             |
-| extra_config         | Object              | 可选扩展配置，`composite` 的结构见 CompositeConfig                                                         |
+| extra_config         | Object              | 可选扩展配置：`composite` 的结构见 CompositeConfig；`hover` 为核心关键字段说明（含枚举取值分行释义、缩写和特殊概念解释），结构见 [Hover](#12-hover) |
 | rating_config        | Array[RatingConfig] | 字段评级配置（可选，如 Web Vitals 指标的好坏评定阈值）；每个元素含 `rating`（评级标识）与 `value`（该评级的阈值上限，可选，最大/最差评级可不传 `value`） |
 
 - CompositeConfig
@@ -263,6 +265,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | 参数名称 | 类型 | 描述 |
 | --- | --- | --- |
 | field_name | String | 取 `record[field_name]`，复用该字段的元信息和查询能力 |
+| type | String | 可选。正文成员取 `link` 时，可在新标签页打开有效的 HTTP(S) 地址。省略时按原有方式展示。 |
 | show_if | Object | 可选，`{字段名: [候选值]}`，同字段取 OR，不同字段取 AND |
 
 取值示例见 [2.2.3 复合字段展示取值](#223-复合字段展示取值)。
@@ -326,7 +329,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
     "resource.deployment.environment.name",
     "resource.user_agent.name",
     "attributes.view.url_template",
-    "attributes.outcome.type",
+    "status.code",
     "attributes.user.id",
     "elapsed_time"
   ],
@@ -402,9 +405,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
         "resource.user_agent.version",
         "resource.user_agent.os.name",
         "virtual.browser",
-        "virtual.viewport",
-        "attributes.browser.viewport.width",
-        "attributes.browser.viewport.height"
+        "virtual.viewport"
       ]
     }
   ]
@@ -451,17 +452,18 @@ View 默认列（响应节选）：
 
 **【必须遵循】当字段的 `extra_config.composite` 存在时，列表页面必须读取该配置，动态渲染复合字段。**
 
-| Span 名称                                                                               | 页面                                                                            | 环境                                                                                  | 错误位置 / 来源                                                                         | ...                                                       |
+| Span 名称                                                                               | 页面                                                                            | 终端                                                                                  | 错误位置 / 来源                                                                         | ...                                                       |
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | <img src="assets/composite-span-name.png" width="300" alt="Span 名称按记录类型展示标签和第二行内容" /> | <img src="assets/composite-page.png" width="300" alt="页面路径、视口、加载类型与完整 URL" /> | <img src="assets/composite-environment.png" width="160" alt="浏览器与操作系统、网络质量分两行展示" /> | <img src="assets/composite-error-location.png" width="240" alt="错误文件位置与来源分行展示" /> | 复合字段需按 `extra_config.composite` 配置动态渲染，<br />后续会定义更多复合字段。 |
 
-**1）环境（Span / View / Session）**
+**1）终端（Span / View / Session）**
 
 `fields[]` 中的布局配置：
 
 ```json
 {
   "field_name": "virtual.browser",
+  "field_alias": "终端",
   "extra_config": {
     "composite": {
       "primary": "virtual.browser",
@@ -504,6 +506,7 @@ View 默认列（响应节选）：
         {
           "items": [{"field_name": "span_name"}],
           "badges": [
+            {"field_name": "attributes.view.loading_type", "show_if": {"attributes.span_type": ["view"]}},
             {"field_name": "virtual.viewport", "show_if": {"attributes.span_type": ["view"]}},
             {"field_name": "attributes.resource.type", "show_if": {"attributes.span_type": ["resource"]}},
             {
@@ -512,7 +515,7 @@ View 默认列（响应节选）：
             },
             {
               "field_name": "attributes.http.response.status_code",
-              "show_if": {"attributes.span_type": ["resource"], "attributes.resource.type": ["xhr", "fetch"]}
+              "show_if": {"attributes.span_type": ["resource"], "attributes.resource.type": ["xhr", "fetch", "iframe"]}
             },
             {"field_name": "attributes.long_task.entry_type", "show_if": {"attributes.span_type": ["long_task"]}},
             {"field_name": "attributes.action.type", "show_if": {"attributes.span_type": ["action"]}},
@@ -522,9 +525,10 @@ View 默认列（响应节选）：
         },
         {
           "items": [
-            {"field_name": "attributes.action.target.tag", "show_if": {"attributes.span_type": ["action"]}},
-            {"field_name": "attributes.view.url", "show_if": {"attributes.span_type": ["view"]}},
-            {"field_name": "attributes.url.full", "show_if": {"attributes.span_type": ["resource"]}}
+            {"field_name": "attributes.action.target.selector", "show_if": {"attributes.span_type": ["action"]}},
+            {"field_name": "status.message", "show_if": {"attributes.span_type": ["error"]}},
+            {"field_name": "attributes.view.url", "type": "link", "show_if": {"attributes.span_type": ["view"]}},
+            {"field_name": "attributes.url.full", "type": "link", "show_if": {"attributes.span_type": ["resource"]}}
           ]
         }
       ]
@@ -538,12 +542,12 @@ View 默认列（响应节选）：
 | 类型        | 取值字段 → 示例                                                                                                                                                                                                      | 列表展示                                                                                                                                                                                                                                     |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 全部        | 按每条记录的 `attributes.span_type` 匹配下列规则                                                                                                                                                                           | 混排各类型记录，沿用对应的两行展示                                                                                                                                                                                                                        |
-| View      | `virtual.viewport` → `1440 x 900`<br />`attributes.view.url` → `https://example.com/trace/home`                                                                                                                | <pre>第一行：/trace/home [1440 x 900]<br />--------------------------<br />第二行：https://example.com/trace/home</pre>                                                                                                                          |
-| Resource  | `attributes.resource.type` → `xhr` / `script`<br />`attributes.http.request.method` → `POST`（仅 xhr、fetch）<br />`attributes.http.response.status_code` → `200`（仅 xhr、fetch）<br />`attributes.url.full` → 资源 URL | xhr、fetch：<pre>第一行：/api/orders [xhr] [POST] [200]<br />--------------------------<br />第二行：https://example.com/api/orders</pre>静态资源：<pre>第一行：main.js [script]<br />--------------------------<br />第二行：https://example.com/main.js</pre> |
-| Error     | `events.attributes.exception.type` → `TypeError`                                                                                                                                                               | <pre>第一行：Failed to fetch [TypeError]</pre>                                                                                                                                                                                               |
+| View      | `attributes.view.loading_type` → 初始加载<br />`virtual.viewport` → `1440 x 900`<br />`attributes.view.url` → `https://example.com/trace/home`                                                                                                                | <pre>第一行：/trace/home [初始加载] [1440 x 900]<br />--------------------------<br />第二行：https://example.com/trace/home</pre>                                                                                                                          |
+| Resource  | `attributes.resource.type` → `xhr`、`iframe` 或 `js`<br />`attributes.http.request.method` → `POST`（仅 `xhr`、`fetch`）<br />`attributes.http.response.status_code` → `200`（仅 `xhr`、`fetch`、`iframe` 上报时展示）<br />`attributes.url.full` → 资源 URL | xhr、fetch：<pre>第一行：/api/orders [xhr] [POST] [200]<br />--------------------------<br />第二行：https://example.com/api/orders</pre>iframe：<pre>第一行：GET /embed [iframe] [200]<br />--------------------------<br />第二行：https://example.com/embed</pre>静态资源：<pre>第一行：main.js [js]<br />--------------------------<br />第二行：https://example.com/main.js</pre> |
+| Error     | `events.attributes.exception.type` → `TypeError`<br />`status.message` → `Network request failed` | <pre>第一行：Failed to fetch [TypeError]<br />--------------------------<br />第二行：Network request failed</pre> |
 | Vital     | 无标签                                                                                                                                                                                                            | <pre>第一行：INP</pre>                                                                                                                                                                                                                       |
 | Long task | `attributes.long_task.entry_type` → 长动画帧                                                                                                                                                                       | <pre>第一行：long-animation-frame [长动画帧]</pre>                                                                                                                                                                                               |
-| Action    | `attributes.action.type` → `click`<br />`attributes.action.frustration.type` → 无响应点击<br />`attributes.action.target.tag` → `button`                                                                            | <pre>第一行：提交 [click] [无响应点击]<br />--------------------------<br />第二行：button</pre>                                                                                                                                                        |
+| Action    | `attributes.action.type` → `click`<br />`attributes.action.frustration.type` → 无响应点击<br />`attributes.action.target.selector` → `button.submit`                                                                | <pre>第一行：提交 [click] [无响应点击]<br />--------------------------<br />第二行：button.submit</pre>                                                                                                                                                 |
 
 **3）页面（Span / View）**
 
@@ -558,9 +562,9 @@ View 默认列（响应节选）：
       "sections": [
         {
           "items": [{"field_name": "attributes.view.url_template"}],
-          "badges": [{"field_name": "virtual.viewport"}, {"field_name": "attributes.view.loading_type"}]
+          "badges": [{"field_name": "attributes.view.loading_type"}, {"field_name": "virtual.viewport"}]
         },
-        {"items": [{"field_name": "attributes.view.url"}]}
+        {"items": [{"field_name": "attributes.view.url", "type": "link"}]}
       ]
     }
   }
@@ -569,7 +573,7 @@ View 默认列（响应节选）：
 
 | 取值字段 → 示例 | 列表展示 |
 | --- | --- |
-| `attributes.view.url_template` → `/trace/home`<br />`virtual.viewport` → `1440 x 900`<br />`attributes.view.loading_type` → 路由切换<br />`attributes.view.url` → `https://example.com/trace/home` | <pre>第一行：/trace/home [1440 x 900] [路由切换]<br />--------------------------<br />第二行：https://example.com/trace/home</pre> |
+| `attributes.view.url_template` → `/trace/home`<br />`attributes.view.loading_type` → 路由切换<br />`virtual.viewport` → `1440 x 900`<br />`attributes.view.url` → `https://example.com/trace/home` | <pre>第一行：/trace/home [路由切换] [1440 x 900]<br />--------------------------<br />第二行：https://example.com/trace/home</pre> |
 
 **4）错误位置 / 来源**
 
@@ -1271,46 +1275,48 @@ POST /rum/search/record_detail/
 
 #### 2.11.2 Response
 
-Session 详情的概览包含类型、应用、入口页面、退出页面、开始时间、结束时间、用户和环境。缺失信息返回 `null`，`badges` 和 `sections` 均为空数组。
+| 参数名称        | 类型             | 描述                    |
+| ----------- | -------------- | --------------------- |
+| origin_data | Object         | 原始 Span，保留嵌套结构        |
+| span_id     | String         | 详情对应的 Span ID         |
+| overview    | Object         | 标题、徽标和公共信息，见 Overview |
+| sections    | Array[Section] | 按展示顺序排列的详情区块          |
 
-| 参数名称 | 类型 | 描述 |
-|----------|------|------|
-| origin_data | Object | 详情对应的原始 Span，保留嵌套结构，示例仅展示基础骨架 |
-| span_id | String | 详情对应的 Span ID |
-| overview | Object | 标题、徽标和公共信息，见 Overview |
-| sections | Array[Section] | 按展示顺序排列的详情区块 |
+**Overview：**
 
-- Overview
+| 参数名称   | 类型          | 描述                                 |
+| ------ | ----------- | ---------------------------------- |
+| title  | String      | 详情标题                               |
+| badges | Array[Item] | 标题旁的关键指标与状态，省略 `value` 为 `null` 的项 |
+| items  | Array[Item] | 应用、服务、页面、终端、用户、时间和环境               |
 
-| 参数名称 | 类型 | 描述 |
-|----------|------|------|
-| title | String | 详情标题 |
-| badges | Array[Item] | 标题旁的关键指标与状态 |
-| items | Array[Item] | 应用、页面、会话、用户和时间信息 |
+**Item：**
 
-- Item
+| 参数名称        | 类型     | 描述                                 |
+| ----------- | ------ | ---------------------------------- |
+| field_name  | String | 字段标识 *[1]*                         |
+| value       | Any    | 原始值或计算值                            |
+| field_alias | String | 可选，字段展示名称                          |
+| alias       | String | 可选，枚举别名或展示文本，带单位的数值改用 `field_unit` |
+| field_unit  | String | 可选，值的单位，如 `us`、`ms`                |
 
-| 参数名称 | 类型 | 描述 |
-|----------|------|------|
-| field_name | String | 字段标识 |
-| value | Any | 原始值或计算值 |
-| field_alias | String | 可选，字段展示名称 |
-| alias | String | 可选，枚举别名或展示文本，带单位的数值改用 `field_unit` |
-| field_unit | String | 可选，值的单位，如 `us`、`ms` |
+- *[1] 原始字段从 `GET /rum/search/view_config/` 读取 `field_alias`、`option_values` 与 `extra_config.hover` 等元信息；`display.` 前缀的展示字段由接口直接返回 `field_alias` 及可选 `alias`、`field_unit`。*
 
-* *[1] 原始字段：`field_alias`、`alias` 等信息，优先从 `GET /rum/search/view_config/` 取用字段元信息，前端根据字段类型选取可读样式。*
-* *[2] 展示字段：field_name 以 `display.` 开头，此类字段后台返回 `field_alias`，并按取值返回 `alias` 或 `field_unit`。*
+**Section：**
 
-- Section
+| 参数名称  | 类型          | 描述                                                                                                        |
+| ----- | ----------- | --------------------------------------------------------------------------------------------------------- |
+| key   | String      | 区块标识                                                                                                      |
+| type  | String      | 区块类型：<br/>- `summary_cards`（卡片）<br/>- `key_value_list`（键值列表）<br/>- `waterfall`（时序）<br/>- `rating_bar`（评级） |
+| data  | Object      | 分组指标、时序或评级数据                                                                                              |
+| items | Array[Item] | 平铺字段列表，与 `data` 二选一                                                                                       |
 
-| 参数名称 | 类型 | 描述 |
-|----------|------|------|
-| key | String | 区块标识 |
-| type | String | 展示类型：`summary_cards`、`waterfall`、`rating_bar` |
-| data | Object | 分组指标、时序或评级数据，与 `items` 按区块结构选用 |
-| items | Array[Item] | 平铺字段列表，与 `data` 按区块结构选用 |
+新增结构：
 
-以下响应示例仅列举部分字段，公共字段结构见首个 Resource 示例。
+| 参数名称                                | 类型          | 描述                                                                        |
+| ----------------------------------- | ----------- | ------------------------------------------------------------------------- |
+| `sections[].items`                  | Array[Item] | `type=key_value_list` 时，以键值对展示当前 Span 的关键信息，如 Resource 的请求地址、Error 的错误位置。 |
+| `sections[].data.resource_transfer` | Array[Item] | `loading_timing` 区块的可选字段，展示资源发起方式、获取方式、协议和大小。                             |
 
 ##### 1）Resource（XHR 和 Fetch）
 
@@ -1319,24 +1325,32 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
   "origin_data": {
     "span_id": "7d2f09b6f8bc31aa",
     "attributes": {"span_type": "resource"},
+    "status": {"code": 0},
     "links": [],
     "events": [],
-    "resource": {"service.name": "rum-web"}
+    "resource": {
+      "service.name": "bk-service",
+      "service.version": "1.2.0",
+      "user_agent.name": "Edge",
+      "user_agent.version": "120",
+      "user_agent.os.name": "Windows"
+    }
   },
   "span_id": "7d2f09b6f8bc31aa",
   "overview": {
     "title": "POST /api/orders",
     "badges": [
-      {"field_name": "elapsed_time", "value": 128000},
+      {"field_name": "attributes.http.request.method", "value": "POST"},
+      {"field_name": "attributes.http.response.status_code", "value": 200},
       {"field_name": "attributes.resource.type", "value": "fetch"},
-      {"field_name": "attributes.http.response.status_code", "value": 200}
+      {"field_name": "elapsed_time", "value": 128000}
     ],
     "items": [
       {"field_name": "display.span_type", "field_alias": "类型", "alias": "Resource(fetch)", "value": "Resource(fetch)"},
       {"field_name": "app_name", "value": "rum-demo"},
+      {"field_name": "display.service", "field_alias": "服务", "value": "bk-service@1.2.0"},
       {"field_name": "attributes.view.url_template", "value": "/order/submit"},
-      {"field_name": "attributes.session.id", "value": "sess-001"},
-      {"field_name": "attributes.view.id", "value": "view-001"},
+      {"field_name": "display.terminal", "field_alias": "终端", "value": "Edge 120 · Windows"},
       {"field_name": "start_time", "value": 1788451565200000},
       {"field_name": "end_time", "value": 1788451565328000},
       {"field_name": "attributes.user.id", "value": "user-001"},
@@ -1344,6 +1358,15 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
     ]
   },
   "sections": [
+    {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "attributes.url.full", "value": "https://example.com/api/orders"},
+        {"field_name": "attributes.url.template", "value": "/api/orders"},
+        {"field_name": "attributes.server.address", "value": "example.com"}
+      ]
+    },
     {
       "key": "key_info",
       "type": "summary_cards",
@@ -1355,7 +1378,7 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
           "attributes.server.address": "example.com"
         },
         "duration": {"elapsed_time": 128000},
-        "http_result": {"attributes.http.response.status_code": 200, "attributes.outcome.type": "success"},
+        "http_result": {"attributes.http.response.status_code": 200, "status.code": 0},
         "transfer": {
           "display.compression_ratio": 0.6295,
           "attributes.resource.transfer_size": 3260,
@@ -1370,28 +1393,46 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
       "data": {
         "unit": "ms",
         "total_duration": 128,
-        "phases": [
-          {"key": "redirect", "alias": "重定向", "start": 0, "duration": 10},
+        "resource_transfer": [
+          {"field_name": "attributes.resource.initiator_type", "value": "fetch"},
+          {"field_name": "attributes.resource.delivery_type", "value": "service_worker"},
+          {"field_name": "attributes.resource.protocol", "value": "h2"},
+          {"field_name": "attributes.resource.transfer_size", "value": 3260},
+          {"field_name": "attributes.resource.encoded_body_size", "value": 3120},
+          {"field_name": "attributes.resource.size", "value": 8420}
+        ],
+        "groups": [
           {
-            "key": "prepare",
-            "alias": "发起前等待",
-            "start": 10,
-            "duration": 2,
-            "hover": {
-              "title": "发起前等待",
-              "description": "浏览器在发起网络请求前处理重定向、缓存、Service Worker 或连接复用等准备工作。",
-              "user_experience": "浏览器正在确定资源来源和请求方式，尚未开始接收内容。",
-              "source": {
-                "label": "W3C · Resource Timing",
-                "url": "https://www.w3.org/TR/resource-timing/"
+            "alias": "资源调度",
+            "phases": [
+              {"key": "redirect", "alias": "重定向", "start": 0, "duration": 10},
+              {
+                "key": "prepare",
+                "alias": "发起前等待",
+                "start": 10,
+                "duration": 2,
+                "hover": {
+                  "title": "发起前等待",
+                  "description": "浏览器在发起网络请求前处理重定向、缓存、Service Worker 或连接复用等准备工作。",
+                  "user_experience": "浏览器正在确定资源来源和请求方式，尚未开始接收内容。",
+                  "source": {
+                    "label": "W3C · Resource Timing",
+                    "url": "https://www.w3.org/TR/resource-timing/"
+                  }
+                }
               }
-            }
+            ]
           },
-          {"key": "dns", "alias": "DNS", "start": 15, "duration": 5},
-          {"key": "connect", "alias": "连接建立", "start": 20, "duration": 8},
-          {"key": "tls", "alias": "TLS", "start": 28, "duration": 7},
-          {"key": "first_byte", "alias": "等待首字节", "start": 35, "duration": 45},
-          {"key": "download", "alias": "内容下载", "start": 80, "duration": 20}
+          {
+            "alias": "Request / Response",
+            "phases": [
+              {"key": "dns", "alias": "DNS 查询", "start": 15, "duration": 5},
+              {"key": "connect", "alias": "连接建立", "start": 20, "duration": 8},
+              {"key": "tls", "alias": "TLS 建连", "start": 28, "duration": 7},
+              {"key": "first_byte", "alias": "等待首字节", "start": 35, "duration": 45},
+              {"key": "download", "alias": "内容传输", "start": 80, "duration": 20}
+            ]
+          }
         ]
       }
     }
@@ -1408,16 +1449,24 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
     "title": "db.svg",
     "badges": [
       {"field_name": "elapsed_time", "value": 60300},
-      {"field_name": "attributes.resource.type", "value": "img"},
+      {"field_name": "attributes.resource.type", "value": "image"},
       {"field_name": "attributes.http.response.status_code", "value": 200}
     ]
   },
   "sections": [
     {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "attributes.url.full", "value": "https://example.com/static/img/db.svg"},
+        {"field_name": "attributes.url.template", "value": "/static/img/db.svg"}
+      ]
+    },
+    {
       "key": "key_info",
       "type": "summary_cards",
       "data": {
-        "http_result": {"attributes.http.response.status_code": 200, "attributes.outcome.type": "success"},
+        "http_result": {"attributes.http.response.status_code": 200, "status.code": 0},
         "duration": {"elapsed_time": 60300},
         "transfer": {
           "display.compression_ratio": 0.689,
@@ -1425,7 +1474,7 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
           "attributes.resource.encoded_body_size": 280833,
           "attributes.resource.decoded_body_size": 903000
         },
-        "delivery": {"attributes.resource.delivery_type": "cache", "attributes.resource.cache.hit": true},
+        "delivery": {"attributes.resource.delivery_type": "cache", "display.resource.cache_hit": true},
         "blocking": {"attributes.resource.render_blocking_status": "non-blocking"}
       }
     },
@@ -1433,10 +1482,8 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
       "key": "resource_info",
       "type": "summary_cards",
       "items": [
-        {"field_name": "attributes.resource.type", "value": "img"},
+        {"field_name": "attributes.resource.type", "value": "image"},
         {"field_name": "attributes.url.template", "value": "/static/img/db.svg"},
-        {"field_name": "attributes.server.address", "value": "bkmonitor.test.com"},
-        {"field_name": "attributes.http.request.method", "value": "GET"},
         {"field_name": "attributes.resource.protocol", "value": "h2"}
       ]
     },
@@ -1458,16 +1505,29 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
     "badges": [
       {"field_name": "elapsed_time", "value": 432000},
       {"field_name": "attributes.action.type", "value": "click"},
-      {"field_name": "attributes.outcome.type", "value": "warning"}
+      {"field_name": "attributes.action.frustration.type", "value": "dead_click"},
+      {"field_name": "status.code", "value": 0}
     ]
   },
   "sections": [
     {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "attributes.action.type", "value": "click"},
+        {"field_name": "attributes.action.id", "value": "action-001"},
+        {"field_name": "attributes.action.target.name", "value": "提交"},
+        {"field_name": "attributes.action.target.tag", "value": "button"},
+        {"field_name": "attributes.action.target.selector", "value": "button.submit-btn"},
+        {"field_name": "attributes.action.end_reason", "value": "activity_end"}
+      ]
+    },
+    {
       "key": "key_info",
       "type": "summary_cards",
       "data": {
-        "interaction": {"attributes.action.type": "click", "attributes.action.id": "action-001"},
-        "target": {"attributes.action.target.name": ".submit-btn", "attributes.action.target.tag": "button"}
+        "interaction": {"attributes.action.type": "click"},
+        "target": {"attributes.action.target.name": "提交", "attributes.action.target.tag": "button"}
       }
     }
   ]
@@ -1482,18 +1542,27 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
   "overview": {
     "title": "longTask",
     "badges": [
-      {"field_name": "elapsed_time", "value": 123500},
-      {"field_name": "attributes.outcome.type", "value": "warning"}
+      {"field_name": "elapsed_time", "value": 123500}
     ]
   },
   "sections": [
+    {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "elapsed_time", "value": 123500},
+        {"field_name": "attributes.long_task.blocking_duration", "value": 42.5},
+        {"field_name": "attributes.long_task.entry_type", "value": "long-animation-frame"},
+        {"field_name": "attributes.action.ids", "value": ["action-001", "action-002"]}
+      ]
+    },
     {
       "key": "key_info",
       "type": "summary_cards",
       "data": {
         "duration": {"elapsed_time": 123500, "attributes.long_task.blocking_duration": 42.5},
-        "action": {"attributes.action.id": "action-001"},
-        "attribution": {"attributes.long_task.entry_type": "long-animation-frame", "attributes.long_task.name": "long-animation-frame"}
+        "action": {"attributes.action.ids": ["action-001", "action-002"]},
+        "attribution": {"attributes.long_task.entry_type": "long-animation-frame"}
       }
     }
   ]
@@ -1507,22 +1576,43 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
   "span_id": "9d199175096474e4",
   "overview": {
     "title": "TypeError: Cannot read properties of undefined (reading 'name')",
-    "badges": [
-      {"field_name": "attributes.outcome.type", "value": "error"}
-    ]
+    "badges": [{"field_name": "events.attributes.exception.type", "value": "TypeError"}]
   },
   "sections": [
+    {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "attributes.error.source", "value": "window.error"},
+        {
+          "field_name": "display.error.location",
+          "field_alias": "错误位置",
+          "value": "https://example.com/static/js/app.js:9:654249"
+        }
+      ]
+    },
     {
       "key": "key_info",
       "type": "summary_cards",
       "data": {
         "error_type": {"events.attributes.exception.type": "TypeError"},
-        "source": {"attributes.code.filepath": "https://example.com/static/js/app.js", "attributes.code.lineno": 9, "attributes.code.column": 654249}
+        "source": {
+          "attributes.code.filepath": "https://example.com/static/js/app.js",
+          "attributes.code.lineno": 9,
+          "attributes.code.column": 654249
+        }
       }
     }
   ]
 }
 ```
+
+| `attributes.error.source` | `key_info_list.items[].field_name`                                                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| --                        | `display.error.location`                                                                                                                                               |
+| `resource`                | `attributes.url.full`                                                                                                                                                  |
+| `csp`                     | `attributes.csp.effective_directive`<br />`attributes.csp.blocked_uri`<br />`attributes.csp.disposition`                                                               |
+| `blank_screen`            | `attributes.blank_screen.reason`<br />`attributes.blank_screen.empty_sample_count`<br />`attributes.blank_screen.valid_sample_count`<br />`attributes.blank_screen.id` |
 
 ##### 6）Vital
 
@@ -1545,8 +1635,8 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
         "attributes.vital.value": 2840,
         "hover": {
           "title": "LCP（最大内容绘制）",
-          "description": "从打开页面到视窗内最大的图片、文本块或视频画面渲染完成的时间。",
-          "user_experience": "页面主要内容已经出现，用户能够判断页面内容。",
+          "description": "从开始打开页面到视口内最大内容元素（图片、视频封面或文本块）完成渲染的耗时。",
+          "user_experience": "页面主要内容呈现完毕的时刻，用户由此判断页面已基本可用。",
           "source": {
             "label": "web.dev · Largest Contentful Paint",
             "url": "https://web.dev/articles/lcp"
@@ -1586,7 +1676,7 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
 }
 ```
 
-- *[1] 评级按 `display.rating_config` 顺序匹配。*
+评级按 `display.rating_config` 的顺序匹配。
 
 ##### 7）View
 
@@ -1596,19 +1686,28 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
   "overview": {
     "title": "view-001",
     "badges": [
-      {"field_name": "display.view.duration", "field_unit": "ms", "value": 60300}
+      {"field_name": "duration", "value": 60300000},
+      {"field_name": "is_active", "value": false}
     ],
     "items": [
       {"field_name": "attributes.view.previous_url_template", "value": "/product/:id/"},
-      {"field_name": "attributes.view.started_at", "value": 1788451565200}
+      {"field_name": "start_time", "value": 1788451565200000}
     ]
   },
   "sections": [
     {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "attributes.view.url", "value": "https://example.com/order/submit"},
+        {"field_name": "attributes.view.loading_type", "value": "initial_load"}
+      ]
+    },
+    {
       "key": "key_info",
       "type": "summary_cards",
       "data": {
-        "duration": {"display.view.duration": 60300},
+        "duration": {"duration": 60300000, "is_active": false},
         "loading": {
           "attributes.view.loading_time": 200,
           "attributes.view.loading_time_source": "auto",
@@ -1627,18 +1726,14 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
           "attributes.vital.metric": "ttfb",
           "attributes.vital.value": 101.7,
           "hover": {
-            "title": "TTFB（首字节响应）",
-            "description": "从用户开始打开页面，到浏览器收到服务器返回的第一小段数据。",
-            "user_experience": "页面多久开始得到服务器回应；过慢时会感觉页面一直没有反应。",
+            "title": "TTFB（首字节时间）",
+            "description": "从开始请求页面到浏览器收到服务器响应首字节的耗时，包含重定向、DNS 解析、建立连接和服务端处理时间。",
+            "user_experience": "请求发出后等待服务器首次回应的时间，过慢时页面会一直停在空白等待状态。",
             "source": {
               "label": "web.dev · Time to First Byte",
               "url": "https://web.dev/articles/ttfb"
             }
           },
-          "attributes.vital.ttfb.waiting_duration": 1.2,
-          "attributes.vital.ttfb.dns_duration": 3.8,
-          "attributes.vital.ttfb.connection_duration": 10,
-          "attributes.vital.ttfb.request_duration": 83.7,
           "display.rating_config": [
             {"rating": "good", "value": 800, "alias": "良好"},
             {"rating": "needs_improvement", "value": 1800, "alias": "需改进"},
@@ -1689,28 +1784,38 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
       "data": {
         "unit": "ms",
         "total_duration": 200,
-        "phases": [
+        "groups": [
           {
-            "key": "prepare",
-            "alias": "浏览器准备",
-            "start": 0,
-            "duration": 1.2,
-            "hover": {
-              "title": "浏览器准备与重定向",
-              "description": "浏览器正式发出网络请求前的准备时间，包括地址重定向和 Service Worker 启动等工作。",
-              "user_experience": "浏览器正在确定最终地址和请求方式，尚未连接目标服务器。",
-              "source": {
-                "label": "web.dev · Time to First Byte",
-                "url": "https://web.dev/articles/ttfb"
-              }
-            }
+            "alias": "TTFB 分解",
+            "phases": [
+              {
+                "key": "prepare",
+                "alias": "浏览器准备",
+                "start": 0,
+                "duration": 1.2,
+                "hover": {
+                  "title": "浏览器准备与重定向",
+                  "description": "浏览器正式发出网络请求前的准备时间，包括地址重定向和 Service Worker 启动等工作。",
+                  "user_experience": "浏览器正在确定最终地址和请求方式，尚未连接目标服务器。",
+                  "source": {
+                    "label": "web.dev · Time to First Byte",
+                    "url": "https://web.dev/articles/ttfb"
+                  }
+                }
+              },
+              {"key": "dns", "alias": "DNS 查询", "start": 4.2, "duration": 3.8},
+              {"key": "connect", "alias": "网络连接建立", "start": 8, "duration": 10},
+              {"key": "first_byte", "alias": "等待首字节", "start": 18, "duration": 83.7}
+            ]
           },
-          {"key": "dns", "alias": "DNS 查询", "start": 4.2, "duration": 3.8},
-          {"key": "connect", "alias": "网络连接建立", "start": 8, "duration": 10},
-          {"key": "first_byte", "alias": "等待首字节", "start": 18, "duration": 83.7},
-          {"key": "dom_processing", "alias": "内容传输与 DOM 处理", "start": 101.7, "duration": 38.3},
-          {"key": "resource_load", "alias": "剩余资源加载", "start": 140, "duration": 35},
-          {"key": "page_stable", "alias": "页面趋于稳定", "start": 175, "duration": 25}
+          {
+            "alias": "页面加载",
+            "phases": [
+              {"key": "dom_processing", "alias": "内容传输与 DOM 处理", "start": 101.7, "duration": 38.3},
+              {"key": "resource_load", "alias": "剩余资源加载", "start": 140, "duration": 35},
+              {"key": "page_stable", "alias": "页面趋于稳定", "start": 175, "duration": 25}
+            ]
+          }
         ],
         "markers": [
           {
@@ -1718,9 +1823,9 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
             "field_name": "TTFB",
             "value": 101.7,
             "hover": {
-              "title": "TTFB（首字节响应）",
-              "description": "从用户开始打开页面，到浏览器收到服务器返回的第一小段数据。",
-              "user_experience": "页面多久开始得到服务器回应；过慢时会感觉页面一直没有反应。",
+              "title": "TTFB（首字节时间）",
+              "description": "从开始请求页面到浏览器收到服务器响应首字节的耗时，包含重定向、DNS 解析、建立连接和服务端处理时间。",
+              "user_experience": "请求发出后等待服务器首次回应的时间，过慢时页面会一直停在空白等待状态。",
               "source": {
                 "label": "web.dev · Time to First Byte",
                 "url": "https://web.dev/articles/ttfb"
@@ -1754,19 +1859,26 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
 }
 ```
 
-- *[1] `total_duration` 取 `attributes.view.loading_time`，缺失时省略。*
-- *[2] `loading_timing` 仅用于首次加载，`page_stable` 仅用于自动 Loading Time。*
+| 字段                      | 取值规则                                                          |
+| ----------------------- | ------------------------------------------------------------- |
+| `duration`              | 所取结束时间 − 最早快照的 `start_time`，单位微秒（`us`），复用 `view_config` 中的 `duration` 字段 *[1]* |
+| `is_active`             | 与 [`timeline.status`](#2122-response) 共用结束与 4 小时过期判定：未收到 `end` 快照且距离开始时间未满 4 小时时为 `true`，已结束或已过期时为 `false` |
+
+- *[1] 在同一应用、会话和页面内，有 `end` 取结束快照，否则取最近快照。*
+
+`loading_timing` 仅用于首次加载，`total_duration` 取 `attributes.view.loading_time`，缺失时省略。`page_stable` 仅用于自动 Loading Time。
 
 ##### 8）Session
-
-响应节选：
 
 ```json
 {
   "span_id": "35cbe1aaf204b985",
   "overview": {
     "title": "session",
-    "badges": [],
+    "badges": [
+      {"field_name": "duration", "value": 758000000},
+      {"field_name": "is_active", "value": true}
+    ],
     "items": [
       {"field_name": "display.span_type", "field_alias": "类型", "value": "Session", "alias": "Session"},
       {"field_name": "app_name", "value": "rum-demo"},
@@ -1778,9 +1890,72 @@ Session 详情的概览包含类型、应用、入口页面、退出页面、开
       {"field_name": "resource.deployment.environment.name", "value": "prod"}
     ]
   },
-  "sections": []
+  "sections": [
+    {
+      "key": "key_info",
+      "type": "summary_cards",
+      "data": {
+        "duration": {"duration": 758000000, "is_active": true},
+        "counts": {
+          "view_count": 5,
+          "action_count": 18,
+          "request_count": 98,
+          "request_error_count": 2,
+          "js_error_count": 1
+        }
+      }
+    }
+  ]
 }
 ```
+
+`key_info` 直接复用 Session 预计算与列表聚合的同名字段；持续时长 `duration`（单位微秒 `us`）与存活状态 `is_active`（布尔值）与同一会话的 [`timeline.duration`、`timeline.status`](#2122-response) 共用结束与 4 小时过期判定规则（`status == "active"` 时 `is_active` 为 `true`）。
+
+| `key_info.data.counts` 字段 | 统计口径 |
+| --- | --- |
+| `view_count` | 访问页面数，按 `attributes.view.id` 去重 |
+| `action_count` | 操作数 |
+| `request_count` | XHR 和 Fetch 请求数 |
+| `request_error_count` | 上述请求中 `status.code=2` 的数量 |
+| `js_error_count` | `attributes.error.source` 为 `window.error` 或 `unhandledrejection` 的错误数 |
+
+##### 9）WebSocket
+
+```json
+{
+  "overview": {
+    "title": "websocket.close",
+    "badges": [
+      {"field_name": "elapsed_time", "value": 15200},
+      {"field_name": "attributes.websocket.phase", "value": "close"}
+    ]
+  },
+  "sections": [
+    {
+      "key": "key_info_list",
+      "type": "key_value_list",
+      "items": [
+        {"field_name": "attributes.url.full", "value": "wss://example.com/stream"},
+        {"field_name": "attributes.websocket.connection.id", "value": "ws-001"},
+        {"field_name": "attributes.websocket.close.code", "value": 1000},
+        {"field_name": "attributes.websocket.close.was_clean", "value": true},
+        {"field_name": "attributes.websocket.close.reason", "value": "normal closure"}
+      ]
+    }
+  ]
+}
+```
+
+| `attributes.websocket.phase` | 连接地址、连接 ID 之外的字段 |
+| --- | --- |
+| `connect` | 无 |
+| `open` | 无 |
+| `error` | `attributes.websocket.error.phase` |
+| `close` | `attributes.websocket.close.code`<br />`attributes.websocket.close.was_clean`<br />`attributes.websocket.close.reason` |
+
+##### 10）Custom
+
+`sections` 返回 `[]`。Span、Attributes 和 Resource 读取 `origin_data`。
 
 ### 2.12 timeline - 会话时间线
 
@@ -1813,8 +1988,8 @@ POST /rum/search/timeline/
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
 | status | String | 会话或 View 的状态，见下表 |
-| tree       | Array[Node]    | 节点树，顶层为 View 节点，按开始时间升序，按 `view_id` 查询时只有一个 View 节点，见 Node |
-| records    | Array[RecordDetail] | 节点详情，每项与同一 `span_id` 的 `record_detail` 返回一致 |
+| tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
+| records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
 | status | 含义 |
 | --- | --- |
@@ -1822,20 +1997,22 @@ POST /rum/search/timeline/
 | `expired` | 已过期 |
 | `active` | 存活中（推定） |
 
-无匹配记录时返回“记录不存在”错误。
+无匹配记录时返回“记录不存在”错误。客户端通过 `Accept-Encoding` 协商 Gzip，压缩响应带有 `Content-Encoding: gzip`。
 
 - Node
 
 | 参数名称 | 类型 | 描述 |
 |----------|------|------|
 | span_id | String | 对应 `records[].span_id` |
-| children | Array[Node] | [a] 可选，按开始时间升序<br />[b] 同一 View 内，非 Action 成员的 `attributes.action.id` 命中 Action 时挂到该 Action，否则挂到 View<br />[c] Action 只作为 View 的直接子节点 |
+| children | Array[Node] | [a] 可选，按开始时间升序<br />[b] Resource、Error 和 Long Task 节点按 `attributes.action.ids` 挂到命中的每个 Action *[1]*<br />[c] 缺少 `attributes.action.ids` 的历史成员按 `attributes.action.id` 匹配 Action *[1]*<br />[d] Action 和其余未匹配的成员直属 View |
+
+- *[1] `attributes.action.ids` 只匹配同一 Session 和 View 内 Action 的 `attributes.action.id`。空数组或缺少 Session ID 表示不建立关联。历史单值关联按时间线的 Session 和 View 分组匹配。*
 
 ```json
 {
-  "start_time": 1788451565857,
+  "start_time": 1788451565200,
   "end_time": 1788451625500,
-  "duration": 59643,
+  "duration": 60300,
   "status": "ended",
   "tree": [
     {
@@ -1853,23 +2030,34 @@ POST /rum/search/timeline/
   "records": [
     {
       "origin_data": {
-        "span_id": "34e3b6ff1943346c",
+        "start_time": 1788451565200000,
         "span_name": "/order/submit",
         "attributes": {
           "span_type": "view",
-          "view.id": "view-001",
-          "view.phase": "start",
-          "view.started_at": 1788451565200,
+          "view.url_template": "/order/submit",
+          "view.url": "https://example.com/order/submit",
+          "browser.viewport.width": 1440,
+          "browser.viewport.height": 900,
           "view.loading_type": "initial_load"
-        }
+        },
+        "status": {}
       },
       "span_id": "34e3b6ff1943346c",
       "sections": [
         {
+          "key": "key_info_list",
+          "type": "key_value_list",
+          "items": [
+            {"field_name": "attributes.view.url", "value": "https://example.com/order/submit"},
+            {"field_name": "attributes.view.loading_type", "value": "initial_load"}
+          ]
+        },
+        {
           "key": "key_info",
           "type": "summary_cards",
           "data": {
-            "duration": {"display.view.duration": 60300}
+            "duration": {"duration": 60300000, "is_active": false},
+            "loading": {"attributes.view.loading_type": "initial_load", "attributes.view.loading_time": 200}
           }
         },
         {
@@ -1877,12 +2065,7 @@ POST /rum/search/timeline/
           "type": "summary_cards",
           "data": {
             "ttfb": {
-              "attributes.vital.metric": "ttfb",
               "attributes.vital.value": 101.7,
-              "attributes.vital.ttfb.waiting_duration": 1.2,
-              "attributes.vital.ttfb.dns_duration": 3.8,
-              "attributes.vital.ttfb.connection_duration": 10,
-              "attributes.vital.ttfb.request_duration": 83.7,
               "display.rating_config": [
                 {"rating": "good", "value": 800, "alias": "良好"},
                 {"rating": "needs_improvement", "value": 1800, "alias": "需改进"},
@@ -1890,7 +2073,6 @@ POST /rum/search/timeline/
               ]
             },
             "fcp": {
-              "attributes.vital.metric": "fcp",
               "attributes.vital.value": 120,
               "display.rating_config": [
                 {"rating": "good", "value": 1800, "alias": "良好"},
@@ -1899,7 +2081,6 @@ POST /rum/search/timeline/
               ]
             },
             "lcp": {
-              "attributes.vital.metric": "lcp",
               "attributes.vital.value": 250,
               "display.rating_config": [
                 {"rating": "good", "value": 2500, "alias": "良好"},
@@ -1908,7 +2089,6 @@ POST /rum/search/timeline/
               ]
             },
             "inp": {
-              "attributes.vital.metric": "inp",
               "attributes.vital.value": 86,
               "display.rating_config": [
                 {"rating": "good", "value": 200, "alias": "良好"},
@@ -1917,7 +2097,6 @@ POST /rum/search/timeline/
               ]
             },
             "cls": {
-              "attributes.vital.metric": "cls",
               "attributes.vital.value": 0.023,
               "display.rating_config": [
                 {"rating": "good", "value": 0.1, "alias": "良好"},
@@ -1933,14 +2112,24 @@ POST /rum/search/timeline/
           "data": {
             "unit": "ms",
             "total_duration": 200,
-            "phases": [
-              {"key": "prepare", "alias": "浏览器准备", "start": 0, "duration": 1.2},
-              {"key": "dns", "alias": "DNS 查询", "start": 4.2, "duration": 3.8},
-              {"key": "connect", "alias": "网络连接建立", "start": 8, "duration": 10},
-              {"key": "first_byte", "alias": "等待首字节", "start": 18, "duration": 83.7},
-              {"key": "dom_processing", "alias": "内容传输与 DOM 处理", "start": 101.7, "duration": 38.3},
-              {"key": "resource_load", "alias": "剩余资源加载", "start": 140, "duration": 35},
-              {"key": "page_stable", "alias": "页面趋于稳定", "start": 175, "duration": 25}
+            "groups": [
+              {
+                "alias": "TTFB 分解",
+                "phases": [
+                  {"key": "prepare", "alias": "浏览器准备", "start": 0, "duration": 1.2},
+                  {"key": "dns", "alias": "DNS 查询", "start": 4.2, "duration": 3.8},
+                  {"key": "connect", "alias": "网络连接建立", "start": 8, "duration": 10},
+                  {"key": "first_byte", "alias": "等待首字节", "start": 18, "duration": 83.7}
+                ]
+              },
+              {
+                "alias": "页面加载",
+                "phases": [
+                  {"key": "dom_processing", "alias": "内容传输与 DOM 处理", "start": 101.7, "duration": 38.3},
+                  {"key": "resource_load", "alias": "剩余资源加载", "start": 140, "duration": 35},
+                  {"key": "page_stable", "alias": "页面趋于稳定", "start": 175, "duration": 25}
+                ]
+              }
             ],
             "markers": [
               {"key": "TTFB", "field_name": "TTFB", "value": 101.7},
@@ -1953,111 +2142,111 @@ POST /rum/search/timeline/
     },
     {
       "origin_data": {
-        "span_id": "e121536e5ae785a0",
         "span_name": "click .submit-btn",
         "start_time": 1788451565200000,
-        "end_time": 1788451565632000,
         "elapsed_time": 432000,
         "attributes": {
           "span_type": "action",
-          "view.id": "view-001",
-          "action.id": "action-001",
-          "outcome.type": "warning"
-        }
+          "action.type": "click",
+          "action.target.tag": "button",
+          "action.target.selector": "button.submit-btn",
+          "action.target.path": ["button.submit-btn", "form#checkout", "body"]
+        },
+        "status": {}
       },
       "span_id": "e121536e5ae785a0"
     },
     {
       "origin_data": {
-        "span_id": "7d2f09b6f8bc31aa",
         "span_name": "POST /api/orders",
         "start_time": 1788451565200000,
-        "end_time": 1788451565328000,
         "elapsed_time": 128000,
         "attributes": {
           "span_type": "resource",
-          "view.id": "view-001",
-          "action.id": "action-001",
           "resource.type": "fetch",
-          "http.response.status_code": 200,
-          "outcome.type": "success"
-        }
+          "url.full": "https://example.com/api/orders",
+          "http.request.method": "POST",
+          "resource.size": 2048,
+          "http.response.status_code": 200
+        },
+        "status": {}
       },
       "span_id": "7d2f09b6f8bc31aa"
     },
     {
       "origin_data": {
-        "span_id": "8e301ac709bd42bb",
         "span_name": "db.svg",
         "start_time": 1788451565240000,
-        "end_time": 1788451565300300,
         "elapsed_time": 60300,
         "attributes": {
           "span_type": "resource",
-          "view.id": "view-001",
-          "resource.type": "img",
-          "http.response.status_code": 200,
-          "outcome.type": "success"
-        }
+          "resource.type": "image",
+          "http.response.status_code": 200
+        },
+        "status": {}
       },
       "span_id": "8e301ac709bd42bb"
     },
     {
       "origin_data": {
-        "span_id": "c49ddfc2ac5214d7",
         "span_name": "longTask",
         "start_time": 1788451565330000,
-        "end_time": 1788451565453500,
         "elapsed_time": 123500,
         "attributes": {
-          "span_type": "long_task",
-          "view.id": "view-001",
-          "action.id": "action-001",
-          "outcome.type": "warning"
-        }
+          "span_type": "long_task"
+        },
+        "status": {}
       },
       "span_id": "c49ddfc2ac5214d7"
     },
     {
       "origin_data": {
-        "span_id": "9d199175096474e4",
         "span_name": "TypeError: Cannot read properties of undefined (reading 'name')",
         "start_time": 1788451565460000,
-        "end_time": 1788451565583500,
         "elapsed_time": 123500,
         "attributes": {
-          "span_type": "error",
-          "view.id": "view-001",
-          "outcome.type": "error"
-        }
+          "span_type": "error"
+        },
+        "status": {}
       },
-      "span_id": "9d199175096474e4"
+      "span_id": "9d199175096474e4",
+      "sections": [
+        {
+          "key": "key_info",
+          "type": "summary_cards",
+          "data": {"error_type": {"events.attributes.exception.type": "TypeError"}}
+        }
+      ]
     }
   ]
 }
 ```
 
-- *[1] `records` 只列出 2.12.3 涉及的字段，`overview` 和其余 `sections` 同 2.11.2 的对应示例。*
+时间线记录按 Span 类型返回展示字段。缺少状态值时，`origin_data.status` 为空对象。View 的 `sections` 包含有值的停留时长、加载信息、Web Vitals 和加载时序，Error 的 `sections` 提供异常类型。完整记录通过 `record_detail/` 查询，见 §2.11。
+
+View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start_time`，单位为微秒。按 `view_id` 查询且有有效快照时间时，响应根 `start_time` 将该值换算为毫秒。
+
+时间线的展示字段见 [2.12.3 展示取值](#2123-展示取值) 和 [2.12.4 展示取值（新版时间轴）](#2124-展示取值新版时间轴)。
 
 #### 2.12.3 展示取值
 
-路径以 `$.` 开头时相对响应根，其余路径相对 `records[]` 中 `span_id` 匹配的记录，`sections.<key>` 表示 `key` 为 `<key>` 的区块。`origin_data.attributes` 中的键可包含点号，例如读取 `origin_data.attributes["view.started_at"]`。
+路径以 `$.` 开头时相对响应根，其余路径相对 `records[]` 中 `span_id` 匹配的记录，`sections.<key>` 表示 `key` 为 `<key>` 的区块。`origin_data.attributes` 中的键可包含点号。
 
 - View 节点
 
 | 展示项 | 字段 | 说明 |
 |--------|------|------|
 | 标题 | `origin_data.span_name` | -- |
-| 时间 | `origin_data.attributes.view.started_at` | 毫秒，展示为 `HH:mm:ss` |
+| 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
-| 停留时长 | `sections.key_info.data.duration.display.view.duration` | 毫秒 |
+| 停留时长 | `sections.key_info.data.duration.duration` | 微秒 |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
 | Vitals 评级 | `sections.web_vitals.data.<metric>.display.rating_config` | -- |
 | 加载时序 | `sections.loading_timing.data` | -- |
 | 视图退出 | `$.end_time` | 毫秒，仅 `$.status = ended` 时展示在最后一个 View 节点 |
 | 请求数 | `origin_data.attributes.resource.type` | 统计子树中取值为 `xhr` 或 `fetch` 的节点数 |
 | 操作数 | `origin_data.attributes.span_type` | 统计子节点中取值为 `action` 的节点数 |
-| 异常数 | `origin_data.attributes.span_type` | 统计子树中取值为 `error` 的节点数 |
+| 异常数 | `origin_data.attributes.span_type`<br />`origin_data.status.code` | 统计子树中符合错误筛选条件的节点数 |
 
 - Span 节点
 
@@ -2071,7 +2260,107 @@ POST /rum/search/timeline/
 | 静态资源分组 | `origin_data.attributes.resource.type` | 相邻同级 Resource 中取值不为 `xhr` 或 `fetch` 的节点合并为一组 |
 | 筛选：动作 | `origin_data.attributes.span_type` | 取值为 `action` |
 | 筛选：请求 | `origin_data.attributes.resource.type` | 取值为 `xhr` 或 `fetch` |
-| 筛选：错误 | `origin_data.attributes.span_type`<br />`origin_data.attributes.outcome.type` | 任一取值为 `error` |
+| 筛选：错误 | `origin_data.attributes.span_type`<br />`origin_data.status.code` | `span_type = error` 或 `status.code = 2` |
+
+#### 2.12.4 展示取值（新版时间轴）
+
+##### 1）会话与 View 节点
+
+| 展示项       | 字段                                                                                                  | 说明                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 会话日期     | `$.start_time`                                                                                        | 毫秒时间戳，展示日期                                      |
+| 会话总时长   | `$.duration`                                                                                          | 毫秒                                                      |
+| 会话结束时间 | `$.end_time`                                                                                          | 毫秒时间戳，仅 `$.status = ended` 时展示                  |
+| 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
+| 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
+| 进入时间     | `origin_data.start_time`                                                                               | 微秒，展示为 `HH:mm:ss.SSS`                               |
+| View 排序    | `origin_data.start_time` | 按微秒时间戳切换升降序 |
+| 加载类型     | `origin_data.attributes.view.loading_type`<br />`sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
+| 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |
+| 页面加载时序 | `sections.loading_timing.data`                                                                        | 首次加载且有时序数据时展示，见 [Span 详情 · View](#7view) |
+| 视口         | `origin_data.attributes.browser.viewport.width`<br />`origin_data.attributes.browser.viewport.height` | 宽高齐全时展示为「宽 × 高」                               |
+| Vitals 值    | `sections.web_vitals.data.<metric>["attributes.vital.value"]`                                         | CLS 无单位，其余为毫秒。缺失显示 `--`，零值显示 `0` *[1]* |
+| Vitals 评级  | `sections.web_vitals.data.<metric>["display.rating_config"]`                                          | 按该指标的阈值顺序匹配                                    |
+| Vitals 提示  | `sections.web_vitals.data.<metric>.hover`                                                            | 有值时展示指标说明                                        |
+
+- *[1] `<metric>` 按展示顺序取 `lcp`、`inp`、`cls`、`fcp`、`ttfb`。*
+
+##### 2）Span 节点
+
+**表格字段**
+
+| 列名     | 取值字段                                                     | 展示规则                                             |
+| -------- | ------------------------------------------------------------ | ---------------------------------------------------- |
+| 时间     | `origin_data.start_time`                                     | 微秒时间戳，显示为 `HH:mm:ss.SSS`                    |
+| 事件名称 | `origin_data.span_name`<br />`origin_data.links[0].trace_id` | 名称后展示徽章。Resource 有关联 Trace 时追加跳转入口       |
+| 补充信息 | 见「补充信息」表                                             | 按事件类型展示                                       |
+| 资源大小 | `origin_data.attributes.resource.size`                       | 仅 Resource 展示，单位为字节，缺失时显示 `--`        |
+| 耗时     | `origin_data.elapsed_time`                                   | 微秒                                                 |
+
+**徽章**
+
+| 事件             | 徽章       | 取值字段                                                                | 展示规则                                                                |
+| -------------- | ---------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Resource *[1]* | 资源类型   | `origin_data.attributes.resource.type`                                  | 展示原值，如 `img`、`xhr`                                               |
+| Resource       | 请求方法   | `origin_data.attributes.http.request.method`                            | 仅 `xhr`、`fetch` 展示，如 `POST`                                       |
+| Resource       | 状态码     | `origin_data.attributes.http.response.status_code`                      | 仅 `xhr`、`fetch` 展示，如 `200`、`500`                                 |
+| Action         | 操作类型   | `origin_data.attributes.action.type`                                    | 展示原值，如 `click`                                                    |
+| Action         | 目标元素   | `origin_data.attributes.action.target.tag`                              | 标签名加尖括号，如 `<button>`                                           |
+| Action         | 异常点击   | `origin_data.attributes.action.frustration.type`                        | 展示枚举别名，如 `dead_click` 显示「无响应点击」                        |
+| Long Task      | 长任务类型 | `origin_data.attributes.long_task.entry_type`                           | 展示枚举别名，如 `long-animation-frame` 显示「长动画帧」                |
+| Error          | 异常类型   | `sections.key_info.data.error_type["events.attributes.exception.type"]` | 展示异常类型名，如 `TypeError`                                          |
+| Custom         | 失败       | `origin_data.status.code`                                               | 取值为 `2` 时显示「失败」                                               |
+
+- *[1] 前端用 `IntersectionObserver` 监听 Resource 行进入列表视口，将 Trace ID 去重后每批最多取 20 个，以逗号拼入 `query`，携带 `bk_biz_id` 调用全局检索接口 `GET /rest/v2/overview/search/`。接口通过 SSE 流式返回结果，前端用 `fetch` 逐帧读取，收到 `type = trace` 的命中项即显示对应行的「关联 Trace」入口。*
+
+**补充信息**（单项展示值，多项展示名称和值）
+
+| 事件      | 补充信息          | 取值字段                                                                                                                             | 展示规则                                                            |
+| --------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Resource  | 资源链接          | `origin_data.attributes.url.full`                                                                                                    | 完整 URL                                                            |
+| Action    | 目标元素 Selector | `origin_data.attributes.action.target.selector`                                                                                      | 浮层展示完整 Selector                                               |
+| Action    | DOM 层级          | `origin_data.attributes.action.target.path`                                                                                          | 浮层按数组倒序展示，最后一项为目标元素                              |
+| Long Task | 阻塞耗时          | `origin_data.attributes.long_task.blocking_duration`                                                                                 | 毫秒                                                                |
+| Long Task | 脚本与耗时        | `origin_data.events[].attributes["long_task.script.source_url"]`<br />`origin_data.events[].attributes["long_task.script.duration"]` | 逐条事件配对展示 URL 和耗时。脚本总耗时为已上报耗时之和，单位为毫秒 |
+| Error     | 错误位置          | `origin_data.attributes.code.filepath`<br />`origin_data.attributes.code.lineno`<br />`origin_data.attributes.code.column`           | 按文件、行、列拼接已有值，如 `dashboard.js:142:18`                  |
+| Error     | 错误来源          | `origin_data.attributes.error.source`                                                                                                | 展示来源，如 `window.error`                                         |
+| Custom    | 错误消息          | `origin_data.status.message`                                                                                                         | 展示失败原因                                                        |
+| Custom    | 业务耗时          | --                                                                                                                                   | 上报字段和单位待定                                                  |
+
+##### 3）折叠、计数与筛选
+
+**连续同级事件的合并规则**
+
+| 事件类型      | 事件条件 *[1]*                                                                                    | 组内须相同的字段                        |
+| ------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Action        | `attributes.span_type = action`，且 `children` 缺省或为 `[]` *[2]*                                | 无，`span_name` 可不同                  |
+| 静态 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 取 `xhr`、`fetch` 以外的资源类型 | `attributes.resource.type`              |
+| 请求 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 取 `xhr` 或 `fetch`              | `attributes.resource.type`、`span_name` |
+| 其他 Span     | 其余事件类型                                                                                      | `attributes.span_type`、`span_name`     |
+
+- *[1] 开启「连续同类事件」后，按 `tree` 顺序合并同一父节点下连续满足条件的事件。`children` 取自树节点，其余字段相对 `origin_data`。*
+- *[2] 有子节点的 Action 单独成行，前后分别分组。「Action 关联事件」控制该行子事件的收起与展开。*
+
+**折叠标记中的事件数与异常数**
+
+| 标记所在行 *[1]* | 灰色标记统计谁                                        | 红色标记统计谁                                        | 示例（灰色 / 红色）                                               |
+| ---------------- | ----------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------- |
+| 折叠后保留的第一行 | 同组事件总数，含当前展示的首行                        | 收起的事件中有几条出错                                | 3 次相同请求合为一组，仅第 3 次失败：灰色 `+3`、红色 `1`          |
+| Action 行        | 该 Action 的直接子事件，取 `children[]` 长度          | 直接子事件中同时符合「请求」和「错误」的事件          | 子事件为成功请求、失败请求、Error 各 1 条 → `3 / 1`               |
+| View 行          | 该 View 的全部后代，按 `span_id` 去重，排除 View 自身 | 同一批去重事件中所有符合「错误」的事件                | View 下只有上例 Action 及其 3 个子事件，Action 本身正常 → `4 / 2` |
+
+- *[1] 点击标记可展开或收起对应事件。默认开启「连续同类事件」和「Action 关联事件」，关闭「中间 View」，三项偏好由前端 `StorageCache` 保存。*
+
+**筛选**
+
+| 筛选项     | 字段                                                                                                              | 匹配条件                                                                                      |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 搜索       | `origin_data.span_name`                                                                                           | 名称包含搜索词，忽略大小写。保留命中节点及其祖先                                              |
+| 动作       | `origin_data.attributes.span_type`                                                                                | 取值为 `action`                                                                               |
+| 请求       | `origin_data.attributes.resource.type`                                                                            | 取值为 `xhr` 或 `fetch`                                                                       |
+| 慢节点     | `origin_data.elapsed_time`                                                                                        | 大于 `500,000` 微秒（500 ms）                                                                 |
+| 错误       | `origin_data.attributes.span_type`<br />`origin_data.status.code` | `span_type = error` 或 `status.code = 2` |
+| 第三方资源 | `origin_data.attributes.span_type`<br />`origin_data.attributes.resource.type`                                    | 当前匹配 `xhr`、`fetch` 以外的 Resource，域名归属规则待定                                     |
 
 ### 2.13 total - 检索结果总数
 
@@ -2162,9 +2451,21 @@ POST /rum/search/time_series/
 
 ## 3 详情页关联数据获取
 
+以下时间范围查询均以当前记录的 `end_time`（由微秒换算为 Unix 秒级时间戳）为基准。Session 详情的会话概况计数复用 Session 预计算与列表聚合字段，由 `record_detail` 直接返回，见 [8）Session](#8session)。
+
 ### 3.1 Action
 
 POST /rum/search/statistics/
+
+统计同一业务、应用、会话和页面内关联当前操作的子记录数量 *[1]*。点击大于 `0` 的计数切换到「链路上下文」并按对应类型筛选。
+
+| 关联信息 | `cal_type` | `field` | 其他参数 |
+| --- | --- | --- | --- |
+| 资源数（`resource`） *[2]* | `count` | `attributes.span_type` | `time_shifts=["0s"]`<br />`group_by=["attributes.span_type"]` |
+| 异常数（`error`） | `count` | `attributes.span_type` | `time_shifts=["0s"]`<br />`group_by=["attributes.span_type"]` |
+| 长任务数量（`long_task`） | `count` | `attributes.span_type` | `time_shifts=["0s"]`<br />`group_by=["attributes.span_type"]` |
+
+**请求**
 
 ```json
 {
@@ -2179,17 +2480,16 @@ POST /rum/search/statistics/
   "baseline": "0s",
   "time_shifts": ["0s"],
   "filters": [
-    {"key": "attributes.action.id", "operator": "equal", "value": ["action-001"]},
+    {"key": "attributes.action.ids", "operator": "equal", "value": ["action-001"]},
+    {"key": "attributes.session.id", "operator": "equal", "value": ["sess-001"]},
+    {"key": "attributes.view.id", "operator": "equal", "value": ["view-001"]},
     {"key": "attributes.span_type", "operator": "equal", "value": ["resource", "error", "long_task"]}
   ],
   "group_by": ["attributes.span_type"]
 }
 ```
 
-- *[1] 查询时间范围：`[end_time - 1d, end_time + 1d]`。*
-- *[2] 返回分组 `resource`、`error`、`long_task` 分别对应触发请求数、错误数、Long Task 数。*
-
-响应示例：
+**响应**
 
 ```json
 {
@@ -2217,41 +2517,45 @@ POST /rum/search/statistics/
 }
 ```
 
+- *[1] 查询时间范围为 `[end_time - 1d, end_time + 1d]`。*
+- *[2] `resource` 分组包含 XHR、Fetch 请求及脚本、图片等静态资源加载。*
+
 ### 3.2 Long Task
 
-POST /rum/search/list_records/
+POST /rum/search/timeline/
+
+点击「关联操作」的「点击查看详情」切换到「链路上下文」，按当前页面的 `view_id` 查询时间线 *[1]*，在 `records` 中按 `origin_data.attributes["action.id"]` 匹配 `attributes.action.ids` 并高亮定位（响应结构见 [2.12.2 Response](#2122-response)）。
+
+**请求**
 
 ```json
-{
-  "bk_biz_id": 2,
-  "app_name": "rum-demo",
-  "mode": "span",
-  "start_time": 1788437165,
-  "end_time": 1788465966,
-  "filters": [
-    {"key": "attributes.span_type", "operator": "equal", "value": ["action"]},
-    {"key": "attributes.action.id", "operator": "equal", "value": ["action-001"]}
-  ],
-  "offset": 0,
-  "limit": 1,
-  "sort": ["-end_time"]
-}
+{"bk_biz_id": 2, "app_name": "rum-demo", "view_id": "view-001"}
 ```
 
-- *[1] 查询时间范围：`[end_time - 4h, end_time + 4h]`，缺少 Action ID 时不请求。*
-- *[2] 关联 Action 的名称、类型和时间取 `list[0]` 的 `attributes.action.target.name`、`attributes.action.type`、`start_time`、`end_time`。*
+- *[1] `attributes.action.ids` 由 `record_detail` 返回，显式 `[]` 表示无关联操作，字段缺失时回退取历史字段 `attributes.action.id`。*
 
 ### 3.3 Error
 
 POST /rum/search/statistics/
 
-| 关联信息 | `cal_type` | `field` | 其他参数 |
-|----------|--------------|-----------|----------|
-| 影响用户数 | `distinct` | `attributes.user.id` | `time_shifts=["0s", "{end_time-start_time}s"]` |
-| 发生次数 | `count` | `attributes.span_type` | `time_shifts=["0s"]` |
-| 影响会话数 | `distinct` | `attributes.session.id` | `time_shifts=["0s"]` |
+按错误来源匹配同一错误 *[1]*，统计影响范围与 `24` 小时发生趋势。
 
-示例中当前 Error Span 的 `end_time` 换算为秒级时间戳后为 `1788451626`。
+| `attributes.error.source` | 匹配字段 |
+| --- | --- |
+| `window.error` | [a] `attributes.code.filepath`<br />[b] `attributes.code.lineno`<br />[c] `attributes.code.column`<br />[d] `events.attributes.exception.type` |
+| `resource` | `attributes.url.full` |
+| `csp` | [a] `attributes.csp.effective_directive`<br />[b] `attributes.csp.disposition`<br />[c] `attributes.csp.blocked_uri` |
+| `blank_screen` | [a] `attributes.view.url_template`<br />[b] `attributes.blank_screen.reason` |
+| `unhandledrejection`、`console`、`custom` | [a] `events.attributes.exception.message`<br />[b] `events.attributes.exception.type` |
+
+| 关联信息 | `cal_type` | `field` | 其他参数 |
+| --- | --- | --- | --- |
+| 影响用户数 *[2]* *[3]* | `distinct` | `attributes.user.id` | `time_shifts=["0s", "{end_time-start_time}s"]` |
+| 发生次数 *[2]* | `count` | `attributes.span_type` | `time_shifts=["0s"]` |
+| 影响会话数 *[2]* | `distinct` | `attributes.session.id` | `time_shifts=["0s"]` |
+| 24 小时趋势 *[4]* | `count` | `attributes.span_type` | `time_shifts=["0s"]`<br />`group_by=["time"]`<br />`interval=3600` |
+
+**请求（`window.error` 影响用户数）**
 
 ```json
 {
@@ -2267,6 +2571,7 @@ POST /rum/search/statistics/
   "time_shifts": ["0s", "172800s"],
   "filters": [
     {"key": "attributes.span_type", "operator": "equal", "value": ["error"]},
+    {"key": "attributes.error.source", "operator": "equal", "value": ["window.error"]},
     {"key": "attributes.code.filepath", "operator": "equal", "value": ["https://example.com/static/js/app.js"]},
     {"key": "attributes.code.lineno", "operator": "equal", "value": ["9"]},
     {"key": "attributes.code.column", "operator": "equal", "value": ["654249"]},
@@ -2276,11 +2581,7 @@ POST /rum/search/statistics/
 }
 ```
 
-- *[1] 共用示例中的 `filters`，其余参数按表替换。*
-- *[2] 影响面查询时间范围：`[当前 Error Span 的 end_time - 1d, 当前 Error Span 的 end_time + 1d]`；Span 的 `end_time` 需先从微秒换算为秒。*
-- *[3] 影响用户数与前一个同长度窗口比较；本例窗口长度为 `172800` 秒，因此比较偏移为 `172800s`。*
-
-响应示例（影响用户数）：
+**响应（影响用户数）**
 
 ```json
 {
@@ -2296,37 +2597,7 @@ POST /rum/search/statistics/
 }
 ```
 
-**24 小时趋势**
-
-请求示例：
-
-```json
-{
-  "bk_biz_id": 2,
-  "app_name": "rum-demo",
-  "mode": "span",
-  "group_name": "origin",
-  "cal_type": "count",
-  "field": "attributes.span_type",
-  "start_time": 1788364800,
-  "end_time": 1788451200,
-  "baseline": "0s",
-  "time_shifts": ["0s"],
-  "filters": [
-    {"key": "attributes.span_type", "operator": "equal", "value": ["error"]},
-    {"key": "attributes.code.filepath", "operator": "equal", "value": ["https://example.com/static/js/app.js"]},
-    {"key": "attributes.code.lineno", "operator": "equal", "value": ["9"]},
-    {"key": "attributes.code.column", "operator": "equal", "value": ["654249"]},
-    {"key": "events.attributes.exception.type", "operator": "equal", "value": ["TypeError"]}
-  ],
-  "group_by": ["time"],
-  "interval": 3600
-}
-```
-
-- *[1] 查询时间范围：`[end_time - 1d, end_time]`。*
-
-响应示例（仅展示前 `2` 个时间桶）：
+**响应（24 小时趋势，节选前 `2` 个时间桶）**
 
 ```json
 {
@@ -2348,18 +2619,30 @@ POST /rum/search/statistics/
 }
 ```
 
-- *[1] `dimensions.time` 为桶起点（Unix 秒级时间戳），`0s` 为该小时的错误次数。*
+- *[1] 限定当前业务、应用与 `attributes.span_type = "error"`，存在 `attributes.error.source` 时一并按 `equal` 匹配（缺失时按 `window.error` 字段匹配），异常消息和类型取主 `exception` 事件。*
+- *[2] 发生次数、影响用户数和影响会话数的查询时间范围为 `[end_time - 1d, end_time + 1d]`。*
+- *[3] 影响用户数与前一个等长窗口比较，本例窗口长度为 `2` 天，比较偏移为 `172800s`。*
+- *[4] 24 小时趋势的查询时间范围为 `[end_time - 1d, end_time]`，`dimensions.time` 为小时桶起点（Unix 秒级时间戳）。*
 
 ### 3.4 View
 
 POST /rum/search/statistics/
 
-| 关联信息 | 类型 `filters` |
-|----------|-----------------|
-| 触发请求数 | `[{"key":"attributes.span_type","operator":"equal","value":["resource"]},{"key":"attributes.resource.type","operator":"equal","value":["xhr","fetch"]}]` |
-| 错误数 | `[{"key":"attributes.span_type","operator":"equal","value":["error"]}]` |
-| Span 数 | `[{"key":"attributes.span_type","operator":"not_equal","value":["view","vital","session"]}]` |
-| 动作数 | `[{"key":"attributes.span_type","operator":"equal","value":["action"]}]` |
+访问概况的停留时长与活跃状态由 `record_detail` 直接返回（见 [7）View](#7view)），请求、错误和动作计数在当前业务、应用、会话和页面内按 `equal` 匹配下表类型条件统计 *[1]*。
+
+| 关联信息 | 类型过滤条件 |
+| --- | --- |
+| 请求 | [a] `attributes.span_type`: `["resource"]`<br />[b] `attributes.resource.type`: `["xhr", "fetch"]` |
+| 错误 | `attributes.span_type`: `["error"]` |
+| 动作 | `attributes.span_type`: `["action"]` |
+
+| 关联信息 | `cal_type` | `field` | 其他参数 |
+| --- | --- | --- | --- |
+| 请求 | `count` | `attributes.span_type` | `time_shifts=["0s"]` |
+| 错误 | `count` | `attributes.span_type` | `time_shifts=["0s"]` |
+| 动作 | `count` | `attributes.span_type` | `time_shifts=["0s"]` |
+
+**请求（请求数）**
 
 ```json
 {
@@ -2383,11 +2666,7 @@ POST /rum/search/statistics/
 }
 ```
 
-- *[1] 查询时间范围：`[end_time - 1d, end_time + 1d]`。*
-- *[2] 保留示例中的 View、Session 条件，其余 `filters` 按表替换。*
-- *[3] 除 `view`、`session` 外，其他 Span 类型均可通过 `attributes.span_type` 等值过滤，统计当前 View 下对应类型的数量。*
-
-响应示例（触发请求数）：
+**响应**
 
 ```json
 {
@@ -2402,3 +2681,32 @@ POST /rum/search/statistics/
   ]
 }
 ```
+
+- *[1] 查询时间范围为 `[end_time - 1d, end_time + 1d]`。*
+
+### 3.5 WebSocket
+
+POST /rum/search/list_records/
+
+点击「查看连接记录」跳转到当前应用的 Span 列表，按连接 ID 筛选同一 WebSocket 连接的各阶段记录 *[1]*（响应结构见 [2.1.2 Response](#212-response)）。
+
+**请求**
+
+```json
+{
+  "bk_biz_id": 2,
+  "app_name": "rum-demo",
+  "mode": "span",
+  "start_time": 1788365226,
+  "end_time": 1788538026,
+  "filters": [
+    {"key": "attributes.span_type", "operator": "equal", "value": ["websocket"]},
+    {"key": "attributes.websocket.connection.id", "operator": "equal", "value": ["ws-001"]}
+  ],
+  "offset": 0,
+  "limit": 10,
+  "sort": ["-start_time"]
+}
+```
+
+- *[1] 查询时间范围为 `[end_time - 1d, end_time + 1d]`。*

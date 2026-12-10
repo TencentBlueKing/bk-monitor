@@ -1042,3 +1042,1377 @@ paths:
           appVerifiedRequired: false
           resourcePermissionRequired: true
           oauth2PersonalClientEnabled: true
+  /mcp/get_active_profiling_config/:
+    post:
+      operationId: get_active_profiling_config
+      description: 'STEP 1 of the active-profiling workflow. Returns whether active profiling is enabled for the business ("enabled"), the form defaults (collector_config, resource_guard_config, schedule) and the enums. If enabled is false, ask the user to enable it on the Profiling page first; collection tools fail until then. 主动采集工作流第 1 步：返回业务是否已开通主动采集(enabled)、表单默认参数与枚举。enabled 为 false 时请引导用户先在 Profiling 页面开通，未开通时采集类工具都会失败。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/get_active_profiling_config/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+  /mcp/list_active_profiling_plans/:
+    post:
+      operationId: list_active_profiling_plans
+      description: 'List scheduled (once_at) and periodic (cron) active-profiling plans with their full config, task_status (enabled/disabled) and deployment_status (deploying/success/failed/outdate), most recently updated first. Immediate runs are not plans; use search_active_profiling_executions for them. 列出指定时间(once_at)与周期(cron)主动采集计划，含完整配置、启停状态 task_status 与部署状态 deployment_status，按更新时间倒序；立即执行不是计划，请用 search_active_profiling_executions 查询。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                page:
+                  type: integer
+                  minimum: 1
+                  default: 1
+                  description: Page number, starting from 1. 页码，从 1 开始。
+                page_size:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 20
+                  description: Page size, max 100. 每页数量，最大 100。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/list_active_profiling_plans/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+  /mcp/search_active_profiling_executions/:
+    post:
+      operationId: search_active_profiling_executions
+      description: 'Task history: one row per execution (one immediate run or one trigger of a plan) with execution_status, status_summary and the host list, newest first. Host and process filters only select executions; the summary still covers every host of the execution. Returns {items, offset, limit, total, has_more} (total is null when unknown); page with offset. 任务历史：一次执行一行（一次立即执行或计划的一次触发），含执行状态、主机状态计数与主机列表，按计划时间倒序。主机与进程筛选只决定选中哪些执行，汇总仍覆盖该执行的全部主机。返回 {items, offset, limit, total, has_more}（总数未知时 total 为 null），用 offset 翻页。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - start_time
+              - end_time
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                start_time:
+                  type: integer
+                  description: 'Range start on the scheduled time, Unix timestamp in seconds or milliseconds. MUST calculate dynamically, e.g. int(time.time()) - 3600. 查询开始时间，按计划执行时间过滤，秒或毫秒时间戳，必须动态计算，例如 int(time.time())-3600。'
+                end_time:
+                  type: integer
+                  description: 'Range end on the scheduled time, Unix timestamp in seconds or milliseconds. MUST calculate dynamically, e.g. int(time.time()). 查询结束时间，秒或毫秒时间戳，必须动态计算，例如 int(time.time())。'
+                filters:
+                  type: object
+                  description: Optional filters, all combined with AND. 可选筛选条件，各条件之间为且。
+                  properties:
+                    ips:
+                      type: array
+                      items:
+                        type: string
+                        description: Host IP. 主机 IP。
+                      description: Host IPs as recorded at execution time (the primary inner IP of each host). 执行时记录的主机 IP（每台主机的主内网 IP）。
+                    task_id:
+                      type: integer
+                      description: Plan ID. 计划 ID。
+                    task_name:
+                      type: string
+                      description: Task name keyword. 任务名称关键字。
+                    process_names:
+                      type: array
+                      items:
+                        type: string
+                        description: Process name. 进程名。
+                      description: Collected process names. 采集的进程名。
+                    process_pids:
+                      type: array
+                      items:
+                        type: string
+                        description: Process PID. 进程 PID。
+                      description: Collected process PIDs. 采集的进程 PID。
+                    schedule_types:
+                      type: array
+                      items:
+                        type: string
+                        enum: [immediate, once_at, cron]
+                        description: Schedule type. 执行方式。
+                      description: Schedule types. 执行方式。
+                    collection_methods:
+                      type: array
+                      items:
+                        type: string
+                        enum: [perf, golang]
+                        description: Collection method. 采集方式。
+                      description: Collection methods. 采集方式。
+                    collection_types:
+                      type: array
+                      items:
+                        type: string
+                        enum: [native_cpu, go_cpu, go_heap]
+                        description: Collection type. 采集类型。
+                      description: Collection types. 采集类型。
+                    status:
+                      type: array
+                      items:
+                        type: string
+                        enum: [running, succeed, partial_succeed, failed, timeout, cancelled, unknown, outdate]
+                        description: Execution status. 执行状态。
+                      description: Execution statuses, matching any of them, e.g. ["succeed"]. 执行状态，可多选，命中其一即可，如 ["succeed"]。
+                offset:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                  description: Row offset for paging. 翻页偏移。
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 20
+                  description: Rows per page, max 100. 每页数量，最大 100。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/search_active_profiling_executions/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+  /mcp/search_active_profiling_host_executions/:
+    post:
+      operationId: search_active_profiling_host_executions
+      description: 'Collected data: one row per host per execution with status, started_at/finished_at and the execution key (scheduled_at, task.schedule_type, task.task_id), newest first. This is the shortest path to the latest collection of a given IP before query_active_profiling_result. Returns {items, offset, limit, total, has_more} (total is null when unknown). 已采数据：一台主机的一次执行一行，含主机状态、起止时间与执行定位键（scheduled_at、task.schedule_type、task.task_id），按计划时间倒序；查某台主机最近一次采集的结果时优先用它定位。返回 {items, offset, limit, total, has_more}（总数未知时 total 为 null）。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - start_time
+              - end_time
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                start_time:
+                  type: integer
+                  description: 'Range start on the scheduled time, Unix timestamp in seconds or milliseconds. MUST calculate dynamically, e.g. int(time.time()) - 3600. 查询开始时间，按计划执行时间过滤，秒或毫秒时间戳，必须动态计算，例如 int(time.time())-3600。'
+                end_time:
+                  type: integer
+                  description: 'Range end on the scheduled time, Unix timestamp in seconds or milliseconds. MUST calculate dynamically, e.g. int(time.time()). 查询结束时间，秒或毫秒时间戳，必须动态计算，例如 int(time.time())。'
+                filters:
+                  type: object
+                  description: Optional filters, all combined with AND; status filters the host status. 可选筛选条件，各条件之间为且；status 按主机状态筛选。
+                  properties:
+                    ips:
+                      type: array
+                      items:
+                        type: string
+                        description: Host IP. 主机 IP。
+                      description: Host IPs as recorded at execution time (the primary inner IP of each host). 执行时记录的主机 IP（每台主机的主内网 IP）。
+                    task_id:
+                      type: integer
+                      description: Plan ID. 计划 ID。
+                    task_name:
+                      type: string
+                      description: Task name keyword. 任务名称关键字。
+                    process_names:
+                      type: array
+                      items:
+                        type: string
+                        description: Process name. 进程名。
+                      description: Collected process names. 采集的进程名。
+                    process_pids:
+                      type: array
+                      items:
+                        type: string
+                        description: Process PID. 进程 PID。
+                      description: Collected process PIDs. 采集的进程 PID。
+                    schedule_types:
+                      type: array
+                      items:
+                        type: string
+                        enum: [immediate, once_at, cron]
+                        description: Schedule type. 执行方式。
+                      description: Schedule types. 执行方式。
+                    collection_methods:
+                      type: array
+                      items:
+                        type: string
+                        enum: [perf, golang]
+                        description: Collection method. 采集方式。
+                      description: Collection methods. 采集方式。
+                    collection_types:
+                      type: array
+                      items:
+                        type: string
+                        enum: [native_cpu, go_cpu, go_heap]
+                        description: Collection type. 采集类型。
+                      description: Collection types. 采集类型。
+                    status:
+                      type: array
+                      items:
+                        type: string
+                        enum: [running, succeed, partial_succeed, failed, timeout, cancelled, unknown, outdate]
+                        description: Host execution status. 主机执行状态。
+                      description: Host execution statuses, matching any of them, e.g. ["succeed"]. 主机执行状态，可多选，命中其一即可，如 ["succeed"]。
+                offset:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                  description: Row offset for paging. 翻页偏移。
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 20
+                  description: Rows per page, max 100. 每页数量，最大 100。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/search_active_profiling_host_executions/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+  /mcp/get_active_profiling_execution/:
+    post:
+      operationId: get_active_profiling_execution
+      description: 'Get one execution with every host status, error_type and message (failure reason), plus the execution config. Use it to poll progress after start_active_profiling: running means still collecting, parsing means finished while data is still being ingested. 查询单次执行详情：每台主机的状态、失败类型与原因，以及执行配置。start_active_profiling 后用它轮询进度：running 表示采集中，parsing 表示已结束但数据仍在入库。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - schedule_type
+              - scheduled_at
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                schedule_type:
+                  type: string
+                  enum: [immediate, once_at, cron]
+                  description: Schedule type of the execution, copied from a preceding tool. 执行方式，取自前序工具的返回。
+                scheduled_at:
+                  type: integer
+                  description: Execution key, the scheduled time in milliseconds copied verbatim from a preceding tool. 执行定位键，即计划执行时间(毫秒)，原样取自前序工具的返回。
+                task_id:
+                  type: integer
+                  description: Plan ID, required for once_at/cron executions and ignored for immediate ones. 计划 ID，once_at/cron 执行必传，立即执行忽略。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/get_active_profiling_execution/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+  /mcp/query_active_profiling_result/:
+    post:
+      operationId: query_active_profiling_result
+      description: 'FINAL step: return the profiling result of one host in one execution as a function TopN table (name, self, total and their percentages of the overall total), sorted by self (hot functions) or total (hot call paths). Locate it with the execution key plus bk_host_id or ip; host.processes lists the collected processes, pass pid to view one of them. When data_type is omitted the first available type is used; data_types lists every type in this collection (e.g. cpu/nanoseconds, inuse_space/bytes). Empty items while the host status is parsing means the data is still being ingested; retry later. 终结步骤：以函数 TopN 表（函数名、self、total 及其占总量的百分比）返回单台主机一次采集的 Profiling 结果，按 self（热点函数）或 total（热点调用路径）倒序。用执行定位键加 bk_host_id 或 ip 定位，host.processes 为本次采集到的进程，传 pid 可只看其中一个进程；data_type 不传时取第一个可用类型，data_types 返回本次采集包含的全部类型（如 cpu/nanoseconds、inuse_space/bytes）。主机状态为 parsing 且 items 为空表示数据仍在入库，请稍后重试。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - schedule_type
+              - scheduled_at
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                schedule_type:
+                  type: string
+                  enum: [immediate, once_at, cron]
+                  description: Schedule type of the execution, copied from a preceding tool. 执行方式，取自前序工具的返回。
+                scheduled_at:
+                  type: integer
+                  description: Execution key, the scheduled time in milliseconds copied verbatim from a preceding tool. 执行定位键，即计划执行时间(毫秒)，原样取自前序工具的返回。
+                task_id:
+                  type: integer
+                  description: Plan ID, required for once_at/cron executions and ignored for immediate ones. 计划 ID，once_at/cron 执行必传，立即执行忽略。
+                bk_host_id:
+                  type: integer
+                  description: Host ID in the execution; provide bk_host_id or ip. 该次执行中的主机 ID，与 ip 至少传一个。
+                ip:
+                  type: string
+                  description: Host IP in the execution; provide bk_host_id or ip. 该次执行中的主机 IP，与 bk_host_id 至少传一个。
+                data_type:
+                  type: string
+                  description: Sample type such as cpu/nanoseconds or inuse_space/bytes; defaults to the first available type. 采样类型，如 cpu/nanoseconds、inuse_space/bytes，默认取第一个可用类型。
+                pid:
+                  type: integer
+                  minimum: 1
+                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a perf collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的 perf 采集默认合并全部进程。
+                sort_by:
+                  type: string
+                  enum: [self, total]
+                  default: self
+                  description: Sort by self (time spent in the function itself) or total (including callees). Default self. 排序字段，self 为函数自身耗用，total 含被调用函数，默认 self。
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+                  default: 50
+                  description: Number of top functions to return, max 500. Default 50. 返回的函数数，最大 500，默认 50。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/query_active_profiling_result/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+  /mcp/export_active_profiling_result/:
+    post:
+      operationId: export_active_profiling_result
+      description: >-
+        Export the active-profiling result of one host in one execution as a gzip-compressed pprof file, for a pipeline
+        or offline analysis such as go tool pprof. Locate it with the execution key plus bk_host_id or ip, the same way
+        as query_active_profiling_result; the host must have finished collecting. Pass pid to export one process only.
+        When data_type is omitted the first
+        available type is exported, and data_types lists every type in this collection.
+        Returns download_url, filename, size_bytes and expires_in_seconds. Fetch the file within 15 minutes and save it
+        as filename. The link grants temporary access to the file. Pass confirm=true only when the user requests the
+        export.
+        将单台主机一次主动采集的结果导出为 gzip 压缩的 pprof 文件，用于流水线或 go tool pprof 等离线分析。
+        定位方式与 query_active_profiling_result 相同：执行定位键加 bk_host_id 或 ip，主机须已结束采集，传 pid 只导出该进程；
+        data_type 不传时导出第一个可用类型，data_types 返回本次采集包含的全部类型。
+        返回限时下载链接、文件名、文件大小与有效秒数。请在 15 分钟内下载并按 filename 保存，妥善保管链接。
+        仅在用户明确要求导出时传 confirm=true。
+      tags:
+      - apm_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bk_biz_id, schedule_type, scheduled_at, confirm]
+              properties:
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                schedule_type:
+                  type: string
+                  enum: [immediate, once_at, cron]
+                  description: Schedule type of the execution, copied from a preceding tool. 执行方式，取自前序工具的返回。
+                scheduled_at:
+                  type: integer
+                  description: Execution key, the scheduled time in milliseconds copied verbatim from a preceding tool. 执行定位键，即计划执行时间(毫秒)，原样取自前序工具的返回。
+                task_id:
+                  type: integer
+                  description: Plan ID, required for once_at/cron executions and ignored for immediate ones. 计划 ID，once_at/cron 执行必传，立即执行忽略。
+                bk_host_id:
+                  type: integer
+                  description: Host ID in the execution; provide bk_host_id or ip. 该次执行中的主机 ID，与 ip 至少传一个。
+                ip:
+                  type: string
+                  description: Host IP in the execution; provide bk_host_id or ip. 该次执行中的主机 IP，与 bk_host_id 至少传一个。
+                data_type:
+                  type: string
+                  description: Sample type such as cpu/nanoseconds or inuse_space/bytes; defaults to the first available type. 采样类型，如 cpu/nanoseconds、inuse_space/bytes，默认取第一个可用类型。
+                pid:
+                  type: integer
+                  minimum: 1
+                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a perf collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的 perf 采集默认合并全部进程。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Set to true after the user requests the export. 用户明确要求导出后传 true。
+      responses:
+        '200':
+          description: The exported pprof download metadata. pprof 下载信息。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result, code, message, data]
+                properties:
+                  result:
+                    type: boolean
+                    enum: [true]
+                  code:
+                    type: integer
+                    enum: [200]
+                  message:
+                    type: string
+                  trace_id:
+                    type: string
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [download_url, filename, size_bytes, expires_in_seconds, data_type, data_types, host]
+                    properties:
+                      download_url:
+                        type: string
+                        format: uri
+                        description: Temporary signed URL for downloading the gzip-compressed file. gzip 压缩文件的临时签名下载链接。
+                      filename:
+                        type: string
+                        minLength: 1
+                        description: Suggested local filename with the .pprof extension. 建议保存为此 .pprof 文件名。
+                      size_bytes:
+                        type: integer
+                        minimum: 1
+                        description: Compressed file size in bytes. 压缩文件的字节数。
+                      expires_in_seconds:
+                        type: integer
+                        minimum: 1
+                        description: Download link lifetime in seconds from issuance. 链接从签发起的有效秒数。
+                      data_type:
+                        type: string
+                        description: Exported sample type. 导出的采样类型。
+                      data_types:
+                        type: array
+                        items:
+                          type: string
+                        description: All sample types in this collection. 本次采集包含的全部采样类型。
+                      host:
+                        type: object
+                        description: The exported host with its status, start/end time in milliseconds and collected processes. 导出的主机及其状态、起止时间(毫秒)与本次采集到的进程。
+                      pid:
+                        type: integer
+                        description: The exported process PID, present only when pid was passed. 导出的进程 PID，仅在传了 pid 时返回。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/export_active_profiling_result/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/preview_active_profiling_processes/:
+    post:
+      operationId: preview_active_profiling_processes
+      description: 'Preview which processes a process_selector matches on the target hosts (max 50) before a perf (native_cpu) collection. This runs a matching script on the hosts through the job platform, so call it only after explicit user confirmation. Rows carry bk_host_id, ip, pid, process_name and command; rows with error_type mean the host failed, and rows with only bk_host_id and ip mean nothing matched. 在 Perf（native_cpu）采集前预览进程选择器在目标主机（最多 50 台）上命中的进程。会通过作业平台在主机上执行匹配脚本，仅在用户明确确认后调用。返回行含 bk_host_id、ip、pid、process_name、command；带 error_type 的行表示该主机执行失败，只有 bk_host_id 与 ip 的行表示没有匹配到进程。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - process_selector
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                ips:
+                  type: array
+                  items:
+                    type: string
+                    description: Host inner IP. 主机内网 IP。
+                  description: Target host inner IPs, resolved to hosts of the business by the service; an IP matching several hosts is rejected, use bk_host_ids instead. Provide ips or bk_host_ids. 目标主机内网 IP，由服务端在业务内解析；同一 IP 对应多台主机时报错，需改用 bk_host_ids。ips 与 bk_host_ids 至少传一个。
+                bk_host_ids:
+                  type: array
+                  items:
+                    type: integer
+                    description: CMDB host ID. CMDB 主机 ID。
+                  description: Target CMDB host IDs in the business. 业务内的目标主机 ID。
+                process_selector:
+                  type: object
+                  required: [type, config]
+                  description: Process matching rule; preview only uses the matching fields of config. 进程匹配规则，预览只使用 config 中的匹配字段。
+                  properties:
+                    type:
+                      type: string
+                      enum: [command, pid_file, pid]
+                      description: command matches the command line, pid_file reads PID files, pid uses fixed PIDs. command 按命令行匹配，pid_file 读取 PID 文件，pid 使用固定 PID。
+                    config:
+                      type: object
+                      description: Fields for the chosen type. 对应类型的配置字段。
+                      properties:
+                        match_pattern:
+                          type: string
+                          description: 'command: substring the process command line must contain. command 方式：命令行包含的字符串。'
+                        exclude_pattern:
+                          type: string
+                          description: 'command (optional): RE2 regex excluding processes. command 方式（可选）：排除进程的正则。'
+                        pid_path:
+                          type: string
+                          description: 'pid_file: PID file paths separated by ";". pid_file 方式：PID 文件路径，多个用 ; 分隔。'
+                        pids:
+                          type: string
+                          description: 'pid: PIDs separated by ";". pid 方式：进程 PID，多个用 ; 分隔。'
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/preview_active_profiling_processes/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/start_active_profiling/:
+    post:
+      operationId: start_active_profiling
+      description: 'Start an immediate active-profiling collection on the target hosts and return the execution key {schedule_type: immediate, scheduled_at}. It runs a collector on production hosts, so call it only after explicit user confirmation. Omitted collector_config / resource_guard_config fields use the defaults from get_active_profiling_config. Then poll get_active_profiling_execution and read the result with query_active_profiling_result. 在目标主机上立即执行一次主动采集，返回执行定位键 {schedule_type: immediate, scheduled_at}。会在生产主机上运行采集器，仅在用户明确确认后调用。collector_config / resource_guard_config 未传的字段使用 get_active_profiling_config 返回的默认值。之后用 get_active_profiling_execution 轮询进度，用 query_active_profiling_result 查看结果。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - collection_type
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Optional task name; defaults to {collection_type}_{current time}. 任务名称（可选），默认为 {采集类型}_{当前时间}。
+                collection_type:
+                  type: string
+                  enum: [native_cpu, go_cpu, go_heap]
+                  description: native_cpu samples native process CPU with perf and requires process_selector; go_cpu / go_heap pull Go pprof CPU / heap profiles without process_selector. The collection method is derived by the service. native_cpu 为 Perf 采集原生进程 CPU，必须传 process_selector；go_cpu / go_heap 拉取 Go pprof 的 CPU / Heap，不传 process_selector；采集方式由服务端推导。
+                ips:
+                  type: array
+                  items:
+                    type: string
+                    description: Host inner IP. 主机内网 IP。
+                  description: Target host inner IPs, resolved to hosts of the business by the service; an IP matching several hosts is rejected, use bk_host_ids instead. Provide ips or bk_host_ids. 目标主机内网 IP，由服务端在业务内解析；同一 IP 对应多台主机时报错，需改用 bk_host_ids。ips 与 bk_host_ids 至少传一个。
+                bk_host_ids:
+                  type: array
+                  items:
+                    type: integer
+                    description: CMDB host ID. CMDB 主机 ID。
+                  description: Target CMDB host IDs in the business. 业务内的目标主机 ID。
+                process_selector:
+                  type: object
+                  required: [type, config]
+                  description: Required for native_cpu, must be omitted for go_cpu / go_heap. 进程选择器，native_cpu 必传，go_cpu / go_heap 不传。
+                  properties:
+                    type:
+                      type: string
+                      enum: [command, pid_file, pid]
+                      description: command matches the command line, pid_file reads PID files, pid uses fixed PIDs. command 按命令行匹配，pid_file 读取 PID 文件，pid 使用固定 PID。
+                    config:
+                      type: object
+                      description: Fields for the chosen type. 对应类型的配置字段。
+                      properties:
+                        match_pattern:
+                          type: string
+                          description: 'command: substring the process command line must contain. command 方式：命令行包含的字符串。'
+                        exclude_pattern:
+                          type: string
+                          description: 'command (optional): RE2 regex excluding processes. command 方式（可选）：排除进程的正则。'
+                        enable_dynamic_collection:
+                          type: boolean
+                          description: 'command: re-match processes on every run. Defaults to true without host_pids and false with host_pids. command 方式：是否每次执行时重新匹配进程，未传时没有 host_pids 即为 true，有 host_pids 即为 false。'
+                        host_pids:
+                          type: array
+                          description: 'command: collect only these processes, usually copied from preview_active_profiling_processes; cannot be combined with enable_dynamic_collection=true. command 方式：只采集这些进程，通常取自 preview_active_profiling_processes，不能与 enable_dynamic_collection=true 同时使用。'
+                          items:
+                            type: object
+                            required: [bk_host_id, pid]
+                            description: One selected process. 一个勾选的进程。
+                            properties:
+                              bk_host_id:
+                                type: integer
+                                description: Host ID of the process, must be a target host. 进程所在主机 ID，必须是目标主机。
+                              pid:
+                                type: integer
+                                description: Process PID. 进程 PID。
+                        pid_path:
+                          type: string
+                          description: 'pid_file: PID file paths separated by ";". pid_file 方式：PID 文件路径，多个用 ; 分隔。'
+                        pids:
+                          type: string
+                          description: 'pid: PIDs separated by ";". pid 方式：进程 PID，多个用 ; 分隔。'
+                collector_config:
+                  type: object
+                  description: Optional collector parameters; omitted fields use the defaults. 采集参数（可选），未传字段使用默认值。
+                  properties:
+                    duration_sec:
+                      type: integer
+                      minimum: 1
+                      maximum: 300
+                      description: native_cpu / go_cpu collection duration in seconds, max 300, default 30. native_cpu / go_cpu 采集时长(秒)，最大 300，默认 30。
+                    frequency_hz:
+                      type: integer
+                      minimum: 1
+                      description: native_cpu sampling frequency in Hz, default 99. native_cpu 采样频率(Hz)，默认 99。
+                    stack_unwind:
+                      type: string
+                      enum: [fp, dwarf]
+                      description: native_cpu stack unwinding, fp (frame pointer) or dwarf, default fp. native_cpu 栈回溯方式，默认 fp。
+                    ip_address:
+                      type: string
+                      description: go_cpu / go_heap pprof address on the target host, default 127.0.0.1. go_cpu / go_heap 的 pprof 地址，默认 127.0.0.1。
+                    port:
+                      type: integer
+                      minimum: 1
+                      description: go_cpu / go_heap pprof port, default 6060. go_cpu / go_heap 的 pprof 端口，默认 6060。
+                resource_guard_config:
+                  type: object
+                  description: Optional resource guard; omitted fields use the defaults. 资源保护参数（可选），未传字段使用默认值。
+                  properties:
+                    auto_stop_on_resource_pressure:
+                      type: boolean
+                      description: Stop automatically under resource pressure, default true. 资源压力下自动停止，默认 true。
+                    max_disk_usage:
+                      type: integer
+                      minimum: 0
+                      description: Max temporary file size in MB, default 1024. 采集临时文件最大占用(MB)，默认 1024。
+                    min_mem_level:
+                      type: integer
+                      minimum: 0
+                      description: Stop when available memory falls below this value in MB, default 100. 可用内存低于该值(MB)时停止，默认 100。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/start_active_profiling/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/create_active_profiling_plan/:
+    post:
+      operationId: create_active_profiling_plan
+      description: 'Create a scheduled (once_at) or periodic (cron) active-profiling plan and return its task_id; the node manager deploys it to the target hosts asynchronously (see deployment_status in list_active_profiling_plans). Call it only after explicit user confirmation. The name must be unique in the business; omitted collector_config / resource_guard_config fields use the defaults. 创建指定时间(once_at)或周期(cron)主动采集计划并返回 task_id，由节点管理异步下发到目标主机（部署状态见 list_active_profiling_plans 的 deployment_status）。仅在用户明确确认后调用。任务名在业务内唯一，collector_config / resource_guard_config 未传的字段使用默认值。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - name
+              - collection_type
+              - schedule
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: Plan name, unique in the business. 计划名称，业务内唯一。
+                collection_type:
+                  type: string
+                  enum: [native_cpu, go_cpu, go_heap]
+                  description: native_cpu samples native process CPU with perf and requires process_selector; go_cpu / go_heap pull Go pprof CPU / heap profiles without process_selector. The collection method is derived by the service. native_cpu 为 Perf 采集原生进程 CPU，必须传 process_selector；go_cpu / go_heap 拉取 Go pprof 的 CPU / Heap，不传 process_selector；采集方式由服务端推导。
+                ips:
+                  type: array
+                  items:
+                    type: string
+                    description: Host inner IP. 主机内网 IP。
+                  description: Target host inner IPs, resolved to hosts of the business by the service; an IP matching several hosts is rejected, use bk_host_ids instead. Provide ips or bk_host_ids. 目标主机内网 IP，由服务端在业务内解析；同一 IP 对应多台主机时报错，需改用 bk_host_ids。ips 与 bk_host_ids 至少传一个。
+                bk_host_ids:
+                  type: array
+                  items:
+                    type: integer
+                    description: CMDB host ID. CMDB 主机 ID。
+                  description: Target CMDB host IDs in the business. 业务内的目标主机 ID。
+                schedule:
+                  type: object
+                  required: [type]
+                  description: Plan schedule. 计划调度配置。
+                  properties:
+                    type:
+                      type: string
+                      enum: [once_at, cron]
+                      description: once_at runs once at execute_at, cron runs periodically. once_at 在 execute_at 执行一次，cron 周期执行。
+                    timezone:
+                      type: string
+                      description: IANA timezone such as Asia/Shanghai, defaults to the current timezone. IANA 时区，如 Asia/Shanghai，默认当前时区。
+                    execute_at:
+                      type: integer
+                      description: 'once_at: execution time, Unix timestamp in seconds or milliseconds, must be in the future. once_at：执行时间，秒或毫秒时间戳，必须晚于当前时间。'
+                    cron_expression:
+                      type: string
+                      description: 'cron: 5-field cron expression (minute hour day month weekday), e.g. "0 * * * *" for every hour. cron：5 段 Cron 表达式（分 时 日 月 周），如每小时整点 "0 * * * *"。'
+                    effective_start_at:
+                      type: integer
+                      description: 'cron (optional): effective start, Unix timestamp in seconds or milliseconds. cron（可选）：生效开始时间，秒或毫秒时间戳。'
+                    effective_end_at:
+                      type: integer
+                      description: 'cron (optional): effective end, Unix timestamp in seconds or milliseconds. cron（可选）：生效结束时间，秒或毫秒时间戳。'
+                process_selector:
+                  type: object
+                  required: [type, config]
+                  description: Required for native_cpu, must be omitted for go_cpu / go_heap. 进程选择器，native_cpu 必传，go_cpu / go_heap 不传。
+                  properties:
+                    type:
+                      type: string
+                      enum: [command, pid_file, pid]
+                      description: command matches the command line, pid_file reads PID files, pid uses fixed PIDs. command 按命令行匹配，pid_file 读取 PID 文件，pid 使用固定 PID。
+                    config:
+                      type: object
+                      description: Fields for the chosen type. 对应类型的配置字段。
+                      properties:
+                        match_pattern:
+                          type: string
+                          description: 'command: substring the process command line must contain. command 方式：命令行包含的字符串。'
+                        exclude_pattern:
+                          type: string
+                          description: 'command (optional): RE2 regex excluding processes. command 方式（可选）：排除进程的正则。'
+                        enable_dynamic_collection:
+                          type: boolean
+                          description: 'command: re-match processes on every run. Defaults to true without host_pids and false with host_pids. command 方式：是否每次执行时重新匹配进程，未传时没有 host_pids 即为 true，有 host_pids 即为 false。'
+                        host_pids:
+                          type: array
+                          description: 'command: collect only these processes, usually copied from preview_active_profiling_processes; cannot be combined with enable_dynamic_collection=true. command 方式：只采集这些进程，通常取自 preview_active_profiling_processes，不能与 enable_dynamic_collection=true 同时使用。'
+                          items:
+                            type: object
+                            required: [bk_host_id, pid]
+                            description: One selected process. 一个勾选的进程。
+                            properties:
+                              bk_host_id:
+                                type: integer
+                                description: Host ID of the process, must be a target host. 进程所在主机 ID，必须是目标主机。
+                              pid:
+                                type: integer
+                                description: Process PID. 进程 PID。
+                        pid_path:
+                          type: string
+                          description: 'pid_file: PID file paths separated by ";". pid_file 方式：PID 文件路径，多个用 ; 分隔。'
+                        pids:
+                          type: string
+                          description: 'pid: PIDs separated by ";". pid 方式：进程 PID，多个用 ; 分隔。'
+                collector_config:
+                  type: object
+                  description: Optional collector parameters; omitted fields use the defaults. 采集参数（可选），未传字段使用默认值。
+                  properties:
+                    duration_sec:
+                      type: integer
+                      minimum: 1
+                      maximum: 300
+                      description: native_cpu / go_cpu collection duration in seconds, max 300, default 30. native_cpu / go_cpu 采集时长(秒)，最大 300，默认 30。
+                    frequency_hz:
+                      type: integer
+                      minimum: 1
+                      description: native_cpu sampling frequency in Hz, default 99. native_cpu 采样频率(Hz)，默认 99。
+                    stack_unwind:
+                      type: string
+                      enum: [fp, dwarf]
+                      description: native_cpu stack unwinding, fp (frame pointer) or dwarf, default fp. native_cpu 栈回溯方式，默认 fp。
+                    ip_address:
+                      type: string
+                      description: go_cpu / go_heap pprof address on the target host, default 127.0.0.1. go_cpu / go_heap 的 pprof 地址，默认 127.0.0.1。
+                    port:
+                      type: integer
+                      minimum: 1
+                      description: go_cpu / go_heap pprof port, default 6060. go_cpu / go_heap 的 pprof 端口，默认 6060。
+                resource_guard_config:
+                  type: object
+                  description: Optional resource guard; omitted fields use the defaults. 资源保护参数（可选），未传字段使用默认值。
+                  properties:
+                    auto_stop_on_resource_pressure:
+                      type: boolean
+                      description: Stop automatically under resource pressure, default true. 资源压力下自动停止，默认 true。
+                    max_disk_usage:
+                      type: integer
+                      minimum: 0
+                      description: Max temporary file size in MB, default 1024. 采集临时文件最大占用(MB)，默认 1024。
+                    min_mem_level:
+                      type: integer
+                      minimum: 0
+                      description: Stop when available memory falls below this value in MB, default 100. 可用内存低于该值(MB)时停止，默认 100。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/create_active_profiling_plan/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/update_active_profiling_plan/:
+    post:
+      operationId: update_active_profiling_plan
+      description: 'Update a plan and redeploy it. Pass only the fields to change: omitted fields keep the current values, collector_config / resource_guard_config fields are merged into the current ones, and ips/bk_host_ids, process_selector or schedule replace the current value as a whole. Changing collection_type resets collector_config to that type''s defaults. Call it only after explicit user confirmation. 修改计划并重新下发。只传需要修改的字段：未传字段沿用原计划，collector_config / resource_guard_config 按字段合并，ips/bk_host_ids、process_selector、schedule 传入时整体替换；修改 collection_type 时采集参数以新类型的默认值为底。仅在用户明确确认后调用。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - task_id
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                task_id:
+                  type: integer
+                  description: Plan ID from list_active_profiling_plans. 计划 ID，取自 list_active_profiling_plans。
+                name:
+                  type: string
+                  maxLength: 128
+                  description: New plan name, unique in the business. 新的计划名称，业务内唯一。
+                collection_type:
+                  type: string
+                  enum: [native_cpu, go_cpu, go_heap]
+                  description: New collection type; switching to go_cpu / go_heap drops the process_selector. 新的采集类型，改为 go_cpu / go_heap 时去掉进程选择器。
+                ips:
+                  type: array
+                  items:
+                    type: string
+                    description: Host inner IP. 主机内网 IP。
+                  description: New target host inner IPs, replacing all current targets together with bk_host_ids. 新的目标主机内网 IP，与 bk_host_ids 一起整体替换原目标主机。
+                bk_host_ids:
+                  type: array
+                  items:
+                    type: integer
+                    description: CMDB host ID. CMDB 主机 ID。
+                  description: New target CMDB host IDs, replacing all current targets together with ips. 新的目标主机 ID，与 ips 一起整体替换原目标主机。
+                schedule:
+                  type: object
+                  required: [type]
+                  description: New schedule, replacing the current one. 新的调度配置，整体替换原调度。
+                  properties:
+                    type:
+                      type: string
+                      enum: [once_at, cron]
+                      description: once_at runs once at execute_at, cron runs periodically. once_at 在 execute_at 执行一次，cron 周期执行。
+                    timezone:
+                      type: string
+                      description: IANA timezone such as Asia/Shanghai, defaults to the plan's current timezone. IANA 时区，如 Asia/Shanghai，默认沿用原计划时区。
+                    execute_at:
+                      type: integer
+                      description: 'once_at: execution time, Unix timestamp in seconds or milliseconds, must be in the future. once_at：执行时间，秒或毫秒时间戳，必须晚于当前时间。'
+                    cron_expression:
+                      type: string
+                      description: 'cron: 5-field cron expression (minute hour day month weekday), e.g. "0 * * * *" for every hour. cron：5 段 Cron 表达式（分 时 日 月 周），如每小时整点 "0 * * * *"。'
+                    effective_start_at:
+                      type: integer
+                      description: 'cron (optional): effective start, Unix timestamp in seconds or milliseconds. cron（可选）：生效开始时间，秒或毫秒时间戳。'
+                    effective_end_at:
+                      type: integer
+                      description: 'cron (optional): effective end, Unix timestamp in seconds or milliseconds. cron（可选）：生效结束时间，秒或毫秒时间戳。'
+                process_selector:
+                  type: object
+                  required: [type, config]
+                  description: New process selector for native_cpu, replacing the current one. 新的进程选择器（native_cpu），整体替换原选择器。
+                  properties:
+                    type:
+                      type: string
+                      enum: [command, pid_file, pid]
+                      description: command matches the command line, pid_file reads PID files, pid uses fixed PIDs. command 按命令行匹配，pid_file 读取 PID 文件，pid 使用固定 PID。
+                    config:
+                      type: object
+                      description: Fields for the chosen type. 对应类型的配置字段。
+                      properties:
+                        match_pattern:
+                          type: string
+                          description: 'command: substring the process command line must contain. command 方式：命令行包含的字符串。'
+                        exclude_pattern:
+                          type: string
+                          description: 'command (optional): RE2 regex excluding processes. command 方式（可选）：排除进程的正则。'
+                        enable_dynamic_collection:
+                          type: boolean
+                          description: 'command: re-match processes on every run. Defaults to true without host_pids and false with host_pids. command 方式：是否每次执行时重新匹配进程，未传时没有 host_pids 即为 true，有 host_pids 即为 false。'
+                        host_pids:
+                          type: array
+                          description: 'command: collect only these processes, usually copied from preview_active_profiling_processes; cannot be combined with enable_dynamic_collection=true. command 方式：只采集这些进程，通常取自 preview_active_profiling_processes，不能与 enable_dynamic_collection=true 同时使用。'
+                          items:
+                            type: object
+                            required: [bk_host_id, pid]
+                            description: One selected process. 一个勾选的进程。
+                            properties:
+                              bk_host_id:
+                                type: integer
+                                description: Host ID of the process, must be a target host. 进程所在主机 ID，必须是目标主机。
+                              pid:
+                                type: integer
+                                description: Process PID. 进程 PID。
+                        pid_path:
+                          type: string
+                          description: 'pid_file: PID file paths separated by ";". pid_file 方式：PID 文件路径，多个用 ; 分隔。'
+                        pids:
+                          type: string
+                          description: 'pid: PIDs separated by ";". pid 方式：进程 PID，多个用 ; 分隔。'
+                collector_config:
+                  type: object
+                  description: Collector parameters to change, merged into the current ones. 需要修改的采集参数，按字段合并到原参数。
+                  properties:
+                    duration_sec:
+                      type: integer
+                      minimum: 1
+                      maximum: 300
+                      description: native_cpu / go_cpu collection duration in seconds, max 300. native_cpu / go_cpu 采集时长(秒)，最大 300。
+                    frequency_hz:
+                      type: integer
+                      minimum: 1
+                      description: native_cpu sampling frequency in Hz. native_cpu 采样频率(Hz)。
+                    stack_unwind:
+                      type: string
+                      enum: [fp, dwarf]
+                      description: native_cpu stack unwinding, fp (frame pointer) or dwarf. native_cpu 栈回溯方式。
+                    ip_address:
+                      type: string
+                      description: go_cpu / go_heap pprof address on the target host. go_cpu / go_heap 的 pprof 地址。
+                    port:
+                      type: integer
+                      minimum: 1
+                      description: go_cpu / go_heap pprof port. go_cpu / go_heap 的 pprof 端口。
+                resource_guard_config:
+                  type: object
+                  description: Resource guard fields to change, merged into the current ones. 需要修改的资源保护参数，按字段合并到原参数。
+                  properties:
+                    auto_stop_on_resource_pressure:
+                      type: boolean
+                      description: Stop automatically under resource pressure. 资源压力下自动停止。
+                    max_disk_usage:
+                      type: integer
+                      minimum: 0
+                      description: Max temporary file size in MB. 采集临时文件最大占用(MB)。
+                    min_mem_level:
+                      type: integer
+                      minimum: 0
+                      description: Stop when available memory falls below this value in MB. 可用内存低于该值(MB)时停止。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/update_active_profiling_plan/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/switch_active_profiling_plan/:
+    post:
+      operationId: switch_active_profiling_plan
+      description: 'Enable or disable a plan; the change is redeployed to the target hosts. Call it only after explicit user confirmation. 启用或停用计划，变更会重新下发到目标主机。仅在用户明确确认后调用。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - task_id
+              - enabled
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                task_id:
+                  type: integer
+                  description: Plan ID from list_active_profiling_plans. 计划 ID，取自 list_active_profiling_plans。
+                enabled:
+                  type: boolean
+                  description: true to enable, false to disable. true 启用，false 停用。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/switch_active_profiling_plan/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/delete_active_profiling_plan/:
+    post:
+      operationId: delete_active_profiling_plan
+      description: 'Delete a plan and uninstall it from the target hosts. The plan must be disabled first with switch_active_profiling_plan(enabled=false). This cannot be undone; call it only after explicit user confirmation. 删除计划并从目标主机卸载，删除前必须先用 switch_active_profiling_plan(enabled=false) 停用。不可恢复，仅在用户明确确认后调用。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - task_id
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                task_id:
+                  type: integer
+                  description: Plan ID from list_active_profiling_plans. 计划 ID，取自 list_active_profiling_plans。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/delete_active_profiling_plan/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/cancel_active_profiling/:
+    post:
+      operationId: cancel_active_profiling
+      description: 'Cancel a running execution. Without ips/bk_host_ids every running host of the execution is cancelled; hosts that already finished are returned in skipped_hosts. Call it only after explicit user confirmation. 取消运行中的执行。不传 ips/bk_host_ids 时取消该次执行全部运行中的主机，已结束的主机在 skipped_hosts 中返回。仅在用户明确确认后调用。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - schedule_type
+              - scheduled_at
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                schedule_type:
+                  type: string
+                  enum: [immediate, once_at, cron]
+                  description: Schedule type of the execution, copied from a preceding tool. 执行方式，取自前序工具的返回。
+                scheduled_at:
+                  type: integer
+                  description: Execution key, the scheduled time in milliseconds copied verbatim from a preceding tool. 执行定位键，即计划执行时间(毫秒)，原样取自前序工具的返回。
+                task_id:
+                  type: integer
+                  description: Plan ID, required for once_at/cron executions and ignored for immediate ones. 计划 ID，once_at/cron 执行必传，立即执行忽略。
+                ips:
+                  type: array
+                  items:
+                    type: string
+                    description: Host IP. 主机 IP。
+                  description: Optional hosts of the execution to cancel by IP. 可选，按 IP 指定要取消的主机。
+                bk_host_ids:
+                  type: array
+                  items:
+                    type: integer
+                    description: CMDB host ID. CMDB 主机 ID。
+                  description: Optional hosts of the execution to cancel by host ID. 可选，按主机 ID 指定要取消的主机。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/cancel_active_profiling/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+  /mcp/update_active_profiling_execution_name/:
+    post:
+      operationId: update_active_profiling_execution_name
+      description: 'Rename one execution in the task history. Only the task-name snapshot of this execution changes; the plan name stays the same and names may repeat. Locate it with the execution key from search_active_profiling_executions. Call it only after explicit user confirmation. 修改任务历史中单次执行的任务名，只改该次执行的任务名快照，计划本身的名称不变，允许重名。用 search_active_profiling_executions 返回的执行定位键定位，仅在用户明确确认后调用。'
+      tags:
+      - apm_mcp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bk_biz_id
+              - confirm
+              - schedule_type
+              - scheduled_at
+              - task_name
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+                bk_biz_id:
+                  type: integer
+                  description: Business ID in BlueKing Monitor. 业务ID。
+                schedule_type:
+                  type: string
+                  enum: [immediate, once_at, cron]
+                  description: Schedule type of the execution, copied from a preceding tool. 执行方式，取自前序工具的返回。
+                scheduled_at:
+                  type: integer
+                  description: Execution key, the scheduled time in milliseconds copied verbatim from a preceding tool. 执行定位键，即计划执行时间(毫秒)，原样取自前序工具的返回。
+                task_id:
+                  type: integer
+                  description: Plan ID, required for once_at/cron executions and ignored for immediate ones. 计划 ID，once_at/cron 执行必传，立即执行忽略。
+                task_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: New task name of this execution. 该次执行的新任务名。
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_mcp/update_active_profiling_execution_name/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+
+  /mcp/find_apm_applications/:
+    get:
+      operationId: find_apm_applications
+      description: 'Find APM applications in a business by keyword and return app_name, alias, description and enabled data types (trace/metric/log/profiling), paged; report tokens and storage configs are not returned. Then pass app_name to get_apm_filter_fields, search_spans or list_apm_services. 按关键字查找业务下的 APM 应用，分页返回 app_name、别名、描述和已开启的数据类型（trace/metric/log/profiling），不返回上报 Token 和存储配置。随后把 app_name 交给 get_apm_filter_fields、search_spans 或 list_apm_services。'
+      tags:
+      - apm_mcp
+      parameters:
+      - in: query
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: Business ID 业务ID
+      - in: query
+        name: keyword
+        schema:
+          type: string
+        description: 'Case-insensitive match on app_name, alias or description; empty lists all. 不区分大小写匹配应用名、别名或描述；为空时列出全部。'
+      - in: query
+        name: page
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+        description: Page number, starts from 1. 页码，从 1 开始。
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+        description: Items per page, at most 100. 每页条数，最多 100。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /api/v4/resource_find/find_apm_applications/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

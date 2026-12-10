@@ -29,6 +29,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils.translation import gettext as _
 from django.utils.module_loading import import_string
+from rest_framework.exceptions import ValidationError
 
 from apps.api import BkDataAccessApi, NodeApi, TransferApi
 from apps.api.modules.bk_node import BKNodeApi
@@ -305,7 +306,26 @@ class CollectorHandler:
         collector_config.update({"table_id_prefix": table_id_prefix + "_", "table_id": table_id})
 
         if "result_table_config" in result and "result_table_storage" in result:
-            if self.data.table_id in result["result_table_storage"]:
+            result_table_storage = result["result_table_storage"] or {}
+            if self.data.table_id not in result_table_storage:
+                # 若 metadata 已切换默认存储类型而本地 storage_cluster_type 尚未同步，按结果表实际存储类型兜底查询
+                actual_storage_type = (result["result_table_config"] or {}).get("default_storage")
+                if actual_storage_type and actual_storage_type != self.storage_cluster_type:
+                    try:
+                        fallback_storage = TransferApi.get_result_table_storage(
+                            params={"result_table_list": self.data.table_id, "storage_type": actual_storage_type}
+                        )
+                        if isinstance(fallback_storage, dict) and self.data.table_id in fallback_storage:
+                            result_table_storage = fallback_storage
+                            collector_config["storage_cluster_type"] = actual_storage_type
+                    except Exception as err:  # pylint: disable=broad-except
+                        logger.warning(
+                            "[databus retrieve] fallback get_result_table_storage failed, table_id=%s, storage_type=%s, error=%s",
+                            self.data.table_id,
+                            actual_storage_type,
+                            err,
+                        )
+            if self.data.table_id in result_table_storage:
                 self.data.etl_config = EtlStorage.get_etl_config(
                     result["result_table_config"], default=self.data.etl_config
                 )
@@ -313,7 +333,7 @@ class CollectorHandler:
                 collector_config.update(
                     etl_storage.parse_result_table_config(
                         result_table_config=result["result_table_config"],
-                        result_table_storage=result["result_table_storage"][self.data.table_id],
+                        result_table_storage=result_table_storage[self.data.table_id],
                         fields_dict=self.get_fields_dict(self.data.collector_config_id),
                     )
                 )
@@ -1219,6 +1239,69 @@ class CollectorHandler:
         if "consul" in broker_url and settings.DEFAULT_KAFKA_HOST:
             return settings.DEFAULT_KAFKA_HOST
         return broker_url
+
+    def _namespace_data_id(self):
+        if settings.ENABLE_MULTI_TENANT_MODE and (
+            Space.get_tenant_id(bk_biz_id=self.data.bk_biz_id, is_need_default=False) != get_request_tenant_id()
+        ):
+            raise CollectorConfigNotExistException()
+        if not self.data.bk_data_id:
+            raise CollectorConfigDataIdNotExistException()
+        return self.data.bk_data_id
+
+    @staticmethod
+    def _user_namespaces(tenant):
+        namespaces = BkDataAccessApi.list_namespaces(
+            {"tenant": tenant if settings.ENABLE_MULTI_TENANT_MODE else "default"},
+            bk_tenant_id=tenant,
+        )
+        projects = {}
+        for entry in namespaces:
+            spec = entry["spec"]
+            projects[entry["metadata"]["name"]] = {
+                "alias": spec.get("alias"),
+                "bk_biz_id": spec.get("bk_biz_id", spec.get("bkBizId")),
+            }
+        return projects
+
+    def list_authorized_namespaces(self):
+        data_id = self._namespace_data_id()
+        tenant = get_request_tenant_id()
+        namespaces = self._user_namespaces(tenant)
+        if not namespaces:
+            return []
+        registered = TransferApi.list_data_source_namespaces({"bk_data_id": data_id}, bk_tenant_id=tenant)
+        authorized = {entry["namespace"] for entry in registered}
+        return [
+            {
+                "name": name,
+                "alias": spec.get("alias"),
+                "bk_biz_id": spec["bk_biz_id"],
+                "is_authorized": name in authorized,
+            }
+            for name, spec in namespaces.items()
+        ]
+
+    def authorize_namespace(self, name):
+        data_id = self._namespace_data_id()
+        tenant = get_request_tenant_id()
+        namespaces = self._user_namespaces(tenant)
+        if name not in namespaces:
+            raise ValidationError(_("目标命名空间不在当前用户的可选项目范围内"))
+        params = {"bk_data_id": data_id, "target_namespace": name}
+        if namespaces[name]["bk_biz_id"] is not None:
+            params["bk_biz_id"] = namespaces[name]["bk_biz_id"]
+        result = TransferApi.apply_data_source(
+            params,
+            bk_tenant_id=tenant,
+            request_cookies=False,
+        )
+        return {
+            "name": result["target_namespace"],
+            "bk_data_id": result["bk_data_id"],
+            "data_source_name": result["name"],
+            "is_authorized": True,
+        }
 
     def tail(self):
         if not self.data.bk_data_id:

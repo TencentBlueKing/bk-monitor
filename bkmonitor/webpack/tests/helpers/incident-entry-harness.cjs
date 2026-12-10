@@ -36,7 +36,7 @@ function panels(topoEnabled = true) {
   };
 }
 
-function loadComponent(file, imports) {
+function loadComponent(file, imports, window = { i18n: { t: value => value } }) {
   const javascript = ts.transpileModule(fs.readFileSync(path.join(source, file), 'utf8'), {
     compilerOptions: {
       module: ts.ModuleKind.ESNext,
@@ -61,9 +61,7 @@ function loadComponent(file, imports) {
     if (Object.hasOwn(imports, name)) return imports[name];
     throw new Error(`Unstubbed dependency: ${name}`);
   };
-  new Function('require', 'module', 'exports', 'h', 'window', output)(requireBoundary, module, module.exports, vue.h, {
-    i18n: { t: value => value },
-  });
+  new Function('require', 'module', 'exports', 'h', 'window', output)(requireBoundary, module, module.exports, vue.h, window);
   return module.exports.default;
 }
 
@@ -187,4 +185,4 @@ function createHarness(options = {}) {
   return { vm, route, calls, contentMounted, root, unmount: () => app.unmount() };
 }
 
-module.exports = { createHarness, deferred, flush, panels };
+module.exports = { createHarness, deferred, flush, loadComponent, panels };

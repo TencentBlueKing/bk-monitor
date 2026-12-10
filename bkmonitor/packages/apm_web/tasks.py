@@ -21,6 +21,7 @@ from django.db.models import Q
 from django.utils.functional import cached_property
 from django.utils.translation import gettext as _
 
+from api.unify_query.query_user import backend_query_batch
 from apm_web.constants import ApmCacheKey
 from apm_web.handlers.log_handler import (
     ServiceLogHandler,
@@ -144,6 +145,14 @@ def update_application_config(bk_biz_id, app_name, config):
 
 
 @shared_task(ignore_result=True)
+def check_active_profiling_lag(bk_biz_id, bk_tenant_id):
+    """打开主动 Profiling 页面时异步判定预计算是否落后，后台把结论写入缓存，列表查询直接读取，不再同步查 ES。
+    租户由页面请求带过来，worker 里没有请求上下文，显式传上也省去按业务反查租户"""
+    api.apm_api.check_active_profiling_lag(bk_biz_id=bk_biz_id, bk_tenant_id=bk_tenant_id)
+
+
+@shared_task(ignore_result=True)
+@backend_query_batch()
 def refresh_application():
     logger.info("[REFRESH_APPLICATION] task start")
 
@@ -184,6 +193,7 @@ def report_apm_application_event(
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def refresh_apm_application_metric():
     logger.info("[refresh_apm_application_metric] task start")
 
@@ -309,6 +319,7 @@ def refresh_related_log_index_status() -> None:
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def cache_application_k8s_related_indexes() -> None:
     """刷新启用 APM 应用的服务关联 K8S 日志索引缓存。"""
     logger.info("[CACHE_APPLICATION_K8S_RELATED_INDEXES] task start")
@@ -373,6 +384,7 @@ def cache_application_k8s_related_indexes() -> None:
 
 
 @shared_task(ignore_result=True)
+@backend_query_batch()
 def cache_application_scope_name():
     """
     1. 和已有的缓存数据做一个整合
