@@ -8,6 +8,16 @@
     border-radius: 6px;
     box-shadow: 0 1px 2px 0 rgb(25 25 41 / 2%);
 
+    /* 展开态外描边加粗并转蓝，折叠态回到 1px 灰描边 */
+    &.is-expanded {
+      border: 2px solid #3974ff;
+    }
+
+    /* 折叠态卡片 hover 描边转浅蓝；展开态已由 2px 蓝描边标识，不再变色 */
+    &:not(.is-expanded):hover {
+      border-color: #6190ff;
+    }
+
     /* 卡片不再裁剪溢出内容，圆角在首尾区块上逐个补齐：展开时首区块为头部、尾区块为事件表，折叠时仅剩头部 */
     > .timeline-view-header,
     > .trace-context-skeleton-header {
