@@ -49,12 +49,6 @@ VIEW_PHASE = FieldSpec(
     option_values=ViewPhase,
     extra_config={"hover": hover.VIEW_PHASE},
 )
-VIEW_STARTED_AT = FieldSpec(
-    field_name="view.started_at",
-    field_alias=_("页面开始时间"),
-    field_unit=FieldUnit.MS.value,
-    field_display_type=FieldDisplayType.DATETIME.value,
-)
 VIEW_END_REASON = FieldSpec(
     field_name="view.end_reason",
     field_alias=_("页面结束原因"),

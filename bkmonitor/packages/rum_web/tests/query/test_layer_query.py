@@ -935,7 +935,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "start",
-            "view.started_at": 1,
         },
     }
     latest = {
@@ -947,7 +946,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "end",
-            "view.started_at": 1,
             "user.id": "alice",
         },
     }

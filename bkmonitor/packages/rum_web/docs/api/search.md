@@ -1988,8 +1988,8 @@ POST /rum/search/timeline/
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
 | status | String | 会话或 View 的状态，见下表 |
-| tree       | Array[Node]    | 节点树，顶层为 View 节点，按开始时间升序，按 `view_id` 查询时只有一个 View 节点，见 Node |
-| records    | Array[RecordDetail] | 节点详情，每项与同一 `span_id` 的 `record_detail` 返回一致 |
+| tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
+| records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
 | status | 含义 |
 | --- | --- |
@@ -1997,7 +1997,7 @@ POST /rum/search/timeline/
 | `expired` | 已过期 |
 | `active` | 存活中（推定） |
 
-无匹配记录时返回“记录不存在”错误。
+无匹配记录时返回“记录不存在”错误。客户端通过 `Accept-Encoding` 协商 Gzip，压缩响应带有 `Content-Encoding: gzip`。
 
 - Node
 
@@ -2030,20 +2030,17 @@ POST /rum/search/timeline/
   "records": [
     {
       "origin_data": {
-        "span_id": "34e3b6ff1943346c",
         "start_time": 1788451565200000,
         "span_name": "/order/submit",
         "attributes": {
           "span_type": "view",
-          "session.id": "sess-001",
-          "view.id": "view-001",
           "view.url_template": "/order/submit",
           "view.url": "https://example.com/order/submit",
           "browser.viewport.width": 1440,
           "browser.viewport.height": 900,
-          "view.phase": "start",
           "view.loading_type": "initial_load"
-        }
+        },
+        "status": {}
       },
       "span_id": "34e3b6ff1943346c",
       "sections": [
@@ -2068,7 +2065,6 @@ POST /rum/search/timeline/
           "type": "summary_cards",
           "data": {
             "ttfb": {
-              "attributes.vital.metric": "ttfb",
               "attributes.vital.value": 101.7,
               "display.rating_config": [
                 {"rating": "good", "value": 800, "alias": "良好"},
@@ -2077,7 +2073,6 @@ POST /rum/search/timeline/
               ]
             },
             "fcp": {
-              "attributes.vital.metric": "fcp",
               "attributes.vital.value": 120,
               "display.rating_config": [
                 {"rating": "good", "value": 1800, "alias": "良好"},
@@ -2086,7 +2081,6 @@ POST /rum/search/timeline/
               ]
             },
             "lcp": {
-              "attributes.vital.metric": "lcp",
               "attributes.vital.value": 250,
               "display.rating_config": [
                 {"rating": "good", "value": 2500, "alias": "良好"},
@@ -2095,7 +2089,6 @@ POST /rum/search/timeline/
               ]
             },
             "inp": {
-              "attributes.vital.metric": "inp",
               "attributes.vital.value": 86,
               "display.rating_config": [
                 {"rating": "good", "value": 200, "alias": "良好"},
@@ -2104,7 +2097,6 @@ POST /rum/search/timeline/
               ]
             },
             "cls": {
-              "attributes.vital.metric": "cls",
               "attributes.vital.value": 0.023,
               "display.rating_config": [
                 {"rating": "good", "value": 0.1, "alias": "良好"},
@@ -2150,103 +2142,91 @@ POST /rum/search/timeline/
     },
     {
       "origin_data": {
-        "span_id": "e121536e5ae785a0",
         "span_name": "click .submit-btn",
         "start_time": 1788451565200000,
-        "end_time": 1788451565632000,
         "elapsed_time": 432000,
         "attributes": {
           "span_type": "action",
-          "session.id": "sess-001",
-          "view.id": "view-001",
-          "action.id": "action-001",
           "action.type": "click",
           "action.target.tag": "button",
           "action.target.selector": "button.submit-btn",
           "action.target.path": ["button.submit-btn", "form#checkout", "body"]
-        }
+        },
+        "status": {}
       },
       "span_id": "e121536e5ae785a0"
     },
     {
       "origin_data": {
-        "span_id": "7d2f09b6f8bc31aa",
         "span_name": "POST /api/orders",
         "start_time": 1788451565200000,
-        "end_time": 1788451565328000,
         "elapsed_time": 128000,
         "attributes": {
           "span_type": "resource",
-          "session.id": "sess-001",
-          "view.id": "view-001",
-          "action.ids": ["action-001"],
           "resource.type": "fetch",
           "url.full": "https://example.com/api/orders",
           "http.request.method": "POST",
           "resource.size": 2048,
-          "http.response.status_code": 200,
-          "outcome.type": "success"
-        }
+          "http.response.status_code": 200
+        },
+        "status": {}
       },
       "span_id": "7d2f09b6f8bc31aa"
     },
     {
       "origin_data": {
-        "span_id": "8e301ac709bd42bb",
         "span_name": "db.svg",
         "start_time": 1788451565240000,
-        "end_time": 1788451565300300,
         "elapsed_time": 60300,
         "attributes": {
           "span_type": "resource",
-          "session.id": "sess-001",
-          "view.id": "view-001",
           "resource.type": "image",
-          "http.response.status_code": 200,
-          "outcome.type": "success"
-        }
+          "http.response.status_code": 200
+        },
+        "status": {}
       },
       "span_id": "8e301ac709bd42bb"
     },
     {
       "origin_data": {
-        "span_id": "c49ddfc2ac5214d7",
         "span_name": "longTask",
         "start_time": 1788451565330000,
-        "end_time": 1788451565453500,
         "elapsed_time": 123500,
         "attributes": {
-          "span_type": "long_task",
-          "session.id": "sess-001",
-          "view.id": "view-001",
-          "action.ids": ["action-001"]
-        }
+          "span_type": "long_task"
+        },
+        "status": {}
       },
       "span_id": "c49ddfc2ac5214d7"
     },
     {
       "origin_data": {
-        "span_id": "9d199175096474e4",
         "span_name": "TypeError: Cannot read properties of undefined (reading 'name')",
         "start_time": 1788451565460000,
-        "end_time": 1788451565583500,
         "elapsed_time": 123500,
         "attributes": {
-          "span_type": "error",
-          "session.id": "sess-001",
-          "view.id": "view-001",
-          "outcome.type": "error"
-        }
+          "span_type": "error"
+        },
+        "status": {}
       },
-      "span_id": "9d199175096474e4"
+      "span_id": "9d199175096474e4",
+      "sections": [
+        {
+          "key": "key_info",
+          "type": "summary_cards",
+          "data": {"error_type": {"events.attributes.exception.type": "TypeError"}}
+        }
+      ]
     }
   ]
 }
 ```
 
-示例节选了各类记录的展示字段。实际响应还包含 `overview` 以及对应类型的其他 `sections`，结构见 2.11.2。
+时间线记录按 Span 类型返回展示字段。缺少状态值时，`origin_data.status` 为空对象。View 的 `sections` 包含有值的停留时长、加载信息、Web Vitals 和加载时序，Error 的 `sections` 提供异常类型。完整记录通过 `record_detail/` 查询，见 §2.11。
 
-旧版时间轴见 [2.12.3 展示取值](#2123-展示取值)，新版见 [2.12.4 展示取值（新版时间轴）](#2124-展示取值新版时间轴)。
+View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start_time`，单位为微秒。按 `view_id` 查询且有有效快照时间时，响应根 `start_time` 将该值换算为毫秒。
+
+时间线的展示字段见 [2.12.3 展示取值](#2123-展示取值) 和 [2.12.4 展示取值（新版时间轴）](#2124-展示取值新版时间轴)。
 
 #### 2.12.3 展示取值
 
@@ -2266,7 +2246,7 @@ POST /rum/search/timeline/
 | 视图退出 | `$.end_time` | 毫秒，仅 `$.status = ended` 时展示在最后一个 View 节点 |
 | 请求数 | `origin_data.attributes.resource.type` | 统计子树中取值为 `xhr` 或 `fetch` 的节点数 |
 | 操作数 | `origin_data.attributes.span_type` | 统计子节点中取值为 `action` 的节点数 |
-| 异常数 | `origin_data.attributes.span_type` | 统计子树中取值为 `error` 的节点数 |
+| 异常数 | `origin_data.attributes.span_type`<br />`origin_data.status.code` | 统计子树中符合错误筛选条件的节点数 |
 
 - Span 节点
 
@@ -2280,7 +2260,7 @@ POST /rum/search/timeline/
 | 静态资源分组 | `origin_data.attributes.resource.type` | 相邻同级 Resource 中取值不为 `xhr` 或 `fetch` 的节点合并为一组 |
 | 筛选：动作 | `origin_data.attributes.span_type` | 取值为 `action` |
 | 筛选：请求 | `origin_data.attributes.resource.type` | 取值为 `xhr` 或 `fetch` |
-| 筛选：错误 | `origin_data.attributes.span_type` | 取值为 `error` |
+| 筛选：错误 | `origin_data.attributes.span_type`<br />`origin_data.status.code` | `span_type = error` 或 `status.code = 2` |
 
 #### 2.12.4 展示取值（新版时间轴）
 
@@ -2294,12 +2274,14 @@ POST /rum/search/timeline/
 | 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
 | 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
 | 进入时间     | `origin_data.start_time`                                                                               | 微秒，展示为 `HH:mm:ss.SSS`                               |
-| 加载类型     | `sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
+| View 排序    | `origin_data.start_time` | 按微秒时间戳切换升降序 |
+| 加载类型     | `origin_data.attributes.view.loading_type`<br />`sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
 | 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |
 | 页面加载时序 | `sections.loading_timing.data`                                                                        | 首次加载且有时序数据时展示，见 [Span 详情 · View](#7view) |
 | 视口         | `origin_data.attributes.browser.viewport.width`<br />`origin_data.attributes.browser.viewport.height` | 宽高齐全时展示为「宽 × 高」                               |
 | Vitals 值    | `sections.web_vitals.data.<metric>["attributes.vital.value"]`                                         | CLS 无单位，其余为毫秒。缺失显示 `--`，零值显示 `0` *[1]* |
 | Vitals 评级  | `sections.web_vitals.data.<metric>["display.rating_config"]`                                          | 按该指标的阈值顺序匹配                                    |
+| Vitals 提示  | `sections.web_vitals.data.<metric>.hover`                                                            | 有值时展示指标说明                                        |
 
 - *[1] `<metric>` 按展示顺序取 `lcp`、`inp`、`cls`、`fcp`、`ttfb`。*
 
@@ -2335,7 +2317,7 @@ POST /rum/search/timeline/
 
 | 事件      | 补充信息          | 取值字段                                                                                                                             | 展示规则                                                            |
 | --------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| Resource  | 资源链接          | `origin_data.attributes.url.full`                                                                                                    | 链接目标为完整 URL                                                  |
+| Resource  | 资源链接          | `origin_data.attributes.url.full`                                                                                                    | 完整 URL                                                            |
 | Action    | 目标元素 Selector | `origin_data.attributes.action.target.selector`                                                                                      | 浮层展示完整 Selector                                               |
 | Action    | DOM 层级          | `origin_data.attributes.action.target.path`                                                                                          | 浮层按数组倒序展示，最后一项为目标元素                              |
 | Long Task | 阻塞耗时          | `origin_data.attributes.long_task.blocking_duration`                                                                                 | 毫秒                                                                |
@@ -2377,7 +2359,7 @@ POST /rum/search/timeline/
 | 动作       | `origin_data.attributes.span_type`                                                                                | 取值为 `action`                                                                               |
 | 请求       | `origin_data.attributes.resource.type`                                                                            | 取值为 `xhr` 或 `fetch`                                                                       |
 | 慢节点     | `origin_data.elapsed_time`                                                                                        | 大于 `500,000` 微秒（500 ms）                                                                 |
-| 错误       | `origin_data.attributes.span_type`<br />`origin_data.attributes.error`<br />`origin_data.status.code`             | 任一条件成立：<br />`span_type = error`<br />`error = true`<br />`status.code = 2`            |
+| 错误       | `origin_data.attributes.span_type`<br />`origin_data.status.code` | `span_type = error` 或 `status.code = 2` |
 | 第三方资源 | `origin_data.attributes.span_type`<br />`origin_data.attributes.resource.type`                                    | 当前匹配 `xhr`、`fetch` 以外的 Resource，域名归属规则待定                                     |
 
 ### 2.13 total - 检索结果总数
