@@ -177,17 +177,28 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         return self
 
     def query_detail(self, record_id: str) -> dict[str, Any]:
-        """按层级记录 ID 查询原始 Span，未找到时返回空字典。"""
-        filters: list[types.Filter] = [equal_filter(self.RECORD_ID_FIELD, [record_id])]
-        if self.MODE != RumQueryMode.SPAN.value:
-            filters.append(equal_filter("attributes.span_type", [self.MODE]))
-        records = self.raw_query.query_list(
+        """按层级记录 ID 查询原始 Span，缺失对应生命周期记录时回退任意同 ID Span。"""
+        base_filters: list[types.Filter] = [equal_filter(self.RECORD_ID_FIELD, [record_id])]
+        filters: list[types.Filter] = (
+            [*base_filters, equal_filter("attributes.span_type", [self.MODE])]
+            if self.MODE != RumQueryMode.SPAN.value
+            else base_filters
+        )
+        records: list[dict[str, Any]] = self.raw_query.query_list(
             start_time=None,
             end_time=None,
             offset=0,
             limit=1,
             filters=filters,
         )
+        if not records and self.MODE != RumQueryMode.SPAN.value:
+            records = self.raw_query.query_list(
+                start_time=None,
+                end_time=None,
+                offset=0,
+                limit=1,
+                filters=base_filters,
+            )
         return records[0] if records else {}
 
     @classmethod

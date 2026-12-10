@@ -34,6 +34,7 @@ class SessionQuery(BaseFallbackRumQuery):
         ids = [session_id]
         q = self._get_q(self.span_query.DEFAULT_TIME_FIELD).filter(**{self.group_field: ids})
         tasks: SummaryTasks = [
+            self._build_metric_task(ids, q, "start_time", "start_time", AggregatedMethod.MIN.value),
             self._build_metric_task(ids, q, "end_time", "end_time", AggregatedMethod.MAX.value),
             self._build_span_count_task(ids, q),
             self._build_js_error_count_task(ids, q),

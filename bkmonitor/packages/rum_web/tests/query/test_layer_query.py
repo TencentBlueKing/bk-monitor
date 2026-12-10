@@ -1040,3 +1040,128 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         assert items["enter_url_template"] == "/enter"
         assert items["exit_url_template"] == "/exit"
         assert (items["start_time"], items["end_time"], items["attributes.user.id"]) == (1000, 5000, "alice")
+
+
+@pytest.mark.parametrize("mode", ["session", "view"])
+def test_business_detail_falls_back_when_lifecycle_span_missing(mocker, mode):
+    mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=1788451625)
+    fallback_span: dict = {
+        "span_id": "res-1",
+        "span_name": "GET /api/demo",
+        "app_name": "test",
+        "start_time": 1788451565000000,
+        "end_time": 1788451565200000,
+        "attributes": {
+            "span_type": "resource",
+            "resource.type": "xhr",
+            "session.id": "sess-fallback",
+            "view.id": "view-fallback",
+            "view.url_template": "/demo",
+            "timing.start_time": 0,
+            "timing.fetch_start": 10,
+            "timing.dom_complete": 120,
+        },
+    }
+    related_spans: list[dict] = (
+        [
+            {
+                "span_id": "v1",
+                "start_time": 1788451565000000,
+                "end_time": 1788451566000000,
+                "attributes": {
+                    "span_type": "view",
+                    "session.id": "sess-fallback",
+                    "view.id": "v-enter",
+                    "view.url_template": "/enter",
+                    "user.id": "tester",
+                },
+            },
+            {
+                "span_id": "v2",
+                "start_time": 1788451567000000,
+                "end_time": 1788451568000000,
+                "attributes": {
+                    "span_type": "view",
+                    "session.id": "sess-fallback",
+                    "view.id": "v-exit",
+                    "view.url_template": "/exit",
+                },
+            },
+        ]
+        if mode == "session"
+        else [
+            {
+                "span_id": "vital-1",
+                "start_time": 1788451565300000,
+                "end_time": 1788451565500000,
+                "attributes": {
+                    "span_type": "vital",
+                    "view.id": "view-fallback",
+                    "vital.metric": "LCP",
+                    "vital.value": 1200,
+                },
+            }
+        ]
+    )
+    record_id: str = "sess-fallback" if mode == "session" else "view-fallback"
+    handler = RumLevelHandlerFactory.create(mode, [target()])
+    detail_queries: list[dict] = []
+
+    def execute_list(queries, start, end, offset, limit):
+        config = queries[0].query
+        where = q_to_dict(config.where)
+        if limit == 1:
+            detail_queries.append(where)
+            if "attributes.span_type__eq" in where:
+                return []
+            return [fallback_span]
+        assert where[f"attributes.{mode}.id__eq"] == [record_id]
+        return related_spans
+
+    def execute_stat(queries, start, end, field, method, group_by, interval):
+        if field == "start_time" and method == "min":
+            return [{"attributes.session.id": record_id, "_result_": 1788451564000000}]
+        if field == "end_time" and method == "max":
+            return [{"attributes.session.id": record_id, "_result_": 1788451570000000}]
+        return []
+
+    with (
+        patch.object(BaseQuery, "_query_list", side_effect=execute_list),
+        patch.object(BaseQuery, "_query_statistic_group", side_effect=execute_stat),
+    ):
+        detail = handler.record_detail(record_id)
+
+    assert detail_queries == [
+        {f"attributes.{mode}.id__eq": [record_id], "attributes.span_type__eq": [mode]},
+        {f"attributes.{mode}.id__eq": [record_id]},
+    ]
+    assert detail["origin_data"] == fallback_span
+    assert detail["overview"]["title"] == mode
+    items = {item["field_name"]: item["value"] for item in detail["overview"]["items"]}
+    if mode == "session":
+        assert items["display.span_type"] == "Session"
+        assert items["enter_url_template"] == "/enter"
+        assert items["exit_url_template"] == "/exit"
+        assert items["attributes.user.id"] == "tester"
+        assert items["start_time"] is None
+        assert items["end_time"] is None
+        key_info = next(section["data"] for section in detail["sections"] if section["key"] == "key_info")
+        assert key_info["duration"] == {"duration": 6000000, "is_active": True}
+        assert key_info["counts"]["view_count"] == 2
+    else:
+        assert items["display.span_type"] == "View"
+        assert items["start_time"] == 1788451565000000
+        assert items["end_time"] == 1788451565500000
+        web_vitals = next(section["data"] for section in detail["sections"] if section["key"] == "web_vitals")
+        assert web_vitals["lcp"]["attributes.vital.value"] == 1200
+        assert not any(section["key"] == "loading_timing" for section in detail["sections"])
+
+
+@pytest.mark.parametrize("mode", ["session", "view"])
+def test_business_detail_raises_when_no_span_exists_for_id(mode):
+    from rest_framework.exceptions import ValidationError
+
+    handler = RumLevelHandlerFactory.create(mode, [target()])
+    with patch.object(BaseQuery, "_query_list", return_value=[]):
+        with pytest.raises(ValidationError):
+            handler.record_detail("missing-id")
