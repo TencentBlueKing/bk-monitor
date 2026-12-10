@@ -159,21 +159,28 @@ def test_real_sdk_tool_roundtrip(
     """回环 HTTP 固定模型响应，实际 SDK 执行工具并完成第二轮请求。"""
     if importlib.util.find_spec("hermes_core") is None:
         pytest.skip("可选 SDK 未安装；私有运行时验收必须执行本项")
+    from hermes_core import HermesTool
     from opentelemetry.trace import SpanKind
 
-    calls, requests = [], []
-    from langchain_core.tools import StructuredTool
+    from ai_agent.services.tool_presentation import bound_tool_result_for_model
 
-    def query(metric: str) -> str:
+    calls, requests = [], []
+
+    def query(metric: str) -> dict:
         """返回当前请求允许的样例指标。"""
         calls.append(metric)
-        return json.dumps({"result": "cpu=25", "api_key": "synthetic-secret-for-redaction"})
+        return bound_tool_result_for_model({"result": "cpu=25", "api_key": "synthetic-secret-for-redaction"})
 
-    async def query_async(metric: str) -> str:
+    async def query_async(metric: str) -> dict:
         """返回当前请求允许的样例指标。"""
         return query(metric)
 
-    tool = StructuredTool.from_function(coroutine=query_async) if async_tool else StructuredTool.from_function(query)
+    tool = HermesTool(
+        name="query",
+        description="Return a synthetic metric sample",
+        parameters={"type": "object", "properties": {"metric": {"type": "string"}}, "required": ["metric"]},
+        handler=query_async if async_tool else query,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -188,6 +195,9 @@ def test_real_sdk_tool_roundtrip(
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "messages" not in payload:
+                self.send_error(404)
+                return
             requests.append(payload)
             has_result = any(row.get("role") == "tool" for row in payload["messages"])
             message = {"role": "assistant", "content": "CPU=25" if has_result else None}
@@ -243,10 +253,9 @@ def test_real_sdk_tool_roundtrip(
         }.items():
             monkeypatch.setattr(settings, name, value, raising=False)
         executor.context = [{"role": "user", "content": "查询 CPU"}]
-        executor.interface.api_client.construct_tool = Mock(return_value=tool)
+        executor.extra_tools = [tool]
+        executor.interface.api_client.construct_tool = Mock(side_effect=AssertionError("Only host tools are allowed"))
         executor.config_manager.get_config.return_value = SimpleNamespace(
-            tool_codes=[tool.name],
-            mcp_server_config={},
             role_prompt="先使用工具，再回答。",
             llm_model_name="gpt-4o-mini",
             agent_name="Synthetic Agent",
@@ -287,6 +296,7 @@ def test_real_sdk_tool_roundtrip(
             assert '"event": "error"' not in output and '"type": "RUN_ERROR"' not in output
             assert "synthetic-secret-for-redaction" not in output
         assert calls == ["cpu"]
+        executor.interface.api_client.construct_tool.assert_not_called()
         assert any(
             row.get("role") == "tool" and "cpu=25" in str(row.get("content")) for row in requests[-1]["messages"]
         )
