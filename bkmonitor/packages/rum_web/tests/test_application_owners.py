@@ -92,6 +92,7 @@ def test_create_and_read_owners_and_grant_app_and_space_permissions(iam_grant):
 
     assert grant_targets(grant) == [
         ("rum_application", "42", "test-creator"),
+        ("space", "7", "test-creator"),
         ("rum_application", "42", "test-owner"),
         ("space", "7", "test-owner"),
     ]
@@ -150,6 +151,7 @@ def test_grant_failure_does_not_block_other_owners_or_creation(iam_grant):
     grant, _ = iam_grant
     grant.side_effect = [
         None,
+        None,
         RuntimeError("test app grant failed"),
         RuntimeError("test space grant failed"),
         None,
@@ -160,6 +162,7 @@ def test_grant_failure_does_not_block_other_owners_or_creation(iam_grant):
     assert response["owners"] == ["test-creator", "test-owner", "test-other-owner"]
     assert grant_targets(grant) == [
         ("rum_application", "42", "test-creator"),
+        ("space", "7", "test-creator"),
         ("rum_application", "42", "test-owner"),
         ("space", "7", "test-owner"),
         ("rum_application", "42", "test-other-owner"),

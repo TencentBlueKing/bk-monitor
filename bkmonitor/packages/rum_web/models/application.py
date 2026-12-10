@@ -112,9 +112,7 @@ class Application(AbstractRecordModel):
         application.set_init_qps_config()
 
         recipients = cls.normalize_owners([application.create_user, *owners])
-        application.grant_owners_after_commit(
-            recipients, operator=application.create_user, skip_operator_space_grant=True
-        )
+        application.grant_owners_after_commit(recipients, operator=application.create_user)
         return Application.objects.get(application_id=application.application_id)
 
     @staticmethod
@@ -122,9 +120,7 @@ class Application(AbstractRecordModel):
         names = (str(owner).strip() for owner in (owners or []) if owner)
         return list(dict.fromkeys(name for name in names if name and name != "unknown"))
 
-    def grant_owners_after_commit(
-        self, owners: list[str], *, operator: str | None, skip_operator_space_grant: bool = False
-    ):
+    def grant_owners_after_commit(self, owners: list[str], *, operator: str | None):
         if not owners or not operator or operator == "unknown":
             return
 
@@ -132,20 +128,16 @@ class Application(AbstractRecordModel):
             resource = ResourceEnum.RUM_APPLICATION.create_instance_by_info(
                 {"application_id": self.application_id, "bk_biz_id": self.bk_biz_id, "app_name": self.app_name}
             )
+            biz_resource = ResourceEnum.BUSINESS.create_simple_instance(self.bk_biz_id)
             permission = Permission(username=operator, bk_tenant_id=self.bk_tenant_id)
-            biz_resource = None
             for owner in owners:
                 try:
                     permission.grant_creator_action(resource, creator=owner)
                 except Exception:
                     logger.exception(f"RUM app {self.application_id}: failed to grant permissions to owner {owner}")
 
-                # 创建者已通过空间入口校验；其他负责人走与 APM 相同的业务资源授权。
-                if skip_operator_space_grant and owner == operator:
-                    continue
+                # 和 APM 一致，所有新增负责人都需要所属业务的入口权限。
                 try:
-                    if biz_resource is None:
-                        biz_resource = ResourceEnum.BUSINESS.create_simple_instance(self.bk_biz_id)
                     permission.grant_creator_action(biz_resource, creator=owner)
                 except Exception:
                     logger.exception(f"RUM app {self.application_id}: failed to grant space access to owner {owner}")
