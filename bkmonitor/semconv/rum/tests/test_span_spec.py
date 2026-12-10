@@ -241,10 +241,19 @@ class TestSpanSpec:
         assert spec in SpanSpec.fields()
         assert spec.get_full_field_name() == path
 
-    def test_status_field_registration(self):
+    def test_deprecated_fields_are_not_registered(self):
         field_names = {field.get_full_field_name() for field in SpanSpec.fields()}
         assert "status.code" in field_names
-        assert "attributes.outcome.type" not in field_names
+        assert field_names.isdisjoint(
+            {
+                "attributes.error",
+                "attributes.outcome.type",
+                "attributes.resource.url",
+                "attributes.view.started_at",
+                "attributes.view.version",
+                "resource.url",
+            }
+        )
 
     # ------------------------------------------------------------------
     # 字段语义与原始 spec 一致（field_name 对齐）

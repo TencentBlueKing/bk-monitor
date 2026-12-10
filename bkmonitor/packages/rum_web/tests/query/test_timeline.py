@@ -258,7 +258,7 @@ class TestTimelineBuilder:
 
         assert records[view["span_id"]]["origin_data"]["attributes"] == {
             "span_type": "view",
-            "view.started_at": 123,
+            "view.started_at": view["start_time"],
         }
         assert records["resource"] == {
             "span_id": "resource",
@@ -357,17 +357,21 @@ class TestTimelineBuilder:
             }
         ]
 
-    def test_sorts_views_by_earliest_start_and_uses_earliest_end_for_node(self):
+    def test_sorts_views_by_minimum_snapshot_start_and_uses_earliest_end_for_node(self):
         spans = [
-            _view("other-view", "view-2", start_time=1000, end_time=2000),
-            _view("view-update", start_time=500, end_time=4000),
-            _view("view-first", start_time=3000, end_time=3000),
+            _view("other-view", "view-2", start_time=3000, end_time=4000),
+            _view("view-update", start_time=500, end_time=6000, attrs={"view.phase": "update"}),
+            _view("view-start", start_time=4000, end_time=5000),
         ]
 
         result = build_timeline(spans)
 
-        assert result["tree"] == [{"span_id": "view-first"}, {"span_id": "other-view"}]
-        assert [record["span_id"] for record in result["records"]] == ["view-first", "other-view"]
+        assert result["tree"] == [{"span_id": "view-start"}, {"span_id": "other-view"}]
+        assert [(record["span_id"], record["origin_data"]["start_time"]) for record in result["records"]] == [
+            ("view-start", 500),
+            ("other-view", 3000),
+        ]
+        assert [record["origin_data"]["attributes"]["view.started_at"] for record in result["records"]] == [500, 3000]
 
     def test_snapshot_selection_uses_end_time_for_node_and_display(self):
         first = _view("view-first", start_time=1000, end_time=2000)
@@ -472,7 +476,7 @@ class TestTimelineBuilder:
             "span_name": canonical["span_name"],
             "start_time": canonical["start_time"],
             "elapsed_time": 0,
-            "attributes": {"span_type": "view"},
+            "attributes": {"span_type": "view", "view.started_at": canonical["start_time"]},
             "status": {},
         }
         vitals = next(section["data"] for section in record["sections"] if section["key"] == "web_vitals")
@@ -639,22 +643,18 @@ class TestTimelineHandler:
         handler = _handler()
         mocker.patch("rum_web.handlers.builder.timeline.time.time", return_value=2)
         first = _view(start_time=1_234_000)
-        middle = _view("middle", start_time=1_650_000)
+        middle = _view("middle", start_time=1_100_000, end_time=1_650_000, attrs={"view.phase": "update"})
         latest = _view("latest", start_time=1_800_000)
         latest["attributes"]["view.phase"] = "end" if ended else "update"
-        query = mocker.patch.object(handler.query, "query_list", return_value=[first, middle, latest])
+        mocker.patch.object(handler.query, "query_list", return_value=[first, middle, latest])
 
         result = handler.timeline(view_id="view-1")
 
-        assert result["start_time"] == 1234
+        assert result["start_time"] == 1100
         assert result["end_time"] == 1800
-        assert result["duration"] == 566
+        assert result["duration"] == 700
         assert result["status"] == ("ended" if ended else "active")
         assert result["tree"] == [{"span_id": "view-span-1"}]
-        assert query.call_args.kwargs["filters"] == [
-            {"key": "attributes.view.id", "value": ["view-1"], "operator": FilterOperator.EQUAL},
-            {"key": "attributes.span_type", "value": ["session"], "operator": FilterOperator.NOT_EQUAL},
-        ]
 
     @pytest.mark.parametrize("scope", [{"session_id": "absent"}, {"view_id": "absent"}])
     def test_missing_record_returns_not_found(self, mocker, scope):

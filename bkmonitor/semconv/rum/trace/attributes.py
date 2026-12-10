@@ -77,7 +77,6 @@ class Attributes(FieldSpec):
     VIEW_LOADING_TIME = view_attributes.VIEW_LOADING_TIME
     VIEW_LOADING_TIME_SOURCE = view_attributes.VIEW_LOADING_TIME_SOURCE
     VIEW_PHASE = view_attributes.VIEW_PHASE
-    VIEW_STARTED_AT = view_attributes.VIEW_STARTED_AT
     VIEW_END_REASON = view_attributes.VIEW_END_REASON
 
     # ── resource ────────────────────────────────────────────────────────────────

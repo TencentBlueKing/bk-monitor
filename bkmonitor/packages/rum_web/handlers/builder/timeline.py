@@ -126,10 +126,6 @@ def _attach(members: Sequence[_Span], session_id: str | None) -> list[dict[str, 
     return children
 
 
-def _started_at(group: ViewGroup) -> int | float:
-    return view_start_time(item.flatten_data for item in group.snapshots) or 0
-
-
 _KEY_INFO_FIELDS = {
     "duration": ("duration",),
     "loading": ("attributes.view.loading_type", "attributes.view.loading_time"),
@@ -243,7 +239,6 @@ _RECORD_FILTERS = {
             "view.url",
             "browser.viewport.width",
             "browser.viewport.height",
-            "view.started_at",
             "view.loading_type",
         ),
         section_keys=("key_info", "web_vitals", "loading_timing"),
@@ -262,14 +257,24 @@ def build(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
     sessions, groups = _partition(spans)
     tree: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
-    for (session_id, _), group in sorted(groups.items(), key=lambda item: _started_at(item[1])):
-        if not group.snapshots:
-            continue
+    view_groups = [
+        (session_id, group, view_start_time(item.flatten_data for item in group.snapshots))
+        for (session_id, _), group in groups.items()
+        if group.snapshots
+    ]
+    for session_id, group, start_time in sorted(view_groups, key=lambda item: item[2] or 0):
         # 最早快照用于标识节点；展示字段由 Span builder 从最新快照回填。
         view = min(group.snapshots, key=lambda item: view_snapshot_key(item.flatten_data))
         tree.append(_node(view.origin_data["span_id"], _attach(group.members, session_id)))
         related_spans = [item.origin_data for item in (*group.snapshots, *group.vitals)]
-        records.append(_timeline_record(view, related_spans))
+        record = _timeline_record(view, related_spans)
+        if start_time is None:
+            record["origin_data"].pop("start_time", None)
+        else:
+            record["origin_data"]["start_time"] = start_time
+            # 现有时间线客户端使用该字段切换 View 排序。
+            record["origin_data"]["attributes"]["view.started_at"] = start_time
+        records.append(record)
         records.extend(_timeline_record(item) for item in group.members)
     start_time, end_time = session_time_range([item.flatten_data for item in sessions])
     return {"start_time": start_time, "end_time": end_time, "tree": tree, "records": records}

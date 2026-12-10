@@ -1988,7 +1988,7 @@ POST /rum/search/timeline/
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
 | status | String | 会话或 View 的状态，见下表 |
-| tree       | Array[Node]    | 节点树，顶层为 View 节点，按开始时间升序，按 `view_id` 查询时只有一个 View 节点，见 Node |
+| tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
 | records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
 | status | 含义 |
@@ -2225,6 +2225,8 @@ POST /rum/search/timeline/
 
 时间线记录按 Span 类型返回展示字段。缺少状态值时，`origin_data.status` 为空对象。View 的 `sections` 包含有值的停留时长、加载信息、Web Vitals 和加载时序，Error 的 `sections` 提供异常类型。完整记录通过 `record_detail/` 查询，见 §2.11。
 
+View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start_time`，单位为微秒。时间线在 `origin_data.attributes.view.started_at` 返回同一个值，供现有前端排序。按 `view_id` 查询且有有效快照时间时，响应根 `start_time` 将该值换算为毫秒。
+
 现有页面取值见 [2.12.3 展示取值](#2123-展示取值)，新版交互设计见 [2.12.4 展示取值（新版时间轴）](#2124-展示取值新版时间轴)。
 
 #### 2.12.3 展示取值
@@ -2273,7 +2275,7 @@ POST /rum/search/timeline/
 | 页面标题     | `origin_data.attributes.view.url_template`<br />`origin_data.span_name`                               | 优先取页面路径模板，缺失时取 Span 名称                    |
 | 页面链接     | `origin_data.attributes.view.url`                                                                     | 完整 URL                                                  |
 | 进入时间     | `origin_data.start_time`                                                                               | 微秒，展示为 `HH:mm:ss.SSS`                               |
-| View 排序    | `origin_data.attributes.view.started_at`                                                              | 按 View 开始时间排序                                      |
+| View 排序    | `origin_data.attributes.view.started_at` | 与 `origin_data.start_time` 相同，用于切换升降序 |
 | 加载类型     | `origin_data.attributes.view.loading_type`<br />`sections.key_info.data.loading["attributes.view.loading_type"]`                                      | 展示枚举别名                                              |
 | 加载耗时     | `sections.key_info.data.loading["attributes.view.loading_time"]`                                      | 毫秒                                                      |
 | 页面加载时序 | `sections.loading_timing.data`                                                                        | 首次加载且有时序数据时展示，见 [Span 详情 · View](#7view) |
