@@ -26,10 +26,13 @@
 
 <template>
   <bk-dialog
+    :cancel-btn="$t('取消')"
     :close-icon="false"
-    :loading="confirmLoading"
+    :confirm-btn="$t('确定')"
+    :confirm-loading="confirmLoading"
     :mask-close="false"
     :position="{ top: '120' }"
+    :show-footer="true"
     :title="dialogTitle"
     :value="visible"
     :width="800"
