@@ -1705,6 +1705,19 @@ MCP_LOG_IAM_PROFILE: dict = {}
 MCP_MAX_TIME_SPAN_SECONDS = 86400  # MCP 查询跨度限制
 # MCP Resource 专用 JSON 响应大小上限，单位为字节。
 MCP_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+# MCP 入口限频配置（默认关闭且规则为空，按需在全局配置中动态开启与配置）。
+MCP_RATE_LIMIT_CONFIG: dict = {
+    "enabled": False,
+    "dry_run": False,
+    "window_seconds": 60,
+    "default_tool_limit": 0,
+    "user_limit": 0,
+    "tool_limits": {},
+    "user_overrides": {},
+    "blocked_users": [],
+    "whitelist_users": [],
+    "exempt_tools": [],
+}
 # APM Profiling 数据密度高(秒级采样, 单服务每分钟可达数 MB), 单独收紧 MCP 查询跨度上限
 # 避免: 数据量爆炸 / LLM 上下文超限 / 下游 doris 查询超时
 APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS = 30 * 60
