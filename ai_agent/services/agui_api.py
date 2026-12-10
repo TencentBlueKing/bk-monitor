@@ -6,6 +6,7 @@ from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
+from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
 
 
@@ -73,7 +74,7 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     )
 
 
-def prepare_history(interface, session_code, username, message_id=None):
+def prepare_history(interface, session_code, username, message_id=None, *, bk_biz_id=None):
     if not username:
         raise ValueError("缺少登录用户身份")
     try:
@@ -89,4 +90,9 @@ def prepare_history(interface, session_code, username, message_id=None):
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
+    _, ref = split_followup_input((user or {}).get("content"))
+    if ref:
+        history.followup_context = resolve_followup(
+            ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id
+        )
     return history, ChatRun(session_code, username)

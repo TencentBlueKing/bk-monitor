@@ -9,6 +9,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.cache import cache
 
+from ai_agent.services.agent_trace import trace_footer
 from ai_agent.services.generative_ui import GenerativeFenceStreamFilter, generative_ui_enabled
 from ai_agent.services.tool_presentation import (
     format_public_tool_arguments,
@@ -228,13 +229,13 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 logger.error("AG-UI history cleanup failed, error_type=%s", type(error).__name__)
             finally:
                 run.close()
-    if (
-        not interrupted
-        and not history.failed
-        and generative_ui_collector is not None
-        and generative_ui_collector.has_publications()
-    ):
-        card_fences = list(generative_ui_collector.fences)
+    blocks = []
+    if not interrupted and not history.failed:
+        if generative_ui_collector is not None:
+            blocks.extend(generative_ui_collector.fences)
+        if footer := trace_footer(getattr(history, "agent_trace_id", None)):
+            blocks.append(footer)
+    if blocks:
         chunk_delay = _card_chunk_delay()
         if not text_started:
             text_started = True
@@ -244,10 +245,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             first_prefix = (
                 f"\n{fence_filter.closing_fence}\n\n" if (fence_filter and fence_filter.closing_fence) else "\n\n"
             )
-        for idx, card_fence in enumerate(card_fences):
+        for idx, block in enumerate(blocks):
             prefix = first_prefix if idx == 0 else "\n\n"
-            yield encode_event({"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": prefix + card_fence})
-            if chunk_delay > 0 and idx < len(card_fences) - 1:
+            yield encode_event({"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": prefix + block})
+            if chunk_delay > 0 and idx < len(blocks) - 1:
                 time.sleep(chunk_delay)
     if text_started:
         yield encode_event({"type": "TEXT_MESSAGE_END", "messageId": message_id})

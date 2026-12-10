@@ -69,6 +69,8 @@ TOOL_DISPLAY_NAMES = {
     "lookup_metadata": "查询业务元数据",
     "lookup_permissions": "核验用户权限",
     "execute_tool": "执行监控查询",
+    "lookup_component": "检索可用展示组件",
+    "publish_component": "发布组件",
     "publish_alert_diagnosis": "展示告警分析卡片",
     "publish_alert_conclusion_card": "发布告警结论卡片",
     "publish_metric_series_card": "发布指标趋势卡片",
@@ -78,6 +80,7 @@ TOOL_DISPLAY_NAMES = {
 }
 
 _PUBLIC_ARG_WHITELIST = {
+    "publish_component": ("component", "version", "result_ref"),
     "publish_alert_diagnosis": ("alert_id", "components"),
     "publish_alert_conclusion_card": ("alert_id", "title", "evidence_refs"),
     "publish_metric_series_card": ("result_ref", "series_keys", "title", "unit", "window_label"),
@@ -339,6 +342,12 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
         return ""
 
     paragraphs = []
+    if {"lookup_component", "publish_component"}.issubset(names):
+        paragraphs.append(
+            "自由查询需要结构化展示时，先按意图调用 lookup_component，必要时读取所选组件的属性契约。"
+            "选定组件后使用 publish_component，传入目录版本及本轮授权查询的 result_ref；"
+            "缺少可用数据时用文字说明，不能自行填造证据。"
+        )
     if "publish_alert_diagnosis" in names:
         paragraphs.append(
             "用户问某条告警的原因、影响或关联线索时，优先调用 `publish_alert_diagnosis` 读取已有诊断并展示。"
@@ -361,7 +370,7 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
         obs_lines.append("日志样本与趋势用 `publish_log_records_card`")
     if "publish_event_records_card" in names:
         obs_lines.append("事件时间线用 `publish_event_records_card`")
-    if obs_lines:
+    if obs_lines and "publish_component" not in names:
         paragraphs.append(
             "自由查询先调用监控查询工具取数，再按需发布卡片："
             + "、".join(obs_lines)
@@ -498,6 +507,13 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             )
 
         staged_refs = []
+        alert_summary = result.get("alert_summary") or {}
+        window = {
+            key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
+        }
+        followup_context = {"alert_window": window} if window else {}
+        if result.get("source_type", "incident_analysis") == "incident_analysis":
+            followup_context["requires_incident_view"] = True
         try:
             for card in result["cards"]:
                 ref = collector.publish(
@@ -506,6 +522,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     block_id=f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
                     title=card.get("title") or "",
                     source_alert_id=resolved_alert_id,
+                    query_context=followup_context,
                 )
                 staged_refs.append(ref)
         except PublicationStorageError as error:
