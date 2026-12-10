@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+import json
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 
@@ -23,6 +24,38 @@ from constants.incident import (
 )
 from core.drf_resource import api
 from core.errors.incident import IncidentEntityNotFoundError
+
+
+def _module_display_name(entity):
+    """Resolve the label from this snapshot only, never from current CMDB."""
+    dimensions = entity.get("dimensions")
+    if isinstance(dimensions, str):
+        try:
+            dimensions = json.loads(dimensions)
+        except ValueError:
+            dimensions = None
+    sources = [s for s in (entity.get("properties"), entity, entity.get("tags"), dimensions) if isinstance(s, dict)]
+    missing = {"unknown", "none", "null", "nan", "undefined"}
+
+    def valid_name(value):
+        return (
+            isinstance(value, str)
+            and value.strip()
+            and not any(part.strip().lower() in missing for part in value.split(":"))
+        )
+
+    for key in ("bk_module_name", "module_name"):
+        for source in sources:
+            if valid_name(value := source.get(key)):
+                return value.strip()
+    for key in ("entity_name", "name", "display_name"):
+        if valid_name(value := entity.get(key)):
+            return value.strip()
+    for source in sources:
+        value = source.get("bk_module_id")
+        if type(value) in (str, int) and (text := str(value).strip()).isascii() and text.isdecimal():
+            return text
+    return entity.get("entity_name", "")
 
 
 @dataclass
@@ -284,6 +317,11 @@ class IncidentSnapshot:
         for entity_info in self.incident_snapshot_content.get("incident_propagation_graph", {}).get("entities", []):
             # Model aggregation must not mutate the frozen snapshot reused by resource expansion.
             entity_info = copy.deepcopy(entity_info)
+            if entity_info.get("entity_type") == "BkModule":
+                entity_info["entity_name"] = _module_display_name(entity_info)
+                # The renderer's dataclass accepts the label, not optional top-level source columns.
+                for key in ("bk_module_name", "module_name", "bk_module_id", "name", "display_name"):
+                    entity_info.pop(key, None)
             entity_info["rank"] = self.incident_graph_ranks[entity_info.pop("rank_name")]
             entity_info["component_type"] = IncidentGraphComponentType(
                 entity_info.pop("component_type", IncidentGraphComponentType.PRIMARY.value)

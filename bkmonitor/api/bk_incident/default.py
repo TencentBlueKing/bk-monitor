@@ -576,6 +576,7 @@ class UpdateIncidentDetailResource(IncidentBaseResource):
         feedback = serializers.DictField(label="故障反馈内容", required=False)
         end_time = serializers.IntegerField(label="故障结束时间", required=False, allow_null=True)
         bkmonitor_received_time = serializers.IntegerField(label="监控接收故障事件时间", required=False)
+        monitor_document_id = serializers.RegexField(r"^[1-9][0-9]{10,29}$", required=False)
 
     def perform_request(self, validated_request_data):
         return APIResource.perform_request(self, validated_request_data)

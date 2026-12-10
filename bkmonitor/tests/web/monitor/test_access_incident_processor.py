@@ -73,6 +73,20 @@ class _AttrDictLike:
 
 
 class TestAccessIncidentProcessor(SimpleTestCase):
+    def test_receipt_reconciliation_runs_after_the_owning_handler(self):
+        notice = {"sync_type": "create"}
+        effects = []
+        with (
+            patch.object(self.processor, "create_incident", side_effect=lambda _: effects.append("lifecycle")),
+            patch(
+                "bkmonitor.aiops.incident.document_receipt.reconcile_after_notice",
+                side_effect=lambda _: effects.append("reconcile"),
+            ),
+        ):
+            self.processor.handle_sync_info(notice)
+            self.processor.handle_sync_info({"sync_type": "unsupported"})
+        self.assertEqual(effects, ["lifecycle", "reconcile"])
+
     def setUp(self):
         self.processor = object.__new__(AccessIncidentProcess)
         self.processor.actions = []

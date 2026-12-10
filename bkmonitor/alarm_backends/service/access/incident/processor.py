@@ -260,6 +260,12 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             self.create_incident(sync_info)
         elif sync_info["sync_type"] == IncidentSyncType.UPDATE.value:
             self.update_incident(sync_info)
+        else:
+            return
+
+        from bkmonitor.aiops.incident.document_receipt import reconcile_after_notice
+
+        reconcile_after_notice(sync_info)
 
     def merge_info_to_incident(self, merge_info: dict):
         """处理merge_info中的内容，生成merge_info中的origin_incident_doc_id和target_incident_doc_id"""
@@ -543,6 +549,10 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
         # 更新故障归档记录
         try:
             incident_info = sync_info["incident_info"]
+            if self.is_bkfara_notice(sync_info):
+                # Missing main documents fall back to create with the original
+                # notice. Popping its switch or recipient config enables legacy defaults.
+                incident_info = incident_info.copy()
             should_send_notice = incident_info.pop("send_notice", None)
             notice_config = incident_info.pop("notice_config", None)
             process_info = self.extract_bkfara_process_info(sync_info, incident_info)
@@ -612,7 +622,26 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
 
             # 兜底创建文档
             logger.warn(f"[UPDATE]Access incident error: {e}, CREATE IT", exc_info=True)
-            self.create_incident(sync_info)
+            create_info = sync_info
+            if (
+                self.is_bkfara_notice(sync_info)
+                and status_update.get("from")
+                and status_update.get("to") == incident_info["status"]
+            ):
+                # The update path below derives end_time from the transition; the
+                # BKFara update notice need not carry it when used to create instead.
+                restored = sync_info["incident_info"].copy()
+                if status_update["to"] in (
+                    IncidentStatus.RECOVERING.value,
+                    IncidentStatus.RECOVERED.value,
+                    IncidentStatus.MERGED.value,
+                ):
+                    if restored.get("end_time") is None:
+                        restored["end_time"] = incident_info.get("update_time")
+                elif status_update["to"] == IncidentStatus.ABNORMAL.value:
+                    restored["end_time"] = None
+                create_info = {**sync_info, "incident_info": restored}
+            self.create_incident(create_info)
 
             if is_merge_scenario:
                 # merge 场景：记录 merge 流转

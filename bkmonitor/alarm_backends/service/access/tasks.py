@@ -155,3 +155,21 @@ def run_access_incident_handler(incident_broker_url: str, queue_name: str):
     """
     processor = AccessIncidentProcess(broker_url=incident_broker_url, queue_name=queue_name)
     processor.process()
+
+
+@app.task(bind=True, ignore_result=True, queue="celery_service_access_event", max_retries=5)
+def retry_incident_document_receipt(self, tenant, biz, incident):
+    from bkmonitor.aiops.incident.document_receipt import send_confirmed_receipt
+
+    try:
+        send_confirmed_receipt(tenant, biz, incident)
+    except Exception as exc:
+        logger.warning(
+            "Retrying incident document receipt: tenant=%s biz=%s incident=%s attempt=%s error=%s",
+            tenant,
+            biz,
+            incident,
+            self.request.retries + 1,
+            type(exc).__name__,
+        )
+        raise self.retry(exc=exc, countdown=15 * 2**self.request.retries)
