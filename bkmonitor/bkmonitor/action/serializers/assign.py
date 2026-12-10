@@ -445,19 +445,36 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
         """
         with transaction.atomic(using=router.db_for_write(AlertAssignGroup)):
             group_id = validated_data.get("assign_group_id")
+            rules = validated_data["rules"]
+            requested_rule_ids = {rule["id"] for rule in rules if rule.get("id")}
             if group_id:
                 group = AlertAssignGroup.objects.select_for_update().get(
                     id=group_id, bk_biz_id=validated_data["bk_biz_id"]
                 )
+                if requested_rule_ids:
+                    matched_rule_ids = set(
+                        AlertAssignRule.objects.filter(
+                            assign_group_id=group.id, bk_biz_id=group.bk_biz_id, id__in=requested_rule_ids
+                        )
+                        .select_for_update()
+                        .values_list("id", flat=True)
+                    )
+                    missing_rule_ids = sorted(requested_rule_ids - matched_rule_ids)
+                    if missing_rule_ids:
+                        raise ValidationError(
+                            detail=f"Assign rule(s) {missing_rule_ids} do not exist in target assign group({group.id})"
+                        )
                 group.name = validated_data["name"]
                 group.priority = validated_data["priority"]
                 group.hash = ""
                 group.snippet = ""
                 group.save()
             else:
+                if requested_rule_ids:
+                    raise ValidationError(detail="Assign rule id is not allowed when creating a new assign group")
                 group = AlertAssignGroup.objects.create(
                     name=validated_data["name"],
                     priority=validated_data["priority"],
                     bk_biz_id=validated_data["bk_biz_id"],
                 )
-            return BatchSaveAssignRulesSlz.save_rules(group, validated_data["rules"])
+            return BatchSaveAssignRulesSlz.save_rules(group, rules)

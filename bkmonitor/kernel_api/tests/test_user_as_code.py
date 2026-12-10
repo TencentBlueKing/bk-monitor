@@ -1698,3 +1698,425 @@ def test_p2_unicode_digit_bk_biz_id_returns_field_validation_error(authenticated
         )
     assert "bk_biz_id" in import_exc.value.detail
     import_perform.assert_not_called()
+
+
+def test_p1_full_import_grafana_and_shape_failure_preserves_all_existing_resources(authenticated, mocker):
+    """全量导入遇到 Grafana 非法形状、前置/写入失败或非对象配置时，原有策略/分派/通知组/套餐必须完整保留。"""
+    strategies_store = [SimpleNamespace(id=101, bk_biz_id=2, app="as_code", path="old_rule.yaml", hash="h1")]
+    groups_store = [SimpleNamespace(id=201, bk_biz_id=2, app="as_code", path="old_group.yaml", hash="h2")]
+    rules_store = [SimpleNamespace(id=301, bk_biz_id=2, assign_group_id=201)]
+    notices_store = [SimpleNamespace(id=401, bk_biz_id=2, app="as_code", path="old_notice.yaml", name="ops", hash="h3")]
+    actions_store = [
+        SimpleNamespace(
+            id=501, bk_biz_id=2, app="as_code", path="old_action.yaml", name="act", plugin_id="1", hash="h4"
+        )
+    ]
+
+    class StoreQS:
+        def __init__(self, backing, items=None):
+            self._backing = backing
+            self._items = list(backing if items is None else items)
+
+        def filter(self, **kwargs):
+            items = list(self._items)
+            for key, val in kwargs.items():
+                if key.endswith("__in"):
+                    field = key[:-4]
+                    allowed = set(val)
+                    items = [item for item in items if getattr(item, field, None) in allowed]
+                else:
+                    items = [item for item in items if getattr(item, key, None) == val]
+            return StoreQS(self._backing, items)
+
+        def exclude(self, **kwargs):
+            items = list(self._items)
+            for key, val in kwargs.items():
+                if key.endswith("__in"):
+                    field = key[:-4]
+                    excluded = set(val)
+                    items = [item for item in items if getattr(item, field, None) not in excluded]
+                else:
+                    items = [item for item in items if getattr(item, key, None) != val]
+            return StoreQS(self._backing, items)
+
+        def only(self, *args):
+            return self
+
+        def values_list(self, field, flat=False):
+            return [getattr(item, field) for item in self._items]
+
+        def delete(self):
+            for item in list(self._items):
+                if item in self._backing:
+                    self._backing.remove(item)
+            return (len(self._items), {})
+
+        def update(self, **kwargs):
+            for item in self._items:
+                for key, val in kwargs.items():
+                    setattr(item, key, val)
+            return len(self._items)
+
+        def __iter__(self):
+            return iter(self._items)
+
+    delete_strategies_spy = mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
+    mocker.patch.object(as_code_parse.StrategyModel, "objects", StoreQS(strategies_store))
+    mocker.patch.object(as_code_parse.AlertAssignGroup, "objects", StoreQS(groups_store))
+    mocker.patch.object(as_code_parse.AlertAssignRule, "objects", StoreQS(rules_store))
+    mocker.patch.object(as_code_parse.UserGroup, "objects", StoreQS(notices_store))
+    mocker.patch.object(as_code_parse.ActionConfig, "objects", StoreQS(actions_store))
+    mocker.patch.object(as_code_parse.DutyRule, "objects", StoreQS([]))
+    mocker.patch.object(
+        as_code_parse.ActionPlugin,
+        "objects",
+        SimpleNamespace(all=lambda: [], get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist)),
+    )
+    mocker.patch.object(as_code_parse, "get_user_group_strategies", return_value={})
+    mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_strategy_dict", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(
+        as_code_parse.api.grafana, "search_folder_or_dashboard", return_value={"result": True, "data": []}
+    )
+    mocker.patch.object(as_code_parse.api.grafana, "get_all_data_source", return_value={"result": True, "data": []})
+    mocker.patch.object(
+        as_code_parse.api.grafana,
+        "import_dashboard",
+        return_value={"result": False, "message": "grafana 500"},
+    )
+
+    def assert_all_preserved():
+        delete_strategies_spy.assert_not_called()
+        assert [s.id for s in strategies_store] == [101]
+        assert [g.id for g in groups_store] == [201]
+        assert [r.id for r in rules_store] == [301]
+        assert [(n.id, n.app, n.path) for n in notices_store] == [(401, "as_code", "old_notice.yaml")]
+        assert [(a.id, a.app, a.path) for a in actions_store] == [(501, "as_code", "old_action.yaml")]
+
+    # 1. Grafana datasources.yaml 顶层为列表（全量同步失败，不得触发前置清理）
+    res1 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={"grafana/datasources.yaml": "- uid-1\n"},
+        incremental=False,
+    )
+    assert res1["result"] is False
+    assert "grafana/datasources.yaml" in res1["errors"]
+    assert_all_preserved()
+
+    # 2. Grafana datasources.yaml 引用不存在数据源（预检阶段失败，不得触发清理）
+    res2 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "grafana/datasources.yaml": "DS_PROM: missing-uid\n",
+            "grafana/ok.json": json.dumps({"title": "OK"}),
+        },
+        incremental=False,
+    )
+    assert res2["result"] is False
+    assert "grafana/datasources.yaml" in res2["errors"]
+    assert_all_preserved()
+
+    # 3. Grafana 运行期写入失败（在全量删除前返回错误，原有资源完整保留）
+    res3 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={"grafana/ok.json": json.dumps({"title": "OK"})},
+        incremental=False,
+    )
+    assert res3["result"] is False
+    assert res3["errors"] == {"grafana/ok.json": "grafana 500"}
+    assert_all_preserved()
+
+    # 4. 非 Grafana 配置顶层非对象（在任何写入与全量清理前直接拦截）
+    res4 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={"rule/bad.yaml": "- item-1\n"},
+        incremental=False,
+    )
+    assert res4["result"] is False
+    assert "rule/bad.yaml" in res4["errors"]
+    assert_all_preserved()
+
+
+def test_p1_assign_save_transaction_preserves_group_and_rules_on_stale_rule_id(mocker):
+    """失效或并发消失的子规则 ID 在事务语义下必须保持分派组与原有子规则完整原状。"""
+    import copy
+    from contextlib import contextmanager
+
+    from django.db import router
+
+    # 确认分派组与子规则共享同一写库路由，transaction.atomic 覆盖整组与子规则写入
+    assert router.db_for_write(AlertAssignGroup) == router.db_for_write(AlertAssignRule)
+
+    group_row = SimpleNamespace(id=50, bk_biz_id=2, name="orig-group", priority=10, hash="h1", snippet="s1")
+    group_save_calls = []
+
+    def make_group_save(row):
+        def _save():
+            group_save_calls.append((row.name, row.priority, row.hash))
+
+        return _save
+
+    group_row.save = make_group_save(group_row)
+    rule_row = SimpleNamespace(
+        id=501,
+        bk_biz_id=2,
+        assign_group_id=50,
+        user_groups=[1],
+        conditions=[],
+        actions=[],
+        is_enabled=True,
+        alert_severity=0,
+        additional_tags=[],
+    )
+    state = {"groups": [group_row], "rules": [rule_row], "rollbacks": 0}
+
+    @contextmanager
+    def atomic_with_rollback(using=None):
+        groups_snap = copy.deepcopy(
+            [(g.id, g.bk_biz_id, g.name, g.priority, g.hash, g.snippet) for g in state["groups"]]
+        )
+        rules_snap = copy.deepcopy(
+            [(r.id, r.bk_biz_id, r.assign_group_id, r.is_enabled, list(r.user_groups)) for r in state["rules"]]
+        )
+        try:
+            yield
+        except Exception:
+            state["rollbacks"] += 1
+            restored_groups = []
+            for gid, biz, name, prio, h, snip in groups_snap:
+                g = SimpleNamespace(id=gid, bk_biz_id=biz, name=name, priority=prio, hash=h, snippet=snip)
+                g.save = make_group_save(g)
+                restored_groups.append(g)
+            state["groups"][:] = restored_groups
+            state["rules"][:] = [
+                SimpleNamespace(
+                    id=rid,
+                    bk_biz_id=biz,
+                    assign_group_id=gid,
+                    user_groups=ugs,
+                    conditions=[],
+                    actions=[],
+                    is_enabled=enabled,
+                    alert_severity=0,
+                    additional_tags=[],
+                )
+                for rid, biz, gid, enabled, ugs in rules_snap
+            ]
+            raise
+
+    force_zero_update = {"enabled": False}
+
+    class TxQS:
+        def __init__(self, key, items=None):
+            self._key = key
+            self._items = items
+
+        def _current(self):
+            return state[self._key] if self._items is None else self._items
+
+        def filter(self, **kwargs):
+            items = list(self._current())
+            for key, val in kwargs.items():
+                if key.endswith("__in"):
+                    field = key[:-4]
+                    allowed = set(val)
+                    items = [item for item in items if getattr(item, field, None) in allowed]
+                else:
+                    items = [item for item in items if getattr(item, key, None) == val]
+            return TxQS(self._key, items)
+
+        def exclude(self, **kwargs):
+            items = list(self._current())
+            for key, val in kwargs.items():
+                if key.endswith("__in"):
+                    field = key[:-4]
+                    excluded = set(val)
+                    items = [item for item in items if getattr(item, field, None) not in excluded]
+                else:
+                    items = [item for item in items if getattr(item, key, None) != val]
+            return TxQS(self._key, items)
+
+        def select_for_update(self):
+            return self
+
+        def get(self, **kwargs):
+            matched = self.filter(**kwargs)._current()
+            if not matched:
+                raise AlertAssignGroup.DoesNotExist()
+            return matched[0]
+
+        def create(self, **kwargs):
+            obj = SimpleNamespace(id=999, hash="", snippet="", **kwargs)
+            obj.save = make_group_save(obj)
+            state[self._key].append(obj)
+            return obj
+
+        def values_list(self, *fields, flat=False):
+            if flat:
+                return [getattr(item, fields[0]) for item in self._current()]
+            return [tuple(getattr(item, field) for field in fields) for item in self._current()]
+
+        def update(self, **kwargs):
+            if self._key == "rules" and force_zero_update["enabled"]:
+                return 0
+            for item in self._current():
+                for key, val in kwargs.items():
+                    setattr(item, key, val)
+            return len(self._current())
+
+        def delete(self):
+            for item in list(self._current()):
+                if item in state[self._key]:
+                    state[self._key].remove(item)
+            return (len(self._current()), {})
+
+        def bulk_create(self, objs):
+            state[self._key].extend(objs)
+            return objs
+
+    mocker.patch("bkmonitor.action.serializers.assign.transaction.atomic", side_effect=atomic_with_rollback)
+    mocker.patch.object(AlertAssignGroup, "objects", TxQS("groups"))
+    mocker.patch.object(AlertAssignRule, "objects", TxQS("rules"))
+
+    # 1. 失效子规则 ID 在更新 group 前即被拦截，group.save 未调用且事务回滚，整组与子规则保持原状
+    with pytest.raises(ValidationError):
+        BatchSaveAssignRulesSlz.save(
+            {
+                "bk_biz_id": 2,
+                "assign_group_id": 50,
+                "name": "renamed-group",
+                "priority": 1,
+                "rules": [{"id": 999, "user_groups": [1], "conditions": [], "actions": [], "is_enabled": True}],
+            }
+        )
+    assert group_save_calls == []
+    assert state["rollbacks"] == 1
+    assert [(g.id, g.name, g.priority, g.hash) for g in state["groups"]] == [(50, "orig-group", 10, "h1")]
+    assert [(r.id, r.is_enabled) for r in state["rules"]] == [(501, True)]
+
+    # 2. 新建分派组时携带显式子规则 ID 在 create 前被拒绝，不产生残余组
+    with pytest.raises(ValidationError):
+        BatchSaveAssignRulesSlz.save(
+            {
+                "bk_biz_id": 2,
+                "name": "new-group",
+                "priority": 2,
+                "rules": [{"id": 501, "user_groups": [1], "conditions": [], "actions": [], "is_enabled": True}],
+            }
+        )
+    assert [g.id for g in state["groups"]] == [50]
+    assert [r.id for r in state["rules"]] == [501]
+
+    # 3. 模拟并发消失导致 rule update 返回 0：ValidationError 冒泡触发 transaction.atomic 回滚，恢复整组与规则原状
+    force_zero_update["enabled"] = True
+    with pytest.raises(ValidationError):
+        BatchSaveAssignRulesSlz.save(
+            {
+                "bk_biz_id": 2,
+                "assign_group_id": 50,
+                "name": "renamed-group",
+                "priority": 1,
+                "rules": [{"id": 501, "user_groups": [2], "conditions": [], "actions": [], "is_enabled": False}],
+            }
+        )
+    assert len(group_save_calls) == 1
+    assert state["rollbacks"] == 3
+    assert [(g.id, g.name, g.priority, g.hash) for g in state["groups"]] == [(50, "orig-group", 10, "h1")]
+    assert [(r.id, r.is_enabled, r.user_groups) for r in state["rules"]] == [(501, True, [1])]
+
+
+@pytest.mark.parametrize(
+    "configs,provider_behavior,expected_decision",
+    [
+        ({"grafana/d.json": "{}"}, "provider_unavailable", "failed"),
+        ({"grafana/d.json": "{}"}, "deny", "denied"),
+        ({"rule/a.yaml": "name: a"}, "provider_unavailable", "failed"),
+        ({"rule/a.yaml": "name: a"}, "deny", "denied"),
+    ],
+)
+def test_p2_real_permission_provider_error_on_new_dashboard_and_biz_action_audits_correctly(
+    mocker, settings, caplog, configs, provider_behavior, expected_decision
+):
+    """不 mock Permission，直接从真实 Provider 层注入 ProviderUnavailable 与正常拒绝，验证 NEW_DASHBOARD 及业务动作审计准确分类。"""
+    from bkmonitor.iam import permission as iam_permission_mod
+    from iam_engine.core.config import AuthMode
+    from iam_engine.core.types import AuthResult
+
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    settings.SKIP_IAM_PERMISSION_CHECK = False
+    request = SimpleNamespace(
+        user=SimpleNamespace(username="alice", tenant_id="tenant-a", is_authenticated=True),
+        jwt=SimpleNamespace(
+            is_valid=True,
+            app={"app_code": "", "verified": False},
+            user={"username": "alice", "verified": True},
+        ),
+        META={"HTTP_X_BK_TENANT_ID": "tenant-a", "HTTP_X_BKAPI_REQUEST_ID": "gw-req-real-iam"},
+        skip_check=False,
+    )
+    mocker.patch.object(user_as_code, "get_request", return_value=request)
+    mocker.patch("bkmonitor.utils.request.get_request", return_value=request)
+    mocker.patch("monitor_web.grafana.permissions.get_request_tenant_id", return_value="tenant-a")
+    mocker.patch.object(user_as_code, "is_biz_in_tenant", return_value=True)
+    mocker.patch.object(
+        user_as_code,
+        "bk_biz_id_to_space_uid",
+        side_effect=lambda biz_id: f"bkcc__{biz_id}" if biz_id else "",
+    )
+    mocker.patch(
+        "bkmonitor.utils.serializers.space_uid_to_bk_biz_id",
+        side_effect=lambda uid: int(uid.split("__", 1)[1]) if uid.startswith("bkcc__") else 0,
+    )
+    mocker.patch.object(iam_permission_mod, "bk_biz_id_to_space_uid", side_effect=lambda biz_id: f"bkcc__{biz_id}")
+    mocker.patch.object(iam_permission_mod, "is_bk_saas_space", return_value=False)
+
+    class FakeAuthProvider:
+        name = "v4"
+
+        def is_allowed(self, req):
+            if provider_behavior == "provider_unavailable":
+                raise ProviderUnavailable("iam backend timeout")
+            return AuthResult.deny(self.name)
+
+        def get_apply_data(self, action_ids, resources):
+            return {}, ""
+
+    mocker.patch.object(
+        iam_permission_mod,
+        "get_mode_provider",
+        return_value=SimpleNamespace(get_mode=lambda resources=(): AuthMode.V4),
+    )
+    mocker.patch.object(iam_permission_mod, "build_provider", return_value=FakeAuthProvider())
+    perform_spy = mocker.patch.object(ImportConfigResource, "perform_request")
+
+    with caplog.at_level(logging.INFO, logger=user_as_code.__name__):
+        with pytest.raises(PermissionDeniedError) as exc_info:
+            user_as_code.UserImportConfigResource().request(
+                bk_biz_id=2,
+                configs=configs,
+                incremental=True,
+            )
+
+    perform_spy.assert_not_called()
+    if provider_behavior == "provider_unavailable":
+        assert isinstance(exc_info.value.__cause__, ProviderUnavailable)
+    else:
+        assert exc_info.value.__cause__ is None
+
+    audits = [
+        json.loads(record.getMessage().split("USER_ASCODE_AUDIT: ", 1)[1])
+        for record in caplog.records
+        if "USER_ASCODE_AUDIT: " in record.getMessage()
+    ]
+    assert len(audits) == 1
+    assert audits[0]["action"] == "import_config"
+    assert audits[0]["decision"] == expected_decision
+    assert audits[0]["error_type"] == "PermissionDeniedError"

@@ -27,8 +27,8 @@ from bkmonitor.iam.action import ActionMeta
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.tenant import is_biz_in_tenant
 from core.errors.iam import PermissionDeniedError
+from iam_engine.exceptions import ConfigError, ProviderError
 from iam_engine.exceptions import PermissionDenied as IAMFrameworkPermissionDenied
-from iam_engine.exceptions import ProviderError
 from monitor_web.as_code.resources import ExportConfigResource, ImportConfigResource
 from monitor_web.grafana.permissions import DashboardPermission
 from monitor_web.grafana.utils import get_org_id
@@ -49,12 +49,12 @@ SUPPORTED_IMPORT_PREFIXES = (
 
 
 def _has_dependency_error_in_chain(exc: BaseException | None) -> bool:
-    """检查异常链（__cause__ / __context__）中是否包含 IAM 后端依赖故障。"""
+    """检查异常链（__cause__ / __context__）中是否包含 IAM 后端依赖或配置故障。"""
     visited: set[int] = set()
     current = exc
     while current is not None and id(current) not in visited:
         visited.add(id(current))
-        if isinstance(current, ProviderError | AuthAPIError):
+        if isinstance(current, ProviderError | ConfigError | AuthAPIError):
             return True
         current = current.__cause__ or current.__context__
     return False
@@ -256,7 +256,7 @@ def _check_dashboard_manage_permission(user: Any, bk_biz_id: int) -> None:
 
     permission = Permission(user.username, bk_tenant_id=user.tenant_id)
     permission.skip_check = False
-    can_create = permission.is_allowed_by_biz(bk_biz_id, ActionEnum.NEW_DASHBOARD.id, raise_exception=False)
+    can_create = permission.is_allowed_by_biz(bk_biz_id, ActionEnum.NEW_DASHBOARD.id, raise_exception=True)
     if can_create:
         org_id = get_org_id(bk_biz_id)
         probe_id = f"{org_id or 0}|"

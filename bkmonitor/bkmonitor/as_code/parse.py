@@ -351,17 +351,72 @@ def convert_rules(
     return records
 
 
-def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict[str, str]:
-    """
-    同步Grafana仪表盘配置，返回按完整文件路径聚合的导入错误。
-    """
+def _validate_grafana_dashboards_shape(
+    dashboards: dict[str, dict],
+) -> tuple[dict[str, str], dict[str, dict], dict[str, str]]:
+    """纯本地校验 Grafana datasources.yaml 与各仪表盘 JSON 顶层及 __inputs 形状，不触发外部调用。"""
     errors: dict[str, str] = {}
+    dashboard_map = dict(dashboards)
+    datasource_mapping = dashboard_map.pop("datasources.yaml", {})
+    if datasource_mapping is None:
+        datasource_mapping = {}
+    if not isinstance(datasource_mapping, dict):
+        errors["grafana/datasources.yaml"] = "datasources.yaml must be an object"
+        return {}, {}, errors
+    for name, uid in datasource_mapping.items():
+        if not isinstance(name, str) or not isinstance(uid, str):
+            errors["grafana/datasources.yaml"] = "datasources.yaml must map datasource names to string uids"
+            return {}, {}, errors
+
+    for orig_path, dashboard in dashboard_map.items():
+        full_path = f"grafana/{orig_path}"
+        if not isinstance(dashboard, dict):
+            errors[full_path] = "dashboard config must be an object"
+            continue
+        raw_inputs = dashboard.get("__inputs", [])
+        if raw_inputs is None:
+            raw_inputs = []
+        if not isinstance(raw_inputs, list):
+            errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs must be a list"
+            continue
+        for input_field in raw_inputs:
+            if not isinstance(input_field, dict):
+                errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs item must be an object"
+                break
+            input_type = input_field.get("type")
+            input_name = input_field.get("name")
+            if input_type != "datasource":
+                errors[full_path] = (
+                    f"dashboard({dashboard.get('title', orig_path)}) input type({input_type}) is unknown"
+                )
+                break
+            if not isinstance(input_name, str) or not input_name:
+                errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) input name is required"
+                break
+            plugin_id = input_field.get("pluginId")
+            if not datasource_mapping.get(input_name) and not isinstance(plugin_id, str):
+                errors[full_path] = (
+                    f"dashboard({dashboard.get('title', orig_path)}) input datasource({plugin_id}) is unknown"
+                )
+                break
+
+    return datasource_mapping, dashboard_map, errors
+
+
+def prepare_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> tuple[dict | None, dict[str, str]]:
+    """
+    只读预检 Grafana 配置形状、数据源映射及前置目录/数据源查询，在任何写库或全量清理前拦截错误。
+    """
+    datasource_mapping, dashboard_map, shape_errors = _validate_grafana_dashboards_shape(dashboards)
+    if shape_errors:
+        return None, shape_errors
+
     affected_paths = [f"grafana/{orig_path}" for orig_path in dashboards.keys()]
 
-    def fail_all(message: str) -> dict[str, str]:
+    def fail_all(message: str) -> tuple[None, dict[str, str]]:
         if not affected_paths:
-            return {"grafana": message}
-        return dict.fromkeys(affected_paths, message)
+            return None, {"grafana": message}
+        return None, dict.fromkeys(affected_paths, message)
 
     org = get_or_create_org(bk_biz_id)
     if not isinstance(org, dict) or not org.get("id"):
@@ -409,31 +464,68 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
         datasource_types[data_source["type"]] = record
         datasource_uids[data_source["uid"]] = record
 
-    # 获取数据源映射，并检查形状及 uid 是否存在
-    datasource_mapping = dashboards.pop("datasources.yaml", {})
-    if datasource_mapping is None:
-        datasource_mapping = {}
-    if not isinstance(datasource_mapping, dict):
-        errors["grafana/datasources.yaml"] = "datasources.yaml must be an object"
-        return errors
-    for name, uid in datasource_mapping.items():
-        if not isinstance(name, str) or not isinstance(uid, str):
-            errors["grafana/datasources.yaml"] = "datasources.yaml must map datasource names to string uids"
-            return errors
+    errors: dict[str, str] = {}
+    for uid in datasource_mapping.values():
         if uid not in datasource_uids:
             errors["grafana/datasources.yaml"] = f"datasource({uid}) is not exist"
-            return errors
+            return None, errors
 
-    for orig_path, dashboard in dashboards.items():
+    prepared_dashboards: list[dict] = []
+    for orig_path, dashboard in dashboard_map.items():
         full_path = f"grafana/{orig_path}"
-        if not isinstance(dashboard, dict):
-            errors[full_path] = "dashboard config must be an object"
+        raw_inputs = dashboard.get("__inputs") or []
+        inputs = []
+        input_error = ""
+        for input_field in raw_inputs:
+            input_name = input_field["name"]
+            plugin_id = input_field.get("pluginId")
+            uid = datasource_mapping.get(input_name)
+            if uid:
+                datasource = datasource_uids[uid]
+            else:
+                if not isinstance(plugin_id, str) or plugin_id not in datasource_types:
+                    input_error = (
+                        f"dashboard({dashboard.get('title', orig_path)}) input datasource({plugin_id}) is unknown"
+                    )
+                    break
+                datasource = datasource_types[plugin_id]
+            inputs.append({"name": input_name, **datasource})
+
+        if input_error:
+            errors[full_path] = input_error
             continue
 
-        if "/" in orig_path:
-            folder, _ = orig_path.split("/", 1)
-        else:
-            folder = ""
+        folder = orig_path.split("/", 1)[0] if "/" in orig_path else ""
+        dashboard_payload = dict(dashboard)
+        dashboard_payload.pop("id", None)
+        prepared_dashboards.append(
+            {
+                "full_path": full_path,
+                "folder": folder,
+                "dashboard": dashboard_payload,
+                "inputs": inputs,
+            }
+        )
+
+    if errors:
+        return None, errors
+
+    return {
+        "org_id": org_id,
+        "folder_names_to_ids": folder_names_to_ids,
+        "dashboards": prepared_dashboards,
+    }, {}
+
+
+def _apply_grafana_dashboards(plan: dict) -> dict[str, str]:
+    """执行已通过预检的 Grafana 目录创建与仪表盘导入，返回按完整路径聚合的错误。"""
+    errors: dict[str, str] = {}
+    org_id = plan["org_id"]
+    folder_names_to_ids = dict(plan["folder_names_to_ids"])
+
+    for item in plan["dashboards"]:
+        full_path = item["full_path"]
+        folder = item["folder"]
 
         if not folder:
             folder_id = 0
@@ -453,49 +545,13 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
             folder_id = result["data"]["id"]
             folder_names_to_ids[folder] = folder_id
 
-        raw_inputs = dashboard.get("__inputs", [])
-        if raw_inputs is None:
-            raw_inputs = []
-        if not isinstance(raw_inputs, list):
-            errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs must be a list"
-            continue
-
-        inputs = []
-        input_error = ""
-        for input_field in raw_inputs:
-            if not isinstance(input_field, dict):
-                input_error = f"dashboard({dashboard.get('title', orig_path)}) __inputs item must be an object"
-                break
-            input_type = input_field.get("type")
-            input_name = input_field.get("name")
-            plugin_id = input_field.get("pluginId")
-            if input_type != "datasource":
-                input_error = f"dashboard({dashboard.get('title', orig_path)}) input type({input_type}) is unknown"
-                break
-            if not isinstance(input_name, str) or not input_name:
-                input_error = f"dashboard({dashboard.get('title', orig_path)}) input name is required"
-                break
-
-            uid = datasource_mapping.get(input_name)
-            if uid:
-                datasource = datasource_uids[uid]
-            else:
-                if not isinstance(plugin_id, str) or plugin_id not in datasource_types:
-                    input_error = (
-                        f"dashboard({dashboard.get('title', orig_path)}) input datasource({plugin_id}) is unknown"
-                    )
-                    break
-                datasource = datasource_types[plugin_id]
-            inputs.append({"name": input_name, **datasource})
-
-        if input_error:
-            errors[full_path] = input_error
-            continue
-
-        dashboard.pop("id", None)
         try:
             result = api.grafana.import_dashboard(
-                dashboard=dashboard, org_id=org_id, inputs=inputs, overwrite=True, folderId=folder_id
+                dashboard=item["dashboard"],
+                org_id=org_id,
+                inputs=item["inputs"],
+                overwrite=True,
+                folderId=folder_id,
             )
         except Exception as exc:  # pylint: disable=broad-except
             logger.exception("import grafana dashboard failed, path: %s", full_path)
@@ -511,6 +567,16 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
             errors[full_path] = str(message)
 
     return errors
+
+
+def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict[str, str]:
+    """
+    同步Grafana仪表盘配置，返回按完整文件路径聚合的导入错误。
+    """
+    plan, errors = prepare_grafana_dashboards(bk_biz_id, dashboards)
+    if errors or plan is None:
+        return errors
+    return _apply_grafana_dashboards(plan)
 
 
 def convert_assign_groups(
@@ -707,6 +773,14 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         except (ValueError, yaml.YAMLError) as error:
             return {path: str(error)}
 
+        if path.startswith("grafana/"):
+            dashboards[path[len("grafana/") :]] = config
+            continue
+
+        if path.startswith(("rule/", "duty/", "notice/", "action/", "assign_group/", "recording_rule/")):
+            if not isinstance(config, dict):
+                return {path: f"config({path}) must be an object"}
+
         if path.startswith("rule/snippets/"):
             rule_snippets[path[len("rule/snippets/") :]] = config
         elif path.startswith("rule/"):
@@ -723,8 +797,6 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
             action_snippets[path[len("action/snippets/") :]] = config
         elif path.startswith("action/"):
             action_configs[path[len("action/") :]] = config
-        elif path.startswith("grafana/"):
-            dashboards[path[len("grafana/") :]] = config
         elif path.startswith("assign_group/snippets/"):
             assign_snippets[path[len("assign_group/snippets/") :]] = config
         elif path.startswith("assign_group/"):
@@ -741,6 +813,12 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         if errors:
             return errors
         recording_import = (space, records)
+
+    grafana_plan = None
+    if dashboards:
+        grafana_plan, grafana_errors = prepare_grafana_dashboards(bk_biz_id, dashboards)
+        if grafana_errors:
+            return grafana_errors
 
     # 配置转换及检查
     # 轮值规则
@@ -862,6 +940,11 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
     if assign_save_errors:
         return assign_save_errors
 
+    if grafana_plan is not None:
+        grafana_errors = _apply_grafana_dashboards(grafana_plan)
+        if grafana_errors:
+            return grafana_errors
+
     if recording_import is not None:
         space, records = recording_import
         errors = recording_rule.import_recording_rules(space, app, records, incremental=incremental)
@@ -922,8 +1005,3 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         ActionConfig.objects.filter(bk_biz_id=bk_biz_id, app=app, id__in=no_empty_action_ids).exclude(
             path__in=list(action_configs.keys())
         ).exclude(id__in=saved_action_ids).update(app="", snippet="", hash="", path="")
-
-    if dashboards:
-        grafana_errors = sync_grafana_dashboards(bk_biz_id, dashboards)
-        if grafana_errors:
-            return grafana_errors
