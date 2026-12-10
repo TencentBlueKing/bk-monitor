@@ -146,8 +146,8 @@ export function useTraceContext({
   const collapseSameTypes = shallowRef(true);
   /** 是否把 Action 关联的子事件收进折叠 Tag，默认勾选 */
   const collapseActionChildren = shallowRef(true);
-  /** 「事件名称」「补充信息」列文本超出的省略位置，默认省略头部 */
-  const ellipsis = shallowRef<RumTimelineEllipsisType>(RumTimelineEllipsisEnum.START);
+  /** 「事件名称」「补充信息」列文本超出的省略位置，默认省略中间 */
+  const ellipsis = shallowRef<RumTimelineEllipsisType>(RumTimelineEllipsisEnum.MIDDLE);
   /** 请求序号，用于丢弃过期响应 */
   let requestId = 0;
   /** 已请求过的 `${appName}|${dimension}`，相同时不重复请求 */
@@ -182,7 +182,11 @@ export function useTraceContext({
   watch(
     () => [unref(active), unref(appName), unref(dimension)] as const,
     ([isActive, app, dim]) => {
-      if (!isActive) return;
+      if (!isActive) {
+        /** tab 失活时清空缓存键，保证下次切回该 tab 时重新拉取最新数据 */
+        fetchedKey = '';
+        return;
+      }
       const key = `${app}|${dim}`;
       if (key === fetchedKey) return;
       fetchedKey = key;

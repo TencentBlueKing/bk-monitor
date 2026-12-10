@@ -83,6 +83,11 @@ export interface IRumTimelineSpanVM {
   depth: number;
   /** 折叠 Tag，无可折叠项时为空数组 */
   folds: IRumTimelineFoldTag[];
+  /**
+   * 吸顶分组长度：该行作为组首行时，组内包含的连续行数（含自身），用于包住自身与展开的后代行，
+   * 使父行在组内吸顶；未分组（无展开的子事件行）时缺省。仅时间轴第一级父行设置。
+   */
+  groupSize?: number;
   /** 类型图标地址（16px），未登记类型为空串 */
   icon: string;
   /** 当前详情的 Span */

@@ -1,5 +1,10 @@
 .timeline-view-header {
-  position: relative;
+  /* 滚动卡片内容区时固定在顶部，作为该 View 区块的粘性表头；
+     后续 tabs 与事件表头按它的 44px 高度依次下移吸顶。
+     滚动容器 .rum-detail-card 有 24px 上内边距，用负 top 抵消，使吸附位置紧贴抽屉 tab 下缘 */
+  position: sticky;
+  top: -24px;
+  z-index: 4;
   display: flex;
   flex: 0 0 auto;
   gap: 16px;
