@@ -249,11 +249,12 @@
 
     .icon-monitor {
       font-size: 10px;
+      font-weight: normal;
     }
 
     /* 异常数标识用英文感叹号，替代原三角警告图标 */
     .count-error-icon {
-      font-family: Arial, sans-serif;
+      font-family: initial;
       font-size: 10px;
       font-style: normal;
       font-weight: 700;
@@ -297,6 +298,11 @@
       &:hover {
         color: #3974ff;
       }
+    }
+
+    /* 复制入口图标按设计稿为 16px，详情入口仍为 12px */
+    .icon-mc-copy {
+      font-size: 16px;
     }
 
     .url-ellipsis {
