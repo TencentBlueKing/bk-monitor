@@ -8,6 +8,7 @@ from iam_engine.migration.grant_config import AuthorizationGrantConfig
 from iam_engine.provider.capabilities import PreparedAuthorizationGrant
 
 
+
 class V4AuthorizationWriter:
     def __init__(self, provider, *, tenant_id, operator, expired_at=None):
         self.provider = provider

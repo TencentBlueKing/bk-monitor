@@ -56,7 +56,6 @@ class TestSchemaDefinitions:
 class TestStaticDefinitions:
     def test_product_uses_authoritative_static_definitions(self):
         from bkmonitor.iam import definitions
-
         schema = Permission(username="offline", bk_tenant_id="system").schema
         assert schema is definitions
         assert (len(schema.actions), len(schema.resource_types), len(schema.roles)) == (55, 4, 3)
@@ -64,14 +63,12 @@ class TestStaticDefinitions:
         assert schema.roles["space_viewer"].name == "业务查看"
         assert schema.resource_types["apm_application"].ancestor == "space"
         import pytest
-
         with pytest.raises(TypeError):
             schema.actions["extra"] = schema.actions["view_business"]
 
     def test_v4_model_uses_the_same_definitions_and_validates_bindings(self):
         from bkmonitor.iam.model_sync import expected_v4_model
         from bkmonitor.iam import definitions
-
         model = expected_v4_model()
         assert {a.id for a in model.actions} == set(definitions.v4_actions)
         assert {r.id for r in model.roles} == set(definitions.roles)
