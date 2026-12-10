@@ -1222,6 +1222,49 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn:
+  /databus_collector_plugins/{collector_plugin_id}/authorized_namespaces/:
+    get:
+      operationId: list_collector_plugin_authorized_namespaces
+      description: 日志平台-查询采集插件 Data ID 已授权的项目
+      tags:
+      - 采集项
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: get
+          path: /api/v1/databus/collector_plugins/{collector_plugin_id}/authorized_namespaces/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
+    post:
+      operationId: authorize_collector_plugin_namespace
+      description: 日志平台-授权采集插件 Data ID 到指定项目
+      tags:
+      - 采集项
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v1/databus/collector_plugins/{collector_plugin_id}/authorized_namespaces/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
   /databus_collector_plugins/instance_etl/:
     post:
       operationId: create_collector_plugin_instance_clean_config

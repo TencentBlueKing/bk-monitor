@@ -165,6 +165,11 @@ class CollectorPluginNotImplemented(BaseCollectorPluginException):
     MESSAGE = _("采集插件无采集项实例")
 
 
+class CollectorPluginDataIdNotExistException(BaseCollectorPluginException):
+    ERROR_CODE = "121"
+    MESSAGE = _("采集插件没有 Data ID")
+
+
 class StorageNotExistException(BaseCollectorConfigException):
     ERROR_CODE = "201"
     MESSAGE = _("集群不存在")
