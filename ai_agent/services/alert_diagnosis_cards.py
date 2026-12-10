@@ -1073,10 +1073,14 @@ def load_and_project_alert_diagnosis(
             "hint": "当前环境暂未加载告警故障诊断服务，请调用监控查询工具实时查证后展示结果。",
         }
 
-    try:
-        alert_doc = AlertDocument.get(int(clean_alert_id))
-    except Exception:
-        alert_doc = None
+    alert_doc = None
+    # Production ES alert IDs encode a 10-digit Unix timestamp prefix (>= 10**10); short numeric IDs
+    # (e.g. mock IDs) would compute a 1970-01 index range and fail across hundreds of monthly indices.
+    if int(clean_alert_id) >= 10**10:
+        try:
+            alert_doc = AlertDocument.get(int(clean_alert_id))
+        except Exception:
+            alert_doc = None
     if not alert_doc:
         if mock_enabled:
             standalone = _fetch_standalone_alert_analysis(

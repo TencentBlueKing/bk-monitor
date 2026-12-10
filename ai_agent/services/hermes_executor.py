@@ -1,13 +1,13 @@
 """嵌入式 Hermes 执行适配：平台继续负责资源、会话和请求级工具授权。"""
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 import contextvars
 import hashlib
 import json
 import logging
+import queue
 import re
+import threading
 from threading import Lock
 import time
 from uuid import uuid4
@@ -20,7 +20,38 @@ from ai_agent.services.hermes_history import HISTORY_INSTRUCTION, convert_sessio
 from ai_agent.services.hermes_runtime import prepare_home, require_runtime
 
 logger = logging.getLogger("ai_whale")
-_SYNC_TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="hermes-tool")
+
+
+def run_sync_with_timeout(fn, *, timeout: float) -> tuple[bool, object]:
+    """Run a synchronous callable in an isolated daemon thread so hangs never starve a shared pool."""
+    ctx = contextvars.copy_context()
+    result_queue: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
+
+    def _worker():
+        try:
+            close_old_connections()
+        except Exception:
+            pass
+        try:
+            value = ctx.run(fn)
+            result_queue.put((True, value))
+        except BaseException as error:  # pylint: disable=broad-except
+            result_queue.put((False, error))
+        finally:
+            try:
+                close_old_connections()
+            except Exception:
+                pass
+
+    worker = threading.Thread(target=_worker, name="hermes-tool-worker", daemon=True)
+    worker.start()
+    try:
+        ok, payload = result_queue.get(timeout=timeout)
+    except queue.Empty:
+        return True, None
+    if ok:
+        return False, payload
+    raise payload
 
 
 def _sse(event, **data):
@@ -180,25 +211,8 @@ def tool_handler(tool, *, tool_name: str = "", evidence_store=None, dedup_cache=
                 if key in dedup_cache:
                     return dedup_cache[key]
         timeout_sec = _tool_timeout_seconds()
-        ctx = contextvars.copy_context()
-
-        def _run_sync():
-            try:
-                close_old_connections()
-            except Exception:
-                pass
-            try:
-                return ctx.run(tool.invoke, arguments)
-            finally:
-                try:
-                    close_old_connections()
-                except Exception:
-                    pass
-
-        future = _SYNC_TOOL_EXECUTOR.submit(_run_sync)
-        try:
-            res = future.result(timeout=timeout_sec)
-        except FutureTimeoutError:
+        timed_out, res = run_sync_with_timeout(lambda: tool.invoke(arguments), timeout=timeout_sec)
+        if timed_out:
             logger.warning("Hermes sync tool timeout: %s (>%ss)", resolved_name, timeout_sec)
             return _timeout_payload(timeout_sec)
         bounded = _finalize_tool_result(res, resolved_name, arguments, evidence_store)
@@ -328,6 +342,7 @@ class HermesChatExecutor:
         extra_tools=None,
         extra_system_prompt=None,
         evidence_store=None,
+        host_tools_only: bool | None = None,
     ):
         self.interface = interface
         self.session_code = session_code
@@ -339,36 +354,44 @@ class HermesChatExecutor:
         self.extra_tools = list(extra_tools or [])
         self.extra_system_prompt = extra_system_prompt or ""
         self.evidence_store = evidence_store
+        self.host_tools_only = (
+            bool(getattr(settings, "AI_AGENT_HERMES_HOST_TOOLS_ONLY", True))
+            if host_tools_only is None
+            else bool(host_tools_only)
+        )
         self.on_error = None
 
     def prepare(self):
-        from aidev_agent.packages.langchain.tools.base import make_mcp_tools
         from hermes_core import HermesAgent, HermesTool
 
         config = self.config_manager.get_config(self.agent_code, self.interface.api_client)
         prompt, history, message = convert_session_context(self.context)
-        structured = [self.interface.api_client.construct_tool(code) for code in config.tool_codes or []]
-        if config.mcp_server_config:
-            from ai_agent.core.custom_config_manager import MCP_CONNECTION_ALLOWED_KEYS
+        structured = []
+        if not self.host_tools_only:
+            from aidev_agent.packages.langchain.tools.base import make_mcp_tools
 
-            for server_name, raw_server_cfg in config.mcp_server_config.items():
-                if not isinstance(raw_server_cfg, dict):
-                    continue
-                selected_tools = raw_server_cfg.get("selected_tools")
-                sanitized_cfg = {k: v for k, v in raw_server_cfg.items() if k in MCP_CONNECTION_ALLOWED_KEYS}
-                try:
-                    loaded_tools = make_mcp_tools({server_name: sanitized_cfg})
-                except Exception as error:
-                    logger.warning(
-                        "HermesChatExecutor: failed to load MCP server [%s] (%s), skipping remote MCP tools",
-                        server_name,
-                        type(error).__name__,
-                    )
-                    continue
-                if isinstance(selected_tools, list) and selected_tools:
-                    allowed = {str(item) for item in selected_tools if item}
-                    loaded_tools = [tool for tool in loaded_tools if getattr(tool, "name", "") in allowed]
-                structured.extend(loaded_tools)
+            structured = [self.interface.api_client.construct_tool(code) for code in config.tool_codes or []]
+            if config.mcp_server_config:
+                from ai_agent.core.custom_config_manager import MCP_CONNECTION_ALLOWED_KEYS
+
+                for server_name, raw_server_cfg in config.mcp_server_config.items():
+                    if not isinstance(raw_server_cfg, dict):
+                        continue
+                    selected_tools = raw_server_cfg.get("selected_tools")
+                    sanitized_cfg = {k: v for k, v in raw_server_cfg.items() if k in MCP_CONNECTION_ALLOWED_KEYS}
+                    try:
+                        loaded_tools = make_mcp_tools({server_name: sanitized_cfg})
+                    except Exception as error:
+                        logger.warning(
+                            "HermesChatExecutor: failed to load MCP server [%s] (%s), skipping remote MCP tools",
+                            server_name,
+                            type(error).__name__,
+                        )
+                        continue
+                    if isinstance(selected_tools, list) and selected_tools:
+                        allowed = {str(item) for item in selected_tools if item}
+                        loaded_tools = [tool for tool in loaded_tools if getattr(tool, "name", "") in allowed]
+                    structured.extend(loaded_tools)
         tools = tools_to_hermes(structured, evidence_store=self.evidence_store)
         knowledgebases = list(getattr(config, "knowledgebase_ids", None) or [])
         knowledge_ids = list(getattr(config, "knowledge_ids", None) or [])
@@ -527,7 +550,7 @@ def create_chat_completion(
     from aidev_agent.services.agent import AgentInstanceFactory
 
     from ai_agent.core.custom_config_manager import CustomConfigManager
-    from ai_agent.services.generative_ui import TurnPublicationCollector, generative_ui_enabled
+    from ai_agent.services.generative_ui import TurnEvidenceStore, TurnPublicationCollector, generative_ui_enabled
     from ai_agent.services.metrics_reporter import EnhancedStreamingResponseWrapper, StreamingMetricsTracker
     from ai_agent.services.tool_presentation import build_generative_ui_tools, build_runtime_system_prompt
 
@@ -547,7 +570,7 @@ def create_chat_completion(
     factory.handle_agent_switch(prepared["session_context_data"], prepared["agent_code"], prepared["switch_agent"])
 
     collector = None
-    extra_tools = []
+    genui_tools = []
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
         collector = TurnPublicationCollector(
             session_code=session_code,
@@ -555,11 +578,26 @@ def create_chat_completion(
             bk_biz_id=bk_biz_id,
             turn_id=getattr(agui_history, "turn_id", ""),
         )
-        extra_tools = build_generative_ui_tools(collector)
+        genui_tools = build_generative_ui_tools(collector)
+
+    evidence_store = (
+        collector.evidence_store
+        if collector is not None
+        else TurnEvidenceStore(session_code=session_code, username=username, bk_biz_id=bk_biz_id)
+    )
+    inline_obs_tools = []
+    if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
+        from ai_agent.services.observability_tools import build_inline_observability_tools
+
+        inline_obs_tools = build_inline_observability_tools(
+            bk_biz_id=bk_biz_id,
+            evidence_store=evidence_store,
+        )
+    extra_tools = [*inline_obs_tools, *genui_tools]
     extra_system_prompt = build_runtime_system_prompt(
         bk_biz_id=bk_biz_id,
         mounted_tool_names=[tool.name for tool in extra_tools],
-        include_generative_ui=bool(extra_tools),
+        include_generative_ui=bool(genui_tools),
     )
 
     executor = HermesChatExecutor(
@@ -572,7 +610,7 @@ def create_chat_completion(
         temperature,
         extra_tools=extra_tools,
         extra_system_prompt=extra_system_prompt,
-        evidence_store=collector.evidence_store if collector is not None else None,
+        evidence_store=evidence_store,
     )
     if not execute_kwargs.get("stream", False):
         return executor.execute_invoke()

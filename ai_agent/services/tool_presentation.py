@@ -78,6 +78,11 @@ GENERATIVE_UI_TOOL_NAMES = frozenset(
 
 TOOL_DISPLAY_NAMES = {
     "aidev_knowledge_query": "查询知识库",
+    "lookup_tool": "检索可用监控工具",
+    "lookup_tool_schema": "查看工具参数规范",
+    "lookup_metadata": "查询业务元数据",
+    "lookup_permissions": "核验用户权限",
+    "execute_tool": "执行监控查询",
     "publish_alert_diagnosis": "展示告警分析卡片",
     "publish_alert_conclusion_card": "发布告警结论卡片",
     "publish_metric_series_card": "发布指标趋势卡片",
@@ -313,11 +318,23 @@ def build_runtime_system_prompt(
     else:
         scope_line = "工具取数范围受当前用户登录态与授权业务约束，无法越权跨业务查询。"
 
+    mounted = set(mounted_tool_names or ())
+    inline_mcp_lines = ""
+    if "execute_tool" in mounted:
+        inline_mcp_lines = (
+            "- 内联监控只读工具调用顺序：不确定工具名时先调 `lookup_tool` 按 category/capability 选工具；"
+            "首次执行某个工具前先调 `lookup_tool_schema` 读取参数契约（勿与 `execute_tool` 同批并行），再调 `execute_tool`。\n"
+            "- `execute_tool` 的 `bk_biz_id` 由宿主强制绑定当前业务，切勿在 `tool_args` 中伪造或跨业务传参；"
+            '含 `start_time`/`end_time` 的查询一律用顶层 `time_range`（如 `{"lookback":15,"unit":"minutes"}`），勿手算时间戳。\n'
+            "- 目录结果较大时可传 `row_keyword` 过滤；遇到 `permission_denied` 直接向用户说明缺失权限与 `apply_url`，不要重试。\n"
+        )
+
     sections = [
         "## 当前业务上下文与运行规范（宿主运行时注入）\n"
         f"{scope_line}\n\n"
         "工具使用纪律：\n"
         "- 用户询问告警、指标、日志、事件或资源状态时，先调用对应工具取得真实数据再作答，严禁凭空编造数据。\n"
+        f"{inline_mcp_lines}"
         "- 同一轮不得用完全相同的参数重复调用同一只读工具；信息已足够回答时立即收敛并结束本轮。\n"
         "- 查询结果为空且未标记 `truncated=true` 时，只表示当前条件内未检索到记录，不代表业务无异常；不要换同义词反复试探。\n"
         "- 返回含 `truncated=true` 时，严禁把展示条数当成查询总数；若需完整明细发卡，优先直接传返回中的 `result_ref`。\n"

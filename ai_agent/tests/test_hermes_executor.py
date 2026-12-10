@@ -238,6 +238,7 @@ def test_real_sdk_tool_roundtrip(
             "AI_AGENT_HERMES_LLM_PROVIDER": "synthetic",
             "AI_AGENT_HERMES_HOME": str(tmp_path),
             "AI_AGENT_HERMES_MAX_ITERATIONS": 3,
+            "AI_AGENT_HERMES_HOST_TOOLS_ONLY": False,
             "AI_AGENT_OTEL_ENABLED": tracing,
             "AI_AGENT_OTEL_CAPTURE_CONTENT": tracing,
         }.items():
@@ -512,6 +513,7 @@ def test_prepare_sanitizes_mcp_config_filters_selected_tools_and_degrades_on_fai
         [{"role": "user", "content": "查告警"}],
         config_manager,
         extra_tools=[local_tool],
+        host_tools_only=False,
     )
     executor.prepare()
     # selected_tools was stripped before calling make_mcp_tools
