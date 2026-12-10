@@ -354,6 +354,8 @@ class IndexSetViewSet(ModelViewSet):
 
     @list_route(methods=["GET"], url_path="list_es_router")
     def list_es_router(self, request):
+        if not getattr(getattr(request, "app", None), "verified", False):
+            raise BkJwtVerifyException()
         params = self.params_valid(ESRouterListSerializer)
         router_list = []
         qs = LogIndexSet.objects.all()
@@ -832,7 +834,7 @@ class IndexSetViewSet(ModelViewSet):
         """
         data = self.validated_data
         auth_info = Permission.get_auth_info(request, raise_exception=False)
-        if not auth_info:
+        if not auth_info or not getattr(getattr(request, "app", None), "verified", False):
             raise BkJwtVerifyException()
 
         index_set = IndexSetHandler.replace(

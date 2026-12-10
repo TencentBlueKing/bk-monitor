@@ -317,6 +317,84 @@ class BlankScreenReason(CachedEnum):
         return [(member.value, member.label) for member in cls]
 
 
+class BlankScreenPhase(CachedEnum):
+    """白屏记录阶段"""
+
+    DETECTED = "detected"
+    RECOVERED = "recovered"
+    OBSERVATION = "observation"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.DETECTED: _("确认白屏"),
+            self.RECOVERED: _("已恢复"),
+            self.OBSERVATION: _("观测"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class CspDisposition(CachedEnum):
+    """CSP 处置方式"""
+
+    ENFORCE = "enforce"
+    REPORT = "report"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.ENFORCE: _("拦截"),
+            self.REPORT: _("仅报告"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class WebSocketPhase(CachedEnum):
+    """WebSocket 连接阶段"""
+
+    CONNECT = "connect"
+    OPEN = "open"
+    ERROR = "error"
+    CLOSE = "close"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.CONNECT: _("发起连接"),
+            self.OPEN: _("连接成功"),
+            self.ERROR: _("发生错误"),
+            self.CLOSE: _("连接关闭"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
+class WebSocketErrorPhase(CachedEnum):
+    """WebSocket 出错阶段"""
+
+    CONNECT = "connect"
+    RUNTIME = "runtime"
+
+    @cached_property
+    def label(self) -> str:
+        return {
+            self.CONNECT: _("建立连接时"),
+            self.RUNTIME: _("连接建立后"),
+        }.get(self, self.value)
+
+    @classmethod
+    def choices(cls) -> list[tuple[str, str]]:
+        return [(member.value, member.label) for member in cls]
+
+
 class LongTaskEntryType(CachedEnum):
     """长任务采集类型"""
 

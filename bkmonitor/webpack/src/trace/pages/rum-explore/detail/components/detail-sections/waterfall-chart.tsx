@@ -353,7 +353,7 @@ export default defineComponent({
         </span>
         <span
           class='row-duration'
-          v-overflow-tips
+          v-overflow-tips={{ placement: 'bottom' }}
         >
           {row.durationText}
         </span>

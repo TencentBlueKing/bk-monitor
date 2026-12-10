@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from django.utils.translation import gettext_lazy as _
 
-from semconv.rum import composite
+from semconv.rum import composite, hover
 from semconv.rum.field import FieldSpec
 from semconv.rum.constants import ErrorSource
 
@@ -19,7 +19,7 @@ ERROR_SOURCE = FieldSpec(
     field_name="error.source",
     field_alias=_("错误来源"),
     option_values=ErrorSource,
-    extra_config={"composite": composite.ERROR_LOCATION},
+    extra_config={"composite": composite.ERROR_LOCATION, "hover": hover.ERROR_SOURCE},
 )
 
 # code

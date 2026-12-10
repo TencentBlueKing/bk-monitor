@@ -249,12 +249,38 @@ def get_mcp_access_token(request):
     return token_info["access_token"]
 
 
+# langchain_mcp_adapters 连接参数白名单；避免 AIDEV 新增元信息字段（如 selected_tools）导致建连 TypeError。
+MCP_CONNECTION_ALLOWED_KEYS = frozenset(
+    {
+        "transport",
+        "url",
+        "headers",
+        "timeout",
+        "sse_read_timeout",
+        "terminate_on_close",
+        "httpx_client_factory",
+        "auth",
+        "command",
+        "args",
+        "env",
+        "cwd",
+        "encoding",
+        "encoding_error_handler",
+        "session_kwargs",
+        "websocket_kwargs",
+    }
+)
+
+
 class CustomConfigManager(AgentConfigManager):
+    _load_platform_tools = True
+
     @classmethod
-    def for_request(cls):
+    def for_request(cls, *, load_platform_tools=True):
         class RequestConfigManager(cls):
             # 包含用户凭据的配置只在当前会话请求内复用。
             _config_cache = {}
+            _load_platform_tools = load_platform_tools
 
         return RequestConfigManager
 
@@ -294,14 +320,15 @@ class CustomConfigManager(AgentConfigManager):
 
         # 远端MCP Server配置
         mcp_server_config = {}
-        mcp_servers = res.get("mcp_server_config", {}).get("mcpServers", {})
+        mcp_servers = (res.get("mcp_server_config") or {}).get("mcpServers") if cls._load_platform_tools else {}
         if mcp_servers:
             request = get_local_request()
             tenant_id = _get_mcp_tenant_id(request)
             authorization = json.dumps(_get_mcp_auth_info(request))
             for mcp_server, server_config in mcp_servers.items():
-                mcp_config = server_config.copy()
-                mcp_config.pop("credential_type", None)
+                if not isinstance(server_config, dict):
+                    continue
+                mcp_config = {k: v for k, v in server_config.items() if k in MCP_CONNECTION_ALLOWED_KEYS}
                 # 从 mcp_server key 中提取权限点，例如 bkop-bcs-metadata 对应 using_bcs_metadata_mcp。
                 permission_action = f"using_{mcp_server.split('-', 1)[1].replace('-', '_')}_mcp"
                 mcp_config["headers"] = {
@@ -314,19 +341,20 @@ class CustomConfigManager(AgentConfigManager):
                 mcp_server_config[mcp_server] = mcp_config
 
         # 创建配置实例
+        knowledgebase_settings = res.get("knowledgebase_settings", {}) if cls._load_platform_tools else {}
         config = AgentConfig(
             agent_code=agent_code,
             agent_name=res["agent_name"],
             llm_model_name=res["prompt_setting"]["llm_code"],
             non_thinking_llm_model_name=res["prompt_setting"]["non_thinking_llm"] or "",
             role_prompt=role_prompt or None,
-            knowledgebase_ids=res["knowledgebase_settings"]["knowledgebases"],
-            tool_codes=res["related_tools"],
+            knowledgebase_ids=knowledgebase_settings.get("knowledgebases", []),
+            tool_codes=res["related_tools"] if cls._load_platform_tools else [],
             opening_mark=res["conversation_settings"]["opening_remark"] or None,
             mcp_server_config=mcp_server_config,
             agent_options=AgentOptions(
                 intent_recognition_options=IntentRecognition.model_validate(res.get("intent_recognition", {})),
-                knowledge_query_options=KnowledgebaseSettings.model_validate(res.get("knowledgebase_settings", {})),
+                knowledge_query_options=KnowledgebaseSettings.model_validate(knowledgebase_settings),
             ),
             command_agent_mapping={
                 each["id"]: each["agent_code"] for each in res["conversation_settings"].get("commands", [])

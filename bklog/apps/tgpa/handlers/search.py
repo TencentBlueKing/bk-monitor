@@ -108,6 +108,25 @@ class TGPASearchHandler:
         }
 
     @classmethod
+    def has_download_file_in_business(cls, bk_biz_id, file_name):
+        task_file = re.fullmatch(r"ENQ_file_(\d+)\.zip", file_name)
+        if task_file is None:
+            return TGPAReportHandler.has_file_in_business(bk_biz_id, file_name)
+
+        task_id = task_file.group(1)
+        tasks = TGPATaskHandler.get_task_page(
+            {"bk_biz_id": bk_biz_id, "task_id": task_id, "pagesize": 1},
+            need_format=False,
+            add_process_info=False,
+        )["list"]
+        return any(
+            str(task.get("cc_id")) == str(bk_biz_id)
+            and str(task.get("go_svr_task_id")) == task_id
+            and task.get("file_name") == file_name
+            for task in tasks
+        )
+
+    @classmethod
     def get_merged_task_list(cls, params):
         """
         从 task 和 report 两个数据源查询任务列表，合并后返回

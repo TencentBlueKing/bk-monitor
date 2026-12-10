@@ -70,19 +70,32 @@ class AIDevInterface:
         session_code = params["session_code"]
         session_res = self.api_client.api.create_chat_session(json=params, headers={"X-BKAIDEV-USER": username})
 
-        # System Prompt 的插入交由后端完成,在创建Session时完成
-        try:
-            self.create_chat_session_content(
-                params={
-                    "session_code": session_code,
-                    "role": "hidden-role",
-                    "content": session_res["data"]["role_info"]["role_content"][0]["content"],
-                },
-                username=username,
+        # System Prompt 的插入交由后端完成,在创建Session时完成；自定义 Prompt 智能体不返回 role_content 时跳过。
+        role_info = (session_res.get("data") or {}).get("role_info") or {}
+        role_content = role_info.get("role_content") if isinstance(role_info, dict) else None
+        system_prompt = ""
+        if isinstance(role_content, list) and role_content and isinstance(role_content[0], dict):
+            system_prompt = role_content[0].get("content") or ""
+        if system_prompt:
+            try:
+                self.create_chat_session_content(
+                    params={
+                        "session_code": session_code,
+                        "role": "hidden-role",
+                        "content": system_prompt,
+                    },
+                    username=username,
+                )
+            except Exception as e:
+                logger.error(
+                    "create_chat_session: failed to add system prompt for session_code->[%s]: %s", session_code, e
+                )
+                raise e
+        else:
+            logger.info(
+                "create_chat_session: no role_content returned, skip hidden-role insert, session_code->[%s]",
+                session_code,
             )
-        except Exception as e:
-            logger.error("create_chat_session: failed to add system prompt for session_code->[%s]: %s", session_code, e)
-            raise e
 
         logger.info(
             "create_chat_session: create session and add system prompt successfully,session_code->[%s]", session_code

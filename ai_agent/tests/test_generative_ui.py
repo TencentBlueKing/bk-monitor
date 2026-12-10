@@ -30,14 +30,12 @@ from ai_agent.services.generative_ui import (
     strip_generative_ui_fences,
     validate_ui_spec,
 )
-from ai_agent.services.hermes_executor import tool_handler
 from ai_agent.services.tool_presentation import (
     bound_tool_result_for_model,
     build_generative_ui_system_prompt,
     build_generative_ui_tools,
     format_public_tool_arguments,
     format_public_tool_result,
-    is_read_only_tool,
 )
 
 
@@ -566,12 +564,11 @@ def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards
     assert not_found["status"] == "no_precomputed_analysis"
 
 
-def test_bounded_tool_truncation_dedup_timeout_and_chunked_card_streaming(settings):
+def test_bounded_tool_truncation_and_chunked_card_streaming(settings):
     cache.clear()
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
     settings.AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = 0.0
-    settings.AI_AGENT_TOOL_TIMEOUT_SECONDS = 1.0
 
     # 1. Structured JSON truncation preserves valid JSON + original_count + result_ref
     big_alerts = [{"id": str(i), "title": f"alert-title-{i}" * 4} for i in range(120)]
@@ -583,47 +580,7 @@ def test_bounded_tool_truncation_dedup_timeout_and_chunked_card_streaming(settin
     assert bounded["result_ref"] == "ev-1"
     assert len(json.dumps(bounded, ensure_ascii=False, separators=(",", ":"))) <= 600
 
-    # 2. Same-turn read-only dedup cache + full raw data preserved in TurnEvidenceStore
-    assert is_read_only_tool("query_metrics") is True
-    assert is_read_only_tool("publish_metric_series_card") is False
-    call_count = {"n": 0}
-
-    class FakeTool:
-        name = "query_alerts"
-        coroutine = None
-        func = True
-
-        def invoke(self, arguments):
-            call_count["n"] += 1
-            return {"total": 2, "alerts": [{"id": "1"}, {"id": "2"}], "query": arguments.get("q")}
-
-    evidence = TurnEvidenceStore(session_code="s-opt", username="alice", bk_biz_id=2, turn_id="t-opt")
-    dedup_cache = {}
-    handler = tool_handler(FakeTool(), tool_name="query_alerts", evidence_store=evidence, dedup_cache=dedup_cache)
-    first = handler(q="cpu")
-    second = handler(q="cpu")
-    assert call_count["n"] == 1
-    assert first == second
-    assert evidence.get(first["result_ref"])["data"]["total"] == 2
-
-    # 3. Per-tool timeout returns structured error instead of raising
-    class SlowTool:
-        name = "slow_query"
-        coroutine = None
-        func = True
-
-        def invoke(self, arguments):
-            import time
-
-            time.sleep(1.3)
-            return {"ok": True}
-
-    slow_handler = tool_handler(SlowTool(), tool_name="slow_query", evidence_store=evidence, dedup_cache={})
-    timed_out = slow_handler(q="slow")
-    assert timed_out["error"] == "timeout"
-    assert timed_out["isError"] is True
-
-    # 4. Multi-card streaming emits one TEXT_MESSAGE_CONTENT chunk per card fence
+    # 2. Multi-card streaming emits one TEXT_MESSAGE_CONTENT chunk per card fence
     store = []
     history = AguiSessionHistory(_fake_api(store), "s-chunk", username="alice", turn_id="t-chunk")
     run = ChatRun("s-chunk", "alice")

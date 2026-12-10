@@ -173,6 +173,11 @@ class PlatformAwareIndexSearchPermission(InstanceActionPermission):
         if settings.IGNORE_IAM_PERMISSION:
             return True
         instance_id = self.get_instance_id(request, view)
+        return self.has_index_permission(request, instance_id)
+
+    def has_index_permission(self, request, instance_id, scope=None):
+        if settings.IGNORE_IAM_PERMISSION:
+            return True
         from apps.log_search.models import LogIndexSet
 
         # 非 None 表示本次是跨空间检索，需要在标准鉴权之外再要求该业务下的不限实例授权
@@ -182,7 +187,7 @@ class PlatformAwareIndexSearchPermission(InstanceActionPermission):
         except LogIndexSet.DoesNotExist:
             resource = self.resource_meta.create_instance(instance_id)
         else:
-            request_bk_biz_id, request_space_uid = get_search_request_scope(request)
+            request_bk_biz_id, request_space_uid = scope if scope is not None else get_search_request_scope(request)
             bk_biz_id, search_space_uid = LogIndexSet.resolve_search_scope(
                 index_set, request_bk_biz_id, request_space_uid
             )
@@ -207,7 +212,7 @@ class PlatformAwareIndexSearchPermission(InstanceActionPermission):
                 resource = self.resource_meta.create_instance(instance_id)
         self.resources = [resource]
         # 先跑标准鉴权，完全没有权限的用户由它抛出带申请链接的异常，保住申请权限跳转
-        result = super(InstanceActionPermission, self).has_permission(request, view)
+        result = super(InstanceActionPermission, self).has_permission(request, None)
         if unlimited_required_biz_id is not None:
             # 分发到别的空间后，这个索引集在对方权限中心的实例列表里根本选不到，单独授权它就等于
             # 绕开「该用户是否被信任看这个空间的日志」，所以跨空间必须再要求一次空间级不限实例授权。
