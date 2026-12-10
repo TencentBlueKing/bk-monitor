@@ -305,9 +305,12 @@
     /* 省略方式（省略头部 / 中间 / 尾部）由 RumEllipsisText 组件承担，这里只保留列内布局与排版 */
     .supplement-text {
       min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-family: Menlo, monospace;
       font-size: 11px;
       color: #49576b;
+      white-space: nowrap;
     }
 
     /* 多段 / 含交互段：撑满补充信息列宽度，段间以浅色竖线分隔，段按内容紧挨排列 */

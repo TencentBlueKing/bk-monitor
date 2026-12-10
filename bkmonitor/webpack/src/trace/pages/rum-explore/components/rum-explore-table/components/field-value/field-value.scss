@@ -2,6 +2,9 @@
 .rum-field-target {
   > .rum-field-text {
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 
     &.rum-field-full-url {
       font-family: Menlo, Monaco, Consolas, monospace;
