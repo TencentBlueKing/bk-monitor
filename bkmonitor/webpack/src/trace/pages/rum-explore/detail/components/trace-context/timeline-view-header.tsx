@@ -30,11 +30,12 @@ import { Message } from 'bkui-vue';
 import { copyText } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 
+import RumEllipsisText from '../../../components/ellipsis-text';
 import { RUM_VIEW_LOADING_TYPE_ICONS } from '../../../constants';
 import { useHoverInfo } from '../../composables/use-hover-info';
 import HoverInfo from '../hover-info/hover-info';
 
-import type { IRumTimelineViewVM } from '../../typings';
+import type { IRumTimelineViewVM, RumTimelineEllipsisType } from '../../typings';
 
 import './timeline-view-header.scss';
 
@@ -58,6 +59,10 @@ export default defineComponent({
     },
     spanType: {
       type: String,
+    },
+    /** 文本省略方式，与时间轴工具栏的「省略方式」保持一致 */
+    ellipsis: {
+      type: String as PropType<RumTimelineEllipsisType>,
     },
     /** 整张卡片是否展开：控制展开箭头方向，点击头部切换 */
     expanded: {
@@ -104,7 +109,11 @@ export default defineComponent({
 
       return (
         <div
-          class={['timeline-view-header', 'is-collapsible', { 'is-current': data.isCurrent }]}
+          class={[
+            'timeline-view-header',
+            'is-collapsible',
+            { 'is-current': data.isCurrent, 'is-expanded': props.expanded },
+          ]}
           onClick={() => emit('toggle')}
         >
           <div class='view-main'>
@@ -115,46 +124,48 @@ export default defineComponent({
               <i class='axis-line' />
             </span>
             <i class='icon-monitor icon-View view-type-icon' />
-            <span
-              class='view-title'
-              v-overflow-tips
-            >
-              {data.title}
+            <span class='view-tags'>
+              <RumEllipsisText
+                class='view-title'
+                mode={props.ellipsis}
+                text={data.title}
+                v-overflow-tips={{ placement: 'bottom' }}
+              />
+              {data.isCurrent ? <span class='current-span-tag'>{t('当前 Span')}</span> : null}
+              <span class={['view-status', statusMeta.className]}>
+                <i class='status-dot' />
+                {t(statusMeta.label)}
+              </span>
+              {data.loadingType ? (
+                <span class='view-tag'>
+                  <i class={['icon-monitor', RUM_VIEW_LOADING_TYPE_ICONS[data.loadingTypeValue] ?? 'icon-View']} />
+                  {data.loadingType}
+                </span>
+              ) : null}
+              {data.loadingText ? (
+                <span class='view-tag'>
+                  <i class='icon-monitor icon-jishiqi' />
+                  {t('加载 {0}', [data.loadingText])}
+                </span>
+              ) : null}
+              {data.viewportText ? (
+                <span class='view-tag'>
+                  <i class='icon-monitor icon-chuangkou' />
+                  {data.viewportText}
+                </span>
+              ) : null}
             </span>
-            {data.isCurrent ? <span class='current-span-tag'>{t('当前 Span')}</span> : null}
-            <span class={['view-status', statusMeta.className]}>
-              <i class='status-dot' />
-              {t(statusMeta.label)}
-            </span>
-            {data.loadingType ? (
-              <span class='view-tag'>
-                <i class={['icon-monitor', RUM_VIEW_LOADING_TYPE_ICONS[data.loadingTypeValue] ?? 'icon-View']} />
-                {data.loadingType}
-              </span>
-            ) : null}
-            {data.loadingText ? (
-              <span class='view-tag'>
-                <i class='icon-monitor icon-jishiqi' />
-                {t('加载 {0}', [data.loadingText])}
-              </span>
-            ) : null}
-            {data.viewportText ? (
-              <span class='view-tag'>
-                <i class='icon-monitor icon-chuangkou' />
-                {data.viewportText}
-              </span>
-            ) : null}
             <span
               class='view-counts'
               v-bk-tooltips={{ content: countTip }}
             >
               <span class='count-tag is-event'>
-                <i class='icon-monitor icon-mc-tree' />
+                <i class='icon-monitor icon-sub' />
                 {data.eventCount}
               </span>
               {data.errorCount > 0 ? (
                 <span class='count-tag is-error'>
-                  <i class='icon-monitor icon-alert' />
+                  <i class='icon-monitor count-error-icon'>!</i>
                   {data.errorCount}
                 </span>
               ) : null}
@@ -163,13 +174,13 @@ export default defineComponent({
           {data.urlText || data.url ? (
             <div class='view-url'>
               <i
-                class='icon-monitor icon-mc-copy view-url-icon'
+                class='icon-monitor icon-mc-copy'
                 v-bk-tooltips={{ content: t('复制') }}
                 onClick={handleCopy}
               />
               {props.spanType !== 'view' ? (
                 <i
-                  class='icon-monitor icon-mc-link view-url-icon'
+                  class='icon-monitor icon-fenxiang view-url-icon'
                   v-bk-tooltips={{ content: t('View 详情') }}
                   onClick={handleViewDetail}
                 />
@@ -177,7 +188,7 @@ export default defineComponent({
               <span class='url-ellipsis'>…</span>
               <span
                 class='url-text'
-                v-overflow-tips={{ content: data.url || data.urlText }}
+                v-overflow-tips={{ content: data.url || data.urlText, placement: 'bottom' }}
               >
                 {data.urlText || data.url}
               </span>
@@ -194,7 +205,7 @@ export default defineComponent({
               <span
                 key={vital.key}
                 style={{ '--metric-color': vital.color }}
-                class={['vital-metric', { 'has-hover': !!vital.hover }]}
+                class={['vital-metric', 'has-hover']}
                 {...hoverBindings(hoverInfoRef.value, vital.hover)}
               >
                 <span class='vital-label'>{vital.label}</span>
