@@ -8,16 +8,20 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import gzip
+import json
 from copy import deepcopy
 from unittest.mock import MagicMock
 
 import pytest
 from rest_framework.exceptions import ValidationError
+from rest_framework.test import APIRequestFactory
 
 from bkmonitor.data_source.format import flatten_dict_data
 from bkmonitor.data_source.unify_query.builder import QueryHelper
 from bkmonitor.data_source.utils.apm import FilterOperator, TraceDatasourceTarget
 from bkmonitor.iam import ActionEnum, ResourceEnum
+from bkmonitor.views.renderers import MonitorJSONRenderer
 from rum_web.handlers.builder.span import build as build_span
 from rum_web.handlers.builder.timeline import build as build_timeline
 from rum_web.handlers.builder.timeline import summary as build_timeline_summary
@@ -117,6 +121,32 @@ class TestTimelineResource:
             ResourceEnum.RUM_APPLICATION,
             get_instance_id=Application.get_application_id_by_app_name,
         )
+
+    @pytest.mark.parametrize(
+        ("accept_encoding", "compressed"),
+        [(None, False), ("br, gzip", True), ("identity", False), ("gzip;q=0", False), ("gzip;q=0.5, identity", False)],
+    )
+    def test_timeline_negotiates_gzip(self, mocker, accept_encoding, compressed):
+        from rum_web.query.urls import router
+
+        payload = {
+            "records": [{"span_id": str(index), "origin_data": {"span_name": "repeated"}} for index in range(50)]
+        }
+        mocker.patch.object(RumTimelineResource, "request", return_value=payload)
+        mocker.patch.object(SearchViewSet, "get_permissions", return_value=[])
+        mocker.patch.object(SearchViewSet, "renderer_classes", [MonitorJSONRenderer])
+        headers = {"HTTP_ACCEPT_ENCODING": accept_encoding} if accept_encoding is not None else {}
+        request = APIRequestFactory().post("/rum/search/timeline/", {}, format="json", **headers)
+
+        timeline_view = next(pattern.callback for pattern in router.urls if pattern.name == "search-timeline")
+        response = timeline_view(request)
+        response.render()
+
+        assert response.status_code == 200
+        assert "Accept-Encoding" in response["Vary"]
+        assert response.get("Content-Encoding") == ("gzip" if compressed else None)
+        body = gzip.decompress(response.content) if compressed else response.content
+        assert json.loads(body)["data"] == payload
 
 
 class TestTimelineBuilder:

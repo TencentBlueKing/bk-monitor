@@ -1997,7 +1997,7 @@ POST /rum/search/timeline/
 | `expired` | 已过期 |
 | `active` | 存活中（推定） |
 
-无匹配记录时返回“记录不存在”错误。
+无匹配记录时返回“记录不存在”错误。客户端通过 `Accept-Encoding` 协商 Gzip，压缩响应带有 `Content-Encoding: gzip`。
 
 - Node
 
