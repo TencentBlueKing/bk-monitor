@@ -159,8 +159,7 @@ else:
 # Kernel RPC uses verified gateway application identities. Doris SQL writes need
 # a separate deployment-level grant in addition to the Admin application's grant.
 _default_internal_admin_app_codes = (
-    f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_monitorv3,bk_bkmonitorv3,bkmonitorv3,"
-    "bk_log_search,log-search-4,bkm-cli,bklog-cli"
+    f"{APP_CODE},{BACKEND_APP_CODE},bk_monitor,bk_monitorv3,bk_bkmonitorv3,bkmonitorv3,bk_log_search,log-search-4"
 )
 KERNEL_RPC_ADMIN_APP_CODES = frozenset(
     code.strip()
@@ -175,7 +174,7 @@ KERNEL_RPC_GSE_READ_APP_CODES = frozenset(
 KERNEL_RPC_DORIS_WRITE_APP_CODES = frozenset(
     code.strip() for code in os.getenv("BKAPP_KERNEL_RPC_DORIS_WRITE_APP_CODES", "").split(",") if code.strip()
 )
-# Verified monitor, log, and CLI identities share default management access;
+# Verified monitor and log identities share default management access;
 # deployments can still restrict or expand them via environment variables.
 BKM_CLI_ADMIN_APP_CODES = frozenset(
     code.strip()
@@ -183,7 +182,7 @@ BKM_CLI_ADMIN_APP_CODES = frozenset(
     if code.strip()
 )
 BKM_CLI_READ_APP_CODES = frozenset(
-    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli,bklog-cli").split(",") if code.strip()
+    code.strip() for code in os.getenv("BKAPP_BKM_CLI_READ_APP_CODES", "bkm-cli").split(",") if code.strip()
 )
 
 # 项目配置

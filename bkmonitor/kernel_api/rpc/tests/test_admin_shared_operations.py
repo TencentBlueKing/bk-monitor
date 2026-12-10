@@ -95,13 +95,14 @@ def test_default_internal_rpc_and_cli_admin_whitelists():
         "bkmonitorv3",
         "bk_log_search",
         "log-search-4",
-        "bkm-cli",
-        "bklog-cli",
     }
     assert expected <= default_config.KERNEL_RPC_ADMIN_APP_CODES
     assert expected <= default_config.BKM_CLI_ADMIN_APP_CODES
-    assert "bk_bklog" not in default_config.KERNEL_RPC_ADMIN_APP_CODES
-    assert "bk_bklog" not in default_config.BKM_CLI_ADMIN_APP_CODES
+    for excluded in ("bk_bklog", "bkm-cli", "bklog-cli"):
+        assert excluded not in default_config.KERNEL_RPC_ADMIN_APP_CODES
+        assert excluded not in default_config.BKM_CLI_ADMIN_APP_CODES
+    assert "bkm-cli" in default_config.BKM_CLI_READ_APP_CODES
+    assert "bklog-cli" not in default_config.BKM_CLI_READ_APP_CODES
     assert {"bk_log_search", "log-search-4"} <= default_config.KERNEL_RPC_GSE_READ_APP_CODES
     assert default_config.KERNEL_RPC_DORIS_WRITE_APP_CODES == frozenset()
 
