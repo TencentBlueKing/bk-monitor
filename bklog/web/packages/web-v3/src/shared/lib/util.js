@@ -1359,9 +1359,13 @@ export const flatObjTypeFiledKeys = (currentObject = {}, newFlatObj, previousKey
   for (const key in currentObject) {
     const value = currentObject[key];
     if (value === null) {
-      newFlatObj.newKeyStrList.push(key);
+      let fieldKey = key;
+      if (previousKeyName) {
+        fieldKey = key ? `${previousKeyName}.${key}` : previousKeyName;
+      }
+      newFlatObj.newKeyStrList.push(fieldKey);
       newFlatObj.newValueList.push('');
-      newFlatObj.newObject[key] = '';
+      newFlatObj.newObject[fieldKey] = '';
       continue;
     }
     if (value.constructor !== Object) {

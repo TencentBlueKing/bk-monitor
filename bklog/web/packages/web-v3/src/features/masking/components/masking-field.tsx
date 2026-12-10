@@ -279,7 +279,7 @@ export default class MaskingField extends tsc<IProps> {
   emptyType = 'empty';
 
   /** 字段原始数据 */
-  fieldOriginValueList = [] as unknown as Record<string, unknown[]>;
+  fieldOriginValueList: Record<string, unknown[]> = {};
 
   /** 是否是更新脱敏 */
   isUpdate = false;
@@ -823,22 +823,15 @@ export default class MaskingField extends tsc<IProps> {
    */
   async handleBlurConfigInput(jsonParseList: Record<string, unknown>[] = [], isPreview = true) {
     this.jsonParseList = jsonParseList;
-    // 获取所有json字段相同字段的值 值为数组
-    if (this.jsonParseList.length) {
-      const flatJsonParseList = this.jsonParseList.map(item => {
-        const { newObject } = getFlatObjValues(item);
-        return newObject;
-      });
-      this.fieldOriginValueList = (flatJsonParseList as any).reduce((pre: { [x: string]: {}[]; }, cur: { [s: string]: unknown; }|ArrayLike<unknown>) => {
-        for (const [fieldKey, fieldVal] of Object.entries(cur)) {
-          if (!pre[fieldKey]) {
-            pre[fieldKey] = [];
-          }
-          pre[fieldKey].push(fieldVal ?? '');
-        }
-        return pre;
-      }, {});
-    }
+    this.fieldOriginValueList = Object.create(null);
+    this.jsonParseList.forEach((sample, sampleIndex) => {
+      const { newObject } = getFlatObjValues(sample);
+      for (const [fieldKey, fieldVal] of Object.entries(newObject)) {
+        const values = (this.fieldOriginValueList[fieldKey] ??= []);
+        // 保留样本下标，和接口返回的预览结果对齐。
+        values[sampleIndex] = fieldVal ?? '';
+      }
+    });
     if (isPreview) {
       const fieldConfigs = await this.matchMaskingRule();
       this.initMergeTableList(fieldConfigs, 'allInit');
@@ -1266,7 +1259,8 @@ export default class MaskingField extends tsc<IProps> {
     // 新增规则直接回填采样和字段
     this.addRuleFieldValue = {
       field: fieldItem.field_name,
-      fieldLog: this.fieldOriginValueList[fieldItem.field_name]?.find((item: any) => Boolean(String(item))) ?? '',
+      fieldLog:
+        this.fieldOriginValueList[fieldItem.field_name]?.find(item => item !== undefined && Boolean(String(item))) ?? '',
     };
     this.currentOperateField = fieldItem; // 当前添加更多规则的字段
     this.defaultSelectRuleList = fieldItem.rules.map(item => item.rule_id);
