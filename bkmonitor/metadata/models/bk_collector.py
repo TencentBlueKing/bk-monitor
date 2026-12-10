@@ -274,12 +274,15 @@ class BkCollectorDeployPolicy(models.Model):
                 self.policy_name,
                 bk_host_ids,
             )
-        # 策略ID优先落库，执行失败时下一轮仍能复用该策略
+        # 策略ID优先落库，执行失败时下一轮仍能复用该策略。
+        # 节点管理中的定义已变更但尚未成功执行：先置空指纹，执行失败时保持为空，
+        # 下一轮刷新据此重试，升级命令据此在切换前重新执行该策略
+        self.fingerprint = ""
         self.save()
 
         self.execute()
 
-        # 指纹只在成功派发后写入，失败时下一轮刷新会重试
+        # 指纹只在成功派发后写入
         self.fingerprint = fingerprint
         self.bk_host_ids = bk_host_ids
         self.save(update_fields=["fingerprint", "bk_host_ids", "update_time"])

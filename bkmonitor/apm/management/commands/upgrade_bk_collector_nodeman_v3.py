@@ -128,8 +128,8 @@ class Command(BaseCommand):
     2. 盘点主机：以监控部署策略覆盖的主机为准，按 V3 进程状态生成计划；节点管理中 V2 运行但不在任何策略内的主机
        只列出不处理。默认只打印计划（dry run），加 --confirm 才执行后续步骤
     3. 无 V3 进程的主机调用 install_no_start 安装 V3（不启动，进程记录为 stopped）
-    4. 下发主机应有的全部子配置：先等覆盖它的策略最近一次执行结束，再执行主机上还没有、或最近一次执行未成功
-       下发到该主机的策略（重跑时已下发的跳过）；节点管理对未运行的 V3 进程用 NoReload 流程写入子配置，
+    4. 下发主机应有的全部子配置：先等覆盖它的策略最近一次执行结束，再执行主机上还没有、最近一次执行未成功
+       下发到该主机、或已更新但执行未成功的策略（重跑时已下发的跳过）；节点管理对未运行的 V3 进程用 NoReload 流程写入子配置，
        对运行中的进程写入并 reload。等待子任务结束后按主机核对每条策略的子配置都已存在
     5. stop_v2 停止 V2 进程：节点管理直接查询 GSE 上的 V2 进程，未运行时跳过，不依赖 V2 进程数据迁移；
        GSE 报告未运行而跳过停止时在结果中提示上机确认（未托管的遗留进程也会如此）
@@ -523,7 +523,7 @@ class Command(BaseCommand):
 
         首次执行时主机上没有子配置，覆盖它的策略全部执行；重跑时跳过已下发的策略。
         策略刚被 --refresh 或定时任务更新时新内容仍在异步下发，已有的同名子配置可能是旧内容：
-        先等这些策略最近一次执行结束，未成功下发到主机的策略同样重新执行。
+        先等这些策略最近一次执行结束，未成功下发到主机、或已更新但本轮未成功执行的策略同样重新执行。
         """
         if not hosts:
             return
@@ -593,10 +593,14 @@ class Command(BaseCommand):
 
         最近一次执行的任务 ID 由策略执行时写入；节点管理已清理的任务不再等待。
         派发失败或等待超时的策略按未成功处理，由调用方重新执行并核对。
+        指纹为空的策略在节点管理中已更新但本轮执行未成功（如执行提交失败，任务 ID 仍是上一轮的），
+        主机上的同名子配置是旧内容，同样按未成功处理。
         """
         policy_ids = {policy_id for host in hosts for policy_id in host.policy_ids}
+        records = BkCollectorDeployPolicy.objects.filter(bk_tenant_id=bk_tenant_id, deploy_policy_id__in=policy_ids)
+        unsettled: set[int] = set(records.filter(fingerprint="").values_list("deploy_policy_id", flat=True))
         latest = dict(
-            BkCollectorDeployPolicy.objects.filter(bk_tenant_id=bk_tenant_id, deploy_policy_id__in=policy_ids)
+            records.exclude(fingerprint="")
             .exclude(last_workflow_id="")
             .values_list("last_workflow_id", "deploy_policy_id")
         )
@@ -607,7 +611,6 @@ class Command(BaseCommand):
             list(latest),
             skip_not_found=True,
         )
-        unsettled: set[int] = set()
         child_policies: dict[str, int] = {}
         for workflow_id, policy_id in latest.items():
             parent = parents.get(workflow_id)

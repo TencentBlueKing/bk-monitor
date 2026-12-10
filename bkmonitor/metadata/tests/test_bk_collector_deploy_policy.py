@@ -286,6 +286,30 @@ def test_execute_failure_keeps_policy_id_and_retries(nodeman_v3):
     assert nodeman_v3["update_deploy_policy"].call_count == 1
 
 
+def test_execute_failure_after_update_clears_fingerprint(nodeman_v3):
+    _deploy()
+    record = BkCollectorDeployPolicy.objects.get(scene=BkCollectorDeployScene.APM_PLATFORM)
+    last_workflow_id = record.last_workflow_id
+    assert record.fingerprint
+
+    nodeman_v3["execute_deploy_policy"].side_effect = ValueError("boom")
+    with pytest.raises(ValueError):
+        _deploy(context={"token": "changed"})
+
+    # 节点管理中的策略已更新但执行提交失败：指纹置空，任务 ID 仍是上一轮的
+    record.refresh_from_db()
+    assert nodeman_v3["update_deploy_policy"].call_count == 1
+    assert record.fingerprint == ""
+    assert record.last_workflow_id == last_workflow_id
+
+    # 下一轮刷新按指纹不一致重试
+    nodeman_v3["execute_deploy_policy"].side_effect = None
+    _deploy(context={"token": "changed"})
+    record.refresh_from_db()
+    assert record.fingerprint
+    assert nodeman_v3["update_deploy_policy"].call_count == 2
+
+
 def test_withdraw_clears_scopes_and_keeps_specs(nodeman_v3):
     _deploy()
     record = BkCollectorDeployPolicy.objects.get(scene=BkCollectorDeployScene.APM_PLATFORM)
@@ -417,7 +441,8 @@ def test_v3_delivery_never_touches_v2_nodeman_api(nodeman_v3):
     }
 
 
-def _policy(scene, resource_key, deploy_policy_id, last_workflow_id="", host_ids=()):
+def _policy(scene, resource_key, deploy_policy_id, last_workflow_id="", host_ids=(), fingerprint="applied"):
+    # 默认模拟已成功执行过的策略（执行成功后才写入指纹）
     return BkCollectorDeployPolicy.objects.create(
         bk_tenant_id=TENANT,
         scene=scene,
@@ -426,6 +451,7 @@ def _policy(scene, resource_key, deploy_policy_id, last_workflow_id="", host_ids
         deploy_policy_id=deploy_policy_id,
         last_workflow_id=last_workflow_id,
         bk_host_ids=list(host_ids),
+        fingerprint=fingerprint,
     )
 
 
@@ -839,6 +865,50 @@ def test_upgrade_reexecutes_policy_when_latest_execution_failed_on_host(nodeman_
 
     # 停 V2 之前重新执行该策略并核对
     assert [c.kwargs["deploy_policy_id"] for c in nodeman_v3["execute_deploy_policy"].call_args_list] == [1]
+    assert "1/1 sub configs already delivered, 1 need re-execution" in out
+    assert [step for step, _ in nodemgr.calls] == ["sub_config", "stop_v2", "start"]
+    assert nodemgr.v3 == {101: "running"}
+
+
+def test_upgrade_keeps_v2_until_updated_policy_executed(nodeman_v3, nodemgr):
+    from django.core.management import CommandError
+
+    # 策略在节点管理已更新但执行提交失败：上一轮执行成功、主机上的同名子配置都是旧内容
+    _policy(
+        BkCollectorDeployScene.APM_PLATFORM, "platform", 1, last_workflow_id="dp-old", host_ids=[101], fingerprint=""
+    )
+    nodemgr.workflows["wf-old"] = {
+        "workflow_id": "wf-old",
+        "status": "success",
+        "operations": [
+            {
+                "plugin_deployment_info": {"bk_host_id": 101},
+                "latest_oper_inst_brief_data": {
+                    "life_cycle": {"state": "success"},
+                    "latest_action_inst_brief_data": {"name": "sub_config"},
+                },
+            }
+        ],
+    }
+    nodemgr.workflows["dp-old"] = {
+        "workflow_id": "dp-old",
+        "status": "success",
+        "children": [{"type": "plugin", "workflow_id": "wf-old"}],
+    }
+    nodemgr.v2[101] = "running"
+    nodemgr.v3[101] = "stopped"
+    nodemgr.configs[101] = {1}
+
+    # 本轮重新执行仍提交失败：不停 V2
+    nodeman_v3["execute_deploy_policy"].side_effect = ValueError("boom")
+    with pytest.raises(CommandError):
+        _upgrade("--confirm")
+    assert [step for step, _ in nodemgr.calls] == []
+    assert nodemgr.v2 == {101: "running"}
+
+    # 重新执行成功并核对后才切换
+    nodeman_v3["execute_deploy_policy"].side_effect = nodemgr.execute_deploy_policy
+    out = _upgrade("--confirm")
     assert "1/1 sub configs already delivered, 1 need re-execution" in out
     assert [step for step, _ in nodemgr.calls] == ["sub_config", "stop_v2", "start"]
     assert nodemgr.v3 == {101: "running"}
