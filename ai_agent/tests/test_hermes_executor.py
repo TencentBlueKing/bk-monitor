@@ -439,3 +439,84 @@ def test_direct_provider_reasoning_effort_temperature_and_telemetry(monkeypatch)
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "", raising=False)
     hermes_executor.build_telemetry(SimpleNamespace(agent_name="Whale"), "agent-a", "alice")
     assert captured["telemetry_kwargs"]["provider_name"] == "bkaidev"
+
+
+def test_prepare_sanitizes_mcp_config_filters_selected_tools_and_degrades_on_failure(monkeypatch):
+    import sys
+    import types
+
+    from ai_agent.services import hermes_executor
+
+    captured = {}
+
+    class FakeAgentConfig:
+        def __init__(self, **kwargs):
+            captured["agent_config_kwargs"] = kwargs
+
+    class FakeHermesAgent:
+        def __init__(self, config, tools=None, telemetry=None):
+            captured["tools"] = tools
+
+    fake_hermes_core = types.ModuleType("hermes_core")
+    fake_hermes_core.AgentConfig = FakeAgentConfig
+    fake_hermes_core.HermesAgent = FakeHermesAgent
+    fake_hermes_core.HermesTool = lambda **kwargs: SimpleNamespace(**kwargs)
+    fake_hermes_core.TelemetryConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    monkeypatch.setitem(sys.modules, "hermes_core", fake_hermes_core)
+    monkeypatch.setattr(hermes_executor, "prepare_home", lambda: "/tmp/synthetic-hermes-home")
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "synthetic-key", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "https://llm.example.com/v1", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "synthetic-model", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "synthetic", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_OTEL_ENABLED", False, raising=False)
+
+    mcp_calls = []
+
+    def fake_make_mcp_tools(server_cfg):
+        mcp_calls.append(server_cfg)
+        if "broken-mcp" in server_cfg:
+            raise ValueError("mcp connection failed")
+        return [
+            SimpleNamespace(name="allowed_tool", description="allowed", args_schema=None, func=lambda: "ok"),
+            SimpleNamespace(name="excluded_tool", description="excluded", args_schema=None, func=lambda: "no"),
+        ]
+
+    import aidev_agent.packages.langchain.tools.base as tools_base
+
+    monkeypatch.setattr(tools_base, "make_mcp_tools", fake_make_mcp_tools)
+
+    interface = SimpleNamespace(app_code="app", app_secret="sec", api_client=Mock())
+    config_manager = Mock()
+    config_manager.get_config.return_value = SimpleNamespace(
+        tool_codes=[],
+        mcp_server_config={
+            "broken-mcp": {"url": "https://broken.example.com/sse", "transport": "sse", "selected_tools": ["x"]},
+            "good-mcp": {
+                "url": "https://good.example.com/sse",
+                "transport": "sse",
+                "selected_tools": ["allowed_tool"],
+            },
+        },
+        knowledgebase_ids=[],
+        knowledge_ids=[],
+        role_prompt="静态人设",
+        llm_model_name="synthetic-model",
+        agent_name="Synthetic",
+    )
+    local_tool = SimpleNamespace(name="publish_alert_diagnosis")
+    executor = HermesChatExecutor(
+        interface,
+        "session-mcp",
+        "agent-mcp",
+        "alice",
+        [{"role": "user", "content": "查告警"}],
+        config_manager,
+        extra_tools=[local_tool],
+    )
+    executor.prepare()
+    # selected_tools was stripped before calling make_mcp_tools
+    assert all("selected_tools" not in next(iter(call.values())) for call in mcp_calls)
+    tool_names = [t.name for t in captured["tools"]]
+    assert "allowed_tool" in tool_names
+    assert "excluded_tool" not in tool_names
+    assert "publish_alert_diagnosis" in tool_names

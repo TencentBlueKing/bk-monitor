@@ -349,7 +349,26 @@ class HermesChatExecutor:
         prompt, history, message = convert_session_context(self.context)
         structured = [self.interface.api_client.construct_tool(code) for code in config.tool_codes or []]
         if config.mcp_server_config:
-            structured.extend(make_mcp_tools(config.mcp_server_config))
+            from ai_agent.core.custom_config_manager import MCP_CONNECTION_ALLOWED_KEYS
+
+            for server_name, raw_server_cfg in config.mcp_server_config.items():
+                if not isinstance(raw_server_cfg, dict):
+                    continue
+                selected_tools = raw_server_cfg.get("selected_tools")
+                sanitized_cfg = {k: v for k, v in raw_server_cfg.items() if k in MCP_CONNECTION_ALLOWED_KEYS}
+                try:
+                    loaded_tools = make_mcp_tools({server_name: sanitized_cfg})
+                except Exception as error:
+                    logger.warning(
+                        "HermesChatExecutor: failed to load MCP server [%s] (%s), skipping remote MCP tools",
+                        server_name,
+                        type(error).__name__,
+                    )
+                    continue
+                if isinstance(selected_tools, list) and selected_tools:
+                    allowed = {str(item) for item in selected_tools if item}
+                    loaded_tools = [tool for tool in loaded_tools if getattr(tool, "name", "") in allowed]
+                structured.extend(loaded_tools)
         tools = tools_to_hermes(structured, evidence_store=self.evidence_store)
         knowledgebases = list(getattr(config, "knowledgebase_ids", None) or [])
         knowledge_ids = list(getattr(config, "knowledge_ids", None) or [])
