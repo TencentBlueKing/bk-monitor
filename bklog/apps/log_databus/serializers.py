@@ -1561,6 +1561,14 @@ class CollectorPluginUpdateSerializer(MultiAttrCheckSerializer, serializers.Mode
         return attrs
 
 
+class CollectorPluginNamespaceListSerializer(serializers.Serializer):
+    bk_biz_id = serializers.IntegerField(label=_("业务ID"))
+
+
+class CollectorPluginNamespaceSerializer(CollectorPluginNamespaceListSerializer):
+    namespace = serializers.CharField(label=_("目标项目英文名"), max_length=64)
+
+
 class ListBCSCollectorSerializer(serializers.Serializer):
     bk_biz_id = serializers.IntegerField(label=_("业务id"), required=False)
     bcs_cluster_id = serializers.CharField(label=_("bcs集群id"))

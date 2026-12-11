@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 from pathlib import Path
+import re
 
 import yaml
 from django.test import SimpleTestCase
@@ -79,6 +80,7 @@ class ApiGatewayResourcesTests(SimpleTestCase):
         resources_path = bklog_root / "support-files" / "apigw" / "resources.yaml"
         cls.resources = yaml.safe_load(resources_path.read_text(encoding="utf-8"))
         cls.zh_docs_dir = resources_path.parent / "apidocs" / "zh"
+        cls.en_docs_dir = resources_path.parent / "apidocs" / "en"
 
     def test_public_resources_match_approved_scope(self):
         public_resources = {
@@ -207,6 +209,106 @@ class ApiGatewayResourcesTests(SimpleTestCase):
         ]
 
         self.assertEqual(len(operation_ids), len(set(operation_ids)))
+
+    def test_collector_plugin_namespace_resources(self):
+        path = "/databus_collector_plugins/{collector_plugin_id}/authorized_namespaces/"
+        backend_path = "/api/v1/databus/collector_plugins/{collector_plugin_id}/authorized_namespaces/"
+        operations = self.resources["paths"][path]
+        self.assertEqual(operations["get"]["operationId"], "list_collector_plugin_authorized_namespaces")
+        self.assertEqual(operations["post"]["operationId"], "authorize_collector_plugin_namespace")
+
+        for method in ("get", "post"):
+            resource = operations[method]["x-bk-apigateway-resource"]
+            self.assertFalse(resource["isPublic"])
+            self.assertEqual(resource["backend"]["method"], method)
+            self.assertEqual(resource["backend"]["path"], backend_path)
+            self.assertEqual(
+                resource["authConfig"],
+                {
+                    "userVerifiedRequired": False,
+                    "appVerifiedRequired": True,
+                    "resourcePermissionRequired": True,
+                },
+            )
+
+        resolved = resolve("/api/v1/databus/collector_plugins/1/authorized_namespaces/")
+        self.assertEqual(resolved.func.actions["get"], "authorized_namespaces")
+        self.assertEqual(resolved.func.actions["post"], "authorized_namespaces")
+
+    def test_collector_plugin_namespace_docs_are_paired(self):
+        expected_subsections = {
+            "list_collector_plugin_authorized_namespaces": (
+                ["鉴权头", "路径参数", "查询参数"],
+                ["Authentication Headers", "Path Parameters", "Query Parameters"],
+            ),
+            "authorize_collector_plugin_namespace": (
+                ["鉴权头", "路径参数", "请求体参数"],
+                ["Authentication Headers", "Path Parameters", "Request Body Parameters"],
+            ),
+        }
+        for operation_id, (zh_subsections, en_subsections) in expected_subsections.items():
+            with self.subTest(operation_id=operation_id):
+                zh_content = (self.zh_docs_dir / f"{operation_id}.md").read_text(encoding="utf-8")
+                en_content = (self.en_docs_dir / f"{operation_id}.md").read_text(encoding="utf-8")
+                self.assertEqual(
+                    re.findall(r"^## (.+)$", zh_content, re.MULTILINE),
+                    ["功能描述", "请求参数", "调用示例", "返回结果示例", "失败响应示例", "返回字段", "注意事项"],
+                )
+                self.assertEqual(
+                    re.findall(r"^## (.+)$", en_content, re.MULTILINE),
+                    [
+                        "Functional Description",
+                        "Request Parameters",
+                        "Call Example",
+                        "Response Example",
+                        "Failure Response Example",
+                        "Response Fields",
+                        "Notes",
+                    ],
+                )
+                self.assertEqual(re.findall(r"^### (.+)$", zh_content, re.MULTILINE), zh_subsections)
+                self.assertEqual(re.findall(r"^### (.+)$", en_content, re.MULTILINE), en_subsections)
+
+    def test_collector_plugin_create_update_gateway_docs(self):
+        expected_zh_sections = [
+            "功能描述",
+            "请求参数",
+            "调用示例",
+            "返回结果示例",
+            "失败响应示例",
+            "返回字段",
+            "注意事项",
+        ]
+        expected_en_sections = [
+            "Functional Description",
+            "Request Parameters",
+            "Call Example",
+            "Response Example",
+            "Failure Response Example",
+            "Response Fields",
+            "Notes",
+        ]
+        expected_subsections = {
+            "create_collector_plugin": (
+                ["鉴权头", "请求体参数"],
+                ["Authentication Headers", "Request Body Parameters"],
+            ),
+            "update_collector_plugin": (
+                ["鉴权头", "路径参数", "请求体参数"],
+                ["Authentication Headers", "Path Parameters", "Request Body Parameters"],
+            ),
+        }
+        for operation_id, (zh_subsections, en_subsections) in expected_subsections.items():
+            with self.subTest(operation_id=operation_id):
+                zh_content = (self.zh_docs_dir / f"{operation_id}.md").read_text(encoding="utf-8")
+                en_content = (self.en_docs_dir / f"{operation_id}.md").read_text(encoding="utf-8")
+                self.assertEqual(re.findall(r"^## (.+)$", zh_content, re.MULTILINE), expected_zh_sections)
+                self.assertEqual(re.findall(r"^## (.+)$", en_content, re.MULTILINE), expected_en_sections)
+                self.assertEqual(re.findall(r"^### (.+)$", zh_content, re.MULTILINE), zh_subsections)
+                self.assertEqual(re.findall(r"^### (.+)$", en_content, re.MULTILINE), en_subsections)
+                for content in (zh_content, en_content):
+                    self.assertIn('"bk_data_id": 1001', content)
+                    self.assertIn('"bk_data_id": null', content)
 
     def test_public_resources_have_chinese_docs(self):
         for methods in self.resources["paths"].values():
