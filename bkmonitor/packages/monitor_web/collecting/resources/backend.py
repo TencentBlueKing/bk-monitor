@@ -1180,10 +1180,20 @@ class SaveCollectConfigResource(Resource):
                 "data_label": settings.TENCENT_CLOUD_METRIC_PLUGIN_ID,
             }
 
-            # MCP 首次创建会跳过业务可见性检查，这里对实际业务插件做归属与类型校验
+            # MCP 首次创建会跳过业务可见性检查，这里对实际业务插件做归属与类型校验。
+            # 复用 ConfigMap 保存事务的写锁，避免校验后归属被并发修改。
             if expected_plugin_type is not None:
-                existing = CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id).first()
+                existing = (
+                    CollectorPluginMeta.objects.select_for_update()
+                    .filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
+                    .first()
+                )
                 if existing is not None:
+                    # MySQL 比较默认忽略大小写，安装器按精确 ID 分流，这里显式拒绝变体
+                    if existing.plugin_id != plugin_id:
+                        raise CollectConfigParamsError(
+                            msg=f"插件 {existing.plugin_id} 与预期 ID {plugin_id} 大小写不一致"
+                        )
                     if existing.plugin_type != expected_plugin_type or existing.bk_biz_id != expected_bk_biz_id:
                         raise CollectConfigParamsError(
                             msg=f"插件 {existing.plugin_id} 归属或类型与当前腾讯云采集不匹配"

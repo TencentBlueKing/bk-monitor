@@ -707,6 +707,7 @@ def test_qcloud_expected_plugin_check_uses_same_record(mocker, settings):
 
     meta_qs = mocker.MagicMock()
     mocker.patch.object(collecting_backend.CollectorPluginMeta, "objects", meta_qs)
+    meta_qs.select_for_update.return_value = meta_qs
     meta_qs.filter.return_value.first.return_value = SimpleNamespace(
         plugin_id="qcloud_exporter_2", plugin_type="Exporter", bk_biz_id=2
     )
@@ -714,17 +715,30 @@ def test_qcloud_expected_plugin_check_uses_same_record(mocker, settings):
         collecting_backend.SaveCollectConfigResource.get_collector_plugin(
             data, expected_plugin_type="K8S", expected_bk_biz_id=2
         )
+    meta_qs.select_for_update.assert_called_once()
+
+    manager = mocker.MagicMock()
+    mocker.patch.object(collecting_backend.PluginManagerFactory, "get_manager", return_value=manager)
+
+    # 大小写变体在更新版本前拒绝
+    meta_qs.filter.return_value.first.return_value = SimpleNamespace(
+        plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=2
+    )
+    with pytest.raises(CollectConfigParamsError, match="大小写"):
+        collecting_backend.SaveCollectConfigResource.get_collector_plugin(
+            data, expected_plugin_type="K8S", expected_bk_biz_id=2
+        )
+    manager.update_version.assert_not_called()
 
     valid = SimpleNamespace(plugin_id="qcloud_exporter_2", plugin_type="K8S", bk_biz_id=2)
     meta_qs.filter.return_value.first.return_value = valid
-    manager = mocker.MagicMock()
-    mocker.patch.object(collecting_backend.PluginManagerFactory, "get_manager", return_value=manager)
     result = collecting_backend.SaveCollectConfigResource.get_collector_plugin(
         data, expected_plugin_type="K8S", expected_bk_biz_id=2
     )
     assert result is valid
     manager.update_version.assert_called_once()
     assert collecting_backend.PluginManagerFactory.get_manager.call_args.kwargs["plugin"] is valid
+    assert meta_qs.select_for_update.call_count == 3
 
 
 def test_get_collector_trims_qcloud_configmap_and_keeps_ordinary_plugins(authenticated, mocker, settings):
