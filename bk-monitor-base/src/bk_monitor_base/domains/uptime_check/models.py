@@ -287,6 +287,7 @@ class UptimeCheckTaskDeployPolicy(models.Model):
     policy_name = models.CharField("部署策略名称", max_length=255)
     last_workflow_id = models.CharField("最近一次执行的工作流ID", max_length=128, default="", blank=True)
     bk_host_ids: list[int] = TextJSONField("最近一次执行的下发主机", default=list)  # pyright: ignore[reportAssignmentType]
+    removed_host_ids: list[int] = TextJSONField("最近一次执行移出范围的主机", default=list)  # pyright: ignore[reportAssignmentType]
     ensure_absent = models.BooleanField("最近一次声明是否为反相", default=False)
     create_time = models.DateTimeField("创建时间", auto_now_add=True)
     update_time = models.DateTimeField("更新时间", auto_now=True)

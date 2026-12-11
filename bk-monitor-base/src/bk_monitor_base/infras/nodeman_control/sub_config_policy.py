@@ -320,7 +320,13 @@ class SubConfigPolicies:
 
     # ------------------------------------------------------------------ 状态
     def execution_state(
-        self, bk_tenant_id: str, workflow_id: str, bk_host_ids: Iterable[Any], *, plugin_name: str
+        self,
+        bk_tenant_id: str,
+        workflow_id: str,
+        bk_host_ids: Iterable[Any],
+        *,
+        plugin_name: str,
+        removed_host_ids: Iterable[Any] = (),
     ) -> ExecutionState:
         """汇总一次执行在指定主机上的结果。
 
@@ -329,13 +335,18 @@ class SubConfigPolicies:
         不下发工作流，所以没有任何操作的主机还要核对进程记录：有记录表示配置已就绪、本次无需变更；
         没有记录表示主机没有收到子配置，按失败处理。
 
+        本次声明移出范围的主机，节点管理会在同一次执行里删除它们上面本策略的子配置，删除结果一并汇总；
+        这些主机没有操作表示没有需要删除的配置（或主机已无进程记录，只删除了配置记录），不核对进程。
+
         Args:
             bk_tenant_id: 租户 ID。
             workflow_id: ``execute`` 返回的父 workflow_id。
             bk_host_ids: 本次下发的主机。
             plugin_name: 承载子配置的插件，与声明中的 ``plugin_name`` 一致。
+            removed_host_ids: 本次声明移出范围的主机。
         """
-        host_ids = set(_unique_host_ids(bk_host_ids))
+        target_host_ids = set(_unique_host_ids(bk_host_ids))
+        host_ids = target_host_ids | set(_unique_host_ids(removed_host_ids))
         data = self.request(
             "list_deploy_policy_workflows",
             bk_tenant_id,
@@ -387,7 +398,7 @@ class SubConfigPolicies:
                 for host_id in (child_hosts & host_ids) - seen:
                     host_states[host_id] = _worse(host_states.get(host_id), DeployState.RUNNING)
 
-        idle_host_ids = host_ids - host_states.keys()
+        idle_host_ids = target_host_ids - host_states.keys()
         if idle_host_ids:
             for host_id in self.hosts_without_plugin(bk_tenant_id, plugin_name, idle_host_ids):
                 host_states[host_id] = DeployState.FAILED

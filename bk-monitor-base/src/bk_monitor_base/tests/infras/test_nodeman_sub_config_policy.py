@@ -366,6 +366,49 @@ def test_execution_state_checks_plugin_process_of_idle_hosts(
     ], case
 
 
+@pytest.mark.parametrize(
+    "case,operations,expected,expected_hosts",
+    [
+        (
+            "B 下发成功、A 清理失败",
+            [operation(2, "success"), operation(1, "failed", "inst-1")],
+            DeployState.FAILED,
+            {1: DeployState.FAILED, 2: DeployState.SUCCESS},
+        ),
+        (
+            "移出范围的主机没有操作：没有需要删除的配置",
+            [operation(2, "success")],
+            DeployState.SUCCESS,
+            {2: DeployState.SUCCESS},
+        ),
+    ],
+)
+def test_execution_state_includes_cleanup_of_removed_hosts(case, operations, expected, expected_hosts):
+    """节点从 A 换成 B：节点管理在同一次执行里删除 A 上的子配置，删除结果计入汇总；A 没有操作不核对进程。"""
+    nodeman = FakeNodeMan(
+        {
+            "list_deploy_policy_workflows": parent("success", "wf-1"),
+            "list_plugin_workflows": {
+                "total": 1,
+                "items": [{"workflow_id": "wf-1", "status": "success", "bk_host_id": [1, 2]}],
+            },
+            "list_plugin_workflow_operations": {"total": len(operations), "operations": operations},
+        }
+    )
+
+    state = SubConfigPolicies(nodeman).execution_state(
+        TENANT, "wf-parent", [2], plugin_name="bkmonitorbeat", removed_host_ids=[1]
+    )
+
+    assert state.state is expected, case
+    assert {item.bk_host_id: item.state for item in state.hosts} == expected_hosts, case
+    for params in nodeman.params("list_plugin_workflow_operations"):
+        assert params["exact_include_conditions"] == {"bk_host_id": [1, 2]}, case
+    assert nodeman.params("list_processes") == [], case
+    if expected is DeployState.FAILED:
+        assert next(item for item in state.hosts if item.bk_host_id == 1).oper_inst_id == "inst-1"
+
+
 def test_execution_state_skips_process_query_when_every_host_has_operations():
     """所有主机都有操作时不查进程记录。"""
     nodeman = FakeNodeMan(

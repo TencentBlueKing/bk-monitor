@@ -261,7 +261,9 @@ def test_refresh_task_status_by_policy(task, policies, v3_enabled, state, expect
 
     assert result == {task.pk: expected_status}
     assert _reload(task).status == expected_status
-    policies.execution_state.assert_called_with(DEFAULT_TENANT_ID, "wf-1", [101, 202], plugin_name="bkmonitorbeat")
+    policies.execution_state.assert_called_with(
+        DEFAULT_TENANT_ID, "wf-1", [101, 202], plugin_name="bkmonitorbeat", removed_host_ids=[]
+    )
 
 
 def test_refresh_records_failure_logs_once(task, policies, v3_enabled):
@@ -540,3 +542,34 @@ def test_refresh_records_reason_for_host_skipped_without_beat(task, policies, v3
     logs = UptimeCheckTaskCollectorLog.objects.filter(task_id=task.pk, is_deleted=False)
     assert [log.error_log for log in logs] == [f"公共节点: {reason}"]
     policies.failure_logs.assert_not_called()
+
+
+def test_redeploy_reports_cleanup_failure_of_removed_node(task, policies, v3_enabled):
+    """编辑移除节点后重新下发：移出范围的主机记入本次执行，清理失败时任务启动失败并记录该节点日志。"""
+    TaskManager(task=task).deploy()
+    task.nodes.remove(UptimeCheckNodeModel.objects.get(bk_host_id=202))  # pyright: ignore[reportAttributeAccessIssue]
+
+    TaskManager(task=_reload(task)).deploy()
+
+    binding = UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk)
+    assert (binding.bk_host_ids, binding.removed_host_ids) == ([101], [202])
+    policies.execution_state.return_value = ExecutionState(
+        DeployState.FAILED,
+        [HostDeployState(101, DeployState.SUCCESS, "inst-101"), HostDeployState(202, DeployState.FAILED, "inst-202")],
+    )
+    policies.failure_logs.return_value = ["[删除配置] 删除失败"]
+
+    result = refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+
+    assert result == {task.pk: UptimeCheckTaskStatus.START_FAILED.value}
+    policies.execution_state.assert_called_with(
+        DEFAULT_TENANT_ID, "wf-2", [101], plugin_name="bkmonitorbeat", removed_host_ids=[202]
+    )
+    logs = UptimeCheckTaskCollectorLog.objects.filter(task_id=task.pk, is_deleted=False)
+    assert [log.error_log for log in logs] == ["已移除的节点(主机 202): [删除配置] 删除失败"]
+    policies.failure_logs.assert_called_once_with(DEFAULT_TENANT_ID, "inst-202")
+
+    # 下一轮范围不变：只统计上一轮下发主机中移出范围的，已移除的节点不再计入
+    TaskManager(task=_reload(task)).deploy()
+    binding.refresh_from_db()
+    assert (binding.bk_host_ids, binding.removed_host_ids) == ([101], [])

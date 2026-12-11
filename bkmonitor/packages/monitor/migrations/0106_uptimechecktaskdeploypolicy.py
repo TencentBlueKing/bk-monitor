@@ -25,6 +25,10 @@ class Migration(migrations.Migration):
                     "bk_host_ids",
                     bkmonitor.utils.db.fields.JsonField(default=list, verbose_name="最近一次执行的下发主机"),
                 ),
+                (
+                    "removed_host_ids",
+                    bkmonitor.utils.db.fields.JsonField(default=list, verbose_name="最近一次执行移出范围的主机"),
+                ),
                 ("ensure_absent", models.BooleanField(default=False, verbose_name="最近一次声明是否为反相")),
                 ("create_time", models.DateTimeField(auto_now_add=True, verbose_name="创建时间")),
                 ("update_time", models.DateTimeField(auto_now=True, verbose_name="更新时间")),

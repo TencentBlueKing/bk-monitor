@@ -95,7 +95,8 @@ class UptimeCheckDeployPolicy:
     def deploy(self, template_name: str, context: dict[str, Any], bk_host_ids: list[int]) -> str:
         """正向声明并执行。
 
-        策略 ID 在执行前落库，执行失败时下次操作复用同一条策略。
+        策略 ID 在执行前落库，执行失败时下次操作复用同一条策略。上一次执行的下发主机中不在本次范围内的，
+        由节点管理在本次执行中删除子配置，记为本次移出范围的主机，状态汇总时一并统计删除结果。
 
         Args:
             template_name: 子配置模板名
@@ -126,16 +127,20 @@ class UptimeCheckDeployPolicy:
         record.ensure_absent = False
         record.save(update_fields=["deploy_policy_id", "ensure_absent", "update_time"])
 
+        target_host_ids = set(bk_host_ids)
+        removed_host_ids = sorted(set(record.bk_host_ids or []) - target_host_ids)
         workflow_id = self.policies.execute(self.bk_tenant_id, deploy_policy_id)
         record.last_workflow_id = workflow_id
-        record.bk_host_ids = sorted(set(bk_host_ids))
-        record.save(update_fields=["last_workflow_id", "bk_host_ids", "update_time"])
+        record.bk_host_ids = sorted(target_host_ids)
+        record.removed_host_ids = removed_host_ids
+        record.save(update_fields=["last_workflow_id", "bk_host_ids", "removed_host_ids", "update_time"])
         logger.info(
-            "uptime check task(%s) deploy policy(%s) executed, workflow_id=%s, hosts=%s",
+            "uptime check task(%s) deploy policy(%s) executed, workflow_id=%s, hosts=%s, removed_hosts=%s",
             self.task.pk,
             deploy_policy_id,
             workflow_id,
             record.bk_host_ids,
+            removed_host_ids,
         )
         return workflow_id
 
@@ -189,7 +194,11 @@ class UptimeCheckDeployPolicy:
         if not record or not record.last_workflow_id:
             return None
         return self.policies.execution_state(
-            self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids, plugin_name=UPTIME_CHECK_BEAT_PLUGIN_NAME
+            self.bk_tenant_id,
+            record.last_workflow_id,
+            record.bk_host_ids,
+            plugin_name=UPTIME_CHECK_BEAT_PLUGIN_NAME,
+            removed_host_ids=record.removed_host_ids,
         )
 
     def hosts_without_beat(self, bk_host_ids: list[int]) -> list[int]:
@@ -210,7 +219,11 @@ class UptimeCheckDeployPolicy:
         if not record or record.ensure_absent or not record.last_workflow_id:
             return None
         state = self.policies.execution_state(
-            self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids, plugin_name=UPTIME_CHECK_BEAT_PLUGIN_NAME
+            self.bk_tenant_id,
+            record.last_workflow_id,
+            record.bk_host_ids,
+            plugin_name=UPTIME_CHECK_BEAT_PLUGIN_NAME,
+            removed_host_ids=record.removed_host_ids,
         )
         failure_messages: list[str] = []
         if state.state in (DeployState.DISPATCHING, DeployState.RUNNING):
@@ -258,7 +271,8 @@ class UptimeCheckDeployPolicy:
         for host in state.hosts:
             if host.state is not DeployState.FAILED:
                 continue
-            node = node_names.get(host.bk_host_id) or str(host.bk_host_id)
+            # 移出范围的主机已不在任务节点中
+            node = node_names.get(host.bk_host_id) or f"已移除的节点(主机 {host.bk_host_id})"
             if host.reason:
                 # 没有操作实例（如缺少 bkmonitorbeat 进程记录被跳过），直接记录原因
                 messages.append(f"{node}: {host.reason}")
