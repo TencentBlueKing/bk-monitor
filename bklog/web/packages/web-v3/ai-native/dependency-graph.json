@@ -771,6 +771,7 @@
     "features/retrieval/workbench/search-result-panel/log-result/text-segmentation.tsx",
     "features/retrieval/workbench/search-result-panel/log-result/use-lazy-render.tsx",
     "features/retrieval/workbench/search-result-panel/log-result/use-render-header.ts",
+    "features/retrieval/workbench/search-result-panel/log-result/use-row-hover-tools.ts",
     "features/retrieval/workbench/search-result-panel/panel-util.js",
     "features/retrieval/workbench/search-result-tab/components/dashboard-dialog.scss",
     "features/retrieval/workbench/search-result-tab/components/dashboard-dialog.vue",
@@ -19463,6 +19464,11 @@
     {
       "from": "features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx",
       "to": "features/retrieval/workbench/search-result-panel/log-result/use-lazy-render.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx",
+      "to": "features/retrieval/workbench/search-result-panel/log-result/use-row-hover-tools.ts",
       "kind": "module"
     },
     {

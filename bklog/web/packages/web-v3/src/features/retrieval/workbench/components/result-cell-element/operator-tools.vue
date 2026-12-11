@@ -205,6 +205,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         type: Boolean,
         default: false,
       },
+      canHandleClick: Function,
       handleClick: Function,
     },
     emits: ['handleAi'],
@@ -357,7 +358,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         return this.pickTraceIdCandidate(candidates)?.traceId ?? null;
       },
       handleCheckClick(clickType, isActive = false, event) {
-        if (!isActive) return;
+        if (!isActive || this.canHandleClick?.() === false) return;
 
         if (clickType === 'trace_id') {
           const apmRelation = useApplicationStore().indexSetFieldConfig?.apm_relation;
