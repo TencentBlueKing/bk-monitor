@@ -50,8 +50,7 @@ class ChatRun:
     """The shared cache lets a stop request reach a stream in another worker."""
 
     def __init__(self, session_code, username):
-        digest = hashlib.sha256(f"{username}\0{session_code}".encode()).hexdigest()
-        self.key = f"ai_agent:agui:{digest}"
+        self.key = self.session_key(session_code, username)
         self.run_id = uuid4().hex
         self.cancel_key = f"{self.key}:{self.run_id}:stop"
         self.closed = False
@@ -71,10 +70,18 @@ class ChatRun:
             except Exception as error:
                 logger.error("AG-UI run cleanup failed, error_type=%s", type(error).__name__)
 
+    @staticmethod
+    def session_key(session_code, username):
+        digest = hashlib.sha256(f"{username}\0{session_code}".encode()).hexdigest()
+        return f"ai_agent:agui:{digest}"
+
+    @classmethod
+    def is_active(cls, session_code, username):
+        return bool(cache.get(cls.session_key(session_code, username)))
+
     @classmethod
     def stop(cls, session_code, username):
-        digest = hashlib.sha256(f"{username}\0{session_code}".encode()).hexdigest()
-        key = f"ai_agent:agui:{digest}"
+        key = cls.session_key(session_code, username)
         run_id = cache.get(key)
         if not run_id:
             return False

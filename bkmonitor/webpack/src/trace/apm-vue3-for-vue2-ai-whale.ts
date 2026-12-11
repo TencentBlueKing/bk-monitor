@@ -23,27 +23,19 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+/**
+ * `@blueking/apm-vue3-for-vue2/ai-whale` 的入口：给 Vue2 主站挂载全局唯一的 AI 小鲸。
+ * 单独成入口，避免打开小鲸时连带加载告警中心、Trace 检索等整页模块。
+ */
+import { applyRuntimeClassPrefix, RUNTIME_CLASS_PREFIX } from './common/class-prefix';
+import { mountAiWhale as mount } from './components/ai-whale/mount-ai-whale';
 
-export const DiagnosticTypeEnum = {
-  DIMENSION: 'dimension',
-  LINK: 'link',
-  LOG: 'log',
-  EVENT: 'event',
-  METRIC: 'metric',
-} as const;
+import type { AiWhaleMountOptions } from 'monitor-pc/components/ai-whale/types';
 
-export const DiagnosticTypeMap = {
-  [DiagnosticTypeEnum.DIMENSION]: window.i18n.t('可疑维度'),
-  [DiagnosticTypeEnum.LINK]: window.i18n.t('可疑调用链'),
-  [DiagnosticTypeEnum.LOG]: window.i18n.t('可疑日志'),
-  [DiagnosticTypeEnum.EVENT]: window.i18n.t('可疑事件'),
-  [DiagnosticTypeEnum.METRIC]: window.i18n.t('相关性指标'),
-};
+import 'monitor-static/icons/monitor-icons.css';
+import 'monitor-static/styles/skeleton.scss';
 
-export const DiagnosticTypeIconMap = {
-  [DiagnosticTypeEnum.DIMENSION]: 'icon-dimension-line',
-  [DiagnosticTypeEnum.LINK]: 'icon-Tracing',
-  [DiagnosticTypeEnum.LOG]: 'icon-a-logrizhi',
-  [DiagnosticTypeEnum.EVENT]: 'icon-shijianjiansuo',
-  [DiagnosticTypeEnum.METRIC]: 'icon-zhibiaojiansuo',
-};
+applyRuntimeClassPrefix();
+
+export const mountAiWhale = (el: HTMLElement, options: AiWhaleMountOptions) =>
+  mount(el, { ...options, prefix: RUNTIME_CLASS_PREFIX });

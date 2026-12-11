@@ -1,0 +1,152 @@
+openapi: 3.0.1
+servers:
+- url: /
+info:
+  version: '2.0'
+  title: API Gateway Resources
+  description: ''
+paths:
+  /user/as_code/import_config/:
+    post:
+      operationId: user_as_code_import_config
+      description: 用户态导入AsCode配置（支持个人access_token，按导入配置类型校验业务IAM权限）
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - configs
+              properties:
+                app:
+                  type: string
+                  default: as_code
+                  description: 分组
+                configs:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: 文件路径到内容字符串的映射，支持 rule/、notice/、duty/、action/、assign_group/、grafana/、recording_rule/ 下的 YAML 或 JSON 文件
+                bk_biz_id:
+                  type: number
+                  description: 业务ID
+                overwrite:
+                  type: boolean
+                  default: false
+                  description: 是否跨分组覆盖同名配置
+                space_uid:
+                  type: string
+                  description: 空间 UID，与 bk_biz_id 至少提供一个
+                incremental:
+                  type: boolean
+                  default: false
+                  description: 是否增量导入
+              anyOf:
+              - required:
+                - bk_biz_id
+              - required:
+                - space_uid
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/user_as_code/import_config/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: import AsCode config with user authentication
+  /user/as_code/export_config/:
+    post:
+      operationId: user_as_code_export_config
+      description: 用户态导出AsCode配置（支持个人access_token，按导出配置类型校验业务IAM权限）
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/user_as_code/export_config/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: export AsCode config with user authentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              anyOf:
+              - required:
+                - bk_biz_id
+              - required:
+                - space_uid
+              properties:
+                bk_biz_id:
+                  type: integer
+                space_uid:
+                  type: string
+                app:
+                  type: string
+                  nullable: true
+                  description: 配置分组，不传则导出所有分组
+                recording_rule_ids:
+                  type: array
+                  nullable: true
+                  items:
+                    type: integer
+                  description: 不传或 null 导出全部，空列表不导出
+                rule_ids:
+                  type: array
+                  nullable: true
+                  items:
+                    type: integer
+                  description: 不传或 null 导出全部，空列表不导出
+                action_ids:
+                  type: array
+                  nullable: true
+                  items:
+                    type: integer
+                  description: 不传或 null 导出全部，空列表不导出
+                notice_group_ids:
+                  type: array
+                  nullable: true
+                  items:
+                    type: integer
+                  description: 不传或 null 导出全部，空列表不导出
+                assign_group_ids:
+                  type: array
+                  nullable: true
+                  items:
+                    type: integer
+                  description: 不传或 null 导出全部，空列表不导出
+                dashboard_uids:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                dashboard_for_external:
+                  type: boolean
+                  default: false
+                lock_filename:
+                  type: boolean
+                  default: false
+                with_id:
+                  type: boolean
+                  default: false

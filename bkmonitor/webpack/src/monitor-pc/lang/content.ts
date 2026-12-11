@@ -651,6 +651,11 @@ export default {
   '{name} 版本低于 {version}': '{name} version is lower than {version}',
   '可能出现采集失败或无数据上报，是否继续采集？':
     'Collection may fail or no data may be reported. Continue collecting?',
+  '共 {n} 个告警': 'Total {n} alarms',
+  '示例日志': 'Example log',
+  '展开更多': 'Expand more',
+  '新对话': 'New conversation',
+  '追问': 'Ask a follow-up question',
   '该 Action 关联 {count} 个事件，其中 {error} 条失败请求':
     'This Action is associated with {count} events, of which {error} failed requests',
   '该 Action 关联 {count} 个事件': 'This Action is associated with {count} events',

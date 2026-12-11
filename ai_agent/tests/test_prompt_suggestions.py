@@ -1,0 +1,79 @@
+import json
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+from ai_agent.services import prompt_suggestions
+from ai_agent.services.agent_trace import trace_footer, trace_url
+from ai_agent.services.agui import ChatRun
+
+
+def test_trace_uses_configured_environment_and_replaces_trace_fields(settings):
+    settings.AI_WHALE_TRACE_URL = (
+        "https://trace.example.test/monitor/?bizId=7&lang=en#/trace/home?app_name=sample&trace_id=old"
+    )
+    trace_id = "a" * 32
+    url = urlsplit(trace_url(trace_id))
+    assert (url.hostname, url.path) == ("trace.example.test", "/monitor/")
+    assert parse_qs(url.query) == {"bizId": ["7"], "lang": ["en"]}
+    route, query = url.fragment.split("?")
+    params = parse_qs(query)
+    assert route == "/trace/home"
+    assert params["app_name"] == ["sample"]
+    assert params["trace_id"] == [trace_id]
+    assert json.loads(params["incident_query"][0]) == {"trace_id": trace_id, "span_id": ""}
+
+
+def test_trace_falls_back_to_text_with_invalid_config(settings):
+    settings.AI_WHALE_TRACE_URL = "https://example.test)@other.example.test"
+    settings.AI_WHALE_TRACE_APM_APP_NAME = "sample"
+    settings.AI_WHALE_TRACE_APM_BIZ_ID = "7"
+    trace_id = "a" * 32
+    assert trace_footer(trace_id) == f"Trace ID：`{trace_id}`"
+    assert trace_footer("0" * 32) == ""
+
+
+def test_suggestions_only_use_latest_completed_reply():
+    records = [
+        {"role": "system", "content": "system material"},
+        {"role": "user", "content": "看看错误率"},
+        {"role": "tool", "content": "raw record"},
+        {"role": "assistant", "status": "complete", "content": "接口错误率升高"},
+    ]
+    assert prompt_suggestions.completed_exchange(records) == {
+        "question": "看看错误率",
+        "answer": "接口错误率升高",
+    }
+    assert prompt_suggestions.completed_exchange([*records, {"role": "user", "content": "再看看日志"}]) is None
+    assert (
+        prompt_suggestions.completed_exchange(
+            [*records, {"role": "assistant", "status": "error", "content": "tool unavailable"}]
+        )
+        is None
+    )
+
+
+def test_suggestions_wait_for_run_and_reuse_only_owned_session_entry(monkeypatch):
+    records = [{"role": "user", "content": "查告警"}, {"role": "assistant", "content": "请求耗时升高"}]
+    model_calls = []
+    interface = SimpleNamespace(iter_chat_session_contents=lambda *args, **kwargs: iter(records))
+
+    def call(*args):
+        model_calls.append(args)
+        return '["查告警", "查看慢请求样本", "查看慢请求样本", "按接口对比耗时"]'
+
+    monkeypatch.setattr(prompt_suggestions, "_call_model", call)
+    monkeypatch.setattr(prompt_suggestions, "run_sync_with_timeout", lambda handler, **kwargs: (False, handler()))
+
+    def suggest(user):
+        return prompt_suggestions.suggest_for_session(
+            interface, session_code="sample-session", username=user, agent_code="sample-agent"
+        )
+
+    run = ChatRun("sample-session", "first-user")
+    assert suggest("first-user") == []
+    run.close()
+    assert suggest("first-user") == ["查看慢请求样本", "按接口对比耗时"]
+    assert suggest("first-user") == ["查看慢请求样本", "按接口对比耗时"]
+    assert len(model_calls) == 1
+    assert suggest("second-user") == ["查看慢请求样本", "按接口对比耗时"]
+    assert len(model_calls) == 2

@@ -38,6 +38,7 @@ import type { HTMLAttributes, ReservedProps } from 'vue/dist/vue.d.ts';
 declare global {
   interface Window {
     __BK_WEWEB_DATA__?: Vue3WewebData;
+    __MONITOR_AI_WHALE__?: import('monitor-pc/components/ai-whale/types').AiWhaleHandle;
     __POWERED_BY_BK_WEWEB__?: boolean;
     AJAX_URL_PREFIX: string;
     apm_ebpf_enabled: boolean;
@@ -61,6 +62,7 @@ declare global {
     cc_biz_id: number | string;
     csrf_cookie_name: string;
     dayjs?: Dayjs;
+    enable_ai_assistant?: boolean | 'false' | 'true';
     enable_apm_profiling: boolean;
     enable_cmdb_level?: boolean;
     enable_create_chat_group?: boolean;

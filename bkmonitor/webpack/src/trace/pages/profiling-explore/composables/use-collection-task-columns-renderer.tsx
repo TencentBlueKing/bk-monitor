@@ -31,8 +31,6 @@ import { useI18n } from 'vue-i18n';
 
 import CollectionCrontab from '../components/collection/collection-crontab';
 import {
-  collectionMethodLabels,
-  collectionTypeLabels,
   deploymentStatusLabels,
   formatCollectionTime,
   isTaskDeleteBlocked,
@@ -176,8 +174,6 @@ export const useCollectionTaskColumnsRenderer = (rendererCtx: CollectionTaskColu
       renderType: ExploreTableColumnTypeEnum.CLICK,
       clickCallback: (row: CollectionTask) => rendererCtx.onDetail(row),
     },
-    collection_method: { getRenderValue: (row: CollectionTask) => collectionMethodLabels[row.collection_method] },
-    collection_type: { getRenderValue: (row: CollectionTask) => collectionTypeLabels[row.collection_type] },
     schedule: { getRenderValue: (row: CollectionTask) => t(scheduleLabels[row.schedule.type]) },
     schedule_time: { cellRenderer: renderScheduleTime },
     task_status: { cellRenderer: renderTaskStatus },

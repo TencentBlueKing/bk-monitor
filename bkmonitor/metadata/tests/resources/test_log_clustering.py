@@ -122,7 +122,7 @@ def bkbase(mocker):
         return_value={"spec": {"clusterType": "logclustering"}},
     )
     state["apply_log_datalink"] = mocker.patch(
-        "metadata.resources.log_clustering.apply_log_datalink", side_effect=lambda **kwargs: prepare(get_sink())
+        "metadata.task.datalink.apply_log_datalink", side_effect=lambda **kwargs: prepare(get_sink())
     )
     state["apply_data_link"] = mocker.patch("metadata.models.DataLink.apply_data_link_with_retry")
     return state
@@ -728,7 +728,7 @@ def test_source_preparation_rejects_changed_snapshot(clustering_datalink, mocker
         "metadata.resources.log_clustering.clustering_source",
         return_value={"consumer": "v4", "ready": True, "source_revision": "changed"},
     )
-    apply = mocker.patch("metadata.resources.log_clustering.apply_log_datalink")
+    apply = mocker.patch("metadata.task.datalink.apply_log_datalink")
     with pytest.raises(ValidationError, match="changed"):
         prepare_clustering_source("system", LOG_TABLE_ID, 123, "previous", {})
     apply.assert_not_called()
@@ -746,7 +746,7 @@ def test_source_preparation_preserves_unrelated_result_table_options(clustering_
         "metadata.resources.log_clustering.clustering_source",
         return_value={"consumer": "v4", "ready": True, "source_revision": "current", "option": option},
     )
-    apply = mocker.patch("metadata.resources.log_clustering.apply_log_datalink")
+    apply = mocker.patch("metadata.task.datalink.apply_log_datalink")
     models.ResultTableOption.objects.filter(table_id=LOG_TABLE_ID, name="log_v4_data_link").delete()
     models.ResultTableOption.create_option(LOG_TABLE_ID, "retain_original_text", True, "test", "system")
     prepare_clustering_source("system", LOG_TABLE_ID, 123, "current", option)

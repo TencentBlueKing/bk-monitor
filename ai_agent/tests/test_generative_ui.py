@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 import types
@@ -5,11 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 from django.core.cache import cache
+from django.utils.asyncio import async_unsafe
+from requests import Response
+from requests.exceptions import HTTPError, ReadTimeout
 
+from ai_agent.services import generative_ui
 from ai_agent.services.agui import ChatRun, public_tool_call, stream_events
 from ai_agent.services.agui_history import AguiSessionHistory
 from ai_agent.services.alert_diagnosis_cards import (
     CardNormalizationError,
+    _standalone_analysis_failure,
     normalize_alert_list_data,
     normalize_event_records_data,
     normalize_log_records_data,
@@ -72,6 +78,30 @@ def _fake_api(store, *, drop_extra=False):
             return {"result": True, "data": row}
 
     return FakeApi()
+
+
+def test_publication_tool_writes_database_from_async_loop(settings, monkeypatch):
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_REQUIRE_DB = True
+    rows = []
+
+    @async_unsafe
+    def create(**row):
+        rows.append(row)
+
+    model = SimpleNamespace(objects=SimpleNamespace(create=create))
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: model)
+    collector = TurnPublicationCollector(session_code="test-session", username="test-user", bk_biz_id=1)
+    handler = next(
+        tool.handler for tool in build_generative_ui_tools(collector) if tool.name == "publish_metric_series_card"
+    )
+
+    async def publish():
+        return await handler(title="Test metric", series=[{"key": "sample", "datapoints": [[1, 1730000000000]]}])
+
+    receipt = json.loads(asyncio.run(publish()))
+    assert receipt["status"] == "staged"
+    assert [row["publication_id"] for row in rows] == receipt["publication_ids"]
 
 
 def test_013_catalog_validates_alert_whale_and_incident_cards(settings):
@@ -410,32 +440,36 @@ def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(s
     assert len(tools) == 6
 
     # 1. Metric card via verified result_ref + idempotent dedup
-    r1 = json.loads(tools["publish_metric_series_card"].handler(result_ref=ref_metric))
-    r2 = json.loads(tools["publish_metric_series_card"].handler(result_ref=ref_metric))
+    metric_handler = tools["publish_metric_series_card"].handler
+    r1 = json.loads(asyncio.run(metric_handler(result_ref=ref_metric)))
+    r2 = json.loads(asyncio.run(metric_handler(result_ref=ref_metric)))
     assert r1["status"] == "staged"
     assert r1["publication_ids"] == r2["publication_ids"]
     assert len(collector.refs) == 1
 
     # 2. Conclusion card referencing valid vs invalid evidence_ref
-    bad_conc = json.loads(
-        tools["publish_alert_conclusion_card"].handler(assessment="测试判断", evidence_refs=["ev-999"])
-    )
+    conclusion_handler = tools["publish_alert_conclusion_card"].handler
+    bad_conc = json.loads(asyncio.run(conclusion_handler(assessment="测试判断", evidence_refs=["ev-999"])))
     assert bad_conc["error"] == "validation_error"
     good_conc = json.loads(
-        tools["publish_alert_conclusion_card"].handler(
-            assessment="上游超时导致错误率升高，根因待进一步确认。",
-            suggestions=["核查下游超时配置"],
-            evidence_refs=[ref_metric],
+        asyncio.run(
+            conclusion_handler(
+                assessment="上游超时导致错误率升高，根因待进一步确认。",
+                suggestions=["核查下游超时配置"],
+                evidence_refs=[ref_metric],
+            )
         )
     )
     assert good_conc["status"] == "staged"
 
     # 3. Sensitive token redaction in log_records
     log_res = json.loads(
-        tools["publish_log_records_card"].handler(
-            match_count=42,
-            pattern="auth failed",
-            samples=["Authorization: Bearer secret-xyz-123"],
+        asyncio.run(
+            tools["publish_log_records_card"].handler(
+                match_count=42,
+                pattern="auth failed",
+                samples=["Authorization: Bearer secret-xyz-123"],
+            )
         )
     )
     assert log_res["status"] == "staged"
@@ -478,6 +512,43 @@ def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(s
     receipt_json, is_err = format_public_tool_result("publish_metric_series_card", r1)
     assert is_err is False
     assert json.loads(receipt_json)["card_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("http_status", "body", "status"),
+    [
+        (403, "{}", "permission_denied"),
+        (404, "{}", "alert_analysis_upstream_error"),
+        (
+            404,
+            '{"code":"not_found","message":"当前告警没有分析任务，请先发起分析"}',
+            "analysis_task_missing",
+        ),
+        (503, "unavailable", "alert_analysis_upstream_error"),
+    ],
+)
+def test_alert_analysis_preserves_http_status_from_api_wrapper(http_status, body, status):
+    response = Response()
+    response.status_code = http_status
+    response._content = body.encode()
+    response.encoding = "utf-8"
+    try:
+        raise HTTPError(response=response)
+    except HTTPError as error:
+        wrapped = RuntimeError("api failure")
+        wrapped.__cause__ = error
+    classified = _standalone_analysis_failure(wrapped)
+    assert classified["status"] == status
+    assert classified["upstream_http_status"] == http_status
+    assert "api failure" not in classified["hint"]
+
+
+def test_alert_analysis_distinguishes_failed_and_timed_out():
+    assert _standalone_analysis_failure(ReadTimeout())["status"] == "alert_analysis_timeout"
+    assert (
+        project_alert_analysis_result({"status": "failed"}, components=["report"], alert_id="123")["status"]
+        == "alert_analysis_failed"
+    )
 
 
 def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards(settings):

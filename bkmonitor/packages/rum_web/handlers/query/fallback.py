@@ -93,6 +93,30 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
     def raw_query(self) -> BaseRumQuery:
         return self.span_query
 
+    def query_detail(self, record_id: str) -> Record:
+        """优先查询对应生命周期记录，缺失时回退查询同业务 ID 最早一条 Span。"""
+        span: Record = super().query_detail(record_id)
+        if span:
+            return span
+        records: list[Record] = self.raw_query.query_list(
+            start_time=None,
+            end_time=None,
+            offset=0,
+            limit=1,
+            filters=[equal_filter(self.RECORD_ID_FIELD, [record_id])],
+            sort=["start_time"],
+        )
+        return records[0] if records else {}
+
+    def query_summary(self, record_id: str) -> Record:
+        """查询单条业务记录的汇总字段（预计算优先，回退复用列表聚合口径）。"""
+        if self.level_query is not None:
+            rows = self.level_query.query_list(None, None, 0, 1, [equal_filter(self.RECORD_ID_FIELD, [record_id])])
+            return flatten_dict_data(rows[0]) if rows else {}
+        ids: list[str] = [record_id]
+        q: QueryConfigBuilder = self._get_q(self.span_query.DEFAULT_TIME_FIELD).filter(**{self.group_field: ids})
+        return self._collect_summaries(ids, self._build_aggregation_tasks(ids, q)).get(record_id, {})
+
     def query_option_values(
         self,
         start_time: int,
@@ -163,7 +187,7 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
         """追加层级专属补查任务。"""
         ...
 
-    def _build_summary_tasks(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTasks:
+    def _build_aggregation_tasks(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTasks:
         return [
             self._build_metric_task(ids, q, "start_time", "start_time", AggregatedMethod.MIN.value),
             self._build_metric_task(ids, q, "end_time", "end_time", AggregatedMethod.MAX.value),
@@ -183,6 +207,11 @@ class BaseFallbackRumQuery(BaseRumQuery, ABC):
                 AggregatedMethod.COUNT.value,
             ),
             self._build_js_error_count_task(ids, q),
+        ]
+
+    def _build_summary_tasks(self, ids: list[str], q: QueryConfigBuilder) -> SummaryTasks:
+        return [
+            *self._build_aggregation_tasks(ids, q),
             partial(self._query_snapshot, ids, q),
         ]
 

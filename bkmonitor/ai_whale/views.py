@@ -19,6 +19,7 @@ from ai_whale.resources.resources import (
     GetChatSessionContentsResource,
     DestroyChatSessionContentResource,
     CreateChatCompletionResource,
+    CreatePromptSuggestionsResource,
     BatchDeleteSessionContentResource,
     UpdateChatSessionResource,
     RenameChatSessionResource,
@@ -73,9 +74,21 @@ class SessionContentViewSet(AIWhaleViewMixin, ResourceViewSet):
         ResourceRoute("POST", StopSessionContentResource, endpoint="stop"),
     ]
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if request.method == "PUT" and "HTTP_X_ASYNC_TASK" not in request.META and 200 <= response.status_code < 300:
+            envelope = AIWhaleJSONRenderer().get_result(response.data, {"response": response})
+            if envelope["result"] is True:
+                response["X-AI-Whale-Content-Saved"] = "1"
+        return response
+
 
 class ChatCompletionViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [ResourceRoute("POST", CreateChatCompletionResource)]
+
+
+class PromptSuggestionViewSet(AIWhaleViewMixin, ResourceViewSet):
+    resource_routes = [ResourceRoute("POST", CreatePromptSuggestionsResource)]
 
 
 class SessionFeedbackViewSet(AIWhaleViewMixin, ResourceViewSet):

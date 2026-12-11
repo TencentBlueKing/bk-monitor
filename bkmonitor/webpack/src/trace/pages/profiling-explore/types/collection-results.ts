@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import type { CollectionMethod, CollectionType } from './collection';
+import type { CollectionType } from './collection';
 import type { CollectionExecutionHost, CollectionExecutionKey, CollectionHistoryFilters } from './collection-history';
 import type { ProfileViewState } from './index';
 
@@ -35,7 +35,7 @@ export interface CollectionDataType {
 
 /** hosts/query：一台主机的一次采集。 */
 export interface CollectionHostResult extends Omit<CollectionExecutionHost, 'message'> {
-  collection_method: CollectionMethod;
+  collection_method: string;
   collection_type: CollectionType;
   // 执行范围的结果行由执行详情透传，全局查询可能不下发
   message?: string;
