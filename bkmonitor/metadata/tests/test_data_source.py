@@ -6,6 +6,7 @@ from django.conf import settings
 from constants.common import DEFAULT_TENANT_ID
 from metadata import models
 from metadata.models.constants import DataIdCreatedFromSystem
+from metadata.models.data_link import DataIdConfig
 
 pytestmark = pytest.mark.django_db(databases="__all__")
 
@@ -48,9 +49,9 @@ def v4_data_source_records():
             "v4_metric_data_source",
             "bkmonitor",
             "metric",
-            "bkm_v4_metric_data_source",
+            None,
         ),
-        ("bk_standard_v2_event", "v4_log_data_source", "bklog", "log", "bkm_v4_log_data_source"),
+        ("bk_standard_v2_event", "v4_log_data_source", "bklog", "log", None),
         (
             "bk_multi_tenancy_basereport",
             "v4_base_data_source",
@@ -109,9 +110,49 @@ def test_create_v4_data_source_applies_from_gse_then_registers_to_bkbase(
     apply_data_link.assert_called_once()
     refresh_gse_config.assert_called_once_with()
     apply_config = apply_data_link.call_args.kwargs["config"][0]
-    assert apply_config["metadata"]["name"] == expected_bkbase_data_name
+    registered = DataIdConfig.objects.get(
+        bk_tenant_id=DEFAULT_TENANT_ID, namespace=expected_namespace, bk_data_id=bk_data_id
+    )
+    assert apply_config["metadata"]["name"] == registered.name
+    if expected_bkbase_data_name:
+        assert registered.name == expected_bkbase_data_name
+    else:
+        assert registered.name.startswith(f"bkm_did_{bk_data_id}_")
     assert apply_config["metadata"]["namespace"] == expected_namespace
     assert apply_config["spec"]["predefined"]["dataId"] == bk_data_id
     assert apply_config["spec"]["eventType"] == expected_event_type
     assert data_source.bk_data_id == bk_data_id
     assert data_source.created_from == DataIdCreatedFromSystem.BKDATA.value
+
+
+@pytest.mark.parametrize(("by_gse", "minimum"), [(True, 1), (False, 1), (False, 1500000)])
+def test_space_datasource_uses_persisted_data_id(v4_data_source_records, mocker, settings, by_gse, minimum):
+    """覆盖 GSE 分配、数据库自增及低于下限时改写 DataID。"""
+    settings.IS_ASSIGN_DATAID_BY_GSE = by_gse
+    settings.ENABLE_V2_VM_DATA_LINK = False
+    mocker.patch("metadata.config.MIN_DATA_ID", minimum)
+    assign = mocker.patch.object(models.DataSource, "apply_for_data_id_from_gse", return_value=1800001)
+    mocker.patch.object(models.DataSource, "refresh_gse_config_to_gse")
+
+    ds = models.DataSource.create_data_source(
+        data_name="space_owner_test",
+        etl_config="bk_standard_v2_time_series",
+        operator="system",
+        type_label="test_v4_type",
+        source_label="test_v4_source",
+        space_uid="bkcc__42",
+        is_refresh_config=False,
+    )
+    if by_gse:
+        assign.assert_called_once()
+        assert ds.pk == 1800001
+    else:
+        assign.assert_not_called()
+        assert ds.pk >= minimum
+    relation = models.SpaceDataSource.objects.get(
+        bk_tenant_id=DEFAULT_TENANT_ID,
+        space_type_id="bkcc",
+        space_id="42",
+        from_authorization=False,
+    )
+    assert relation.bk_data_id == ds.bk_data_id

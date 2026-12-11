@@ -62,6 +62,7 @@ from metadata.models.data_link.relation import (
     rebuild_simple_databus_relation,
 )
 from metadata.models.space.constants import EtlConfigs
+from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 from metadata.models.vm.utils import create_bkbase_data_link
 from metadata.service.federation_data_link import (
     FederationNamespaceConflictError,
@@ -69,6 +70,7 @@ from metadata.service.federation_data_link import (
 )
 from metadata.task.bkbase import _get_bkbase_components_config, _should_update_bkbase_component_field
 from metadata.task.tasks import (
+    _create_biz_standard_time_series_datalink_for_bkcc,
     _get_bk_biz_internal_data_ids,
     create_base_event_datalink_for_bkcc,
     create_basereport_datalink_for_bkcc,
@@ -2382,6 +2384,7 @@ def test_create_basereport_datalink_for_bkcc_metadata_part(create_or_delete_reco
     settings.ENABLE_MULTI_TENANT_MODE = True
 
     with (
+        patch.object(DataLink, "get_existing_component_config", return_value=None),
         patch.object(
             DataLink, "apply_data_link_with_retry", return_value={"status": "success"}
         ) as mock_apply_with_retry,
@@ -2437,6 +2440,7 @@ def test_create_basereport_datalink_for_bkcc_extra_source_metadata_part(create_o
     extra_source = "bkcc"
 
     with (
+        patch.object(DataLink, "get_existing_component_config", return_value=None),
         patch.object(
             DataLink, "apply_data_link_with_retry", return_value={"status": "success"}
         ) as mock_apply_with_retry,
@@ -5804,6 +5808,29 @@ def test_create_bkbase_data_link_for_bk_standard(create_or_delete_records, mocke
     _assert_new_vm_link(50012, DataLink.BK_STANDARD_TIME_SERIES, "std", mocker)
 
 
+@pytest.fixture
+def builtin_datalink_records(create_or_delete_records, mocker, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    settings.ENABLE_PING_ALARM = True
+    settings.SPACE_BUILTIN_DATA_LINK_MODE = "biz"
+    mocker.patch("metadata.task.tasks.get_tenant_default_biz_id", return_value=42)
+    _prepare_ping_datalink_base_records("test_tenant", (42, 43), mocker)
+    models.ClusterInfo.objects.create(
+        bk_tenant_id="test_tenant",
+        cluster_id=910001,
+        cluster_name="test_events",
+        cluster_type=models.ClusterInfo.TYPE_ES,
+        domain_name="events.test",
+        port=9200,
+        is_default_cluster=True,
+    )
+    mocker.patch.object(models.DataSource, "refresh_gse_config_to_gse")
+    mocker.patch.object(models.DataSource, "refresh_outer_config")
+    mocker.patch("metadata.task.tasks.create_bkbase_data_link")
+    mocker.patch.object(DataLink, "apply_data_link")
+    mocker.patch.object(DataLink, "sync_basereport_metadata")
+
+
 @pytest.mark.django_db(databases="__all__")
 @pytest.mark.parametrize(
     ("create_link", "data_name"),
@@ -5811,41 +5838,126 @@ def test_create_bkbase_data_link_for_bk_standard(create_or_delete_records, mocke
         (create_basereport_datalink_for_bkcc, "test_tenant_42_sys_base"),
         (create_biz_ping_datalink_for_bkcc, "base_42_pingserver"),
         (create_gather_up_datalink_for_bkcc, "base_42_bkmonitorbeat_gather_up"),
+        (create_base_event_datalink_for_bkcc, "base_42_agent_event"),
+        (create_system_proc_datalink_for_bkcc, "base_42_system_proc_perf"),
+        (create_system_proc_datalink_for_bkcc, "base_42_system_proc_port"),
     ],
 )
 @pytest.mark.parametrize("mode", ["biz", "tenant"])
-def test_builtin_datalink_creates_space_datasource(
-    create_or_delete_records, mocker, settings, create_link, data_name, mode
-):
-    settings.ENABLE_MULTI_TENANT_MODE = True
-    settings.ENABLE_PING_ALARM = True
+def test_builtin_datalink_creates_space_datasource(builtin_datalink_records, settings, create_link, data_name, mode):
     settings.SPACE_BUILTIN_DATA_LINK_MODE = mode
-    mocker.patch("metadata.task.tasks.get_tenant_default_biz_id", return_value=42)
-    _prepare_ping_datalink_base_records("test_tenant", (42,), mocker)
-    mocker.patch.object(models.DataSource, "refresh_gse_config_to_gse")
-    mocker.patch.object(models.DataSource, "refresh_outer_config")
-    mocker.patch("metadata.task.tasks.create_bkbase_data_link")
-    mocker.patch.object(DataLink, "apply_data_link")
-    mocker.patch.object(DataLink, "sync_basereport_metadata")
-
     create_link(bk_tenant_id="test_tenant", bk_biz_id=42)
-
-    data_source = models.DataSource.objects.get(bk_tenant_id="test_tenant", data_name=data_name)
-    assert data_source.space_uid == "bkcc__42"
+    ds = models.DataSource.objects.get(bk_tenant_id="test_tenant", data_name=data_name)
+    relations = models.SpaceDataSource.objects.filter(bk_data_id=ds.bk_data_id)
+    assert ds.space_uid == "bkcc__42"
     if mode == "tenant":
-        assert data_source.is_platform_data_id
-        assert data_source.space_type_id == "all"
+        assert ds.is_platform_data_id
+        assert ds.space_type_id == "all"
+        assert not relations.exists()
         return
 
-    assert not data_source.is_platform_data_id
-    assert data_source.space_type_id == "bkcc"
-    assert models.SpaceDataSource.objects.filter(
+    assert not ds.is_platform_data_id
+    assert ds.space_type_id == "bkcc"
+    assert relations.get().from_authorization is False
+
+    # 模拟旧版已建链但缺少归属，再连续补跑两次。
+    relations.delete()
+    models.DataSource.objects.filter(pk=ds.pk).update(space_type_id="all", space_uid="")
+    for _ in range(2):
+        create_link(bk_tenant_id="test_tenant", bk_biz_id=42)
+        ds.refresh_from_db()
+        assert (ds.space_type_id, ds.space_uid) == ("bkcc", "bkcc__42")
+        relation = relations.get()
+        assert (relation.bk_tenant_id, relation.space_type_id, relation.space_id) == ("test_tenant", "bkcc", "42")
+        assert not relation.from_authorization
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("bk_biz_id", [0, -10])
+def test_builtin_datalink_skips_non_bkcc_biz(builtin_datalink_records, mocker, bk_biz_id):
+    create_source = mocker.patch.object(models.DataSource, "create_data_source")
+    for task in (
+        create_basereport_datalink_for_bkcc,
+        create_base_event_datalink_for_bkcc,
+        create_system_proc_datalink_for_bkcc,
+        create_biz_ping_datalink_for_bkcc,
+        create_gather_up_datalink_for_bkcc,
+    ):
+        task(bk_tenant_id="test_tenant", bk_biz_id=bk_biz_id)
+    _create_biz_standard_time_series_datalink_for_bkcc(
         bk_tenant_id="test_tenant",
-        space_type_id="bkcc",
-        space_id="42",
-        bk_data_id=data_source.bk_data_id,
-        from_authorization=False,
-    ).exists()
+        bk_biz_id=bk_biz_id,
+        data_name="test_builtin",
+        table_id="test_builtin.__default__",
+        data_label="test_builtin",
+        table_name_zh="test_builtin",
+        table_label="os",
+        result_table_fields=[],
+        data_source_options={},
+        create_data_source_options={},
+    )
+    create_source.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_builtin_datalink_recovers_failed_initial_owner_write(builtin_datalink_records, mocker):
+    mocker.patch.object(models.DataSource, "_save_space_datasource", side_effect=RuntimeError("write failed"))
+    create_basereport_datalink_for_bkcc(bk_tenant_id="test_tenant", bk_biz_id=42)
+    ds = models.DataSource.objects.get(bk_tenant_id="test_tenant", data_name="test_tenant_42_sys_base")
+    assert models.SpaceDataSource.objects.get(bk_data_id=ds.pk).space_id == "42"
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_check_builtin_datalink_repairs_existing_link_without_redeploy(builtin_datalink_records, mocker, settings):
+    from metadata.task.tasks import check_bkcc_space_builtin_datalink
+
+    settings.ENABLE_V2_VM_DATA_LINK = True
+    settings.ENABLE_SPACE_BUILTIN_DATA_LINK = True
+    create_basereport_datalink_for_bkcc(bk_tenant_id="test_tenant", bk_biz_id=42)
+    ds = models.DataSource.objects.get(data_name="test_tenant_42_sys_base")
+    relations = models.SpaceDataSource.objects.filter(bk_data_id=ds.pk)
+    relations.delete()
+    rebuild = mocker.patch("metadata.task.tasks.create_basereport_datalink_for_bkcc")
+    for kind in ("base_event", "system_proc", "gather_up", "biz_ping"):
+        mocker.patch(f"metadata.task.tasks.create_{kind}_datalink_for_bkcc")
+    check_bkcc_space_builtin_datalink([("test_tenant", 42)])
+    assert relations.get().space_id == "42"
+    rebuild.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("mode", ["biz", "tenant"])
+@pytest.mark.parametrize(
+    ("create_link", "suffix"),
+    [
+        (create_basereport_datalink_for_bkcc, ".cpu_summary"),
+        (create_biz_ping_datalink_for_bkcc, "pingserver.__default__"),
+        (create_gather_up_datalink_for_bkcc, "gather_up.__default__"),
+    ],
+)
+def test_builtin_datalink_space_routes(builtin_datalink_records, settings, create_link, suffix, mode):
+    settings.SPACE_BUILTIN_DATA_LINK_MODE = mode
+    settings.IS_RESTRICT_DS_BELONG_SPACE = True
+    create_link(bk_tenant_id="test_tenant", bk_biz_id=42)
+    mapping = models.DataSourceResultTable.objects.get(bk_tenant_id="test_tenant", table_id__endswith=suffix)
+    # 外部存储申请已隔离，仅补入该结果表的 VM 映射，路由组装使用真实 ORM。
+    models.AccessVMRecord.objects.create(
+        bk_tenant_id="test_tenant",
+        result_table_id=mapping.table_id,
+        bk_base_data_id=mapping.bk_data_id,
+        vm_result_table_id="test_vm_table",
+    )
+    router = SpaceTableIDRedis()
+    owner = router._compose_data("bkcc", "42", bk_tenant_id="test_tenant")
+    other = router._compose_data("bkcc", "43", bk_tenant_id="test_tenant")
+    assert mapping.table_id not in router._compose_data("bkcc", "42", bk_tenant_id="other_tenant")
+    assert mapping.table_id in owner
+    if mode == "biz":
+        assert mapping.table_id not in other
+    else:
+        assert other[mapping.table_id]["filters"] == [{"bk_biz_id": "43"}]
+        # 租户模式保留运营业务对拆分指标的现有查询语义。
+        assert owner[mapping.table_id]["filters"] == ([{"bk_biz_id": "42"}] if suffix == ".cpu_summary" else [])
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -6070,11 +6182,12 @@ def test_create_system_proc_datalink_for_bkcc(create_or_delete_records, mocker):
 
     bk_tenant_id = "test_tenant"
 
+    mocker.patch("bkmonitor.utils.tenant.get_tenant_default_biz_id", return_value=2)
     with (
+        patch.object(DataLink, "get_existing_component_config", return_value=None),
         patch.object(
             DataLink, "apply_data_link_with_retry", return_value={"status": "success"}
         ) as mock_apply_with_retry,
-        patch("bkmonitor.utils.tenant.get_tenant_default_biz_id", return_value=2),
     ):  # noqa
         # 调用多租户系统进程数据链路创建方法
         create_system_proc_datalink_for_bkcc(bk_tenant_id=bk_tenant_id, bk_biz_id=1)
