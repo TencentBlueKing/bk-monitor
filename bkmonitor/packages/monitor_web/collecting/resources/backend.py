@@ -899,10 +899,6 @@ class SaveCollectConfigResource(Resource):
     新增或编辑采集配置
     """
 
-    def __init__(self, context=None, *, validate_configmap_detail=None):
-        super().__init__(context)
-        self.validate_configmap_detail = validate_configmap_detail
-
     class RequestSerializer(serializers.Serializer):
         class RemoteCollectingSlz(serializers.Serializer):
             ip = serializers.CharField(required=False)
@@ -1052,9 +1048,7 @@ class SaveCollectConfigResource(Resource):
             except CollectConfigMeta.DoesNotExist:
                 raise CollectConfigNotExist({"msg": data["id"]})
         if tencent_cloud.uses_configmap_request(data, collect_config):
-            config, result = tencent_cloud.save_configmap(
-                data, collect_config, self.get_collector_plugin, validate_detail=self.validate_configmap_detail
-            )
+            config, result = tencent_cloud.save_configmap(data, collect_config, self.get_collector_plugin)
             return self.after_save(config, config.plugin, result)
         if collect_config is not None:
             prepare_edit_params(collect_config, data["params"])
@@ -1173,29 +1167,16 @@ class SaveCollectConfigResource(Resource):
                 "data_label": settings.TENCENT_CLOUD_METRIC_PLUGIN_ID,
             }
 
-            # 以数据库匹配语义加锁定位目标槽位，校验与写入使用同一记录，防止大小写或并发覆盖异业务/非 K8S 插件
-            with transaction.atomic():
-                existing = (
-                    CollectorPluginMeta.objects.select_for_update()
-                    .filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
-                    .first()
+            # 检查是否已经创建了腾讯云指标采集插件
+            if CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id).exists():
+                # 更新插件
+                plugin_manager = PluginManagerFactory.get_manager(
+                    bk_tenant_id=bk_tenant_id, plugin=plugin_id, plugin_type=PluginType.K8S
                 )
-                if existing is not None:
-                    if existing.plugin_type != PluginType.K8S or existing.bk_biz_id != data["bk_biz_id"]:
-                        raise CollectConfigParamsError(
-                            msg=f"插件 {existing.plugin_id} 归属或类型与当前业务腾讯云 K8S 采集冲突"
-                        )
-                    if existing.plugin_id != plugin_id:
-                        raise CollectConfigParamsError(
-                            msg=f"存量腾讯云插件 ID {existing.plugin_id} 大小写与预期 ID {plugin_id} 不一致，请先修正插件 ID"
-                        )
-                    plugin_manager = PluginManagerFactory.get_manager(
-                        bk_tenant_id=bk_tenant_id, plugin=existing, plugin_type=PluginType.K8S
-                    )
-                    plugin_manager.update_version(plugin_params)
-                    return existing
+                plugin_manager.update_version(plugin_params)
+            else:
+                # 创建插件
                 resource.plugin.create_plugin(plugin_params)
-                return CollectorPluginMeta.objects.get(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
 
         return CollectorPluginMeta.objects.get(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
 

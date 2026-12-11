@@ -62,14 +62,6 @@ def check_json_size(data, max_bytes):
             result_too_large(max_bytes)
 
 
-def format_mcp_response(data, request, *, unified_tool_name=None):
-    from kernel_api.adapters import ApiRenderer
-
-    if unified_tool_name:
-        data = {"status": "success", "tool_name": unified_tool_name, "data": data, "meta": {"truncated": False}}
-    return ApiRenderer().get_result(data, renderer_context={"request": request, "response": Response()})
-
-
 class MCPResource(Resource):
     """Validation errors and output guard for explicitly opted-in MCP facades.
 
@@ -94,12 +86,20 @@ class MCPResource(Resource):
         result = super().validate_response_data(response_data)
         if not is_mcp_request() or isinstance(result, HttpResponseBase):
             return result
+        # Reuse (but never change) our API renderer's envelope and field conversion.
+        from kernel_api.adapters import ApiRenderer
+
         request = get_request(peaceful=True)
         data = result.copy() if isinstance(result, dict) else result
-        unified_tool_name = None
-        if getattr(request, "unified_mcp_operation", None) == "execute_tool":
-            unified_tool_name = getattr(request, "native_mcp_tool", None)
-        formatted = format_mcp_response(data, request, unified_tool_name=unified_tool_name)
+        native_tool = getattr(request, "native_mcp_tool", None)
+        if native_tool and getattr(request, "unified_mcp_operation", None) == "execute_tool":
+            # The native Unified fast path adds this wrapper AFTER Resource
+            # validation. Include it without modifying that original middleware.
+            data = {"status": "success", "tool_name": native_tool, "data": data, "meta": {"truncated": False}}
+        formatted = ApiRenderer().get_result(
+            data,
+            renderer_context={"request": request, "response": Response()},
+        )
         check_json_size(formatted, get_max_response_bytes())
         return result
 

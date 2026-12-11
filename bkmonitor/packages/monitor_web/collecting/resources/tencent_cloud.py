@@ -194,7 +194,7 @@ def uses_configmap_request(data, config):
     return True
 
 
-def save_configmap(data, config, get_plugin=None, *, validate_detail=None):
+def save_configmap(data, config, get_plugin=None):
     """保存和升级共用快照校验、版本临界区和部署路径。"""
     upgrading = get_plugin is None
     if not upgrading:
@@ -242,8 +242,6 @@ def save_configmap(data, config, get_plugin=None, *, validate_detail=None):
             {"params": snapshot, **({"plugin_version": config.deployment_config.plugin_version} if config.pk else {})},
             operation,
         )
-        if validate_detail is not None:
-            validate_detail(config)
     # 先保留可重试的版本身份，再对最新版本执行外部操作。
     installer.apply_current(operation, recover)
     return config, {"id": config.pk, "deployment_id": version.pk, "can_rollback": bool(version.parent_id)}
