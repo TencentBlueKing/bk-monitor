@@ -159,6 +159,16 @@ python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.js
 
 `verify` 不建链、不重新注册、不刷新路由。默认检查组件记录及状态、Kafka 尾部、目标 ES/VM 输出；支持 `--skip-components`、`--skip-kafka`、`--skip-output`。`--wait-timeout 0` 只查一次；超时后明确未就绪/查询失败对象。`--from-migration` 只取成功且未跳过对象，并使用迁移开始时间限定输出窗口；也可不传迁移报告，按第三步范围或局部筛选批量检查。
 
+新建拨测等时序组在首批上报后可能尚无指标字段，统一查询会报告选表/字段路由错误。使用独立步骤同步指标发现结果，再刷新本批 RT：
+
+```bash
+python manage.py upgrade_v4 sync-metrics --from-report /path/outside-repo/metric-batch.json \
+  --output /path/outside-repo/metric-metadata.json
+python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-metadata.json --mode rt
+```
+
+也可使用 `--data-ids` 只同步部分来源，或显式 `--route-refresh rt` 合并本批 RT 刷新。默认不刷新空间、不等待 Ready、不切归属；重复执行更新同一指标记录。该步骤调用 BKBase 指标发现元数据接口，不作为样本验收；`metric_count=0` 不表示已有数据，仍需 verify。无启用时序组的来源跳过，未接 VM 或接口失败逐项报错。创建新 DataID 时可能已按当前版本归属 BKData，不能用归属判断是否已下发采集或通过验收。
+
 验收结果含义：
 
 | 结果 | 含义 |
@@ -340,6 +350,8 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
   --output ./upgrade-reports/uptime-deploy-retry.json
 ```
 
+下发后若新 RT 尚无指标字段，按第六节执行 `sync-metrics`、RT 路由刷新及 verify。指标同步读取发现元数据，不代表样本验收通过。
+
 显式部署可能启动选定的停用任务，因此不要将全部停用任务纳入该清单。返回的是接口响应和请求结果，不是部署完成状态；需要另行检查实际任务运行。starting/PENDING 且实例列表为空时，应进一步检查节点管理订阅任务的错误和流水线状态；不能据此持续重复下发。现场曾出现 PolicyStepAdapter 缺少 plugin_name、任务无流水线的依赖错误，应先修复节点管理侧，再继续采集链路验收。旧共享拨测 DataID 只有在所有使用任务都退出后才可收尾，不能用单个业务完成作为清理依据。
 
 ## 11. 失败与重入速查
@@ -373,8 +385,9 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 | 平台内置指标 | 三来源配置完成；一个有输入且后续 VM 有输出，两个迁移前后均无输入，正确标注空基线 | 尚未收尾；空基线不等于真实写入已验证 |
 | 系统进程 | 组件 Ok | Kafka 有近期消息，但实际进程记录为空、目标无输出，真实写入验收未完成 |
 | 容器指标 / 事件 | 三来源完成收尾，旧配置不存在；收尾后新窗口 Kafka 有输入、VM/ES 有输出 | 更长时间稳定性观察；首次 VM OOM 及扩容另有独立记录 |
-| 拨测 / 插件 | 拨测准备及重复执行复用同一来源/组，独立 status 全部 Ok，任务旧链路标志未变 | 节点管理缺少 bkmonitorbeat 登记，异常分支又访问未初始化字段；适配器另有不可达初始化代码，尚无执行流水线；拨测端到端及插件样例未完成 |
-| 批量路由 | 合并测试批次，定向刷新 RT/标签及去重后的相关空间 | 共享系统数据源需显式补齐受影响空间 |
+| 拨测 | HTTP/TCP/UDP/ICMP 按业务准备独立来源；分步切换与部署流水线成功，指标元数据同步后，四种协议 Kafka 与统一查询均有实时数据 | 旧共享来源按存量清单保留，不随单业务完成自动清理 |
+| 插件 | 多表转换、选项保留与重入已通过隔离真实 DB 用例 | 实际采集部署和写入验收仍需继续 |
+| 批量路由 | 合并测试批次，定向刷新 RT/标签及去重后的相关空间 | 平台来源适用空间已纳入迁移报告，仍需显式执行 space/all 刷新 |
 
 组件 Ok 只证明控制面状态，不能代替写入及查询检查。VM/ES 查询失败应保留 query_error；旧基线为空也不能把当前 unavailable/unsupported 当作验收成功。
 

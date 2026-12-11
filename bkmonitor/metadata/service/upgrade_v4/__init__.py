@@ -6,7 +6,13 @@ from .containers import migrate_containers
 from .events import migrate_custom_events, migrate_event
 from .inventory import inventory
 from .legacy import disable_legacy_components
-from .metrics import migrate_builtin_metrics, migrate_custom_formats, migrate_custom_metrics, migrate_metric
+from .metrics import (
+    migrate_builtin_metrics,
+    migrate_custom_formats,
+    migrate_custom_metrics,
+    migrate_metric,
+    sync_metric_metadata,
+)
 from .plugins import migrate_plugins, prepare_plugin
 from .prerequisites import (
     check_cluster_registration,
@@ -41,6 +47,7 @@ __all__ = [
     "migrate_system_processes",
     "migrate_system_events",
     "migrate_metric",
+    "sync_metric_metadata",
     "migrate_custom_metrics",
     "migrate_builtin_metrics",
     "migrate_custom_formats",

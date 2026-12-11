@@ -356,3 +356,10 @@ def test_legacy_disable_does_not_check_nonexistent_v4_components(mocker):
     assert result["success"] and result["status"]["skipped"]
     disable.assert_called_once_with(data_ids=[1], route_refresh="none")
     status.assert_not_called()
+
+
+def test_sync_metrics_report_uses_target_data_ids(mocker, tmp_path):
+    path = write_report(tmp_path, "migration.json", {**success(701), "target_data_ids": [702]})
+    sync = mocker.patch.object(upgrade, "sync_metric_metadata", return_value={"success": True})
+    assert invoke("sync-metrics", "--from-report", path)["success"]
+    sync.assert_called_once_with([702], route_refresh="none", is_publish=True)

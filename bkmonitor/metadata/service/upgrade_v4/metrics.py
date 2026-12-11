@@ -107,3 +107,27 @@ def migrate_custom_formats(table_ids=None, *, bk_tenant_id="system", **route_opt
     return run_batch(
         list(tables.values_list("table_id", flat=True)), migrate, bk_tenant_id=bk_tenant_id, **route_options
     )
+
+
+def sync_metric_metadata(data_ids, *, bk_tenant_id="system", route_refresh="none", is_publish=True):
+    """同步已接 VM 时序组的指标发现结果；不查询样本、不切归属，路由刷新显式可选。"""
+    require_single_tenant()
+    if not data_ids:
+        raise ValueError("data_ids 不能为空")
+
+    def sync(data_id):
+        source = models.DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
+        group = models.TimeSeriesGroup.objects.filter(
+            bk_tenant_id=bk_tenant_id, bk_data_id=data_id, is_enable=True, is_delete=False
+        ).first()
+        if not source.is_enable or group is None:
+            return {"data_id": data_id, "skipped": "没有启用的时序组", "table_ids": [], "spaces": []}
+        if not models.AccessVMRecord.objects.filter(bk_tenant_id=bk_tenant_id, result_table_id=group.table_id).exists():
+            raise ValueError("时序组尚未接入 VM")
+        metrics = group.get_metric_from_bkdata()
+        updated = group.update_metrics(metrics) if metrics else False
+        return {**changed(source, [group.table_id]), "metric_count": len(metrics), "updated": updated}
+
+    result = run_batch(data_ids, sync, route_refresh=route_refresh, is_publish=is_publish, bk_tenant_id=bk_tenant_id)
+    result["success"] = all(item["success"] for item in result["results"])
+    return result

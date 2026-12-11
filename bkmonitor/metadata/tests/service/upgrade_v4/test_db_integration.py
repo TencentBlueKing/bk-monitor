@@ -12,7 +12,7 @@ from core.drf_resource import api
 from metadata import models
 from metadata.models.data_link.constants import DataLinkKind
 from metadata.management.commands.upgrade_v4 import Command
-from metadata.service.upgrade_v4 import common, events, migration, plugins, prerequisites, routes, uptimecheck
+from metadata.service.upgrade_v4 import common, events, metrics, migration, plugins, prerequisites, routes, uptimecheck
 from metadata.task import datalink
 
 inventory = importlib.import_module("metadata.service.upgrade_v4.inventory").inventory
@@ -125,6 +125,7 @@ def invoke(*args):
         lambda: prerequisites.register_clusters([1]),
         lambda: routes.refresh_routes(table_ids=["synthetic.table"]),
         lambda: migration.migrate_apm_trace(701),
+        lambda: metrics.sync_metric_metadata([701]),
     ],
 )
 def test_multitenant_direct_writers_rejected(settings, entry):
@@ -139,6 +140,7 @@ def test_multitenant_direct_writers_rejected(settings, entry):
     "args",
     [
         ("prepare-storage",),
+        ("sync-metrics", "--data-ids", "701"),
         ("storage-status",),
         ("register-kafka", "--storage-cluster-ids", "1"),
         ("register-clusters", "--storage-cluster-ids", "1"),
@@ -594,3 +596,61 @@ def test_platform_source_collects_spaces_without_explicit_associations(records):
     models.Space.objects.create(space_type_id="bkcc", space_id="synthetic", space_name="Synthetic")
     models.Space.objects.create(space_type_id="bkci", space_id="synthetic", space_name="Synthetic")
     assert common.changed(source, [table.table_id])["spaces"] == [("bkcc", "synthetic")]
+
+
+def test_sync_metric_metadata_is_reentrant_and_keeps_owner(records, mocker):
+    from metadata.service.upgrade_v4.metrics import migrate_metric, sync_metric_metadata
+
+    source, table = records[0]()
+    group = models.TimeSeriesGroup.objects.create(
+        bk_data_id=source.pk,
+        bk_biz_id=2,
+        table_id=table.table_id,
+        time_series_group_name="Synthetic",
+        is_enable=True,
+        is_delete=False,
+    )
+    migrate_metric(source.pk, vm_cluster_name=records[1].cluster_name)
+    mocker.patch.object(
+        api.bkdata,
+        "query_metric_and_dimension",
+        return_value={"metrics": [{"name": "synthetic_value", "update_time": 100000, "dimensions": []}]},
+    )
+    route = mocker.patch("metadata.service.upgrade_v4.routes.UpgradeRouter.push_table_id_detail")
+    first = sync_metric_metadata([source.pk])
+    second = sync_metric_metadata([source.pk])
+    assert first["success"] and second["success"]
+    assert first["results"][0]["metric_count"] == 1
+    assert models.TimeSeriesMetric.objects.filter(group_id=group.pk, field_name="synthetic_value").count() == 1
+    assert models.ResultTableField.objects.filter(table_id=table.table_id, field_name="synthetic_value").count() == 1
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"
+    route.assert_not_called()
+    assert sync_metric_metadata([source.pk], route_refresh="rt")["success"]
+    route.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_sync_metric_metadata_empty_or_failed_discovery(records, mocker, failure):
+    source, table = records[0]()
+    group = models.TimeSeriesGroup.objects.create(
+        bk_data_id=source.pk,
+        bk_biz_id=2,
+        table_id=table.table_id,
+        time_series_group_name="Synthetic",
+        is_enable=True,
+        is_delete=False,
+    )
+    metrics.migrate_metric(source.pk, vm_cluster_name=records[1].cluster_name)
+    mocker.patch.object(
+        api.bkdata,
+        "query_metric_and_dimension",
+        return_value={"metrics": []},
+        side_effect=RuntimeError("unavailable") if failure else None,
+    )
+    result = metrics.sync_metric_metadata([source.pk])
+    assert result["success"] is (not failure)
+    if not failure:
+        assert result["results"][0]["metric_count"] == 0
+        assert result["results"][0]["updated"] is False
+    assert not models.TimeSeriesMetric.objects.filter(group_id=group.pk).exists()

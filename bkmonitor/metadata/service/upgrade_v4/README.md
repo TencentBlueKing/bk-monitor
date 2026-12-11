@@ -119,3 +119,5 @@ upgrade.refresh_routes(spaces=[("bkcc", "2")], mode="all")
 ## 验证边界
 
 定向测试覆盖副作用、失败重入、批次局部失败、路由模式、空列表、空间去重、显式收尾和拨测停用状态。使用隔离 Django 配置，BKBase、Redis、GSE、节点管理等外部接口被 mock；不代表真实环境入库、消费连续性或采集部署已验收。正常项目测试启动在当前环境有既有 `URLField` JSON 序列化错误，未通过修改业务配置绕开。
+
+`sync_metric_metadata` / `upgrade_v4 sync-metrics`：显式同步已接 VM 时序组的指标发现元数据，供新建拨测等来源补齐查询字段；可按 DataID 或迁移报告执行，默认不刷新路由，支持 `--route-refresh`。样本验收仍使用统一查询。

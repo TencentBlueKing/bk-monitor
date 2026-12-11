@@ -162,10 +162,17 @@ class Command(BaseCommand):
         prepare.add_argument("--no-publish", action="store_true")
         prepare.add_argument("--check-status", action="store_true", help="可选：建链后查询本批已登记组件状态，不等待")
 
-        status = step("status", "查询指定 DataID 的已登记组件状态，不重新 apply")
-        selection = status.add_mutually_exclusive_group(required=True)
-        selection.add_argument("--data-ids", nargs="+", type=int)
-        selection.add_argument("--from-report", nargs="+", help="读取 prepare 报告中成功且未跳过的 DataID")
+        for name, description in (
+            ("status", "查询指定 DataID 的已登记组件状态，不重新 apply"),
+            ("sync-metrics", "同步已接 VM 时序组的指标元数据，不查询样本或切归属"),
+        ):
+            child = step(name, description)
+            selection = child.add_mutually_exclusive_group(required=True)
+            selection.add_argument("--data-ids", nargs="+", type=int)
+            selection.add_argument("--from-report", nargs="+", help="读取迁移报告的成功目标 DataID")
+            if name == "sync-metrics":
+                child.add_argument("--route-refresh", choices=sorted(ROUTE_MODES), default="none")
+                child.add_argument("--no-publish", action="store_true")
 
         routes = step("routes", "独立刷新指定对象，支持合并多个 prepare 报告")
         routes.add_argument("--from-report", nargs="+")
@@ -276,7 +283,7 @@ class Command(BaseCommand):
             return self.migrate_or_verify(options)
         if step == "prepare":
             return self.prepare(options)
-        if step == "status":
+        if step in {"status", "sync-metrics"}:
             ids = options.get("data_ids")
             if ids is None:
                 ids = [
@@ -285,6 +292,10 @@ class Command(BaseCommand):
                     for item in successful_items(report)
                     for target in item.get("target_data_ids", [item["data_id"]] if "data_id" in item else [])
                 ]
+            if step == "sync-metrics":
+                return upgrade.sync_metric_metadata(
+                    ids, route_refresh=options["route_refresh"], is_publish=not options["no_publish"]
+                )
             return check_status(ids)
         if step == "routes":
             items = [
