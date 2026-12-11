@@ -215,6 +215,16 @@ def test_series_num_keeps_query_filter_and_enforces_upper_limit(preview_backend,
 
 
 def test_query_mode_enforces_target_instance_limit(preview_backend, settings):
+    # 默认值为 0（关闭硬拒绝），不误伤存量查询
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 0
+    default_params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="query",
+    )
+    UnifyQueryRawResource().perform_request(default_params)
+    assert "target" in default_params["query_configs"][0]["filter_dict"]
+
+    # 显式开启上限后按配置拦截并返回 HTTP 400
     settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 50
     params = preview_params(
         target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],

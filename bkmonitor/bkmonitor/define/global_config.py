@@ -25,8 +25,8 @@ ADVANCED_OPTIONS = OrderedDict(
         (
             "UNIFY_QUERY_MAX_TARGET_INSTANCES",
             slz.IntegerField(
-                label="统一查询目标展开最大实例数上限（0表示不限制）",
-                default=getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 10000),
+                label="统一查询目标展开最大实例数上限（默认0表示不限制）",
+                default=getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 0),
                 min_value=0,
             ),
         ),

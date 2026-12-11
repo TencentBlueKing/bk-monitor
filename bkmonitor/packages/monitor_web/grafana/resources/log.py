@@ -25,7 +25,6 @@ from bkmonitor.utils.request import get_request_tenant_id
 from bkmonitor.utils.time_tools import parse_log_timestamp
 from constants.data_source import DataSourceLabel, DataTypeLabel, GrayUnifyQueryDataSources
 from core.drf_resource import resource
-from monitor_web.cc.resources.cmdb import validate_target_instance_limit
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +170,6 @@ class LogQueryResource(ApiAuthResource):
                 params["bk_biz_id"], params.get("group_by", []), params["target"]
             )
             if target_instances:
-                validate_target_instance_limit(target_instances)
                 params["filter_dict"]["target"] = target_instances
         kwargs = dict(
             bk_tenant_id=get_request_tenant_id(),

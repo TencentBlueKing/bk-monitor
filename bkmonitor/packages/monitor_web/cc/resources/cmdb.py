@@ -1204,7 +1204,7 @@ def validate_target_instance_limit(target_instances: list[dict] | None) -> int:
     校验待下推到统一查询的目标实例总数不超过配置上限，超限时抛出面向用户的 UnifyQueryLimitError。
     """
     total = count_target_instances(target_instances)
-    max_instances = getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 10000)
+    max_instances = getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 0)
     if max_instances and max_instances > 0 and total > max_instances:
         raise UnifyQueryLimitError(
             system_name="monitor_web",
