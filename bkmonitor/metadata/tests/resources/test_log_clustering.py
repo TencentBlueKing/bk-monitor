@@ -338,7 +338,11 @@ def test_store_tables_are_required(clustering_datalink, bkbase, overrides, field
 
 
 def test_binding_is_forwarded_as_is(clustering_datalink, bkbase):
-    binding = {**copy.deepcopy(BINDING), "future_field": {"keep": True}}
+    binding = {
+        **copy.deepcopy(BINDING),
+        "future_field": {"keep": True},
+        "log_replacements": [{"method": "regex", "pattern": r"[0-9]+", "replacement": "$1"}],
+    }
     set_config(binding=binding)
     assert get_sink().binding == binding
 
@@ -519,6 +523,64 @@ def operate(action: str) -> dict:
 
 def get_status() -> dict:
     return GetLogClusteringStatusResource().request({"bk_tenant_id": "system", "table_id": LOG_TABLE_ID})
+
+
+def test_replacement_import_reads_applied_binding_and_databus(mocker):
+    import hashlib
+    import json
+
+    tenant = "system"
+    namespace = "sample"
+    sink_name = "sample-sink"
+    sink_ref = {"kind": "LogClusteringSink", "tenant": tenant, "namespace": namespace, "name": sink_name}
+    rules = [{"method": "literal", "pattern": "sample-", "replacement": ""}]
+    sink = {
+        "status": {"phase": "Ok"},
+        "spec": {
+            "clustering": {
+                "enabled": True,
+                "binding": {"index_id": "5", "task_id": "sample-task", "generation": 2, "log_replacements": rules},
+            }
+        },
+    }
+    databus = {
+        "status": {"phase": "Ok"},
+        "spec": {
+            "sinks": [sink_ref],
+            "sources": [{"kind": "DataId", "namespace": namespace, "name": "sample-source"}],
+        },
+    }
+    source = {"metadata": {"annotations": {"dataId": "17"}}}
+    mocker.patch(
+        "metadata.resources.log_clustering.api.bkdata.get_data_link",
+        side_effect=lambda **kwargs: sink if kwargs["kind"] == "logclusteringsinks" else source,
+    )
+    list_databuses = mocker.patch("metadata.resources.log_clustering.api.bkdata.list_data_link", return_value=[databus])
+    params = {
+        "bk_tenant_id": tenant,
+        "table_id": "sample.logs",
+        "import_index_id": "5",
+        "import_task_id": "sample-task",
+        "import_generation": 2,
+        "import_namespace": namespace,
+        "import_sink_name": sink_name,
+        "import_rules_sha256": hashlib.sha256(
+            json.dumps(rules, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+        "import_source_data_ids": "17",
+    }
+    resource = GetLogClusteringStatusResource()
+    assert resource.request(params) == {"replacement_import_ready": True}
+    list_databuses.assert_called_once_with(
+        bk_tenant_id=tenant,
+        namespace=namespace,
+        kind="databuses",
+        label_selector="log_clustering_sink_ref=sample/sample-sink",
+    )
+    assert resource.request({**params, "import_generation": 3}) == {"replacement_import_ready": False}
+    assert resource.request({**params, "import_rules_sha256": "1" * 64}) == {"replacement_import_ready": False}
+    databus["spec"]["sinks"] = [{**sink_ref, "namespace": "wrong"}]
+    assert resource.request(params) == {"replacement_import_ready": False}
 
 
 @pytest.mark.parametrize("action,enabled", [("disable", False), ("enable", True)])

@@ -548,9 +548,11 @@ class QuixClusteringOperationRunner:
         return True
 
     def _finish_update(self):
+        config = self.runtime.pending_config or self.runtime.active_config
         ClusteringConfig.objects.filter(index_set_id=self.runtime.index_set_id).update(
-            clustering_fields=(self.runtime.pending_config or self.runtime.active_config)["input_mapping"]["log"],
+            clustering_fields=config["input_mapping"]["log"],
             filter_rules=self.operation.request_snapshot["filter_rules"],
+            log_replacements=config.get("log_replacements", []),
         )
         self._promote_pending_config(phase=ClusteringRuntimePhaseEnum.RUNNING.value)
 

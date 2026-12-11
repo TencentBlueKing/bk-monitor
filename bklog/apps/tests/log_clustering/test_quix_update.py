@@ -9,7 +9,7 @@ from apps.log_clustering.constants import (
     ClusteringRuntimePhaseEnum,
 )
 from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
-from apps.log_clustering.handlers.quix.adapter import build_clustering_config
+from apps.log_clustering.handlers.quix.adapter import build_binding, build_clustering_config
 from apps.log_clustering.handlers.quix.handler import QuixClusteringHandler
 from apps.log_clustering.handlers.quix.operation import (
     POLL_INTERVAL_SECONDS,
@@ -26,6 +26,10 @@ from apps.tests.log_clustering.test_quix_operation import (
 
 ERROR_RULES = [{"fields_name": "level", "op": "=", "value": ["ERROR"]}]
 WARN_RULES = [{"fields_name": "level", "op": "=", "value": ["WARN"]}]
+LOG_REPLACEMENTS = [
+    {"method": "literal", "pattern": "item: ", "replacement": ""},
+    {"method": "regex", "pattern": r"\d+", "replacement": "$1"},
+]
 ADOPTED = {
     **ADOPTED_STATUS,
     "clustering_status": {"configuration_applied": True},
@@ -237,6 +241,33 @@ class TestQuixClusteringHandlerUpdate(TestCase):
     def setUp(self):
         self.runtime = create_running_runtime()
         self.index_set = LogIndexSet(index_set_id=INDEX_SET_ID, space_uid="bkcc__2")
+
+    def test_omitted_log_replacements_preserve_active_rules(self, mock_delay):
+        self.runtime.active_config["log_replacements"] = LOG_REPLACEMENTS
+        self.runtime.save(update_fields=["active_config"])
+
+        QuixClusteringHandler(self.index_set).update({"filter_rules": WARN_RULES})
+
+        self.runtime.refresh_from_db()
+        self.assertEqual(self.runtime.pending_config["log_replacements"], LOG_REPLACEMENTS)
+        self.assertEqual(build_binding(self.runtime, self.runtime.pending_config)["log_replacements"], LOG_REPLACEMENTS)
+        mock_delay.assert_called_once()
+
+    def test_empty_log_replacements_clear_pending_rules_without_changing_filters(self, mock_delay):
+        self.runtime.active_config["log_replacements"] = LOG_REPLACEMENTS
+        self.runtime.save(update_fields=["active_config"])
+        handler = QuixClusteringHandler(self.index_set)
+
+        operation_id = handler.update({"log_replacements": []})
+        self.assertEqual(handler.update({"log_replacements": []}), operation_id)
+        self.runtime.refresh_from_db()
+
+        self.assertEqual(self.runtime.pending_config["log_replacements"], [])
+        self.assertEqual(self.runtime.pending_config["log_filter"], self.runtime.active_config["log_filter"])
+        self.assertNotIn("log_replacements", build_binding(self.runtime, self.runtime.pending_config))
+        self.assertEqual(self.runtime.active_config["log_replacements"], LOG_REPLACEMENTS)
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            handler.update({"log_replacements": LOG_REPLACEMENTS})
 
     @patch("apps.log_clustering.handlers.quix.operation.BkFaraApi")
     def test_rejected_mixed_update_releases_index_for_correction_and_close(self, bkfara, mock_delay):

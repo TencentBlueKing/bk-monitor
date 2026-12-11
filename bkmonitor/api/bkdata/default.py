@@ -1276,6 +1276,7 @@ class ListDataLink(UseSaaSAuthInfoMixin, DataAccessAPIResource):
         bk_tenant_id = serializers.CharField(label="租户ID")
         namespace = serializers.CharField(required=False, label="命名空间", default="bkmonitor")
         kind = serializers.CharField(required=True, label="资源类型")
+        label_selector = serializers.CharField(required=False, label="标签筛选")
 
 
 class ListDatabusForRefresh(ListDataLink):

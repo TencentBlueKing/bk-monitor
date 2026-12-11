@@ -758,6 +758,91 @@ class OperateLogClusteringResource(Resource):
         }
 
 
+def verify_log_replacements_import(params: dict[str, Any]) -> bool:
+    """仅回读迁移后的 V4 资源，核对链路与规则，不返回原始规则或修改资源。"""
+    tenant = params["bk_tenant_id"]
+    namespace = params["import_namespace"]
+    name = params["import_sink_name"]
+    sink_ref = {
+        "kind": DataLinkKind.LOGCLUSTERINGSINK.value,
+        "tenant": tenant,
+        "namespace": namespace,
+        "name": name,
+    }
+
+    def read_ref(ref):
+        if ref.get("tenant", tenant) != tenant:
+            return {}
+        return (
+            api.bkdata.get_data_link(
+                bk_tenant_id=tenant,
+                kind=DataLinkKind.get_choice_value(ref["kind"]),
+                namespace=ref["namespace"],
+                name=ref["name"],
+            )
+            or {}
+        )
+
+    def matches_ref(ref):
+        return all(ref.get(key, tenant if key == "tenant" else None) == value for key, value in sink_ref.items())
+
+    sink = read_ref(sink_ref)
+    if (sink.get("status") or {}).get("phase") != DataLinkResourceStatus.OK.value:
+        return False
+    clustering = (sink.get("spec") or {}).get("clustering") or {}
+    binding = clustering.get("binding") or {}
+    rules = binding.get("log_replacements", [])
+    digest = hashlib.sha256(json.dumps(rules, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if (
+        clustering.get("enabled") is not True
+        or binding.get("index_id") != params["import_index_id"]
+        or binding.get("task_id") != params["import_task_id"]
+        or binding.get("generation") != params["import_generation"]
+        or digest != params["import_rules_sha256"]
+    ):
+        return False
+
+    databuses = api.bkdata.list_data_link(
+        bk_tenant_id=tenant,
+        namespace=namespace,
+        kind=DataLinkKind.get_choice_value(DataLinkKind.DATABUS.value),
+        label_selector=f"log_clustering_sink_ref={namespace}/{name}",
+    )
+    if len(databuses) != 1:
+        return False
+    databus = databuses[0]
+    refs = get_databus_sink_refs(databus)
+    annotations = databus.get("metadata", {}).get("annotations") or {}
+    if (
+        (databus.get("status") or {}).get("phase") != DataLinkResourceStatus.OK.value
+        or len(refs) != 1
+        or not matches_ref(refs[0])
+        or str(annotations.get("task_stopped", "")).lower() == "true"
+    ):
+        return False
+
+    # 直接迁移的独立聚类可能没有 Metadata 的聚类配置行。用 V4 Databus 的输入证明源数据归属。
+    sources = databus.get("spec", {}).get("sources") or []
+    if len(sources) != 1:
+        return False
+    source_ref = sources[0]
+    if source_ref.get("kind") not in {DataLinkKind.DATAID.value, DataLinkKind.RESULTTABLE.value}:
+        return False
+    source = read_ref(source_ref)
+    annotations = source.get("metadata", {}).get("annotations") or {}
+    table_id = params["table_id"]
+    if source_ref["kind"] == DataLinkKind.RESULTTABLE.value:
+        return annotations.get("ResultTableId") == table_id
+    data_id = str(annotations.get("dataId") or annotations.get("DataId") or "")
+    if not data_id.isdecimal() or int(data_id) <= 0:
+        return False
+    if data_id in (params.get("import_source_data_ids") or "").split(","):
+        return True
+    return models.DataSourceResultTable.objects.filter(
+        bk_tenant_id=tenant, table_id=table_id, bk_data_id=data_id
+    ).exists()
+
+
 class GetLogClusteringStatusResource(Resource):
     """
     查询日志聚类链路状态
@@ -772,10 +857,33 @@ class GetLogClusteringStatusResource(Resource):
 
         source_data_id = serializers.IntegerField(min_value=1, required=False)
         inspect_rules = serializers.BooleanField(default=False)
+        import_index_id = serializers.RegexField(r"\A[1-9][0-9]*\Z", max_length=20, required=False)
+        import_task_id = serializers.CharField(max_length=64, required=False)
+        import_generation = serializers.IntegerField(min_value=1, required=False)
+        import_namespace = serializers.RegexField(r"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\Z", max_length=64, required=False)
+        import_sink_name = serializers.RegexField(r"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\Z", max_length=64, required=False)
+        import_rules_sha256 = serializers.RegexField(r"\A[0-9a-f]{64}\Z", required=False)
+        import_source_data_ids = serializers.RegexField(r"\A[0-9,]*\Z", max_length=64, required=False, allow_blank=True)
+
+        def validate(self, attrs):
+            required = {
+                "import_index_id",
+                "import_task_id",
+                "import_generation",
+                "import_namespace",
+                "import_sink_name",
+                "import_rules_sha256",
+            }
+            if required.intersection(attrs) and (not required.issubset(attrs) or "source_data_id" in attrs):
+                raise ValidationError("incomplete or conflicting log replacement import verification fields")
+            return attrs
 
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         bk_tenant_id = validated_request_data["bk_tenant_id"]
         table_id = validated_request_data["table_id"]
+
+        if "import_index_id" in validated_request_data:
+            return {"replacement_import_ready": verify_log_replacements_import(validated_request_data)}
 
         if "source_data_id" in validated_request_data:
             return clustering_source(
