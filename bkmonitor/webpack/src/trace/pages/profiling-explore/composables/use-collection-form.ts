@@ -48,7 +48,6 @@ import type {
   CollectionFieldKey,
   CollectionHost,
   CollectionMeta,
-  CollectionMethod,
   CollectionPayload,
   CollectionTask,
   CollectionType,
@@ -130,7 +129,7 @@ export function useCollectionForm(
   function changeType(collectionType: CollectionType) {
     patch({ collectionType, collector: { ...meta.collector_config[collectionType] } });
   }
-  function changeMethod(method: CollectionMethod) {
+  function changeMethod(method: string) {
     patch({ method });
     changeType(meta.collection_types_by_method[method]?.[0]);
   }

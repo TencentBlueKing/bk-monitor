@@ -13,7 +13,7 @@ class SessionContentSerializer(serializers.Serializer):
     input = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False)
     content = serializers.JSONField(required=False, allow_null=True)
     status = serializers.ChoiceField(
-        choices=("pending", "streaming", "complete", "error", "loading", "fail"), required=False
+        choices=("pending", "streaming", "complete", "error", "loading", "fail", "success"), required=False
     )
     property = serializers.DictField(required=False)
     message_id = serializers.CharField(required=False, max_length=255)

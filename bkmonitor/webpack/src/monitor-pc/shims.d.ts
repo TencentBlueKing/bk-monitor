@@ -82,6 +82,7 @@ declare global {
   interface Window {
     __AuthMap__: Map<string, Map<string, boolean>>;
     __BK_WEWEB_DATA__: Record<string, any>;
+    __MONITOR_AI_WHALE__?: import('./components/ai-whale/types').AiWhaleHandle;
     __POWERED_BY_BK_WEWEB__?: boolean;
     agent_setup_url: string;
     // ai小鲸鱼 api base url
@@ -126,7 +127,7 @@ declare global {
     csrf_token: string;
     default_biz_id: number | string;
     docUrlMap: Record<string, string>;
-    enable_ai_assistant?: boolean;
+    enable_ai_assistant?: boolean | 'false' | 'true';
     enable_aiops: boolean;
     /*
      * 灰度业务是否开启故障事件中心

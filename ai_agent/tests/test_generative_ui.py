@@ -7,12 +7,15 @@ from types import SimpleNamespace
 import pytest
 from django.core.cache import cache
 from django.utils.asyncio import async_unsafe
+from requests import Response
+from requests.exceptions import HTTPError, ReadTimeout
 
 from ai_agent.services import generative_ui
 from ai_agent.services.agui import ChatRun, public_tool_call, stream_events
 from ai_agent.services.agui_history import AguiSessionHistory
 from ai_agent.services.alert_diagnosis_cards import (
     CardNormalizationError,
+    _standalone_analysis_failure,
     normalize_alert_list_data,
     normalize_event_records_data,
     normalize_log_records_data,
@@ -509,6 +512,43 @@ def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(s
     receipt_json, is_err = format_public_tool_result("publish_metric_series_card", r1)
     assert is_err is False
     assert json.loads(receipt_json)["card_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("http_status", "body", "status"),
+    [
+        (403, "{}", "permission_denied"),
+        (404, "{}", "alert_analysis_upstream_error"),
+        (
+            404,
+            '{"code":"not_found","message":"当前告警没有分析任务，请先发起分析"}',
+            "analysis_task_missing",
+        ),
+        (503, "unavailable", "alert_analysis_upstream_error"),
+    ],
+)
+def test_alert_analysis_preserves_http_status_from_api_wrapper(http_status, body, status):
+    response = Response()
+    response.status_code = http_status
+    response._content = body.encode()
+    response.encoding = "utf-8"
+    try:
+        raise HTTPError(response=response)
+    except HTTPError as error:
+        wrapped = RuntimeError("api failure")
+        wrapped.__cause__ = error
+    classified = _standalone_analysis_failure(wrapped)
+    assert classified["status"] == status
+    assert classified["upstream_http_status"] == http_status
+    assert "api failure" not in classified["hint"]
+
+
+def test_alert_analysis_distinguishes_failed_and_timed_out():
+    assert _standalone_analysis_failure(ReadTimeout())["status"] == "alert_analysis_timeout"
+    assert (
+        project_alert_analysis_result({"status": "failed"}, components=["report"], alert_id="123")["status"]
+        == "alert_analysis_failed"
+    )
 
 
 def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards(settings):

@@ -31,10 +31,10 @@ import { loadApp, mount, unmount } from '@blueking/bk-weweb';
 import introduce from '../../common/introduce';
 import GuidePage from '../../components/guide-page/guide-page';
 import { buildHostAppUrl } from './host-url';
+import { getAiWhaleHandle } from '@/components/ai-whale/ai-whale-bridge';
 import aiWhaleStore from '@/store/modules/ai-whale';
 import '@blueking/bk-weweb';
 
-import type { AIBluekingShortcut } from '@/components/ai-whale/types';
 import type { Vue3WewebData } from '@/types/weweb/weweb';
 import type { Route } from 'vue-router';
 
@@ -64,9 +64,7 @@ export default class Host extends tsc<object> {
       setUnmountCallback: (callback: () => void) => {
         this.unmountCallback = callback;
       },
-      handleAIBluekingShortcut: (shortcut: AIBluekingShortcut) => {
-        aiWhaleStore.setCustomFallbackShortcut(shortcut);
-      },
+      aiWhale: getAiWhaleHandle(),
     };
   }
   // 是否显示引导页（navId 为 host 时，getShowGuidePageByRoute 内部复用 performance）

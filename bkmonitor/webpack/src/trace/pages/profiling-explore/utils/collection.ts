@@ -34,7 +34,6 @@ import type {
   CollectionFieldKey,
   CollectionHost,
   CollectionMeta,
-  CollectionMethod,
   CollectionPayload,
   CollectionQueryState,
   CollectionTask,
@@ -49,29 +48,6 @@ import type {
   ProcessSelectorDisplay,
 } from '../types/collection';
 
-/** 采集方式，值与后端下发的 collection_method 一致 */
-export const CollectionMethodEnum = {
-  /** Go */
-  GOLANG: 'golang',
-  /** Java */
-  JAVA: 'java',
-  /** Perf */
-  PERF: 'perf',
-} as const;
-/** 采集方式对应的展示名 */
-export const collectionMethodLabels: Record<CollectionMethod, string> = {
-  [CollectionMethodEnum.PERF]: 'Perf',
-  [CollectionMethodEnum.GOLANG]: 'Go',
-  [CollectionMethodEnum.JAVA]: 'Java',
-};
-/** 采集类型对应的展示名 */
-export const collectionTypeLabels = {
-  native_cpu: 'Native CPU',
-  go_cpu: 'Go CPU',
-  go_heap: 'Go Heap',
-  java_cpu: 'Java CPU',
-  java_allocation: 'Java Allocation',
-};
 /** 周期执行快捷项对应的 cron 值 */
 export const ShortcutCronEnum = {
   EVERY_DAY: '0 0 * * *',
@@ -246,7 +222,7 @@ export function createCollectionDraft(
   task?: Omit<CollectionPayload, 'bk_biz_id'>
 ): CollectionDraft {
   // 新建默认取后端下发的第一个方式，后端未下发时兜底 perf
-  const method = task?.collection_method || meta.collection_methods[0] || CollectionMethodEnum.PERF;
+  const method = task?.collection_method || meta.collection_methods[0] || 'perf';
   const collectionType = task?.collection_type || meta.collection_types_by_method[method]?.[0];
   const selector = task?.process_selector;
   const schedule = task?.schedule;

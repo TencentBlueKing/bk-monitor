@@ -221,7 +221,7 @@ export function buildViewVM(
     title: urlTemplate || record?.origin_data?.span_name || viewNode.span_id,
     isCurrent: viewNode.span_id === currentSpanId,
     status,
-    timeText: formatViewTime(attributes, record?.origin_data),
+    timeText: formatViewTime(record?.origin_data),
     viewportText: formatViewport(attributes),
     url: String(attributes['view.url'] ?? ''),
     urlText: formatViewUrl(attributes),
@@ -434,10 +434,10 @@ function formatViewport(attributes: Record<string, any>): string {
   return `${Math.round(Number(width))} × ${Math.round(Number(height))}`;
 }
 
-/** @description View 开始时间，HH:mm:ss.SSS；接口时间以微秒存储，缺失或为旧格式时返回 -- */
-function formatViewTime(attributes: Record<string, any>, originData?: Record<string, any>): string {
-  const time = isValidNumber(originData?.start_time) ? originData.start_time : attributes['view.started_at'];
-  /** 微秒时间戳量级在 1e15 以上，秒 / 毫秒级的旧数据无法还原日期，直接置空 */
+/** @description View 开始时间，HH:mm:ss.SSS；接口时间以微秒存储，缺失时返回 -- */
+function formatViewTime(originData?: Record<string, any>): string {
+  const time = originData?.start_time;
+  /** 微秒时间戳量级在 1e15 以上，秒 / 毫秒级的值无法还原日期，直接置空 */
   if (!isValidNumber(time) || Number(time) < 1e15) return '--';
   return dayjs.tz(Number(time) / 1000).format('HH:mm:ss.SSS');
 }
