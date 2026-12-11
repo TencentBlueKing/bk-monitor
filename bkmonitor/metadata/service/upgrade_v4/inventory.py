@@ -12,7 +12,7 @@ from metadata.service.upgrade_v4.legacy import LEGACY_COMPONENT_ETLS
 
 def is_log_source(data_name, table_ids):
     """仅按明确的日志命名识别，不把所有 bk_flat_batch 都当成日志。"""
-    return any(re.match(r"^(?:[0-9]+_)?bklog[_.]", name) for name in [data_name, *table_ids])
+    return any(re.match(r"^(?:(?:space_)?[0-9]+_)?bklog[_.]", name) for name in [data_name, *table_ids])
 
 
 def primary_scene(scenes):

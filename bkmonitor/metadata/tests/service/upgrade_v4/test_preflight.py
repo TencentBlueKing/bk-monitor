@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from metadata import models
+from monitor_web.models.uptime_check import UptimeCheckTask
 from metadata.service.upgrade_v4 import prerequisites
 
 inventory_module = importlib.import_module("metadata.service.upgrade_v4.inventory")
@@ -136,8 +137,6 @@ def test_inventory_keeps_bkdata_and_merges_shared_consumers(mocker, settings, di
     mocker.patch.object(models.TimeSeriesGroup.objects, "filter", return_value=[group, group])
     mocker.patch.object(models.EventGroup.objects, "filter", return_value=[])
     mocker.patch.object(models.BCSClusterInfo.objects, "filter").return_value.exclude.return_value = []
-    from monitor_web.models.uptime_check import UptimeCheckTask
-
     mocker.patch.object(UptimeCheckTask.objects, "all").return_value.order_by.return_value = []
     mocker.patch.object(models.DataSourceResultTable.objects, "filter").return_value.values_list.return_value = [
         (1, table.table_id)
@@ -175,4 +174,7 @@ def test_icmp_shared_source_classified_as_uptime_even_without_tasks(mocker, sett
 def test_log_source_uses_explicit_source_or_table_naming():
     assert inventory_module.is_log_source("7_bklog_synthetic", [])
     assert inventory_module.is_log_source("unrelated", ["7_bklog.synthetic"])
+    assert inventory_module.is_log_source("space_42_bklog_synthetic", [])
+    assert inventory_module.is_log_source("unrelated", ["space_42_bklog.synthetic"])
+    assert not inventory_module.is_log_source("space_42_bkapm_trace_synthetic", [])
     assert not inventory_module.is_log_source("synthetic", ["synthetic.table"])
