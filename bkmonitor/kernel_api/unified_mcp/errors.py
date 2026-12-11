@@ -61,6 +61,9 @@ def _platform_error(exc, refs):
     ):
         if isinstance(source, dict):
             data.update({key: source[key] for key in keys if key in source})
+    from kernel_api.exceptions import extract_collecting_error_data
+
+    data.update(extract_collecting_error_data(exc))
     message = str(exc.message)
     if isinstance(exc, BKAPIError):
         # 上游接口错误只保留“系统 + 上游消息”，去掉消息模板中的内部请求 URL。

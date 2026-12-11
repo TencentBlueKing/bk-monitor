@@ -824,3 +824,138 @@ def test_qcloud_credential_rejection_messages_are_actionable():
     msg = str(exc_info.value)
     assert "params.plugin" in msg
     assert "页面" not in msg
+
+
+def test_m1_collecting_error_sanitization_merge_and_deploy_uid_location():
+    from core.errors.api import BKAPIError
+    from core.errors.collecting import CollectConfigDeployError, CollectConfigParamsError
+    from kernel_api.exceptions import api_exception_handler
+    from kernel_api.unified_mcp.errors import build_mcp_error
+    from monitor_web.collecting.deploy.tencent_cloud import validated_files
+
+    valid_uid_1 = "550e8400-e29b-41d4-a716-446655440000"
+    valid_uid_2 = "550e8400-e29b-41d4-a716-446655440001"
+    leaked_uid = "FAKE_SECRET_IN_UID_FIELD"
+
+    # 1) 真实触发静态校验非法 uid：两出口用 index=0 定位、不回显非法 uid 原文与文件正文/preview/filename
+    with pytest.raises(CollectConfigParamsError) as params_exc_info:
+        validated_files(
+            {
+                "collector": {"period": 60, "timeout": 60},
+                "plugin": {
+                    "config_mode": "configmap",
+                    "access_key": "fake-ak",
+                    "secret_key": "fake-sk",
+                    "configmaps": [
+                        {
+                            "uid": leaked_uid,
+                            "filename": "sensitive-name.yaml",
+                            "content": _fake_qcloud_configmap_yaml() + "# raw-file-body-marker\n",
+                        }
+                    ],
+                },
+            }
+        )
+    params_exc = params_exc_info.value
+    params_exc.data["error_code"] = "CUSTOM_ERR"
+    params_exc.data["next_actions"] = ["fix_uid"]
+
+    api_resp = api_exception_handler(params_exc, {})
+    api_data = api_resp.data["data"]
+    assert api_data["error_code"] == "CUSTOM_ERR"
+    assert api_data["next_actions"] == ["fix_uid"]
+    assert api_data["files"] == [
+        {
+            "index": 0,
+            "valid": False,
+            "errors": [{"code": "QCLOUD_CONFIG_INVALID", "path": "uid", "message": "uid 必须是 UUID"}],
+        }
+    ]
+    assert "id" not in api_data
+    api_text = json.dumps(api_resp.data, ensure_ascii=False)
+    for forbidden in (leaked_uid, "sensitive-name.yaml", "raw-file-body-marker", "preview"):
+        assert forbidden not in api_text
+
+    _, _, _, mcp_data = build_mcp_error(params_exc)
+    assert mcp_data["error_code"] == "CUSTOM_ERR"
+    assert mcp_data["next_actions"] == ["fix_uid"]
+    assert mcp_data["files"] == api_data["files"]
+    assert "id" not in mcp_data
+    mcp_text = json.dumps(mcp_data, ensure_ascii=False)
+    for forbidden in (leaked_uid, "sensitive-name.yaml", "raw-file-body-marker", "preview"):
+        assert forbidden not in mcp_text
+
+    # 2) 合法 UUID 静态校验失败保留 index + uid + 合法 related_uid
+    dup_exc = CollectConfigParamsError(
+        msg="DUPLICATE_FILE (content)",
+        data={
+            "errors": [],
+            "files": [
+                {"uid": valid_uid_1, "valid": True, "errors": [], "preview": {"qcloud_yaml": "secret-preview"}},
+                {
+                    "uid": valid_uid_2,
+                    "filename": "dup.yaml",
+                    "valid": False,
+                    "errors": [
+                        {
+                            "code": "DUPLICATE_FILE",
+                            "path": "content",
+                            "message": "文件全文重复",
+                            "related_uid": valid_uid_1,
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+    dup_api = api_exception_handler(dup_exc, {}).data["data"]
+    assert dup_api["files"][1] == {
+        "index": 1,
+        "uid": valid_uid_2,
+        "valid": False,
+        "errors": [
+            {
+                "code": "DUPLICATE_FILE",
+                "path": "content",
+                "message": "文件全文重复",
+                "related_uid": valid_uid_1,
+            }
+        ],
+    }
+    assert "secret-preview" not in json.dumps(dup_api, ensure_ascii=False)
+
+    # 3) 部署失败仅返回第 2 个失败文件：两出口按 uid 定位、不输出误导性 index，保留 id/deployment_id/can_rollback 且不含 status
+    deploy_exc = CollectConfigDeployError(
+        msg="ConfigMap apply failed",
+        data={
+            "id": 88,
+            "deployment_id": 99,
+            "can_rollback": True,
+            "status": "FAILED",
+            "error_code": "DEPLOY_ERR",
+            "next_actions": ["retry_or_update"],
+            "files": [{"uid": valid_uid_2, "errors": [{"path": "ConfigMap", "message": "conflict"}]}],
+        },
+    )
+    deploy_api = api_exception_handler(deploy_exc, {}).data["data"]
+    _, _, _, deploy_mcp = build_mcp_error(deploy_exc)
+    for out in (deploy_api, deploy_mcp):
+        assert out["id"] == 88
+        assert out["deployment_id"] == 99
+        assert out["can_rollback"] is True
+        assert "status" not in out
+        assert out["error_code"] == "DEPLOY_ERR"
+        assert out["next_actions"] == ["retry_or_update"]
+        assert out["files"] == [
+            {"uid": valid_uid_2, "valid": False, "errors": [{"path": "ConfigMap", "message": "conflict"}]}
+        ]
+        assert "index" not in out["files"][0]
+
+    # 4) BKAPIError 上游原始 data 不透传回归
+    upstream_exc = BKAPIError(system_name="demo", url="/internal", result="upstream failed")
+    upstream_exc.data = {"files": [{"uid": valid_uid_1}], "raw_upstream_secret": "do-not-leak"}
+    upstream_api_data = api_exception_handler(upstream_exc, {}).data["data"]
+    _, _, _, upstream_mcp_data = build_mcp_error(upstream_exc)
+    assert upstream_api_data == {}
+    assert "raw_upstream_secret" not in json.dumps(upstream_mcp_data, ensure_ascii=False)
+    assert "files" not in upstream_mcp_data

@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+from uuid import UUID
 
 import six
 from rest_framework.exceptions import ValidationError
@@ -20,6 +21,57 @@ logger = logging.getLogger(__name__)
 
 
 IGNORE_EXCEPTIONS = (ValidationError,)
+
+
+def _valid_uuid(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return None
+
+
+def extract_collecting_error_data(exc) -> dict:
+    """仅提取采集异常的受控结构化明细，避免透传未校验 uid、文件正文或上游原文。"""
+    from core.errors.collecting import CollectConfigDeployError, CollectConfigParamsError
+
+    if not isinstance(exc, (CollectConfigParamsError, CollectConfigDeployError)) or not isinstance(exc.data, dict):
+        return {}
+
+    is_deploy_error = isinstance(exc, CollectConfigDeployError)
+    structured = {}
+    if "errors" in exc.data:
+        structured["errors"] = exc.data["errors"]
+    if isinstance(exc.data.get("files"), list):
+        files = []
+        for index, row in enumerate(exc.data["files"]):
+            if not isinstance(row, dict):
+                continue
+            item = {
+                "valid": bool(row.get("valid")),
+                "errors": [
+                    {
+                        **{k: err[k] for k in ("code", "path", "message") if k in err},
+                        **({"related_uid": rel} if (rel := _valid_uuid(err.get("related_uid"))) else {}),
+                    }
+                    for err in (row.get("errors") or [])
+                    if isinstance(err, dict)
+                ],
+            }
+            # 静态校验返回完整有序请求文件列表，可用 index 定位；部署失败仅含失败文件本身，不输出误导性 index
+            if not is_deploy_error:
+                item["index"] = index
+            uid = _valid_uuid(row.get("uid"))
+            if uid is not None:
+                item["uid"] = uid
+            files.append(item)
+        structured["files"] = files
+    if is_deploy_error:
+        for key in ("id", "deployment_id", "can_rollback"):
+            if key in exc.data:
+                structured[key] = exc.data[key]
+    return structured
 
 
 def api_exception_handler(exc, context):
@@ -50,6 +102,9 @@ def api_exception_handler(exc, context):
     if isinstance(exc, RecordingRulePreviewError):
         # 只透传本地预解析构造的错误条目，不放开其他异常的上游原始 data。
         json_data["data"] = {"errors": exc.data["errors"]}
+    collecting_data = extract_collecting_error_data(exc)
+    if collecting_data:
+        json_data["data"] = {**(json_data.get("data") or {}), **collecting_data}
 
     json_data["code"] = code
     json_data.pop("msg", None)
