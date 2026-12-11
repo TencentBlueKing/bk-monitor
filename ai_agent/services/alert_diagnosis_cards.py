@@ -1089,7 +1089,22 @@ def _fetch_standalone_alert_analysis(
             result = _standalone_analysis_failure(error)
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
-            result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
+            source = raw.get("source") if isinstance(raw, dict) else None
+            # Legacy responses may omit is_mock; reject explicit mock or invalid markers before projection.
+            if (
+                not mock_enabled
+                and isinstance(raw, dict)
+                and (
+                    ("is_mock" in raw and raw["is_mock"] is not False)
+                    or (isinstance(source, dict) and source.get("type") == "mock")
+                )
+            ):
+                result = {
+                    "status": "unexpected_mock_result",
+                    "hint": "真实告警分析查询返回了测试数据或无效来源标记，已停止展示，请检查分析服务配置。",
+                }
+            else:
+                result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
         status = result["status"]
         span.set_attribute("bk.alert_analysis.status", status)
         if http_status := result.get("upstream_http_status"):
@@ -1103,7 +1118,7 @@ def _fetch_standalone_alert_analysis(
 def load_and_project_alert_diagnosis(
     *, alert_id: str, bk_biz_id: Any, components: list[str], username: str = ""
 ) -> dict:
-    """Read an authorized alert -> linked incident diagnosis OR BkFara standalone alert analysis -> 0.1.3 cards."""
+    """Read standalone alert analysis first; linked incident diagnosis is an explicit fallback."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
     if req_biz is None:
         return {"status": "permission_denied", "hint": "当前会话缺少有效的业务空间权限，无法读取告警诊断。"}
@@ -1159,6 +1174,15 @@ def load_and_project_alert_diagnosis(
         if type(value) in (int, str):
             alert_summary[key] = value
 
+    # Independent alert results require alert/scope permission, not permission on a linked incident.
+    # Until independent cards are ready, preserve separately authorized linked incident diagnosis.
+    standalone = _fetch_standalone_alert_analysis(
+        alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
+    )
+    if standalone["status"] == "ready":
+        standalone["alert_summary"] = alert_summary
+        return standalone
+
     incident_failure = None
     incident_id = getattr(alert_doc, "incident_id", None)
     if incident_id:
@@ -1195,10 +1219,6 @@ def load_and_project_alert_diagnosis(
                 if incident_failure["status"] == "permission_denied":
                     return incident_failure
 
-    # Track 2: fallback to BkFara standalone alert analysis API (real or scope-gated mock).
-    standalone = _fetch_standalone_alert_analysis(
-        alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
-    )
     if incident_failure and standalone["status"] in {"no_precomputed_analysis", "analysis_task_missing"}:
         standalone = incident_failure
     if standalone["status"] != "permission_denied":
