@@ -16,7 +16,9 @@ def source_connection(data_id):
     routes = api.gse.query_route(
         condition={"channel_id": data_id, "plat_name": config.DEFAULT_GSE_API_PLAT_NAME}, operation=operation
     )
-    targets = [route for entry in routes if entry for route in entry.get("route", [])]
+    targets = [
+        route for entry in routes if entry for route in entry.get("route", []) if "kafka" in route.get("stream_to", {})
+    ]
     if len(targets) != 1:
         raise ValueError("GSE Kafka 路由缺失或有多个目标，无法确认输入范围")
     target = targets[0]

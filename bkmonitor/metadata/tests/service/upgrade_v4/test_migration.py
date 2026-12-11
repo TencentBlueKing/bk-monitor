@@ -295,3 +295,30 @@ def test_future_payload_timestamp_is_not_recent_input(mocker):
     assert kafka["state"] == "future_time"
     result = verification.assess({"kafka": kafka, "outputs": [{"state": "no_data", "has_data": False}]})
     assert result["state"] == "input_time_invalid" and not result["success"]
+
+
+@pytest.mark.parametrize("kafka_count", [0, 1, 2])
+def test_kafka_probe_ignores_non_kafka_routes(mocker, settings, kafka_count):
+    from metadata.service.upgrade_v4 import kafka_probe
+
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    routes = [{"stream_to": {"stream_to_id": 10, "redis": {}}}]
+    routes.extend(
+        {"stream_to": {"stream_to_id": 20 + i, "kafka": {"topic_name": f"synthetic_{i}"}}} for i in range(kafka_count)
+    )
+    mocker.patch.object(kafka_probe.api.gse, "query_route", return_value=[{"route": routes}])
+    streams = mocker.patch.object(
+        kafka_probe.api.gse,
+        "query_stream_to",
+        return_value=[{"kafka": {"storage_address": [{"ip": "localhost", "port": 9092}]}}],
+    )
+    if kafka_count != 1:
+        with pytest.raises(ValueError, match="路由缺失或有多个目标"):
+            kafka_probe.source_connection(1)
+        streams.assert_not_called()
+    else:
+        topic, options = kafka_probe.source_connection(1)
+        assert topic == "synthetic_0"
+        assert streams.call_args.kwargs["condition"]["stream_to_id"] == 20
+        assert options["enable.auto.commit"] is False
+        assert options["enable.auto.offset.store"] is False
