@@ -1310,7 +1310,8 @@ class CollectorViewSet(ModelViewSet):
         }
         """
         data = self.params_valid(CollectorEtlSerializer)
-        return Response(EtlHandler.etl_preview(**data))
+        collector = CollectorHandler(collector_config_id=collector_config_id).data
+        return Response(EtlHandler.etl_preview(**data, collector=collector))
 
     @detail_route(methods=["POST"])
     def etl_time(self, request, collector_config_id=None):

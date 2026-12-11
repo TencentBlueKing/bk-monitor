@@ -645,6 +645,8 @@ FEATURE_TOGGLE = {
     "scenario_log": os.environ.get("BKAPP_FEATURE_SCENARIO_LOG", "on"),  # 采集
     "scenario_bkdata": "on",  # 数据平台
     "scenario_es": os.environ.get("BKAPP_FEATURE_SCENARIO_ES", "on"),  # 第三方ES：依赖采集接入
+    # 日志采集 V4 数据链路，数据库中的特性开关配置优先
+    "log_v4_data_link": "on",
     # 日志采集-字段类型
     "es_type_object": os.environ.get("BKAPP_ES_TYPE_OBJECT", "on"),
     "es_type_nested": os.environ.get("BKAPP_ES_TYPE_NESTED", "off"),
