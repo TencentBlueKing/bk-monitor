@@ -1012,13 +1012,18 @@ def test_r2_case_insensitive_slot_and_atomic_get_collector_plugin(mocker, settin
     get_manager_mock.assert_not_called()
     create_plugin_mock.assert_not_called()
 
-    # 2b) 命中本业务 K8S 记录（含大小写差异）-> 使用同一记录更新版本并直接返回该记录
-    owned_row = SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=2)
+    _mock_locked_row(SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=2))
+    with pytest.raises(CollectConfigParamsError, match="大小写"):
+        collecting_backend.SaveCollectConfigResource.get_collector_plugin(base_data)
+    get_manager_mock.assert_not_called()
+    create_plugin_mock.assert_not_called()
+
+    owned_row = SimpleNamespace(plugin_id="qcloud_exporter_2", plugin_type="K8S", bk_biz_id=2)
     _mock_locked_row(owned_row)
     result = collecting_backend.SaveCollectConfigResource.get_collector_plugin(base_data)
     assert result is owned_row
     get_manager_mock.assert_called_once_with(bk_tenant_id="system", plugin=owned_row, plugin_type="K8S")
-    assert manager_mock.update_version.call_args.args[0]["plugin_id"] == "QCLOUD_EXPORTER_2"
+    assert manager_mock.update_version.call_args.args[0]["plugin_id"] == "qcloud_exporter_2"
     create_plugin_mock.assert_not_called()
 
 
@@ -1091,12 +1096,7 @@ def test_r2_dynamic_small_response_limit_and_target_nodes_validation(authenticat
         return_value={"id": 202, "deployment_id": 303},
     )
 
-    # 1) 默认 5 MiB 预算保持 4.75 MiB；128 KiB 较小上限下预算为 96 KiB，合法小文件放行、超预算拦截
-    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=5 * 1024 * 1024)
-    assert metric_collector_mcp._qcloud_configmaps_roundtrip_budget() == 5 * 1024 * 1024 - 256 * 1024
-
     mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=128 * 1024)
-    assert metric_collector_mcp._qcloud_configmaps_roundtrip_budget() == 96 * 1024
 
     small_payload = {
         "bk_biz_id": "2",
@@ -1130,10 +1130,9 @@ def test_r2_dynamic_small_response_limit_and_target_nodes_validation(authenticat
     }
     save_mock.assert_called_once()
 
-    # 超出 96 KiB 预算被拦截
     save_mock.reset_mock()
     oversized = json.loads(json.dumps(small_payload))
-    oversized["params"]["plugin"]["configmaps"][0]["content"] = "a" * (100 * 1024)
+    oversized["params"]["plugin"]["configmaps"][0]["content"] = "a" * (128 * 1024)
     with pytest.raises(ValidationError):
         metric_collector_mcp.CreateMetricCollectorResource().request(**oversized)
     save_mock.assert_not_called()
@@ -1174,3 +1173,122 @@ def test_r2_dynamic_small_response_limit_and_target_nodes_validation(authenticat
         metric_collector_mcp.UpdateMetricCollectorResource().request(**update_bad_nodes)
     assert "[]" in str(exc_info.value)
     save_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("padding,can_read_back", [(0, True), (2830, False)])
+def test_configmap_save_checks_full_mcp_detail_before_deploy(padding, can_read_back, authenticated, mocker, settings):
+    from contextlib import contextmanager
+    from datetime import datetime
+
+    from monitor_web.collecting.resources import tencent_cloud
+
+    request, _ = authenticated
+    request.mcp_permission_source = "native"
+    request.unified_mcp_operation = "execute_tool"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    settings.MCP_MAX_RESPONSE_BYTES = 4096
+
+    files = [
+        {
+            "uid": "550e8400-e29b-41d4-a716-446655440000",
+            "filename": "example.yaml",
+            "content": _fake_qcloud_configmap_yaml() + "# " + "a" * padding + "\n",
+        }
+    ]
+    data = {
+        "bk_biz_id": 2,
+        "name": "example",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter",
+        "label": "os",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {
+                "config_mode": "configmap",
+                "access_key": "fixture-ak",
+                "secret_key": "fixture-sk",
+                "configmaps": files,
+            },
+        },
+    }
+    mocker.patch.object(tencent_cloud, "get_request_tenant_id", return_value="tenant-a")
+    capture = mocker.Mock()
+
+    @contextmanager
+    def atomic():
+        try:
+            yield
+        except ValidationError:
+            capture("rollback")
+            raise
+        else:
+            capture("commit")
+
+    mocker.patch.object(tencent_cloud.transaction, "atomic", side_effect=atomic)
+    installer = mocker.patch.object(tencent_cloud, "get_collect_installer").return_value
+    query = mocker.patch.object(metric_collector_mcp.CollectConfigMeta.objects, "select_related")
+    timestamp = datetime(2026, 1, 1)
+
+    def record_install(install_config, operation):
+        version = SimpleNamespace(
+            pk=2,
+            parent_id=0,
+            params=install_config["params"],
+            target_node_type="CLUSTER",
+            target_nodes=[],
+            remote_collecting_host=None,
+            subscription_id=0,
+            plugin_version=SimpleNamespace(
+                get_plugin_version_detail=lambda: {"plugin_id": "qcloud_exporter_2", "plugin_type": "K8S"}
+            ),
+        )
+        query.return_value.get.return_value = SimpleNamespace(
+            id=1,
+            deployment_config_id=2,
+            deployment_config=version,
+            plugin_id="qcloud_exporter_2",
+            bk_biz_id=2,
+            name="example",
+            collect_type="K8S",
+            label="os",
+            label_info="example",
+            target_object_type="CLUSTER",
+            create_time=timestamp,
+            update_time=timestamp,
+            create_user="example",
+            update_user="example",
+        )
+        return version
+
+    installer.record_install.side_effect = record_install
+
+    def validate_detail(config):
+        config.id = 1
+        metric_collector_mcp._validate_qcloud_configmap_detail(config)
+
+    def save():
+        return tencent_cloud.save_configmap(
+            data, None, lambda _: SimpleNamespace(plugin_id="qcloud_exporter_2"), validate_detail=validate_detail
+        )[1]
+
+    metric_collector_mcp._validate_qcloud_readback_size(files)
+    if can_read_back:
+        assert save()["deployment_id"] == 2
+        capture.assert_called_once_with("commit")
+        installer.apply_current.assert_called_once()
+        request.native_mcp_tool = "get_metric_collector"
+        stored = query.return_value.get.return_value
+        get_resource = metric_collector_mcp.GetMetricCollectorResource()
+        detail = get_resource.get_detail(
+            stored, {"bk_biz_id": 2, "id": 1, "resolve_target": False, "with_agent_status": False}
+        )
+        assert get_resource.validate_response_data(detail)["params"]["plugin"]["configmaps"] == files
+    else:
+        with pytest.raises(ValidationError, match="result_too_large"):
+            save()
+        capture.assert_called_once_with("rollback")
+        installer.apply_current.assert_not_called()

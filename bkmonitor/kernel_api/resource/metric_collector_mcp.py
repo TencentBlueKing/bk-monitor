@@ -10,10 +10,9 @@ from django.db.models import Count, Q
 from rest_framework import serializers
 
 from bkmonitor.iam import ActionEnum, Permission
-from bkmonitor.utils.common_utils import DatetimeEncoder
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.time_tools import utc2biz_str
-from kernel_api.resource.mcp_response import MCPResource, get_max_response_bytes
+from kernel_api.resource.mcp_response import MCPResource, check_json_size, format_mcp_response, get_max_response_bytes
 from kernel_api.unified_mcp.permissions import _principal
 from monitor_web.collecting.resources.backend import (
     BatchRetryConfigResource,
@@ -33,8 +32,6 @@ from monitor_web.models.plugin import CollectorPluginMeta, PluginVersionHistory
 from monitor_web.plugin.constant import PluginType
 
 MAX_PAGE_SIZE = 100
-# 预留给 get_collector 元数据、裁剪后 plugin_info 与 MCP 响应信封的字节余量，确保写入后可端到端回读
-QCLOUD_CONFIGMAP_RESPONSE_HEADROOM_BYTES = 256 * 1024
 EXCLUDED_COLLECT_TYPES = frozenset({PluginType.LOG, PluginType.SNMP_TRAP})
 SUPPORTED_COLLECT_TYPES = tuple(
     choice[0] for choice in CollectConfigMeta.COLLECT_TYPE_CHOICES if choice[0] not in EXCLUDED_COLLECT_TYPES
@@ -174,30 +171,21 @@ def _assert_qcloud_plugin_slot_available(*, bk_tenant_id: str, bk_biz_id: int, p
             )
 
 
-def _qcloud_configmaps_roundtrip_budget() -> int:
-    """结合当前 MCP 响应上限动态计算 ConfigMap 文件列表的可用回读预算。"""
+def _validate_qcloud_readback_size(data: Any) -> None:
     max_bytes = get_max_response_bytes()
-    headroom = min(QCLOUD_CONFIGMAP_RESPONSE_HEADROOM_BYTES, max_bytes // 4)
-    return max(max_bytes - headroom, 1)
-
-
-def _validate_qcloud_configmaps_roundtrip_size(configmaps: Any) -> None:
-    """按 MCP 响应同口径编码器预校验多文件总体积，避免写入后详情回读命中 result_too_large。"""
-    if not isinstance(configmaps, list):
-        return
-    budget = _qcloud_configmaps_roundtrip_budget()
-    size = 0
-    for chunk in DatetimeEncoder(ensure_ascii=True).iterencode(configmaps):
-        size += len(chunk.encode("utf-8"))
-        if size > budget:
-            raise serializers.ValidationError(
-                {
-                    "params": (
-                        f"ConfigMap 文件列表 JSON 体积超过当前 MCP 单次回读预算（{budget} 字节），"
-                        "请精简内容或拆分为多个采集配置"
-                    )
-                }
-            )
+    try:
+        check_json_size(data, max_bytes)
+    except serializers.ValidationError as exc:
+        raise serializers.ValidationError(
+            {
+                **exc.detail,
+                "message": (
+                    f"ConfigMap 采集详情超过 MCP 回读上限（{max_bytes} 字节），"
+                    "请减小文件体积、拆分采集配置或提高 MCP 响应上限"
+                ),
+            },
+            code="result_too_large",
+        ) from None
 
 
 def _validate_qcloud_configmap_target(validated_request_data: dict[str, Any]) -> None:
@@ -521,6 +509,10 @@ class GetMetricCollectorResource(MetricCollectorMCPMixin, MCPResource):
             bk_biz_id=bk_biz_id,
             config_id=validated_request_data["id"],
         )
+        return self.get_detail(config, validated_request_data)
+
+    @staticmethod
+    def get_detail(config: CollectConfigMeta, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         result = CollectConfigDetailResource().request(**validated_request_data)
         result["plugin_id"] = config.plugin_id
 
@@ -547,6 +539,16 @@ class GetMetricCollectorResource(MetricCollectorMCPMixin, MCPResource):
                     # 写入口仅接受 period/timeout，其余内部字段由底层从历史快照保留
                     result["params"]["collector"] = {k: v for k, v in collector.items() if k in ("period", "timeout")}
         return result
+
+
+def _validate_qcloud_configmap_detail(config: CollectConfigMeta) -> None:
+    detail = GetMetricCollectorResource.get_detail(
+        config,
+        {"bk_biz_id": config.bk_biz_id, "id": config.id, "resolve_target": False, "with_agent_status": False},
+    )
+    # 按带工具信封的 Unified 响应计量，保证配置也能通过该入口回读。
+    formatted = format_mcp_response(detail, get_request(peaceful=True), unified_tool_name="get_metric_collector")
+    _validate_qcloud_readback_size(formatted)
 
 
 class GetMetricCollectorStatusResource(MetricCollectorMCPMixin, MCPResource):
@@ -647,7 +649,8 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
                     raise serializers.ValidationError({"params": f"ConfigMap 配置必须提交明文 {key}"})
             if validated_request_data.get("metric_relabel_configs"):
                 raise serializers.ValidationError({"metric_relabel_configs": "腾讯云 ConfigMap 采集不支持该字段"})
-            _validate_qcloud_configmaps_roundtrip_size(plugin_params.get("configmaps"))
+            if isinstance(plugin_params.get("configmaps"), list):
+                _validate_qcloud_readback_size(plugin_params["configmaps"])
         else:
             plugin = _get_visible_plugin(
                 bk_tenant_id=user.tenant_id,
@@ -661,7 +664,7 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
 
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return SaveCollectConfigResource().request(**payload)
+        return SaveCollectConfigResource(validate_configmap_detail=_validate_qcloud_configmap_detail).request(**payload)
 
 
 class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
@@ -708,10 +711,11 @@ class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
             _validate_qcloud_configmap_target(validated_request_data)
             if validated_request_data.get("metric_relabel_configs"):
                 raise serializers.ValidationError({"metric_relabel_configs": "腾讯云 ConfigMap 采集不支持该字段"})
-            _validate_qcloud_configmaps_roundtrip_size(plugin_params.get("configmaps"))
+            if isinstance(plugin_params.get("configmaps"), list):
+                _validate_qcloud_readback_size(plugin_params["configmaps"])
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return SaveCollectConfigResource().request(**payload)
+        return SaveCollectConfigResource(validate_configmap_detail=_validate_qcloud_configmap_detail).request(**payload)
 
 
 class ToggleMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
