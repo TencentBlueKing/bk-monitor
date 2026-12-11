@@ -36,7 +36,7 @@ export default defineComponent({
       default: 0,
     },
   },
-  emits: ['row-click', 'row-visible', 'row-mousedown', 'row-mouseup', 'row-mouseenter', 'row-mouseleave', "rowClick", "rowMousedown", "rowMouseup", "rowMouseenter", "rowMouseleave", "rowVisible"],
+  emits: ['row-click', 'row-visible', 'row-mousedown', 'row-mouseup', 'rowClick', 'rowMousedown', 'rowMouseup', 'rowVisible'],
   setup(props, { slots, emit }) {
     const refRootContainer= ref<HTMLElement>();
     const refRowNodeRoot= ref<HTMLElement>();
@@ -65,14 +65,6 @@ export default defineComponent({
       emit('row-mouseup', e);
     };
 
-    const handleRowMouseenter = (e: MouseEvent) => {
-      emit('row-mouseenter', e);
-    };
-
-    const handleRowMouseleave = (e: MouseEvent) => {
-      emit('row-mouseleave', e);
-    };
-
     const renderRowVNode = () => {
       return (
         <div
@@ -80,8 +72,6 @@ export default defineComponent({
           data-row-index={props.rowIndex}
           onClick={handleRowClick}
           onMousedown={handleRowMousedown}
-          onMouseenter={handleRowMouseenter}
-          onMouseleave={handleRowMouseleave}
           onMouseup={handleRowMouseup}
         >
           <div
