@@ -28,7 +28,7 @@ import { type Ref, computed, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { COLLECTION_HISTORY_PAGE_SIZE, getCollectionHistory } from '../services/collection-history';
-import { collectionMethodLabels, collectionTypeLabels, scheduleLabels } from '../utils/collection';
+import { scheduleLabels } from '../utils/collection';
 import { executionRowKey, executionStatusLabels } from '../utils/collection-history';
 import { useCollectionTableColumns } from './use-collection-table-columns';
 import { usePagedList } from './use-paged-list';
@@ -159,14 +159,8 @@ export function useCollectionHistory({
     append(t('任务'), name ? [name] : []);
     // 进程名与 PID 共用面板里的「进程」入口，摘要也合并到一项
     append(t('进程'), [...value.process_names, ...value.process_pids]);
-    append(
-      columnTitle('collection_method', '采集方式'),
-      value.collection_method.map(item => collectionMethodLabels[item] || item)
-    );
-    append(
-      columnTitle('collection_type', '采集类型'),
-      value.collection_type.map(item => collectionTypeLabels[item] || item)
-    );
+    append(columnTitle('collection_method', '采集方式'), value.collection_method);
+    append(columnTitle('collection_type', '采集类型'), value.collection_type);
     append(
       columnTitle('schedule_type', '执行方式'),
       value.schedule_types.map(item => t((scheduleLabels as Record<string, string>)[item] || item))

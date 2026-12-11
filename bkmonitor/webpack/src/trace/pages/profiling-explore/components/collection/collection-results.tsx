@@ -30,7 +30,7 @@ import { useI18n } from 'vue-i18n';
 
 import { useCollectionExecution } from '../../composables/use-collection-execution';
 import { collectionResultOperationField, useCollectionResults } from '../../composables/use-collection-results';
-import { collectionTypeLabels, formatCollectionTime } from '../../utils/collection';
+import { formatCollectionTime } from '../../utils/collection';
 import {
   createHistoryFilters,
   formatExecutionDuration,
@@ -228,12 +228,12 @@ export default defineComponent({
         .filter(key => key !== 'parsing')
         .map(value => ({ value, label: this.t(resultStatusLabels[value]) })),
     };
-    // 采集类型列筛选项来自采集配置 meta，label 复用展示名
-    const labelFilter = (values: string[], labels: Record<string, string>) => ({
+    // 采集类型列筛选项来自采集配置 meta，直接使用后端下发值
+    const valueFilter = (values: string[]) => ({
       type: 'multiple' as const,
       resetValue: [],
       showConfirmAndReset: true,
-      list: values.map(value => ({ value, label: labels[value] || value })),
+      list: values.map(value => ({ value, label: value })),
     });
     const renderHostCell = (column: CollectionExecutionColumn, row: CollectionHostResult) => {
       const value = (row as unknown as Record<string, unknown>)[column.field];
@@ -255,12 +255,7 @@ export default defineComponent({
             // 后端下发的状态列同样提供列筛选，与固定列保持一致
             ...(column.type === 'status' ? { sorter: true, filter: statusFilter } : {}),
             ...(column.field === 'collection_type'
-              ? {
-                  filter: labelFilter(
-                    this.filterOptions.collection_type || [],
-                    collectionTypeLabels as Record<string, string>
-                  ),
-                }
+              ? { filter: valueFilter(this.filterOptions.collection_type || []) }
               : {}),
             ...(column.type === 'text' ? { ellipsis: true } : {}),
           })),
@@ -279,11 +274,8 @@ export default defineComponent({
             colKey: 'collection_type',
             title: this.t('采集类型'),
             minWidth: 150,
-            filter: labelFilter(
-              this.filterOptions.collection_type || [],
-              collectionTypeLabels as Record<string, string>
-            ),
-            cell: (_, { row }) => collectionTypeLabels[row.collection_type] || '--',
+            filter: valueFilter(this.filterOptions.collection_type || []),
+            cell: (_, { row }) => row.collection_type || '--',
           },
           {
             colKey: 'started_at',

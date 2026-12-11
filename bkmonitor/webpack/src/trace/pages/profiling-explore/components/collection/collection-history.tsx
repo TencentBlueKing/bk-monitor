@@ -31,12 +31,7 @@ import { useI18n } from 'vue-i18n';
 import { useCollectionExecution } from '../../composables/use-collection-execution';
 import { useCollectionHistory } from '../../composables/use-collection-history';
 import { getCollectionExecution } from '../../services/collection-history';
-import {
-  collectionMethodLabels,
-  collectionTypeLabels,
-  formatCollectionTime,
-  scheduleLabels,
-} from '../../utils/collection';
+import { formatCollectionTime, scheduleLabels } from '../../utils/collection';
 import {
   createHistoryFilters,
   executionConfiguration,
@@ -150,8 +145,6 @@ export default defineComponent({
     // 已知业务字段保留原有渲染形态，其余按列类型兜底
     const renderTaskCell = (column: CollectionTaskColumn, row: CollectionExecution) => {
       const value = (row as unknown as Record<string, unknown>)[column.field];
-      if (column.field === 'collection_type') return collectionTypeLabels[row.collection_type] || '--';
-      if (column.field === 'collection_method') return collectionMethodLabels[row.collection_method] || '--';
       if (column.field === 'schedule_type') return this.t(scheduleLabels[row.schedule_type]);
       if (column.type === 'datetime') return formatCollectionTime(typeof value === 'number' ? value : 0, this.timezone);
       if (column.type === 'duration') return formatExecutionDuration(typeof value === 'number' ? value : null);
@@ -179,10 +172,7 @@ export default defineComponent({
                   type: 'multiple',
                   resetValue: [],
                   showConfirmAndReset: true,
-                  list: (this.filterOptions.collection_method || []).map(value => ({
-                    value,
-                    label: collectionMethodLabels[value] || value,
-                  })),
+                  list: (this.filterOptions.collection_method || []).map(value => ({ value, label: value })),
                 },
               }
             : {}),
@@ -192,10 +182,7 @@ export default defineComponent({
                   type: 'multiple',
                   resetValue: [],
                   showConfirmAndReset: true,
-                  list: (this.filterOptions.collection_type || []).map(value => ({
-                    value,
-                    label: collectionTypeLabels[value] || value,
-                  })),
+                  list: (this.filterOptions.collection_type || []).map(value => ({ value, label: value })),
                 },
               }
             : {}),

@@ -31,7 +31,7 @@ import { useI18n } from 'vue-i18n';
 
 import { saveCollectionTask } from '../../services/collection';
 import { getCollectionExecution, renameCollectionExecution } from '../../services/collection-history';
-import { CollectionMethodEnum, collectionTypeLabels, formatCollectionTime } from '../../utils/collection';
+import { formatCollectionTime } from '../../utils/collection';
 import {
   canRetryExecution,
   canViewExecution,
@@ -564,7 +564,7 @@ export default defineComponent({
                       <div>
                         <dt>{this.t('采集配置')}：</dt>
                         <dd>
-                          {collectionTypeLabels[detail.collection_type]}
+                          {detail.collection_type}
                           {detail.config.collector_config.frequency_hz !== undefined &&
                             ` · ${detail.config.collector_config.frequency_hz} Hz`}
                           {detail.config.collector_config.stack_unwind &&
@@ -572,7 +572,7 @@ export default defineComponent({
                         </dd>
                       </div>
                       {/* Go 采集按 pprof 端点采集，没有目标进程；无配置快照时也不展示 */}
-                      {detail.collection_method !== CollectionMethodEnum.GOLANG && processSelector && (
+                      {detail.collection_method !== 'golang' && processSelector && (
                         <div class='collection-execution-process-row'>
                           <dt>{this.t('目标进程')}：</dt>
                           <dd class='collection-execution-process-value'>

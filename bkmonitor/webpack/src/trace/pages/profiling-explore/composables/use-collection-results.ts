@@ -31,7 +31,6 @@ import { useI18n } from 'vue-i18n';
 import { saveCollectionTask } from '../services/collection';
 import { getCollectionExecution } from '../services/collection-history';
 import { getCollectionResults } from '../services/collection-results';
-import { collectionTypeLabels } from '../utils/collection';
 import { resultStatusLabels } from '../utils/collection-history';
 import {
   buildHostCollectionPayload,
@@ -184,10 +183,7 @@ export function useCollectionResults({
     append(t('任务'), name ? [name] : []);
     // 进程名与 PID 共用面板里的「进程」入口，摘要也合并到一项
     append(t('进程'), [...value.process_names, ...value.process_pids]);
-    append(
-      t('采集类型'),
-      value.collection_type.map(type => collectionTypeLabels[type] || type)
-    );
+    append(t('采集类型'), value.collection_type);
     append(
       t('状态'),
       value.status.map(status => t((resultStatusLabels as Record<string, string>)[status] || status))
