@@ -1089,7 +1089,18 @@ def _fetch_standalone_alert_analysis(
             result = _standalone_analysis_failure(error)
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
-            result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
+            source = raw.get("source") if isinstance(raw, dict) else None
+            if (
+                not mock_enabled
+                and isinstance(raw, dict)
+                and (
+                    ("is_mock" in raw and raw["is_mock"] is not False)
+                    or (isinstance(source, dict) and source.get("type") == "mock")
+                )
+            ):
+                result = {"status": "unexpected_mock_result", "hint": "告警分析服务返回了测试数据或无效的来源标记。"}
+            else:
+                result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
         status = result["status"]
         span.set_attribute("bk.alert_analysis.status", status)
         if http_status := result.get("upstream_http_status"):
@@ -1103,7 +1114,7 @@ def _fetch_standalone_alert_analysis(
 def load_and_project_alert_diagnosis(
     *, alert_id: str, bk_biz_id: Any, components: list[str], username: str = ""
 ) -> dict:
-    """Read an authorized alert -> linked incident diagnosis OR BkFara standalone alert analysis -> 0.1.3 cards."""
+    """Read the authorized alert and project its standalone analysis into cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
     if req_biz is None:
         return {"status": "permission_denied", "hint": "当前会话缺少有效的业务空间权限，无法读取告警诊断。"}
@@ -1113,10 +1124,8 @@ def load_and_project_alert_diagnosis(
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
 
     try:
-        from bkmonitor.documents import AlertDocument, IncidentDocument
+        from bkmonitor.documents import AlertDocument
         from core.errors.alert import AlertNotFoundError
-        from core.errors.incident import IncidentNotFoundError
-        from monitor_web.incident.resources import IncidentBaseResource
     except Exception as error:
         logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
         return _analysis_upstream_error()
@@ -1159,48 +1168,9 @@ def load_and_project_alert_diagnosis(
         if type(value) in (int, str):
             alert_summary[key] = value
 
-    incident_failure = None
-    incident_id = getattr(alert_doc, "incident_id", None)
-    if incident_id:
-        try:
-            incident_doc = IncidentDocument.get(incident_id, fetch_remote=False)
-        except IncidentNotFoundError:
-            incident_doc = None
-        except Exception as error:
-            logger.warning("Incident document lookup failed: %s", type(error).__name__)
-            incident_failure = _analysis_upstream_error()
-            incident_doc = None
-        if incident_doc:
-            incident_biz = normalize_bk_biz_id(getattr(incident_doc, "bk_biz_id", None))
-            if incident_biz != req_biz:
-                return {"status": "permission_denied", "hint": "当前业务空间无权查看该告警关联的故障诊断。"}
-            from bkmonitor.utils.request import get_request
-            from kernel_api.unified_mcp.permissions import ensure_session_monitor_business_permission
-
-            ensure_session_monitor_business_permission(get_request(peaceful=True), req_biz, ("view_incident",))
-            try:
-                raw_results = IncidentBaseResource.get_remote_analysis_results(incident_doc, bk_biz_id=req_biz)
-                projected = project_diagnosis_panels(
-                    raw_results,
-                    components=components,
-                    alert_id=clean_alert_id,
-                    incident_id=str(getattr(incident_doc, "incident_id", incident_id) or incident_id),
-                )
-                projected["alert_summary"] = alert_summary
-                if projected.get("status") in ("ready", "running"):
-                    return projected
-            except Exception as error:
-                logger.warning("Failed to fetch remote incident diagnosis: %s", type(error).__name__)
-                incident_failure = _standalone_analysis_failure(error)
-                if incident_failure["status"] == "permission_denied":
-                    return incident_failure
-
-    # Track 2: fallback to BkFara standalone alert analysis API (real or scope-gated mock).
     standalone = _fetch_standalone_alert_analysis(
         alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
     )
-    if incident_failure and standalone["status"] in {"no_precomputed_analysis", "analysis_task_missing"}:
-        standalone = incident_failure
     if standalone["status"] != "permission_denied":
         standalone["alert_summary"] = alert_summary
     return standalone

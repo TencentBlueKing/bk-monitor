@@ -13,7 +13,6 @@ from unittest.mock import Mock
 
 from django.conf import settings
 import pytest
-from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services import observability_tools as obs
 from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
@@ -490,27 +489,25 @@ def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(mo
     get_mock.assert_not_called()
 
 
-def test_linked_diagnosis_requires_incident_view_permission(monkeypatch):
+@pytest.mark.parametrize("status", ["ready", "analysis_task_missing", "running", "permission_denied"])
+def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monkeypatch, status):
     docs = types.ModuleType("bkmonitor.documents")
     docs.AlertDocument = SimpleNamespace(
         get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
     )
-    docs.IncidentDocument = SimpleNamespace(get=Mock(return_value=SimpleNamespace(bk_biz_id=127)))
-    resources = types.ModuleType("monitor_web.incident.resources")
-    fetch_diagnosis = Mock()
-    resources.IncidentBaseResource = SimpleNamespace(get_remote_analysis_results=fetch_diagnosis)
+    docs.IncidentDocument = Mock()
     monkeypatch.setitem(sys.modules, docs.__name__, docs)
-    monkeypatch.setitem(sys.modules, resources.__name__, resources)
-    guard = Mock(side_effect=PermissionDenied())
-    monkeypatch.setattr(auth, "ensure_session_monitor_business_permission", guard)
-    user = obs.capture_user_context(request=_fake_request())
+    standalone = Mock(return_value={"status": status})
+    monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", standalone)
 
-    with obs.inprocess_request_scope(user, 127) as request, pytest.raises(PermissionDenied):
-        load_and_project_alert_diagnosis(
-            alert_id="17000000001", bk_biz_id=127, components=["report"], username=user.username
-        )
-    guard.assert_called_once_with(request, 127, ("view_incident",))
-    fetch_diagnosis.assert_not_called()
+    args = {"alert_id": "17000000001", "bk_biz_id": 127, "components": ["report"], "username": "alice"}
+    result = load_and_project_alert_diagnosis(**args)
+    assert result["status"] == status
+    assert ("alert_summary" in result) == (status != "permission_denied")
+    standalone.assert_called_once_with(**args)
+    docs.IncidentDocument.get.assert_not_called()
+    assert load_and_project_alert_diagnosis(**{**args, "bk_biz_id": 128})["status"] == "permission_denied"
+    assert standalone.call_count == 1
 
 
 def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_mounted():
