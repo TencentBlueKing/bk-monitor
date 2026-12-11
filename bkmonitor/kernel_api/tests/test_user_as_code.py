@@ -946,7 +946,8 @@ def test_p1_full_import_rejects_unrecognized_paths_without_cleaning_existing_res
 )
 def test_p2_grafana_import_failure_reported_in_errors(authenticated, mocker, folder_res, import_res, expected_msg):
     """Grafana 上游返回 result=False 时必须写入对应文件的 errors，禁止误报成功。"""
-    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse, "get_org_by_name", return_value={"id": 101})
+    mocker.patch.object(as_code_parse.transaction, "atomic")
     mocker.patch.object(as_code_parse.api.grafana, "search_folder_or_dashboard", return_value={"data": []})
     mocker.patch.object(as_code_parse.api.grafana, "get_all_data_source", return_value={"data": []})
     mocker.patch.object(as_code_parse.api.grafana, "create_folder", return_value=folder_res)
@@ -1166,6 +1167,7 @@ def test_p1_assign_rule_cleanup_and_export_preserve_and_hide_cross_biz_rows(auth
         SimpleNamespace(all=lambda: [], get=Mock(side_effect=as_code_parse.ActionPlugin.DoesNotExist)),
     )
     mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
+    mocker.patch.object(as_code_parse.transaction, "atomic")
     mocker.patch.object(as_code_parse, "convert_duty_rules", return_value=[])
     mocker.patch.object(as_code_parse, "convert_notices", return_value=[])
     mocker.patch.object(as_code_parse, "convert_actions", return_value=[])
@@ -1272,6 +1274,7 @@ def test_p1_action_snippets_matches_full_directory_segment_without_dropping_pref
     mocker.patch.object(as_code_parse, "convert_actions", side_effect=spy_convert_actions)
     mocker.patch.object(as_code_parse, "convert_rules", return_value=[])
     mocker.patch.object(as_code_parse, "convert_assign_groups", side_effect=spy_convert_assigns)
+    mocker.patch.object(as_code_parse.transaction, "atomic")
     mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
     mocker.patch.object(as_code_parse.StrategyModel, "objects", StoreQS([]))
     mocker.patch.object(as_code_parse.AlertAssignGroup, "objects", StoreQS([]))
@@ -1330,7 +1333,7 @@ def test_p2_grafana_preflight_query_failure_returns_file_errors_instead_of_type_
     authenticated, mocker, folders_res, datasources_res, expected_msg
 ):
     """Grafana 前置目录/数据源查询返回 result=False, data=None 时，必须返回按文件定位的 errors 而非抛出 TypeError。"""
-    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse, "get_org_by_name", return_value={"id": 101})
     mocker.patch.object(as_code_parse.api.grafana, "search_folder_or_dashboard", return_value=folders_res)
     mocker.patch.object(as_code_parse.api.grafana, "get_all_data_source", return_value=datasources_res)
     mocker.patch.object(as_code_parse, "convert_duty_rules", return_value=[])
@@ -1541,7 +1544,8 @@ rules:
 
 def test_p2_grafana_invalid_datasources_and_inputs_shape_returns_file_errors(authenticated, mocker):
     """Grafana datasources.yaml 或 __inputs 结构类型异常时，必须返回文件级 errors 而非抛出 AttributeError/KeyError/TypeError。"""
-    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse, "get_org_by_name", return_value={"id": 101})
+    mocker.patch.object(as_code_parse.transaction, "atomic")
     mocker.patch.object(
         as_code_parse.api.grafana, "search_folder_or_dashboard", return_value={"result": True, "data": []}
     )
@@ -1778,7 +1782,8 @@ def test_p1_full_import_grafana_and_shape_failure_preserves_all_existing_resourc
     mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
     mocker.patch.object(as_code_resources, "send_frontend_report_event")
 
-    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse, "get_org_by_name", return_value={"id": 101})
+    mocker.patch.object(as_code_parse.transaction, "atomic")
     mocker.patch.object(
         as_code_parse.api.grafana, "search_folder_or_dashboard", return_value={"result": True, "data": []}
     )
@@ -2049,7 +2054,8 @@ def test_p1_mixed_import_failure_writes_no_partial_updates_across_all_types(auth
     mocker.patch.object(as_code_parse, "convert_actions", return_value=[])
     delete_strategies_spy = mocker.patch.object(as_code_parse.Strategy, "delete_by_strategy_ids")
     grafana_import_spy = mocker.patch.object(as_code_parse.api.grafana, "import_dashboard")
-    mocker.patch.object(as_code_parse, "get_or_create_org", return_value={"id": 101})
+    mocker.patch.object(as_code_parse, "get_org_by_name", return_value={"id": 101})
+    mocker.patch.object(as_code_parse.transaction, "atomic")
     mocker.patch.object(
         as_code_parse.api.grafana, "search_folder_or_dashboard", return_value={"result": True, "data": []}
     )
@@ -2384,3 +2390,501 @@ def test_p2_real_permission_provider_error_on_new_dashboard_and_biz_action_audit
     assert audits[0]["action"] == "import_config"
     assert audits[0]["decision"] == expected_decision
     assert audits[0]["error_type"] == "PermissionDeniedError"
+
+
+@pytest.fixture
+def real_sqlite_db(django_db_blocker):
+    """创建真实内存 SQLite 数据库并挂接到默认写库路由，支持真实 ORM 查询与 django.db.transaction.atomic 回滚。"""
+    from django.db import connections, router
+    from django.db.backends.sqlite3.base import DatabaseWrapper
+
+    from bk_dataview import api as bk_dataview_api
+    from bk_dataview.models import BuiltinRole, Org, OrgUser, Role, User
+    from bkmonitor.models import ActionConfig, ActionPlugin, DutyArrange, DutyRule, StrategyModel, UserGroup
+
+    db_alias = router.db_for_write(StrategyModel)
+    metadata_alias = as_code_parse.recording_rule.metadata_config.DATABASE_CONNECTION_NAME
+    grafana_alias = router.db_for_write(Org)
+    aliases = []
+    for alias in (db_alias, metadata_alias, grafana_alias):
+        if alias not in aliases:
+            aliases.append(alias)
+
+    sqlite_conns = {}
+    prev_conns = {}
+    for alias in aliases:
+        sqlite_conns[alias] = DatabaseWrapper(
+            {
+                "ENGINE": "django.db.backends.sqlite3",
+                "NAME": ":memory:",
+                "ATOMIC_REQUESTS": False,
+                "AUTOCOMMIT": True,
+                "CONN_MAX_AGE": 0,
+                "CONN_HEALTH_CHECKS": False,
+                "OPTIONS": {},
+                "TIME_ZONE": "UTC",
+                "TEST": {},
+            },
+            alias=alias,
+        )
+        prev_conns[alias] = (hasattr(connections._connections, alias), getattr(connections._connections, alias, None))
+
+    bk_dataview_api._ORG_CACHE.clear()
+    bk_dataview_api._USER_CACHE.clear()
+    with django_db_blocker.unblock():
+        for alias, conn in sqlite_conns.items():
+            setattr(connections._connections, alias, conn)
+        try:
+            with sqlite_conns[db_alias].schema_editor() as editor:
+                for model in (
+                    DutyRule,
+                    DutyArrange,
+                    UserGroup,
+                    ActionPlugin,
+                    ActionConfig,
+                    AlertAssignGroup,
+                    AlertAssignRule,
+                    StrategyModel,
+                ):
+                    editor.create_model(model)
+            with sqlite_conns[grafana_alias].schema_editor() as editor:
+                for model in (Org, Role, BuiltinRole, User, OrgUser):
+                    editor.create_model(model)
+            yield sqlite_conns[db_alias]
+        finally:
+            bk_dataview_api._ORG_CACHE.clear()
+            bk_dataview_api._USER_CACHE.clear()
+            for alias, conn in sqlite_conns.items():
+                conn.close()
+                had_prev, prev = prev_conns[alias]
+                if had_prev:
+                    setattr(connections._connections, alias, prev)
+                elif hasattr(connections._connections, alias):
+                    delattr(connections._connections, alias)
+
+
+def test_p1_notice_prevalidation_enforces_duty_internal_channel_and_rejects_unknown_duty_without_writing_db(
+    authenticated, real_sqlite_db, mocker
+):
+    """P1-1/P1-2: 预检必须保留 need_duty 校验内部通知渠道并拒绝含未知轮值名，失败时轮值与通知组均零落库。"""
+    from bkmonitor.models import DutyRule, UserGroup
+
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    duty_yaml = """
+name: oncall-rule
+enabled: true
+effective_time: "2026-01-01 00:00:00"
+arranges:
+  - time:
+      - type: daily
+        work:
+          days: [1, 2, 3, 4, 5]
+          date_range: []
+          time_range: ["00:00--23:59"]
+    users:
+      - ["alice"]
+    group:
+      type: specified
+"""
+    # 1. 启用轮值但 channels 缺少内部渠道 "user"：必须在写库前拦截，DutyRule 零写入
+    notice_missing_user_channel_yaml = """
+version: "1.0"
+name: grp-no-user-channel
+channels:
+  - wxwork-bot
+duty_rules:
+  - oncall.yaml
+alert:
+  "00:00--23:59":
+    remind:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    warning:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    fatal:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+action:
+  "00:00--23:59":
+    execute:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    execute_success:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    execute_failed:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+"""
+    res1 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={
+            "duty/oncall.yaml": duty_yaml,
+            "notice/bad_channel.yaml": notice_missing_user_channel_yaml,
+        },
+        incremental=True,
+    )
+    assert res1["result"] is False
+    assert "bad_channel.yaml" in res1["errors"]
+    assert DutyRule.objects.count() == 0
+    assert UserGroup.objects.count() == 0
+
+    # 2. duty_rules 同时包含合法名与未知名：禁止静默丢弃未知名，必须报错且 DB 零写入
+    notice_mixed_unknown_duty_yaml = """
+version: "1.0"
+name: grp-unknown-duty
+channels:
+  - user
+duty_rules:
+  - oncall.yaml
+  - nonexistent-duty
+alert:
+  "00:00--23:59":
+    remind:
+      notice_ways:
+        - name: mail
+    warning:
+      notice_ways:
+        - name: mail
+    fatal:
+      notice_ways:
+        - name: mail
+action:
+  "00:00--23:59":
+    execute:
+      notice_ways:
+        - name: mail
+    execute_success:
+      notice_ways:
+        - name: mail
+    execute_failed:
+      notice_ways:
+        - name: mail
+"""
+    res2 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={
+            "duty/oncall.yaml": duty_yaml,
+            "notice/unknown_duty.yaml": notice_mixed_unknown_duty_yaml,
+        },
+        incremental=True,
+    )
+    assert res2["result"] is False
+    assert "unknown_duty.yaml" in res2["errors"]
+    assert "nonexistent-duty" in res2["errors"]["unknown_duty.yaml"]
+    assert DutyRule.objects.count() == 0
+    assert UserGroup.objects.count() == 0
+
+
+def test_p1_legacy_notice_duties_parse_writes_nothing_on_validation_failure(authenticated, real_sqlite_db, mocker):
+    """P1-2: 旧版通知组 duties 在 parse() 阶段禁止直接写库，自身或同批次其他文件失败时 DutyRule 与 UserGroup 零落库。"""
+    from bkmonitor.models import DutyRule, UserGroup
+
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+
+    legacy_bad_channel_yaml = """
+version: "1.0"
+name: legacy-bad-channel
+channels:
+  - wxwork-bot
+duties:
+  - user_groups:
+      - ["alice"]
+    type: daily
+    work:
+      days: [1, 2, 3]
+      time_range: "00:00--23:59"
+    effective_time: "2026-01-01 00:00:00"
+alert:
+  "00:00--23:59":
+    remind:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    warning:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    fatal:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+action:
+  "00:00--23:59":
+    execute:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    execute_success:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+    execute_failed:
+      notice_ways:
+        - name: wxwork-bot
+          receivers: ["chat-1"]
+"""
+    res1 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={"notice/legacy_bad.yaml": legacy_bad_channel_yaml},
+        incremental=True,
+    )
+    assert res1["result"] is False
+    assert "legacy_bad.yaml" in res1["errors"]
+    assert "need_duty" in res1["errors"]["legacy_bad.yaml"]
+    assert DutyRule.objects.count() == 0
+    assert UserGroup.objects.count() == 0
+
+    legacy_valid_yaml = legacy_bad_channel_yaml.replace("legacy-bad-channel", "legacy-ok").replace(
+        "  - wxwork-bot", "  - user\n  - wxwork-bot"
+    )
+    bad_assign_yaml = """
+name: bad-assign
+priority: 10
+rules:
+  - id: 9999
+    user_groups:
+      - legacy-ok
+    conditions: []
+    actions: []
+    enabled: true
+"""
+    res2 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        configs={
+            "notice/legacy_ok.yaml": legacy_valid_yaml,
+            "assign_group/bad.yaml": bad_assign_yaml,
+        },
+        incremental=True,
+    )
+    assert res2["result"] is False
+    assert "bad.yaml" in res2["errors"]
+    assert DutyRule.objects.count() == 0
+    assert UserGroup.objects.count() == 0
+
+
+def test_p1_grafana_preflight_no_org_creation_and_apply_failure_rolls_back_all_db_writes(
+    authenticated, real_sqlite_db, mocker
+):
+    """P1-3: 业务校验失败时不创建 Grafana 组织；Grafana create_folder 抛异常按路径汇总并回滚整批 DB 写入与全量清理。"""
+    from bk_dataview import api as bk_dataview_api
+    from bk_dataview.models import Org
+    from bkmonitor.models import UserGroup
+
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+    mocker.patch.object(as_code_parse, "get_user_group_strategies", return_value={})
+    mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_strategy_dict", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
+
+    ops_group = UserGroup.objects.create(bk_biz_id=2, name="ops", app="as_code", path="ops.yaml", hash="h-ops")
+    orig_assign = AlertAssignGroup.objects.create(
+        bk_biz_id=2, name="orig-assign", priority=10, app="as_code", path="orig.yaml", hash="h-orig"
+    )
+    orig_rule = AlertAssignRule.objects.create(
+        bk_biz_id=2,
+        assign_group_id=orig_assign.id,
+        user_groups=[ops_group.id],
+        conditions=[],
+        actions=[{"action_type": "notice", "is_enabled": True}],
+        is_enabled=True,
+    )
+
+    # 1. 下游业务校验失败：Grafana 预检不得提前创建组织
+    create_org_spy = mocker.spy(as_code_parse, "get_or_create_org")
+    bad_assign_yaml = """
+name: bad-assign
+priority: 5
+rules:
+  - id: 8888
+    user_groups:
+      - ops
+    conditions: []
+    actions: []
+    enabled: true
+"""
+    res1 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "grafana/team/overview.json": json.dumps({"title": "Overview"}),
+            "assign_group/bad.yaml": bad_assign_yaml,
+        },
+        incremental=False,
+    )
+    assert res1["result"] is False
+    assert "bad.yaml" in res1["errors"]
+    create_org_spy.assert_not_called()
+    assert Org.objects.count() == 0
+
+    # 2. 合法分派组先落库后 Grafana create_folder 抛异常：按路径汇总错误，真实事务回滚所有 DB 变更且不留脏组织缓存
+    mocker.patch.object(as_code_parse.api.grafana, "create_folder", side_effect=RuntimeError("grafana folder timeout"))
+    valid_assign_yaml = """
+name: new-assign
+priority: 5
+rules:
+  - user_groups:
+      - ops
+    conditions:
+      - field: alert.metric
+        method: eq
+        value:
+          - cpu
+        condition: and
+    actions: []
+    enabled: true
+"""
+    res2 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/new_group.yaml": valid_assign_yaml,
+            "grafana/team/overview.json": json.dumps({"title": "Overview"}),
+        },
+        incremental=False,
+    )
+    assert res2["result"] is False
+    assert "grafana/team/overview.json" in res2["errors"]
+    assert "grafana folder timeout" in res2["errors"]["grafana/team/overview.json"]
+    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
+    assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
+    assert list(UserGroup.objects.values_list("name", flat=True)) == ["ops"]
+    assert "2" not in bk_dataview_api._ORG_CACHE
+
+
+def test_p1_uptimecheck_convert_and_mid_batch_failures_roll_back_entire_atomic_batch(
+    authenticated, real_sqlite_db, mocker
+):
+    """P1-4: 拨测策略 Strategy.convert() 失败、后续分派组或 RecordingRule 写入失败时，整批 DB 写入原子回滚为零变更。"""
+    from bkmonitor.models import UserGroup
+
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+    mocker.patch.object(as_code_parse, "_load_cmdb_target_mappings", return_value=({}, {}, {}, {}))
+    mocker.patch.object(as_code_parse, "get_user_group_strategies", return_value={})
+    mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_strategy_dict", return_value={})
+    mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
+
+    ops_group = UserGroup.objects.create(bk_biz_id=2, name="ops", app="as_code", path="ops.yaml", hash="h-ops")
+    orig_assign = AlertAssignGroup.objects.create(
+        bk_biz_id=2, name="orig-assign", priority=10, app="as_code", path="orig.yaml", hash="h-orig"
+    )
+    orig_rule = AlertAssignRule.objects.create(
+        bk_biz_id=2,
+        assign_group_id=orig_assign.id,
+        user_groups=[ops_group.id],
+        conditions=[],
+        actions=[{"action_type": "notice", "is_enabled": True}],
+        is_enabled=True,
+    )
+
+    valid_assign_yaml = """
+name: new-assign-1
+priority: 5
+rules:
+  - user_groups:
+      - ops
+    conditions:
+      - field: alert.metric
+        method: eq
+        value:
+          - cpu
+        condition: and
+    actions: []
+    enabled: true
+"""
+    # 1. 拨测策略缺少 task_id 维度，在 convert_rules() 前置执行 Strategy.convert() 即拦截，不写入任何分派组
+    bad_uptime_rule_yaml = """
+name: uptime-missing-task-id
+version: "1.0"
+query:
+  data_source: bk_monitor
+  data_type: time_series
+  query_configs:
+    - metric: uptimecheck.http.response_code
+      method: avg
+      interval: 60
+      group_by:
+        - bk_cloud_id
+detect:
+  algorithm:
+    fatal:
+      - type: threshold
+        config: ">= 1"
+notice:
+  user_groups:
+    - ops
+"""
+    res1 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/g1.yaml": valid_assign_yaml,
+            "rule/uptime_bad.yaml": bad_uptime_rule_yaml,
+        },
+        incremental=True,
+    )
+    assert res1["result"] is False
+    assert "uptime_bad.yaml" in res1["errors"]
+    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
+    assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
+
+    # 2. 多组分派组中第一组已真实落库、第二组在保存期失败：真实 transaction.atomic 回滚第一组写入
+    valid_assign_yaml_2 = valid_assign_yaml.replace("new-assign-1", "new-assign-2").replace(
+        "priority: 5", "priority: 6"
+    )
+    real_save = BatchSaveAssignRulesSlz.save
+
+    def fail_on_second_group(validated_data):
+        if validated_data["name"] == "new-assign-2":
+            raise ValidationError("concurrent stale rule on second group")
+        return real_save(validated_data)
+
+    mocker.patch.object(BatchSaveAssignRulesSlz, "save", side_effect=fail_on_second_group)
+    res2 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/g1.yaml": valid_assign_yaml,
+            "assign_group/g2.yaml": valid_assign_yaml_2,
+        },
+        incremental=False,
+    )
+    assert res2["result"] is False
+    assert "g2.yaml" in res2["errors"]
+    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
+    assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
+
+    # 3. 分派组已真实落库后 RecordingRule 导入失败：真实 transaction.atomic 回滚分派组与全量清理
+    mocker.patch.object(BatchSaveAssignRulesSlz, "save", side_effect=real_save)
+    mocker.patch.object(
+        as_code_parse.recording_rule,
+        "prepare_import",
+        return_value=(SimpleNamespace(), [{"key": "recording_rule/r1.yaml.groups[0]"}], {}),
+    )
+    mocker.patch.object(
+        as_code_parse.recording_rule,
+        "import_recording_rules",
+        return_value={"recording_rule/r1.yaml.groups[0]": "recording rule write failed"},
+    )
+    res3 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/g1.yaml": valid_assign_yaml,
+            "recording_rule/r1.yaml": "groups: []\n",
+        },
+        incremental=False,
+    )
+    assert res3["result"] is False
+    assert res3["errors"] == {"recording_rule/r1.yaml.groups[0]": "recording rule write failed"}
+    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
+    assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]

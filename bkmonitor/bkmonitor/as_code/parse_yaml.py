@@ -1012,8 +1012,9 @@ class NoticeGroupConfigParser(BaseConfigParser):
         rule_slz.is_valid(raise_exception=True)
         if rule_instance and rule_slz.validated_data["hash"] != rule_instance.hash and not self.overwrite:
             raise ValidationError("Duty rule is existed but overwrite if not allowed")
-        rule_instance = rule_slz.save()
-        notice_group["duty_rules"] = [rule_instance.id]
+        # 禁止在 parse 阶段写库；暂存已校验的 serializer，待统一原子写入阶段再落库。
+        notice_group["_pending_duty_rule_slz"] = rule_slz
+        notice_group["duty_rules"] = [rule_instance.id if rule_instance else -1]
 
     def parse(self, config: dict) -> dict:
         #  yaml -> config
@@ -1083,11 +1084,12 @@ class NoticeGroupConfigParser(BaseConfigParser):
             notice_group["action_notice"].append(notice)
 
         if config["duty_rules"]:
-            # 当存在duty_rules的时候, 表示是新的轮值结构
+            # 当存在duty_rules的时候, 表示是新的轮值结构；任意未知轮值名必须显式报错，不能静默丢弃。
+            missing_duty_rules = [name for name in config["duty_rules"] if name not in self.duty_rules]
+            if missing_duty_rules:
+                raise ValueError(f"duty_rule({', '.join(missing_duty_rules)}) not exists")
             notice_group["need_duty"] = True
-            notice_group["duty_rules"] = [
-                self.duty_rules[name] for name in config["duty_rules"] if name in self.duty_rules
-            ]
+            notice_group["duty_rules"] = [self.duty_rules[name] for name in config["duty_rules"]]
         elif config["duties"]:
             self.translate_duty_rule(config, notice_group)
         else:
