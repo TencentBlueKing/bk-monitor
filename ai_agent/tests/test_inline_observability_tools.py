@@ -640,7 +640,6 @@ def test_unready_standalone_preserves_authorized_incident_fallback(monkeypatch, 
         {"is_mock": 1},
         {"is_mock": 0},
         {"is_mock": None},
-        {},
         {"source": {"type": "mock"}},
         {"is_mock": False, "source": {"type": "mock"}},
     ],
@@ -673,3 +672,35 @@ def test_real_query_accepts_explicit_non_mock_result(monkeypatch):
     result = cards._fetch_standalone_alert_analysis(alert_id="17000000001", bk_biz_id=127, components=["report"])
     assert result["status"] == "ready"
     project.assert_called_once_with(raw, components=["report"], alert_id="17000000001")
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [
+        ("pending", "running"),
+        ("running", "running"),
+        ("not_found", "no_precomputed_analysis"),
+        ("failed", "alert_analysis_failed"),
+        ("unknown", "alert_analysis_upstream_error"),
+        (None, "alert_analysis_upstream_error"),
+        ("succeeded", "ready"),
+    ],
+)
+def test_legacy_result_without_mock_marker_keeps_status_and_cards(monkeypatch, status, expected):
+    from ai_agent.services import alert_diagnosis_cards as cards
+
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    raw = {"status": status} if status else {}
+    if status == "succeeded":
+        raw["analysis"] = {"alert_summary": {"alert_cause_reason": "Synthetic cause"}}
+    resource = types.ModuleType("core.drf_resource")
+    resource.api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=Mock(return_value=raw)))
+    monkeypatch.setitem(sys.modules, resource.__name__, resource)
+    result = cards._fetch_standalone_alert_analysis(alert_id="17000000001", bk_biz_id=127, components=["report"])
+    assert result["status"] == expected
+    if status == "succeeded":
+        assert result["is_mock"] is False
+        assert result["source_type"] == "alert_analysis"
+        assert [card["card_type"] for card in result["cards"]] == ["alert_conclusion"]
+    else:
+        assert not result.get("cards")

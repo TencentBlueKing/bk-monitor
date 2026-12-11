@@ -1090,11 +1090,14 @@ def _fetch_standalone_alert_analysis(
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
             source = raw.get("source") if isinstance(raw, dict) else None
-            # Real results must explicitly identify themselves as non-mock; conflicting markers fail closed.
+            # Legacy responses may omit is_mock; reject explicit mock or invalid markers before projection.
             if (
                 not mock_enabled
                 and isinstance(raw, dict)
-                and (raw.get("is_mock") is not False or (isinstance(source, dict) and source.get("type") == "mock"))
+                and (
+                    ("is_mock" in raw and raw["is_mock"] is not False)
+                    or (isinstance(source, dict) and source.get("type") == "mock")
+                )
             ):
                 result = {
                     "status": "unexpected_mock_result",
