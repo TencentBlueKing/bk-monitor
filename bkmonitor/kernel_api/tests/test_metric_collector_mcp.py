@@ -597,7 +597,7 @@ def test_create_qcloud_layered_validation_and_slot_protection(authenticated, moc
         metric_collector_mcp.CreateMetricCollectorResource().request(
             **_payload(metric_relabel_configs=[{"action": "keep"}])
         )
-    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=256 * 1024 + 32)
+    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=64)
     with pytest.raises(ValidationError):
         metric_collector_mcp.CreateMetricCollectorResource().request(**_payload())
     mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=5 * 1024 * 1024)
@@ -765,7 +765,7 @@ def test_update_qcloud_relabel_and_roundtrip_size_guard(authenticated, mocker, s
             metric_relabel_configs=[{"action": "keep"}],
         )
     # ConfigMap 路径超回读预算拒绝
-    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=256 * 1024 + 16)
+    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=64)
     with pytest.raises(ValidationError):
         metric_collector_mcp.UpdateMetricCollectorResource().request(
             **base,
@@ -959,3 +959,218 @@ def test_m1_collecting_error_sanitization_merge_and_deploy_uid_location():
     assert upstream_api_data == {}
     assert "raw_upstream_secret" not in json.dumps(upstream_mcp_data, ensure_ascii=False)
     assert "files" not in upstream_mcp_data
+
+
+def test_r2_case_insensitive_slot_and_atomic_get_collector_plugin(mocker, settings):
+    from contextlib import nullcontext
+
+    from core.errors.collecting import CollectConfigParamsError
+    from monitor_web.collecting.resources import backend as collecting_backend
+
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+
+    # 1) MCP 前哨：模拟 MySQL 大小写不敏感 collation 返回不同大小写的跨业务 / 全局后缀槽位
+    for conflict_row in (
+        SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=999),
+        SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=0),
+        SimpleNamespace(plugin_id="QCLOUD_EXPORTER", plugin_type="K8S", bk_biz_id=999),
+    ):
+        meta_qs = mocker.MagicMock()
+        meta_qs.filter.return_value = [conflict_row]
+        mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+        with pytest.raises(ValidationError):
+            metric_collector_mcp._assert_qcloud_plugin_slot_available(
+                bk_tenant_id="system", bk_biz_id=2, plugin_id="qcloud_exporter"
+            )
+
+    # 2) 底层 get_collector_plugin：事务内 select_for_update 同记录校验并直接传该记录更新版本
+    mocker.patch.object(collecting_backend.transaction, "atomic", return_value=nullcontext())
+    mocker.patch.object(collecting_backend, "get_request_tenant_id", return_value="system")
+    create_plugin_mock = mocker.patch.object(collecting_backend.resource.plugin, "create_plugin")
+    manager_mock = mocker.MagicMock()
+    get_manager_mock = mocker.patch.object(
+        collecting_backend.PluginManagerFactory, "get_manager", return_value=manager_mock
+    )
+
+    def _mock_locked_row(row):
+        meta_qs = mocker.MagicMock()
+        meta_qs.select_for_update.return_value.filter.return_value.first.return_value = row
+        mocker.patch.object(collecting_backend.CollectorPluginMeta, "objects", meta_qs)
+
+    base_data = {"bk_biz_id": 2, "collect_type": "K8S", "plugin_id": "qcloud_exporter"}
+
+    # 2a) 命中跨业务或非 K8S 存量记录（含大小写差异）-> CollectConfigParamsError，不更新也不创建
+    for bad_row in (
+        SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=999),
+        SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=0),
+        SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="Exporter", bk_biz_id=2),
+    ):
+        _mock_locked_row(bad_row)
+        with pytest.raises(CollectConfigParamsError):
+            collecting_backend.SaveCollectConfigResource.get_collector_plugin(base_data)
+    get_manager_mock.assert_not_called()
+    create_plugin_mock.assert_not_called()
+
+    # 2b) 命中本业务 K8S 记录（含大小写差异）-> 使用同一记录更新版本并直接返回该记录
+    owned_row = SimpleNamespace(plugin_id="QCLOUD_EXPORTER_2", plugin_type="K8S", bk_biz_id=2)
+    _mock_locked_row(owned_row)
+    result = collecting_backend.SaveCollectConfigResource.get_collector_plugin(base_data)
+    assert result is owned_row
+    get_manager_mock.assert_called_once_with(bk_tenant_id="system", plugin=owned_row, plugin_type="K8S")
+    assert manager_mock.update_version.call_args.args[0]["plugin_id"] == "QCLOUD_EXPORTER_2"
+    create_plugin_mock.assert_not_called()
+
+
+def test_r2_same_name_ordinary_plugin_custom_params_not_hijacked(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "native"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+    save_mock = mocker.patch.object(metric_collector_mcp.SaveCollectConfigResource, "request", return_value={"id": 101})
+
+    ordinary_plugin = SimpleNamespace(plugin_id="qcloud_exporter", plugin_type="Script", bk_biz_id=2)
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.exists.return_value = True
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    mocker.patch.object(metric_collector_mcp, "_get_visible_plugin", return_value=ordinary_plugin)
+
+    # 同名普通 Script 插件带 config_mode / configmaps 自定义参数 -> 走普通分支放行保存
+    res = metric_collector_mcp.CreateMetricCollectorResource().request(
+        bk_biz_id="2",
+        name="ordinary-script-with-custom-param",
+        collect_type="Script",
+        plugin_id="qcloud_exporter",
+        target_object_type="HOST",
+        target_node_type="INSTANCE",
+        target_nodes=[{"bk_host_id": 1}],
+        params={"collector": {"period": 60}, "plugin": {"config_mode": "custom", "configmaps": ["a"]}},
+        label="os",
+        confirm=True,
+    )
+    assert res == {"id": 101}
+    save_mock.assert_called_once()
+
+    # 若无同名普通插件，传非 K8S + config_mode=configmap 仍明确提示必须使用 K8S
+    save_mock.reset_mock()
+    meta_qs.exists.return_value = False
+    with pytest.raises(ValidationError) as exc_info:
+        metric_collector_mcp.CreateMetricCollectorResource().request(
+            bk_biz_id="2",
+            name="wrong-collect-type",
+            collect_type="Script",
+            plugin_id="qcloud_exporter",
+            target_object_type="CLUSTER",
+            target_node_type="CLUSTER",
+            target_nodes=[],
+            params={"collector": {"period": 60}, "plugin": {"config_mode": "configmap", "configmaps": []}},
+            label="os",
+            confirm=True,
+        )
+    assert "K8S" in str(exc_info.value)
+    save_mock.assert_not_called()
+
+
+def test_r2_dynamic_small_response_limit_and_target_nodes_validation(authenticated, mocker, settings):
+    request, _ = authenticated
+    request.mcp_permission_source = "native"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
+    settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG = _fake_qcloud_plugin_config()
+
+    meta_qs = mocker.MagicMock()
+    meta_qs.filter.return_value = meta_qs
+    meta_qs.exclude.return_value = meta_qs
+    meta_qs.exists.return_value = False
+    meta_qs.__iter__.side_effect = lambda: iter([])
+    mocker.patch.object(metric_collector_mcp.CollectorPluginMeta, "objects", meta_qs)
+    save_mock = mocker.patch.object(
+        metric_collector_mcp.SaveCollectConfigResource,
+        "request",
+        return_value={"id": 202, "deployment_id": 303},
+    )
+
+    # 1) 默认 5 MiB 预算保持 4.75 MiB；128 KiB 较小上限下预算为 96 KiB，合法小文件放行、超预算拦截
+    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=5 * 1024 * 1024)
+    assert metric_collector_mcp._qcloud_configmaps_roundtrip_budget() == 5 * 1024 * 1024 - 256 * 1024
+
+    mocker.patch.object(metric_collector_mcp, "get_max_response_bytes", return_value=128 * 1024)
+    assert metric_collector_mcp._qcloud_configmaps_roundtrip_budget() == 96 * 1024
+
+    small_payload = {
+        "bk_biz_id": "2",
+        "name": "qcloud-small",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {
+                "config_mode": "configmap",
+                "access_key": "fake-ak",
+                "secret_key": "fake-sk",
+                "configmaps": [
+                    {
+                        "uid": "550e8400-e29b-41d4-a716-446655440000",
+                        "filename": "small.yaml",
+                        "content": _fake_qcloud_configmap_yaml(),
+                    }
+                ],
+            },
+        },
+        "label": "os",
+        "confirm": True,
+    }
+    assert metric_collector_mcp.CreateMetricCollectorResource().request(**small_payload) == {
+        "id": 202,
+        "deployment_id": 303,
+    }
+    save_mock.assert_called_once()
+
+    # 超出 96 KiB 预算被拦截
+    save_mock.reset_mock()
+    oversized = json.loads(json.dumps(small_payload))
+    oversized["params"]["plugin"]["configmaps"][0]["content"] = "a" * (100 * 1024)
+    with pytest.raises(ValidationError):
+        metric_collector_mcp.CreateMetricCollectorResource().request(**oversized)
+    save_mock.assert_not_called()
+
+    # 2) create / update 非空 target_nodes 与非 CLUSTER 目标返回结构化 400 且指引清空为 []
+    bad_nodes = json.loads(json.dumps(small_payload))
+    bad_nodes["target_nodes"] = [{"bk_host_id": 1}]
+    with pytest.raises(ValidationError) as exc_info:
+        metric_collector_mcp.CreateMetricCollectorResource().request(**bad_nodes)
+    assert "[]" in str(exc_info.value)
+
+    bad_target_type = json.loads(json.dumps(small_payload))
+    bad_target_type["target_object_type"] = "HOST"
+    with pytest.raises(ValidationError) as exc_info:
+        metric_collector_mcp.CreateMetricCollectorResource().request(**bad_target_type)
+    assert "CLUSTER" in str(exc_info.value)
+
+    existing_cfg = SimpleNamespace(id=202, bk_biz_id=2, collect_type="K8S", plugin_id="qcloud_exporter_2")
+    mocker.patch.object(metric_collector_mcp, "_get_owned_collect_config", return_value=existing_cfg)
+    update_bad_nodes = {
+        "bk_biz_id": "2",
+        "id": 202,
+        "name": "qcloud-small",
+        "collect_type": "K8S",
+        "plugin_id": "qcloud_exporter_2",
+        "target_object_type": "CLUSTER",
+        "target_node_type": "CLUSTER",
+        "target_nodes": [{"bcs_cluster_id": "BCS-K8S-00001"}],
+        "params": {
+            "collector": {"period": 60, "timeout": 60},
+            "plugin": {"config_mode": "configmap", "access_key": True, "secret_key": True, "configmaps": []},
+        },
+        "label": "os",
+        "deployment_id": 303,
+        "confirm": True,
+    }
+    with pytest.raises(ValidationError) as exc_info:
+        metric_collector_mcp.UpdateMetricCollectorResource().request(**update_bad_nodes)
+    assert "[]" in str(exc_info.value)
+    save_mock.assert_not_called()
