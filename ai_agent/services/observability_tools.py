@@ -16,6 +16,7 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.http import HttpRequest
 from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as JsonSchemaValidationError
+from opentelemetry import trace
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from bkmonitor.utils.local import local
@@ -224,10 +225,10 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "execute_tool": {
         "description": (
             "[只读执行] 按契约在进程内以当前登录用户身份执行监控只读查询工具；先满足 prerequisites。"
-            "首次使用某工具应先调 lookup_tool_schema 再生成参数，不要在同一批并行调用读取契约与执行；"
+            "已有明确参数契约可直接执行，否则先调 lookup_tool_schema；不要在同一批并行调用读取契约与执行。"
             "参数不符时按返回的 mcp_error_hint 与 expected_input 一次修正。"
             "tool_args 只传业务参数，bk_biz_id 由宿主强制绑定当前业务。"
-            "含 start_time/end_time 的工具必须传顶层 time_range，并从 tool_args 省略这两个字段，"
+            "工具需要指定时间时传顶层 time_range，并从 tool_args 省略 start_time/end_time，"
             '例如最近 15 分钟传 time_range={"lookback":15,"unit":"minutes"}，由宿主生成准确时间戳。'
             "目录型结果较大时可传 row_keyword 在宿主侧过滤匹配行；时间跨度最多 24 小时，分页最多 100 条。"
             "成功返回的 result_ref 可直接传给 publish_*_card 发布结构化卡片。"
@@ -718,6 +719,9 @@ class InlineObservabilitySession:
         else:
             values["bk_biz_id"] = self.biz_id
 
+        if tool_name == "list_alerts" and "show_aggs" in properties:
+            values.setdefault("show_aggs", False)
+
         # Enforce pagination bounds <= 100
         for key in ("page_size", "limit", "size", "per_page"):
             field = properties.get(key)
@@ -757,12 +761,11 @@ class InlineObservabilitySession:
             contract = tool.schema_payload(registry.catalog_version)
             from ai_agent.services.card_followup import followup_time_range
 
-            generated, time_window = self._time_values(
-                args.get("time_range") or followup_time_range(self.followup_context),
-                properties,
-                contract.get("limits") or {},
-            )
-            values.update(generated)
+            effective_range = args.get("time_range") or followup_time_range(self.followup_context)
+            # The event time-series endpoint can resolve its own window from the alert.
+            if effective_range or tool_name != "get_alert_event_ts":
+                generated, time_window = self._time_values(effective_range, properties, contract.get("limits") or {})
+                values.update(generated)
         elif args.get("time_range"):
             raise InlineObservabilityError(
                 "tool_does_not_accept_time_range",
@@ -827,6 +830,19 @@ class InlineObservabilitySession:
             "data": data,
             "meta": {"truncated": False},
         }
+        if isinstance(data, dict) and data.get("is_partial") is True:
+            raw_result["status"] = "partial_result"
+            reasons = data.get("partial_reasons")
+            if isinstance(reasons, list):
+                raw_result["partial_scopes"] = sorted(
+                    {
+                        scope
+                        for reason in reasons
+                        if isinstance(reason, dict) and isinstance(reason.get("scopes"), list)
+                        for scope in reason["scopes"]
+                        if isinstance(scope, str)
+                    }
+                )
         bounded = self._apply_row_keyword_and_cap(raw_result, args.get("row_keyword"))
 
         facts: dict[str, Any] = {}
@@ -987,19 +1003,31 @@ def build_inline_observability_tools(
                     except Exception as error:  # pylint: disable=broad-except
                         return _format_inline_error(error, name)
 
-                timed_out, res = run_sync_with_timeout(_invoke, timeout=timeout_sec)
-                if timed_out:
-                    logger.warning("Inline observability tool timeout: %s (>%ss)", name, timeout_sec)
-                    return {
-                        "error": "timeout",
-                        "isError": True,
-                        "tool_name": name,
-                        "message": f"工具 {name} 执行超时（>{timeout_sec:g}s），请缩小查询范围或基于已有信息回答。",
-                    }
+                tracer = trace.get_tracer("bkmonitor.ai_whale")
+                with tracer.start_as_current_span(
+                    "ai_whale.observability.invoke",
+                    attributes={"bk.observability.operation": name},
+                    record_exception=False,
+                    set_status_on_exception=False,
+                ) as span:
+                    timed_out, res = run_sync_with_timeout(_invoke, timeout=timeout_sec)
+                    if timed_out:
+                        logger.warning("Inline observability tool timeout: %s (>%ss)", name, timeout_sec)
+                        res = {
+                            "error": "timeout",
+                            "isError": True,
+                            "tool_name": name,
+                            "message": f"工具 {name} 执行超时（>{timeout_sec:g}s），请缩小查询范围或基于已有信息回答。",
+                        }
+                    is_error = res.get("isError") is True or res.get("error") not in (None, False, "")
+                    if is_error:
+                        span.set_attribute("error.type", res.get("error") or "tool_execution_failed")
+                        span.set_status(trace.StatusCode.ERROR)
+                    else:
+                        span.set_attribute("bk.observability.outcome", res.get("status", "success"))
+                        if tool := (res.get("host_query") or {}).get("tool_name"):
+                            span.set_attribute("bk.observability.query", tool)
 
-                is_error = isinstance(res, dict) and (
-                    res.get("isError") is True or res.get("error") not in (None, False, "")
-                )
                 ref_id = ""
                 if evidence_store is not None and not is_error and name == "execute_tool":
                     underlying_name = str(arguments.get("tool_name") or name)

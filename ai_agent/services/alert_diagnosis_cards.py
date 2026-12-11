@@ -7,6 +7,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from opentelemetry import trace
+from requests.exceptions import HTTPError, Timeout
+from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.generative_ui import normalize_bk_biz_id
 
@@ -771,15 +775,7 @@ def project_alert_analysis_result(
     alert_id: str,
 ) -> dict:
     """Pure projection from BkFara get_alert_analysis_result (schema_version=1.0) into 0.1.3 alert.* cards."""
-    if not isinstance(raw_result, dict):
-        return {
-            "status": "no_precomputed_analysis",
-            "cards": [],
-            "missing_panels": list(components),
-            "running_panels": [],
-        }
-
-    status = str(raw_result.get("status") or "").lower()
+    status = str(raw_result.get("status") or "").lower() if isinstance(raw_result, dict) else ""
     if status in ("pending", "running"):
         return {
             "status": "running",
@@ -788,7 +784,7 @@ def project_alert_analysis_result(
             "running_panels": list(components),
             "hint": "该告警的独立分析正在执行中，请稍后刷新或先使用监控查询工具实时查证。",
         }
-    if status != "succeeded":
+    if status == "not_found":
         return {
             "status": "no_precomputed_analysis",
             "cards": [],
@@ -796,6 +792,10 @@ def project_alert_analysis_result(
             "running_panels": [],
             "hint": "BkFara 暂无该告警的独立分析结果，请调用监控查询工具实时查证后整理结论。",
         }
+    if status == "failed":
+        return {"status": "alert_analysis_failed", "hint": "该告警的独立分析执行失败，可按需使用监控工具实时查证。"}
+    if status != "succeeded":
+        return _analysis_upstream_error()
 
     analysis = raw_result.get("analysis")
     if not isinstance(analysis, dict) or not analysis:
@@ -1016,15 +1016,55 @@ def project_alert_analysis_result(
     }
 
 
+def _analysis_upstream_error(http_status: int | None = None) -> dict:
+    return {
+        "status": "alert_analysis_upstream_error",
+        "hint": "暂时无法读取独立告警分析结果，可按需使用监控工具实时查证。",
+        **({"upstream_http_status": http_status} if http_status else {}),
+    }
+
+
+def _standalone_analysis_failure(error: Exception) -> dict:
+    # APIResource wraps requests exceptions in BKAPIError. Its business code is not an HTTP status.
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, DjangoPermissionDenied | PermissionDenied) or getattr(current, "status_code", 0) == 403:
+            return {"status": "permission_denied", "hint": "当前用户无权读取该告警的独立分析结果。"}
+        if isinstance(current, Timeout):
+            return {"status": "alert_analysis_timeout", "hint": "读取独立告警分析超时，可按需使用监控工具实时查证。"}
+        if isinstance(current, HTTPError) and current.response is not None:
+            response = current.response
+            if response.status_code == 403:
+                return {
+                    "status": "permission_denied",
+                    "hint": "当前用户无权读取该告警的独立分析结果。",
+                    "upstream_http_status": 403,
+                }
+            if response.status_code == 404:
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = None
+                # A route-level HTTP 404 must not be reported as a missing analysis task.
+                if (
+                    isinstance(body, dict)
+                    and body.get("code") == "not_found"
+                    and body.get("message") == "当前告警没有分析任务，请先发起分析"
+                ):
+                    return {
+                        "status": "analysis_task_missing",
+                        "hint": "该告警尚无独立分析任务，可按需使用监控工具实时查证。",
+                        "upstream_http_status": 404,
+                    }
+            return _analysis_upstream_error(response.status_code)
+        current = current.__cause__
+    return _analysis_upstream_error()
+
+
 def _fetch_standalone_alert_analysis(
     *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
-) -> dict | None:
+) -> dict:
     """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
-    try:
-        from core.drf_resource import api
-    except Exception:
-        return None
-
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
     params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
     if username:
@@ -1035,15 +1075,27 @@ def _fetch_standalone_alert_analysis(
         if scenario:
             params["mock_scenario"] = scenario
 
-    try:
-        raw = api.bk_incident.get_alert_analysis_result(**params)
-    except Exception as error:
-        status_code = getattr(error, "code", None) or getattr(error, "status_code", None)
-        if status_code == 403 or "permission" in str(error).lower():
-            return {"status": "permission_denied", "hint": "当前空间无权读取 BkFara 独立告警分析结果。"}
-        logger.info("BkFara standalone get_alert_analysis_result unavailable: %s", type(error).__name__)
-        return None
-    return project_alert_analysis_result(raw, components=components, alert_id=alert_id)
+    tracer = trace.get_tracer("bkmonitor.ai_whale")
+    with tracer.start_as_current_span(
+        "ai_whale.alert_analysis.lookup", record_exception=False, set_status_on_exception=False
+    ) as span:
+        try:
+            from core.drf_resource import api
+
+            raw = api.bk_incident.get_alert_analysis_result(**params)
+        except Exception as error:
+            result = _standalone_analysis_failure(error)
+            logger.info("Standalone alert analysis lookup failed: %s", result["status"])
+        else:
+            result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
+        status = result["status"]
+        span.set_attribute("bk.alert_analysis.status", status)
+        if http_status := result.get("upstream_http_status"):
+            span.set_attribute("http.response.status_code", http_status)
+        if status not in {"ready", "running", "no_precomputed_analysis", "analysis_task_missing"}:
+            span.set_attribute("error.type", status)
+            span.set_status(trace.StatusCode.ERROR)
+        return result
 
 
 def load_and_project_alert_diagnosis(
@@ -1060,18 +1112,12 @@ def load_and_project_alert_diagnosis(
 
     try:
         from bkmonitor.documents import AlertDocument, IncidentDocument
+        from core.errors.alert import AlertNotFoundError
+        from core.errors.incident import IncidentNotFoundError
         from monitor_web.incident.resources import IncidentBaseResource
     except Exception as error:
         logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
-        standalone = _fetch_standalone_alert_analysis(
-            alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
-        )
-        if standalone is not None:
-            return standalone
-        return {
-            "status": "no_precomputed_analysis",
-            "hint": "当前环境暂未加载告警故障诊断服务，请调用监控查询工具实时查证后展示结果。",
-        }
+        return _analysis_upstream_error()
 
     alert_doc = None
     # Production ES alert IDs encode a 10-digit Unix timestamp prefix (>= 10**10); short numeric IDs
@@ -1079,14 +1125,17 @@ def load_and_project_alert_diagnosis(
     if int(clean_alert_id) >= 10**10:
         try:
             alert_doc = AlertDocument.get(int(clean_alert_id))
-        except Exception:
-            alert_doc = None
+        except AlertNotFoundError:
+            pass
+        except Exception as error:
+            logger.warning("Alert document lookup failed: %s", type(error).__name__)
+            return {"status": "alert_lookup_failed", "hint": "暂时无法读取告警详情，请稍后重试。"}
     if not alert_doc:
         if mock_enabled:
             standalone = _fetch_standalone_alert_analysis(
                 alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
             )
-            if standalone is not None and standalone.get("status") in ("ready", "running", "permission_denied"):
+            if standalone["status"] not in {"no_precomputed_analysis", "analysis_task_missing"}:
                 return standalone
         return {"status": "not_found", "hint": f"未找到告警 {clean_alert_id}，请确认告警 ID 是否正确。"}
 
@@ -1108,11 +1157,16 @@ def load_and_project_alert_diagnosis(
         if type(value) in (int, str):
             alert_summary[key] = value
 
+    incident_failure = None
     incident_id = getattr(alert_doc, "incident_id", None)
     if incident_id:
         try:
-            incident_doc = IncidentDocument.get(incident_id)
-        except Exception:
+            incident_doc = IncidentDocument.get(incident_id, fetch_remote=False)
+        except IncidentNotFoundError:
+            incident_doc = None
+        except Exception as error:
+            logger.warning("Incident document lookup failed: %s", type(error).__name__)
+            incident_failure = _analysis_upstream_error()
             incident_doc = None
         if incident_doc:
             incident_biz = normalize_bk_biz_id(getattr(incident_doc, "bk_biz_id", None))
@@ -1135,17 +1189,16 @@ def load_and_project_alert_diagnosis(
                     return projected
             except Exception as error:
                 logger.warning("Failed to fetch remote incident diagnosis: %s", type(error).__name__)
+                incident_failure = _standalone_analysis_failure(error)
+                if incident_failure["status"] == "permission_denied":
+                    return incident_failure
 
     # Track 2: fallback to BkFara standalone alert analysis API (real or scope-gated mock).
     standalone = _fetch_standalone_alert_analysis(
         alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
     )
-    if standalone is not None:
+    if incident_failure and standalone["status"] in {"no_precomputed_analysis", "analysis_task_missing"}:
+        standalone = incident_failure
+    if standalone["status"] != "permission_denied":
         standalone["alert_summary"] = alert_summary
-        return standalone
-
-    return {
-        "status": "no_precomputed_analysis",
-        "alert_summary": alert_summary,
-        "hint": "该告警暂无已有故障或独立分析结果，请调用监控查询工具实时查证指标/日志/Trace/事件后再整理结论。",
-    }
+    return standalone

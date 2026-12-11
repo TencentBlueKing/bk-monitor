@@ -351,6 +351,8 @@ class HermesChatExecutor:
                     raise RuntimeError("SDK 返回执行失败")
                 elif event.type == "done":
                     if not parts and event.result is not None and event.result.text:
+                        if turn_span is not None:
+                            turn_span.set_attribute("bk.turn.time_to_first_text_seconds", time.monotonic() - started)
                         parts.append(event.result.text)
                         yield _sse("text", content=event.result.text, cover=False)
                     content = "".join(parts)
