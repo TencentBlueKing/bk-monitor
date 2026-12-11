@@ -23,6 +23,14 @@ ADVANCED_OPTIONS = OrderedDict(
         ),
         ("UNIFY_QUERY_ROUTING_RULES", slz.ListField(label="统一查询路由规则", default=[])),
         (
+            "UNIFY_QUERY_MAX_TARGET_INSTANCES",
+            slz.IntegerField(
+                label="统一查询目标展开最大实例数上限（0表示不限制）",
+                default=settings.UNIFY_QUERY_MAX_TARGET_INSTANCES,
+                min_value=0,
+            ),
+        ),
+        (
             "ENABLE_BMW_ROUTE_REFRESH",
             slz.BooleanField(
                 label="通过 bk-monitor-worker 定向刷新 metadata 查询路由", default=settings.ENABLE_BMW_ROUTE_REFRESH

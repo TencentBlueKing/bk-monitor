@@ -59,3 +59,35 @@ class DevopsNotDeployedError(BKAPIError):
 
     code = 3301002
     name = _lazy("蓝盾环境未部署")
+
+
+class UnifyQueryLimitError(BKAPIError):
+    """
+    统一查询超出保护上限错误（兼容 BKAPIError 捕获，并提供面向用户的收敛引导）
+    """
+
+    code = 3301003
+    name = _lazy("查询超出限制")
+    QUERY_LIMIT_EXCEEDED_CODE = "QUERY_LIMIT_EXCEEDED"
+
+    def __init__(self, system_name: str = "unify-query", url: str = "", result=None, guidance: str = ""):
+        if not isinstance(result, dict):
+            result = {"message": result}
+        raw_message = result.get("error") or result.get("message") or ""
+        guide = guidance or _(
+            "查询条件或目标规模超出平台保护上限，请缩小查询范围（如减少动态分组主机数、缩短时间范围或按拓扑维度筛选）后重试。"
+        )
+        normalized = {
+            **result,
+            "code": result.get("code") or self.QUERY_LIMIT_EXCEEDED_CODE,
+            "message": f"{guide}（{raw_message}）" if raw_message else guide,
+        }
+        super().__init__(system_name=system_name, url=url, result=normalized)
+        self.message = normalized["message"]
+        self.set_details(
+            exc_type=type(self).__name__,
+            exc_code=normalized["code"],
+            overview=guide,
+            detail=raw_message or guide,
+            popup_message="warning",
+        )

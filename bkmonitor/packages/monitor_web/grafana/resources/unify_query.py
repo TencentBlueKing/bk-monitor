@@ -63,6 +63,7 @@ from core.drf_resource import Resource, api, resource
 from core.errors.api import BKAPIError
 from core.prometheus.base import OPERATION_REGISTRY
 from core.prometheus.metrics import safe_push_to_gateway
+from monitor_web.cc.resources.cmdb import count_target_instances, validate_target_instance_limit
 from monitor_web.grafana.utils import get_cookies_filter, remove_all_conditions
 from monitor_web.statistics.v2.query import unify_query_count
 from monitor_web.strategies.constant import CORE_FILE_SIGNAL_LIST
@@ -837,10 +838,18 @@ class UnifyQueryRawResource(ApiAuthResource):
         if not target_instances:
             return target_instances is not None
 
-        # query 模式或 auto 且解析条件组数小于 100 时，在查询前过滤。
+        total_instances = count_target_instances(target_instances)
+        target_keys = set(target_instances[0].keys()) if isinstance(target_instances[0], dict) else set()
+        # 仅在未启用 series_num（TopK 预查）且所有子查询均保留目标维度时，auto 降级到后置过滤才语义等价。
+        can_post_filter = params.get("series_num") is None and all(
+            target_keys.issubset(set(qc.get("group_by") or [])) for qc in params["query_configs"]
+        )
+
+        # query 模式，或 auto 且（展开实例总数小于 100 或不具备后置过滤语义等价条件）时，在查询前过滤。
         if params["target_filter_type"] == "query" or (
-            params["target_filter_type"] == "auto" and len(target_instances) < 100
+            params["target_filter_type"] == "auto" and (total_instances < 100 or not can_post_filter)
         ):
+            validate_target_instance_limit(target_instances)
             for query_config in params["query_configs"]:
                 query_config["filter_dict"]["target"] = target_instances
         else:

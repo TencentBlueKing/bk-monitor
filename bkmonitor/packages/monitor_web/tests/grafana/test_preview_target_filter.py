@@ -3,6 +3,8 @@ from copy import deepcopy
 import pytest
 
 from bkmonitor.utils.range import load_agg_condition_instance
+from core.errors.api import UnifyQueryLimitError
+from monitor_web.cc.resources.cmdb import count_target_instances
 from monitor_web.grafana.resources.unify_query import GraphUnifyQueryResource, UnifyQueryRawResource
 
 
@@ -171,3 +173,53 @@ def test_condition_loader_keeps_existing_missing_field_default():
 
     assert load_agg_condition_instance(condition).is_match({})
     assert not load_agg_condition_instance(condition, default_value_if_not_exists=False).is_match({})
+
+
+def test_auto_threshold_counts_expanded_instances_within_single_cloud_group(preview_backend):
+    # 同云区域展开出 100 个 IP（len(target_instances)==1，但总实例数==100），auto 模式应降级为后置过滤
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["post_query_filter_dict"]
+    assert count_target_instances(params["post_query_filter_dict"]["target"]) == 100
+    assert "target" not in params["query_configs"][0]["filter_dict"]
+
+
+def test_series_num_keeps_query_filter_and_enforces_upper_limit(preview_backend, settings):
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 120
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        series_num=10,
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    # 带 series_num 时不可退化为后置过滤，以保持 TopK 语义
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+    # 超过配置上限时在入口直接拒绝
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 50
+    over_limit_params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        series_num=10,
+    )
+    with pytest.raises(UnifyQueryLimitError):
+        UnifyQueryRawResource().perform_request(over_limit_params)
+
+
+def test_query_mode_enforces_target_instance_limit(preview_backend, settings):
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 50
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="query",
+    )
+
+    with pytest.raises(UnifyQueryLimitError):
+        UnifyQueryRawResource().perform_request(params)

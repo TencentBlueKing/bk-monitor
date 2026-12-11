@@ -39,25 +39,41 @@ from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.serializers import TenantIdField
 from bkmonitor.utils.tenant import space_uid_to_bk_tenant_id
 from core.drf_resource import Resource
+from core.errors import api as api_errors
 from core.errors.api import BKAPIError
 
 logger = logging.getLogger("bkmonitor")
 
+MAX_QUERY_LOG_CHARS = 16384
 
-def get_unify_query_url(space_uid: str):
+
+def _truncate_query_log(payload: str, max_chars: int = MAX_QUERY_LOG_CHARS) -> str:
+    if len(payload) <= max_chars:
+        return payload
+    return f"{payload[:max_chars]}...(truncated, total={len(payload)} chars)"
+
+
+def get_unify_query_url(space_uid: str, query_source: str = ""):
     """
-    根据空间ID获取统一查询的URL
+    根据空间ID与查询来源（如 strategy / username / backend）获取统一查询的URL
     """
-    if not space_uid:
+    if not space_uid and not query_source:
         return settings.UNIFY_QUERY_URL
 
-    space_type, space_id = parse_space_uid(space_uid)
+    space_type, space_id = parse_space_uid(space_uid) if space_uid else ("", "")
+    source_type = query_source.split(":", 1)[0] if query_source else ""
     for routing_rule in settings.UNIFY_QUERY_ROUTING_RULES:
         url = routing_rule.get("url")
         if not url:
             continue
 
-        match_keys = {"space_type": space_type, "space_id": space_id, "space_uid": space_uid}
+        match_keys = {
+            "space_type": space_type,
+            "space_id": space_id,
+            "space_uid": space_uid,
+            "source": source_type,
+            "query_source": query_source,
+        }
 
         # 至少存在一个匹配条件
         if not (set(match_keys.keys()) & set(routing_rule.keys())):
@@ -141,10 +157,8 @@ class UnifyQueryAPIResource(Resource):
             self.v1beta3_path,
             bk_biz_id,
         )
-        url = urljoin(get_unify_query_url(space_uid), request_path.format(**params))
 
         headers = {}
-        requests_params = {"method": self.method, "url": url, "headers": headers}
         if space_uid is None or is_global:
             # 跨业务查询
             headers["X-Bk-Scope-Skip-Space"] = settings.APP_CODE
@@ -187,6 +201,14 @@ class UnifyQueryAPIResource(Resource):
             if resource_tenant_id:
                 query_username = get_backend_query_username(resource_tenant_id)
 
+        try:
+            unify_query_base_url = get_unify_query_url(space_uid, query_source=headers["Bk-Query-Source"])
+        except TypeError:
+            # 兼容仅接受 space_uid 单参数的外部替换/测试桩。
+            unify_query_base_url = get_unify_query_url(space_uid)
+        url = urljoin(unify_query_base_url, request_path.format(**params))
+        requests_params = {"method": self.method, "url": url, "headers": headers}
+
         if bk_tenant_id:
             headers["X-Bk-Tenant-Id"] = bk_tenant_id
         if query_username:
@@ -202,6 +224,17 @@ class UnifyQueryAPIResource(Resource):
 
         result = r.status_code in [200, 204]
         if not result:
+            try:
+                err_data = json.loads(r.text)
+            except (TypeError, ValueError):
+                err_data = None
+            limit_error_cls = getattr(api_errors, "UnifyQueryLimitError", None)
+            if (
+                limit_error_cls is not None
+                and isinstance(err_data, dict)
+                and err_data.get("code") == limit_error_cls.QUERY_LIMIT_EXCEEDED_CODE
+            ):
+                raise limit_error_cls(system_name="unify-query", url=url, result=err_data)
             raise BKAPIError(system_name="unify-query", url=url, result=r.text)
 
         data = r.json()
@@ -399,7 +432,7 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         output_list = serializers.ListField(child=serializers.DictField(), required=False)
 
         def validate(self, attrs):
-            logger.info(f"PROMQL_QUERY: {json.dumps(attrs)}")
+            logger.info(f"PROMQL_QUERY: {_truncate_query_log(json.dumps(attrs))}")
             return attrs
 
 

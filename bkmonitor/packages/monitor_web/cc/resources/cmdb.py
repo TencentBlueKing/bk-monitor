@@ -12,6 +12,9 @@ import logging
 import time
 from collections import defaultdict
 
+from django.conf import settings
+from django.utils.translation import gettext as _
+
 from api.cmdb.define import Host, ServiceInstance, TopoTree
 from bkm_ipchooser import constants
 from bkmonitor.commons.tools import is_ipv6_biz
@@ -25,6 +28,7 @@ from constants.cmdb import TargetNodeType
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from constants.strategy import HOST_SCENARIO, TargetFieldType
 from core.drf_resource import api
+from core.errors.api import UnifyQueryLimitError
 from monitor.constants import AGENT_STATUS
 
 logger = logging.getLogger(__name__)
@@ -1173,3 +1177,40 @@ def parse_topo_target(bk_biz_id: int, dimensions: list[str], target: list[dict])
         return None
 
     return instances
+
+
+def count_target_instances(target_instances: list[dict] | None) -> int:
+    """
+    统计 parse_topo_target 展开后的实际目标实例总数。
+    每个条件组内如果包含列表字段（如 bk_target_ip / bk_host_id），按组内最大列表长度计数；全标量按 1 计数。
+    """
+    if not target_instances:
+        return 0
+    total = 0
+    for group in target_instances:
+        if not isinstance(group, dict) or not group:
+            continue
+        group_count = 1
+        for value in group.values():
+            if isinstance(value, list | tuple | set):
+                if len(value) > group_count:
+                    group_count = len(value)
+        total += group_count
+    return total
+
+
+def validate_target_instance_limit(target_instances: list[dict] | None) -> int:
+    """
+    校验待下推到统一查询的目标实例总数不超过配置上限，超限时抛出面向用户的 UnifyQueryLimitError。
+    """
+    total = count_target_instances(target_instances)
+    max_instances = getattr(settings, "UNIFY_QUERY_MAX_TARGET_INSTANCES", 10000)
+    if max_instances and max_instances > 0 and total > max_instances:
+        raise UnifyQueryLimitError(
+            system_name="monitor_web",
+            result={"code": UnifyQueryLimitError.QUERY_LIMIT_EXCEEDED_CODE, "target_instance_count": total},
+            guidance=_(
+                "查询目标展开后的实例数({total})超出上限({max_instances})，请缩小监控目标范围（如拆分动态分组或按拓扑维度筛选）后重试。"
+            ).format(total=total, max_instances=max_instances),
+        )
+    return total
