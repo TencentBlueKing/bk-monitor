@@ -489,7 +489,72 @@ def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(mo
     get_mock.assert_not_called()
 
 
-@pytest.mark.parametrize("status", ["ready", "analysis_task_missing", "running", "permission_denied"])
+def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_mounted():
+    prompt = tool_presentation.build_runtime_system_prompt(
+        bk_biz_id=2, mounted_tool_names={"lookup_tool", "execute_tool"}
+    )
+    assert "lookup_tool_schema" in prompt
+    assert "time_range" in prompt
+    assert "permission_denied" in prompt
+
+
+def test_ready_standalone_analysis_does_not_read_or_authorize_linked_incident(monkeypatch):
+    status = "ready"
+    docs = types.ModuleType("bkmonitor.documents")
+    docs.AlertDocument = SimpleNamespace(
+        get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
+    )
+    docs.IncidentDocument = SimpleNamespace(get=Mock(side_effect=AssertionError("unexpected incident read")))
+    resources = types.ModuleType("monitor_web.incident.resources")
+    resources.IncidentBaseResource = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, docs.__name__, docs)
+    monkeypatch.setitem(sys.modules, resources.__name__, resources)
+    guard = Mock(side_effect=AssertionError("unexpected incident permission check"))
+    monkeypatch.setattr(auth, "ensure_session_monitor_business_permission", guard)
+    fetch = Mock(return_value={"status": status, "is_mock": False, "source_type": "alert_analysis"})
+    monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", fetch)
+    result = load_and_project_alert_diagnosis(
+        alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
+    )
+    assert result["status"] == status
+    fetch.assert_called_once_with(alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice")
+    guard.assert_not_called()
+    docs.IncidentDocument.get.assert_not_called()
+    assert ("alert_summary" in result) == (status != "permission_denied")
+
+
+@pytest.mark.parametrize("mock_enabled", [False, True])
+def test_standalone_query_rejects_unrequested_mock_results(monkeypatch, mock_enabled):
+    from ai_agent.services import alert_diagnosis_cards as cards
+
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", mock_enabled, raising=False)
+    api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=Mock(return_value={"is_mock": True})))
+    resource = types.ModuleType("core.drf_resource")
+    resource.api = api
+    monkeypatch.setitem(sys.modules, "core.drf_resource", resource)
+    project = Mock(return_value={"status": "ready", "is_mock": True})
+    monkeypatch.setattr(cards, "project_alert_analysis_result", project)
+    result = cards._fetch_standalone_alert_analysis(
+        alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
+    )
+    assert result["status"] == ("ready" if mock_enabled else "unexpected_mock_result")
+    assert project.call_count == int(mock_enabled)
+    assert api.bk_incident.get_alert_analysis_result.call_args.kwargs.get("mock", False) is mock_enabled
+
+
+_UNREADY_ANALYSIS_STATUSES = [
+    "no_precomputed_analysis",
+    "analysis_task_missing",
+    "alert_analysis_timeout",
+    "alert_analysis_upstream_error",
+    "permission_denied",
+    "unexpected_mock_result",
+    "running",
+    "alert_analysis_failed",
+]
+
+
+@pytest.mark.parametrize("status", _UNREADY_ANALYSIS_STATUSES)
 def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monkeypatch, status):
     docs = types.ModuleType("bkmonitor.documents")
     docs.AlertDocument = SimpleNamespace(
@@ -510,10 +575,76 @@ def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monk
     assert standalone.call_count == 1
 
 
-def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_mounted():
-    prompt = tool_presentation.build_runtime_system_prompt(
-        bk_biz_id=2, mounted_tool_names={"lookup_tool", "execute_tool"}
-    )
-    assert "lookup_tool_schema" in prompt
-    assert "time_range" in prompt
-    assert "permission_denied" in prompt
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"is_mock": True},
+        {"is_mock": "true"},
+        {"is_mock": "false"},
+        {"is_mock": 1},
+        {"is_mock": 0},
+        {"is_mock": None},
+        {"source": {"type": "mock"}},
+        {"is_mock": False, "source": {"type": "mock"}},
+    ],
+)
+def test_real_query_rejects_invalid_or_conflicting_mock_markers_without_projection(monkeypatch, raw):
+    from ai_agent.services import alert_diagnosis_cards as cards
+
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    resource = types.ModuleType("core.drf_resource")
+    resource.api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=Mock(return_value=raw)))
+    monkeypatch.setitem(sys.modules, resource.__name__, resource)
+    project = Mock(side_effect=AssertionError("Rejected content must not be projected"))
+    monkeypatch.setattr(cards, "project_alert_analysis_result", project)
+    result = cards._fetch_standalone_alert_analysis(alert_id="17000000001", bk_biz_id=127, components=["report"])
+    assert result["status"] == "unexpected_mock_result"
+    assert "cards" not in result
+    project.assert_not_called()
+
+
+def test_real_query_accepts_explicit_non_mock_result(monkeypatch):
+    from ai_agent.services import alert_diagnosis_cards as cards
+
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    raw = {"is_mock": False, "source": {"type": "alert_analysis"}}
+    resource = types.ModuleType("core.drf_resource")
+    resource.api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=Mock(return_value=raw)))
+    monkeypatch.setitem(sys.modules, resource.__name__, resource)
+    project = Mock(return_value={"status": "ready", "is_mock": False})
+    monkeypatch.setattr(cards, "project_alert_analysis_result", project)
+    result = cards._fetch_standalone_alert_analysis(alert_id="17000000001", bk_biz_id=127, components=["report"])
+    assert result["status"] == "ready"
+    project.assert_called_once_with(raw, components=["report"], alert_id="17000000001")
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [
+        ("pending", "running"),
+        ("running", "running"),
+        ("not_found", "no_precomputed_analysis"),
+        ("failed", "alert_analysis_failed"),
+        ("unknown", "alert_analysis_upstream_error"),
+        (None, "alert_analysis_upstream_error"),
+        ("succeeded", "ready"),
+    ],
+)
+def test_legacy_result_without_mock_marker_keeps_status_and_cards(monkeypatch, status, expected):
+    from ai_agent.services import alert_diagnosis_cards as cards
+
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    raw = {"status": status} if status else {}
+    if status == "succeeded":
+        raw["analysis"] = {"alert_summary": {"alert_cause_reason": "Synthetic cause"}}
+    resource = types.ModuleType("core.drf_resource")
+    resource.api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=Mock(return_value=raw)))
+    monkeypatch.setitem(sys.modules, resource.__name__, resource)
+    result = cards._fetch_standalone_alert_analysis(alert_id="17000000001", bk_biz_id=127, components=["report"])
+    assert result["status"] == expected
+    if status == "succeeded":
+        assert result["is_mock"] is False
+        assert result["source_type"] == "alert_analysis"
+        assert [card["card_type"] for card in result["cards"]] == ["alert_conclusion"]
+    else:
+        assert not result.get("cards")

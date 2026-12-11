@@ -1090,6 +1090,7 @@ def _fetch_standalone_alert_analysis(
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
             source = raw.get("source") if isinstance(raw, dict) else None
+            # Legacy responses may omit is_mock; reject explicit mock or invalid markers before projection.
             if (
                 not mock_enabled
                 and isinstance(raw, dict)
@@ -1098,7 +1099,10 @@ def _fetch_standalone_alert_analysis(
                     or (isinstance(source, dict) and source.get("type") == "mock")
                 )
             ):
-                result = {"status": "unexpected_mock_result", "hint": "告警分析服务返回了测试数据或无效的来源标记。"}
+                result = {
+                    "status": "unexpected_mock_result",
+                    "hint": "真实告警分析查询返回了测试数据或无效来源标记，已停止展示，请检查分析服务配置。",
+                }
             else:
                 result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
         status = result["status"]
