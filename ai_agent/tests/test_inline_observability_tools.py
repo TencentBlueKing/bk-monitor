@@ -119,7 +119,12 @@ class _FakePermissionClient:
 
 @pytest.fixture
 def patched_env(monkeypatch):
-    alerts_tool = _sample_readonly_tool(name="list_alerts", category="alert", iam_action="using_alarm_mcp")
+    alerts_tool = _sample_readonly_tool(
+        name="list_alerts",
+        category="alert",
+        iam_action="using_alarm_mcp",
+        extra_props={"show_aggs": {"type": "boolean"}},
+    )
     metric_tool = _sample_readonly_tool(
         name="find_metrics",
         category="metrics",
@@ -167,7 +172,8 @@ def patched_env(monkeypatch):
     return registry
 
 
-def test_strict_user_iam_native_allowed_and_skip_check_forced_false(monkeypatch, patched_env):
+@pytest.mark.parametrize("is_partial", [False, True])
+def test_strict_user_iam_native_allowed_and_skip_check_forced_false(monkeypatch, patched_env, is_partial):
     perm = _FakePermissionClient(allowed_actions={"view_event_v2"})
     monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
 
@@ -183,7 +189,12 @@ def test_strict_user_iam_native_allowed_and_skip_check_forced_false(monkeypatch,
         dispatched["native_mcp_tool"] = req.native_mcp_tool
         dispatched["source"] = req.mcp_permission_source
         dispatched["tool_args"] = tool_args
-        return {"alerts": [{"id": "1001", "alert_name": "High CPU"}], "total": 1}
+        return {
+            "alerts": [{"id": "1001", "alert_name": "High CPU"}],
+            "total": 1,
+            "is_partial": is_partial,
+            "partial_reasons": [{"scopes": ["aggs"]}] if is_partial else [],
+        }
 
     monkeypatch.setattr(obs, "dispatch_tool", fake_dispatch)
 
@@ -199,7 +210,10 @@ def test_strict_user_iam_native_allowed_and_skip_check_forced_false(monkeypatch,
             "time_range": {"lookback": 15, "unit": "minutes"},
         },
     )
-    assert res["status"] == "success"
+    assert res["status"] == ("partial_result" if is_partial else "success")
+    if is_partial:
+        assert res["partial_scopes"] == ["aggs"]
+    assert dispatched["tool_args"]["show_aggs"] is False
     assert dispatched["username"] == "alice"
     assert dispatched["skip_check"] is False
     assert dispatched["biz_id"] == 2

@@ -88,7 +88,7 @@ export const RumTimelineFilterCategoryEnum = {
   ERROR: 'error',
 } as const;
 
-/** 时间轴 View 卡片的排序方向，按 View 开始时间（view.started_at）排列 */
+/** 时间轴 View 卡片的排序方向，按 View 开始时间（origin_data.start_time）排列 */
 export const RumTimelineSortEnum = {
   /** 正序：开始时间由早到晚 */
   ASC: 'asc',
@@ -141,7 +141,7 @@ export const OVERVIEW_LINK_FIELDS = new Set([
 export const OVERVIEW_ISOLATED_LINK_FIELDS = new Set(['attributes.session.id', 'attributes.view.id']);
 
 /** 以微秒时间戳存储、需按日期时间展示的公共信息项 */
-export const OVERVIEW_DATETIME_FIELDS = new Set(['start_time', 'end_time', 'attributes.view.started_at']);
+export const OVERVIEW_DATETIME_FIELDS = new Set(['start_time', 'end_time']);
 
 /** 耗时类徽标的字段，统一渲染为灰蓝底 + 计时器图标 */
 export const DURATION_BADGE_FIELDS = new Set(['elapsed_time', 'attributes.vital.value', 'display.view.duration']);

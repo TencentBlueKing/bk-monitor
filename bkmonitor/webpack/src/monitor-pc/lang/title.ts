@@ -425,4 +425,6 @@ export default {
 
   // AIDev 嵌入 APM 权限等待页
   暂未检测到访问权限: 'Access permission not detected yet',
+  '共 {n} 个事件': 'Total {n} events',
+  '该 Pattern 共匹配到 {n} 条日志': 'This pattern matches {n} log entries',
 };

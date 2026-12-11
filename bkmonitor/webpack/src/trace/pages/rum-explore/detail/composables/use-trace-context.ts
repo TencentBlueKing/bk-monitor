@@ -64,6 +64,13 @@ import type { IRumTimelineBuildCtx, IRumTimelineFoldCtx } from '../utils/timelin
 /** 慢节点阈值：耗时超过 500ms（elapsed_time 以微秒存储） */
 const SLOW_NODE_THRESHOLD_US = 500 * 1000;
 
+/** 数值字段转数字：null / undefined / 空串与非法值返回 null，用于区分缺失与 0 */
+const toFiniteNumber = (value: unknown) => {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
+
 /** 星期文案，时间轴开始分隔条使用，按 dayjs 的 day() 索引取值 */
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -272,10 +279,12 @@ export function useTraceContext({
     );
   });
 
-  /** View 的开始时间（微秒），作为排序依据；缺失时按 0 处理 */
+  /**
+   * View 的开始时间（微秒），作为排序依据：取记录根级 start_time，缺失时按 0 处理。
+   */
   function getViewStartedAt(spanId: string) {
-    const startedAt = Number(recordMap.value.get(spanId)?.origin_data?.attributes?.['view.started_at']);
-    return Number.isFinite(startedAt) ? startedAt : 0;
+    const origin = recordMap.value.get(spanId)?.origin_data;
+    return toFiniteNumber(origin?.start_time) ?? 0;
   }
 
   /** 时间轴总耗时（毫秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */

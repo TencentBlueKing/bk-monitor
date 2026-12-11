@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.22
+  version: 0.0.23
   # 版本标题
   title: "指标采集 MCP 支持腾讯云 ConfigMap 采集配置"
   # 版本描述
-  comment: "metric-collector 补充腾讯云虚拟插件发现、ConfigMap 表单、配置回写字段与文件级错误明细。"
+  comment: "metric-collector 补充腾讯云虚拟插件发现、ConfigMap 表单、配置回写字段与详情裁剪。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:

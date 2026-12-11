@@ -858,7 +858,7 @@ class DataSource(models.Model):
                     space_type_id=space_type_id,
                     space_id=space_id,
                     bk_tenant_id=bk_tenant_id,
-                    bk_data_id=bk_data_id,
+                    bk_data_id=data_source.bk_data_id,
                     authorized_spaces=authorized_spaces,
                 )
         except Exception:

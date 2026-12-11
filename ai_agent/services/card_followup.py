@@ -111,7 +111,10 @@ def followup_time_range(context: dict) -> dict:
     if isinstance(start, str) and isinstance(end, str):
         try:
             if datetime.fromisoformat(end) > datetime.fromisoformat(start):
-                return {"start": start, "end": end}
+                result = {"start": start, "end": end}
+                if native_format := window.get("native_format"):
+                    result["format"] = native_format
+                return result
         except (ValueError, TypeError):
             pass
     return {}
