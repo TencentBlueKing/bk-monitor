@@ -19,6 +19,7 @@ from ai_whale.resources.resources import (
     GetChatSessionContentsResource,
     DestroyChatSessionContentResource,
     CreateChatCompletionResource,
+    CreatePromptSuggestionsResource,
     BatchDeleteSessionContentResource,
     UpdateChatSessionResource,
     RenameChatSessionResource,
@@ -76,6 +77,10 @@ class SessionContentViewSet(AIWhaleViewMixin, ResourceViewSet):
 
 class ChatCompletionViewSet(AIWhaleViewMixin, ResourceViewSet):
     resource_routes = [ResourceRoute("POST", CreateChatCompletionResource)]
+
+
+class PromptSuggestionViewSet(AIWhaleViewMixin, ResourceViewSet):
+    resource_routes = [ResourceRoute("POST", CreatePromptSuggestionsResource)]
 
 
 class SessionFeedbackViewSet(AIWhaleViewMixin, ResourceViewSet):

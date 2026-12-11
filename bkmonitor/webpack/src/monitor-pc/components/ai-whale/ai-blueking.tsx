@@ -31,9 +31,11 @@ import { getUrlHashValue } from 'monitor-common/utils/url';
 import { getCookie, random } from 'monitor-common/utils/utils';
 
 import aiWhaleStore from '../../store/modules/ai-whale';
+import WhalePromptSuggestions from './prompt-suggestions';
 import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS, AI_BLUEKING_SHORTCUTS_ID } from './types';
 import { isPromQL } from '@/utils/promql-detector';
 
+import './prompt-suggestions.scss';
 import '@blueking/ai-blueking/dist/vue2/style.css';
 
 @Component
@@ -41,6 +43,7 @@ export default class AiBluekingWrapper extends tsc<object> {
   @Ref('aiBlueking') aiBluekingRef: typeof AIBlueking;
   // 是否处于临时会话
   isInTemporarySession = false;
+  private promptSuggestions: null | WhalePromptSuggestions = null;
 
   get apiUrl() {
     return '/ai_whale/chat';
@@ -57,10 +60,24 @@ export default class AiBluekingWrapper extends tsc<object> {
   get shortcuts() {
     return [...AI_BLUEKING_SHORTCUTS];
   }
+  get businessId() {
+    return String(window.bk_biz_id || window.cc_biz_id || '');
+  }
+  get csrfHeaders(): Record<string, string> {
+    const token = window.csrf_token || getCookie(window.csrf_cookie_name);
+    return token ? { 'X-CSRFToken': token } : {};
+  }
   mounted() {
+    this.promptSuggestions = new WhalePromptSuggestions({
+      active: () => this.showDialog && !this.aiBluekingRef?.currentSessionLoading()?.value,
+      business: () => this.businessId,
+      headers: () => ({ ...this.csrfHeaders, 'Monitor-Route-Name': this.$route.name || '' }),
+      label: () => String(this.$t('你可能想问')),
+    });
     document.addEventListener('click', this.handleCardFollowup, true);
   }
   beforeDestroy() {
+    this.promptSuggestions?.destroy();
     document.removeEventListener('click', this.handleCardFollowup, true);
   }
   handleCardFollowup = (event: Event) => {
@@ -148,9 +165,9 @@ export default class AiBluekingWrapper extends tsc<object> {
           extCls='monitor-whale-followup-host'
           requestOptions={{
             beforeRequest: data => {
-              const csrfToken = window.csrf_token || getCookie(window.csrf_cookie_name);
+              this.promptSuggestions?.beforeRequest(data);
               const url = new URL(data.url, window.location.origin);
-              const bizId = String(window.bk_biz_id || window.cc_biz_id || '');
+              const bizId = this.businessId;
               if (/^-?[0-9]+$/.test(bizId) && url.origin === window.location.origin) {
                 url.searchParams.set('bk_biz_id', bizId);
               }
@@ -159,12 +176,13 @@ export default class AiBluekingWrapper extends tsc<object> {
                 url: url.toString(),
                 headers: {
                   ...(data?.headers || {}),
-                  ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
+                  ...this.csrfHeaders,
                   Traceparent: `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`,
                   'Monitor-Route-Name': this.$route.name,
                 },
               };
             },
+            afterRequest: (data, response) => this.promptSuggestions?.afterRequest(data, response),
           }}
           enablePopup={true}
           hideDefaultTrigger={true}
@@ -176,6 +194,7 @@ export default class AiBluekingWrapper extends tsc<object> {
           url={this.apiUrl}
           on-shortcut-click={this.handleShortcutClick}
           onClose={() => {
+            this.promptSuggestions?.clear();
             aiWhaleStore.setShowAIBlueking(false);
           }}
           onShow={() => {
