@@ -198,3 +198,12 @@ def test_query_preflight_uses_unify_query(mocker, settings, partial):
 def test_query_preflight_failure_is_reported(mocker):
     mocker.patch.object(prerequisites.api.unify_query, "query_data_by_promql", side_effect=RuntimeError("unavailable"))
     assert prerequisites.check_unify_query_api()["success"] is False
+
+
+def test_query_preflight_reports_embedded_route_error(mocker):
+    mocker.patch.object(
+        prerequisites.api.unify_query,
+        "query_data_by_promql",
+        return_value={"series": [], "status": {"code": "SPACE_TABLE_ID_FIELD_IS_NOT_EXISTS", "message": "missing"}},
+    )
+    assert prerequisites.check_unify_query_api()["success"] is False

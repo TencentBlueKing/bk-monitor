@@ -20,6 +20,14 @@ def migrate_event(data_id, *, bk_tenant_id="system"):
         table = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=group.table_id)
         if not table.is_enable or table.is_deleted:
             continue
+        if table.default_storage == models.ClusterInfo.TYPE_ES:
+            # 旧 Transfer 缺少唯一字段选项时使用空列表；保留旧语义，不套用新建事件组的去重字段。
+            models.ResultTableOption.objects.get_or_create(
+                bk_tenant_id=bk_tenant_id,
+                table_id=table.table_id,
+                name=models.ResultTableOption.OPTION_ES_DOCUMENT_ID,
+                defaults={"value": "[]", "value_type": "list", "creator": "system"},
+            )
         set_option(table.table_id, "enable_v4_event_group_data_link", True, bk_tenant_id=bk_tenant_id)
         apply_event_group_datalink(bk_tenant_id, table.table_id, finalize=False, refresh_route=False)
         tables.append(table.table_id)

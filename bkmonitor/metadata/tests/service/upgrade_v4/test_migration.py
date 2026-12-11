@@ -188,6 +188,7 @@ def test_vm_query_uses_unify_query_and_retains_zero_samples(mocker, value, has_d
     assert query.call_args.kwargs["space_uid"] == "bkcc__2"
     assert query.call_args.kwargs["query_list"][0]["table_id"] == table.table_id
     assert query.call_args.kwargs["query_list"][0]["is_regexp"] is True
+    assert query.call_args.kwargs["query_list"][0]["function"] == [{"method": "count", "dimensions": []}]
     direct.assert_not_called()
 
 
@@ -325,3 +326,9 @@ def test_kafka_probe_ignores_non_kafka_routes(mocker, settings, kafka_count):
         assert streams.call_args.kwargs["condition"]["stream_to_id"] == 20
         assert options["enable.auto.commit"] is False
         assert options["enable.auto.offset.store"] is False
+
+
+@pytest.mark.parametrize("code", ["SPACE_TABLE_ID_FIELD_IS_NOT_EXISTS", "QUERY_TS_PARTIAL"])
+def test_output_rejects_embedded_query_error(code):
+    with pytest.raises(ValueError, match=code):
+        verification.require_complete_query({"series": [], "status": {"code": code, "message": "synthetic"}})

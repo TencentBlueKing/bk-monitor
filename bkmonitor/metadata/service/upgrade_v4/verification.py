@@ -10,6 +10,7 @@ from django.db import close_old_connections
 from core.drf_resource import api
 from bkm_space.utils import bk_biz_id_to_space_uid
 from metadata import models
+from metadata.models.space.utils import reformat_table_id
 from metadata.service.upgrade_v4.common import check_data_link
 from metadata.service.upgrade_v4.kafka_probe import tail_partitions
 
@@ -86,13 +87,16 @@ def query_space(table):
 
 
 def require_complete_query(response):
-    if response.get("is_partial") or (response.get("status") or {}).get("is_partial"):
+    status = response.get("status") or {}
+    if status.get("code"):
+        raise ValueError(f"unify-query 查询失败: {status['code']}: {status.get('message', '')}")
+    if response.get("is_partial") or status.get("is_partial"):
         raise ValueError("unify-query 返回部分结果，不能作为数据验收成功或无数据")
 
 
 def es_status(table, start, end):
-    # 无点事件 RT 按页面使用 data_label 查询；Trace 等带 measurement 的表使用 RT。
-    query_table = table.table_id if "." in table.table_id else (table.data_label or table.table_id)
+    # 与 ES 路由使用同一规范化规则，避免共享 data_label 混入其他来源。
+    query_table = reformat_table_id(table.table_id)
     space_uid = query_space(table)
     response = api.unify_query.query_raw(
         query_list=[{"data_source": "bkmonitor", "table_id": query_table, "field_name": "*", "reference_name": "a"}],
@@ -129,7 +133,8 @@ def vm_status(table, record, start, end):
                 "field_name": ".*",
                 "is_regexp": True,
                 "reference_name": "a",
-                "slimit": 1,
+                # 在存储端聚合，避免容器大表返回全部指标维度超过响应上限。
+                "function": [{"method": "count", "dimensions": []}],
             }
         ],
         metric_merge="a",

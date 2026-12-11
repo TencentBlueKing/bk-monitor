@@ -555,5 +555,42 @@ def test_event_output_uses_scoped_unify_query(records, mocker, biz_kind, partial
     result = verification.output_status(table.table_id, start=1, end=2, before_migration=True)
     assert result["state"] == ("error" if partial else "has_data")
     assert raw.call_args.kwargs["space_uid"] == expected_space
-    assert raw.call_args.kwargs["query_list"][0]["table_id"] == "synthetic_events"
+    assert raw.call_args.kwargs["query_list"][0]["table_id"] == "synthetic_event.__default__"
     direct.assert_not_called()
+
+
+@pytest.mark.parametrize("existing", [None, ["event_id"]])
+def test_legacy_event_without_unique_fields_retries(records, existing):
+    source, table = records[0](etl="bk_standard_v2_event", storage=models.ClusterInfo.TYPE_ES)
+    models.EventGroup.objects.create(
+        bk_data_id=source.pk,
+        table_id=table.table_id,
+        bk_biz_id=2,
+        event_group_name="Synthetic",
+        is_enable=True,
+        is_delete=False,
+    )
+    if existing is not None:
+        common.set_option(table.table_id, models.ResultTableOption.OPTION_ES_DOCUMENT_ID, existing)
+    first = events.migrate_event(source.pk)
+    link = models.DataLink.objects.get(bk_data_id=source.pk)
+    second = events.migrate_event(source.pk)
+    assert first == second
+    assert models.DataLink.objects.get(bk_data_id=source.pk).pk == link.pk
+    option = models.ResultTableOption.objects.get(
+        table_id=table.table_id, name=models.ResultTableOption.OPTION_ES_DOCUMENT_ID
+    )
+    assert option.get_value() == (existing or [])
+    assert verification.component_status(source.pk)["ready"]
+    source.refresh_from_db()
+    assert source.created_from == "bkgse"
+
+
+def test_platform_source_collects_spaces_without_explicit_associations(records):
+    source, table = records[0]()
+    source.is_platform_data_id = True
+    source.space_type_id = "bkcc"
+    source.save(update_fields=["is_platform_data_id", "space_type_id"])
+    models.Space.objects.create(space_type_id="bkcc", space_id="synthetic", space_name="Synthetic")
+    models.Space.objects.create(space_type_id="bkci", space_id="synthetic", space_name="Synthetic")
+    assert common.changed(source, [table.table_id])["spaces"] == [("bkcc", "synthetic")]

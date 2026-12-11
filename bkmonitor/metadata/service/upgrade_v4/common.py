@@ -9,7 +9,7 @@ from metadata import models
 from metadata.models.constants import DataIdCreatedFromSystem
 from metadata.models.data_link.constants import DataLinkKind
 from metadata.models.data_link.data_link_configs import DataIdConfig
-from metadata.service.upgrade_v4.routes import ROUTE_MODES, refresh_routes
+from metadata.service.upgrade_v4.routes import ROUTE_MODES, UpgradeRouter, refresh_routes
 
 
 def require_single_tenant():
@@ -49,15 +49,20 @@ def register_source(source, bk_biz_id, namespace="bkmonitor"):
 
 
 def changed(source, table_ids):
-    return {
-        "data_id": source.bk_data_id,
-        "table_ids": list(table_ids),
-        "spaces": list(
-            models.SpaceDataSource.objects.filter(bk_tenant_id=source.bk_tenant_id, bk_data_id=source.bk_data_id)
-            .values_list("space_type_id", "space_id")
-            .distinct()
-        ),
-    }
+    spaces = list(
+        models.SpaceDataSource.objects.filter(bk_tenant_id=source.bk_tenant_id, bk_data_id=source.bk_data_id)
+        .values_list("space_type_id", "space_id")
+        .distinct()
+    )
+    if source.is_platform_data_id:
+        # 平台来源不需要 SpaceDataSource 关联；收集范围供批次去重后显式刷新。
+        shared = models.Space.objects.filter(
+            bk_tenant_id=source.bk_tenant_id, space_type_id__in=UpgradeRouter.SUPPORT_SPACE_TYPES
+        )
+        if source.space_type_id != "all":
+            shared = shared.filter(space_type_id=source.space_type_id)
+        spaces.extend(shared.values_list("space_type_id", "space_id"))
+    return {"data_id": source.bk_data_id, "table_ids": list(table_ids), "spaces": list(dict.fromkeys(spaces))}
 
 
 def run_batch(items, migrate, *, route_refresh="rt_and_data_label", is_publish=True, bk_tenant_id="system"):

@@ -136,6 +136,8 @@ python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.j
 
 `--data-ids`、`--biz-ids`、`--scenes` 同时给出时取交集。业务筛选按来源关联表/使用方判断，选中共享 DataID 后保留其全部表；固定共享系统来源不应拆成某个业务的部分表。日志 excluded 与停用 skipped 明确跳过；不支持或缺配置的 blocked 明确失败，不用其他场景静默绕过。
 
+旧标准事件缺少 `es_unique_field_list` 时，迁移仅补空列表，沿用旧 Transfer 的语义；已有配置原样保留。
+
 默认每个 DataID 只执行一次。容器优先使用其集群关联；APM 指标走标准时序到 VM，Trace 复用页面生成的清洗声明并走独立日志型 DataLink 到原 ES，保留 Transfer 到显式收尾。APM 预计算来源不等同于应用 Trace：已在 APM pre_calculate_config 中登记且仅对应这些表的来源，由应用直接写 ES，不经过 Transfer，盘点标为 excluded/unchanged；其余非 Trace 来源仍明确阻塞，不能按名称猜测清洗规则。
 
 选定批次可显式等待组件：
@@ -146,7 +148,7 @@ python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.j
   --output /path/outside-repo/checked-batch.json
 ```
 
-不等待时先让各批配置到位，然后独立检查：
+不等待时先让各批配置到位，然后独立检查。统一查询验收前须按下文刷新本批 RT/标签路由；涉及新增空间可见性时合并批次后刷新一次空间。刷新前可用 `--skip-output` 仅核对组件和输入，不能把旧路由查询当作迁移后的输出证明：
 
 ```bash
 python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.json \
@@ -174,6 +176,8 @@ python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.js
 组件就绪后，Kafka 消费分配及存储出数仍可能需要时间；出现 input_without_output 时，先保留报告并只读复验，可增大 --wait-timeout，不要直接重复建链。
 
 配置失败与组件未就绪分别记录。重复运行原迁移命令会复用来源及组件身份再次 apply；一项失败不阻断其余项。只等待组件时重跑 verify，路由失败只重跑 routes。进程被终止时，报告可能不完整；以原第三步范围重跑该批，而不是依赖残缺报告猜测已完成对象。
+
+平台共享来源没有显式 SpaceDataSource 关联时，迁移报告也会收集适用空间；空间仅在 `space/all` 模式按批次去重刷新，不逐个来源刷新。
 
 批量路由刷新与显式 Transfer 收尾仍分别执行：
 
@@ -386,7 +390,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ### 统一查询入口与临时环境配置
 
-指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 只用于组件/集群注册与状态查询。指标按目标逻辑 RT 查询，事件按页面使用的 data_label（无点 RT）或 RT 查询，始终绑定所属业务/非业务空间；公共表使用默认业务空间。0 值算有效指标点，null 补点不算；统一查询报错或返回部分结果按 query_error 处理。
+指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 只用于组件/集群注册与状态查询。指标按目标逻辑 RT 查询并在存储端 count 聚合，只取有无样本，避免大表返回全部维度，事件按精确 RT 查询（无点 RT 使用路由标准后缀 `.__default__`，避免共享 data_label 混入其他来源），始终绑定所属业务/非业务空间；公共表使用默认业务空间。0 值算有效指标点，null 补点不算；统一查询报错、响应 status 携带错误码或返回部分结果按 query_error 处理。
 
 样本验收前先让查询路由生效：migrate 默认不刷新时，可先用 verify --skip-output 检查组件和 Kafka，再运行 routes --from-report <迁移报告> --mode rt_and_data_label。新增插件 default 表或空间关联还需统一刷新相关 space，可在整批完成后执行一次 --mode all。未刷新路由时的查询失败不能据此断言存储没有写入。
 

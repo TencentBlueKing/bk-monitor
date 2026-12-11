@@ -75,7 +75,10 @@ def check_unify_query_api():
             step="30s",
             down_sample_range="",
         )
-        if response.get("is_partial") or (response.get("status") or {}).get("is_partial"):
+        status = response.get("status") or {}
+        if status.get("code"):
+            raise ValueError(f"unify-query 查询失败: {status['code']}: {status.get('message', '')}")
+        if response.get("is_partial") or status.get("is_partial"):
             raise ValueError("unify-query 返回部分结果")
         result.update(success=True, message="unify-query 已响应常量查询；存储路由和实际样本由 verify 检查")
     except Exception as error:
