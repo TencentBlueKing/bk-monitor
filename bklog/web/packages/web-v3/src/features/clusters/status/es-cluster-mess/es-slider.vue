@@ -29,36 +29,39 @@
     class="es-access-slider-container"
     data-test-id="addNewEsAccess_div_esAccessFromBox"
   >
-    <bk-sideslider
-      :before-close="handleCloseSidebar"
-      :is-show="showSlider"
-      :quick-close="true"
-      :title="isEdit ? $t('编辑集群') : $t('新建集群')"
-      :width="640"
-      transfer
-      @shown="handleShowSlider"
-      @animation-end="updateIsShow"
+    <t-drawer
+      :size="typeof (640) === 'number' ? (640) + 'px' : (640)"
+      :drawer-class-name="'bklog-compat-drawer'"
+      :close-on-overlay-click="true"
+      :close-on-esc-keydown="true"
+      :close-btn="true"
+      :footer="false"
+      :attach="'body'"
+      :visible="showSlider"
+      :header="isEdit ? $t('编辑集群') : $t('新建集群')"
+      @close="async () => { if (await (handleCloseSidebar)() === false) return; (updateIsShow)(); }"
     >
-      <template #content>
+      <template #body v-if="showSlider">
         <bklog-loading
           class="king-slider-content"
           data-testid="cluster-slider-loading"
           :loading="sliderLoading"
         >
-          <bk-form
+          <t-form
+            required-mark-position="right"
             v-if="!sliderLoading"
             ref="validateForm"
             class="king-form"
             :label-width="170"
-            :model="basicFormData"
+            :data="basicFormData"
             :rules="basicRules"
-            form-type="vertical"
+            label-align="top"
           >
             <div class="add-collection-title">{{ $t('基础信息') }}</div>
-            <bk-form-item
+            <t-form-item
               :label="$t('数据源名称')"
-              property="cluster_name"
-              required
+              name="cluster_name"
+              required-mark
             >
               <t-input
                 v-model="basicFormData.cluster_name"
@@ -66,35 +69,37 @@
                 data-test-id="esAccessFromBox_input_fillName"
                 maxlength="50"
               ></t-input>
-            </bk-form-item>
+            </t-form-item>
             <!-- 来源 es地址 -->
             <div class="form-item-container">
-              <bk-form-item
+              <t-form-item
                 :label="$t('来源')"
-                property="source_type"
-                required
+                name="source_type"
+                required-mark
               >
                 <div class="source-item">
-                  <bk-select
-                    v-model="basicFormData.source_type"
+                  <t-select
+                    clearable
+                    :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                    v-model:value="basicFormData.source_type"
                     style="width: 154px; margin-right: 10px"
                     @change="handleChangeSource"
                   >
-                    <bk-option
+                    <t-option
                       v-for="option in globalsData.es_source_type"
-                      :id="option.id"
+                      :value="option.id"
                       :key="option.id"
-                      :name="option.name"
+                      :label="String(option.name ?? option.id ?? '')"
                     >
-                    </bk-option>
-                  </bk-select>
+                    </t-option>
+                  </t-select>
                 </div>
-              </bk-form-item>
-              <bk-form-item
+              </t-form-item>
+              <t-form-item
                 class="es-address"
                 :label="$t('ES地址')"
-                property="domain_name"
-                required
+                name="domain_name"
+                required-mark
               >
                 <t-input
                   v-model="basicFormData.domain_name"
@@ -102,64 +107,63 @@
                   :readonly="isEdit"
                   data-test-id="esAccessFromBox_input_fillDomainName"
                 ></t-input>
-              </bk-form-item>
+              </t-form-item>
             </div>
             <!-- 端口  协议 -->
             <div class="form-item-container">
-              <bk-form-item
+              <t-form-item
                 :label="$t('端口')"
-                property="port"
-                required
+                name="port"
+                required-mark
               >
-                <bk-input
+                <t-input
                   v-model="basicFormData.port"
-                  :max="65535"
-                  :min="0"
                   :readonly="isEdit"
-                  :show-controls="false"
                   data-test-id="esAccessFromBox_input_fillPort"
                   type="number"
+                  placeholder=""
                 >
-                </bk-input>
-              </bk-form-item>
-              <bk-form-item
+                </t-input>
+              </t-form-item>
+              <t-form-item
                 :label="$t('协议')"
-                required
+                required-mark
               >
-                <bk-select
-                  v-model="basicFormData.schema"
+                <t-select
+                  :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                  v-model:value="basicFormData.schema"
                   :clearable="false"
                   data-test-id="esAccessFromBox_select_selectProtocol"
                 >
-                  <bk-option
-                    id="http"
-                    name="http"
-                  ></bk-option>
-                  <bk-option
-                    id="https"
-                    name="https"
-                  ></bk-option>
-                </bk-select>
-              </bk-form-item>
+                  <t-option
+                    value="http"
+                    label="http"
+                  ></t-option>
+                  <t-option
+                    value="https"
+                    label="https"
+                  ></t-option>
+                </t-select>
+              </t-form-item>
             </div>
             <!-- 用户名 密码 -->
             <div class="form-item-container">
-              <bk-form-item :label="$t('用户名')">
+              <t-form-item :required-mark="false" :label="$t('用户名')">
                 <t-input
                   v-model="basicFormData.auth_info.username"
                   data-test-id="esAccessFromBox_input_fillUsername"
                 ></t-input>
-              </bk-form-item>
-              <bk-form-item :label="$t('密码')">
+              </t-form-item>
+              <t-form-item :required-mark="false" :label="$t('密码')">
                 <t-input
                   v-model="basicFormData.auth_info.password"
                   data-test-id="esAccessFromBox_input_fillPassword"
                   type="password"
                 ></t-input>
-              </bk-form-item>
+              </t-form-item>
             </div>
             <!-- 连通性测试 -->
-            <bk-form-item label="">
+            <t-form-item :required-mark="false" label="">
               <div class="test-container">
                 <t-button
                   :loading="connectLoading"
@@ -183,15 +187,15 @@
                   <i class="bk-icon icon-close-circle-shape"></i>{{ $t('连通失败！') }}
                 </div>
               </div>
-            </bk-form-item>
-            <bk-form-item
+            </t-form-item>
+            <t-form-item :required-mark="false"
               v-if="connectResult === 'failed' && connectFailedMessage"
               label=""
             >
               <div class="connect-message">{{ connectFailedMessage }}</div>
-            </bk-form-item>
+            </t-form-item>
 
-            <bk-form-item v-if="connectResult === 'success'">
+            <t-form-item :required-mark="false" v-if="connectResult === 'success'">
               <div
                 class="es-cluster-management button-text"
                 @click="isShowManagement = !isShowManagement"
@@ -199,11 +203,11 @@
                 <span>{{ $t('ES集群管理') }}</span>
                 <span :class="['bk-icon icon-angle-double-down', isShowManagement && 'is-show']"></span>
               </div>
-            </bk-form-item>
+            </t-form-item>
 
             <div v-if="isShowManagement && connectResult === 'success'">
               <!-- 可见范围 -->
-              <bk-form-item
+              <t-form-item :required-mark="false"
                 style="margin-top: 4px"
                 :label="$t('可见范围')"
               >
@@ -217,20 +221,19 @@
                     {{ item.name }}
                   </t-radio>
                 </t-radio-group>
-                <bk-select
+                <t-select
                   v-show="!scopeValueType"
-                  v-model="visibleBkBiz"
-                  :list="mySpaceList"
-                  :virtual-scroll-render="virtualscrollSpaceList"
-                  display-key="space_full_code_name"
-                  id-key="bk_biz_id"
-                  display-tag
-                  enable-virtual-scroll
+                  :value="visibleBkBiz"
+                  :clearable="false"
+                  :options="spaceOptions"
+                  :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                  :scroll="{ type: 'virtual' }"
+                  filterable
                   multiple
-                  searchable
-                  @toggle="handleToggleVisible"
+                  @change="handleVisibleSpaceChange"
+                  @popup-visible-change="handleToggleVisible"
                 >
-                  <template #trigger>
+                  <template #valueDisplay>
                     <div class="visible-scope-box">
                       <div class="selected-tag">
                         <t-tag variant="light" data-v2-display="tag"
@@ -239,7 +242,7 @@
                           v-log-tooltip="inUseProjectPopover(tag.is_use)"
                           :class="`tag-icon ${tag.is_use ? 'is-active' : 'is-normal'}`"
                           :closable="!tag.is_use"
-                          @close="({e}) => handleDeleteTag(index)"
+                          @close="({ e }) => { e.stopPropagation(); handleDeleteTag(index); }"
                         >
                           {{ tag.name }}
                         </t-tag>
@@ -252,13 +255,12 @@
                       <span :class="['bk-icon', 'icon-angle-down', !visibleIsToggle ? '' : 'icon-rotate']"></span>
                     </div>
                   </template>
-                </bk-select>
+                </t-select>
                 <bk-search-select
                   v-show="isBizAttr"
                   ref="searchSelectRef"
                   v-model="bkBizLabelsList"
                   :data="bizParentList"
-                  :popover-zindex="selectZIndex"
                   :remote-method="handleRemoteMethod"
                   :show-condition="false"
                   :show-popover-tag-change="false"
@@ -269,143 +271,137 @@
                   @menu-select="handleMenuSelect"
                 >
                 </bk-search-select>
-              </bk-form-item>
+              </t-form-item>
               <!-- 过期时间 -->
-              <bk-form-item
+              <t-form-item
                 :label="$t('过期时间')"
-                required
+                required-mark
               >
                 <div class="flex-space">
                   <div class="flex-space-item">
                     <div class="space-item-label">{{ $t('默认') }}</div>
-                    <bk-select
-                      v-model="formData.setup_config.retention_days_default"
+                    <t-select
+                      :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                      v-model:value="formData.setup_config.retention_days_default"
                       :clearable="false"
                       data-test-id="storageBox_select_selectExpiration"
                     >
-                      <template #trigger>
+                      <template #valueDisplay>
                         <div class="bk-select-name">
                           {{ formData.setup_config.retention_days_default + $t('天') }}
                         </div>
                       </template>
-                      <template>
-                        <bk-option
-                          v-for="(option, index) in retentionDaysList"
-                          :id="option.id"
-                          :key="index"
-                          :disabled="option.disabled"
-                          :name="option.name"
-                        >
-                        </bk-option>
-                      </template>
-                      <template #extension>
+                      <t-option
+                        v-for="(option, index) in retentionDaysList"
+                        :value="option.id"
+                        :key="index"
+                        :disabled="option.disabled"
+                        :label="String(option.name ?? option.id ?? '')"
+                      >
+                      </t-option>
+                      <template #panelBottomContent>
                         <div style="padding: 8px 0">
-                          <bk-input
+                          <t-input
                             v-model="customRetentionDay"
                             :placeholder="$t('输入自定义天数，按 Enter 确认')"
-                            :show-controls="false"
                             size="small"
                             type="number"
-                            @enter="enterCustomDay($event, 'retention')"
-                          ></bk-input>
+                            @enter="enterCustomDay(String($event ?? ''), 'retention')"
+                          ></t-input>
                         </div>
                       </template>
-                    </bk-select>
+                    </t-select>
                   </div>
                   <div class="flex-space-item">
                     <div class="space-item-label">{{ $t('最大') }}</div>
-                    <bk-select
-                      v-model="formData.setup_config.retention_days_max"
+                    <t-select
+                      :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                      v-model:value="formData.setup_config.retention_days_max"
                       :clearable="false"
                       data-test-id="storageBox_select_selectExpiration"
                     >
-                      <template #trigger>
+                      <template #valueDisplay>
                         <div class="bk-select-name">
                           {{ formData.setup_config.retention_days_max + $t('天') }}
                         </div>
                       </template>
-                      <template>
-                        <bk-option
-                          v-for="(option, index) in maxDaysList"
-                          :id="option.id"
-                          :key="index"
-                          :disabled="option.disabled"
-                          :name="option.name"
-                        >
-                        </bk-option>
-                      </template>
-                      <template #extension>
+                      <t-option
+                        v-for="(option, index) in maxDaysList"
+                        :value="option.id"
+                        :key="index"
+                        :disabled="option.disabled"
+                        :label="String(option.name ?? option.id ?? '')"
+                      >
+                      </t-option>
+                      <template #panelBottomContent>
                         <div style="padding: 8px 0">
-                          <bk-input
+                          <t-input
                             v-model="customMaxDay"
                             :placeholder="$t('输入自定义天数，按 Enter 确认')"
-                            :show-controls="false"
                             size="small"
                             type="number"
-                            @enter="enterCustomDay($event, 'max')"
-                          ></bk-input>
+                            @enter="enterCustomDay(String($event ?? ''), 'max')"
+                          ></t-input>
                         </div>
                       </template>
-                    </bk-select>
+                    </t-select>
                   </div>
                 </div>
-              </bk-form-item>
+              </t-form-item>
               <!-- 副本数 -->
-              <bk-form-item
+              <t-form-item
                 :label="$t('副本数')"
-                required
+                required-mark
               >
                 <div class="flex-space">
                   <div class="flex-space-item">
                     <div class="space-item-label">{{ $t('默认') }}</div>
-                    <bk-input
+                    <t-input
                       v-model="formData.setup_config.number_of_replicas_default"
-                      :max="Number(formData.setup_config.number_of_replicas_max)"
-                      :min="0"
                       type="number"
+                      placeholder=""
                     >
-                    </bk-input>
+                    </t-input>
                   </div>
                   <div class="flex-space-item">
                     <div class="space-item-label">{{ $t('最大') }}</div>
-                    <bk-input
+                    <t-input
                       v-model="formData.setup_config.number_of_replicas_max"
-                      :min="Number(formData.setup_config.number_of_replicas_default)"
                       type="number"
+                      placeholder=""
                     >
-                    </bk-input>
+                    </t-input>
                   </div>
                 </div>
-              </bk-form-item>
+              </t-form-item>
               <!-- 分片数 -->
-              <bk-form-item
+              <t-form-item
                 :label="$t('分片数')"
-                required
+                required-mark
               >
                 <div class="flex-space">
                   <div class="flex-space-item">
                     <div class="space-item-label">{{ $t('默认') }}</div>
-                    <bk-input
+                    <t-input
                       v-model="formData.setup_config.es_shards_default"
-                      :max="Number(formData.setup_config.es_shards_max)"
-                      :min="1"
                       type="number"
+                      placeholder=""
                     >
-                    </bk-input>
+                    </t-input>
                   </div>
                   <div class="flex-space-item">
                     <div class="space-item-label">{{ $t('最大') }}</div>
-                    <bk-input
+                    <t-input
                       v-model="formData.setup_config.es_shards_max"
-                      :min="Number(formData.setup_config.es_shards_default)"
                       type="number"
+                      placeholder=""
                     >
-                    </bk-input>
+                    </t-input>
                   </div>
                 </div>
-              </bk-form-item>
+              </t-form-item>
               <!-- 冷热数据 -->
-              <bk-form-item
+              <t-form-item :required-mark="false"
                 v-if="connectResult === 'success'"
                 :label="$t('冷热数据')"
               >
@@ -427,7 +423,7 @@
                     >
                   </template>
                 </div>
-              </bk-form-item>
+              </t-form-item>
               <!-- 冷热数据标签 -->
               <div
                 v-if="formData.enable_hot_warm"
@@ -444,21 +440,21 @@
                       <span class="bk-icon icon-eye"></span>{{ $t('查看实例列表') }}
                     </div>
                   </div>
-                  <bk-select
-                    v-model="selectedHotId"
+                  <t-select
+                    clearable
+                    :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                    v-model:value="selectedHotId"
                     @change="handleHotSelected"
                   >
-                    <template>
-                      <bk-option
-                        v-for="option in hotColdAttrSet"
-                        :id="option.computedId"
-                        :key="option.computedId"
-                        :disabled="option.isSelected"
-                        :name="`${option.computedName}(${option.computedCounts})`"
-                      >
-                      </bk-option>
-                    </template>
-                  </bk-select>
+                    <t-option
+                      v-for="option in hotColdAttrSet"
+                      :value="option.computedId"
+                      :key="option.computedId"
+                      :disabled="option.isSelected"
+                      :label="`${option.computedName}(${option.computedCounts})`"
+                    >
+                    </t-option>
+                  </t-select>
                 </div>
                 <div
                   v-if="formData.enable_hot_warm"
@@ -474,26 +470,26 @@
                       <span class="bk-icon icon-eye"></span>{{ $t('查看实例列表') }}
                     </div>
                   </div>
-                  <bk-select
-                    v-model="selectedColdId"
+                  <t-select
+                    clearable
+                    :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                    v-model:value="selectedColdId"
                     @change="handleColdSelected"
                   >
-                    <template>
-                      <bk-option
-                        v-for="option in hotColdAttrSet"
-                        :id="option.computedId"
-                        :key="option.computedId"
-                        :disabled="option.isSelected"
-                        :name="`${option.computedName}(${option.computedCounts})`"
-                      >
-                      </bk-option>
-                    </template>
-                  </bk-select>
+                    <t-option
+                      v-for="option in hotColdAttrSet"
+                      :value="option.computedId"
+                      :key="option.computedId"
+                      :disabled="option.isSelected"
+                      :label="`${option.computedName}(${option.computedCounts})`"
+                    >
+                    </t-option>
+                  </t-select>
                 </div>
               </div>
               <!-- 日志归档 容量评估 -->
               <div class="form-item-container">
-                <bk-form-item :label="$t('日志归档')">
+                <t-form-item :required-mark="false" :label="$t('日志归档')">
                   <div class="document-container">
                     <t-switch
                       v-model="formData.enable_archive"
@@ -508,8 +504,8 @@
                       <a>{{ $t('查看说明文档') }}</a>
                     </div>
                   </div>
-                </bk-form-item>
-                <bk-form-item
+                </t-form-item>
+                <t-form-item :required-mark="false"
                   v-if="isItsm"
                   :label="$t('容量评估')"
                 >
@@ -517,13 +513,13 @@
                     v-model="formData.enable_assessment"
                     size="large"
                   ></t-switch>
-                </bk-form-item>
+                </t-form-item>
               </div>
               <!-- 集群负责人 -->
-              <bk-form-item
-                :desc="$t('集群负责人可以用于容量审核等')"
+              <t-form-item
+                :help="$t('集群负责人可以用于容量审核等')"
                 :label="$t('集群负责人')"
-                required
+                required-mark
               >
                 <div class="principal">
                   <ValidateUserSelector
@@ -535,22 +531,21 @@
                     @change="handleChangePrincipal"
                   />
                 </div>
-              </bk-form-item>
+              </t-form-item>
               <!-- 集群说明 -->
-              <bk-form-item
+              <t-form-item :required-mark="false"
                 class="illustrate"
                 :label="$t('说明')"
               >
-                <bk-input
+                <t-textarea
                   v-model="formData.description"
                   :maxlength="100"
-                  :rows="3"
-                  type="textarea"
+                  :autosize="{ minRows: 3, maxRows: 3 }"
                 >
-                </bk-input>
-              </bk-form-item>
+                </t-textarea>
+              </t-form-item>
             </div>
-          </bk-form>
+          </t-form>
 
           <div class="submit-container">
             <t-button
@@ -571,10 +566,10 @@
           </div>
         </bklog-loading>
       </template>
-    </bk-sideslider>
+    </t-drawer>
     <!-- 查看实例列表弹窗 -->
     <es-dialog
-      v-model="showInstanceDialog"
+      v-model:value="showInstanceDialog"
       :form-data="formData"
       :list="hotColdOriginList"
       :type="viewInstanceType"
@@ -583,11 +578,11 @@
 </template>
 
 <script>
-import { mapState as mapPiniaState } from 'pinia';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { mapState as mapPiniaState } from 'pinia';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { overlayRegistry } from '@/shared/global/overlay/overlay-registry';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
@@ -611,10 +606,8 @@ import { ServicesInstance } from '@/platform/services';
       const spaces = useSpaceSelector(selectedSpaces, {});
       const sidebar = useSidebarDiff(() => ({ formData: instance.proxy.formData, basicFormData: instance.proxy.basicFormData }));
       return {
-        spaceMultiple: spaces.spaceMultiple,
         isUseMark: spaces.isUseMark,
-        virtualscrollSpaceList: spaces.virtualscrollSpaceList,
-        handleSelectSpaceChange: spaces.handleSelectSpaceChange,
+        nativeSpaceOptions: spaces.nativeSpaceOptions,
         initSidebarFormData: sidebar.initSidebarFormData,
         handleCloseSidebar: sidebar.handleCloseSidebar,
         $isSidebarClosed: sidebar.isSidebarClosed,
@@ -757,10 +750,14 @@ import { ServicesInstance } from '@/platform/services';
         bizSelectID: '', // 选中的当前按照业务属性选择
         bizInputStr: '', // 按照业务属性选择输入值
         isFirstShow: true, // 是否是第一次渲染
-        selectZIndex: 3007,
       };
     },
     computed: {
+      spaceOptions() {
+        const required = new Set(this.cacheVisibleList.filter(item => item.is_use).map(item => String(item.id)));
+        const list = this.mySpaceList.map(item => ({ ...item, is_use: required.has(String(item.bk_biz_id)) }));
+        return this.nativeSpaceOptions(list).map(option => ({ ...option, disabled: required.has(String(option.value)) }));
+      },
       ...mapPiniaState(useApplicationStore, {
         mySpaceList: state => state.mySpaceList,
         userMeta: state => state.userMeta,
@@ -901,9 +898,6 @@ import { ServicesInstance } from '@/platform/services';
       },
     },
     methods: {
-      handleShowSlider() {
-        this.selectZIndex = overlayRegistry.nextZIndex();
-      },
       updateIsShow() {
         this.$emit('hidden');
         this.$emit('update:show-slider', false);
@@ -916,6 +910,7 @@ import { ServicesInstance } from '@/platform/services';
         };
       },
       handleDeleteTag(index) {
+        if (this.visibleList[index]?.is_use) return;
         this.visibleList.splice(index, 1);
       },
       handleChangeSource(data) {
@@ -925,19 +920,16 @@ import { ServicesInstance } from '@/platform/services';
       },
       handleToggleVisible(data) {
         this.visibleIsToggle = data;
-        if (!data) {
-          this.visibleList.splice(0, this.visibleList.length);
-          this.visibleBkBiz.forEach(val => {
-            if (!this.visibleList.some(item => String(item.id) === val)) {
-              const target = this.mySpaceList.find(project => project.bk_biz_id === val);
-              this.visibleList.push({
-                id: val,
-                name: target.space_full_code_name,
-                is_use: false,
-              });
-            }
-          });
-        }
+      },
+      handleVisibleSpaceChange(values) {
+        if (!Array.isArray(values)) return;
+        const known = new Map(this.visibleList.map(item => [String(item.id), item]));
+        const required = this.cacheVisibleList.filter(item => item.is_use);
+        for (const item of required) known.set(String(item.id), item);
+        const byId = new Map(this.mySpaceList.map(item => [String(item.bk_biz_id), item]));
+        this.visibleList = [...new Set([...values, ...required.map(item => item.id)].map(String))].map(id =>
+          known.get(id) ?? { id, name: byId.get(id)?.space_full_code_name ?? id, is_use: false },
+        );
       },
       // 编辑 es 源，回填数据
       async editDataSource() {
@@ -1023,7 +1015,7 @@ import { ServicesInstance } from '@/platform/services';
       // 连通性测试
       async handleTestConnect() {
         try {
-          await this.$refs.validateForm.validate();
+          await assertValidForm(this.$refs.validateForm);
           const postData = {
             bk_biz_id: this.bkBizId,
             cluster_name: this.basicFormData.cluster_name, // 集群名
@@ -1117,7 +1109,7 @@ import { ServicesInstance } from '@/platform/services';
         const isCanSubmit = this.checkSelectItem();
         if (!isCanSubmit) return;
         try {
-          await this.$refs.validateForm.validate();
+          await assertValidForm(this.$refs.validateForm);
           let url = ServicesInstance.source.create;
           const paramsData = {
             bk_biz_id: this.bkBizId,

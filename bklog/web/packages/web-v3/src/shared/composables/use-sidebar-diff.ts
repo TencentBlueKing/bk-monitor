@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import {
   computed,
   onScopeDispose,
@@ -37,7 +38,6 @@ import {
 import { deepEqual } from '@/shared/lib/util';
 import { toWorkerMessage } from '@/shared/lib/worker-message';
 import useLocale from '@/shared/composables/use-locale';
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 /** The getter also follows replacement of an Options API form after loading.
  * Start observing on initialization: V2 ignores all changes before this point. */
@@ -73,7 +73,7 @@ export function useSidebarDiff<Form extends object>(formData: MaybeRefOrGetter<F
         isDataInit.value = false;
       };
       if (isChange.value) {
-        InfoBox({
+        showConfirmation({
           extCls: 'sideslider-close-cls',
           title: t('确认离开当前页？'),
           subTitle: t('离开将会导致未保存信息丢失'),

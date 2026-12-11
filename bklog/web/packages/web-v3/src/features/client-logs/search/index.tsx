@@ -794,7 +794,7 @@ export default defineComponent({
     /** 渲染空状态 */
     const renderEmptyState = () => (
       <div class='empty-state-overlay'>
-        <bk-exception type='empty'>
+        <log-illustrated-exception type='empty'>
           <div class='empty-state-content'>
             <div class='empty-state-title'>{t('检索无数据')}</div>
             <div class='empty-state-subtitle'>{t('未找到匹配的用户或任务')}</div>
@@ -812,7 +812,7 @@ export default defineComponent({
               </div>
             </div>
           </div>
-        </bk-exception>
+        </log-illustrated-exception>
       </div>
     );
 

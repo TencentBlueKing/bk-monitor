@@ -25,6 +25,7 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -32,7 +33,6 @@ import { ServicesInstance } from '@/platform/services';
 import { defineComponent, onBeforeUnmount, onMounted, ref, computed } from 'vue';
 
 
-import { bkInfoBox } from '@/platform/compat/tdesign/info-box';
 import { debounce } from 'lodash-es';
 
 
@@ -267,7 +267,7 @@ export default defineComponent({
 
     // 删除 Grok
     const handleDelete = (row: IGrokItem) => {
-      bkInfoBox({
+      showConfirmation({
         type: 'warning',
         subTitle: t('当前Grok名称为{n}，确认要删除？', { n: row.name }),
         confirmFn: () => requestDeleteGrok(row),
@@ -383,16 +383,15 @@ export default defineComponent({
             </TButton>
           </div>
           <div class='operating-right'>
-            <bk-input
+            <t-input
               value={searchKeyword.value}
               placeholder={t('搜索 名称、描述、更新人、定义')}
               clearable
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
               onEnter={handleSearch}
-              onRight-icon-click={handleSearch}
-              onClear={handleClearSearch}
+              onClear={() => handleClearSearch()}
               onChange={handleInputChange}
-            ></bk-input>
+            ></t-input>
           </div>
         </div>
 

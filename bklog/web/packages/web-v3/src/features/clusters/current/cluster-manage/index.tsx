@@ -23,6 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useOverlayZIndex } from '@/shared/global/overlay/use-overlay-z-index';
 
 
@@ -52,7 +53,6 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import useLocale from '@/shared/composables/use-locale';
 import useRouter from '@/shared/composables/use-router';
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 
 import { useDrag } from '../../../management/manage-v2/hooks/use-drag';
 import ClusterTypeTabs from './cluster-type-tabs.tsx';
@@ -510,7 +510,7 @@ export default defineComponent({
         return;
       }
 
-      InfoBox({
+      showConfirmation({
         type: 'warning',
         subTitle: t('当前集群为{n}，确认要删除？', { n: row.cluster_config.domain_name }),
         confirmFn: () => {

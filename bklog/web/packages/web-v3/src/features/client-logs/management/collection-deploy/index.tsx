@@ -444,16 +444,15 @@ export default defineComponent({
               </TButton>
             </div>
             <div>
-              <bk-input
+              <t-input
                 placeholder={t('搜索 任务 ID、任务名称、openID、创建方式、任务状态、任务阶段、创建人')}
                 value={queryParams.value.keyword}
                 clearable
-                right-icon={'bk-icon icon-search'}
+                v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
                 onEnter={handleSearch}
-                onRightIconClick={handleSearch}
-                onClear={handleClearKeyword}
+                onClear={() => handleClearKeyword()}
                 onChange={handleInputChange}
-              ></bk-input>
+              ></t-input>
             </div>
           </div>
           {/* 表格内容区域 */}

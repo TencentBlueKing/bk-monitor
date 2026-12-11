@@ -27,88 +27,76 @@
 <template>
   <section :aria-label="$t('数据采样')">
     <div :aria-busy="loading">
-      <bk-table
-        :loading="loading && !data.length"
-        :data="data"
-        :empty-text="$t('暂无内容')"
-        :size="size"
-      >
-        <bk-table-column
-          style="margin-top: 13px"
-          width="120"
-          :label="$t('序号')"
-          align="center"
-          type="index"
+      <ManagementListLoading :loading="loading && !data.length">
+        <TTable
+          :data="tableRows"
+          :columns="[
+            { colKey: 'serial-number', title: $t('序号'), width: 120, align: 'center' },
+            { colKey: 'originalLog', title: $t('原始日志') },
+            { colKey: 'collectedAt', title: $t('采集时间'), width: 200 },
+            { colKey: 'actions', title: $t('操作'), width: 210 },
+          ]"
+          :size="size"
+          row-key="rowKey"
+          hover
         >
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('原始日志')"
-        >
-          <template #default="props">
+          <template #originalLog="{ row, rowIndex }">
             <button
               type="button"
-              :aria-expanded="expandIndex === props.$index"
-              :class="{ 'text-style': true, 'expand-style': expandIndex === props.$index }"
-              @click="showClick(props.$index)"
+              :aria-expanded="expandIndex === rowIndex"
+              :class="{ 'text-style': true, 'expand-style': expandIndex === rowIndex }"
+              @click="showClick(rowIndex)"
               v-log-overflow-tips="{
                 content: $t('点击展示全部'),
-                disabled: expandIndex === props.$index,
+                disabled: expandIndex === rowIndex,
                 checkChildOverflow: true,
                 delay: 1000,
               }"
             >
               <span
-                v-for="(val, index) in props.row.etl.batch"
+                v-for="(val, index) in row.sample.etl.batch"
                 :key="index"
                 >{{ val }}</span
               >
             </button>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="200"
-          :label="$t('采集时间')"
-        >
-          <template #default="props">
-            <div>{{ props.row.etl.datetime }}</div>
+          <template #collectedAt="{ row }">
+            <div>{{ row.sample.etl.datetime }}</div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="210"
-          :label="$t('操作')"
-        >
-          <template #default="props">
+          <template #actions="{ row }">
             <div class="sample-row-actions">
-              <TButton size="small" theme="primary" variant="text" @click="copyText(props.row.etl.batch, 'log')">
+              <TButton size="small" theme="primary" variant="text" @click="copyText(row.sample.etl.batch, 'log')">
                 {{ $t('复制') }}
               </TButton>
-              <TButton size="small" theme="primary" variant="text" @click="openReportedLog(props.row)">
+              <TButton size="small" theme="primary" variant="text" @click="openReportedLog(row.sample)">
                 {{ $t('查看上报日志') }}
               </TButton>
             </div>
           </template>
-        </bk-table-column>
-        <template #empty>
-          <div class="bklog-table-empty-region">
-            <empty-status
-              v-if="!loading"
-              :empty-type="failed ? '500' : 'empty'"
-              :show-operation="failed"
-              @operation="$emit('retry')"
-            />
-          </div>
-        </template>
-      </bk-table>
+          <template #empty>
+            <div class="bklog-table-empty-region">
+              <empty-status
+                v-if="!loading"
+                :empty-type="failed ? '500' : 'empty'"
+                :show-operation="failed"
+                @operation="$emit('retry')"
+              />
+            </div>
+          </template>
+        </TTable>
+      </ManagementListLoading>
     </div>
-    <bk-sideslider
-      :is-show.sync="defaultSettings.isShow"
-      :modal="false"
-      :quick-close="true"
-      width="min(596px, 100vw)"
-      transfer
+    <t-drawer
+      :size="'min(596px, 100vw)'"
+      :drawer-class-name="'bklog-compat-drawer'"
+      :close-on-overlay-click="true"
+      :show-overlay="false"
+      :close-on-esc-keydown="true"
+      :close-btn="true"
+      :footer="false"
+      :attach="'body'"
+      :visible="defaultSettings.isShow"
+      @close="() => { defaultSettings.isShow = false; }"
     >
       <template #header>
         <div class="sample-log-header">
@@ -118,7 +106,7 @@
           </TButton>
         </div>
       </template>
-      <template #content>
+      <template #body v-if="defaultSettings.isShow">
         <div class="json-text-style">
           <JsonFormatWrapper
             v-if="hasReportedLog"
@@ -129,18 +117,21 @@
           <div v-else class="bklog-table-empty-region"><EmptyStatus /></div>
         </div>
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </section>
 </template>
 
 <script>
-  import { Button as TButton } from 'tdesign-vue-next';
+  import { Button as TButton, Table as TTable } from 'tdesign-vue-next';
   import { copyMessage } from '@/shared/lib/util';
   import EmptyStatus from '@/shared/ui/empty-status/index';
+  import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
   export default {
     components: {
       EmptyStatus,
+      ManagementListLoading,
       TButton,
+      TTable,
     },
     emits: ['retry'],
     props: {
@@ -169,6 +160,9 @@
       };
     },
     computed: {
+      tableRows() {
+        return this.data.map((sample, index) => ({ sample, rowKey: `sample-${index}` }));
+      },
       hasReportedLog() {
         return !!this.jsonText && Object.keys(this.jsonText).length > 0;
       },

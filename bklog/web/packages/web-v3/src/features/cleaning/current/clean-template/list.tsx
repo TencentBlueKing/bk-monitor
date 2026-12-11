@@ -792,14 +792,13 @@ export default defineComponent({
                   {t('导出')}
                 </TButton>
               </div>
-              <bk-input
+              <t-input
                 class='template-search'
                 data-test-id='cleanTemplateBox_input_cleanTemplateSearch'
                 placeholder={t('搜索 模板名称')}
-                right-icon='bk-icon icon-search'
+                v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => search()} /> }}
                 value={params.keyword}
                 clearable
-                onRightIconClick={search}
                 onChange={handleSearchChange}
                 onEnter={search}
               />

@@ -539,20 +539,21 @@ export default defineComponent({
             <div class='row-container'>
               <div class='title'>{t('提取链路')}</div>
               <div class='content extract-parameter-content'>
-                <bk-select
+                <t-select
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   clearable={false}
                   data-test-id='addNewExtraction_select_selectLink'
                   value={linkId.value}
                   onChange={(val: number) => (linkId.value = val)}
                 >
                   {extractLinks.value.map(link => (
-                    <bk-option
-                      id={link.link_id}
+                    <t-option
+                      value={link.link_id}
                       key={link.link_id}
-                      name={link.show_name}
+                      label={String(link.show_name ?? link.link_id ?? '')}
                     />
                   ))}
-                </bk-select>
+                </t-select>
                 <div class='extract-link-tips'>
                   <span class='bk-icon icon-info-circle' />
                   {t('选择离你最近的提取链路')}
@@ -562,12 +563,10 @@ export default defineComponent({
             <div class='row-container'>
               <div class='title'>{t('备注')}</div>
               <div class='content extract-parameter-content'>
-                <bk-input
+                <t-textarea
                   maxlength={255}
-                  type='textarea'
                   value={remark.value}
-                  show-word-limit
-                  onInput={(val: string) => (remark.value = val)}
+                  onChange={(val: string) => (remark.value = val)}
                 />
               </div>
             </div>
@@ -602,7 +601,7 @@ export default defineComponent({
             {t('取消')}
           </TButton>
         </div>
-        <bk-dialog
+        <t-dialog
           v-slots={{
             footer: () => (
               <div class='extract-preview-footer'>
@@ -625,18 +624,15 @@ export default defineComponent({
               </div>
             ),
           }}
+          closeOnOverlayClick={false}
+          closeOnEscKeydown={!isSubmitLoading.value}
+          closeBtn={!isSubmitLoading.value}
+          dialogClassName={'extract-task-preview-dialog'}
           width={640}
-          auto-close={false}
-          beforeClose={() => !isSubmitLoading.value}
-          close-icon={!isSubmitLoading.value}
-          esc-close={!isSubmitLoading.value}
-          ext-cls='extract-task-preview-dialog'
-          header-position='left'
-          mask-close={false}
-          title={t('预览')}
-          value={showPreviewDialog.value}
-          onValueChange={(value: boolean) => !value && closePreview()}
-          onCancel={closePreview}
+          attach={'body'}
+          visible={showPreviewDialog.value}
+          header={t('预览')}
+          onClose={async () => { if (await (() => !isSubmitLoading.value)() === false) return; ((value: boolean) => !value && closePreview())(false); (closePreview)(); }}
         >
           {previewData.value && (
             <div class='extract-preview-content'>
@@ -713,7 +709,7 @@ export default defineComponent({
               </dl>
             </div>
           )}
-        </bk-dialog>
+        </t-dialog>
       </div>
     );
   },

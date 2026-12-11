@@ -43,11 +43,10 @@
         <vue-draggable
           v-bind="dragOptions"
           v-model="displayFieldNames"
+          :item-key="field => field"
         >
-          <transition-group>
+          <template #item="{ element: field, index }">
             <li
-              v-for="(field, index) in displayFieldNames"
-              :key="field"
               class="list-item display-item"
             >
               <span class="icon bklog-icon bklog-drag-dots"></span>
@@ -59,7 +58,7 @@
                 {{ $t('删除') }}
               </div>
             </li>
-          </transition-group>
+          </template>
         </vue-draggable>
       </div>
       <!-- 其他字段 -->
@@ -102,7 +101,7 @@
 </template>
 
 <script>
-  import VueDraggable from 'vuedraggable';
+  import VueDraggable from 'vuedraggable-vue3';
 
   export default {
   emits: ["confirm","cancel"],

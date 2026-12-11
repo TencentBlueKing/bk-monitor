@@ -30,7 +30,8 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { useOverlayZIndex } from '@/shared/global/overlay';
+import { Button as TButton, Drawer as TDrawer, Table, TabPanel, Tabs, type PrimaryTableCol } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, PropType, ref, watch } from 'vue';
@@ -127,6 +128,7 @@ export default defineComponent({
   },
   emits: ['close', 'delete', 'edit', 'sync'],
   setup(props, { emit }) {
+    const drawerZIndex = useOverlayZIndex(() => props.isShow, 'DRAWER');
     const { t } = useLocale();
     const store = useApplicationStore();
     const activeTab = ref<DetailTab>('fields');
@@ -200,41 +202,28 @@ export default defineComponent({
         <span>{label}</span>
       </div>
     );
+    const fieldColumns = computed<PrimaryTableCol[]>(() => [
+      { colKey: 'field_name', title: t('字段名'), minWidth: 200, ellipsis: true },
+      { colKey: 'field_type', title: t('类型'), width: 120 },
+      {
+        colKey: 'participle',
+        title: t('分词'),
+        className: 'participle-column',
+        minWidth: 200,
+        cell: (_, { row }) => renderParticiple(row as DetailField),
+      },
+      { colKey: 'value', title: t('示例值'), minWidth: 240, ellipsis: true },
+    ]);
     const renderFields = () => (
       <div class='detail-card'>
-        <bk-table
+        <Table
+          class='bklog-legacy-table'
+          columns={fieldColumns.value}
           data={fields.value}
-          border={false}
-          outer-border={true}
-          header-border={false}
-        >
-          <bk-table-column
-            label={t('字段名')}
-            prop='field_name'
-            min-width='200'
-            show-overflow-tooltip
-          />
-          <bk-table-column
-            label={t('类型')}
-            prop='field_type'
-            width='120'
-          />
-          <bk-table-column
-            nativeCellSlot={true}
-            class-name='participle-column'
-            label={t('分词')}
-            min-width='200'
-            v-slots={{
-              default: ({ row }: { row: DetailField }) => renderParticiple(row),
-            }}
-          />
-          <bk-table-column
-            label={t('示例值')}
-            prop='value'
-            min-width='240'
-            show-overflow-tooltip
-          />
-        </bk-table>
+          rowKey='field_name'
+          empty={() => []}
+          hover
+        />
       </div>
     );
     const renderValueParts = (parts: SettingValuePart[]) => (
@@ -311,12 +300,12 @@ export default defineComponent({
           >
             {t('一键同步')}
           </TButton>
-          <bk-input
+          <t-input
             value={keyword.value}
             placeholder={t('搜索 采集项名称、ID')}
-            right-icon='bk-icon icon-search'
+            v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
             clearable
-            onInput={(value: string) => (keyword.value = value)}
+            onChange={(value: string) => (keyword.value = value)}
           />
         </div>
         <CollectorTable
@@ -343,10 +332,10 @@ export default defineComponent({
 
     return () => (
       <div class='clean-template-detail-slider-wrapper'>
-        <bk-sideslider
+        <TDrawer
           v-slots={{
             header: () => <>{t('清洗模板详情')}</>,
-            content: () => (
+            body: () => props.isShow && (
               <>
                 <div
                   class='clean-template-detail-content'
@@ -381,31 +370,29 @@ export default defineComponent({
                       </DeleteConfirmPopover>
                     </div>
                   </header>
-                  <bk-tab
+                  <Tabs
                     class='detail-tabs'
-                    active={activeTab.value}
-                    type='unborder-card'
-                    label-height={42}
-                    onTabChange={(value: DetailTab) => (activeTab.value = value)}
+                    value={activeTab.value}
+                    theme='normal'
+                    onChange={value => {
+                      if (value === 'fields' || value === 'settings' || value === 'collectors') activeTab.value = value;
+                    }}
                   >
-                    <bk-tab-panel
-                      name='fields'
-                      label={t('输出字段')}
-                      renderLabel={() => renderTabLabel('bklog-icon bklog-feature-tezheng', t('输出字段'))}
+                    <TabPanel
+                      value='fields'
+                      label={() => renderTabLabel('bklog-icon bklog-feature-tezheng', t('输出字段'))}
                     >
                       {activeTab.value === 'fields' && renderFields()}
-                    </bk-tab-panel>
-                    <bk-tab-panel
-                      name='settings'
-                      label={t('高级设置')}
-                      renderLabel={() => renderTabLabel('bklog-icon bklog-configuration', t('高级设置'))}
+                    </TabPanel>
+                    <TabPanel
+                      value='settings'
+                      label={() => renderTabLabel('bklog-icon bklog-configuration', t('高级设置'))}
                     >
                       {activeTab.value === 'settings' && renderSettings()}
-                    </bk-tab-panel>
-                    <bk-tab-panel
-                      name='collectors'
-                      label={t('关联采集项')}
-                      renderLabel={() =>
+                    </TabPanel>
+                    <TabPanel
+                      value='collectors'
+                      label={() =>
                         renderTabLabel(
                           'bklog-icon bklog-link-guanlian',
                           `${t('关联采集项')} (${collectors.value.length})`,
@@ -413,20 +400,22 @@ export default defineComponent({
                       }
                     >
                       {activeTab.value === 'collectors' && renderCollectors()}
-                    </bk-tab-panel>
-                  </bk-tab>
+                    </TabPanel>
+                  </Tabs>
                 </div>
               </>
             ),
           }}
-          width={960}
-          ext-cls='clean-template-detail-slider'
-          is-show={props.isShow}
-          quick-close={true}
-          show-mask={true}
-          transfer
-          {...{ 'onUpdate:isShow': handleClose }}
-        ></bk-sideslider>
+          size='960px'
+          drawerClassName='bklog-compat-drawer clean-template-detail-slider'
+          visible={props.isShow}
+          closeOnOverlayClick
+          closeOnEscKeydown
+          footer={false}
+          attach='body'
+          zIndex={drawerZIndex.value}
+          onClose={handleClose}
+        />
       </div>
     );
   },

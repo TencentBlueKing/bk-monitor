@@ -135,6 +135,13 @@
   --bklog-link-error-active: var(--bk-color-danger-01);
   --bklog-text-inverse: var(--bk-text-reverse);
   --bklog-retrieve-hover-text: var(--bklog-brand-primary);
+  // 检索结果列表字色：默认 V3；:root[data-bklog-log-color='v2'] 切换为 V2 字色
+  --bklog-retrieve-log-text-v3: var(--bk-text-body);
+  --bklog-retrieve-log-strong-v3: var(--bk-text-strong);
+  --bklog-retrieve-log-text-v2: #16171a;
+  --bklog-retrieve-log-strong-v2: #313238;
+  --bklog-retrieve-log-text: var(--bklog-retrieve-log-text-v3);
+  --bklog-retrieve-log-strong: var(--bklog-retrieve-log-strong-v3);
   --bklog-border-hover: var(--bk-text-caption);
   --bklog-text-strong: var(--bk-text-body);
   --bklog-status-error-emphasis: #ff5656;
@@ -170,6 +177,12 @@
   --bklog-surface-component: #f0f1f5;
   --bklog-surface-component-hover: #eaebf0;
   --bklog-surface-disabled: #fafbfd;
+}
+
+:root[data-bklog-log-color='v2'] {
+  --bklog-retrieve-log-text: var(--bklog-retrieve-log-text-v2);
+  --bklog-retrieve-log-strong: var(--bklog-retrieve-log-strong-v2);
+  --table-fount-color: var(--bklog-retrieve-log-text);
 }
 
 :root[theme-mode='dark'] {

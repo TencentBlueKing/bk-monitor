@@ -42,67 +42,36 @@
       data-testid="data-link-table-loading"
       :loading="tableLoading"
     >
-      <bk-table
+      <t-table
         :data="tableData"
-        :empty-text="$t('暂无内容')"
         data-test-id="linkConfigBox_table_linkConfigTable"
+        :class="['bklog-legacy-table']"
+        :row-key="'id'"
+        :hover="true"
+        :columns="[
+          { colKey: 'link_group_name', title: tableTitle($renderHeader, $t('链路名称')), minWidth: '20' },
+          { colKey: 'bk_biz_id', title: tableTitle($renderHeader, $t('允许的空间')), minWidth: '20' },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('链路信息')), minWidth: '60' },
+          { colKey: 'column-4', title: tableTitle($renderHeader, $t('备注')), minWidth: '20' },
+          { colKey: 'column-5', title: tableTitle($renderHeader, $t('是否启用')), minWidth: '10' },
+          { colKey: 'column-6', title: tableTitle($renderHeader, $t('操作')), minWidth: '10' },
+        ]"
       >
-        <bk-table-column
-          :label="$t('链路名称')"
-          :render-header="$renderHeader"
-          min-width="20"
-          prop="link_group_name"
-        ></bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('允许的空间')"
-        :render-header="$renderHeader"
-        min-width="20"
-        prop="bk_biz_id"
-      >
-        <template #default="{ row }">
+        <template #bk_biz_id="{ row }">
           <div>{{ filterProjectName(row) || '--' }}</div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('链路信息')"
-        :render-header="$renderHeader"
-        min-width="60"
-      >
-        <template #default="{ row }">
+        <template #column-3="{ row }">
           <div>{{ filterLinkInformation(row) || '' }}</div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('备注')"
-        :render-header="$renderHeader"
-        min-width="20"
-      >
-        <template #default="{ row }">
+        <template #column-4="{ row }">
           <div style="padding: 10px 0">
             {{ row.description || '--' }}
           </div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('是否启用')"
-        :render-header="$renderHeader"
-        min-width="10"
-      >
-        <template #default="{ row }">
+        <template #column-5="{ row }">
           <div>{{ row.is_active ? $t('是') : $t('否') }}</div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('操作')"
-        :render-header="$renderHeader"
-        min-width="10"
-      >
-        <template #default="props">
+        <template #column-6="props">
           <t-button :variant="(true) ? 'text' : ('base')"
             theme="primary"
 
@@ -112,7 +81,6 @@
           </t-button>
           <!--<bk-button theme="primary" text @click="deleteConfig(props.row)">{{ $t('删除') }}</bk-button>-->
         </template>
-      </bk-table-column>
         <template #empty>
           <div>
             <empty-status
@@ -121,20 +89,22 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
     </management-list-loading>
     <config-dialog
       :data-source="dialogSetting.dataSource"
       :project-list="projectList"
       :select-data="selectData"
       :type="dialogSetting.type"
-      :visible.sync="dialogSetting.visible"
+      v-model:visible="dialogSetting.visible"
       @show-update-list="getLinkData"
     />
   </div>
 </template>
 
 <script>
+import { tableTitle } from '@/shared/ui/table/table-state';
+
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
@@ -176,6 +146,7 @@ import { ServicesInstance } from '@/platform/services';
       this.init();
     },
     methods: {
+    tableTitle,
       async init() {
         try {
           this.tableLoading = true;

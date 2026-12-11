@@ -191,6 +191,14 @@ export default defineComponent({
           return aHasNoData ? 1 : -1;
         }
 
+        if (isSingle) {
+          const aIsFavorite = Boolean(a.is_favorite);
+          const bIsFavorite = Boolean(b.is_favorite);
+          if (aIsFavorite !== bIsFavorite) {
+            return aIsFavorite ? -1 : 1;
+          }
+        }
+
         return 0;
       };
 
@@ -531,7 +539,7 @@ export default defineComponent({
         const type = props.list.length ? 'search-empty' : 'empty';
         return (
           <div class='bklog-v3-index-set-list'>
-            <bk-exception
+            <log-illustrated-exception
               style='margin-top: 50px'
               scene='part'
               type={type}

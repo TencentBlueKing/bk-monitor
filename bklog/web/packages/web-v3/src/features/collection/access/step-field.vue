@@ -60,33 +60,35 @@
           </div>
         </template>
       </t-alert>
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="validateForm"
         :label-width="labelWidth"
-        :model="formData"
+        :data="formData"
         data-test-id="cleaningSetting_form"
       >
         <!-- 清洗设置 -->
         <div data-test-id="cleaningSetting_div_baseMessageBox">
           <div class="step-field-title">{{ $t('清洗设置') }}</div>
-          <bk-form-item
+          <t-form-item :required-mark="false"
             v-if="isCleanField && !isSetEdit"
-            ext-cls="en-bk-form"
+            class="en-bk-form"
             :label="$t('采集项')"
           >
-            <bk-select
-              v-model="cleanCollector"
+            <t-select
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+              v-model:value="cleanCollector"
               style="width: 520px"
               :clearable="false"
               :disabled="isEditCleanItem"
-              searchable
+              filterable
               @change="handleCollectorChange"
             >
-              <bk-option
+              <t-option
                 v-for="option in cleanCollectorList"
-                :id="option.collector_config_id"
+                :value="option.collector_config_id"
                 :key="option.collector_config_id"
-                :name="option.collector_config_name"
+                :label="String(option.collector_config_name ?? option.collector_config_id ?? '')"
               >
                 <div
                   v-if="!(option.permission && option.permission[authorityMap.MANAGE_COLLECTION_AUTH])"
@@ -111,11 +113,11 @@
                   <span>{{ option.collector_config_name }}</span>
                   <span style="color: var(--bk-text-caption)">（{{ `#${option.collector_config_id}` }}）</span>
                 </div>
-              </bk-option>
-            </bk-select>
-          </bk-form-item>
-          <bk-form-item
-            ext-cls="en-bk-form"
+              </t-option>
+            </t-select>
+          </t-form-item>
+          <t-form-item :required-mark="false"
+            class="en-bk-form"
             :label="$t('原始日志')"
           >
             <div class="origin-log-config">
@@ -141,21 +143,21 @@
               >
                 <div class="flex-box">
                   <div class="select-title">{{ $t('分词符') }}</div>
-                  <bk-select
-                    v-model="originParticipleState"
-                    ext-cls="origin-select-custom"
+                  <t-select
+                    v-model:value="originParticipleState"
+                    class="origin-select-custom"
                     :clearable="false"
-                    :popover-min-width="160"
+                    :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '160px' } }"
                     @change="handleChangeParticipleState"
                   >
-                    <bk-option
+                    <t-option
                       v-for="option in participleList"
-                      :id="option.id"
+                      :value="option.id"
                       :key="option.id"
-                      :name="option.name"
+                      :label="String(option.name ?? option.id ?? '')"
                     >
-                    </bk-option>
-                  </bk-select>
+                    </t-option>
+                  </t-select>
                 </div>
                 <t-input
                   v-if="originParticipleState === 'custom'"
@@ -171,9 +173,9 @@
                 </t-checkbox>
               </div>
             </div>
-          </bk-form-item>
-          <bk-form-item
-            ext-cls="en-bk-form"
+          </t-form-item>
+          <t-form-item :required-mark="false"
+            class="en-bk-form"
             :label="$t('模式选择')"
           >
             <!-- 模式选择 -->
@@ -235,22 +237,23 @@
                   </div>
                 </template>
                 <!-- 分隔符选择 -->
-                <bk-select
+                <t-select
+                  :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
                   v-if="params.etl_config === 'bk_log_delimiter'"
-                  v-model="params.etl_params.separator"
+                  v-model:value="params.etl_params.separator"
                   style="width: 120px; margin-left: 10px"
                   :clearable="false"
                   :disabled="isExtracting"
                   data-test-id="fieldExtractionBox_div_selectSeparator"
                 >
-                  <bk-option
+                  <t-option
                     v-for="option in globalsData.data_delimiter"
-                    :id="option.id"
+                    :value="option.id"
                     :key="option.id"
-                    :name="option.name"
+                    :label="String(option.name ?? option.id ?? '')"
                   >
-                  </bk-option>
-                </bk-select>
+                  </t-option>
+                </t-select>
 
                 <t-button
                   class="fl debug-btn"
@@ -269,12 +272,12 @@
                 </p>
               </div>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item :required-mark="false"
             v-loading="{ loading: logOriginalLoding, indicator: renderCodeSampleSkeleton }"
-            ext-cls="en-bk-form"
+            class="en-bk-form"
             :label="$t('日志样例')"
-            :property="'log_original'"
+            :name="'log_original'"
             :rules="rules.log_original"
           >
             <div
@@ -284,24 +287,26 @@
             >
               {{ $t('查看上报日志') }}
             </div>
-            <bk-input
-              v-model="logOriginal"
-              style="margin-top: -20px"
-              class="log-textarea"
-              :right-icon="'bk-icon icon-refresh'"
-              :rows="3"
-              :type="'textarea'"
-              clearable
-              @right-icon-click="refreshClick"
-            >
-            </bk-input>
-          </bk-form-item>
-          <bk-form-item
+            <div class="log-textarea">
+              <t-textarea v-model="logOriginal" :autosize="{ minRows: 3, maxRows: 3 }" />
+              <t-button
+                v-if="refresh"
+                :aria-label="$t('刷新')"
+                class="log-textarea-refresh"
+                shape="square"
+                variant="text"
+                @click="refreshClick"
+              >
+                <i class="bk-icon icon-refresh" aria-hidden="true" />
+              </t-button>
+            </div>
+          </t-form-item>
+          <t-form-item :required-mark="false"
             v-if="params.etl_config === 'bk_log_regexp'"
-            ext-cls="en-bk-form"
+            class="en-bk-form"
             :label="$t('正则表达式')"
             :rules="rules.separator_regexp"
-            property="etl_params.separator_regexp"
+            name="etl_params.separator_regexp"
           >
             <!-- 正则表达式输入框 -->
             <div class="field-method-regex">
@@ -309,14 +314,13 @@
                 <pre class="mimic-textarea">
                 {{ params.etl_params.separator_regexp }}
                 </pre>
-                <bk-input
+                <t-textarea
                   v-model="params.etl_params.separator_regexp"
                   class="regex-textarea"
                   :placeholder="defaultRegex"
-                  :type="'textarea'"
                   data-test-id="fieldExtractionBox_input_regular"
                 >
-                </bk-input>
+                </t-textarea>
               </div>
               <p
                 v-if="!isJsonOrOperator && !formatResult"
@@ -325,9 +329,9 @@
                 {{ $t('格式解析失败，可以尝试其他提取方法') }}
               </p>
             </div>
-          </bk-form-item>
-          <bk-form-item
-            ext-cls="en-bk-form"
+          </t-form-item>
+          <t-form-item :required-mark="false"
+            class="en-bk-form"
             :label="$t('字段列表')"
           >
             <!-- <div
@@ -375,15 +379,15 @@
                 </div>
               </div>
             </div>
-          </bk-form-item>
+          </t-form-item>
         </div>
         <div data-test-id="acquisitionConfig_div_advanceMessageBox">
           <div class="step-field-title">{{ $t('高级设置') }}</div>
-          <bk-form-item
-            ext-cls="en-bk-form"
+          <t-form-item :required-mark="false"
+            class="en-bk-form"
             :label="$t('指定日志时间')"
             :rules="rules.log_reporting_time"
-            property="log_reporting_time"
+            name="log_reporting_time"
           >
             <div class="origin-log-config">
               <t-radio-group v-model="formData.log_reporting_time">
@@ -398,94 +402,91 @@
                 </t-radio>
               </t-radio-group>
             </div>
-          </bk-form-item>
+          </t-form-item>
           <div
             v-if="formData.log_reporting_time === false"
             style="display: flex; margin: 10px 0"
             class="origin-log-config flex-box select-container"
           >
-            <bk-form-item
-              ext-cls="en-bk-form"
-              :icon-offset="120"
+            <t-form-item :required-mark="false"
+              class="en-bk-form"
               :label="''"
               :rules="rules.field_name"
-              property="field_name"
+              name="field_name"
             >
               <div class="flex-box">
                 <div class="select-title">{{ $t('字段') }}</div>
-                <bk-select
-                  v-model="formData.field_name"
-                  ext-cls="log-time-select"
-                  :popover-min-width="160"
+                <t-select
+                  v-model:value="formData.field_name"
+                  class="log-time-select"
+                  :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '160px' } }"
                   clearable
-                  searchable
+                  filterable
                   @change="changeFieldName"
                 >
-                  <bk-option
+                  <t-option
                     v-for="option in renderFieldNameList"
-                    :id="option.field_name"
+                    :value="option.field_name"
                     :key="`${option.field_index}${option.field_name}`"
-                    :name="option.field_name"
+                    :label="String(option.field_name ?? option.field_name ?? '')"
                   >
-                  </bk-option>
-                </bk-select>
+                  </t-option>
+                </t-select>
               </div>
-            </bk-form-item>
-            <bk-form-item
-              ext-cls="log-time-field"
-              :icon-offset="120"
+            </t-form-item>
+            <t-form-item
+              class="log-time-field"
               :label="''"
-              :required="true"
+              :required-mark="true"
               :rules="rules.time_format"
-              property="time_format"
+              name="time_format"
             >
               <div class="flex-box">
                 <div class="select-title">{{ $t('时间格式') }}</div>
-                <bk-select
-                  v-model="formData.time_format"
-                  ext-cls="log-time-select"
-                  :popover-min-width="360"
+                <t-select
+                  v-model:value="formData.time_format"
+                  class="log-time-select"
+                  :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '360px' } }"
                   clearable
-                  searchable
+                  filterable
                 >
-                  <bk-option
+                  <t-option
                     v-for="item in formatDateTimeList"
-                    :id="item.id"
+                    :value="item.id"
                     :key="item.id"
-                    :name="`${item.name} (${item.description})`"
+                    :label="`${item.name} (${item.description})`"
                     :disabled="item.disabled"
                   >
-                  </bk-option>
-                </bk-select>
+                  </t-option>
+                </t-select>
               </div>
-            </bk-form-item>
-            <bk-form-item
-              ext-cls="log-time-field"
-              :icon-offset="120"
+            </t-form-item>
+            <t-form-item
+              class="log-time-field"
               :label="''"
-              :required="true"
+              :required-mark="true"
               :rules="rules.time_zone"
-              property="time_zone"
+              name="time_zone"
             >
               <div class="flex-box">
                 <div class="select-title">{{ $t('时区选择') }}</div>
-                <bk-select
-                  v-model="formData.time_zone"
-                  ext-cls="log-time-select"
-                  :popover-min-width="160"
+                <t-select
+                  v-model:value="formData.time_zone"
+                  class="log-time-select"
+                  :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '160px' } }"
                   clearable
-                  searchable
+                  filterable
                 >
-                  <bk-option
+                  <t-option
                     v-for="item in timeZone"
-                    :id="item.id"
+                    :value="item.id"
                     :key="item.id"
-                    :name="item.name"
+                    :label="String(item.name ?? item.id ?? '')"
                   >
-                  </bk-option>
-                </bk-select>
+                  </t-option>
+                </t-select>
               </div>
-            </bk-form-item>
+            </t-form-item>
           </div>
           <p
             v-if="timeCheckContent"
@@ -494,10 +495,9 @@
           >
             {{ timeCheckContent }}
           </p>
-          <bk-form-item
+          <t-form-item :required-mark="false"
             v-if="formData.etl_params.retain_original_text"
-            ext-cls="en-bk-form"
-            :icon-offset="120"
+            class="en-bk-form"
             :label="$t('保留失败日志')"
           >
             <div class="origin-log-config">
@@ -517,11 +517,10 @@
                 </t-radio>
               </t-radio-group>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item :required-mark="false"
             v-if="params.etl_config === 'bk_log_json'"
-            ext-cls="en-bk-form"
-            :icon-offset="120"
+            class="en-bk-form"
             :label="$t('JSON 字段动态新增')"
           >
             <div class="origin-log-config">
@@ -541,32 +540,32 @@
                 </span>
               </div>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item :required-mark="false"
             v-if="showExpandDepthConfig"
-            ext-cls="en-bk-form expand-depth-form-item"
-            :icon-offset="120"
+            class="en-bk-form expand-depth-form-item"
             :label="$t('动态字段解析层级（实验）')"
           >
             <div class="origin-log-config expand-depth-config">
-              <bk-select
-                v-model="expandDepthSelect"
+              <t-select
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                v-model:value="expandDepthSelect"
                 class="expand-depth-select"
                 :clearable="false"
-                @selected="handleExpandDepthSelected"
+                @change="handleExpandDepthSelected"
               >
-                <bk-option
+                <t-option
                   v-for="option in expandDepthOptions"
-                  :id="option.id"
+                  :value="option.id"
                   :key="option.id"
-                  :name="option.name"
+                  :label="String(option.name ?? option.id ?? '')"
                 >
                   <div class="expand-depth-option">
                     <span class="expand-depth-option-name">{{ option.name }}</span>
                     <span class="expand-depth-option-desc">{{ option.desc }}</span>
                   </div>
-                </bk-option>
-              </bk-select>
+                </t-option>
+              </t-select>
               <p class="expand-depth-tips">
                 {{ $t('解析层级越大，可直接检索的字段越多，但也更容易达到 ES 字段数量上限。') }}
               </p>
@@ -589,11 +588,10 @@
                 {{ $t('查看解析示例') }}
               </t-button>
             </div>
-          </bk-form-item>
-          <bk-form-item
-            ext-cls="en-bk-form"
-            :desc="$t('定义元数据并补充至日志中，可通过元数据进行过滤筛选')"
-            :icon-offset="120"
+          </t-form-item>
+          <t-form-item :required-mark="false"
+            class="en-bk-form"
+            :help="$t('定义元数据并补充至日志中，可通过元数据进行过滤筛选')"
             :label="$t('路径元数据')"
           >
             <div class="origin-log-config">
@@ -602,11 +600,11 @@
 
               ></t-switch>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item :required-mark="false"
             v-if="enableMetaData"
             v-loading="{ loading: pathExampleLoading, indicator: renderListRefreshSkeleton }"
-            ext-cls="en-bk-form"
+            class="en-bk-form"
             :label="$t('路径样例')"
           >
             <div class="origin-log-config">
@@ -620,14 +618,14 @@
                 @click="pathRefreshClick"
               ></i>
             </div>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             v-if="enableMetaData"
-            ext-cls="en-bk-form"
+            class="en-bk-form"
             :label="$t('采集路径分割正则')"
             :rules="rules.path_regexp"
-            property="etl_params.path_regexp"
-            required
+            name="etl_params.path_regexp"
+            required-mark
           >
             <div class="origin-log-config">
               <t-input
@@ -657,24 +655,24 @@
                 :key="`${item.field_index}${item.field_name}`"
                 style="margin-bottom: 10px"
               >
-                <bk-input
+                <t-input
                   v-model="item.field_name"
                   style="width: 110px"
                   :placeholder="' '"
                   :title="item.field_name"
                   disabled
-                ></bk-input>
+                ></t-input>
                 <span>: </span>
-                <bk-input
+                <t-input
                   v-model="item.value"
                   style="width: 400px"
                   :placeholder="' '"
                   :title="item.value"
                   disabled
-                ></bk-input>
+                ></t-input>
               </div>
             </div>
-          </bk-form-item>
+          </t-form-item>
         </div>
 
         <div
@@ -682,8 +680,8 @@
           data-test-id="acquisitionConfig_div_visiableMessageBox"
         >
           <div class="step-field-title">{{ $t('可见范围设置') }}</div>
-          <bk-form-item
-            ext-cls="en-bk-form"
+          <t-form-item :required-mark="false"
+            class="en-bk-form"
             :label="$t('可见范围')"
           >
             <div class="origin-log-config">
@@ -697,24 +695,21 @@
                   {{ item.name }}
                 </t-radio>
               </t-radio-group>
-              <bk-select
+              <t-select
                 v-show="scopeValueType"
-                v-model="visibleBkBiz"
+                v-model:value="visibleBkBiz"
                 style="width: 500px; margin-top: 10px"
-                :list="mySpaceList"
-                :virtual-scroll-render="virtualscrollSpaceList"
-                display-key="space_full_code_name"
-                id-key="bk_biz_id"
-                display-tag
-                enable-virtual-scroll
+                :options="nativeSpaceOptions(mySpaceList)"
+                :scroll="{ type: 'virtual' }"
+                :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+                clearable
+                filterable
                 multiple
-                searchable
-              >
-              </bk-select>
+              />
             </div>
-          </bk-form-item>
+          </t-form-item>
         </div>
-      </bk-form>
+      </t-form>
 
       <!-- 高级清洗 -->
       <div v-show="activePanel === 'advance'">
@@ -881,13 +876,17 @@
       </div>
 
       <!-- 查看上报日志 -->
-      <bk-sideslider
-        class="locker-style"
-        :is-show.sync="defaultSettings.isShow"
-        :modal="false"
-        :quick-close="true"
-        :width="596"
-        transfer
+      <t-drawer
+        :size="typeof (596) === 'number' ? (596) + 'px' : (596)"
+        :drawer-class-name="['bklog-compat-drawer', 'locker-style'].filter(Boolean).join(' ')"
+        :close-on-overlay-click="true"
+        :show-overlay="false"
+        :close-on-esc-keydown="true"
+        :close-btn="true"
+        :footer="false"
+        :attach="'body'"
+        :visible="defaultSettings.isShow"
+        @close="() => { defaultSettings.isShow = false; }"
       >
         <template #header>
           <div>
@@ -895,7 +894,7 @@
             <span @click="copyText(JSON.stringify(jsonText))">{{ $t('复制') }}</span>
           </div>
         </template>
-        <template #content>
+        <template #body v-if="defaultSettings.isShow">
           <div class="p20 json-text-style">
             <JsonFormatWrapper
               :data="jsonText"
@@ -903,16 +902,18 @@
             />
           </div>
         </template>
-      </bk-sideslider>
+      </t-drawer>
 
-      <bk-dialog
-        v-model="dialogVisible"
+      <t-dialog
+        attach="body"
+        close-on-esc-keydown
+        v-model:visible="dialogVisible"
+        :z-index="builtinDialogZIndex"
         width="1200"
         :draggable="false"
-        :header-position="'left'"
-        :mask-close="false"
-        :show-footer="false"
-        :title="$t('查看内置字段')"
+        :close-on-overlay-click="false"
+        :footer="false"
+        :header="$t('查看内置字段')"
       >
         <div class="standard-field-table">
           <field-table
@@ -924,17 +925,21 @@
           >
           </field-table>
         </div>
-      </bk-dialog>
+      </t-dialog>
 
       <!-- 选择模版 -->
-      <bk-dialog
-        v-model="templateDialogVisible"
-        width="480"
-        :confirm-fn="handleTemplConfirm"
+      <t-dialog
         :draggable="false"
-        :header-position="'left'"
-        :mask-close="false"
-        :title="isSaveTempDialog ? $t('保存模板') : $t('选择模版')"
+        :close-on-overlay-click="false"
+        :close-on-esc-keydown="true"
+        :width="'480'"
+        :footer="true"
+        :attach="'body'"
+        :visible="templateDialogVisible"
+        :header="isSaveTempDialog ? $t('保存模板') : $t('选择模版')"
+        @close="() => { templateDialogVisible = false; }"
+        :confirm-loading="isDialogConfirming(handleTemplConfirm)"
+        @confirm="() => runDialogConfirmation(handleTemplConfirm)"
       >
         <div class="template-content">
           <div v-if="isSaveTempDialog">
@@ -945,14 +950,17 @@
             ></t-input>
           </div>
           <div v-else>
-            <bk-input
+            <t-input
               v-model="templateKeyWord"
               style="margin-top: 8px"
-              :right-icon="'bk-icon icon-search'"
               data-test-id="fieldExtractionBox_select_selectTemplate"
               clearable
-              @right-icon-click="handlerSearchTemplate"
-            ></bk-input>
+              placeholder=""
+            >
+              <template #suffix>
+                <i class="bk-icon icon-search" @click="handlerSearchTemplate()"></i>
+              </template>
+            </t-input>
             <div class="template-list-wrap">
               <div
                 v-for="option in currentTemplateList"
@@ -966,17 +974,17 @@
             </div>
           </div>
         </div>
-      </bk-dialog>
-      <bk-dialog
-        v-model="expandDepthExampleVisible"
-        ext-cls="expand-depth-example-dialog"
-        header-position="left"
-        :mask-close="true"
-        :show-footer="false"
-        :title="$t('解析示例')"
+      </t-dialog>
+      <t-dialog
+        attach="body"
+        close-on-esc-keydown
+        v-model:visible="expandDepthExampleVisible"
+        :z-index="exampleDialogZIndex"
+        dialog-class-name="expand-depth-example-dialog"
+        close-on-overlay-click
+        :footer="false"
+        :header="$t('解析示例')"
         width="640"
-        @cancel="expandDepthExampleVisible = false"
-        @value-change="val => (expandDepthExampleVisible = val)"
       >
         <div class="expand-depth-example-content">
           <div class="example-block">
@@ -989,13 +997,18 @@
             <p class="example-note">{{ expandDepthExampleNote }}</p>
           </div>
         </div>
-      </bk-dialog>
+      </t-dialog>
     </div>
   </section>
 </template>
 <script>
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+
+  import { allocateOverlayZIndex } from '@/shared/global/overlay';
+  import { assertValidForm } from '@/shared/ui/form/validate';
   import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
   import { renderCodeSampleSkeleton, renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { mapState as mapPiniaState } from 'pinia';
 
 
@@ -1026,6 +1039,7 @@ import { ServicesInstance } from '@/platform/services';
     UNLIMITED_EXPAND_DEPTH,
   } from './ext-json-expand-depth';
   import fieldTable from './field-table';
+  import { shouldValidateSpecifiedLogTime } from '../shared/specified-log-time';
 
   export default {
     setup() {
@@ -1039,7 +1053,7 @@ import { ServicesInstance } from '@/platform/services';
       return {
         spaceMultiple: spaces.spaceMultiple,
         isUseMark: spaces.isUseMark,
-        virtualscrollSpaceList: spaces.virtualscrollSpaceList,
+        nativeSpaceOptions: spaces.nativeSpaceOptions,
         handleSelectSpaceChange: spaces.handleSelectSpaceChange,
         showFullscreenLoading,
       };
@@ -1162,6 +1176,7 @@ import { ServicesInstance } from '@/platform/services';
           ],
         },
         isExtracting: false,
+        builtinDialogZIndex: undefined,
         dialogVisible: false,
         rowTemplate: {
           alias_name: '',
@@ -1275,6 +1290,7 @@ import { ServicesInstance } from '@/platform/services';
         expandDepthInited: false,
         /** 本次保存是否在调整解析层级（用于成功/失败文案） */
         isChangingExpandDepth: false,
+        exampleDialogZIndex: undefined,
         expandDepthExampleVisible: false,
         expandDepthExampleInput: `{
   "__ext_json": {
@@ -1481,6 +1497,18 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       },
     },
     watch: {
+      expandDepthExampleVisible: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.exampleDialogZIndex = allocateOverlayZIndex('DIALOG');
+        },
+      },
+      dialogVisible: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.builtinDialogZIndex = allocateOverlayZIndex('DIALOG');
+        },
+      },
       'formData.fields'() {
         this.renderKey = this.renderKey + 1;
       },
@@ -1584,6 +1612,8 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       this.getDataLog('init');
     },
     methods: {
+    runDialogConfirmation,
+    isDialogConfirming,
       renderDrawerInlineFormSkeleton,
       renderCodeSampleSkeleton,
       renderListRefreshSkeleton,
@@ -2009,7 +2039,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         }
         if (isConfigChange) {
           const h = this.$createElement;
-          this.$bkInfo({
+          showConfirmation({
             type: 'warning',
             title: this.$t('是否按原配置提交?'),
             subHeader: h(
@@ -2061,10 +2091,19 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       },
       // 完成按钮
       finish(isCollect = false, callback) {
-        this.$refs.validateForm.validate().then(async res => {
+        assertValidForm(this.$refs.validateForm).then(async res => {
           if (res) {
-            // 当选择的是指定字段为日志时间时，对时间格式做校验
-            if (!this.formData.log_reporting_time) {
+            // 指定日志时间只在首次填写采集配置时校验；编辑已有采集项点下一步时跳过
+            const editingExistingCollection =
+              !this.isTempField &&
+              !this.isSetEdit &&
+              (this.isCleanField || ['edit', 'field', 'storage', 'masking'].includes(this.operateType));
+            if (
+              shouldValidateSpecifiedLogTime({
+                specifiesLogTime: !this.formData.log_reporting_time,
+                editingExistingCollection,
+              })
+            ) {
               const isValid = await this.requestCheckTime();
               if (!isValid) return;
             }
@@ -2150,7 +2189,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       advanceHandler() {
         const h = this.$createElement;
         // const h = this.$createElement;
-        this.$bkInfo({
+        showConfirmation({
           type: 'warning',
           title: this.$t('跳转到计算平台'),
           subHeader: h(
@@ -2784,7 +2823,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         }
         const h = this.$createElement;
         return new Promise(resolve => {
-          this.$bkInfo({
+          showConfirmation({
             type: 'warning',
             title: this.$t('确认调整动态字段解析层级？'),
             okText: this.$t('确认调整'),
@@ -3328,9 +3367,17 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
     }
 
     .log-textarea {
-      .right-icon {
-        /* stylelint-disable-next-line declaration-no-important */
-        right: 20px !important;
+      position: relative;
+      margin-top: -20px;
+
+      .t-textarea__inner {
+        padding-right: 40px;
+      }
+
+      .log-textarea-refresh {
+        position: absolute;
+        top: 4px;
+        right: 4px;
       }
     }
 

@@ -44,27 +44,36 @@ class SessionSpanBuilder(SpanBuilder):
     def _prepare_flatten_data(
         cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()
     ) -> dict[str, Any]:
-        flat: dict[str, Any] = flatten_dict_data(span)
-        related: list[dict[str, Any]] = [flat.copy(), *(flatten_dict_data(item) for item in related_spans)]
-        sessions: list[dict[str, Any]] = [
-            item for item in related if item.get("attributes.span_type") == RumSpanType.SESSION.value
-        ]
-        latest: dict[str, Any] = max(sessions, key=lambda item: get_safe_number(item.get("end_time")))
-        flat.update(latest)
-        flat["start_time"], flat["end_time"] = session_time_range(sessions)
-        views: list[dict[str, Any]] = [
-            item
-            for item in related
-            if item.get("attributes.span_type") == RumSpanType.VIEW.value
-            and get_safe_number(item.get("start_time"), None) is not None
-        ]
-        if views:
-            ordered_views: list[dict[str, Any]] = sorted(views, key=cls._view_start_time)
-            flat["enter_url_template"] = ordered_views[0].get("attributes.view.url_template")
-            flat["exit_url_template"] = ordered_views[-1].get("attributes.view.url_template")
-        return flat
+        flat = flatten_dict_data(span)
+        related = [flat.copy(), *(flatten_dict_data(item) for item in related_spans)]
+        related = [item for item in related if item.get("attributes.span_type") in cls.RELATED_SPAN_TYPES]
+        sessions = [item for item in related if item.get("attributes.span_type") == RumSpanType.SESSION.value]
+        views = [item for item in related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
+        flat.update(max(sessions, key=lambda item: get_safe_number(item.get("end_time"))))
 
-    @staticmethod
-    def _view_start_time(view: dict[str, Any]) -> int | float:
-        started_at: int | float | None = get_safe_number(view.get("attributes.view.started_at"), None)
-        return started_at * 1000 if started_at is not None else get_safe_number(view.get("start_time"))
+        user_key = "attributes.user.id"
+        if not flat.get(user_key):
+            latest_user_span = max(
+                (item for item in related if item.get(user_key)),
+                key=lambda item: get_safe_number(item.get("end_time")),
+                default={},
+            )
+            flat[user_key] = latest_user_span.get(user_key)
+
+        flat["start_time"], flat["end_time"] = session_time_range(sessions)
+
+        seen_view_ids: set[str] = set()
+        ordered_views = sorted(
+            (view for view in views if get_safe_number(view.get("start_time"), None) is not None),
+            key=lambda view: get_safe_number(view["start_time"]),
+        )
+        if ordered_views:
+            flat["enter_url_template"] = ordered_views[0].get("attributes.view.url_template")
+        for view in ordered_views:
+            view_id = view.get("attributes.view.id")
+            if isinstance(view_id, str) and view_id:
+                if view_id in seen_view_ids:
+                    continue
+                seen_view_ids.add(view_id)
+            flat["exit_url_template"] = view.get("attributes.view.url_template")
+        return flat

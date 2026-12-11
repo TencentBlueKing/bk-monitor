@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { tableCell, tablePagination, tableSortValue, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import { Table as TTable, Button as TButton } from 'tdesign-vue-next';
 
 import { computed, defineComponent, ref, watch } from 'vue';
 
@@ -157,7 +158,7 @@ export default defineComponent({
 
     // openid 插槽
     const openidSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -169,7 +170,7 @@ export default defineComponent({
 
     // 文件名称插槽
     const fileNameSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -181,7 +182,7 @@ export default defineComponent({
 
     // 文件路径插槽
     const filePathSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -204,7 +205,7 @@ export default defineComponent({
 
     // 文件MD5插槽
     const md5Slot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -244,7 +245,7 @@ export default defineComponent({
 
     // 设备ID插槽
     const xidSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -256,7 +257,7 @@ export default defineComponent({
 
     // 扩展信息插槽
     const extendInfoSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -268,7 +269,7 @@ export default defineComponent({
 
     // 手机厂商插槽
     const manufacturerSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -280,7 +281,7 @@ export default defineComponent({
 
     // 型号插槽
     const modelSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -292,7 +293,7 @@ export default defineComponent({
 
     // 系统版本插槽
     const osVersionSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -304,7 +305,7 @@ export default defineComponent({
 
     // SDK版本插槽
     const osSdkSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -316,7 +317,7 @@ export default defineComponent({
 
     // 系统类型插槽
     const osTypeSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: UserReportItem }) => (
         <div
           class='overflow-hidden-text'
           v-log-overflow-tips
@@ -362,15 +363,16 @@ export default defineComponent({
       });
     };
 
-    const handleSelectionChange = (selection: UserReportItem[]) => {
-      const fileNames = selection.filter(isRowSelectable).map(item => item.file_name);
+    const handleSelectionChange = (keys: (string | number)[]) => {
+      const selected = new Set(keys);
+      const fileNames = props.data.filter(item => selected.has(item.file_name) && isRowSelectable(item)).map(item => item.file_name);
 
       // 传递给父组件
       emit('selection-change', fileNames);
     };
 
     // 行是否可选择（与上传按钮的判断逻辑一致）
-    const isRowSelectable = (row: UserReportItem) => {
+    const isRowSelectable = (row: Pick<UserReportItem, 'file_name' | 'status'>) => {
       return !!row.file_name && (row.status === FileUploadStatus.FAILED || row.status === FileUploadStatus.PENDING);
     };
 
@@ -460,17 +462,11 @@ export default defineComponent({
 
     return () => (
       <ManagementListLoading class='report-table' loading={props.loading}>
-        <bk-table
+        <TTable
           data={props.data}
           row-key='file_name'
           selected-row-keys={props.selectedFileNames}
-          pagination={pagination.value}
-          outer-border={false}
           ref={reportTableRef}
-          onPage-change={handlePageChange}
-          onPage-limit-change={handlePageLimitChange}
-          onSort-change={handleSortChange}
-          onSelection-change={handleSelectionChange}
           v-slots={{
             empty: () => (
               <div class='bklog-table-empty-region'>
@@ -478,183 +474,39 @@ export default defineComponent({
               </div>
             ),
           }}
-        >
-          <bk-table-column
-            type='selection'
-            class-name='filter-column'
-            width='60'
-            selectable={isRowSelectable}
-          />
-          <bk-table-column
-            nativeCellSlot={true}
-            key='openid'
-            class-name='filter-column'
-            min-width='140'
-            label='openid'
-            prop='openid'
-            v-slots={openidSlot}
-          />
-          {checkFields('file_name') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='file_name'
-              class-name='filter-column'
-              min-width='120'
-              label={t('文件名称')}
-              prop='file_name'
-              v-slots={fileNameSlot}
-            />
-          )}
-          {checkFields('file_path') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='file_path'
-              class-name='filter-column'
-              min-width='200'
-              label={t('文件路径')}
-              prop='file_path'
-              v-slots={filePathSlot}
-            />
-          )}
-          {checkFields('file_size') && (
-            <bk-table-column
-              key='file_size'
-              class-name='filter-column'
-              width='120'
-              label={t('文件大小')}
-              prop='file_size'
-              sortable='custom'
-              v-slots={fileSizeSlot}
-            />
-          )}
-          {checkFields('md5') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='md5'
-              class-name='filter-column'
-              min-width='200'
-              label={t('文件MD5')}
-              prop='md5'
-              v-slots={md5Slot}
-            />
-          )}
-          {checkFields('status') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='status'
-              class-name='filter-column'
-              width='100'
-              label={t('上传状态')}
-              prop='status'
-              v-slots={statusSlot}
-            />
-          )}
-          {checkFields('report_time') && (
-            <bk-table-column
-              key='report_time'
-              class-name='filter-column'
-              width='190'
-              label={t('文件上传时间')}
-              prop='report_time'
-            />
-          )}
-          {checkFields('xid') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='xid'
-              class-name='filter-column'
-              min-width='120'
-              label={t('设备ID')}
-              prop='xid'
-              v-slots={xidSlot}
-            />
-          )}
-          {checkFields('extend_info') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='extend_info'
-              class-name='filter-column'
-              min-width='120'
-              label={t('扩展信息')}
-              prop='extend_info'
-              v-slots={extendInfoSlot}
-            />
-          )}
-          {checkFields('manufacturer') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='manufacturer'
-              class-name='filter-column'
-              width='100'
-              label={t('手机厂商')}
-              prop='manufacturer'
-              v-slots={manufacturerSlot}
-            />
-          )}
-          {checkFields('model') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='model'
-              class-name='filter-column'
-              width='100'
-              label={t('型号')}
-              prop='model'
-              v-slots={modelSlot}
-            />
-          )}
-          {checkFields('os_version') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='os_version'
-              class-name='filter-column'
-              width='100'
-              label={t('系统版本')}
-              prop='os_version'
-              v-slots={osVersionSlot}
-            />
-          )}
-          {checkFields('os_sdk') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='os_sdk'
-              class-name='filter-column'
-              width='100'
-              label={t('SDK版本')}
-              prop='os_sdk'
-              v-slots={osSdkSlot}
-            />
-          )}
-          {checkFields('os_type') && (
-            <bk-table-column
-              nativeCellSlot={true}
-              key='os_type'
-              class-name='filter-column'
-              width='100'
-              label={t('系统类型')}
-              prop='os_type'
-              v-slots={osTypeSlot}
-            />
-          )}
-          <bk-table-column
-            nativeCellSlot={true}
-            label={t('操作')}
-            width='150'
-            fixed='right'
-            v-slots={operateSlot}
-          />
-          <bk-table-column
-            key='setting'
-            width='44'
-            fixed='right'
-            render-header={() => (
+          class={['bklog-legacy-table', { 'is-borderless': (false) === false }]}
+          hover={true}
+          pagination={tablePagination(pagination.value)}
+          disableDataPage={true}
+          columns={[
+            { colKey: 'row-select', type: 'multiple', width: 60, disabled: ({ row }) => !isRowSelectable({ file_name: row.file_name, status: row.status }) },
+            { colKey: 'openid', title: 'openid', minWidth: '140', className: 'filter-column', cell: tableCell(openidSlot) },
+            ...(checkFields('file_name') ? [{ colKey: 'file_name', title: t('文件名称'), minWidth: '120', className: 'filter-column', cell: tableCell(fileNameSlot) }] : []),
+            ...(checkFields('file_path') ? [{ colKey: 'file_path', title: t('文件路径'), minWidth: '200', className: 'filter-column', cell: tableCell(filePathSlot) }] : []),
+            ...(checkFields('file_size') ? [{ colKey: 'file_size', title: t('文件大小'), width: '120', sorter: true, className: 'filter-column', cell: tableCell(fileSizeSlot) }] : []),
+            ...(checkFields('md5') ? [{ colKey: 'md5', title: t('文件MD5'), minWidth: '200', className: 'filter-column', cell: tableCell(md5Slot) }] : []),
+            ...(checkFields('status') ? [{ colKey: 'status', title: t('上传状态'), width: '100', className: 'filter-column', cell: tableCell(statusSlot) }] : []),
+            ...(checkFields('report_time') ? [{ colKey: 'report_time', title: t('文件上传时间'), width: '190', className: 'filter-column' }] : []),
+            ...(checkFields('xid') ? [{ colKey: 'xid', title: t('设备ID'), minWidth: '120', className: 'filter-column', cell: tableCell(xidSlot) }] : []),
+            ...(checkFields('extend_info') ? [{ colKey: 'extend_info', title: t('扩展信息'), minWidth: '120', className: 'filter-column', cell: tableCell(extendInfoSlot) }] : []),
+            ...(checkFields('manufacturer') ? [{ colKey: 'manufacturer', title: t('手机厂商'), width: '100', className: 'filter-column', cell: tableCell(manufacturerSlot) }] : []),
+            ...(checkFields('model') ? [{ colKey: 'model', title: t('型号'), width: '100', className: 'filter-column', cell: tableCell(modelSlot) }] : []),
+            ...(checkFields('os_version') ? [{ colKey: 'os_version', title: t('系统版本'), width: '100', className: 'filter-column', cell: tableCell(osVersionSlot) }] : []),
+            ...(checkFields('os_sdk') ? [{ colKey: 'os_sdk', title: t('SDK版本'), width: '100', className: 'filter-column', cell: tableCell(osSdkSlot) }] : []),
+            ...(checkFields('os_type') ? [{ colKey: 'os_type', title: t('系统类型'), width: '100', className: 'filter-column', cell: tableCell(osTypeSlot) }] : []),
+            { colKey: 'column-16', title: t('操作'), width: '150', fixed: 'right', cell: tableCell(operateSlot) },
+            { colKey: 'column-17', title: tableTitle(() => (
               <TableColumnSetting
                 fields={columnSetting.value.fields}
                 selected={columnSetting.value.selectedFields}
                 onChange={handleSettingChange}
               />
-            )}
-          />
-        </bk-table>
+            ), ''), width: '44', fixed: 'right' },
+          ]}
+          onPageChange={next => updateTablePage(pagination.value, next, handlePageChange, handlePageLimitChange)}
+          onSortChange={sort => (handleSortChange)(tableSortValue(sort))}
+          onSelectChange={handleSelectionChange}
+        />
       </ManagementListLoading>
     );
   },

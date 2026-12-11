@@ -17,6 +17,8 @@ metadata 按 BKBase 回读的聚类 Sink 与 Databus 汇总链路状态：`ready
 
 传入 `source_data_id` 返回当前消费者 `transfer` 或 `v4`。启用 `inspect_rules` 后，独占源表的 Transfer 返回当前清洗配置及 `source_revision`，供 BKLog 同步重存后切换到 V4。V4 返回链路就绪状态；`prepared=true` 表示 Clean 已生效且源 Databus、原文 ES Binding 均已就绪。
 
+传入 `source_data_id` 且未开启 `inspect_rules` 时，V4 返回 `databus_placement`。`unassigned` 表示未指定且未分配，`clustering` 表示已在聚类集群，`ordinary` 表示已在普通集群。判断时优先取 `preferCluster`，其次取实际分配 `Cluster`。
+
 ### 请求参数示例
 
 ```json

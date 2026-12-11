@@ -29,12 +29,13 @@ const nativeDialog = {
     return { destroy() {} };
   },
 };
-new Function('exports', 'cloneDeep', 'ServicesInstance', 'TDesignDialog', 'TDesignMessage', outputText)(
+new Function('exports', 'cloneDeep', 'ServicesInstance', 'TDesignDialog', 'TDesignMessage', 'allocateOverlayZIndex', outputText)(
   api,
   structuredClone,
   { retrieve: services },
   nativeDialog,
   () => {},
+  () => 2000,
 );
 const task = {
   log_index_set_id: 900102,

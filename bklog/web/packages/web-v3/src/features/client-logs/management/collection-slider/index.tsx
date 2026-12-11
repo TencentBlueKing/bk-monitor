@@ -25,6 +25,7 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import {
   DateRangePicker as TDateRangePicker,
@@ -40,7 +41,6 @@ import { defineComponent, ref, watch } from 'vue';
 
 
 
-import { bkInfoBox as InfoBox } from '@/platform/compat/tdesign/info-box';
 import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 
 import { t } from '@/shared/composables/use-locale';
@@ -201,7 +201,7 @@ export default defineComponent({
         emit('cancel-slider');
         return;
       }
-      InfoBox({
+      showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
         okText: t('离开'),
@@ -255,49 +255,49 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-sideslider
+      <t-drawer
         v-slots={{
-          content: () => (
+          body: () => (props.showSlider) ? (
             <>
               {/* 新建、克隆 */}
               {props.operateType !== 'view' && (
                 <div class='new-collection-container'>
-                  <bk-form
+                  <t-form required-mark-position='right'
                     label-width={158}
                     ref={formRef}
                     {...{
                       ...{
-                        model: formData.value,
+                        data: formData.value,
                         rules: formRules,
                       },
                     }}
                   >
-                    <bk-form-item
+                    <t-form-item
                       label={t('任务名称')}
-                      required
-                      property='task_name'
+                      required-mark
+                      name='task_name'
                     >
-                      <bk-input
+                      <t-input
                         value={formData.value.task_name}
                         onChange={(value: string) => (formData.value.task_name = value)}
+                        placeholder=''
                       />
-                    </bk-form-item>
-                    <bk-form-item
+                    </t-form-item>
+                    <t-form-item
                       label='openid'
-                      required
-                      property='openid'
+                      required-mark
+                      name='openid'
                     >
-                      <bk-input
-                        type='textarea'
+                      <t-textarea
                         value={formData.value.openid}
                         onChange={(value: string) => (formData.value.openid = value)}
                         placeholder={t('多个 openid 用「换行」分隔')}
                       />
-                    </bk-form-item>
-                    <bk-form-item
+                    </t-form-item>
+                    <t-form-item
                       label={t('任务阶段')}
-                      required
-                      property='scene'
+                      required-mark
+                      name='scene'
                     >
                       <TRadioGroup
                         value={formData.value.scene}
@@ -307,11 +307,11 @@ export default defineComponent({
                           <TRadio value={option.value}>{option.label}</TRadio>
                         ))}
                       </TRadioGroup>
-                    </bk-form-item>
-                    <bk-form-item
+                    </t-form-item>
+                    <t-form-item
                       label={t('客户端类型')}
-                      required
-                      property='platform'
+                      required-mark
+                      name='platform'
                     >
                       <TRadioGroup
                         value={formData.value.platform}
@@ -322,11 +322,11 @@ export default defineComponent({
                           <TRadio value={option.value}>{option.label}</TRadio>
                         ))}
                       </TRadioGroup>
-                    </bk-form-item>
-                    <bk-form-item
+                    </t-form-item>
+                    <t-form-item
                       label={t('触发频率')}
-                      required
-                      property='frequency'
+                      required-mark
+                      name='frequency'
                     >
                       <TRadioGroup
                         value={formData.value.frequency}
@@ -336,57 +336,58 @@ export default defineComponent({
                           <TRadio value={option.value}>{option.label}</TRadio>
                         ))}
                       </TRadioGroup>
-                    </bk-form-item>
+                    </t-form-item>
                     {formData.value.frequency === 'sustain' && (
-                      <bk-form-item
+                      <t-form-item
                         label={t('持续触发时长')}
-                        required
-                        desc={t('持续触发时长')}
-                        property='trigger_duration'
+                        required-mark
+                        help={t('持续触发时长')}
+                        name='trigger_duration'
                       >
-                        <bk-select
+                        <t-select
+                          clearable
+                          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                           value={formData.value.trigger_duration}
                           onChange={(value: number) => (formData.value.trigger_duration = value)}
                           style='width: 200px;'
                         >
                           {SUSTAIN_TIME_OPTIONS.map(option => (
-                            <bk-option
-                              id={option.value}
+                            <t-option
+                              value={option.value}
                               key={option.value}
-                              name={option.label}
+                              label={String(option.label ?? option.value ?? '')}
                             />
                           ))}
-                        </bk-select>
-                      </bk-form-item>
+                        </t-select>
+                      </t-form-item>
                     )}
-                    <bk-form-item
+                    <t-form-item
                       label={t('日志路径')}
-                      required
-                      property='log_path'
-                      desc={t('日志路径')}
+                      required-mark
+                      name='log_path'
+                      help={t('日志路径')}
                     >
-                      <bk-input
-                        type='textarea'
+                      <t-textarea
                         value={formData.value.log_path}
                         onChange={(value: string) => (formData.value.log_path = value)}
                       />
-                    </bk-form-item>
-                    <bk-form-item
+                    </t-form-item>
+                    <t-form-item
                       label={t('最大文件个数')}
-                      required
-                      property='max_file_num'
+                      required-mark
+                      name='max_file_num'
                     >
-                      <bk-input
+                      <t-input
                         type='number'
-                        min={0}
                         value={formData.value.max_file_num}
                         onChange={(value: number) => (formData.value.max_file_num = value)}
+                        placeholder=''
                       />
-                    </bk-form-item>
-                    <bk-form-item
+                    </t-form-item>
+                    <t-form-item
                       label={t('文件修改时间范围')}
-                      required
-                      property='fileModifyTimeRange'
+                      required-mark
+                      name='fileModifyTimeRange'
                     >
                       <TDateRangePicker
                         value={formData.value.fileModifyTimeRange}
@@ -398,16 +399,15 @@ export default defineComponent({
                         style={{ width: '100%' }}
                         onChange={(value: DateRangeValue) => (formData.value.fileModifyTimeRange = value)}
                       />
-                    </bk-form-item>
-                    <bk-form-item label={t('备注')}>
-                      <bk-input
-                        type='textarea'
+                    </t-form-item>
+                    <t-form-item required-mark={false} label={t('备注')}>
+                      <t-textarea
                         value={formData.value.comment}
                         onChange={(value: string) => (formData.value.comment = value)}
                       />
-                    </bk-form-item>
+                    </t-form-item>
                     {props.operateType !== 'view' && (
-                      <bk-form-item class='button-group'>
+                      <t-form-item required-mark={false} class='button-group'>
                         <TButton
                           theme='primary'
                           {...({ title: '提交' } satisfies import('vue').HTMLAttributes)}
@@ -423,9 +423,9 @@ export default defineComponent({
                         >
                           {t('取消')}
                         </TButton>
-                      </bk-form-item>
+                      </t-form-item>
                     )}
-                  </bk-form>
+                  </t-form>
                 </div>
               )}
               {/* 查看 */}
@@ -490,15 +490,19 @@ export default defineComponent({
                 </div>
               )}
             </>
-          ),
+          ) : null,
         }}
-        width={678}
-        quick-close
-        is-show={props.showSlider}
-        title={getTitleByOperateType()}
-        transfer
-        onAnimation-end={handleCancel}
-      ></bk-sideslider>
+        size={typeof (678) === 'number' ? (678) + 'px' : (678)}
+        drawerClassName={'bklog-compat-drawer'}
+        closeOnOverlayClick={true}
+        closeOnEscKeydown={true}
+        closeBtn={true}
+        footer={false}
+        attach={'body'}
+        visible={props.showSlider}
+        header={getTitleByOperateType()}
+        onClose={() => { (handleCancel)(); }}
+      ></t-drawer>
     );
   },
 });

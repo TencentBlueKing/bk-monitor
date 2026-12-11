@@ -621,12 +621,12 @@ export default defineComponent({
             class='operator-box'
             v-log-tooltip={{ ...chooseClusterTips.value, disabled: !!props.bcsClusterId }}
           >
-            <bk-select
+            <t-select
               class='operate-select'
               clearable={false}
               disabled={props.isNode || !props.bcsClusterId || props.nameSpaceRequest}
               placeholder=' '
-              popoverWidth={100}
+              popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { width: '100px' } }}
               value={config.noQuestParams.namespacesExclude}
               onChange={(val: string|undefined) => {
                 config.noQuestParams.namespacesExclude = val;
@@ -639,34 +639,35 @@ export default defineComponent({
               }}
             >
               {operatorSelectList.value.map(oItem => (
-                <bk-option
-                  id={oItem.id}
+                <t-option
+                  value={oItem.id}
                   key={oItem.id}
-                  name={oItem.name}
+                  label={String(oItem.name ?? oItem.id ?? '')}
                 />
               ))}
-            </bk-select>
-            <bk-select
+            </t-select>
+            <t-select
+              clearable
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               class='space-select'
               disabled={props.isNode || !props.bcsClusterId || props.nameSpaceRequest}
               value={config.namespaces}
-              displayTag
               multiple
-              searchable
+              filterable
               loading={props.nameSpaceRequest}
-              onSelected={(option: string[]|undefined) => {
+              onChange={(option: string[]|undefined) => {
                 config.namespaces = option;
                 handleNameSpaceSelect(option);
               }}
             >
               {showNameSpacesSelectList().map(oItem => (
-                <bk-option
-                  id={oItem.id}
+                <t-option
+                  value={oItem.id}
                   key={oItem.id}
-                  name={oItem.name}
+                  label={String(oItem.name ?? oItem.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
           </div>
         </div>
       );
@@ -720,11 +721,11 @@ export default defineComponent({
             />
           </div>
           <div class='operator-box'>
-            <bk-select
+            <t-select
               class='operate-select'
               clearable={false}
               placeholder=' '
-              popoverWidth={100}
+              popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { width: '100px' } }}
               value={config.noQuestParams.containerExclude}
               onChange={(val: string|undefined) => {
                 config.noQuestParams.containerExclude = val;
@@ -732,13 +733,13 @@ export default defineComponent({
               }}
             >
               {operatorSelectList.value.map(oItem => (
-                <bk-option
-                  id={oItem.id}
+                <t-option
+                  value={oItem.id}
                   key={oItem.id}
-                  name={oItem.name}
+                  label={String(oItem.name ?? oItem.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
             <bk-tag-input
               extCls='container-input'
               value={config.containerNameList || []}

@@ -42,6 +42,8 @@ import { getUrlParam } from './utils';
 
 import type { ISpaceItem } from '../typings';
 
+import 'monitor-static/styles/space-entry-state.scss';
+
 type DirectoryUpdate = (spaces: ISpaceItem[]) => void;
 type SpaceAccess = 'allowed' | 'denied' | 'error' | 'not_found';
 
@@ -139,7 +141,10 @@ export function isAidevPermissionPending(data: Record<string, any>) {
   const uid = getUrlParam('space_uid');
   const id = targetBizId(getUrlParam('bizId'));
   if ((!uid && id == null) || isPublicEntry(location.hash)) return false;
-  if (data.SPACE_LIST_STATE === 'deferred') return data.SPACE_ACCESS === 'denied';
+  if (data.SPACE_LIST_STATE === 'deferred') {
+    // 独立 APM 保留等待空间创建的行为，主应用对缺失空间给出明确提示。
+    return data.SPACE_ACCESS === 'denied' || (window.source_app === 'apm' && data.SPACE_ACCESS === 'not_found');
+  }
   return !data.SPACE_LIST.some(item => (uid ? item.space_uid === uid : +item.bk_biz_id === id));
 }
 
@@ -243,12 +248,23 @@ function loadSpaceDirectory(): Promise<ISpaceItem[]> {
 }
 
 function showEntryProblem(message: string) {
-  const root = document.getElementById('app');
+  const screen = document.createElement('div');
+  screen.className = 'space-entry-problem';
+  const card = document.createElement('div');
+  card.className = 'space-entry-problem__card';
+  const icon = document.createElement('span');
+  icon.className = 'space-entry-problem__icon icon-monitor icon-hint';
+  icon.setAttribute('aria-hidden', 'true');
   const label = document.createElement('p');
+  label.className = 'space-entry-problem__title';
   label.setAttribute('role', 'alert');
   label.textContent = String(window.i18n.t(message));
   const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'space-entry-problem__retry';
   retry.textContent = String(window.i18n.t('刷新页面'));
   retry.onclick = () => location.reload();
-  root.replaceChildren(label, retry);
+  card.append(icon, label, retry);
+  screen.append(card);
+  document.getElementById('app').replaceChildren(screen);
 }

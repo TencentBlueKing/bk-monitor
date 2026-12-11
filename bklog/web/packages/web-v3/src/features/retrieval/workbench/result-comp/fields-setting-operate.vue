@@ -36,19 +36,22 @@
       <span class="panel-name" :title="configItem.name">{{ configItem.name }}</span>
       <div v-show="isShowEditIcon || isClickDelete" class="panel-operate" @click="(e) => e.stopPropagation()">
         <i class="bk-icon edit-icon icon-edit-line" @click="emitOperate('edit')"></i>
-        <bk-popover
-          ref="deletePopoverRef"
-          ext-cls="config-tab-item"
-          :on-hide="popoverHidden"
-          :tippy-options="tippyOptions"
+        <TPopup
+          :visible="isClickDelete"
+          attach="body"
+          placement="bottom"
+          trigger="click"
+          show-arrow
+          :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+          @visible-change="handleDeleteVisibleChange"
         >
-          <i class="bk-icon edit-icon icon-delete" @click="handleClickDeleteConfigIcon"></i>
+          <i class="bk-icon edit-icon icon-delete"></i>
           <template #content>
             <div>
               <div class="popover-slot">
                 <span>{{ $t('确定要删除当前字段配置') }}?</span>
                 <div class="popover-btn">
-                  <t-button :variant="true ? 'text' : 'base'" @click="emitOperate('delete')">{{ $t('确定') }}</t-button>
+                  <t-button :variant="true ? 'text' : 'base'" @click="confirmDelete">{{ $t('确定') }}</t-button>
                   <t-button :variant="true ? 'text' : 'base'" theme="danger" @click="handleCancelDelete">{{
                     $t('取消')
                   }}</t-button>
@@ -56,7 +59,7 @@
               </div>
             </div>
           </template>
-        </bk-popover>
+        </TPopup>
       </div>
     </div>
     <div v-show="configItem.isShowEdit" class="config-tab-item" @click="(e) => e.stopPropagation()">
@@ -75,9 +78,11 @@
 </template>
 
 <script>
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { toWorkerMessage } from '@/shared/lib/worker-message';
 export default {
   emits: ['operateChange', 'setPopperInstance'],
+  components: { TPopup },
 
   props: {
     configItem: {
@@ -91,11 +96,6 @@ export default {
       isClickDelete: false, // 是否点击删除配置
       nameStr: '', // 编辑
       isInputError: false, // 名称是否非法
-      tippyOptions: {
-        placement: 'bottom',
-        trigger: 'click',
-        theme: 'light',
-      },
     };
   },
   computed: {
@@ -123,18 +123,16 @@ export default {
       submitData.editStr = this.nameStr;
       this.$emit('operateChange', type, submitData);
     },
-    popoverHidden() {
-      this.$emit('setPopperInstance', true);
-      setTimeout(() => {
-        this.isClickDelete = false;
-      }, 300);
+    handleDeleteVisibleChange(visible) {
+      this.isClickDelete = visible;
+      this.$emit('setPopperInstance', !visible);
     },
     handleCancelDelete() {
-      this.$refs.deletePopoverRef.hideHandler();
+      this.handleDeleteVisibleChange(false);
     },
-    handleClickDeleteConfigIcon() {
-      this.isClickDelete = true;
-      this.$emit('setPopperInstance', false);
+    confirmDelete() {
+      this.handleCancelDelete();
+      this.emitOperate('delete');
     },
   },
 };
@@ -189,21 +187,21 @@ export default {
       border: 1px solid var(--bklog-status-error-active);
     }
   }
+}
 
-  .popover-slot {
-    padding: 8px 8px 4px;
+.popover-slot {
+  padding: 8px 8px 4px;
 
-    .popover-btn {
-      margin-top: 6px;
-      text-align: right;
+  .popover-btn {
+    margin-top: 6px;
+    text-align: right;
 
-      > :first-child {
-        margin-right: 4px;
-      }
+    > :first-child {
+      margin-right: 4px;
+    }
 
-      .t-button--variant-text {
-        font-size: var(--bklog-font-body, 12px);
-      }
+    .t-button--variant-text {
+      font-size: var(--bklog-font-body, 12px);
     }
   }
 }

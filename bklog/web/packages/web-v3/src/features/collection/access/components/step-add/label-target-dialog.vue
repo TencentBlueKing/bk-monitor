@@ -25,15 +25,14 @@
 -->
 
 <template>
-  <bk-dialog
+  <t-dialog
+    v-if="isShowDialog"
     width="1060"
-    :mask-close="false"
-    :title="$t('选择标签')"
-    :value="isShowDialog"
-    header-position="left"
-    render-directive="if"
-    theme="primary"
-    @cancel="handelCancelDialog"
+    attach="body"
+    :close-on-overlay-click="false"
+    :header="$t('选择标签')"
+    :visible="isShowDialog"
+    @close="handelCancelDialog"
   >
     <div
       class="log-target-container"
@@ -42,13 +41,17 @@
         :style="`width : ${leftPreWidth}px`"
         :class="['label-tree', activeStretchBtn === 'left' && 'right-border-light']"
       >
-        <bk-input
+        <t-input
           v-model="filterStr"
           class="tree-search"
-          right-icon="bk-icon icon-search"
           clearable
           @change="search"
-        ></bk-input>
+          placeholder=""
+        >
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
         <div v-loading="{ loading: treeLoading, zIndex: 10, indicator: renderFieldListSkeleton }">
           <bk-big-tree
             ref="labelTreeRef"
@@ -175,7 +178,7 @@
         </t-button>
       </div>
     </template>
-  </bk-dialog>
+  </t-dialog>
 </template>
 <script>
   import { ServicesInstance } from '@/platform/services';

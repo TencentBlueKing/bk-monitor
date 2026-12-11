@@ -130,7 +130,7 @@ def builtin_create_task_schema():
 
 def assert_builtin_request(monkeypatch, schema, signal, execute_config, expected_source, context=None):
     resource = Mock()
-    resource.return_value.request.return_value = {"task_id": 42, "task_url": "https://example.com/task/42"}
+    resource.return_value.request.return_value = {"task_id": 42, "url": "https://example.com/task/42"}
     monkeypatch.setattr(common_processor, "import_module", lambda name: SimpleNamespace(CreateTaskResource=resource))
     processor = make_processor(signal, {"template_detail_dict": {"${ip}": "example-host"}, **execute_config})
     processor.inputs.update({"bk_biz_id": 2, "action_name": "example"})

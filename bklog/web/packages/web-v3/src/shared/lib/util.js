@@ -32,6 +32,7 @@
 
 
 
+import { messageError } from '@/shared/lib/message';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { BK_LOG_STORAGE } from '@/app/state/store.type';
 import dayjs from 'dayjs';
@@ -149,17 +150,11 @@ export function catchErrorHandler(err, ctx) {
       };
     } else {
       console.error(err);
-      ctx.bkMessageInstance = ctx.$bkMessage({
-        theme: 'error',
-        message: err.message || err.data.msg || err.statusText,
-      });
+      ctx.bkMessageInstance = messageError(err.message || err.data?.msg || err.statusText);
     }
   } else {
     console.error(err);
-    ctx.bkMessageInstance = ctx.$bkMessage({
-      theme: 'error',
-      message: err.message || err.data.msg || err.statusText,
-    });
+    ctx.bkMessageInstance = messageError(err.message || err.data?.msg || err.statusText);
   }
 }
 
@@ -1364,9 +1359,13 @@ export const flatObjTypeFiledKeys = (currentObject = {}, newFlatObj, previousKey
   for (const key in currentObject) {
     const value = currentObject[key];
     if (value === null) {
-      newFlatObj.newKeyStrList.push(key);
+      let fieldKey = key;
+      if (previousKeyName) {
+        fieldKey = key ? `${previousKeyName}.${key}` : previousKeyName;
+      }
+      newFlatObj.newKeyStrList.push(fieldKey);
       newFlatObj.newValueList.push('');
-      newFlatObj.newObject[key] = '';
+      newFlatObj.newObject[fieldKey] = '';
       continue;
     }
     if (value.constructor !== Object) {

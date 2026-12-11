@@ -21,12 +21,13 @@
  */
 
 
+import { tableCell } from '@/shared/ui/table/table-state';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 
 
-import { Switch as TSwitch } from 'tdesign-vue-next';
+import { Table as TTable, Switch as TSwitch } from 'tdesign-vue-next';
 
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -48,9 +49,9 @@ import {
 } from './type';
 import ValidatorInput from './validator-input';
 
-import type { Form } from '@/platform/compat/tdesign/magic-controls';
-
 import './index.scss';
+
+type ValidatorInputInstance = { validate: () => Promise<boolean> };
 
 const inputLogStyle = {
   backgroundColor: 'var(--bk-text-strong)',
@@ -263,9 +264,9 @@ export default class LogFilter extends tsc<LogFilterProps> {
 
         if (this.activeType === 'separator') {
           // 字符串类型过滤暂时无过滤参数（全文）
-          matchNotError = await (container?.$refs[`match-${fIndex}-${fIndex}-${iIndex}`] as Form)?.validate();
+          matchNotError = await (container?.$refs[`match-${fIndex}-${fIndex}-${iIndex}`] as ValidatorInputInstance)?.validate();
         }
-        const valueNotError = await (container?.$refs[`value-${fIndex}-${fIndex}-${iIndex}`] as Form)?.validate();
+        const valueNotError = await (container?.$refs[`value-${fIndex}-${fIndex}-${iIndex}`] as ValidatorInputInstance)?.validate();
         if (isCanSubmit) {
           isCanSubmit = matchNotError && valueNotError;
         }
@@ -360,7 +361,7 @@ export default class LogFilter extends tsc<LogFilterProps> {
   render() {
     const fieldIndexInputSlot = (groupid: number) => {
       return {
-        default: ({ $index, row }) => (
+        default: ({ $index, row }: { $index: number; row: ITableRowItem }) => (
           <ValidatorInput
             ref={`match-${groupid}-${row.tableIndex}-${$index}`}
             value={row.fieldindex}
@@ -377,7 +378,7 @@ export default class LogFilter extends tsc<LogFilterProps> {
     };
     const valueInputSlot = (groupId: number) => {
       return {
-        default: ({ $index, row }) => (
+        default: ({ $index, row }: { $index: number; row: ITableRowItem }) => (
           <div>
             <ValidatorInput
               ref={`value-${groupId}-${row.tableIndex}-${$index}`}
@@ -392,25 +393,26 @@ export default class LogFilter extends tsc<LogFilterProps> {
       };
     };
     const selectSlot = {
-      default: ({ row }) => (
+      default: ({ row }: { row: ITableRowItem }) => (
         <div class='table-select'>
-          <bk-select
+          <t-select
+            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
             v-model={row.op}
             clearable={false}
           >
             {this.operatorShowSelectList.map(option => (
-              <bk-option
-                id={option.id}
+              <t-option
+                value={option.id}
                 key={option.id}
-                name={option.name}
+                label={String(option.name ?? option.id ?? '')}
               />
             ))}
-          </bk-select>
+          </t-select>
         </div>
       ),
     };
     const operatorSlot = {
-      default: ({ $index, row }) => (
+      default: ({ $index, row }: { $index: number; row: ITableRowItem }) => (
         <div class='table-operator'>
           <i
             class='bk-icon icon-plus-circle-shape'
@@ -454,18 +456,19 @@ export default class LogFilter extends tsc<LogFilterProps> {
             {!this.isMatchType && (
               <div>
                 <div class='separator-select'>
-                  <bk-select
+                  <t-select
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     v-model={this.separator}
                     clearable={false}
                   >
                     {this.globalDataDelimiter.map((option: { id: any; name: any; }) => (
-                      <bk-option
-                        id={option.id}
+                      <t-option
+                        value={option.id}
                         key={option.id}
-                        name={option.name}
+                        label={String(option.name ?? option.id ?? '')}
                       />
                     ))}
-                  </bk-select>
+                  </t-select>
                   <TButton
                     disabled={!(this.logOriginal && this.separator) || this.logOriginalLoading}
                     loading={this.logOriginalLoading}
@@ -476,12 +479,11 @@ export default class LogFilter extends tsc<LogFilterProps> {
                   </TButton>
                 </div>
                 <div class='input-style'>
-                  <bk-input
-                    input-style={inputLogStyle}
+                  <t-textarea
+                    style={{ ...inputLogStyle }}
                     v-model={this.logOriginal}
                     placeholder={this.$t('请输入日志样例')}
-                    rows={3}
-                    type='textarea'
+                    autosize={{ minRows: 3, maxRows: 3 }}
                   />
                 </div>
               </div>
@@ -498,39 +500,20 @@ export default class LogFilter extends tsc<LogFilterProps> {
                     onClick={() => this.handleClickDeleteGroup(index)}
                   />
                 </div>
-                <bk-table
+                <TTable
                   ref={`filterTableRef-${index}`}
                   data={item}
-                  col-border
-                  dark-header
-                >
-                  {!this.isMatchType && (
-                    <bk-table-column
-                      nativeCellSlot={true}
-                      label={this.$t('过滤参数')}
-                      prop='fieldindex'
-                      v-slots={fieldIndexInputSlot(index)}
-                    />
-                  )}
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    label={this.$t('操作符')}
-                    prop='op'
-                    v-slots={selectSlot}
-                  />
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    label='Value'
-                    prop='word'
-                    v-slots={valueInputSlot(index)}
-                  />
-                  <bk-table-column
-                    nativeCellSlot={true}
-                    width='95'
-                    label={this.$t('操作')}
-                    v-slots={operatorSlot}
-                  />
-                </bk-table>
+                  class={'bklog-legacy-table'}
+                  rowKey={'id'}
+                  hover={true}
+                  bordered={true}
+                  columns={[
+                    ...(!this.isMatchType ? [{ colKey: 'fieldindex', title: this.$t('过滤参数'), cell: tableCell(fieldIndexInputSlot(index)) }] : []),
+                    { colKey: 'op', title: this.$t('操作符'), cell: tableCell(selectSlot) },
+                    { colKey: 'word', title: 'Value', cell: tableCell(valueInputSlot(index)) },
+                    { colKey: 'column-4', title: this.$t('操作'), width: '95', cell: tableCell(operatorSlot) },
+                  ]}
+                />
               </div>
             ))}
             <div

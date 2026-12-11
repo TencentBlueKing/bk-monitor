@@ -1,55 +1,42 @@
 .auto-refresh-sub-bar {
+  .auto-refresh-dropdown.dropdown-trigger-text {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 20px;
+    margin: 0 2px;
+    line-height: 20px;
+    cursor: pointer;
+    border-radius: var(--bklog-standard-control-radius);
 
-    .auto-refresh-dropdown {
-        cursor: pointer;
-        .dropdown-trigger-text {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            width: 44px;
-            height: 20px;
-            line-height: 20px;
-            border-radius: var(--bklog-standard-control-radius);
-            margin: 0 2px;
-
-            &:hover {
-                background: var(--bklog-brand-tint);
-                color: var(--bklog-brand-primary);
-            }
-
-            i {
-                width: 14px;
-                height: 20px;
-                line-height: 25px;
-                margin: 0 4px 2px 4px;
-                flex-shrink: 0;
-                font-size: 14px;
-            }
-
-            span {
-                width: auto;
-                height: 20px;
-                // font-family: MicrosoftYaHei;
-                font-size: 12px;
-                line-height: 20px;
-                padding: 0 8px 0 0;
-                flex-shrink: 0;
-            }
-        }
+    &:hover {
+      color: var(--bklog-brand-primary);
+      background: var(--bklog-brand-tint);
     }
-}
-:deep(.bk-dropdown-content) {
-    left: -3px !important;
-    top: 12px !important;
+
+    i {
+      flex-shrink: 0;
+      width: 14px;
+      height: 20px;
+      margin: 0 4px 2px 4px;
+      font-size: 14px;
+      line-height: 25px;
+    }
+
+    span {
+      flex-shrink: 0;
+      width: auto;
+      height: 20px;
+      padding: 0 8px 0 0;
+      font-size: var(--bklog-font-body);
+      line-height: 20px;
+    }
+  }
 }
 .custom-border {
     width: 1px;
     height: 14px;
     transform: scaleX(-1);
     background: var(--bklog-panel-divider);
-}
-
-.bk-dropdown-menu .bk-dropdown-content li :hover {
-    background: var(--bklog-brand-tint) !important;
-    color: var(--bklog-brand-primary);
 }

@@ -25,6 +25,7 @@
  */
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { Table as TTable, Pagination as TPagination } from 'tdesign-vue-next';
 import { computed, defineComponent, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 
 import { formatDateTimeField, getRegExp } from '@/shared/lib/util';
@@ -393,11 +394,11 @@ export default defineComponent({
             key='table-search'
             class='bklog-chart-result-table'
           >
-            <bk-input
+            <t-input
               style='width: 500px;'
               clearable={true}
               placeholder={$t('搜索')}
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
               value={searchValue.value}
               onChange={handleSearchClick}
             />
@@ -427,39 +428,33 @@ export default defineComponent({
                 </span>
               ) : null} */}
 
-              <bk-pagination
+              <TPagination
                 style='display: inline-flex'
                 class='top-pagination'
-                count={tableData.value.length}
+                total={tableData.value.length}
                 current={pagination.value.current}
-                limit={pagination.value.limit}
-                location='right'
-                show-total-count={true}
+                pageSize={pagination.value.limit}
+                pageSizeOptions={[10, 20, 50, 100]}
+                totalContent={true}
                 size='small'
-                small={true}
-                onChange={handlePageChange}
-                onLimit-change={handlePageLimitChange}
+                onCurrentChange={handlePageChange}
+                onPageSizeChange={handlePageLimitChange}
               />
             </div>
           </div>,
-          <bk-table
+          <TTable
             key='table-result'
             data={filterTableData.value}
-          >
-            <bk-table-column
-              width='60'
-              label={$t('行号')}
-              type='index'
-            />
-            {columns.value.map((col: unknown) => (
-              <bk-table-column
-                key={col}
-                label={col}
-                prop={col}
-                sortable={true}
-              />
-            ))}
-          </bk-table>,
+            class={'bklog-legacy-table'}
+            rowKey={'id'}
+            hover={true}
+            columns={[
+              { colKey: 'column-1', title: $t('行号'), width: '60' },
+              ...columns.value.map((col: unknown) => (
+              { colKey: col, title: col }
+            )),
+            ]}
+          />,
         ];
       }
 

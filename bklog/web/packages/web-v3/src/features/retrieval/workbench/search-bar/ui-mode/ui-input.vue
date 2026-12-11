@@ -38,7 +38,7 @@ import { set } from "@/shared/lib/reactivity";
     },
   });
 
-  const emit = defineEmits(['input', 'change', 'height-change', 'popup-change', 'text-to-query', "heightChange", "popupChange", "textToQuery"]);
+  const emit = defineEmits(['update:value', 'change', 'height-change', 'popup-change', 'text-to-query', "heightChange", "popupChange", "textToQuery"]);
   const store = useApplicationStore();
   const { t } = useLocale();
   const inputValueLength = ref(0);
@@ -196,6 +196,7 @@ import { set } from "@/shared/lib/reactivity";
     refWrapper: refUlRoot,
     onHeightChange: handleHeightChange,
     formatModelValueItem,
+    isShortcutBlocked: () => refPopInstance.value?.isBatchInputOpen,
 
     onShowFn: () => {
       setIsDocumentMousedown(true);
@@ -273,6 +274,13 @@ import { set } from "@/shared/lib/reactivity";
     getTippyUtil()?.setProps?.({ maxWidth: isFuzzyMatch ? 1000 : 800 });
   };
 
+  // IP 选择器打开时强制收起 UI Option，避免与 dialog 叠层
+  watch(showIpSelector, visible => {
+    if (visible) {
+      hideTippyInstanceImmediate();
+    }
+  });
+
   watch(
     () => refPopInstance.value?.isFuzzyMatchAvailable?.value,
     () => {
@@ -304,7 +312,7 @@ import { set } from "@/shared/lib/reactivity";
   };
 
   const emitChange = value => {
-    emit('input', value);
+    emit('update:value', value);
     emit('change', value);
   };
 
@@ -318,6 +326,8 @@ import { set } from "@/shared/lib/reactivity";
 
   const handleTagItemClick = (e, item, index) => {
     if (item.field === '_ip-select_') {
+      // 先收起 UI Option，避免与 IP 选择器弹层叠在一起（V3 tippy 层高于 vendor dialog 默认 2000）
+      hideTippyInstanceImmediate();
       showIpSelector.value = true;
       return;
     }
@@ -361,12 +371,12 @@ import { set } from "@/shared/lib/reactivity";
         modelValue.value.push({ ...copyValue, disabled: false });
       }
 
-      repositionTippyInstance();
+      // 对齐模态交互：先收起 Option 面板；延迟打开 dialog，避免 tippy teardown 与弹层竞态
+      // 不 focus 检索框，否则 tippy 会被再次唤起并与 IP 选择器重叠
+      hideTippyInstanceImmediate();
       setTimeout(() => {
         showIpSelector.value = true;
       }, 100);
-
-      refSearchInput.value?.focus();
       return;
     }
 
@@ -608,7 +618,7 @@ import { set } from "@/shared/lib/reactivity";
         <template v-if="item.field === '_ip-select_'">
           <span :class="['match-value-text', { 'is-show-tooltip': item.value.length > 20 }]">
             <IPSelector
-              v-model="item.value[0]"
+              v-model:value="item.value[0]"
               :bk-biz-id="bkBizId"
               v-model:is-show="showIpSelector"
               @change="handleIPChange"

@@ -76,13 +76,13 @@ export default defineComponent({
         {
           required: true,
           message: t('请输入索引集名称'),
-          trigger: 'blur',
+          trigger: 'submit',
         },
         {
           min: 1,
           max: 50,
           message: t('索引集名称长度应在1-50个字符之间'),
-          trigger: 'blur',
+          trigger: 'submit',
         },
       ],
     };
@@ -156,6 +156,7 @@ export default defineComponent({
       if (loading.value) {
         return;
       }
+      editFormRef.value?.clearValidate();
       emit('cancel');
     };
     const autoFocus = () => {

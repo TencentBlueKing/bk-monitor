@@ -25,6 +25,7 @@
  */
 
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton, Input as TInput, Drawer as TDrawer, Option as TOption, Select as TSelect } from 'tdesign-vue-next';
@@ -35,6 +36,7 @@ import type { Canceler } from 'axios';
 import { defineComponent, onBeforeUnmount, onMounted, ref, nextTick, watch, computed, type PropType } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import useLocale from '@/shared/composables/use-locale';
+import { getFeatureToggleStatus, isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 
 import * as authorityMap from '@/shared/lib/authority-map';
 import tippy, { type Instance } from 'tippy.js';
@@ -57,7 +59,7 @@ import useResizeObserver from '@/shared/composables/use-resize-observe';
 import AddIndexSet from '../../business-comp/step2/add-index-set';
 import CollectIssuedSlider from '../../business-comp/step3/collect-issued-slider';
 
-import { useCollectList } from '../../../hook/useCollectList';
+import { getCollectionNameOperation, useCollectList } from '../../../hook/useCollectList';
 import { useTableLocalSetting } from '../../../hook/use-table-local-setting';
 import TagMore, { type ITagMoreContentBounds, type ITagMoreTriggerSlotData } from '../../common-comp/tag-more';
 import type { IListItemData } from '../../../type';
@@ -69,6 +71,7 @@ import ClusterFilter from '@/features/retrieval/workbench/search-result-panel/lo
 import '@/features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-filter.scss';
 import BklogPopover from '@/shared/ui/bklog-popover/index';
 import LoadingIcon from '@/shared/ui/loading/status-icon';
+import { preloadCollectionCreateView } from '../../create-operation/preload';
 import RowMoreMenu from './row-more-menu';
 import './table-list-v2.scss';
 
@@ -108,6 +111,7 @@ interface ITableRowData {
   /** 数据名（采集项英文名） */
   name_en?: string;
   bk_data_id?: number | string;
+  toggle_biz_id?: number | null;
   parent_index_sets?: Array<{ index_set_id?: number | string; index_set_name: string; [key: string]: unknown }>;
   parent_index_set_ids?: Array<number | string>;
   scenario_id?: string;
@@ -293,8 +297,7 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const showStopTypeDialog = ref(false);
-    const showDataProcessingDialog = ref(false);
-    const processingCollectorId = ref<number | string>('');
+    const processingCollector = ref<ITableRowData | null>(null);
     const showCollectIssuedSlider = ref(false);
     const currentRow = ref<ITableRowData>({} as ITableRowData);
     /**
@@ -673,33 +676,31 @@ export default defineComponent({
      */
     const renderMenu = (row: ITableRowData): IMenuItem[] => {
       const type = row?.log_access_type || 'linux';
-      // status 是异步获取的，可能暂时为空，默认按非 terminated 状态处理
-      const status = row?.status || '';
-      const maskingKey = isShowMaskingTemplate.value ? 'masking' : '';
-      const filterMaskingByToggle = (list: IMenuItem[]) => {
-        return isShowMaskingTemplate.value ? list : list.filter(item => item.key !== 'masking');
-      };
-
-      if (!type) {
-        return filterMaskingByToggle(
-          MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')),
-        );
-      }
+      const excludeKey = row?.status === 'terminated' ? 'stop' : 'start';
+      const toggleKey = 'bkbase_v4_data_sync';
+      const syncBizId = row?.toggle_biz_id ?? undefined;
+      const isDataProcessingEnabled =
+        (getFeatureToggleStatus(toggleKey) !== 'debug' || syncBizId !== undefined) &&
+        isFeatureToggleOn(toggleKey, syncBizId);
+      const menuItems = MENU_LIST.filter(
+        item =>
+          (item.key !== 'masking' || isShowMaskingTemplate.value) &&
+          (item.key !== 'data_processing' || isDataProcessingEnabled),
+      );
 
       if (type === 'custom_report') {
-        const excludeKey = status !== 'terminated' ? 'start' : 'stop';
-        return MENU_LIST.filter(
+        return menuItems.filter(
           item =>
-            ['clean', 'data_processing', maskingKey, 'stop', 'start', 'delete'].includes(item.key) &&
+            ['clean', 'data_processing', 'masking', 'stop', 'start', 'delete'].includes(item.key) &&
             item.key !== excludeKey,
         );
       }
 
       if (['bkdata', 'es'].includes(type)) {
-        return MENU_LIST.filter(item => [maskingKey, 'delete'].includes(item.key));
+        return menuItems.filter(item => ['masking', 'delete'].includes(item.key));
       }
 
-      return filterMaskingByToggle(MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')));
+      return menuItems.filter(item => item.key !== excludeKey);
     };
 
     /**
@@ -1113,9 +1114,17 @@ export default defineComponent({
           colKey: 'name',
           fixed: 'left',
           width: 310,
-          ellipsis: true,
+          ellipsisTitle: true,
           cell: (h: unknown, { row }: { row: ITableRowData }) => {
             const logTypeIcon = LOG_TYPE_ICON_MAP[row.log_access_type || ''] || '';
+            const nameOperation = getCollectionNameOperation(row);
+            const name = row.name || '--';
+            const nameContent = (
+              <>
+                {row.storage_cluster_id === -1 && <span class='link-tag'>{t('未完成')}</span>}
+                {name}
+              </>
+            );
             return (
               <div class='collection-name-cell'>
                 {showSpaceSource && <span class={['space-source-bar', row.is_related_space ? 'related' : 'current']} />}
@@ -1125,18 +1134,25 @@ export default defineComponent({
                   </span>
                 )}
                 <span class='collection-name-content'>
-                  <span
-                    class='link collection-name-link'
-                    v-log-overflow-tips
-                    onClick={() => {
-                      const isBkDataOrEs = includesValue(['bkdata', 'es'], row.log_access_type);
-                      const type = isBkDataOrEs || row.storage_cluster_id !== -1 ? 'view' : 'edit';
-                      handleEditOperation(row, type);
-                    }}
-                  >
-                    {row.storage_cluster_id === -1 && <span class='link-tag'>{t('未完成')}</span>}
-                    {row.name || '--'}
-                  </span>
+                  {nameOperation ? (
+                    <button
+                      type='button'
+                      class='collection-name-link'
+                      v-log-overflow-tips
+                      onClick={() => handleEditOperation(row, nameOperation)}
+                    >
+                      {nameContent}
+                    </button>
+                  ) : (
+                    <span
+                      class='collection-name-link'
+                      role='link'
+                      aria-disabled='true'
+                      v-log-tooltip={{ content: t('无法打开采集项：{0}', [name]), delay: 300 }}
+                    >
+                      {nameContent}
+                    </span>
+                  )}
                   <span class='collection-data-name'>
                     {row.bk_data_id !== undefined && row.bk_data_id !== null && row.bk_data_id !== '' && (
                       <span
@@ -2127,8 +2143,7 @@ export default defineComponent({
 
       if (key === 'data_processing') {
         if (!checkCollectionManageAuth(row)) return;
-        processingCollectorId.value = row.collector_config_id ?? '';
-        showDataProcessingDialog.value = true;
+        processingCollector.value = row;
         return;
       }
 
@@ -2160,7 +2175,7 @@ export default defineComponent({
 
       // 删除操作（getOperatorCanClick 已做前置校验，这里直接弹确认框）
       if (key === 'delete') {
-        window.mainComponent?.$bkInfo({
+        showConfirmation({
           type: 'warning',
           subTitle: t('当前采集项名称为{n}，确认要删除？', { n: row.collector_config_name || row.name }),
           confirmFn: () => {
@@ -2501,7 +2516,15 @@ export default defineComponent({
           }}
         >
           <div class='tool-leading'>
-          <div class='tool-btns'>
+          <div
+            class='tool-btns'
+            onMouseenter={() => {
+              void preloadCollectionCreateView();
+            }}
+            onFocusin={() => {
+              void preloadCollectionCreateView();
+            }}
+          >
             <TButton
               icon={() => <AddIcon size='18px' />}
               theme='primary'
@@ -2730,10 +2753,11 @@ export default defineComponent({
             }}
           />
           <DataProcessingDialog
-            visible={showDataProcessingDialog.value}
-            collectorConfigId={processingCollectorId.value}
+            visible={!!processingCollector.value}
+            collectorConfigId={processingCollector.value?.collector_config_id ?? ''}
+            bkDataId={processingCollector.value?.bk_data_id ?? ''}
             onClose={() => {
-              showDataProcessingDialog.value = false;
+              processingCollector.value = null;
             }}
           />
           <StopTypeDialog

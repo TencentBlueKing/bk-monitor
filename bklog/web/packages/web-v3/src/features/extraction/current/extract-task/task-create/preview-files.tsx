@@ -30,14 +30,15 @@ import { Alert as TAlert } from 'tdesign-vue-next';
 
 import { Checkbox as TCheckbox, RadioGroup as TRadioGroup, Radio as TRadio } from 'tdesign-vue-next';
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Table, type PageInfo, type PrimaryTableCol, type TableSort } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { debounce } from 'lodash-es';
-import { defineComponent, ref, computed, watch, nextTick, onBeforeUnmount } from 'vue';
+import { defineComponent, ref, computed, watch, onBeforeUnmount } from 'vue';
 
 import { formatDate } from '@/shared/lib/util';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import useLocale from '@/shared/composables/use-locale';
 
 
@@ -79,10 +80,7 @@ export default defineComponent({
     const selectedFilePathSet = ref(new Set<string>());
     const currentPage = ref(1);
     const pageLimit = ref(10);
-    const sortState = ref({ prop: '', order: '' });
-    const previewTableRef = ref<any>(null);
-    let isSyncingTableSelection = false;
-    let selectionSyncVersion = 0;
+    const sortState = ref<TableSort>();
     let explorerRequestVersion = 0;
 
     const timeStringValue = computed(() => [timeValue.value[0], timeValue.value[1]]);
@@ -113,12 +111,13 @@ export default defineComponent({
     };
 
     const sortedExplorerList = computed(() => {
-      const { prop, order } = sortState.value;
-      if (!prop || !order) {
+      const sort = Array.isArray(sortState.value) ? sortState.value[0] : sortState.value;
+      if (!sort?.sortBy) {
         return filteredExplorerList.value;
       }
+      const prop = sort.sortBy;
       const keys = [prop, ...['path', 'mtime', 'size'].filter(key => key !== prop)];
-      const direction = order === 'ascending' ? 1 : -1;
+      const direction = sort.descending ? -1 : 1;
       return [...filteredExplorerList.value].sort((left, right) => {
         for (const key of keys) {
           const leftValue = getSortValue(left, key);
@@ -135,14 +134,18 @@ export default defineComponent({
       const start = (currentPage.value - 1) * pageLimit.value;
       return sortedExplorerList.value.slice(start, start + pageLimit.value);
     });
-    const pagination = computed(() => ({
-      current: currentPage.value,
-      count: filteredExplorerList.value.length,
-      limit: pageLimit.value,
-      small: true,
-      showTotalCount: true,
-      limitList: [10, 20, 50, 100],
-    }));
+    const pagination = computed(() => filteredExplorerList.value.length
+      ? {
+          current: currentPage.value,
+          total: filteredExplorerList.value.length,
+          pageSize: pageLimit.value,
+          pageSizeOptions: [10, 20, 50, 100],
+        }
+      : undefined);
+    const selectablePagePaths = computed(() => new Set(pageRows.value.filter(isSelectableFile).map(getFilePath)));
+    const selectedRowKeys = computed(() =>
+      [...selectablePagePaths.value].filter(path => selectedFilePathSet.value.has(path)),
+    );
     const selectedFiles = computed(() => {
       const filesByPath = new Map(explorerList.value.map(row => [getFilePath(row), row]));
       return Array.from(selectedFilePathSet.value, path => filesByPath.get(path) ?? { path, ip: '' });
@@ -169,73 +172,40 @@ export default defineComponent({
       selectedFilePathSet.value = new Set((paths ?? []).filter((item): item is NonNullable<typeof item> => Boolean(item)));
     };
 
-    // 表格数据变化会触发 selection-change，同步过程中不能覆盖跨页选择。
-    const syncTableSelection = async () => {
-      selectionSyncVersion += 1;
-      const version = selectionSyncVersion;
-      isSyncingTableSelection = true;
-      await nextTick();
-      if (version !== selectionSyncVersion) {
-        return;
-      }
-      if (previewTableRef.value) {
-        previewTableRef.value.clearSelection?.();
-        for (const item of pageRows.value) {
-          if (isSelectableFile(item) && selectedFilePathSet.value.has(getFilePath(item))) {
-            previewTableRef.value.toggleRowSelection?.(item, true);
-          }
-        }
-        await new Promise(resolve => requestAnimationFrame(resolve));
-        await nextTick();
-      }
-      if (version === selectionSyncVersion) {
-        isSyncingTableSelection = false;
-      }
-    };
-
     const updateFilterKeyword = debounce((val: string) => {
-      isSyncingTableSelection = true;
       currentPage.value = 1;
       filterKeyword.value = String(val ?? '')
         .trim()
         .toLowerCase();
-      syncTableSelection();
     }, 200);
     const handleFilterChange = (val: string) => {
       filterInputValue.value = val;
       updateFilterKeyword(val);
     };
 
-    const handlePageChange = (page: number) => {
-      isSyncingTableSelection = true;
-      const maxPage = Math.max(1, Math.ceil(filteredExplorerList.value.length / pageLimit.value));
-      currentPage.value = Math.max(1, Math.min(page, maxPage));
-      syncTableSelection();
+    const handlePageChange = ({ current, pageSize }: PageInfo) => {
+      if (pageLimit.value !== pageSize) {
+        pageLimit.value = pageSize;
+        currentPage.value = 1;
+        return;
+      }
+      const maxPage = Math.max(1, Math.ceil(filteredExplorerList.value.length / pageSize));
+      currentPage.value = Math.max(1, Math.min(current, maxPage));
     };
-    const handlePageLimitChange = (limit: number) => {
-      isSyncingTableSelection = true;
-      pageLimit.value = limit;
+    const handleSortChange = (sort: TableSort) => {
+      sortState.value = sort;
       currentPage.value = 1;
-      syncTableSelection();
-    };
-    const handleSortChange = ({ prop, order }: { prop: string; order: string }) => {
-      isSyncingTableSelection = true;
-      sortState.value = { prop, order };
-      currentPage.value = 1;
-      syncTableSelection();
     };
 
     const clearSelectedFiles = () => {
       setSelectedFilePaths([]);
       emitSelectedFiles();
-      syncTableSelection();
     };
     const removeSelectedFile = (path: string) => {
       const paths = new Set(selectedFilePathSet.value);
       paths.delete(path);
       selectedFilePathSet.value = paths;
       emitSelectedFiles();
-      syncTableSelection();
     };
 
     const getIpListID = (option: any) => [option.bk_host_id ?? '', option.ip ?? '', option.bk_cloud_id ?? ''].join('_');
@@ -268,9 +238,12 @@ export default defineComponent({
       clearSelectedFiles();
 
       if (path === '../') {
-        const parent = historyStack.value.pop();
+        const parent = historyStack.value.at(-1);
+        const previous = historyStack.value.at(-2);
+        if (!parent || !previous) return;
+        historyStack.value.pop();
         explorerList.value = parent.exploreList;
-        emit('update:fileOrPath', historyStack.value.at(-1).fileOrPath);
+        emit('update:fileOrPath', previous.fileOrPath);
         emptyType.value = 'search-empty';
         isLoading.value = false;
         return;
@@ -372,7 +345,6 @@ export default defineComponent({
           explorerList.value = res.data;
           setSelectedFilePaths(downloadFiles);
           emitSelectedFiles();
-          syncTableSelection();
         })
         .catch(err => {
           if (version === explorerRequestVersion) {
@@ -393,18 +365,14 @@ export default defineComponent({
       }
     };
 
-    const handleSelect = (selection: any[]) => {
-      if (isSyncingTableSelection) {
-        return;
-      }
+    const handleSelect = (selection: (string | number)[]) => {
       const paths = new Set(selectedFilePathSet.value);
-      const visiblePaths = new Set(pageRows.value.filter(isSelectableFile).map(getFilePath));
+      const visiblePaths = selectablePagePaths.value;
       for (const path of visiblePaths) {
         paths.delete(path);
       }
-      for (const item of selection) {
-        const path = getFilePath(item);
-        if (visiblePaths.has(path) && isSelectableFile(item)) {
+      for (const path of selection) {
+        if (typeof path === 'string' && visiblePaths.has(path)) {
           paths.add(path);
         }
       }
@@ -414,17 +382,12 @@ export default defineComponent({
 
     watch(
       () => props.downloadFiles,
-      val => {
-        setSelectedFilePaths(val as string[]);
-        syncTableSelection();
-      },
+      val => setSelectedFilePaths(val as string[]),
       { immediate: true },
     );
-    watch(pageRows, syncTableSelection);
     onBeforeUnmount(() => {
       updateFilterKeyword.cancel();
       explorerRequestVersion += 1;
-      selectionSyncVersion += 1;
     });
     expose({
       getExplorerList,
@@ -437,6 +400,32 @@ export default defineComponent({
       isSearchChild,
     });
 
+    const columns = computed<PrimaryTableCol[]>(() => [
+      { colKey: 'row-select', type: 'multiple', width: 42, disabled: ({ row }) => !isSelectableFile(row) },
+      {
+        colKey: 'path',
+        title: t('文件名'),
+        minWidth: 220,
+        cell: (_, { row }) => isDirectory(row) ? (
+          <span class='file-name-text download-url-text' v-log-overflow-tips onClick={() => getExplorerList(row)}>
+            {row.path}
+          </span>
+        ) : (
+          <span class='file-name-text' v-log-overflow-tips>{row.path}</span>
+        ),
+      },
+      { colKey: 'mtime', title: t('最后修改时间'), width: 180, sorter: true },
+      { colKey: 'size', title: t('文件大小'), width: 120, sorter: true },
+      { colKey: 'ip', title: t('命中目标'), minWidth: 150 },
+    ]);
+    const renderParentDirectory = () => (
+      <div class='parent-directory-row'>
+        <TButton disabled={isLoading.value} variant='text' onClick={() => getExplorerList({ path: '../' })}>
+          ../
+        </TButton>
+      </div>
+    );
+
     return () => (
       <div class='preview-file-content'>
         <div class='file-selection-panel'>
@@ -445,13 +434,13 @@ export default defineComponent({
               <strong>{t('选择日志文件')}</strong>
               <span>{t('请在检索后，在文件列表选择日志文件')}</span>
             </div>
-            <bk-input
+            <t-input
               class='preview-file-filter-input'
               clearable
               placeholder={t('搜索文件名/最后修改时间')}
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
               value={filterInputValue.value}
-              onInput={handleFilterChange}
+              onChange={handleFilterChange}
             />
           </div>
           <div class='file-search-fields'>
@@ -476,23 +465,24 @@ export default defineComponent({
             <div class='file-search-options'>
               <div class='file-search-option'>
                 <div class='file-search-label'>{t('预览地址')}</div>
-                <bk-select
+                <t-select
                   clearable={false}
                   data-test-id='addNewExtraction_div_selectPreviewAddress'
                   minCollapsedNum={1}
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   value={previewIp.value}
                   multiple
-                  show-select-all
                   onChange={(val: unknown[]) => (previewIp.value = val)}
                 >
+                  {props.ipSelectNewNameList.length > 0 && <t-option checkAll label={t('全选')} />}
                   {props.ipSelectNewNameList.map((option: any) => (
-                    <bk-option
-                      id={option.selectID}
+                    <t-option
                       key={option.selectID}
-                      name={option.name}
+                      value={option.selectID}
+                      label={String(option.name ?? option.selectID ?? '')}
                     />
                   ))}
-                </bk-select>
+                </t-select>
               </div>
               <div class='file-search-option file-search-time'>
                 <div class='file-search-label'>{t('时间范围')}</div>
@@ -525,96 +515,40 @@ export default defineComponent({
             </div>
           </div>
           <div class='preview-table-container'>
-            <bk-table
-              ref={previewTableRef}
-              class='preview-scroll-table'
-              data={pageRows.value}
-              loading={isLoading.value}
-              pagination={pagination.value}
-              row-key='path'
-              size='small'
-              v-slots={{
-                empty: () => (
-                  <div class='bklog-table-empty-region'>
-                    {!isLoading.value && (
-                      <EmptyStatus
-                        emptyType={emptyType.value}
-                        onOperation={handleOperation}
-                      >
-                        {emptyType.value === 'search-empty' && (
-                          <div>{t('可以尝试{0}或{1}', { 0: t('调整预览地址'), 1: t('调整文件日期') })}</div>
-                        )}
-                      </EmptyStatus>
-                    )}
-                  </div>
-                ),
-              }}
-              onPage-change={handlePageChange}
-              onPage-limit-change={handlePageLimitChange}
-              onSortChange={handleSortChange}
-              onSelectionChange={handleSelect}
-            >
-              {hasParentDirectory.value && (
-                <template slot='prepend'>
-                  <div class='parent-directory-row'>
-                    <TButton
-                      disabled={isLoading.value}
-
-                      onClick={() => getExplorerList({ path: '../' })} variant={(true) ? 'text' : ('base')}
-                    >
-                      ../
-                    </TButton>
-                  </div>
-                </template>
-              )}
-              <bk-table-column
-                width={42}
-                selectable={isSelectableFile}
-                type='selection'
-              />
-              <bk-table-column
-                nativeCellSlot={true}
-                label={t('文件名')}
-                min-width={220}
-                prop='path'
+            <ManagementListLoading loading={isLoading.value}>
+              <Table
+                class='preview-scroll-table bklog-legacy-table'
+                columns={columns.value}
+                data={pageRows.value}
+                disableDataPage
+                firstFullRow={hasParentDirectory.value && pageRows.value.length ? renderParentDirectory : undefined}
+                hover
+                pagination={pagination.value}
+                rowKey='path'
+                selectedRowKeys={selectedRowKeys.value}
+                size='small'
+                sort={sortState.value}
                 v-slots={{
-                  default: ({ row }: any) =>
-                    isDirectory(row) ? (
-                      <span
-                        class='file-name-text download-url-text'
-                        v-log-overflow-tips
-                        onClick={() => getExplorerList(row)}
-                      >
-                        {row.path}
-                      </span>
-                    ) : (
-                      <span
-                        class='file-name-text'
-                        v-log-overflow-tips
-                      >
-                        {row.path}
-                      </span>
-                    ),
+                  empty: () => (
+                    <>
+                      {hasParentDirectory.value && renderParentDirectory()}
+                      <div class='bklog-table-empty-region'>
+                        {!isLoading.value && (
+                          <EmptyStatus emptyType={emptyType.value} onOperation={handleOperation}>
+                            {emptyType.value === 'search-empty' && (
+                              <div>{t('可以尝试{0}或{1}', { 0: t('调整预览地址'), 1: t('调整文件日期') })}</div>
+                            )}
+                          </EmptyStatus>
+                        )}
+                      </div>
+                    </>
+                  ),
                 }}
+                onPageChange={handlePageChange}
+                onSelectChange={handleSelect}
+                onSortChange={handleSortChange}
               />
-              <bk-table-column
-                label={t('最后修改时间')}
-                width={180}
-                prop='mtime'
-                sortable='custom'
-              />
-              <bk-table-column
-                label={t('文件大小')}
-                width={120}
-                prop='size'
-                sortable='custom'
-              />
-              <bk-table-column
-                label={t('命中目标')}
-                min-width={150}
-                prop='ip'
-              />
-            </bk-table>
+            </ManagementListLoading>
           </div>
         </div>
         <aside class='selected-files-panel'>

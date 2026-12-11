@@ -74,75 +74,60 @@
           {{ $t('刷新') }}
         </TButton>
       </div>
-      <bk-table
-        :loading="tableLoading1"
-        :data="indexesData"
-      >
-        <bk-table-column
-          :label="$t('索引')"
-          min-width="180"
-          prop="index"
-        ></bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('状态')"
-          prop="health"
+      <ManagementListLoading :loading="tableLoading1">
+        <TTable
+          :data="indexesData"
+          :columns="[
+            { colKey: 'index', title: $t('索引'), minWidth: 180 },
+            { colKey: 'health', title: $t('状态') },
+            { colKey: 'pri', title: $t('主分片') },
+            { colKey: 'rep', title: $t('副本分片') },
+            { colKey: 'docsCount', title: $t('文档计数') },
+            { colKey: 'storeSize', title: $t('存储大小') },
+          ]"
+          row-key="index"
+          hover
         >
-          <template #default="{ row }">
+          <template #health="{ row }">
             <div :class="['status-text', row.health]">
               {{ healthMap[row.health] }}
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          :label="$t('主分片')"
-          prop="pri"
-        ></bk-table-column>
-        <bk-table-column
-          :label="$t('副本分片')"
-          prop="rep"
-        ></bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('文档计数')"
-        >
-          <template #default="{ row }">
+          <template #docsCount="{ row }">
             {{ row['docs.count'] }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('存储大小')"
-        >
-          <template #default="{ row }">
+          <template #storeSize="{ row }">
             {{ getFileSize(row['store.size']) }}
           </template>
-        </bk-table-column>
-        <template #empty>
-          <div class="bklog-table-empty-region">
-            <empty-status
-              v-if="!tableLoading1"
-              :empty-type="indexesFailed ? '500' : 'empty'"
-              @operation="fetchIndexes"
-            />
-          </div>
-        </template>
-      </bk-table>
+          <template #empty>
+            <div class="bklog-table-empty-region">
+              <empty-status
+                v-if="!tableLoading1"
+                :empty-type="indexesFailed ? '500' : 'empty'"
+                @operation="fetchIndexes"
+              />
+            </div>
+          </template>
+        </TTable>
+      </ManagementListLoading>
     </section>
   </div>
 </template>
 
 <script>
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Table as TTable } from 'tdesign-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { formatFileSize } from '@/shared/lib/util';
   import EmptyStatus from '@/shared/ui/empty-status/index';
+  import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
   export default {
     components: {
       EmptyStatus,
+      ManagementListLoading,
       TButton,
+      TTable,
     },
     props: {
       collectorData: {

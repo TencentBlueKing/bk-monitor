@@ -323,8 +323,8 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
     native = registry.get_tool_registry()
     tool = native.get("search_logs")
-    assert len(native) == 141
-    assert sum(bool(tool.native_permission) for tool in native.list()) == 133
+    assert len(native) == 148
+    assert sum(bool(tool.native_permission) for tool in native.list()) == 140
     assert native.get("llm_mcp_search_spans").native_permission["resource_type"] == "apm_application"
     assert {
         tool.name for tool in native.list() if not tool.permission_exempt and tool.category != "recording_rule"
@@ -363,6 +363,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
         (
             "list_time_series_groups",
             "list_time_series_metrics",
+            "find_metrics",
             "execute_range_query",
             "execute_sql_query",
             "find_relations",
@@ -384,7 +385,13 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
         "index_set_id",
     )
     add(
-        ("list_index_sets", "list_log_scenes", "list_scene_dimension_values", "get_scene_log_fields"),
+        (
+            "list_index_sets",
+            "find_index_sets",
+            "list_log_scenes",
+            "list_scene_dimension_values",
+            "get_scene_log_fields",
+        ),
         "view_business_v2",
         "bk_log_search",
     )
@@ -392,10 +399,10 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(alert_tools - {"get_strategy_detail"}, "view_event_v2")
     add(("get_strategy_detail",), "view_rule_v2")
     add(("list_events", "get_event_view_config", "search_event_log"), "explore_metric_v2")
-    add(("list_apm_applications", "get_profile_application_service"), "view_business_v2")
+    add(("list_apm_applications", "find_apm_applications", "get_profile_application_service"), "view_business_v2")
     add(
         {tool.name for tool in catalog.list(category="apm")}
-        - {"list_apm_applications", "get_profile_application_service"}
+        - {"list_apm_applications", "find_apm_applications", "get_profile_application_service"}
         - set(registry.ACTIVE_PROFILING_TOOL_NAMES),
         "view_apm_application_v2",
         resource_type="apm_application",
@@ -403,7 +410,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     )
     # Active profiling follows the Profiling page: business access for both queries and collection.
     add(registry.ACTIVE_PROFILING_TOOL_NAMES, "view_business_v2")
-    add(("get_dashboard_tree_list",), "view_dashboard_v2")
+    add(("get_dashboard_tree_list", "get_dashboard_variable_value"), "view_dashboard_v2")
     add(
         ("get_dashboard_detail_by_uid",),
         "view_single_dashboard",
@@ -425,9 +432,11 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(
         (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_third_party_es_clusters",
+            "list_log_storage_clusters",
             "list_result_tables",
             "list_log_index_set_groups",
         ),
@@ -461,6 +470,7 @@ def test_tools_with_mcp_fallback_have_reviewed_native_permissions():
     add(
         (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",
@@ -3561,6 +3571,7 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
             auth=NS(authenticate=lambda **kw: user),
             is_match_api_token=ordinary,
             get_admin_username=lambda *a: "admin",
+            get_backend_username=lambda **kw: "admin",
             **common,
         )
         middleware = NS(
@@ -3944,10 +3955,11 @@ def test_profile_export_personal_token_uses_the_configured_permissions(
         io.dispatch.assert_not_called()
 
 
-def test_direct_legacy_checks_additional_actions(monkeypatch, direct_gateway, io):
+@pytest.mark.parametrize("tool_name", ["list_log_collectors", "find_log_collectors"])
+def test_direct_legacy_checks_additional_actions(monkeypatch, direct_gateway, io, tool_name):
     monkeypatch.setattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
     io.monitor.iam_client.is_allowed.side_effect = lambda query: query.action.id == "using_log_collection_mcp"
-    response, _, permission, _ = direct_gateway("list_log_collectors", {"bk_biz_id": "2"})
+    response, _, permission, _ = direct_gateway(tool_name, {"bk_biz_id": "2", "keyword": "demo"})
     assert response.status_code == 403
     assert [c.args[1] for c in permission.is_allowed_by_biz.call_args_list] == [
         "using_log_collection_mcp",
@@ -4129,6 +4141,7 @@ MIGRATED_READ_ARGS = {
     "search_spaces": {"space_name": "demo"},
     "get_dashboard_tree_list": {"bk_biz_id": "2"},
     "get_dashboard_detail_by_uid": {"bk_biz_id": "2", "dashboard_uid": "dash-1"},
+    "get_dashboard_variable_value": {"bk_biz_id": "2", "type": "collect", "scenario": "os", "params": {}},
     "list_apm_services": {"bk_biz_id": "2", "app_name": "demo"},
     "calculate_by_range": {
         "bk_biz_id": "2",
@@ -4383,6 +4396,7 @@ def test_mcp_read_viewset_registers_only_the_shared_read_resources():
         ListSpacesResource="spaces",
         GetDirectoryTree="dashboard-tree",
         GetDashboardDetail="dashboard-detail",
+        GetDashboardVariableValueResource="dashboard-variable",
         ServiceListResource="apm-services",
         CalculateByRangeResource="apm-calculation",
         LLMListTracesResource="llm-traces",
@@ -4399,6 +4413,7 @@ def test_mcp_read_viewset_registers_only_the_shared_read_resources():
         "spaces",
         "dashboard-tree",
         "dashboard-detail",
+        "dashboard-variable",
         "apm-services",
         "apm-calculation",
         "llm-traces",
@@ -4505,8 +4520,13 @@ def test_mcp_read_routes_resolve_through_real_drf_router():
         ListSpacesResource=Resource,
         GetDirectoryTree=Resource,
         GetDashboardDetail=Resource,
+        GetDashboardVariableValueResource=Resource,
         ServiceListResource=Resource,
         CalculateByRangeResource=Resource,
+        LLMListTracesResource=Resource,
+        LLMListFlowsResource=Resource,
+        LLMListSpansResource=Resource,
+        LLMCalculateByRangeResource=Resource,
     )
     endpoint.generate_endpoint()
     basename = source_method(

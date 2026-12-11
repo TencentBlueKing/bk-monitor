@@ -30,35 +30,37 @@
     v-loading="{ loading: globalLoading, indicator: renderDrawerFormSkeleton }"
     class="setting-log-cluster"
   >
-    <bk-form
+    <t-form
+      required-mark-position="right"
       ref="validateForm"
       :label-width="200"
-      :model="formData"
-      form-type="vertical"
+      :data="formData"
+      label-align="top"
     >
       <!-- 聚类字段 -->
-      <bk-form-item
+      <t-form-item
         :label="$t('聚类字段')"
-        :property="'clustering_fields'"
-        :required="true"
+        :name="'clustering_fields'"
+        :required-mark="true"
         :rules="rules.clustering_fields"
       >
         <div class="setting-item">
-          <bk-select
-            v-model="formData.clustering_fields"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.clustering_fields"
             style="width: 482px"
             :clearable="false"
             :disabled="!globalEditable"
             data-test-id="LogCluster_div_selectField"
           >
-            <bk-option
+            <t-option
               v-for="option in clusterField"
-              :id="option.id"
+              :value="option.id"
               :key="option.id"
-              :name="option.name"
+              :label="String(option.name ?? option.id ?? '')"
             >
-            </bk-option>
-          </bk-select>
+            </t-option>
+          </t-select>
           <span
             v-log-tooltip="{
               content: $t('只能基于一个字段进行聚类，并且字段是为text的分词类型，默认为log字段'),
@@ -69,8 +71,8 @@
             <span class="bk-icon icon-info"></span>
           </span>
         </div>
-      </bk-form-item>
-      <bk-form-item :label="$t('是否启用')">
+      </t-form-item>
+      <t-form-item :required-mark="false" :label="$t('是否启用')">
         <div class="setting-item">
           <div @click="handleChangeFinger">
             <span
@@ -91,27 +93,25 @@
             </span>
           </div>
         </div>
-      </bk-form-item>
+      </t-form-item>
 
       <!-- 字段长度 -->
       <div class="rule-container">
-        <bk-form-item
+        <t-form-item
           :label="$t('最大字段长度')"
-          :property="'max_log_length'"
+          :name="'max_log_length'"
           :rules="rules.max_log_length"
-          required
+          required-mark
         >
           <div class="setting-item">
-            <bk-input
+            <t-input
               v-model="formData.max_log_length"
               style="width: 94px"
               :disabled="!globalEditable"
-              :max="2000000"
-              :min="1"
-              :precision="0"
               data-test-id="LogCluster_input_fieldLength"
               type="number"
-            ></bk-input>
+              placeholder=""
+            ></t-input>
             <span style="margin-left: 8px">{{ $t('字节') }}</span>
             <span
               v-log-tooltip="{
@@ -123,7 +123,7 @@
               <span class="bk-icon icon-info"></span>
             </span>
           </div>
-        </bk-form-item>
+        </t-form-item>
         <!-- 过滤规则 -->
         <div style="margin-bottom: 40px">
           <p style="height: 24px; font-size: 12px">{{ $t('过滤规则') }}</p>
@@ -137,17 +137,17 @@
         </div>
         <!-- 聚类规则 -->
         <rule-table
+          v-bind="$attrs"
           ref="ruleTableRef"
           :clean-config="cleanConfig"
           :global-editable="globalEditable"
           :submit-lading="isHandle"
           :table-str="defaultData.predefined_varibles"
           :max-log-length="formData.max_log_length"
-          v-on="$listeners"
           @submit-rule="handleSubmitClusterChange"
         />
       </div>
-    </bk-form>
+    </t-form>
     <div class="submit-div">
       <t-button
         :disabled="!globalEditable"
@@ -170,13 +170,15 @@
       </t-button>
     </div>
     <!-- 保存dialog -->
-    <bk-dialog
-      v-model="isShowSubmitDialog"
+    <t-dialog
+      attach="body"
+      close-on-esc-keydown
+      v-model:visible="isShowSubmitDialog"
+      :z-index="submitDialogZIndex"
       width="360"
-      ext-cls="submit-dialog"
-      :mask-close="false"
-      :show-footer="false"
-      header-position="left"
+      dialog-class-name="submit-dialog"
+      :close-on-overlay-click="false"
+      :footer="false"
     >
       <div class="submit-dialog-container">
         <p class="submit-dialog-title">{{ $t('保存待生效') }}</p>
@@ -189,11 +191,14 @@
           {{ $t('我知道了') }}</t-button
         >
       </div>
-    </bk-dialog>
+    </t-dialog>
   </div>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
+  import { assertValidForm } from '@/shared/ui/form/validate';
   import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -240,12 +245,21 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         default: () => ({}),
       },
     },
+    watch: {
+      isShowSubmitDialog: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.submitDialogZIndex = allocateOverlayZIndex('DIALOG');
+        },
+      },
+    },
     data() {
       return {
         clusterField: [], // 聚类字段
         globalLoading: false,
         fingerSwitch: false, // 数据指纹
         isShowAddFilterIcon: true, // 是否显示过滤规则增加按钮
+        submitDialogZIndex: undefined,
         isShowSubmitDialog: false, // 是否展开保存弹窗
         isHandle: false, // 保存loading
         isCloseSelect: false, // 过滤规则下拉框隐藏
@@ -356,7 +370,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 
         if (this.fingerSwitch) {
           this.fingerSwitch = false;
-          // this.$bkInfo({
+          // showConfirmation({
           //   title: this.$t('是否关闭数据指纹'),
           //   confirmFn: () => {
           //     this.fingerSwitch = false;
@@ -370,7 +384,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
             return;
           }
           if (!this.configID) {
-            this.$bkInfo({
+            showConfirmation({
               title: this.$t('当前索引集为非采集项,无法设置数据指纹'),
               confirmFn: () => {},
             });
@@ -386,7 +400,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       async handleSubmit() {
         const isRulePass = await this.$refs.filterRuleRef.handleCheckRuleValidate();
         if (!isRulePass) return;
-        this.$refs.validateForm.validate().then(
+        assertValidForm(this.$refs.validateForm).then(
           () => {
             const newPredefinedVaribles = this.$refs.ruleTableRef.ruleArrToBase64();
             if (newPredefinedVaribles !== this.defaultVaribles) {

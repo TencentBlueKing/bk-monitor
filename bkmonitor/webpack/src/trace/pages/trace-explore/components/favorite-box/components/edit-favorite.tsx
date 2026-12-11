@@ -45,7 +45,7 @@ export default defineComponent({
   name: 'EditFavorite',
   props: {
     data: {
-      type: Object as PropType<IFavoriteGroup['favorites'][number] | null>,
+      type: [Object, null] as unknown as PropType<IFavoriteGroup['favorites'][number] | null>,
       required: true,
     },
     isShow: {

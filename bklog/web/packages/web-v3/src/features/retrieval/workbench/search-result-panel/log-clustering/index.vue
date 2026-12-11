@@ -112,7 +112,6 @@
           :is-page-over="isPageOver"
           :loader-width-list="smallLoaderWidthList"
           :request-data="requestData"
-          v-on="$listeners"
           @handle-finger-operate="handleFingerOperate"
           @handle-scroll-is-show="handleScrollIsShow"
           @pagination-options="paginationOptions"
@@ -121,10 +120,12 @@
         />
       </template>
 
-      <bk-table
+      <TTable
         v-else
         class="no-text-table"
         :data="[]"
+        :columns="[]"
+        row-key="id"
       >
         <template #empty>
           <div>
@@ -154,7 +155,7 @@
             </empty-status>
           </div>
         </template>
-      </bk-table>
+      </TTable>
 
       <div
         v-show="showScrollTop"
@@ -174,6 +175,7 @@
 
 <script>
 import { mapState as mapPiniaState } from 'pinia';
+import { Table as TTable } from 'tdesign-vue-next';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
@@ -200,6 +202,7 @@ import { ServicesInstance } from '@/platform/services';
       Strategy,
       QuickOpenCluster,
       QuickClusterStep,
+      TTable,
     },
     inheritAttrs: false,
     props: {

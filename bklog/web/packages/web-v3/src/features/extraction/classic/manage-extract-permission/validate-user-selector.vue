@@ -45,13 +45,10 @@
   import BkUserSelector from '@/shared/ui/user-selector/legacy-contract';
 
   export default {
-  emits: ["change"],
+    emits: ['update:value'],
 
     components: {
       BkUserSelector,
-    },
-    model: {
-      event: 'change',
     },
     props: {
       value: {
@@ -87,11 +84,11 @@
       handleChange(val) {
         const realVal = val.filter(item => item !== undefined);
         this.isError = !realVal.length;
-        this.$emit('change', realVal);
+        this.$emit('update:value', realVal);
       },
       handleBlur() {
         this.isError = !this.value.length;
-        this.$emit('change', this.value); // 确保失焦时数据同步
+        this.$emit('update:value', this.value); // 确保失焦时数据同步
       },
       pasteFn(val) {
         const users = [...this.value];
@@ -105,7 +102,7 @@
             });
           }
         });
-        this.$emit('change', users);
+        this.$emit('update:value', users);
         return [];
       },
     },

@@ -123,24 +123,25 @@ export default defineComponent({
     };
     const renderItem = (item: IEventFilterItem) => (
       <div class='event-filter-item'>
-        <bk-select
+        <t-select
+          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
           class='event-filter-select'
           clearable={false}
           value={item.type}
-          onSelected={(val: EventType) => {
+          onChange={(val: EventType) => {
             item.type = val;
             emit('change', props.data);
           }}
         >
           {selectEventList.map(option => (
-            <bk-option
-              id={option.id}
+            <t-option
+              value={option.id}
               key={option.id}
               disabled={isDisabled(option.id)}
-              name={option.name}
+              label={String(option.name ?? option.id ?? '')}
             />
           ))}
-        </bk-select>
+        </t-select>
         <bk-tag-input
           class='event-filter-tag-input'
           allow-auto-match={true}

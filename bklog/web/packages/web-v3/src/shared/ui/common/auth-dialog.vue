@@ -46,41 +46,28 @@
           src="../../assets/images/lock-radius.svg"
         />
         <div class="title">{{ $t('该操作需要以下权限') }}</div>
-        <bk-table
+        <TTable
           v-if="tableData.length"
-          class="king-table"
+          class="king-table bklog-legacy-table is-borderless"
           :data="tableData"
-          :outer-border="false"
+          :columns="[
+            { colKey: 'system', title: $t('系统') },
+            { colKey: 'sources', title: $t('关联的资源实例') },
+            { colKey: 'permission', title: $t('需要申请的权限') },
+          ]"
+          row-key="rowKey"
+          hover
         >
-          <bk-table-column
-            native-cell-slot
-            :label="$t('系统')"
-          >
-            <template #default="{ row }">
-              <div>{{ row.system }}</div>
-            </template>
-          </bk-table-column>
-          <bk-table-column
-            native-cell-slot
-            :label="$t('关联的资源实例')"
-          >
-            <template #default="{ row }">
-              <div class="related-resources-container">
-                <span
-                  v-for="(source, index) in row.sources"
-                  :key="index"
-                >
-                  {{ source }}
-                </span>
-                <span v-if="!row.sources.length">--</span>
-              </div>
-            </template>
-          </bk-table-column>
-          <bk-table-column
-            :label="$t('需要申请的权限')"
-            prop="permission"
-          ></bk-table-column>
-        </bk-table>
+          <template #system="{ row }">
+            <div>{{ row.system }}</div>
+          </template>
+          <template #sources="{ row }">
+            <div class="related-resources-container">
+              <span v-for="(source, index) in row.sources" :key="index">{{ source }}</span>
+              <span v-if="!row.sources.length">--</span>
+            </div>
+          </template>
+        </TTable>
       </div>
     </t-dialog>
 
@@ -104,10 +91,10 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { allocateOverlayZIndex, Z_INDEX_LAYERS } from '@/shared/global/overlay/index';
-import { Dialog as TDialog } from 'tdesign-vue-next';
+import { Dialog as TDialog, Table as TTable } from 'tdesign-vue-next';
 
   export default {
-    components: { TDialog },
+    components: { TDialog, TTable },
     data() {
       return {
         showApplyDialog: false,
@@ -140,8 +127,9 @@ import { Dialog as TDialog } from 'tdesign-vue-next';
       updateData(authData) {
         try {
           const tableData = [];
-          authData.apply_data.actions.forEach(action => {
+          authData.apply_data.actions.forEach((action, rowKey) => {
             const item = {
+              rowKey,
               system: authData.apply_data.system_name, // 系统
               sources: [], // 资源
               permission: action.name, // 需要申请的权限

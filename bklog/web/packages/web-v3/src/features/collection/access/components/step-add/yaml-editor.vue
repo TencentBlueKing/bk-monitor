@@ -27,7 +27,7 @@
 <template>
   <div class="yaml-container">
     <monaco-editor
-      v-model="editorValue"
+      v-model:value="editorValue"
       :language="language"
       :warning-list="warningList"
       @get-problem-state="getProblemState"
@@ -69,14 +69,10 @@ import { ServicesInstance } from '@/platform/services';
   import monacoEditor from './monaco-editor';
 
   export default {
-  emits: ["change","update:yaml-form-data","update:yamlFormData"],
+    emits: ['update:value', 'update:yamlFormData'],
 
     components: {
       monacoEditor,
-    },
-    model: {
-      prop: 'value',
-      event: 'change',
     },
     props: {
       value: {
@@ -119,7 +115,7 @@ import { ServicesInstance } from '@/platform/services';
     watch: {
       editorValue(val) {
         const base64Str = base64Encode(val);
-        this.$emit('change', this.valueType === 'default' ? val : base64Str);
+        this.$emit('update:value', this.valueType === 'default' ? val : base64Str);
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
           this.checkWarning(base64Str);
@@ -225,7 +221,7 @@ import { ServicesInstance } from '@/platform/services';
                 yamlFormData.configs.forEach(item => {
                   delete item.raw_config;
                 });
-                this.$emit('update:yaml-form-data', yamlFormData);
+                this.$emit('update:yamlFormData', yamlFormData);
               }
             }
           })

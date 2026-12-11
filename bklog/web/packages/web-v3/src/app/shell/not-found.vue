@@ -25,5 +25,5 @@
 -->
 
 <template>
-  <bk-exception></bk-exception>
+  <log-illustrated-exception />
 </template>

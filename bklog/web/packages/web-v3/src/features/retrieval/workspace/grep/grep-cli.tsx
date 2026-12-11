@@ -110,22 +110,23 @@ export default defineComponent({
         <div class='grep-cli-left'>
           <div style={{ display: 'flex', width: '128px' }}>
             <span class='grep-cli-label'>{t('字段')}:</span>
-            <bk-select
+            <t-select
+              clearable
               style='min-width: 80px; border: none;'
               class='grep-cli-select'
-              popover-min-width={200}
+              popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '200px' } }}
               size='small'
               value={props.fieldValue}
               onChange={handleFieldChange}
             >
               {fieldList.value.map((option: { field_name: any; }) => (
-                <bk-option
-                  id={option.field_name}
+                <t-option
+                  value={option.field_name}
                   key={option.field_name}
-                  name={option.field_name}
+                  label={String(option.field_name ?? option.field_name ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
           </div>
           <div class='grep-cli-editor'>
             <GrepCliEditor
@@ -145,7 +146,7 @@ export default defineComponent({
         {/* 右侧匹配栏 */}
         <div class='grep-cli-right'>
           <div class='grep-cli-search-section'>
-            <bk-input
+            <t-input
               class='grep-cli-search-input'
               clearable={true}
               placeholder={t('输入后高亮')}

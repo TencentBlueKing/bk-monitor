@@ -5,12 +5,13 @@ from collections.abc import Mapping
 from typing import Any
 
 from rest_framework import serializers
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from bkm_space.utils import bk_biz_id_to_space_uid
 from core.drf_resource import api
+from core.errors.api import BKAPIError
 from kernel_api.resource.mcp_response import MCPResource as Resource
-from kernel_api.resource.log_collection_common import normalize_json_list, normalize_json_object
+from kernel_api.resource.log_collection_common import collector_clean_fields, normalize_json_list, normalize_json_object
 
 ENVIRONMENT_LINUX = "linux"
 ENVIRONMENT_WINDOWS = "windows"
@@ -243,7 +244,7 @@ def normalize_collector_detail(collector: dict[str, Any]) -> dict[str, Any]:
             "clean_config": {
                 "etl_config": collector.get("etl_config") or "",
                 "etl_params": normalize_json_object(collector.get("etl_params")),
-                "fields": normalize_json_list(collector.get("fields")),
+                "fields": collector_clean_fields(collector),
             },
             "storage": {
                 "cluster_id": collector.get("storage_cluster_id"),
@@ -363,7 +364,23 @@ class GetLogIndexSetResource(Resource):
 
         # 详情接口只按 index_set_id 查询，使用新版详情返回的 space_uid 校验业务归属，
         # 同时保持返回结果不做字段裁剪，避免丢失更新所需的完整 indexes 等字段。
-        result = api.log_search.get_index_set(index_set_id=index_set_id)
+        try:
+            result = api.log_search.get_index_set(index_set_id=index_set_id)
+        except BKAPIError as error:
+            data = error.data if isinstance(error.data, Mapping) else {}
+            message = str(data.get("message") or "")
+            if (
+                str(data.get("code")) in {"3600404", "404"}
+                or "No LogIndexSet matches" in message
+                or "索引集不存在" in message
+            ):
+                raise ValidationError(
+                    {
+                        "index_set_id": "Independent index set not found; if this index set belongs to a log collector, "
+                        "use get_log_collector with collector_config_id instead."
+                    }
+                ) from error
+            raise
         detail = result
         if isinstance(detail, Mapping) and isinstance(detail.get("data"), Mapping):
             detail = detail["data"]

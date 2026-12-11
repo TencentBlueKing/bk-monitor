@@ -15,6 +15,7 @@ from typing import Any
 import arrow
 import pytz
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, ExpressionWrapper, F, Q, QuerySet, fields
 from django.utils.translation import gettext_lazy as _
@@ -62,7 +63,12 @@ from bkmonitor.strategy.new_strategy import (
 )
 from bkmonitor.strategy.partial_update import StrategyConfigPatch, StrategyConfigPatchSerializer, StrategyConfigUpdater
 from bkmonitor.utils.cache import CacheType
-from bkmonitor.utils.metric_id import build_metric_id_filter_queries
+from bkmonitor.utils.metric_id import (
+    DEFAULT_RESULT_TABLE_DATA_SOURCES,
+    build_default_result_table_id,
+    build_metric_id_default_table_query,
+    build_metric_id_filter_queries,
+)
 from bkmonitor.utils.request import get_request_tenant_id, get_request_username, get_source_app
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.time_format import duration_string, parse_duration
@@ -108,6 +114,8 @@ class GetStrategyListV2Resource(Resource):
     # 避免超大 terms 请求；需对比阈值两侧的 ES took 后调整
     ALERT_SUMMARY_TERMS_LIMIT = 1000
     ALERT_SUMMARY_PAGE_SIZE = 10000
+    ALERT_SUMMARY_CACHE_TTL = 30
+    ALERT_SUMMARY_CACHE_KEY_PREFIX = "strategy:alert_summary"
 
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
@@ -778,20 +786,50 @@ class GetStrategyListV2Resource(Resource):
         return list(strategy_ids)
 
     @classmethod
-    def get_alert_summary(cls, bk_biz_id: int | None, strategy_ids: list[int] | set[int] | None = None) -> dict:
+    def _get_alert_summary_cache_key(cls, bk_biz_id: int, bk_tenant_id: str | None = None) -> str:
+        tenant_id = bk_tenant_id or get_request_tenant_id(peaceful=True) or "system"
+        return f"{cls.ALERT_SUMMARY_CACHE_KEY_PREFIX}:{tenant_id}:{bk_biz_id}"
+
+    @staticmethod
+    def _filter_alert_summary(alert_summary: dict, strategy_ids: set[int] | None) -> dict:
+        if strategy_ids is None:
+            return {sid: dict(counts) for sid, counts in alert_summary.items()}
+        return {sid: dict(alert_summary[sid]) for sid in strategy_ids if sid in alert_summary}
+
+    @classmethod
+    def get_alert_summary(
+        cls,
+        bk_biz_id: int | None,
+        strategy_ids: list[int] | set[int] | None = None,
+        bk_tenant_id: str | None = None,
+    ) -> dict:
         """
-        按策略统计未恢复告警数量，屏蔽状态告警生成时未写入值，可能为null，按未屏蔽统计
+        按策略统计未恢复告警数量，屏蔽状态告警生成时未写入值，可能为null，按未屏蔽统计。
+        按业务维度缓存全业务未恢复告警计数（与用户无关），减少 bkfta_alert_*_read 全索引通配扇出压力。
         :return: {strategy_id: {"alert_count": 未屏蔽告警数, "shield_alert_count": 已屏蔽告警数}}
         """
+        candidate_ids = None
+        if strategy_ids is not None:
+            candidate_ids = set(strategy_ids)
+            if not candidate_ids:
+                return {}
+
+        cache_key = None
+        if bk_biz_id is not None and cls.ALERT_SUMMARY_CACHE_TTL > 0:
+            cache_key = cls._get_alert_summary_cache_key(bk_biz_id, bk_tenant_id=bk_tenant_id)
+            try:
+                cached = cache.get(cache_key)
+            except Exception as err:
+                logger.warning("get alert summary cache failed, bk_biz_id=%s, error=%s", bk_biz_id, err)
+                cached = None
+            if cached is not None:
+                return cls._filter_alert_summary(cached, candidate_ids)
+
         search = AlertDocument.search(all_indices=True).filter("term", status=EventStatus.ABNORMAL)
         if bk_biz_id is not None:
             search = search.filter("term", **{"event.bk_biz_id": bk_biz_id})
-        if strategy_ids is not None:
-            strategy_ids = set(strategy_ids)
-            if not strategy_ids:
-                return {}
-            if len(strategy_ids) <= cls.ALERT_SUMMARY_TERMS_LIMIT:
-                search = search.filter("terms", strategy_id=list(strategy_ids))
+        elif candidate_ids is not None and len(candidate_ids) <= cls.ALERT_SUMMARY_TERMS_LIMIT:
+            search = search.filter("terms", strategy_id=list(candidate_ids))
 
         search = search.params(track_total_hits=False).extra(size=0)
         composite = search.aggs.bucket(
@@ -802,22 +840,28 @@ class GetStrategyListV2Resource(Resource):
         )
         composite.bucket("shielded", "filter", term={"is_shielded": True})
 
-        alert_summary = {}
+        full_alert_summary = {}
         while True:
             result = search.execute(ignore_cache=True).to_dict().get("aggregations", {}).get("strategy_id", {})
             buckets = result.get("buckets", [])
             for bucket in buckets:
                 strategy_id = int(bucket["key"]["strategy_id"])
-                if strategy_ids is not None and strategy_id not in strategy_ids:
-                    continue
                 shield_alert_count = bucket["shielded"]["doc_count"]
-                alert_summary[strategy_id] = {
+                full_alert_summary[strategy_id] = {
                     "alert_count": bucket["doc_count"] - shield_alert_count,
                     "shield_alert_count": shield_alert_count,
                 }
             if len(buckets) < cls.ALERT_SUMMARY_PAGE_SIZE or "after_key" not in result:
-                return alert_summary
+                break
             composite.after = result["after_key"]
+
+        if cache_key is not None:
+            try:
+                cache.set(cache_key, full_alert_summary, cls.ALERT_SUMMARY_CACHE_TTL)
+            except Exception as err:
+                logger.warning("set alert summary cache failed, bk_biz_id=%s, error=%s", bk_biz_id, err)
+
+        return cls._filter_alert_summary(full_alert_summary, candidate_ids)
 
     @staticmethod
     def get_shield_info(filter_strategy_ids: list = None, bk_biz_id: int = None):
@@ -1266,7 +1310,11 @@ class GetStrategyListV2Resource(Resource):
         alert_summary = context.get("alert_summary")
         alert_summary_future = None
         if alert_summary is None and params["with_alert_summary"]:
-            alert_summary_future = executor.submit(db_safe_wrapper(self.get_alert_summary), bk_biz_id, strategy_ids)
+            # 线程池子线程无请求上下文，提前取出租户 ID 传入以保证与请求线程共用同一缓存键
+            bk_tenant_id = get_request_tenant_id(peaceful=True)
+            alert_summary_future = executor.submit(
+                db_safe_wrapper(self.get_alert_summary), bk_biz_id, strategy_ids, bk_tenant_id
+            )
         alert_level_list_future = executor.submit(db_safe_wrapper(self.get_alert_level_list), strategy_ids)
         invalid_type_list_future = executor.submit(db_safe_wrapper(self.get_invalid_type_list), strategy_ids)
         algorithm_type_list_future = executor.submit(db_safe_wrapper(self.get_algorithm_type_list), strategy_ids)
@@ -1529,6 +1577,174 @@ class GetMetricListV2Resource(Resource):
         return metrics.none()
 
     @classmethod
+    def _supports_default_table_fallback(cls, params: dict | None) -> bool:
+        """判断当前请求范围是否可能命中缓存折叠为 <db>.__default__ 的时序表。"""
+        if not params:
+            return True
+
+        data_type_label = params.get("data_type_label")
+        if data_type_label and data_type_label not in (DataTypeLabel.TIME_SERIES, "grafana"):
+            return False
+
+        data_source_label = params.get("data_source_label")
+        if data_source_label and not set(data_source_label).intersection(DEFAULT_RESULT_TABLE_DATA_SOURCES):
+            return False
+
+        data_source = params.get("data_source")
+        if data_source and not any(
+            ds in DEFAULT_RESULT_TABLE_DATA_SOURCES and dt == DataTypeLabel.TIME_SERIES for ds, dt in data_source
+        ):
+            return False
+
+        return True
+
+    @classmethod
+    def filter_by_direct_fields(cls, metrics: QuerySet, filter_dict: dict, params: dict | None = None) -> QuerySet:
+        """
+        按直接过滤字段查询指标；当 result_table_id 精确未命中时，按缓存折叠规则对称回查 <db>.__default__。
+
+        注：精确查询有任意命中时直接返回，不做多表混查补齐，保证真实分表查询语义不变。
+        """
+        search_fields = [
+            "result_table_id",
+            "result_table_name",
+            "data_label",
+            "metric_field",
+            "metric_field_name",
+            "related_id",
+            "related_name",
+        ]
+
+        direct_filters = {}
+        for field in search_fields:
+            values = filter_dict.get(field)
+            if field == "data_label" and values:
+                # 过滤为空的data_label条件
+                values = [label for label in values if label]
+            if values:
+                direct_filters[f"{field}__in"] = values
+
+        filtered_metrics = metrics.filter(**direct_filters)
+
+        result_table_ids = filter_dict.get("result_table_id")
+        if not result_table_ids or not cls._supports_default_table_fallback(params):
+            return filtered_metrics
+
+        # 先在内存中筛选可回退的 <db>.<measurement>，避免对已是 __default__ 或单段表多发一次 exists()
+        fallback_table_ids = list(
+            dict.fromkeys(
+                default_table_id
+                for table_id in result_table_ids
+                if (default_table_id := build_default_result_table_id(table_id))
+            )
+        )
+        if not fallback_table_ids or filtered_metrics.exists():
+            return filtered_metrics
+
+        # 与缓存折叠范围对称：仅回查监控采集与自定义上报的时序指标默认表
+        fallback_filters = {
+            **direct_filters,
+            "result_table_id__in": fallback_table_ids,
+            "data_source_label__in": list(DEFAULT_RESULT_TABLE_DATA_SOURCES),
+            "data_type_label": DataTypeLabel.TIME_SERIES,
+        }
+        fallback_metrics = metrics.filter(**fallback_filters)
+        if fallback_metrics.exists():
+            return fallback_metrics
+
+        if "data_label__in" in fallback_filters:
+            # 缓存行上的 data_label 可能为空串；仅在带 data_label 的 __default__ 回查为空时，
+            # 补查同一 __default__ 表上 data_label 为空的记录，避免跨表或跨不同非空 data_label 串表。
+            empty_data_label_filters = {k: v for k, v in fallback_filters.items() if k != "data_label__in"}
+            empty_data_label_filters["data_label"] = ""
+            fallback_metrics = metrics.filter(**empty_data_label_filters)
+            if fallback_metrics.exists():
+                return fallback_metrics
+
+        return filtered_metrics
+
+    @classmethod
+    def filter_by_metric_ids(cls, metrics: QuerySet, filter_dict: dict) -> QuerySet:
+        """
+        按 metric_id 查询指标；精确未命中的时序 metric_id 按缓存折叠规则对称回查 <db>.__default__。
+        """
+        metric_ids = list(dict.fromkeys(filter_dict.get("metric_id") or []))
+        parsed_entries: list[tuple[dict, Q | None]] = []
+        exact_queries: list[Q] = []
+        for metric_id in metric_ids:
+            metric: dict = parse_metric_id(metric_id)
+            if not metric:
+                continue
+            fallback_query = build_metric_id_default_table_query(metric)
+            parsed_entries.append((metric, fallback_query))
+            exact_queries.extend(build_metric_id_filter_queries(metric))
+
+        if not exact_queries:
+            return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+        exact_metrics = metrics.filter(reduce(lambda x, y: x | y, exact_queries))
+        has_fallback_candidate = any(fallback_query is not None for _, fallback_query in parsed_entries)
+        if not has_fallback_candidate:
+            if exact_metrics.exists():
+                return exact_metrics
+            return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+        if len(parsed_entries) == 1:
+            if exact_metrics.exists():
+                return exact_metrics
+            fallback_query = parsed_entries[0][1]
+            if fallback_query is not None:
+                fallback_metrics = metrics.filter(fallback_query)
+                if fallback_metrics.exists():
+                    return fallback_metrics
+            return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+        # 批量 metric_id 且存在可回退项：仅对精确查未命中的项补查 <db>.__default__，
+        # 避免已精确命中的真表再额外命中默认表
+        matched_rows = list(
+            exact_metrics.values_list(
+                "data_source_label", "data_type_label", "result_table_id", "data_label", "metric_field"
+            )
+        )
+        matched_exact_keys = {(ds, dt, rt, mf) for ds, dt, rt, _dl, mf in matched_rows}
+        matched_data_label_keys = {(ds, dt, dl, mf) for ds, dt, _rt, dl, mf in matched_rows if dl}
+
+        fallback_queries: list[Q] = []
+        seen_fallback_keys: set[tuple[str | None, str | None, str | None]] = set()
+        for metric, fallback_query in parsed_entries:
+            if fallback_query is None:
+                continue
+            key = (
+                metric.get("data_source_label"),
+                metric.get("data_type_label"),
+                metric.get("result_table_id"),
+                metric.get("metric_field"),
+            )
+            if key in matched_exact_keys or key in matched_data_label_keys:
+                continue
+            dedup_key = (
+                metric.get("data_source_label"),
+                build_default_result_table_id(metric.get("result_table_id", "")),
+                metric.get("metric_field"),
+            )
+            if dedup_key in seen_fallback_keys:
+                continue
+            seen_fallback_keys.add(dedup_key)
+            fallback_queries.append(fallback_query)
+
+        if matched_rows:
+            if fallback_queries:
+                return metrics.filter(reduce(lambda x, y: x | y, exact_queries + fallback_queries))
+            return exact_metrics
+
+        if fallback_queries:
+            fallback_metrics = metrics.filter(reduce(lambda x, y: x | y, fallback_queries))
+            if fallback_metrics.exists():
+                return fallback_metrics
+
+        return cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+
+    @classmethod
     def filter_by_conditions(cls, metrics: QuerySet, params: dict) -> QuerySet:
         """
         按查询条件过滤指标
@@ -1543,24 +1759,8 @@ class GetMetricListV2Resource(Resource):
                 value = [value]
             filter_dict[key].extend(value)
 
-        search_fields = [
-            "result_table_id",
-            "result_table_name",
-            "data_label",
-            "metric_field",
-            "metric_field_name",
-            "related_id",
-            "related_name",
-        ]
-
-        # 过滤为空的data_label条件
-        if "data_label" in filter_dict:
-            filter_dict["data_label"] = [label for label in filter_dict["data_label"] if label]
-
-        # 直接过滤字段
-        metrics = metrics.filter(
-            **{f"{field}__in": filter_dict[field] for field in search_fields if filter_dict[field]}
-        )
+        # 直接过滤字段（result_table_id 精确未命中时对称回查 <db>.__default__）
+        metrics = cls.filter_by_direct_fields(metrics, filter_dict, params)
 
         # 过滤告警名称
         if filter_dict["alert_name"]:
@@ -1584,17 +1784,7 @@ class GetMetricListV2Resource(Resource):
 
         # 支持metric_id查询
         if filter_dict["metric_id"]:
-            queries: list[Q] = []
-            for metric_id in filter_dict["metric_id"]:
-                metric: dict = parse_metric_id(metric_id)
-                queries.extend(build_metric_id_filter_queries(metric))
-
-            found_metric = False
-            if queries:
-                metric_filter = metrics.filter(reduce(lambda x, y: x | y, queries))
-                found_metric = metric_filter.exists()
-
-            metrics = metric_filter if found_metric else cls.filter_by_double_paragaphs_metric_id(metrics, filter_dict)
+            metrics = cls.filter_by_metric_ids(metrics, filter_dict)
         # 模糊搜索
         if filter_dict["query"]:
             # 尝试解析指标ID格式的query字符串
@@ -2062,11 +2252,11 @@ class GetMetricListV2Resource(Resource):
                 Q(data_type_label=DataTypeLabel.ALERT) | Q(data_source_label=DataSourceLabel.BK_FTA)
             )
 
+        # 先按指标数据类型过滤，避免非目标类型的同名表影响条件过滤中的 __default__ 回退判断
+        metrics = self.data_type_filter(metrics, params)
+
         # 按查询条件过滤指标
         metrics = self.filter_by_conditions(metrics, params)
-
-        # 区分指标/事件/日志关键字选择器或Grafana选择器
-        metrics = self.data_type_filter(metrics, params)
 
         # 按标签过滤
         tag_metrics = self.tag_filter(metrics, params)
@@ -3116,6 +3306,7 @@ class GetTargetDetailWithCache(CacheResource):
             params["bk_obj_id"] = target_type_map[field]
             params["bk_inst_type"] = obj_type_map[field]
             params["bk_inst_ids"] = [inst["bk_inst_id"] for inst in target["value"]]
+            params["with_agent_status"] = False
         elif field == TargetFieldType.dynamic_group:
             params["dynamic_group_ids"] = [x["dynamic_group_id"] for x in target["value"]]
         else:
@@ -3124,6 +3315,7 @@ class GetTargetDetailWithCache(CacheResource):
                 if "bk_biz_id" not in target_item:
                     target_item.update(bk_biz_id=bk_biz_id)
             params["node_list"] = node_list
+            params["with_agent_status"] = False
 
         target_detail = info_func_map[field](params)
 
@@ -3243,7 +3435,9 @@ class GetTargetDetail(Resource):
                 continue
 
             merged_nodes = [node for _, nodes in entries for node in nodes]
-            target_details = info_func_map[field]({"bk_biz_id": bk_biz_id, "node_list": merged_nodes})
+            target_details = info_func_map[field](
+                {"bk_biz_id": bk_biz_id, "node_list": merged_nodes, "with_agent_status": False}
+            )
 
             # resolver 逐节点处理且保持顺序，按偏移切回各策略
             offset = 0

@@ -130,9 +130,9 @@ export default defineComponent({
 
     return () => (
       <div>
-        <bk-sideslider
+        <t-drawer
           v-slots={{
-            content: () => (
+            body: () => (props.value) ? (
               <div>
                 <subscription-form
                   ref={createSubscriptionFormRef}
@@ -166,20 +166,23 @@ export default defineComponent({
                   </TButton>
                 </div>
               </div>
-            ),
+            ) : null,
           }}
-          width='960'
-          ext-cls='quick-create-subscription-slider'
-          before-close={() => {
+          size={'960'}
+          drawerClassName={['bklog-compat-drawer', 'quick-create-subscription-slider'].filter(Boolean).join(' ')}
+          closeOnOverlayClick={true}
+          closeOnEscKeydown={true}
+          closeBtn={true}
+          footer={false}
+          attach={'body'}
+          visible={props.value}
+          header={t('新增订阅')}
+          onClose={() => (() => {
             emit('change', false);
-          }}
-          is-show={props.value}
-          title={t('新增订阅')}
-          quick-close
-          transfer
-        ></bk-sideslider>
+          })()}
+        ></t-drawer>
 
-        <bk-dialog
+        <t-dialog
           v-slots={{
             header: () => (
               <div class='test-send-success-dialog-header'>
@@ -191,13 +194,16 @@ export default defineComponent({
               </div>
             ),
           }}
-          ext-cls='test-sending-result-dialog'
-          value={isShowSendingSuccessDialog.value}
-          show-footer={false}
-          theme='primary'
+          closeOnOverlayClick={true}
+          closeOnEscKeydown={true}
+          dialogClassName={'test-sending-result-dialog'}
+          width={480}
+          footer={false}
+          attach={'body'}
+          visible={isShowSendingSuccessDialog.value}
         >
           <div class='test-send-success-dialog-content'>{t('邮件任务已生成, 请一分钟后到邮箱查看')}</div>
-        </bk-dialog>
+        </t-dialog>
       </div>
     );
   },

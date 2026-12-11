@@ -22,7 +22,7 @@
   --td-radius-large: var(--bklog-panel-radius);
 }
 
-:root :where(.t-dialog--default):not(.t-dialog__fullscreen, .bklog-info-box) {
+:root :where(.t-dialog--default):not(.t-dialog__fullscreen, .bklog-info-box, .bklog-log-version-dialog) {
   box-sizing: border-box;
   padding: var(--bklog-space-16) var(--bklog-space-24) 0;
 

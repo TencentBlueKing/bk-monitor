@@ -326,25 +326,26 @@ export default defineComponent({
           <div class='label-form-box'>
             <span class='label-title'>{t('集群')}</span>
             <div class='form-box'>
-              <bk-select
+              <t-select
+                popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                 class='w-40'
                 clearable={false}
                 disabled={props.isEdit}
                 loading={clusterLoading.value}
                 value={configData.value.storage_cluster_id}
-                onSelected={(val: string|number|null) => {
+                onChange={(val: string|number|null) => {
                   configData.value.storage_cluster_id = val;
                 }}
               >
                 {clusterList.value.map(option => (
-                  <bk-option
-                    id={option.storage_cluster_id}
+                  <t-option
+                    value={option.storage_cluster_id}
                     key={option.storage_cluster_id}
                     class='custom-no-padding-option'
-                    name={option.storage_display_name}
+                    label={String(option.storage_display_name ?? option.storage_cluster_id ?? '')}
                   />
                 ))}
-              </bk-select>
+              </t-select>
             </div>
           </div>
         )}
@@ -434,28 +435,28 @@ export default defineComponent({
         <div class='label-form-box'>
           <span class='label-title no-require'>{t('目标字段')}</span>
           <div class='form-box'>
-            <bk-select
+            <t-select
+              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
               class='select-sort'
               clearable={false}
               value={configData.value.target_fields}
-              collapse-tag
-              display-tag
+              minCollapsedNum={1}
               multiple
-              searchable
-              allow-create
-              onSelected={(value: string[]) => {
+              filterable
+              creatable
+              onChange={(value: string[]) => {
                 configData.value.target_fields = value;
               }}
             >
               {targetFieldOptions.value.map(option => (
-                <bk-option
+                <t-option
                   class={{ 'is-missing-target-field': !targetFieldSelectMap.value.has(option.id) }}
-                  id={option.id}
+                  value={option.id}
                   key={option.id}
-                  name={option.name}
+                  label={String(option.name ?? option.id ?? '')}
                 />
               ))}
-            </bk-select>
+            </t-select>
             <InfoTips
               class='block'
               tips={t('用于标识日志文件来源及唯一性')}

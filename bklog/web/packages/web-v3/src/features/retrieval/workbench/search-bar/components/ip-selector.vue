@@ -21,7 +21,7 @@
     },
   });
 
-  const emit = defineEmits(['change', 'input', 'update:isShow']);
+  const emit = defineEmits(['change', 'update:value', 'update:isShow']);
 
   // #if MONITOR_APP !== 'apm' && MONITOR_APP !== 'trace'
   const LogIpSelector = defineAsyncComponent(
@@ -71,7 +71,7 @@
   const showText = computed(() => $t('已选择 {0} 个{1}', { 0: nodeCount.value, 1: nodeUnit.value }));
 
   const emitChange = value => {
-    emit('input', value);
+    emit('update:value', value);
     emit('change', value);
   };
 

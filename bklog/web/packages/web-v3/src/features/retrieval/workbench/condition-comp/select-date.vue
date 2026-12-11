@@ -30,51 +30,59 @@
       v-if="isShowCustom"
       class="bk-icon icon-clock custom-clock"
     ></span>
-    <bk-date-picker
+    <div v-if="showShortcutTrigger" :class="['king-date-picker', isHome ? 'is-retrieve-home' : 'is-retrieve-detail']">
+      <t-popup
+        v-bind="pickerPopupProps"
+        trigger="click"
+        :visible="isShowDatePicker"
+        :overlay-inner-style="{ padding: 0 }"
+      >
+        <template #content>
+          <t-date-range-picker-panel
+            v-if="isShowDatePicker"
+            :value="datePickerValue"
+            :presets="presets"
+            enable-time-picker
+            format="YYYY-MM-DD HH:mm:ss"
+            @change="handleDateChange"
+            @preset-click="handlePresetClick"
+          />
+        </template>
+        <button
+          type="button"
+          :class="['native-date-trigger', isHome ? 'home-date-trigger' : 'trigger']"
+          :aria-expanded="isShowDatePicker"
+          data-test-id="frontPageSearch_div_timeSelect"
+        >
+          <span :class="isHome ? 'bklog-icon bklog-date-picker' : 'bk-icon icon-clock'" aria-hidden="true" />
+          <span>{{ shortText || `${datePickerValue[0]} - ${datePickerValue[1]}` }}</span>
+          <span
+            v-if="!isHome"
+            class="bk-icon icon-angle-down"
+            :class="{ active: isShowDatePicker }"
+            aria-hidden="true"
+          />
+        </button>
+      </t-popup>
+    </div>
+    <t-date-range-picker
+      v-else
       :class="[
         'king-date-picker',
         isHome ? 'is-retrieve-home' : 'is-retrieve-detail',
         isShowCustom ? 'is-defalut-picker' : '',
       ]"
       :clearable="false"
-      :editable="true"
-      :open="isShowDatePicker"
-      :placement="isHome ? 'bottom-start' : 'bottom-end'"
-      :shortcuts="shortcuts"
+      :popup-props="pickerPopupProps"
+      :presets="presets"
       :value="datePickerValue"
       data-test-id="frontPageSearch_div_timeSelect"
-      format="yyyy-MM-dd HH:mm:ss"
-      type="datetimerange"
+      enable-time-picker
+      format="YYYY-MM-DD HH:mm:ss"
+      value-type="YYYY-MM-DD HH:mm:ss"
       @change="handleDateChange"
-      @open-change="handleOpenChange"
-      @shortcut-change="handleShortcutChange"
-    >
-      <template #trigger>
-        <div
-          v-if="!isHome && !customTime"
-          class="trigger"
-          @click.stop="togglePicker"
-        >
-          <span class="bk-icon icon-clock"></span>
-          <span>{{ shortText || `${datePickerValue[0]} - ${datePickerValue[1]}` }}</span>
-          <span
-            class="bk-icon icon-angle-down"
-            :class="isShowDatePicker && 'active'"
-          ></span>
-        </div>
-        <div
-          v-else-if="shortText && !customTime"
-          @click.stop="togglePicker"
-        >
-          <div :class="['bk-date-picker-editor', { 'is-focus': isShowDatePicker }]">
-            {{ shortText }}
-          </div>
-          <div class="icon-wrapper">
-            <span class="bklog-icon bklog-date-picker"></span>
-          </div>
-        </div>
-      </template>
-    </bk-date-picker>
+      @preset-click="handlePresetClick"
+    />
     <span
       v-if="isShowCustom"
       class="bk-icon icon-angle-down"
@@ -84,10 +92,17 @@
 </template>
 
 <script>
+  import {
+    DateRangePicker as TDateRangePicker,
+    DateRangePickerPanel as TDateRangePickerPanel,
+    Popup as TPopup,
+  } from 'tdesign-vue-next';
   import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
+  import { allocateOverlayZIndex } from '@/shared/global/overlay';
 
   export default {
-  emits: ["update:date-picker-value","update:datePickerValue","update:time-range","update:timeRange","date-picker-change","datePickerChange","retrieveWhenChartChange"],
+    components: { TDateRangePicker, TDateRangePickerPanel, TPopup },
+    emits: ['update:datePickerValue', 'update:timeRange', 'date-picker-change'],
 
     props: {
       isHome: {
@@ -107,7 +122,8 @@
     data() {
       return {
         isShowDatePicker: false,
-        dateHistory: {}, // 日期组件历史值，每次开启记录，关闭比较，变化就搜索
+        pickerZIndex: undefined,
+        presetDate: null,
         shortTextEnum: {
           customized: '',
           '5s': this.$t('近 5 秒'),
@@ -204,6 +220,19 @@
       };
     },
     computed: {
+      pickerPopupProps() {
+        return {
+          placement: this.isHome ? 'bottom-left' : 'bottom-right',
+          zIndex: this.pickerZIndex,
+          onVisibleChange: this.handleOpenChange,
+        };
+      },
+      presets() {
+        return Object.fromEntries(this.shortcuts.map(({ text, value }) => [text, value]));
+      },
+      showShortcutTrigger() {
+        return !this.customTime && (!this.isHome || !!this.shortText);
+      },
       shortText() {
         return this.shortTextEnum[this.timeRange];
       },
@@ -224,59 +253,42 @@
       window.bus.$off('changeTimeByChart', this.handleChangeTimeByChart);
     },
     methods: {
-      togglePicker() {
-        this.isShowDatePicker = !this.isShowDatePicker;
-      },
-      handleDateChange(date) {
-        // if (type !== undefined) console.log('日期选择事件')
-        // else console.log('快捷键事件')
-        useRetrieveStore().updateCachePickerValue(date);
-        this.$emit('update:date-picker-value', date);
-      },
-      handleShortcutChange(data) {
-        if (data !== undefined) {
-          // 快捷键事件
-          const timeRange = this.shortTextEnum[data.text];
-          useRetrieveStore().updateCacheTimeRange(timeRange);
-          this.$emit('update:time-range', timeRange);
-          this.isShowDatePicker = false;
-        } else {
-          // 日期选择事件
-          useRetrieveStore().updateCacheTimeRange('customized');
-          this.$emit('update:time-range', 'customized');
+      handleDateChange(date, { trigger } = {}) {
+        if (date?.length !== 2) return;
+        if (trigger === 'preset') {
+          // TDesign emits change before it supplies the selected preset's label.
+          this.presetDate = date;
+          return;
         }
+        if (trigger !== 'pick') return this.commitDate(date, 'customized');
+      },
+      handlePresetClick({ preset }) {
+        const [label] = Object.keys(preset);
+        const date = this.presetDate;
+        this.presetDate = null;
+        if (date) return this.commitDate(date, this.shortTextEnum[label] ?? 'customized');
       },
       handleOpenChange(state) {
+        if (state && !this.isShowDatePicker) this.pickerZIndex = allocateOverlayZIndex('DROPDOWN');
         this.isShowDatePicker = state;
-        // 因为事件可能会在日期数据变化前触发，所以需要等数据更新后再处理
-        setTimeout(() => {
-          if (state === true) {
-            this.dateHistory = {
-              timeRange: this.timeRange,
-              time0: this.datePickerValue[0],
-              time1: this.datePickerValue[1],
-            };
-          } else {
-            // 关闭日期组件，检查值是否变化
-            const { timeRange, time0, time1 } = this.dateHistory;
-            if (this.timeRange !== 'customized') {
-              // 快捷键模式
-              if (timeRange !== this.timeRange) {
-                this.$emit('date-picker-change');
-              }
-            } else {
-              // 正常模式
-              const [newTime0, newTime1] = this.datePickerValue;
-              if (time0 !== newTime0 || time1 !== newTime1) {
-                this.$emit('date-picker-change');
-              }
-            }
-          }
-        });
+      },
+      async commitDate(date, timeRange) {
+        const changed = timeRange !== this.timeRange ||
+          (timeRange === 'customized' && date.some((value, index) => value !== this.datePickerValue[index]));
+        const store = useRetrieveStore();
+        store.updateCachePickerValue(date);
+        store.updateCacheTimeRange(timeRange);
+        this.$emit('update:datePickerValue', date);
+        this.$emit('update:timeRange', timeRange);
+        this.isShowDatePicker = false;
+        if (changed) {
+          await this.$nextTick();
+          this.$emit('date-picker-change');
+        }
       },
       handleChangeTimeByChart(datePickerValue, timeRange) {
-        this.$emit('update:date-picker-value', datePickerValue);
-        this.$emit('update:time-range', timeRange);
+        this.$emit('update:datePickerValue', datePickerValue);
+        this.$emit('update:timeRange', timeRange);
         window.bus.$emit('retrieveWhenChartChange');
       },
     },
@@ -296,17 +308,30 @@
     }
 
     .king-date-picker {
+      .native-date-trigger {
+        padding: 0;
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 0;
+        cursor: pointer;
+      }
+
       &.is-retrieve-home {
         width: 320px;
 
-        :deep(.bk-date-picker-editor) {
+        :deep(.t-range-input) {
           line-height: 30px;
           background: var(--bklog-surface);
           border-color: var(--bklog-surface);
+        }
 
-          &.is-focus {
-            border-color: var(--bklog-brand-primary);
-          }
+        .home-date-trigger {
+          display: flex;
+          gap: 8px;
+          align-items: center;
+          padding: 0 8px;
+          line-height: 30px;
         }
 
         :deep(.icon-date-picker) {
@@ -370,13 +395,13 @@
       &.is-defalut-picker {
         min-width: 268px;
 
-        :deep(.bk-date-picker-editor) {
+        :deep(.t-range-input) {
           padding-right: 0;
           padding-left: 5px;
           border: none;
         }
 
-        :deep(.icon-wrapper) {
+        :deep(.t-range-input__suffix) {
           display: none;
         }
       }
@@ -402,7 +427,7 @@
     &.is-custom-picker:hover {
       .custom-clock,
       .icon-angle-down,
-      :deep(.bk-date-picker-rel .bk-date-picker-editor) {
+      :deep(.t-range-input) {
         color: var(--bklog-brand-primary);
       }
     }

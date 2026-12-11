@@ -43,6 +43,7 @@ type FocusInputOptions<Input, Model> = ConstructorParameters<typeof PopInstanceU
   handleWrapperClick?: (event: MouseEvent, context: { getTippyInstance: () => Instance | null }) => boolean;
   onInputFocus?: () => void;
   afterShowKeyEnter?: () => void;
+  isShortcutBlocked?: () => boolean;
   showPopoverOnClick?: boolean;
 };
 export default <Input, Model>(
@@ -62,6 +63,7 @@ export default <Input, Model>(
     handleWrapperClick,
     onInputFocus,
     afterShowKeyEnter,
+    isShortcutBlocked,
     showPopoverOnClick = true,
   }: FocusInputOptions<Input, Model>,
 ) => {
@@ -245,6 +247,7 @@ export default <Input, Model>(
   };
 
   const handleKeydown = (event: KeyboardEvent) => {
+    if (isShortcutBlocked?.()) return;
     RetrieveHelper.beforeSlashKeyKeyDown(event, () => {
       // 检查按下的键是否是斜杠 "/"（需兼容不同键盘布局）
       const isSlashKey = event.key === '/' || event.keyCode === 191;

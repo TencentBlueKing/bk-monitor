@@ -382,21 +382,20 @@ export default defineComponent({
           {/* 左侧：可选采集项 */}
           <div class='popover-column'>
             <div class='popover-search'>
-              <bk-input
+              <t-input
                 class='search-input'
                 clearable
                 placeholder={t('搜索 数据ID、采集名、存储名')}
                 value={searchKeyword.value}
-                onInput={(val: string) => {
+                onChange={(val: string, context?: { trigger?: string }) => {
                   searchKeyword.value = val;
-                  if (val === '') {
+                  if (val === '' && context?.trigger !== 'clear') {
                     handleSearch(false);
                   }
                 }}
                 onEnter={() => handleSearch(true)}
                 onClear={() => handleSearch(false)}
-                onRightIconClick={() => handleSearch(true)}
-                right-icon='bk-icon icon-search'
+                v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch(true)} /> }}
               />
               <TCheckbox
                 class='hide-checkbox'

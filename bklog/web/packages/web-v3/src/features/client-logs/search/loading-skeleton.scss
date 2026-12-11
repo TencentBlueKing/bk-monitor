@@ -39,6 +39,50 @@
   }
 }
 
+.client-log-search-root .client-log-collection-loading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--bklog-space-12);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: var(--bklog-space-16) var(--bklog-space-24);
+
+  &__status {
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    gap: var(--bklog-space-8);
+    color: var(--td-text-color-secondary);
+    font-size: var(--bklog-font-action);
+    line-height: var(--bklog-line-height-action);
+    overflow-wrap: anywhere;
+  }
+
+  &__dot {
+    flex: none;
+    inline-size: var(--bklog-space-8);
+    block-size: var(--bklog-space-8);
+    margin-block-start: calc((var(--bklog-line-height-action) - var(--bklog-space-8)) / 2);
+    border-radius: 50%;
+    background: var(--td-brand-color);
+  }
+
+  &__preview {
+    // Keep the large placeholders neutral and follow the current theme.
+    --bklog-standard-control-surface-disabled: var(--td-bg-color-component);
+    --bklog-brand-tint-subtle: var(--td-bg-color-component-hover);
+
+    position: relative;
+    flex: 1;
+    min-block-size: 0;
+    overflow: hidden;
+    border: var(--bklog-border-width) solid var(--td-component-stroke);
+    border-radius: var(--bklog-panel-radius);
+    background: var(--td-bg-color-container);
+  }
+}
+
 .client-log-search-root .client-log-detail-loading {
   position: absolute;
   inset: 0;

@@ -25,12 +25,14 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 
 
 import { Button as TButton, InputNumber as TInputNumber } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
+import { Collapse as TCollapse, CollapsePanel as TCollapsePanel, type CollapseValue } from 'tdesign-vue-next';
 import type { IClusterItem } from '../business-comp/step4/cluster-table';
 import type { IFormData } from '../../type';
 import type { CleanFormState } from './clean-form.type';
@@ -104,7 +106,7 @@ export default defineComponent({
     const router = useRouter();
     const { cardRender, sortByPermission } = useOperation();
 
-    const activeName = ref(['shared', 'exclusive']);
+    const activeName = ref<CollapseValue>(['shared', 'exclusive']);
     const storageList = ref<IClusterItem[]>([]);
     const clusterSelect = ref();
     const clusterData = ref<Partial<IClusterItem>>({});
@@ -137,7 +139,7 @@ export default defineComponent({
       es_shards: data.storage_shards_nums ?? data.es_shards ?? STORAGE_DEFAULTS.es_shards,
     });
 
-    const storageFormRef = ref<import("@/shared/types/legacy-form").LegacyFormInstance | null>(null);
+    const storageFormRef = ref<import("tdesign-vue-next").FormInstanceFunctions | null>(null);
     const formData = ref<StorageFormState>({
       ...STORAGE_DEFAULTS,
       ...createCleanDefaults(),
@@ -391,7 +393,7 @@ export default defineComponent({
         formData.value.allocation_min_days = row.setup_config?.retention_days_default || '7';
       }
       // 切换集群后清除表单校验错误提示
-      storageFormRef.value?.clearError();
+      storageFormRef.value?.clearValidate();
     };
     /**
      * 获取采集项清洗缓存
@@ -473,9 +475,21 @@ export default defineComponent({
      * rCollapseItem的渲染
      */
     const renderCollapseItem = (item: { title: string; key: string; data: IClusterItem[]; tips?: string }) => (
-      <bk-collapse-item
+      <TCollapsePanel
         v-slots={{
-          content: () => (
+          header: () => (
+            <div class='cluster-title'>
+              <i class={['bk-icon icon-angle-up-fill icon-cluster', { expand: activeName.value.includes(item.key) }]} />
+              <span class='title'>{item.title}</span>
+              {item.tips && (
+                <span class='title-tips'>
+                  <i class='bk-icon icon-info-circle tips-icon' />
+                  {t('你可以随时切换所选集群，切换集群后，不会造成数据丢失。原数据将在新集群存储时长到期后自动清除。')}
+                </span>
+              )}
+            </div>
+          ),
+          default: () => (
             <div class='cluster-content'>
               <ClusterTable
                 clusterList={item.data}
@@ -489,20 +503,10 @@ export default defineComponent({
             </div>
           ),
         }}
-        hide-arrow={true}
-        name={item.key}
-      >
-        <div class='cluster-title'>
-          <i class={['bk-icon icon-angle-up-fill icon-cluster', { expand: activeName.value.includes(item.key) }]} />
-          <span class='title'>{item.title}</span>
-          {item.tips && (
-            <span class='title-tips'>
-              <i class='bk-icon icon-info-circle tips-icon' />
-              {t('你可以随时切换所选集群，切换集群后，不会造成数据丢失。原数据将在新集群存储时长到期后自动清除。')}
-            </span>
-          )}
-        </div>
-      </bk-collapse-item>
+        expandIcon={false}
+        key={item.key}
+        value={item.key}
+      />
     );
 
     /** 集群选择 */
@@ -517,14 +521,14 @@ export default defineComponent({
           onTabClick={handleTabClick}
         />
 
-        <bk-collapse
+        <TCollapse
           value={activeName.value}
-          onChange={(value: string[]) => {
+          onChange={value => {
             activeName.value = value;
           }}
         >
           {collapseList.value.map(item => renderCollapseItem(item))}
-        </bk-collapse>
+        </TCollapse>
       </div>
     );
 
@@ -533,27 +537,30 @@ export default defineComponent({
       <div class='storage-box'>
         <div class='link-config label-form-box'>
           <span class='label-title'>{t('索引名')}</span>
-          <bk-input
-            v-slots={{
-              prepend: () => (
-                <>
+          <t-input-adornment
+            v-slots={{ prepend: () => (
+                <span class='t-input-adornment__text'>
                   <div class='group-text'>{showGroupText.value}</div>
-                </>
-              ),
-            }}
+                </span>
+              ) }}
             class='storage-input'
-            disabled={true}
-            value={prependText.value}
-          ></bk-input>
+          >
+            <t-input
+              disabled={true}
+              value={prependText.value}
+              style={{ flex: 1, minWidth: 0 }}
+              placeholder=''
+            />
+          </t-input-adornment>
         </div>
-        <bk-form
+        <t-form required-mark-position='right'
           ref={storageFormRef}
           label-width={100}
-          {...{ ...{ model: formData.value, rules: formRules.value } }}
+          {...{ ...{ data: formData.value, rules: formRules.value } }}
         >
-          <bk-form-item
+          <t-form-item required-mark={false}
             label={t('过期时间')}
-            property='retention'
+            name='retention'
           >
             <TInputNumber
               suffix={t('天')}
@@ -573,12 +580,12 @@ export default defineComponent({
                 }
               }}
             />
-          </bk-form-item>
+          </t-form-item>
           {!isDorisMode.value && [
             clusterData.value.enable_hot_warm && (
-              <bk-form-item
+              <t-form-item required-mark={false}
                 label={t('热数据天数')}
-                property='allocation_min_days'
+                name='allocation_min_days'
               >
                 <TInputNumber
                   suffix={t('天')}
@@ -598,11 +605,11 @@ export default defineComponent({
                     }
                   }}
                 />
-              </bk-form-item>
+              </t-form-item>
             ),
-            <bk-form-item
+            <t-form-item required-mark={false}
               label={t('副本数')}
-              property='storage_replies'
+              name='storage_replies'
             >
               <TInputNumber
                 class='number-input'
@@ -621,10 +628,10 @@ export default defineComponent({
                   }
                 }}
               />
-            </bk-form-item>,
-            <bk-form-item
+            </t-form-item>,
+            <t-form-item required-mark={false}
               label={t('分片数')}
-              property='es_shards'
+              name='es_shards'
             >
               <TInputNumber
                 class='number-input'
@@ -643,9 +650,9 @@ export default defineComponent({
                   }
                 }}
               />
-            </bk-form-item>,
+            </t-form-item>,
           ]}
-        </bk-form>
+        </t-form>
       </div>
     );
     const cardConfig = [
@@ -824,7 +831,7 @@ export default defineComponent({
       submitLoading.value = true;
       try {
         try {
-          await storageFormRef.value?.validate();
+          await assertValidForm(storageFormRef.value);
         } catch (err) {
           showMessage(getFormValidateMessage(err, t('请完善存储配置')), 'error');
           callback?.(false);

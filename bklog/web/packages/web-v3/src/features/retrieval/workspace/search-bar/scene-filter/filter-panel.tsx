@@ -39,7 +39,7 @@ import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
-import draggable from 'vuedraggable';
+import Draggable from 'vuedraggable-vue3';
 
 import axios from 'axios';
 
@@ -77,7 +77,6 @@ interface SuggestionState {
 
 export default defineComponent({
   name: 'FilterPanel',
-  components: { draggable },
   props: {
     activeScene: {
       type: String,
@@ -695,8 +694,9 @@ export default defineComponent({
     };
 
     /** 标签输入框内容变化处理 */
-    const handleTagInputChange = (inputValue: string) => {
-      // 重新请求联想数据
+    const handleTagInputChange: NonNullable<TagInputProps['onInputChange']> = (inputValue, context) => {
+      // 点选候选项会使输入框失焦，保留当前联想结果。
+      if (context?.trigger === 'blur') return;
       fetchFieldCandidates(inputValue, false);
     };
 
@@ -956,21 +956,20 @@ export default defineComponent({
             </div>
             <div class={['scene-filter-field-input', 'is-fixed-layout', { 'is-active': isFieldActive }]}>
               <div class='field-input-placeholder' />
-              <bk-select
+              <t-select
                 value={getSelectValue(field)}
                 placeholder={field.placeholder || t('请选择')}
                 multiple={field.multiple}
                 clearable={true}
-                searchable={field.searchable}
-                allow-create={field.allowCreate}
+                filterable={field.searchable}
+                creatable={field.allowCreate}
                 loading={loading}
-                display-tag
-                ext-popover-cls={props.isSticky ? 'is-sticky-hidden' : ''}
+                popupProps={{ overlayClassName: ['bklog-native-select-popup', props.isSticky ? 'is-sticky-hidden' : ''] }}
                 onChange={(val: any) => {
                   const selectedIds = Array.isArray(val) ? val : val !== null && val !== '' ? [val] : [];
                   handleFieldChange(field.key, val, buildLabels(selectedIds, options));
                 }}
-                onToggle={(open: boolean) => {
+                onPopupVisibleChange={(open: boolean) => {
                   if (open) {
                     setActiveField(field.key);
                     if (field.choicesType === 'dynamic') {
@@ -982,13 +981,13 @@ export default defineComponent({
                 }}
               >
                 {options.map(opt => (
-                  <bk-option
-                    id={opt.id}
-                    name={opt.name}
+                  <t-option
+                    value={opt.id}
+                    label={String(opt.name ?? opt.id ?? '')}
                     key={opt.id}
                   />
                 ))}
-              </bk-select>
+              </t-select>
             </div>
           </div>
         );
@@ -1035,7 +1034,7 @@ export default defineComponent({
                   setActiveField(field.key);
                   handleTagInputFocus(field.key);
                 }}
-                onInputchange={(inputValue: string) => handleTagInputChange(inputValue)}
+                onInputchange={handleTagInputChange}
               />
               {/* 联想弹窗 */}
               {suggestionState.visible && suggestionState.currentFieldKey === field.key && (
@@ -1092,7 +1091,7 @@ export default defineComponent({
                     </li>
                   ))}
                   {editRestFields.value.length === 0 && (
-                    <bk-exception
+                    <log-illustrated-exception
                       type='empty'
                       scene='part'
                     />
@@ -1114,23 +1113,17 @@ export default defineComponent({
                     {t('清空')}
                   </span>
                 </div>
-                <draggable
+                <Draggable
+                  v-model={editDisplayFields.value}
                   class='setting-field-list'
                   tag='ul'
-                  animation={150}
-                  ghostClass='setting-ghost'
-                  handle='.drag-handle'
-                  value={editDisplayFields.value}
-                  onInput={(val: Array<[string, string]>) => {
-                    editDisplayFields.value = val;
-                  }}
-                >
-                  {editDisplayFields.value.map(([name, op]) => {
+                  {...{ animation: 150, ghostClass: 'setting-ghost', handle: '.drag-handle' }}
+                  itemKey={([name]: [string, string]) => name}
+                  v-slots={{ item: ({ element: [name, op] }: { element: [string, string] }) => {
                     const field = allFieldsOfScene.value.find(f => f.key === name);
                     return (
                       <li
                         class='setting-field-item is-selected bklog-v3-popover-tag'
-                        key={name}
                         onClick={() => handleRemoveField(name)}
                       >
                         <i
@@ -1152,8 +1145,8 @@ export default defineComponent({
                         <i class='bk-icon icon-close-circle-shape remove-icon' />
                       </li>
                     );
-                  })}
-                </draggable>
+                  } }}
+                />
               </div>
             </div>
             <div class='setting-actions'>

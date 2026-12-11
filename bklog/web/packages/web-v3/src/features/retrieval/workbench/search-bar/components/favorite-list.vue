@@ -93,13 +93,13 @@ import { computed } from 'vue';
           </div>
         </template>
         <template v-else>
-          <bk-exception
+          <log-illustrated-exception
             class="exception-wrap-item exception-part exception-gray"
             scene="part"
             type="search-empty"
           >
             <span class="favorite-empty-text">{{ $t('暂无匹配的收藏项') }}</span>
-          </bk-exception>
+          </log-illustrated-exception>
         </template>
       </div>
     </div>

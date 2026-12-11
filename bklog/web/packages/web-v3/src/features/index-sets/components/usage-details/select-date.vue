@@ -25,25 +25,26 @@
 -->
 
 <template>
-  <bk-date-picker
+  <t-date-range-picker
     class="king-date-picker"
     :clearable="false"
     :disabled="disabled"
-    :editable="true"
-    :open="isShowDatePicker"
+    :popup-props="popupProps"
     :value="datePickerValue"
-    format="yyyy-MM-dd HH:mm:ss"
-    placement="bottom-end"
-    type="datetimerange"
+    enable-time-picker
+    format="YYYY-MM-DD HH:mm:ss"
+    value-type="YYYY-MM-DD HH:mm:ss"
     @change="handleDateChange"
-    @open-change="handleOpenChange"
-  >
-  </bk-date-picker>
+  />
 </template>
 
 <script>
+  import { DateRangePicker as TDateRangePicker } from 'tdesign-vue-next';
+  import { allocateOverlayZIndex } from '@/shared/global/overlay';
+
   export default {
-  emits: ["update:date-picker-value","update:datePickerValue","date-picker-change","datePickerChange"],
+    components: { TDateRangePicker },
+    emits: ['update:datePickerValue', 'date-picker-change'],
 
     props: {
       disabled: {
@@ -57,37 +58,27 @@
     },
     data() {
       return {
-        isShowDatePicker: false,
-        dateHistory: {}, // 日期组件历史值，每次开启记录，关闭比较，变化就搜索
+        pickerZIndex: undefined,
       };
     },
+    computed: {
+      popupProps() {
+        return {
+          placement: 'bottom-right',
+          zIndex: this.pickerZIndex,
+          onVisibleChange: visible => {
+            if (visible) this.pickerZIndex = allocateOverlayZIndex('DROPDOWN');
+          },
+        };
+      },
+    },
     methods: {
-      togglePicker() {
-        this.isShowDatePicker = !this.isShowDatePicker;
-      },
-      handleDateChange(date) {
-        // if (type !== undefined) console.log('日期选择事件')
-        // else console.log('快捷键事件')
-        this.$emit('update:date-picker-value', date);
-      },
-      handleOpenChange(state) {
-        this.isShowDatePicker = state;
-        // 因为事件可能会在日期数据变化前触发，所以需要等数据更新后再处理
-        setTimeout(() => {
-          if (state === true) {
-            this.dateHistory = {
-              time0: this.datePickerValue[0],
-              time1: this.datePickerValue[1],
-            };
-          } else {
-            // 关闭日期组件，检查值是否变化
-            const { time0, time1 } = this.dateHistory;
-            const [newTime0, newTime1] = this.datePickerValue;
-            if (time0 !== newTime0 || time1 !== newTime1) {
-              this.$emit('date-picker-change');
-            }
-          }
-        });
+      async handleDateChange(date) {
+        const [start, end] = this.datePickerValue;
+        if (date.length !== 2 || (start === date[0] && end === date[1])) return;
+        this.$emit('update:datePickerValue', date);
+        await this.$nextTick();
+        this.$emit('date-picker-change');
       },
     },
   };
@@ -98,7 +89,7 @@
     width: 320px;
     font-weight: normal;
 
-    :deep(.bk-date-picker-editor) {
+    :deep(.t-range-input) {
       line-height: 30px;
       background: var(--bklog-surface);
 

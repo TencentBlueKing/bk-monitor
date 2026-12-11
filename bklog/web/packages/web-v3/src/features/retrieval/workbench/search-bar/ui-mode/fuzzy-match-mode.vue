@@ -31,7 +31,7 @@
     },
   });
 
-  const emit = defineEmits(['input', 'relation-change', 'batch-show-change', 'wildcard-change', "relationChange", "batchShowChange", "wildcardChange"]);
+  const emit = defineEmits(['update:value', 'relation-change', 'batch-show-change', 'wildcard-change', "relationChange", "batchShowChange", "wildcardChange"]);
   const { t } = useLocale();
 
   const activeMode = ref<Mode>('exact');
@@ -253,7 +253,7 @@
   const emitValue = () => {
     isEmitting = true;
     emit('wildcard-change', activeMode.value !== 'exact');
-    emit('input', [...actualQueryList.value]);
+    emit('update:value', [...actualQueryList.value]);
     nextTick(() => {
       isEmitting = false;
     });

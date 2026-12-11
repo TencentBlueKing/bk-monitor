@@ -41,6 +41,7 @@ from alarm_backends.service.fta_action.utils import (
 )
 from alarm_backends.service.scheduler.app import app
 from alarm_backends.service.scheduler.tasks import perform_sharding_task
+from api.unify_query.query_user import backend_query_batch
 from bkmonitor.action.duty_manage import GroupDutyRuleManager
 from bkmonitor.action.serializers import DutyRuleDetailSlz
 from bkmonitor.documents import ActionInstanceDocument, AlertDocument
@@ -77,6 +78,7 @@ def _resolve_action_tenant_id(processor) -> str | None:
 
 
 @app.task(ignore_result=True, queue="celery_running_action")
+@backend_query_batch()
 def run_action(action_type, action_info):
     """
     自愈动作的执行入口函数

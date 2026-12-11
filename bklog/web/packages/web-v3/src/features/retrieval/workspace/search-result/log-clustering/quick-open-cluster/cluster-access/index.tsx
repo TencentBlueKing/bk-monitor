@@ -25,6 +25,7 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Alert as TAlert } from 'tdesign-vue-next';
 
@@ -127,7 +128,7 @@ export default defineComponent({
     };
 
     const handleConfirmSubmit = async () => {
-      quickClusterFromRef.value.validate().then(async () => {
+      assertValidForm(quickClusterFromRef.value).then(async () => {
         confirmLoading.value = true;
         try {
           const rules = filterRuleRef.value.getValue();
@@ -188,9 +189,9 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-sideslider
+      <t-drawer
         v-slots={{
-          content: () => (
+          body: () => (isShowDialog.value) ? (
             <div class='cluster-access-content'>
               <div class='cluster-access-main'>
                 <TAlert
@@ -198,36 +199,37 @@ export default defineComponent({
                   theme={'info'}
                   message={t('大量的日志会导致聚类结果过多，建议使用过滤规则将重要日志进行聚类；如：仅聚类 warn 日志')} data-v2-display='alert'
                 />
-                <bk-form
+                <t-form required-mark-position='right'
                   class='cluster-access-form'
                   ref={quickClusterFromRef}
-                  form-type='vertical'
+                  label-align='top'
                   {...{
                     ...{
-                      model: formData.value,
+                      data: formData.value,
                       rules: formRules,
                     },
                   }}
                 >
-                  <bk-form-item
+                  <t-form-item
                     label={t('聚类字段')}
-                    property='clustering_fields'
-                    required
+                    name='clustering_fields'
+                    required-mark
                   >
                     <div class='setting-item'>
-                      <bk-select
+                      <t-select
+                        popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                         style='width: min(482px, 100%)'
                         value={formData.value.clustering_fields}
                         clearable={false}
                         onChange={(value: string) => (formData.value.clustering_fields = value)}
                       >
                         {clusterField.value.map(option => (
-                          <bk-option
-                            id={option.id}
-                            name={option.name}
-                          ></bk-option>
+                          <t-option
+                            value={option.id}
+                            label={String(option.name ?? option.id ?? '')}
+                          ></t-option>
                         ))}
-                      </bk-select>
+                      </t-select>
                       <span class='field-tip-main'>
                         <log-icon
                           common
@@ -239,17 +241,17 @@ export default defineComponent({
                         </span>
                       </span>
                     </div>
-                  </bk-form-item>
-                  <bk-form-item
+                  </t-form-item>
+                  <t-form-item required-mark={false}
                     label={t('过滤规则')}
-                    property='filter_rules'
+                    name='filter_rules'
                   >
                     <filter-rule
                       ref={filterRuleRef}
                       data={formData.value.filter_rules}
                     />
-                  </bk-form-item>
-                </bk-form>
+                  </t-form-item>
+                </t-form>
                 <PreviewResult
                   ref={previewResultRef}
                   indexSetId={props.indexSetId}
@@ -284,18 +286,22 @@ export default defineComponent({
                 <TButton theme="default" onClick={() => (isShowDialog.value = false)}>{t('取消')}</TButton>
               </div>
             </div>
-          ),
+          ) : null,
         }}
-        before-close={handleBeforeClose}
-        width={1028}
-        ext-cls='cluster-access-slider-main'
-        is-show={isShowDialog.value}
-        mask-close={false}
         theme='primary'
-        title={t('日志聚类接入')}
-        onShown={() => handleOpenDialog(true)}
-        onHidden={() => handleOpenDialog(false)}
-      ></bk-sideslider>
+        size={typeof (1028) === 'number' ? (1028) + 'px' : (1028)}
+        drawerClassName={['bklog-compat-drawer', 'cluster-access-slider-main'].filter(Boolean).join(' ')}
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        closeBtn={true}
+        footer={false}
+        attach={'body'}
+        visible={isShowDialog.value}
+        header={t('日志聚类接入')}
+        onClose={() => (handleBeforeClose)()}
+        onBeforeOpen={() => handleOpenDialog(true)}
+        onBeforeClose={() => handleOpenDialog(false)}
+      ></t-drawer>
     );
   },
 });

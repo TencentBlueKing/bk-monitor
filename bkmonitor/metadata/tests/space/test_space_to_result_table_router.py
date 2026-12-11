@@ -394,6 +394,37 @@ def create_global_table(
 
 
 @pytest.mark.django_db(databases="__all__")
+def test_global_es_table_no_filter_is_limited_to_bkcc_and_tenant(create_or_delete_records):
+    config = {"space_type": "bkcc", "filter_value": "none"}
+    table_id = "shared_events.__default__"
+    create_global_table(table_id=table_id, bk_biz_id=0, query_router_config=config)
+    create_global_table(table_id="private.log", bk_biz_id=19, query_router_config=config)
+    create_global_table(table_id="disabled.log", bk_biz_id=0, query_router_config=config, is_enable=False)
+    create_global_table(table_id="deleted.log", bk_biz_id=0, query_router_config=config, is_deleted=True)
+    create_global_table(table_id="all_spaces.log", bk_biz_id=0, query_router_config={**config, "space_type": "all"})
+    create_global_table(table_id="implicit_scope.log", bk_biz_id=0, query_router_config={"filter_value": "none"})
+    create_global_table(
+        table_id="doris.log", bk_biz_id=0, storage_type=models.ClusterInfo.TYPE_DORIS, query_router_config=config
+    )
+
+    client = SpaceTableIDRedis()
+    space = models.Space.objects.get(space_type_id="bkcc", space_id="1")
+    new_space = models.Space.objects.create(space_type_id="bkcc", space_id="20", space_name="new")
+    assert client._compose_global_table_ids(space) == {table_id: {"filters": []}}
+    assert client._compose_bkcc_space_table_ids(new_space)[table_id] == {"filters": []}
+    assert (
+        client._compose_global_table_ids(models.Space(space_type_id="bkcc", space_id="21", bk_tenant_id="other")) == {}
+    )
+    project = models.Space.objects.get(space_type_id="bkci", space_id="bkmonitor")
+    assert client._compose_global_table_ids(project) == {}
+
+    models.ResultTableOption.objects.filter(table_id=table_id).update(
+        value=json.dumps({"space_type": "bkcc", "filter_value": "bk_biz_id"})
+    )
+    assert client._compose_global_table_ids(new_space)[table_id] == {"filters": [{"bk_biz_id": "20"}]}
+
+
+@pytest.mark.django_db(databases="__all__")
 def test_compose_global_table_ids_match_specific_space_type_and_all(create_or_delete_records):
     spaces = {
         space.space_type_id: space

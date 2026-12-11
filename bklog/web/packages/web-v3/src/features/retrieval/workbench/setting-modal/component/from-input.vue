@@ -32,23 +32,24 @@
     >
       <t-button :variant="(true) ? 'text' : ('base')"
         class="config-btn"
-        
+
       >
         <i class="bk-icon icon-plus-circle-shape"></i>
         <span>{{ btnStr }}</span>
       </t-button>
     </div>
-    <bk-form
+    <t-form
+      required-mark-position="right"
       v-show="isShowAddInput"
       ref="checkInputForm"
       style="width: 100%"
       :label-width="0"
-      :model="verifyData"
+      :data="verifyData"
       :rules="verifyRules"
     >
-      <bk-form-item
-        property="inputStr"
-        :error-display-type="'normal'"
+      <t-form-item
+        name="inputStr"
+        :required-mark="false"
       >
         <div class="config-tab-item">
           <t-input
@@ -67,18 +68,13 @@
             ></i>
           </div>
         </div>
-      </bk-form-item>
-    </bk-form>
+      </t-form-item>
+    </t-form>
   </div>
 </template>
 <script>
   export default {
-  emits: ["change","created"],
-
-    model: {
-      prop: 'value',
-      event: 'change',
-    },
+    emits: ['update:value', 'created'],
     props: {
       value: {
         type: String,
@@ -135,7 +131,7 @@
           return this.value;
         },
         set(v) {
-          this.$emit('change', v);
+          this.$emit('update:value', v);
         },
       },
     },
@@ -149,12 +145,11 @@
       checkExistName() {
         return !this.templateList.some(item => item.name === this.verifyData.inputStr);
       },
-      handleAddNew() {
-        this.$refs.checkInputForm.validate().then(() => {
-          this.inputStr = this.verifyData.inputStr;
-          this.$emit('created', this.verifyData.inputStr);
-          this.isShowAddInput = false;
-        });
+      async handleAddNew() {
+        if ((await this.$refs.checkInputForm.validate()) !== true) return;
+        this.inputStr = this.verifyData.inputStr;
+        this.$emit('created', this.verifyData.inputStr);
+        this.isShowAddInput = false;
       },
       handleCancelNew() {
         this.verifyData.inputStr = '';
@@ -163,7 +158,7 @@
       handleShowAddInput() {
         this.isShowAddInput = true;
         this.verifyData.inputStr = this.inputStr;
-        this.$refs.checkInputForm.clearError();
+        this.$refs.checkInputForm.clearValidate();
       },
     },
   };

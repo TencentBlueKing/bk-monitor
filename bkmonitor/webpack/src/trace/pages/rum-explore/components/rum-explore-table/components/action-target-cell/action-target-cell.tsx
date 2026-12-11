@@ -25,9 +25,8 @@
  */
 import { type VNode, computed, defineComponent, render } from 'vue';
 
-import { useI18n } from 'vue-i18n';
-
 import { ENABLED_TABLE_CONDITION_MENU_CLASS_NAME } from '../../../../../trace-explore/components/trace-explore-table/constants';
+import { SELECTOR_PANEL_THEME, SelectorPanel } from '../../../../components/supplement-panel/selector-panel';
 import CollapseArrayCell from '../collapse-array-cell/collapse-array-cell';
 
 import './action-target-cell.scss';
@@ -51,11 +50,9 @@ export default defineComponent({
   /**
    * @description 将 selector 切分为展示用的路径分段，并准备 Selector 弹层内容。
    * @param props 完整选择器、列 id 与行标识
-   * @returns 切分后的路径分段、弹层内容渲染函数与国际化函数
+   * @returns 切分后的路径分段与弹层内容渲染函数
    */
   setup(props) {
-    const { t } = useI18n();
-    const title = computed(() => t('目标元素 Selector'));
     /** 只按顶层 > 切分，段内空格（如 ::shadow）保持原样，避免破坏 selector 语义。 */
     const values = computed(() =>
       props.selector
@@ -67,48 +64,13 @@ export default defineComponent({
     const displayValues = computed(() => values.value.map(value => `<${value}>`));
 
     /**
-     * @description 生成 Selector 弹层内容。v-tippy 每次取内容都会重新调用，保证数据变化后不残留旧内容。
+     * @description 生成 Selector 弹层内容，复用链路上下文同款面板。v-tippy 每次取内容都会重新调用，保证数据变化后不残留旧内容。
      * @returns 已渲染好的弹层根节点
      */
     const renderDetails = () => {
       const container = document.createElement('div');
       // 全局 JSX.Element 与 RootRenderFunction 的 VNode 在 key 定义上不一致，这里收窄为 VNode。
-      render(
-        (
-          <div class='rum-action-target-details'>
-            <div class='rum-action-target-title'>{title.value}</div>
-            <div class='rum-action-target-content'>
-              <div class='rum-action-target-section-title'>{t('完整 Selector')}</div>
-              <code class='rum-action-target-selector'>{props.selector}</code>
-              <div class='rum-action-target-section-title'>{t('DOM 层级 · 从外到内')}</div>
-              <ol class='rum-action-target-path'>
-                {values.value.map((value, index) => {
-                  const isTarget = index === values.value.length - 1;
-                  return (
-                    <li
-                      key={`${index}:${value}`}
-                      class={{ 'is-target': isTarget }}
-                    >
-                      <span
-                        class='rum-action-target-path-dot'
-                        aria-hidden='true'
-                      />
-                      {value}
-                      {isTarget && (
-                        <span class='rum-action-target-marker'>
-                          <i class='icon-monitor icon-last-one' />
-                          {t('目标元素')}
-                        </span>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          </div>
-        ) as unknown as VNode,
-        container
-      );
+      render(<SelectorPanel selector={props.selector} /> as unknown as VNode, container);
       return container;
     };
 
@@ -134,7 +96,7 @@ export default defineComponent({
           maxWidth: 'none',
           offset: [0, 4],
           placement: 'bottom-start',
-          theme: 'light padding-0 rum-action-target-popover',
+          theme: SELECTOR_PANEL_THEME,
         }}
         data-col-id={this.colId}
         data-row-id={this.rowId}

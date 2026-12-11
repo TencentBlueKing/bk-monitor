@@ -26,5 +26,6 @@
   .t-drawer__header { height: 52px; min-height: 52px; padding: 0; }
   .t-drawer__body { padding: 0; overflow: hidden; }
   .cluster-settings-header { display: flex; align-items: center; height: 52px; font-size: 16px; font-weight: 400; }
+  .cluster-settings-header .cluster-disable-entry { margin-left: auto; margin-right: 16px; }
   .cluster-settings-header button { display: flex; align-items: center; justify-content: center; width: 30px; height: 52px; padding: 0; margin-right: 16px; border: 0; background: var(--bklog-brand-primary); color: var(--bk-text-reverse); cursor: pointer; }
 }

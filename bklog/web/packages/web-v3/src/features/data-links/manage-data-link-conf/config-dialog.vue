@@ -25,181 +25,164 @@
 -->
 
 <template>
-  <bk-dialog
-    :close-icon="false"
-    :loading="confirmLoading"
-    :mask-close="false"
-    :position="{ top: '120' }"
-    :title="dialogTitle"
-    :value="visible"
+  <t-dialog
+    :close-on-overlay-click="false"
+    :close-on-esc-keydown="true"
+    :close-btn="false"
     :width="800"
-    header-position="left"
-    @cancel="closeDialog"
-    @confirm="handleConfirm"
+    :footer="true"
+    :top="'120'"
+    :attach="'body'"
+    :visible="visible"
+    :header="dialogTitle"
+    @close="() => { (closeDialog)(); }"
+    :confirm-loading="confirmLoading || isDialogConfirming(handleConfirm)"
+    @confirm="() => !confirmLoading && runDialogConfirmation(handleConfirm)"
   >
     <div
       class="link-config-form"
       data-test-id="addNewLinkConfig_div_linkConfigForm"
     >
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="form"
         class="king-form"
         :label-width="220"
-        :model="formData"
+        :data="formData"
         :rules="rules"
       >
-        <bk-form-item
+        <t-form-item
           :label="$t('链路名称')"
-          error-display-type="normal"
-          property="link_group_name"
-          required
+          name="link_group_name"
+          required-mark
         >
-          <bk-input
+          <t-input
             v-model="formData.link_group_name"
             style="width: 380px"
             :clearable="true"
             data-test-id="linkConfigForm_div_linkName"
-          ></bk-input>
-        </bk-form-item>
-        <bk-form-item
+            placeholder=""
+          ></t-input>
+        </t-form-item>
+        <t-form-item
           :label="$t('允许的空间')"
-          error-display-type="normal"
-          property="bk_biz_id"
-          required
+          name="bk_biz_id"
+          required-mark
         >
-          <bk-select
-            ref="selectRef"
-            v-model="formData.bk_biz_id"
+          <t-select
+            v-model:value="formData.bk_biz_id"
             style="width: 380px"
             :clearable="false"
-            :list="projectList"
-            :virtual-scroll-render="virtualscrollSpaceList"
+            :options="nativeSpaceOptions(projectList, [formData.bk_biz_id])"
+            :scroll="{ type: 'virtual' }"
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
             data-test-id="linkConfigForm_select_selectPermitted"
-            display-key="space_full_code_name"
-            id-key="bk_biz_id"
-            enable-virtual-scroll
-            searchable
-          >
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
-          error-display-type="normal"
+            filterable
+          />
+        </t-form-item>
+        <t-form-item
           label="Kafka"
-          property="kafka_cluster_id"
-          required
+          name="kafka_cluster_id"
+          required-mark
         >
-          <bk-select
-            v-model="formData.kafka_cluster_id"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.kafka_cluster_id"
             style="width: 380px"
             :clearable="false"
             data-test-id="linkConfigForm_select_selectKafka"
           >
-            <template>
-              <bk-option
-                v-for="item in selectData.kafka"
-                :id="item.cluster_id"
-                :key="item.cluster_id"
-                :name="item.cluster_name"
-              >
-              </bk-option>
-            </template>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
-          error-display-type="normal"
+            <t-option
+              v-for="item in selectData.kafka"
+              :value="item.cluster_id"
+              :key="item.cluster_id"
+              :label="String(item.cluster_name ?? item.cluster_id ?? '')"
+            >
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item
           label="Transfer"
-          property="transfer_cluster_id"
-          required
+          name="transfer_cluster_id"
+          required-mark
         >
-          <bk-select
-            v-model="formData.transfer_cluster_id"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.transfer_cluster_id"
             style="width: 380px"
             :clearable="false"
             data-test-id="linkConfigForm_select_selectTransfer"
           >
-            <template>
-              <bk-option
-                v-for="item in selectData.transfer"
-                :id="item.cluster_id"
-                :key="item.cluster_id"
-                :name="item.cluster_name"
-              >
-              </bk-option>
-            </template>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
+            <t-option
+              v-for="item in selectData.transfer"
+              :value="item.cluster_id"
+              :key="item.cluster_id"
+              :label="String(item.cluster_name ?? item.cluster_id ?? '')"
+            >
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item
           :label="$t('ES集群')"
-          error-display-type="normal"
-          property="es_cluster_ids"
-          required
+          name="es_cluster_ids"
+          required-mark
         >
-          <bk-select
-            v-model="formData.es_cluster_ids"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.es_cluster_ids"
             style="width: 380px"
             :clearable="false"
             data-test-id="linkConfigForm_select_selectEsClusterIds"
             multiple
           >
-            <template>
-              <bk-option
-                v-for="item in selectData.es"
-                :id="item.cluster_id"
-                :key="item.cluster_id"
-                :name="item.cluster_name"
-              >
-              </bk-option>
-            </template>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
+            <t-option
+              v-for="item in selectData.es"
+              :value="item.cluster_id"
+              :key="item.cluster_id"
+              :label="String(item.cluster_name ?? item.cluster_id ?? '')"
+            >
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item :required-mark="false"
           :label="$t('是否启用')"
-          error-display-type="normal"
-          property="is_active"
+          name="is_active"
         >
           <t-checkbox
             v-model="formData.is_active"
             data-test-id="linkConfigForm_checkbox_isEnable"
           ></t-checkbox>
-        </bk-form-item>
-        <bk-form-item
+        </t-form-item>
+        <t-form-item :required-mark="false"
           :label="$t('备注')"
-          error-display-type="normal"
-          property="description"
+          name="description"
         >
-          <bk-input
+          <t-textarea
             v-model="formData.description"
             style="width: 380px"
-            :clearable="true"
             :maxlength="64"
             data-test-id="linkConfigForm_input_Remark"
-            type="textarea"
           >
-          </bk-input>
-        </bk-form-item>
-      </bk-form>
+          </t-textarea>
+        </t-form-item>
+      </t-form>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
-<script>import { ServicesInstance } from '@/platform/services';
+<script>
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
 
-  import { computed, getCurrentInstance } from 'vue';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { ServicesInstance } from '@/platform/services';
+
+  import { ref } from 'vue';
   import { useSpaceSelector } from '@/shared/composables/use-space-selector';
 
   export default {
     setup() {
-      const instance = getCurrentInstance();
-      const selectedSpaces = computed({
-        get: () => instance.proxy.visibleBkBiz,
-        set: value => { instance.proxy.visibleBkBiz = value; },
-      });
-      const spaces = useSpaceSelector(selectedSpaces, { spaceMultiple: false, isUseMark: false, onSelect: id => instance.proxy.handleSelectSpaceChange(id) });
-      return {
-        spaceMultiple: spaces.spaceMultiple,
-        isUseMark: spaces.isUseMark,
-        virtualscrollSpaceList: spaces.virtualscrollSpaceList,
-      };
+      const { nativeSpaceOptions } = useSpaceSelector(ref([]), { spaceMultiple: false, isUseMark: false });
+      return { nativeSpaceOptions };
     },
   emits: ["show-update-list","showUpdateList","update:visible"],
 
@@ -276,19 +259,17 @@
         if (val) {
           this.dialogTitle = this.type === 'create' ? this.$t('新建链路配置') : this.$t('编辑链路配置');
           this.formData = structuredClone(this.dataSource);
-          this.$refs.form.clearError();
+          this.$refs.form.clearValidate();
         }
       },
     },
     methods: {
-      handleSelectSpaceChange(bkBiz) {
-        this.formData.bk_biz_id = bkBiz;
-        this.$refs.selectRef?.close();
-      },
+    runDialogConfirmation,
+    isDialogConfirming,
       async handleConfirm() {
         try {
           this.confirmLoading = true;
-          await this.$refs.form.validate();
+          await assertValidForm(this.$refs.form);
           const formData = { ...this.formData };
           formData.bk_biz_id = Number(formData.bk_biz_id);
           if (this.type === 'create') {

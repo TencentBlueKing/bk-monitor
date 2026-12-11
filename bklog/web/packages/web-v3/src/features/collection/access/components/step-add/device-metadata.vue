@@ -44,24 +44,22 @@
       v-if="switcherValue"
       class="filter-table-container"
     >
-      <bk-select
+      <t-select
+        clearable
+        :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
         ref="select"
-        v-model="selectValue"
-        searchable
+        v-model:value="selectValue"
+        filterable
         multiple
-        selected-style="checkbox"
-        :display-tag="true"
-        :show-empty="false"
-        :auto-height="true"
       >
-        <bk-option
+        <t-option
           v-for="option in groupList"
-          :id="option.field"
+          :value="option.field"
           :key="option.field"
-          :name="`${option.field}(${option.name})`"
+          :label="`${option.field}(${option.name})`"
         >
-        </bk-option>
-      </bk-select>
+        </t-option>
+      </t-select>
       <div>
         <span
           class="addTagBtn"

@@ -58,20 +58,29 @@
       >
       <template #suffix><i :class="'bk-icon icon-search'" /></template></t-input>
     </div>
-    <bk-table
-      :loading="isTableLoading"
+    <management-list-loading :loading="isTableLoading">
+      <t-table
       :data="indexSetList"
-      :empty-text="$t('暂无内容')"
-      :pagination="pagination"
       data-test-id="logIndexSetBox_table_indexSetTable"
-      @page-change="handlePageChange"
-      @page-limit-change="handleLimitChange"
+      :class="['bklog-legacy-table']"
+      :row-key="'index_set_id'"
+      :hover="true"
+      :pagination="tablePagination(pagination)"
+      :disable-data-page="true"
+      :columns="[
+        { colKey: 'column-1', title: $t('索引集') },
+        { colKey: 'index_set_id', title: tableTitle($renderHeader, $t('采集项')), minWidth: '180' },
+        { colKey: 'column-3', title: tableTitle($renderHeader, $t('日用量/总用量')), minWidth: '80' },
+        { colKey: 'column-4', title: tableTitle($renderHeader, $t('集群名')) },
+        { colKey: 'apply_status_name', title: tableTitle($renderHeader, $t('状态')) },
+        { colKey: 'column-6', title: tableTitle($renderHeader, $t('标签')), width: '200', minWidth: '200' },
+        { colKey: 'column-7', title: tableTitle($renderHeader, $t('创建时间')), width: '190' },
+        { colKey: 'created_by', title: tableTitle($renderHeader, $t('创建人')) },
+        { colKey: 'column-9', title: tableTitle($renderHeader, $t('操作')), width: operatorWidth },
+      ]"
+      @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
     >
-      <bk-table-column
-        native-cell-slot
-        :label="$t('索引集')"
-      >
-        <template #default="{ row }">
+      <template #column-1="{ row }">
           <!-- <bk-button
               class="indexSet-name"
               text
@@ -95,59 +104,23 @@
             </span>
           </div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('采集项')"
-        :render-header="$renderHeader"
-        min-width="180"
-        prop="index_set_id"
-      >
-        <template #default="props">
+      <template #index_set_id="props">
           <span>{{ props.row.indexes.map(item => item.result_table_id).join('; ') }}</span>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('日用量/总用量')"
-        :render-header="$renderHeader"
-        min-width="80"
-      >
-        <template #default="props">
+      <template #column-3="props">
           <span :class="{ 'text-disabled': props.row.status === 'stop' }">
             {{ formatUsage(props.row.daily_usage, props.row.total_usage) }}
           </span>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('集群名')"
-        :render-header="$renderHeader"
-      >
-        <template #default="props">
+      <template #column-4="props">
           <div>{{ props.row.storage_display_name || props.row.storage_cluster_name || '--' }}</div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('状态')"
-        :render-header="$renderHeader"
-        prop="apply_status_name"
-      >
-        <template #default="{ row }">
+      <template #apply_status_name="{ row }">
           <div :class="['status-text', row.apply_status === 'normal' && 'success-status']">
             {{ row.apply_status_name || '--' }}
           </div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        width="200"
-        :label="$t('标签')"
-        :render-header="$renderHeader"
-        min-width="200"
-      >
-        <template #default="props">
+      <template #column-6="props">
           <index-set-label-select
             v-model:label="props.row.tags"
             :row-data="props.row"
@@ -155,34 +128,13 @@
             @refresh-label-list="initLabelSelectList"
           />
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        width="190"
-        :label="$t('创建时间')"
-        :render-header="$renderHeader"
-      >
-        <template #default="props">
+      <template #column-7="props">
           <div>{{ props.row.created_at || '--' }}</div>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('创建人')"
-        :render-header="$renderHeader"
-        prop="created_by"
-      >
-        <template #default="props">
+      <template #created_by="props">
           <bk-user-display-name :user-id="props.row.created_by"></bk-user-display-name>
         </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :width="operatorWidth"
-        :label="$t('操作')"
-        :render-header="$renderHeader"
-      >
-        <template #default="props">
+      <template #column-9="props">
           <t-button :variant="(true) ? 'text' : ('base')"
             v-cursor="{ active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_INDICES_AUTH]) }"
             style="margin-right: 4px"
@@ -225,7 +177,6 @@
             <span>{{ $t('删除') }}</span>
           </t-button>
         </template>
-      </bk-table-column>
       <template #empty>
         <div class="bklog-table-empty-region">
           <empty-status
@@ -235,11 +186,16 @@
           />
         </div>
       </template>
-    </bk-table>
+    </t-table>
+    </management-list-loading>
   </section>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -258,6 +214,7 @@ import { ServicesInstance } from '@/platform/services';
   export default {
     name: 'IndexSetList',
     components: {
+    ManagementListLoading,
       EmptyStatus,
       IndexSetLabelSelect,
     },
@@ -322,6 +279,9 @@ import { ServicesInstance } from '@/platform/services';
       this.getIndexSetList();
     },
     methods: {
+    tableTitle,
+    tablePagination,
+    updateTablePage,
       async checkCreateAuth() {
         try {
           const res = await useApplicationStore().checkAllowed({
@@ -514,7 +474,7 @@ import { ServicesInstance } from '@/platform/services';
           });
         } else if (type === 'delete') {
           // 删除索引集
-          this.$bkInfo({
+          showConfirmation({
             subTitle: this.$t('当前索引集为{n}，确认要删除？', { n: row.index_set_name }),
             maskClose: true,
             confirmFn: async () => {

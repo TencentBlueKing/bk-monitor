@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
 import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
@@ -580,30 +581,33 @@ export default defineComponent({
       </div>
     );
     return () => (
-      <bk-dialog
+      <t-dialog
+        closeOnOverlayClick={false}
+        closeOnEscKeydown={true}
+        dialogClassName={'label-choose-dialog-main'}
         width={1060}
-        ext-cls='label-choose-dialog-main'
-        headerPosition={'left'}
-        mask-close={false}
-        theme='primary'
-        title={t('选择标签')}
-        value={props.isShowDialog}
-        onCancel={handleCancel}
-        onConfirm={handleConfirm}
+        footer={true}
+        attach={'body'}
+        visible={props.isShowDialog}
+        header={t('选择标签')}
+        onClose={() => { (handleCancel)(); }}
+        confirmLoading={isDialogConfirming(handleConfirm)}
+        onConfirm={() => runDialogConfirmation(handleConfirm)}
       >
         <div class='resizable-container'>
           <div
             style={{ width: `${leftWidth.value}px` }}
             class='main-left'
           >
-            <bk-input
+            <t-input
               class='tree-search'
-              right-icon='bk-icon icon-search'
+              v-slots={{ suffix: () => <i class='bk-icon icon-search' /> }}
               value={filterStr.value}
               clearable
-              onInput={(val: string) => {
+              onChange={(val: string) => {
                 filterStr.value = (val || '').toString();
               }}
+              placeholder=''
             />
             <div
               class='tree-list'
@@ -663,7 +667,7 @@ export default defineComponent({
             </div>
           </div>
         </div>
-      </bk-dialog>
+      </t-dialog>
     );
   },
 });

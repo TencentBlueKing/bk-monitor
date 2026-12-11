@@ -25,46 +25,46 @@
 -->
 
 <template>
-  <bk-dialog
-    :mask-close="false"
-    :ok-text="$t('保存')"
-    :position="{ top: dialogTop }"
-    :title="$t('行首正则调试')"
-    :value="showDialog"
+  <t-dialog
+    attach="body"
+    :close-on-overlay-click="false"
+    :confirm-btn="$t('保存')"
+    :header="$t('行首正则调试')"
+    :visible="showDialog"
     :width="getDialogWidth"
-    header-position="left"
+    :top="dialogTop"
     @confirm="handleSave"
-    @value-change="handleValueChange"
+    @close="handleValueChange(false)"
   >
     <div class="multiline-reg-dialog-content">
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="formRef"
         :label-width="getLabelWidth"
-        :model="formData"
+        :data="formData"
       >
-        <bk-form-item
+        <t-form-item
           style="margin-bottom: 20px"
           :label="$t('日志样例')"
-          :required="true"
+          :required-mark="true"
           :rules="notEmptyRule"
-          property="log_sample"
+          name="log_sample"
         >
-          <bk-input
+          <t-textarea
             v-model.trim="formData.log_sample"
-            :rows="6"
-            type="textarea"
-          ></bk-input>
-        </bk-form-item>
-        <bk-form-item
+            :autosize="{ minRows: 6, maxRows: 6 }"
+          ></t-textarea>
+        </t-form-item>
+        <t-form-item
           style="margin-bottom: 20px"
           :label="$t('行首正则表达式')"
-          :required="true"
+          :required-mark="true"
           :rules="notEmptyRule"
-          property="multiline_pattern"
+          name="multiline_pattern"
         >
           <t-input v-model.trim="formData.multiline_pattern"></t-input>
-        </bk-form-item>
-      </bk-form>
+        </t-form-item>
+      </t-form>
       <div
         :style="`padding-left: ${getLabelWidth}px;`"
         class="test-container"
@@ -91,11 +91,12 @@
         </div>
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
-import { useApplicationStore } from '@/app/state/domains/application-store';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   export default {
@@ -155,7 +156,7 @@ import { ServicesInstance } from '@/platform/services';
       // 匹配验证
       async handleMatch() {
         try {
-          await this.$refs.formRef.validate();
+          await assertValidForm(this.$refs.formRef);
           this.isMatchLoading = true;
           const res = await ServicesInstance.collect.regexDebug({
             params: {

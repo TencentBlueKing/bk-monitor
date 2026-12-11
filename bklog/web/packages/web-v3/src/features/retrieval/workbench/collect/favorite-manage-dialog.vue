@@ -227,6 +227,7 @@
 
 <script setup lang="ts">
 
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import {
   Dialog as TDialog,
@@ -248,7 +249,6 @@ import type {
 } from 'tdesign-vue-next';
 import type { FavoriteRecord, FavoriteGroup, FavoriteGroupId, FavoriteResponse } from './favorite.types';
 import { ServicesInstance } from '@/platform/services';
-import { bkInfoBox } from '@/platform/compat/tdesign/info-box';
 
 import { computed, ref, nextTick, watch, h, onBeforeUnmount } from 'vue';
 import { useDialogVisible, useOverlayZIndex } from '@/shared/global/overlay/index';
@@ -565,7 +565,7 @@ const handleFavoriteSearch = () => {
 };
 /** 删除单个收藏 */
 const handleDelete = (row: FavoriteRecord) => {
-  bkInfoBox({
+  showConfirmation({
     subTitle: $t('当前收藏名为 {n}，确认是否删除？', { n: row.name }),
     type: 'warning',
     confirmFn: async () => {

@@ -21,7 +21,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from bkmonitor.documents.alert import AlertDocument
-from bkmonitor.documents.incident import IncidentDocument
+from bkmonitor.documents.incident import IncidentDocument, incident_extra_info
 from bkmonitor.aiops.incident.delivery import dispatch_once, digest
 from bkmonitor.aiops.incident.ownership import normalize_host_owners
 from bkmonitor.utils.send import IncidentSender
@@ -481,13 +481,13 @@ class IncidentNoticeHelper:
             if not notice_way or not isinstance(channel_config, dict) or not channel_config.get("is_select"):
                 continue
             receivers = cls._resolve_config_receivers(incident, channel_config)
-            extra_info = getattr(incident, "extra_info", None) or {}
+            extra_info = incident_extra_info(incident) if hasattr(incident, "extra_info") else {}
             if (
                 extra_info.get(NOTICE_SOURCE_KEY) == BKFARA_NOTICE_SOURCE
                 and extra_info.get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE
                 and notice_way in {NoticeWay.QY_WEIXIN, NoticeWay.MAIL, NoticeWay.SMS, NoticeWay.VOICE}
             ):
-                receivers = sorted(set(receivers) | set(normalize_host_owners(incident.assignees)))
+                receivers = sorted(set(receivers) | set(normalize_host_owners(list(incident.assignees or []))))
             if receivers:
                 targets.append(
                     {

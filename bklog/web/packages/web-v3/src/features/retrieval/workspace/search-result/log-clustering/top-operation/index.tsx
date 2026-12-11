@@ -41,7 +41,7 @@ import ClusterDownload from './cluster-download/index';
 import './index.scss';
 
 export default defineComponent({
-  emits: ["close-group-tag","closeGroupTag","close-year-tag","closeYearTag","handle-finger-operate","handleFingerOperate"],
+  emits: ["close-group-tag","closeGroupTag","close-year-tag","closeYearTag","handle-finger-operate","handleFingerOperate","status-change"],
 
   name: 'TopOperation',
   components: {
@@ -183,6 +183,7 @@ export default defineComponent({
                 indexId={props.indexId}
                 totalFields={props.totalFields}
                 isExternal={isExternal}
+                onStatusChange={() => emit('status-change')}
               />
             )}
           </div>

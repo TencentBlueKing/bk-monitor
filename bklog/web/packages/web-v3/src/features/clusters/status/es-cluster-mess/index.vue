@@ -45,138 +45,70 @@
           @click="addDataSource"
           >{{ $t('新建') }}
         </t-button>
-        <bk-input
+        <t-input
           v-model="params.keyword"
           style="float: right; width: 360px"
           :clearable="true"
           :placeholder="$t('搜索ES源名称，地址，创建人')"
           data-test-id="esAccessBox_input_search"
-          right-icon="bk-icon icon-search"
           @change="handleSearch"
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
       <bklog-loading
         data-testid="cluster-table-loading"
         :loading="tableLoading"
       >
-        <bk-table
+        <t-table
           ref="clusterTable"
-          class="king-table"
           :data="tableDataPaged"
-          :pagination="pagination"
           data-test-id="esAccessBox_table_esAccessTableBox"
-          @filter-change="handleFilterChange"
-          @page-change="handlePageChange"
-          @page-limit-change="handleLimitChange"
+          :class="['bklog-legacy-table', 'king-table']"
+          :row-key="'cluster_id'"
+          :hover="true"
+          :pagination="tablePagination(pagination)"
+          :disable-data-page="true"
+          :columns="[
+            { colKey: 'cluster_config.cluster_id', title: tableTitle($renderHeader, 'ID'), minWidth: '60' },
+            { colKey: 'cluster_config.cluster_name', title: tableTitle($renderHeader, $t('名称')), minWidth: '170' },
+            { colKey: 'column-3', title: tableTitle($renderHeader, $t('地址')), minWidth: '170' },
+            ...((checkcFields('source_type')) ? [{ colKey: 'source_type', title: tableTitle($renderHeader, $t('来源')), minWidth: '80', className: 'filter-column', filter: tableFilterOptions(sourceFilters, false) }] : []),
+            ...((checkcFields('port')) ? [{ colKey: 'cluster_config.port', title: tableTitle($renderHeader, $t('端口')), minWidth: '80' }] : []),
+            ...((checkcFields('schema')) ? [{ colKey: 'cluster_config.schema', title: tableTitle($renderHeader, $t('协议')), minWidth: '80' }] : []),
+            ...((checkcFields('cluster_config')) ? [{ colKey: 'cluster_config.cluster_id', title: tableTitle($renderHeader, $t('连接状态')), minWidth: '110', className: 'filter-column', filter: tableFilterOptions(sourceStateFilters, false) }] : []),
+            ...((checkcFields('enable_hot_warm')) ? [{ colKey: 'column-8', title: tableTitle($renderHeader, $t('冷热数据')), minWidth: '80' }] : []),
+            ...((checkcFields('storage_total')) ? [{ colKey: 'column-9', title: tableTitle($renderHeader, $t('总量')), width: '90' }] : []),
+            ...((checkcFields('storage_usage')) ? [{ colKey: 'column-10', title: tableTitle($renderHeader, $t('空闲率')), width: '110' }] : []),
+            ...((checkcFields('creator')) ? [{ colKey: 'cluster_config.creator', title: tableTitle($renderHeader, $t('创建人')), minWidth: '80' }] : []),
+            ...((checkcFields('create_time')) ? [{ colKey: 'cluster_config.create_time', title: tableTitle($renderHeader, $t('创建时间')), minWidth: '170', className: 'filter-column' }] : []),
+            { colKey: 'column-13', title: tableTitle($renderHeader, $t('操作')), width: '180' },
+            { colKey: 'table-settings', title: 'table-settings', width: 42, fixed: 'right', className: 'bklog-table-setting-column', cell: () => '' },
+          ]"
+          @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
+          @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
         >
-        <bk-table-column
-          :render-header="$renderHeader"
-          label="ID"
-          min-width="60"
-          prop="cluster_config.cluster_id"
-        >
-        </bk-table-column>
-        <bk-table-column
-          :label="$t('名称')"
-          :render-header="$renderHeader"
-          min-width="170"
-          prop="cluster_config.cluster_name"
-        >
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('地址')"
-          :render-header="$renderHeader"
-          min-width="170"
-        >
-          <template #default="props">
+          <template #column-3="props">
             {{ props.row.cluster_config.domain_name || '--' }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('source_type')"
-          :filter-method="sourceFilterMethod"
-          :filter-multiple="false"
-          :filters="sourceFilters"
-          :label="$t('来源')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="source_type"
-          min-width="80"
-          prop="source_type"
-        >
-          <template #default="props">
+          <template #source_type="props" v-if="(checkcFields('source_type'))">
             {{ props.row.source_name || '--' }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          v-if="checkcFields('port')"
-          :label="$t('端口')"
-          :render-header="$renderHeader"
-          min-width="80"
-          prop="cluster_config.port"
-        >
-        </bk-table-column>
-        <bk-table-column
-          v-if="checkcFields('schema')"
-          :label="$t('协议')"
-          :render-header="$renderHeader"
-          min-width="80"
-          prop="cluster_config.schema"
-        >
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('cluster_config')"
-          :filter-method="sourceStateFilterMethod"
-          :filter-multiple="false"
-          :filters="sourceStateFilters"
-          :label="$t('连接状态')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="cluster_config.cluster_id"
-          min-width="110"
-          prop="cluster_config.cluster_id"
-        >
-          <template #default="{ row }">
+          <template #cluster_config.cluster_id="{ row }" v-if="(checkcFields('cluster_config'))">
             <div
               class="state-container"
               v-html="$xss(getStateText(row.cluster_config.cluster_id))"
             ></div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('enable_hot_warm')"
-          :label="$t('冷热数据')"
-          :render-header="$renderHeader"
-          min-width="80"
-        >
-          <template #default="{ row }">
+          <template #column-8="{ row }" v-if="(checkcFields('enable_hot_warm'))">
             {{ row.cluster_config.enable_hot_warm ? $t('开') : $t('关') }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('storage_total')"
-          width="90"
-          :label="$t('总量')"
-          :render-header="$renderHeader"
-        >
-          <template #default="{ row }">
+          <template #column-9="{ row }" v-if="(checkcFields('storage_total'))">
             <span>{{ formatFileSize(row.storage_total) }}</span>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('storage_usage')"
-          width="110"
-          :label="$t('空闲率')"
-          :render-header="$renderHeader"
-        >
-          <template #default="{ row }">
+          <template #column-10="{ row }" v-if="(checkcFields('storage_usage'))">
             <div class="percent">
               <div class="percent-progress">
                 <t-progress
@@ -188,36 +120,10 @@
               <span>{{ `${100 - row.storage_usage}%` }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          v-if="checkcFields('creator')"
-          :label="$t('创建人')"
-          :render-header="$renderHeader"
-          min-width="80"
-          prop="cluster_config.creator"
-        >
-          <template #default="props">
+          <template #cluster_config.creator="props" v-if="(checkcFields('creator'))">
             <bk-user-display-name :user-id="props.row.cluster_config.creator"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          v-if="checkcFields('create_time')"
-          :label="$t('创建时间')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          min-width="170"
-          prop="cluster_config.create_time"
-          sortable
-        >
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="180"
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+          <template #column-13="props">
             <!-- 共享集群，平台默认时 无法新建索引集 -->
             <log-button
               class="mr10"
@@ -256,20 +162,15 @@
             >
             </log-button>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          type="setting"
-        >
-          <bk-table-setting-content
+          <template #table-settings><bk-table-setting-content
             v-en-style="'width: 530px'"
             :fields="clusterSetting.fields"
             :max="clusterSetting.max"
             :selected="clusterSetting.selectedFields"
             @setting-change="handleSettingChange"
           >
-          </bk-table-setting-content>
-        </bk-table-column>
-        <template #empty>
+          </bk-table-setting-content></template>
+          <template #empty>
           <div>
             <empty-status
               :empty-type="emptyType"
@@ -277,7 +178,7 @@
             />
           </div>
         </template>
-        </bk-table>
+        </t-table>
       </bklog-loading>
     </div>
 
@@ -304,7 +205,7 @@
     <es-slider
       v-if="isRenderSlider"
       :edit-cluster-id="editClusterId"
-      :show-slider.sync="showSlider"
+      v-model:show-slider="showSlider"
       @hidden="handleSliderHidden"
       @updated="handleUpdated"
     />
@@ -312,6 +213,9 @@
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -473,6 +377,11 @@ import { ServicesInstance } from '@/platform/services';
       });
     },
     methods: {
+    tableTitle,
+    tableFilterOptions,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
       async checkCreateAuth() {
         try {
           const res = await useApplicationStore().checkAllowed({
@@ -702,7 +611,7 @@ import { ServicesInstance } from '@/platform/services';
           return;
         }
 
-        this.$bkInfo({
+        showConfirmation({
           type: 'warning',
           subTitle: this.$t('当前集群为{n}，确认要删除？', { n: row.cluster_config.domain_name }),
           confirmFn: () => {

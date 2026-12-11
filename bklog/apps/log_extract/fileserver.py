@@ -1,4 +1,3 @@
-# coding=utf-8
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -19,12 +18,10 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
-from __future__ import division
 
 import base64
 import re
 import shlex
-from typing import List, Tuple
 
 from django.conf import settings
 from django.template import engines
@@ -36,7 +33,7 @@ from apps.log_extract import constants
 from apps.log_extract.exceptions import PipelineApiFailed
 
 
-class FileServer(object):
+class FileServer:
     @classmethod
     def execute_script(cls, content, ip, bk_biz_id, operator, account, task_name, script_params=None):
         # 调用JOB平台的fast_execute_script 执行脚本
@@ -85,7 +82,7 @@ class FileServer(object):
         return query_result.get("tag", "")
 
     @staticmethod
-    def get_host_list_log(host_list, job_instance_id, step_instance_id, bk_biz_id):
+    def get_host_list_log(host_list, job_instance_id, step_instance_id, bk_biz_id, operator=None):
         # 有bk_host_id优先取bk_host_id
         host_id_list = []
         ip_list = []
@@ -96,27 +93,33 @@ class FileServer(object):
             ip.pop("bk_host_id", None)
             ip_list.append(ip)
 
+        params = {
+            "bk_biz_id": bk_biz_id,
+            "ip_list": ip_list,
+            "host_id_list": host_id_list,
+            "job_instance_id": job_instance_id,
+            "step_instance_id": step_instance_id,
+        }
+        if operator:
+            # 显式传入执行人时脱离当前 Web 请求上下文，避免携带登录用户 bk_token 与 operator。
+            params["bk_username"] = operator
+            params["no_request"] = True
+
         return JobApi.batch_get_job_instance_ip_log(
-            params={
-                "bk_biz_id": bk_biz_id,
-                "ip_list": ip_list,
-                "host_id_list": host_id_list,
-                "job_instance_id": job_instance_id,
-                "step_instance_id": step_instance_id,
-            },
+            params=params,
             request_cookies=False,
         )
 
     @classmethod
     def query_task_result(cls, task_instance_id, operator, bk_biz_id, is_platform=False):
+        # 日志提取作业由策略/链路配置的执行人触发，查询状态时需脱离当前 Web 登录态。
         params = {
             "job_instance_id": task_instance_id,
             "bk_username": operator,
             "return_ip_result": True,
+            "no_request": True,
         }
         if is_platform:
-            # 平台任务由应用使用运营租户查询，避免从 Web 请求提取用户登录态。
-            params["no_request"] = True
             params["bk_scope_type"] = "tenant_set"
             params["bk_scope_id"] = settings.ALL_TENANT_SET_ID
             result = JobApi.get_job_instance_status(
@@ -157,9 +160,9 @@ class FileServer(object):
             "file_target_path": file_target_path,
             "task_name": task_name,
             "target_server": {},
+            "no_request": True,
         }
         if settings.ENABLE_MULTI_TENANT_MODE:
-            kwargs["no_request"] = True
             kwargs["bk_scope_type"] = "tenant_set"
             kwargs["bk_scope_id"] = settings.ALL_TENANT_SET_ID
         else:
@@ -213,7 +216,7 @@ class FileServer(object):
     @classmethod
     def _get_script_content(cls, action):
         script_path = f"{action}.sh"
-        with open(f"{constants.SCRIPT_PATH}{script_path}", "r", encoding="utf-8") as f:
+        with open(f"{constants.SCRIPT_PATH}{script_path}", encoding="utf-8") as f:
             return f.read()
 
     @classmethod
@@ -247,5 +250,5 @@ class FileServer(object):
         return base64.b64encode(content.encode("utf-8")).decode("utf-8")
 
     @staticmethod
-    def get_bk_kv_log(log_content: str) -> List[Tuple[str, str]]:
+    def get_bk_kv_log(log_content: str) -> list[tuple[str, str]]:
         return re.findall(constants.BKLOG_TASK_LOG_REG_MATCH, log_content)

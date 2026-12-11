@@ -26,6 +26,7 @@
 <script setup>
   /* eslint-disable vue/no-dupe-keys -- Legacy graph-analysis prototype keeps placeholder state beside its unfinished prop contract. */
   import { ref, computed } from 'vue';
+  import { Popup as TPopup } from 'tdesign-vue-next';
   import useLocale from '@/shared/composables/use-locale';
   const { $t } = useLocale();
   const isShow = ref(false);
@@ -34,7 +35,6 @@
     name: '',
     aggregate: null,
   });
-  const disabledTips = ref(false);
   const fields = ref([]);
   const aggregationOptions = ref([]);
   const namesMap = ref({
@@ -66,8 +66,6 @@
     );
   });
 
-  const handleAfterHidden = () => {};
-
   const changeColumn = () => {};
 
   const ensure = () => {};
@@ -84,21 +82,20 @@
   };
 </script>
 <template>
-  <bk-popover
-    ref="popoverRef"
-    :is-show="isShow"
+  <TPopup
+    v-if="$slots.trigger"
+    v-model:visible="isShow"
+    attach="body"
     trigger="click"
-    theme="light"
-    ext-cls="bv-custom-popover"
-    placement="bottom-start"
-    :disabled="!!disabledTips"
-    width="446"
-    height="300"
-    @after-show="isShow = true"
-    @after-hidden="handleAfterHidden"
+    overlay-class-name="bv-custom-popover"
+    placement="bottom-left"
+    show-arrow
+    :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+    :overlay-inner-style="{ width: '446px', height: '300px' }"
+    :disabled="!!props.disabledTips"
   >
     <template #default>
-      <!-- <AddFieldButton :disabledTips="disabledTips" /> -->
+      <slot name="trigger" />
     </template>
     <template #content>
       <div class="full-height flex-column bv-query--order-select-box-shadow">
@@ -182,7 +179,7 @@
         </div>
       </div>
     </template>
-  </bk-popover>
+  </TPopup>
 </template>
 
 <style lang="scss" scoped>

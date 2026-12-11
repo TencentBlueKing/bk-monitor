@@ -30,6 +30,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, ref, watch } from 'vue';
+import { ErrorCircleFilledIcon } from 'tdesign-icons-vue-next';
 import {
   Drawer as TDrawer,
   BaseTable as TTable,
@@ -313,34 +314,40 @@ defineExpose({
           <template #fieldName="{ row }">
             <TTooltip :content="aliasShow(row) ? row.field_name : row.alias_name">
               <div class="sideslider-field-name field-name-overflow-tips">
-                <span
+                <button
                   v-if="row.children?.length"
+                  type="button"
                   :class="['ext-btn bklog-icon bklog-arrow-down-filled', { rotate: !row.expand }]"
+                  :aria-expanded="!!row.expand"
+                  :aria-label="row.expand ? t('收起') : t('展开')"
                   @click="expandObject(row, !row.expand)"
                 />
                 <div v-if="aliasShow(row)" class="field-name">
-                  <span v-if="row.is_objectKey" class="bklog-icon bklog-subnode" />{{ row.field_name }}
+                  <span v-if="row.is_objectKey" class="bklog-icon bklog-subnode" aria-hidden="true" />{{ row.field_name }}
                 </div>
                 <div v-else-if="row.is_built_in && row.alias_name" class="field-name">{{ row.alias_name }}</div>
               </div>
             </TTooltip>
           </template>
           <template #alias="{ row }">
-            <div class="alias-container">
-              <TTooltip v-if="row.field_type === 'object'" :content="t('object字段不支持编辑别名')"
-                ><div class="ml8">--</div></TTooltip
-              >
-              <TInput
-                v-else
-                v-model="row.query_alias"
-                class="alias-input"
-                :placeholder="t('请输入')"
-                @blur="checkQueryAliasItem(row)"
-              />
-              <TTooltip v-if="row.aliasErr" :content="row.aliasErr"
-                ><i style="right: 8px" class="bk-icon icon-exclamation-circle-shape tooltips-icon"
-              /></TTooltip>
-            </div>
+            <TTooltip v-if="row.field_type === 'object'" :content="t('object字段不支持编辑别名')">
+              <span class="alias-unavailable">--</span>
+            </TTooltip>
+            <TInput
+              v-else
+              v-model="row.query_alias"
+              class="alias-input"
+              size="small"
+              borderless
+              :placeholder="t('请输入')"
+              @blur="checkQueryAliasItem(row)"
+            >
+              <template #suffix-icon>
+                <TTooltip v-if="row.aliasErr" :content="row.aliasErr">
+                  <ErrorCircleFilledIcon class="tooltips-icon" role="img" :aria-label="row.aliasErr" />
+                </TTooltip>
+              </template>
+            </TInput>
           </template>
         </TTable>
       </BklogLoading>
@@ -377,64 +384,65 @@ defineExpose({
   overflow-y: auto;
 
   .field-alias-table {
-    .t-table__body td {
+    // The small input already occupies 26px; keep only the vertical inset it needs.
+    > .t-table__content > table > .t-table__body > tr > td:not([colspan]) {
+      padding-block: var(--bklog-space-4);
+    }
+
+    .sideslider-field-name {
+      display: flex;
+      align-items: center;
+      gap: var(--bklog-space-4);
+      min-width: 0;
+      line-height: var(--bklog-line-height-body);
+    }
+
+    .ext-btn {
+      display: grid;
+      flex: none;
+      place-items: center;
+      width: var(--bklog-space-20);
+      height: var(--bklog-space-20);
       padding: 0;
+      border: 0;
+      border-radius: var(--bklog-standard-control-radius);
+      background: transparent;
+      color: inherit;
+      font-size: var(--bklog-font-body);
+      cursor: pointer;
 
-      .sideslider-field-name {
-        padding: 0 8px;
+      &.rotate::before {
+        transform: rotate(-90deg);
       }
 
-      .field-name-overflow-tips {
-        .ext-btn {
-          position: absolute;
-          left: 0;
-          font-size: 18px;
-          cursor: pointer;
-        }
-
-        .bklog-subnode {
-          font-size: var(--bklog-font-large, 16px);
-        }
-
-        .rotate {
-          transform: rotate(-90deg);
-        }
-
-        .field-name {
-          margin: 15px 10px 15px 15px;
-          line-height: 14px;
-        }
+      &:focus-visible {
+        outline: var(--bklog-border-width) solid var(--td-brand-color);
       }
+    }
 
-      .alias-container {
-        position: relative;
+    .field-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
-        .ml8 {
-          margin-left: 8px;
-        }
+    .bklog-subnode {
+      margin-inline: var(--bklog-space-16) var(--bklog-space-4);
+      font-size: var(--bklog-font-body);
+    }
 
-        .tooltips-icon {
-          position: absolute;
-          top: 14px;
-          z-index: var(--bklog-z-page);
-          font-size: var(--bklog-font-large, 16px);
-          color: var(--bklog-status-error, var(--bk-color-danger-02));
-          cursor: pointer;
-        }
-      }
+    .alias-unavailable {
+      color: var(--td-text-color-secondary);
+    }
 
-      .alias-input {
-        .t-input {
-          height: 44px;
-          border: 0;
-          border-radius: 0;
-          box-shadow: none;
-        }
-        input {
-          height: 43px;
-          border: none;
-        }
-      }
+    .alias-input:focus-within .t-input {
+      box-shadow: inset 0 calc(-1 * var(--bklog-border-width)) var(--td-brand-color);
+    }
+
+    .tooltips-icon {
+      font-size: var(--bklog-font-large);
+      color: var(--bklog-status-error);
     }
   }
 }
@@ -466,11 +474,6 @@ defineExpose({
       color: white;
       cursor: pointer;
     }
-  }
-  .t-table__header th {
-    background: var(--bklog-surface-component);
-    height: 43px;
-    color: var(--bklog-text-primary, var(--bk-text-strong));
   }
   .submit-container {
     text-align: left;

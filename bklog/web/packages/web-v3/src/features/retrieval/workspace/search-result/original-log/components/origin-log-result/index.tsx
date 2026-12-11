@@ -869,9 +869,9 @@ export default defineComponent({
                 <tr>
                   <td colspan={3} style='padding: 0; border-bottom: none;'>
                     <div class='bklog-table-empty-region'>
-                      <bk-exception scene='part' type={exceptionMsg.value ? '500' : 'empty'}>
+                      <log-illustrated-exception scene='part' type={exceptionMsg.value ? '500' : 'empty'}>
                         <span>{exceptionMsg.value || t('检索结果为空')}</span>
-                      </bk-exception>
+                      </log-illustrated-exception>
                     </div>
                   </td>
                 </tr>

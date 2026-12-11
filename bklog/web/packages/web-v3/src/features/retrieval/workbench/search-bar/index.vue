@@ -808,7 +808,7 @@ import { ServicesInstance } from '@/platform/services';
         'trace-log-bar': isMonitorTrace,
         'log-platform': isLogPlatform,
         'is-scene-retrieve': isSceneMode,
-        'is-normal-retrieve': !isSceneMode,
+        'is-normal-retrieve': isGloalUsage && !isSceneMode,
       },
     ]"
   >
@@ -846,7 +846,7 @@ import { ServicesInstance } from '@/platform/services';
         >
           <UiInput
             v-if="activeIndex === 0"
-            v-model="uiQueryValue"
+            v-model:value="uiQueryValue"
             class="search-input-section"
             :popup-append-to-body="popupAppendToBody"
             @change="handleBtnQueryClick"
@@ -861,7 +861,7 @@ import { ServicesInstance } from '@/platform/services';
           </UiInput>
           <SqlQuery
             v-if="activeIndex === 1"
-            v-model="sqlQueryValue"
+            v-model:value="sqlQueryValue"
             class="search-input-section"
             :popup-append-to-body="popupAppendToBody"
             @retrieve="handleSqlRetrieve"

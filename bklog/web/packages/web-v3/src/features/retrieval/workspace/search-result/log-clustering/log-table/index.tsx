@@ -720,9 +720,9 @@ export default defineComponent({
 
       return (
         <div class='bklog-table-empty-region'>
-          <bk-exception type={option.type} scene='part' data-testid='cluster-result-exception'>
+          <log-illustrated-exception type={option.type} scene='part' data-testid='cluster-result-exception'>
             <span>{option.text}</span>
-          </bk-exception>
+          </log-illustrated-exception>
         </div>
       );
     };

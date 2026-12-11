@@ -34,14 +34,9 @@ class MetricUtils(object):
     _instance = None
 
     def __init__(self, collect_interval=300):
-        # 业务缓存
-        spaces = Space.objects.all()
-        # 业务缓存
-        self.biz_info = {
-            space.bk_biz_id: {"bk_biz_id": space.bk_biz_id, "bk_biz_name": space.space_name} for space in spaces
-        }
-
-        self.space_info = {space.space_uid: space for space in spaces}
+        # 空间与集群元数据按需懒加载，避免仅使用 report_ts 等轻量属性时触发 DB 和外部接口查询
+        self._biz_info = None
+        self._space_info = None
         # 上报时间
         self.collect_interval = collect_interval
         timestamp = int(arrow.now().timestamp())
@@ -49,11 +44,40 @@ class MetricUtils(object):
         if collect_interval:
             self.report_ts = timestamp // self.collect_interval * self.collect_interval
 
-        # 将原本的MetricCollector方法上移
-        self.cluster_infos = {
-            cluster_info["cluster_config"]["cluster_id"]: cluster_info for cluster_info in self.list_cluster_info()
-        }
+        self._cluster_infos = None
         self._cluster_clients = {}
+
+    def _load_space_data(self):
+        # objects.all() 会过滤软删除空间。
+        spaces = Space.objects.all().values_list("bk_biz_id", "space_uid", "space_name", named=True)
+        biz_info = {}
+        space_info = {}
+        for space in spaces:
+            bk_biz_id = space.bk_biz_id
+            biz_info[bk_biz_id] = {"bk_biz_id": bk_biz_id, "bk_biz_name": space.space_name}
+            space_info[space.space_uid] = space
+        self._biz_info = biz_info
+        self._space_info = space_info
+
+    @property
+    def biz_info(self):
+        if self._biz_info is None:
+            self._load_space_data()
+        return self._biz_info
+
+    @property
+    def space_info(self):
+        if self._space_info is None:
+            self._load_space_data()
+        return self._space_info
+
+    @property
+    def cluster_infos(self):
+        if self._cluster_infos is None:
+            self._cluster_infos = {
+                cluster_info["cluster_config"]["cluster_id"]: cluster_info for cluster_info in self.list_cluster_info()
+            }
+        return self._cluster_infos
 
     @property
     def time_range(self):

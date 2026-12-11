@@ -24,9 +24,9 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Table, type PrimaryTableCol } from 'tdesign-vue-next';
 
-import { defineComponent } from 'vue';
+import { computed, defineComponent } from 'vue';
 
 import type { LogItem } from '../types';
 import { formatTimeZoneString } from '@/shared/global/utils/time';
@@ -70,58 +70,54 @@ export default defineComponent({
     const getOverflowTipsContainer = (reference: HTMLElement) =>
       reference.closest('.task-selection-popover-root') || document.body;
 
+    const columns = computed<PrimaryTableCol[]>(() => {
+      const cols: PrimaryTableCol[] = [
+        {
+          colKey: 'processed_at',
+          title: t('采集时间'),
+          width: props.compact ? 100 : 160,
+          cell: (_, { row }) => getCollectionTime(row as LogItem),
+        },
+        {
+          colKey: 'file_name',
+          title: t('任务'),
+          minWidth: props.compact ? 200 : 220,
+          cell: (_, { row }) => (
+            <span class='selected-task-name' v-log-overflow-tips={{ appendTo: getOverflowTipsContainer }}>
+              {row.file_name}
+            </span>
+          ),
+        },
+      ];
+      if (props.removable) {
+        cols.push({
+          colKey: 'remove',
+          width: 64,
+          cell: (_, { row }) => (
+            <TButton
+              class='selected-task-remove'
+              theme='primary'
+              variant='text'
+              onClick={() => emit('remove', row as LogItem)}
+            >
+              {t('移出')}
+            </TButton>
+          ),
+        });
+      }
+      return cols;
+    });
+
     return () => (
-      <bk-table
+      <Table
         class='selected-task-table'
+        columns={columns.value}
         data={props.items}
-        max-height={320}
-        row-key='selectionKey'
-      >
-        <bk-table-column
-          nativeCellSlot={true}
-          label={t('采集时间')}
-          resizable={false}
-          width={props.compact ? '100' : '160'}
-          v-slots={{ default: ({ row }: { row: LogItem }) => getCollectionTime(row) }}
-        />
-        <bk-table-column
-          nativeCellSlot={true}
-          label={t('任务')}
-          min-width={props.compact ? '200' : '220'}
-          resizable={false}
-          v-slots={{
-            default: ({ row }: { row: LogItem }) => (
-              <span
-                class='selected-task-name'
-                v-log-overflow-tips={{
-                  appendTo: getOverflowTipsContainer,
-                }}
-              >
-                {row.file_name}
-              </span>
-            ),
-          }}
-        />
-        {props.removable && (
-          <bk-table-column
-            nativeCellSlot={true}
-            resizable={false}
-            width='64'
-            v-slots={{
-              default: ({ row }: { row: LogItem }) => (
-                <TButton
-                  class='selected-task-remove'
-                  
-                  theme='primary'
-                  onClick={() => emit('remove', row)} variant={(true) ? 'text' : ('base')}
-                >
-                  {t('移出')}
-                </TButton>
-              ),
-            }}
-          />
-        )}
-      </bk-table>
+        maxHeight={320}
+        rowKey='selectionKey'
+        empty={() => []}
+        hover
+      />
     );
   },
 });

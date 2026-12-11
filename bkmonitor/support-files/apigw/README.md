@@ -139,6 +139,7 @@ operationId 与后端路由统一为 `llm_mcp_*`，挂载在 `tracing` Server。
 | `search_spaces` | `/api/v3/meta/list_spaces/` |
 | `get_dashboard_tree_list` | `/api/v4/grafana/get_directory_tree/` |
 | `get_dashboard_detail_by_uid` | `/api/v4/grafana/get_dashboard_detail/` |
+| `get_dashboard_variable_value` | `/api/v4/grafana/get_variable_value/` |
 | `list_apm_services` | `/api/v4/service_web/service_list/` |
 | `calculate_by_range` | `/api/v4/apm_metric_web/calculate_by_range/` |
 | `llm_mcp_search_traces`（`/mcp/llm_search_traces/`） | `/api/v4/apm_llm_web/list_traces/` |

@@ -26,10 +26,8 @@
 <script setup>
   import { ref, computed } from 'vue';
   // import settingSVG from '@/shared/assets/images/icons/setting-fill.svg';
-  import Draggable from 'vuedraggable';
+  import Draggable from 'vuedraggable-vue3';
   import QueryPanelMetricAdd from './QueryPanelMetricAdd.vue';
-  import useLocale from '@/shared/composables/use-locale';
-  const { $t } = useLocale();
   const formData = ref([
     { id: 1, name: 'aaa' },
     { id: 2, name: 'bbb' },
@@ -94,55 +92,15 @@
 
   //   return null;
   // };
-  /* eslint-disable no-undef -- Legacy graph-analysis prototype depends on an unfinished field model and event contract. */
-  function addFormField(data) {
-    if (!data?.name) return;
-    const item = new QueryColumn(data);
-    const name = item?.name;
-    const exitActiveItem = namesMap.value?.names?.get(name);
-    const aggregationOptions = getFileTypeAggregation(data.type);
-    const tempArr = aggregationOptions?.filter(option => !exitActiveItem?.has(option.id));
-
-    if (!tempArr?.length) {
-      Message({
-        theme: 'error',
-        message: `${item.aggregate ? `[${item.aggregate}]` : ''}${item.name}，${t(
-          'dashboards.已经存该字段，不可重复添加！',
-        )}`,
-      });
-      return;
-    }
-
-    let temp;
-    if (props.preferRawData) {
-      temp = tempArr[tempArr.length - 1];
-    } else {
-      temp = tempArr[0];
-    }
-
-    item.aggregate = temp?.id ?? null;
-
-    if (namesMap.value.names.has(item.name) && namesMap.value.names.get(item.name).has(item.aggregate)) {
-      Message({
-        theme: 'error',
-        message: `${item.aggregate ? `[${item.aggregate}]` : ''}${item.name}，${$t(
-          'dashboards.已经存该字段，不可重复添加！',
-        )}`,
-      });
-      return;
-    }
-
-    add(item);
-  }
-
-  function handleDragStart() {
-    this.dragCount += 1;
-  }
+  const emit = defineEmits(['change']);
   function add(item) {
     formData.value.push(item);
     emit('change', item);
   }
-  /* eslint-enable no-undef */
+  function remove(index) {
+    const [item] = formData.value.splice(index, 1);
+    if (item) emit('change', item);
+  }
   const namesMap = computed(() => {
     const names = new Map();
     const displayNames = [];
@@ -178,7 +136,7 @@
       handle=".dragging-handle"
       :group="{ name: 'fields', pull: 'clone', put: !isCanPutInTips }"
       tag="div"
-      item-key="name"
+      :item-key="item => JSON.stringify([item.name, item.aggregate, item.display_name])"
       :class="[
         'panel-edit--query-fields flex-row align-items-center flex-wrap',
         {
@@ -186,12 +144,9 @@
           'cursor-not-allow': isCanPutInTips,
         },
       ]"
-      :before-add="addFormField"
-      @start="handleDragStart"
     >
-      <template #item="{ element, index }">
+      <template #item="{ index }">
         <div
-          :key="element.name + element.aggregate + element.display_name"
           class="bv-query-field bv-query-field-metric flex-row align-items-center font-small"
         >
           <!-- <QueryFieldSetting
@@ -216,7 +171,7 @@
 
           <i
             class="bv-query-field--remove cursor-pointer bkvision-icon icon-guanbi_mianxing"
-            @click="() => remove(index, element)"
+            @click="remove(index)"
           />
         </div>
       </template>

@@ -25,6 +25,7 @@
  */
 
 
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Tag as Tag } from 'tdesign-vue-next';
 
@@ -39,7 +40,8 @@ import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { Dialog, Input, Skeleton, Table, Popup as Popover, Drawer as Sideslider, type PrimaryTableCol } from 'tdesign-vue-next';
-import VueDraggable from 'vuedraggable';
+import { get } from 'lodash-es';
+import VueDraggable from 'vuedraggable-vue3';
 
 
 import { deepClone, getFlatObjValues, xssFilter } from '../../../shared/lib/util';
@@ -158,7 +160,7 @@ export default class MaskingField extends tsc<IProps> {
   isMarginRight = false;
 
   /** 标签气泡实例 */
-  tagPopoverInstance: ReturnType<MaskingField['$bkPopover']> | null = null;
+  tagPopoverInstance: ReturnType<typeof createAnchorPopover> | null = null;
 
   /** 是否显示规则更改对话框 */
   isShowRuleChangeDialog = false;
@@ -277,7 +279,7 @@ export default class MaskingField extends tsc<IProps> {
   emptyType = 'empty';
 
   /** 字段原始数据 */
-  fieldOriginValueList = [] as unknown as Record<string, unknown[]>;
+  fieldOriginValueList: Record<string, unknown[]> = {};
 
   /** 是否是更新脱敏 */
   isUpdate = false;
@@ -579,7 +581,7 @@ export default class MaskingField extends tsc<IProps> {
 
   handleHoverTagName(e: MouseEvent, rItem: IRuleItem) {
     if (!this.tagPopoverInstance) {
-      this.tagPopoverInstance = this.$bkPopover(e.target, {
+      this.tagPopoverInstance = createAnchorPopover(e.target, {
         content: `<div class="rule-tag-popover">
                     <div class="tag-value">
                       <span>${this.$t('规则名称')}: </span>
@@ -821,22 +823,15 @@ export default class MaskingField extends tsc<IProps> {
    */
   async handleBlurConfigInput(jsonParseList: Record<string, unknown>[] = [], isPreview = true) {
     this.jsonParseList = jsonParseList;
-    // 获取所有json字段相同字段的值 值为数组
-    if (this.jsonParseList.length) {
-      const flatJsonParseList = this.jsonParseList.map(item => {
-        const { newObject } = getFlatObjValues(item);
-        return newObject;
-      });
-      this.fieldOriginValueList = (flatJsonParseList as any).reduce((pre: { [x: string]: {}[]; }, cur: { [s: string]: unknown; }|ArrayLike<unknown>) => {
-        for (const [fieldKey, fieldVal] of Object.entries(cur)) {
-          if (!pre[fieldKey]) {
-            pre[fieldKey] = [];
-          }
-          pre[fieldKey].push(fieldVal ?? '');
-        }
-        return pre;
-      }, {});
-    }
+    this.fieldOriginValueList = Object.create(null);
+    this.jsonParseList.forEach((sample, sampleIndex) => {
+      const { newObject } = getFlatObjValues(sample);
+      for (const [fieldKey, fieldVal] of Object.entries(newObject)) {
+        const values = (this.fieldOriginValueList[fieldKey] ??= []);
+        // 保留样本下标，和接口返回的预览结果对齐。
+        values[sampleIndex] = fieldVal ?? '';
+      }
+    });
     if (isPreview) {
       const fieldConfigs = await this.matchMaskingRule();
       this.initMergeTableList(fieldConfigs, 'allInit');
@@ -1029,7 +1024,7 @@ export default class MaskingField extends tsc<IProps> {
         this.previewLoadingField = fieldItem.field_name;
         const previewList = await this.getConfigPreview([fieldItem]);
         const fieldPreview = previewList[fieldItem.field_name];
-        const preview = this.getFieldPreview(fieldItem.field_name, fieldPreview);
+        const preview = this.getFieldPreview(fieldItem, fieldPreview);
         this.tableValueChange(fieldItem, (fItem: IFieldItem) => {
           fItem.preview = preview;
         });
@@ -1057,7 +1052,7 @@ export default class MaskingField extends tsc<IProps> {
     for (const cItem of list) {
       for (const field of cItem.fieldList) {
         const fieldPreview = previewVal[field.field_name];
-        const preview = this.getFieldPreview(field.field_name, fieldPreview);
+        const preview = this.getFieldPreview(field, fieldPreview);
         field.preview = preview;
       }
     }
@@ -1065,29 +1060,33 @@ export default class MaskingField extends tsc<IProps> {
 
   /**
    * @desc: 获取字段预览
-   * @param {String} fieldName 字段名
+   * @param {IFieldItem} fieldItem 当前字段数据
    * @param {Array} previewResult 接口返回的预览值
    * @returns {Array}
    */
-  getFieldPreview(fieldName = '', previewResult: unknown[] = []) {
-    if (!previewResult.length) {
+  getFieldPreview(fieldItem: IFieldItem, previewResult: unknown[] = []) {
+    const { field_name: fieldName, field_type: fieldType } = fieldItem;
+    if (!previewResult.length || !this.jsonParseList.length || !fieldName) {
       return [];
     }
-    if (!(this.jsonParseList.length && fieldName)) {
-      return [];
-    }
-    if (!this.fieldOriginValueList[fieldName]) {
-      return [];
-    }
+    const originValues =
+      fieldType === 'flattened'
+        ? this.jsonParseList.map(log => get(log, fieldName))
+        : this.fieldOriginValueList[fieldName];
     const previewList: FieldPreview[] = [];
-    const filterResult = previewResult.filter(item => item !== null);
-    this.fieldOriginValueList[fieldName].forEach((item, index) => {
-      const maskingValue = filterResult[index] ?? '';
-      const origin = typeof item === 'object' ? JSON.stringify(item) : String(item);
-      previewList[index] = {
+    originValues?.forEach((item, sampleIndex) => {
+      if (item === undefined) {
+        return;
+      }
+      const maskingValue = previewResult[sampleIndex] ?? '';
+      const origin = item !== null && typeof item === 'object' ? JSON.stringify(item) : String(item ?? '');
+      if (origin === '' && maskingValue === '') {
+        return;
+      }
+      previewList.push({
         origin,
         afterMasking: maskingValue,
-      };
+      });
     });
     return previewList;
   }
@@ -1260,7 +1259,8 @@ export default class MaskingField extends tsc<IProps> {
     // 新增规则直接回填采样和字段
     this.addRuleFieldValue = {
       field: fieldItem.field_name,
-      fieldLog: this.fieldOriginValueList[fieldItem.field_name]?.find((item: any) => Boolean(String(item))) ?? '',
+      fieldLog:
+        this.fieldOriginValueList[fieldItem.field_name]?.find(item => item !== undefined && Boolean(String(item))) ?? '',
     };
     this.currentOperateField = fieldItem; // 当前添加更多规则的字段
     this.defaultSelectRuleList = fieldItem.rules.map(item => item.rule_id);
@@ -1433,16 +1433,14 @@ export default class MaskingField extends tsc<IProps> {
                   )}
                   <VueDraggable
                     v-model={item.rules}
-                    animation='150'
-                    handle='.icon-grag-fill'
-                    onEnd={() => this.handleMoveEnd(item, item.rules)}
-                  >
-                    <transition-group>
-                      {item.rules.map((rItem: IRuleItem, rIndex: number) => (
-                        <div key={`${rIndex}-${item}`}>{getRuleItemDom(item, rItem, rIndex)}</div>
-                      ))}
-                    </transition-group>
-                  </VueDraggable>
+                    itemKey={(rule: IRuleItem) => rule.id ?? rule.rule_id}
+                    {...{ animation: 150, handle: '.icon-grag-fill', onEnd: () => this.handleMoveEnd(item, item.rules) }}
+                    v-slots={{
+                      item: ({ element, index }: { element: IRuleItem; index: number }) => (
+                        <div>{getRuleItemDom(item, element, index)}</div>
+                      ),
+                    }}
+                  />
                 </div>
               ) : (
                 <div class='tag-box'>
@@ -1712,11 +1710,12 @@ export default class MaskingField extends tsc<IProps> {
 
         <Dialog
           width='640'
-          extCls='rule-change-dialog'
-          v-model={this.isShowRuleChangeDialog}
-          maskClose={false}
-          showFooter={false}
-          title={this.$t('规则变更确认')}
+          dialogClassName='rule-change-dialog'
+          visible={this.isShowRuleChangeDialog}
+          {...{ 'onUpdate:visible': (visible: boolean) => { this.isShowRuleChangeDialog = visible; } }}
+          closeOnOverlayClick={false}
+          footer={false}
+          header={this.$t('规则变更确认')}
         >
           <div class='rule-change-dialog-container'>
             <span class='rule-text'>
@@ -1786,11 +1785,11 @@ export default class MaskingField extends tsc<IProps> {
 
         <Dialog
           width='640'
-          v-model={this.isShowResetRuleDialog}
-          headerPosition='left'
-          maskClose={false}
-          renderDirective='if'
-          title={this.$t('选择脱敏规则')}
+          visible={this.isShowResetRuleDialog}
+          {...{ 'onUpdate:visible': (visible: boolean) => { this.isShowResetRuleDialog = visible; } }}
+          closeOnOverlayClick={false}
+          destroyOnClose
+          header={this.$t('选择脱敏规则')}
           onConfirm={this.handleResetSelectRule}
         >
           <div>

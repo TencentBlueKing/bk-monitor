@@ -9,7 +9,6 @@ from apps.log_clustering.constants import (
 )
 from apps.log_clustering.exceptions import (
     ClusteringAccessNotSupportedException,
-    ClusteringConfigHasExistException,
     ClusteringOperationConflictException,
     QuixClusteringParamsInvalidException,
 )
@@ -364,14 +363,69 @@ class TestQuixClusteringHandlerDisable(TestCase):
         self.assertEqual((runtime.bkfara_task_id, runtime.active_config), ("", {}))
         mock_delay.assert_called_once_with(result["operation_id"])
 
-    def test_bound_stopped_clustering_cannot_be_enabled_again(self, mock_delay):
+    def test_bound_stopped_clustering_can_be_enabled_again(self, mock_delay):
         LogClusteringRuntime.objects.filter(pk=self.runtime.pk).update(
-            phase=ClusteringRuntimePhaseEnum.STOPPED.value, sink=SINK
+            phase=ClusteringRuntimePhaseEnum.STOPPED.value,
+            sink=SINK,
+            bkfara_task_id="old-task",
+            generation=3,
+            input_revision=2,
+            control_version=4,
+            kafka_binding={"input_topic": "old"},
+            active_config={"result_mode": "update_original", "input_mapping": {"log": "message"}},
         )
+        ClusteringConfig.objects.filter(index_set_id=INDEX_SET_ID).update(
+            clustering_fields="message",
+            filter_rules=[{"fields_name": "level", "op": "=", "value": ["ERROR"]}],
+            group_fields=["host"],
+            new_cls_strategy_enable=True,
+            normal_strategy_enable=True,
+            new_cls_strategy_output="2_bklog.new_class",
+            normal_strategy_output="2_bklog.increase",
+        )
+        collector_config = Mock(
+            collector_config_id=10,
+            collector_config_name_en="demo",
+            bk_biz_id=2,
+            table_id="2_bklog.demo",
+            bk_data_id=1,
+            storage_cluster_type="elasticsearch",
+        )
+        collector_config.get_etl_config.return_value = {"fields": []}
+        with (
+            patch("apps.log_clustering.handlers.quix.handler.get_quix_config", Mock(return_value=QUIX_CONFIG)),
+            patch(
+                "apps.log_clustering.handlers.quix.handler.CollectorConfig.objects.get",
+                Mock(return_value=collector_config),
+            ),
+            patch("apps.log_clustering.handlers.quix.handler.Space.get_tenant_id", Mock(return_value="system")),
+            patch(
+                "apps.log_clustering.handlers.quix.handler.RegexTemplateHandler.list_templates",
+                Mock(return_value=[{"id": 1, "predefined_varibles": "W10="}]),
+            ),
+        ):
+            result = QuixClusteringHandler(self.index_set).enable({"clustering_fields": "log", "filter_rules": []})
 
-        with self.assertRaises(ClusteringConfigHasExistException):
-            QuixClusteringHandler(self.index_set).enable({"clustering_fields": "log"})
-        mock_delay.assert_not_called()
+        runtime = LogClusteringRuntime.objects.get(pk=self.runtime.pk)
+        self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.ENABLING.value)
+        self.assertEqual(runtime.bkfara_task_id, "")
+        self.assertIsNone(runtime.generation)
+        self.assertIsNone(runtime.input_revision)
+        self.assertIsNone(runtime.control_version)
+        self.assertEqual(runtime.kafka_binding, {})
+        self.assertEqual(runtime.active_config, {})
+        self.assertEqual(runtime.sink, SINK)
+        config = ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID)
+        self.assertEqual(config.clustering_fields, "log")
+        self.assertEqual(config.filter_rules, [])
+        self.assertEqual(config.group_fields, [])
+        self.assertFalse(config.new_cls_strategy_enable)
+        self.assertFalse(config.normal_strategy_enable)
+        self.assertEqual(config.new_cls_strategy_output, "")
+        self.assertEqual(config.normal_strategy_output, "")
+        steps = QuixClusteringOperationRunner.STEPS[ClusteringOperationTypeEnum.ENABLE.value]
+        self.assertLess(steps.index("enable_clustering"), steps.index("metadata_set"))
+        mock_delay.assert_called_once_with(result["operation_id"])
 
     def test_stopped_runtime_cannot_disable_again(self, mock_delay):
         LogClusteringRuntime.objects.filter(pk=self.runtime.pk).update(phase=ClusteringRuntimePhaseEnum.STOPPED.value)

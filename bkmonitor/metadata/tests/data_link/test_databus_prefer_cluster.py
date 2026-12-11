@@ -179,3 +179,51 @@ def test_apply_without_prefer_cluster_does_not_add_field(data_link, mocker):
     data_link.apply_data_link(bk_biz_id=2, data_source=None, table_id=TABLE_ID, storage_cluster_name="vm")
 
     assert "preferCluster" not in apply.call_args.args[0][0]["spec"]
+
+
+@pytest.mark.parametrize("first_attach", [True, False], ids=["first_attach", "reapply"])
+def test_clustering_databus_apply_preserves_placement(data_link, mocker, first_attach):
+    # The local lookup can still see the generic option even when the composed Databus has a clustering sink.
+    create_option({"name": "table-default"})
+    old_cluster = {"kind": "DatabusCluster", "tenant": "tencent", "namespace": "old", "name": "legacy"}
+    new_cluster = {**old_cluster, "namespace": "new", "name": "selected"}
+    sink = models.LogClusteringSinkConfig(
+        name="clustering",
+        namespace="bklog",
+        bk_tenant_id="tencent",
+        bk_biz_id=2,
+        data_link_name=data_link.data_link_name,
+        attached=True,
+        runtime_cluster=old_cluster,
+    )
+    bus = {
+        "kind": DataLinkKind.DATABUS.value,
+        "metadata": {"name": "databus", "namespace": "bklog"},
+        "spec": {"sinks": [sink.reference]},
+    }
+    sink_config = {
+        "kind": DataLinkKind.LOGCLUSTERINGSINK.value,
+        "metadata": {"name": sink.name, "namespace": "bklog"},
+        "spec": {"clustering": {"enabled": True}},
+    }
+    previous = deepcopy(bus)
+    previous["spec"]["preferCluster"] = old_cluster if first_attach else new_cluster
+    previous["metadata"]["annotations"] = {"Cluster": "DatabusCluster/next/selected"}
+    mocker.patch.object(data_link, "compose_configs", return_value=[bus, sink_config])
+    mocker.patch.object(
+        data_link,
+        "get_existing_component_config",
+        side_effect=lambda kind, *_: previous if kind == DataLinkKind.DATABUS.value else deepcopy(sink_config),
+    )
+    apply = mocker.patch.object(data_link, "apply_data_link_with_retry", return_value={"status": "success"})
+    kwargs = {"attach_clustering_cluster": new_cluster} if first_attach else {}
+
+    data_link.apply_data_link(bk_biz_id=2, data_source=None, table_id=TABLE_ID, storage_cluster_name="vm", **kwargs)
+
+    applied_bus, applied_sink = apply.call_args.args[0]
+    if first_attach:
+        assert applied_bus["spec"]["preferCluster"] == new_cluster
+    else:
+        assert "preferCluster" not in applied_bus["spec"]
+    assert "Cluster" not in applied_bus["metadata"]["annotations"]
+    assert "runtime_cluster" not in applied_sink["spec"]["clustering"]

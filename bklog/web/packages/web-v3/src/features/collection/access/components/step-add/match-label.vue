@@ -59,32 +59,35 @@
         v-else
         class="customize-box"
       >
-        <bk-select
-          v-model.trim="matchKey"
+        <t-select
+          clearable
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          v-model:value.trim="matchKey"
           :class="`fill-first ${isKeyError && 'select-error'}`"
-          searchable
+          filterable
         >
-          <bk-option
+          <t-option
             v-for="item of matchExpressOption"
-            :id="item.key"
+            :value="item.key"
             :key="item.id"
-            :name="item.key"
+            :label="String(item.key ?? item.key ?? '')"
           >
-          </bk-option>
-        </bk-select>
-        <bk-select
-          v-model="matchOperator"
+          </t-option>
+        </t-select>
+        <t-select
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          v-model:value="matchOperator"
           class="fill-second"
           :clearable="false"
         >
-          <bk-option
+          <t-option
             v-for="item of expressOperatorList"
-            :id="item.id"
+            :value="item.id"
             :key="item.id"
-            :name="item.name"
+            :label="String(item.name ?? item.id ?? '')"
           >
-          </bk-option>
-        </bk-select>
+          </t-option>
+        </t-select>
         <t-input
           v-model.trim="matchValue"
           :class="`fill-input ${isValueError && 'input-error'}`"

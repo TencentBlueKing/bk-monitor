@@ -1,5 +1,6 @@
 <script setup>
 
+import { Popup as TPopup } from 'tdesign-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ref, onUnmounted } from 'vue';
   import RetrieveHelper, { RetrieveEvent } from '@/features/retrieval/retrieve-helper.tsx';
@@ -7,7 +8,6 @@ import { ref, onUnmounted } from 'vue';
 
 
   const isDropdownShow = ref(false);
-  const dropdown = ref(null);
   const selectedValue = ref('off');
   const store = useApplicationStore();
 
@@ -80,55 +80,41 @@ import { ref, onUnmounted } from 'vue';
     timerId && clearTimeout(timerId);
   });
 
-  const dropdownShow = () => {
-    isDropdownShow.value = true;
-  };
-
-  const dropdownHide = () => {
-    isDropdownShow.value = false;
-  };
-
   const triggerHandler = item => {
     selectedValue.value = item.value;
-    dropdown.value.hide();
+    isDropdownShow.value = false;
     createRefreshTimerTask();
   };
 </script>
 <template>
   <div class="auto-refresh-sub-bar">
-    <bk-dropdown-menu
-      ref="dropdown"
+    <TPopup
+      v-model:visible="isDropdownShow"
+      attach="body"
+      placement="bottom-left"
+      :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [-3, 0] } }] }"
+      overlay-class-name="bklog-dropdown-popup"
       trigger="click"
-      ext-cls="dropdown-menu"
-      class="auto-refresh-dropdown"
-      @show="dropdownShow"
-      @hide="dropdownHide"
     >
       <div
-        slot="dropdown-trigger"
         v-log-tooltip="{ content: $t('自动刷新设置'), placement: 'bottom' }"
-        class="dropdown-trigger-text"
+        class="auto-refresh-dropdown dropdown-trigger-text"
         :class="{ active: isDropdownShow }"
       >
         <i class="bklog-icon bklog-auto-refresh" />
         <span>{{ datasource.find(item => item.value === selectedValue)?.value || 'off' }}</span>
       </div>
-      <ul
-        slot="dropdown-content"
-        class="bk-dropdown-list"
-      >
-        <li
-          v-for="item in datasource"
-          :key="item.value"
-        >
-          <a
-            href="javascript:;"
-            @click="() => triggerHandler(item)"
-            >{{ item.label }}</a
+      <template #content>
+        <ul class="bk-dropdown-list">
+          <li
+            v-for="item in datasource"
+            :key="item.value"
           >
-        </li>
-      </ul>
-    </bk-dropdown-menu>
+            <a href="javascript:;" @click="() => triggerHandler(item)">{{ item.label }}</a>
+          </li>
+        </ul>
+      </template>
+    </TPopup>
   </div>
 </template>
 <style lang="scss" scoped>

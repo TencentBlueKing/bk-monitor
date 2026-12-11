@@ -26,7 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Alert as TAlert } from 'tdesign-vue-next';
+import { Alert as TAlert, Table } from 'tdesign-vue-next';
 
 import { computed, defineComponent } from 'vue';
 import useLocale from '@/shared/composables/use-locale';
@@ -89,7 +89,7 @@ export default defineComponent({
             closeBtn={true} data-v2-display='alert'
           />
         )}
-        <bk-table
+        <Table
           v-slots={{
             empty: () => (
               <div>
@@ -125,8 +125,10 @@ export default defineComponent({
             ),
           }}
           class='no-text-table'
+          columns={[]}
           data={[]}
-        ></bk-table>
+          rowKey='id'
+        />
       </div>
     );
   },

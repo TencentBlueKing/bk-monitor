@@ -1137,7 +1137,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       .field-value {
         display: flex;
         align-items: flex-start;
-        color: #16171a;
+        color: var(--bklog-retrieve-log-text);
         word-break: break-all;
 
         :deep(.valid-text) {
@@ -1209,7 +1209,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           width: auto;
           overflow: hidden;
           font-family: Roboto-Regular, sans-serif;
-          color: var(--bk-text-strong);
+          color: var(--bklog-retrieve-log-strong);
           word-break: normal;
           word-wrap: break-word;
 
@@ -1341,7 +1341,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           flex: 1;
           align-items: flex-start;
           min-width: 0;
-          color: #16171a;
+          color: var(--bklog-retrieve-log-text);
           word-break: break-all;
 
           // 模拟字段值

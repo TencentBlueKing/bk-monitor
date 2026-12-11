@@ -4,6 +4,7 @@ import * as Vue from 'vue';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 import { OverlayRegistry, shouldHideOnOutsideClick } from '../src/shared/global/overlay/overlay-registry.js';
+import * as overlayLayers from '../src/shared/global/overlay/z-index-manager.js';
 const { toWorkerMessage } = loadTypeScript(new URL('../src/shared/lib/worker-message.ts', import.meta.url), {
   vue: Vue,
 });
@@ -160,21 +161,28 @@ test('shared popovers allocate an overlay layer without requiring the removed UI
     'lodash-es': { debounce: (fn) => fn },
     'tippy.js': () => {},
     './overlay/overlay-registry': { overlayRegistry: registry },
+    './overlay/z-index-manager.js': overlayLayers,
     './pop-instance-util.scss': {},
   });
-  const pop = new Popover({ refContent: 'fixture' });
+  let canShow = true;
+  const pop = new Popover({ refContent: 'fixture', onShowFn: () => canShow });
   const previous = globalThis.window;
   delete globalThis.window;
   try {
     const first = pop.getDefaultOption();
     const second = pop.getDefaultOption();
     const layers = [];
-    pop.tippyInstance = {setProps: options => layers.push(options.zIndex)};
-    first.onShow();
-    second.onShow();
+    const instance = { popper: { style: {} }, setProps: options => layers.push(options.zIndex) };
+    first.onShow(instance);
+    second.onShow(instance);
     assert.ok(layers[1] > layers[0]);
+    assert.equal(instance.popper.style.zIndex, String(layers[1]));
+    canShow = false;
+    assert.equal(second.onShow(instance), false);
+    assert.equal(layers.length, 2);
+    canShow = true;
     globalThis.window = { __bk_zIndex_manager: { nextZIndex: () => 9001 } };
-    pop.getDefaultOption().onShow();
+    pop.getDefaultOption().onShow(instance);
     assert.equal(layers.at(-1), 9001);
   } finally {
     if (previous === undefined) delete globalThis.window;
@@ -188,6 +196,7 @@ test('shared popover merges retain lifecycle order, veto and reference positioni
     'lodash-es': { debounce: (fn) => fn },
     'tippy.js': () => {},
     './overlay/overlay-registry': { overlayRegistry: registry },
+    './overlay/z-index-manager.js': overlayLayers,
     './pop-instance-util.scss': {},
   });
   const events = [];

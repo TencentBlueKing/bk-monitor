@@ -37,221 +37,202 @@
     <template v-else>
       <article class="article" :inert="submitLoading">
         <h3 class="title">{{ $t('基础信息') }}</h3>
-        <bk-form
+        <t-form
+          required-mark-position="right"
           ref="formRef"
           class="king-form"
           :label-width="160"
-          :model="formData"
+          :data="formData"
           :rules="formRules"
         >
-          <bk-form-item
+          <t-form-item
             :label="$t('索引集名称')"
-            property="index_set_name"
-            required
+            name="index_set_name"
+            required-mark
           >
             <t-input
               v-model="formData.index_set_name"
               data-test-id="newlogIndexSetBox_input_indexSetName"
             >
             </t-input>
-          </bk-form-item>
-          <bk-form-item
+          </t-form-item>
+          <t-form-item
             :label="$t('数据分类')"
-            property="category_id"
-            required
+            name="category_id"
+            required-mark
           >
-            <bk-select
-              v-model="formData.category_id"
+            <t-select
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+              v-model:value="formData.category_id"
               :clearable="false"
               data-test-id="newlogIndexSetBox_select_dataClassification"
             >
-              <template>
-                <bk-option-group
-                  v-for="item in globalsData.category"
-                  :id="item.id"
-                  :key="item.id"
-                  :name="item.name"
+              <t-option-group
+                v-for="item in globalsData.category"
+                :key="item.id"
+                :label="item.name"
+              >
+                <t-option
+                  v-for="option in item.children"
+                  :value="option.id"
+                  :key="option.id"
+                  :label="`${item.name}-${option.name}`"
                 >
-                  <bk-option
-                    v-for="option in item.children"
-                    :id="option.id"
-                    :key="option.id"
-                    :name="`${item.name}-${option.name}`"
-                  >
-                    {{ option.name }}
-                  </bk-option>
-                </bk-option-group>
-              </template>
-            </bk-select>
-          </bk-form-item>
-        </bk-form>
+                  {{ option.name }}
+                </t-option>
+              </t-option-group>
+            </t-select>
+          </t-form-item>
+        </t-form>
       </article>
       <article class="article" :inert="submitLoading">
         <h3 class="title">{{ subTitle }}</h3>
-        <template>
-          <div
-            v-if="scenarioId === 'es'"
-            class="collection-form"
-          >
-            <div class="collection-label">{{ $t('集群') }}</div>
-            <div class="collection-select">
-              <bk-select
-                v-model="formData.storage_cluster_id"
-                v-log-tooltip.top="{
-                  content: $t('不能跨集群添加多个索引，切换集群请先清空索引'),
-                  delay: 300,
-                  disabled: !formData.indexes.length,
-                }"
-                :clearable="false"
-                :disabled="!!formData.indexes.length"
-                data-test-id="newlogIndexSetBox_select_selectCluster"
-                searchable
+        <div
+          v-if="scenarioId === 'es'"
+          class="collection-form"
+        >
+          <div class="collection-label">{{ $t('集群') }}</div>
+          <div class="collection-select">
+            <t-select
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+              v-model:value="formData.storage_cluster_id"
+              v-log-tooltip.top="{
+                content: $t('不能跨集群添加多个索引，切换集群请先清空索引'),
+                delay: 300,
+                disabled: !formData.indexes.length,
+              }"
+              :clearable="false"
+              :disabled="!!formData.indexes.length"
+              data-test-id="newlogIndexSetBox_select_selectCluster"
+              filterable
+            >
+              <t-option
+                v-for="option in clusterList"
+                v-show="option.storage_cluster_id"
+                :value="option.storage_cluster_id"
+                :key="option.storage_cluster_id"
+                class="custom-no-padding-option"
+                :label="String(option.storage_display_name ?? option.storage_cluster_id ?? '')"
               >
-                <bk-option
-                  v-for="option in clusterList"
-                  v-show="option.storage_cluster_id"
-                  :id="option.storage_cluster_id"
-                  :key="option.storage_cluster_id"
-                  class="custom-no-padding-option"
-                  :name="option.storage_display_name"
+                <!-- <div
+                  v-if="!(option.permission && option.permission[authorityMap.MANAGE_ES_SOURCE_AUTH])"
+                  class="option-slot-container no-authority"
+                  @click.stop
                 >
-                  <!-- <div
-                    v-if="!(option.permission && option.permission[authorityMap.MANAGE_ES_SOURCE_AUTH])"
-                    class="option-slot-container no-authority"
-                    @click.stop
-                  >
-                    <span class="text">{{ option.storage_display_name }}</span>
-                    <span
-                      class="apply-text"
-                      @click="applyClusterAccess(option)"
-                      >{{ $t('申请权限') }}</span
-                    >
-                  </div> -->
-                  <div class="option-slot-container">
-                    {{ option.storage_display_name }}
-                  </div>
-                </bk-option>
-              </bk-select>
-            </div>
-          </div>
-          <div class="collection-form">
-            <div class="collection-label">{{ $t('已选索引') }}</div>
-            <div class="selected-collection">
-              <template>
-                <t-tag variant="light" data-v2-display="tag"
-                  v-for="(item, index) in formData.indexes"
-                  :key="item.result_table_id"
-                  :class="{ 'selected-tag': scenarioId === 'es' }"
-                  :theme="(getIndexActive(item.result_table_id)) === 'info' ? 'primary' : ((getIndexActive(item.result_table_id)) || 'default')"
-                  closable
-                  @click="handleClickTag(item.result_table_id)"
-                  @close="({e}) => removeCollection(index, item.result_table_id)"
-                >
+                  <span class="text">{{ option.storage_display_name }}</span>
                   <span
-                    v-log-overflow-tips
-                    style="max-width: 360px"
-                    class="title-overflow"
+                    class="apply-text"
+                    @click="applyClusterAccess(option)"
+                    >{{ $t('申请权限') }}</span
                   >
-                    {{ item.result_table_id }}
-                  </span>
-                </t-tag>
-              </template>
-              <t-button
-                class="king-button"
-                data-test-id="newlogIndexSetBox_button_addNewIndex"
+                </div> -->
+                <div class="option-slot-container">
+                  {{ option.storage_display_name }}
+                </div>
+              </t-option>
+            </t-select>
+          </div>
+        </div>
+        <div class="collection-form">
+          <div class="collection-label">{{ $t('已选索引') }}</div>
+          <div class="selected-collection">
+            <t-tag variant="light" data-v2-display="tag"
+              v-for="(item, index) in formData.indexes"
+              :key="item.result_table_id"
+              :class="{ 'selected-tag': scenarioId === 'es' }"
+              :theme="(getIndexActive(item.result_table_id)) === 'info' ? 'primary' : ((getIndexActive(item.result_table_id)) || 'default')"
+              closable
+              @click="handleClickTag(item.result_table_id)"
+              @close="({e}) => removeCollection(index, item.result_table_id)"
+            >
+              <span
+                v-log-overflow-tips
+                style="max-width: 360px"
+                class="title-overflow"
+              >
+                {{ item.result_table_id }}
+              </span>
+            </t-tag>
+            <t-button
+              class="king-button"
+              data-test-id="newlogIndexSetBox_button_addNewIndex"
 
-                @click="openDialog"
-              ><template #icon><span :class="`bk-icon icon-${'plus'}`"></span></template></t-button>
-            </div>
+              @click="openDialog"
+            ><template #icon><span :class="`bk-icon icon-${'plus'}`"></span></template></t-button>
           </div>
+        </div>
+        <div
+          v-if="scenarioId !== 'es'"
+          class="collection-form"
+        >
+          <div class="collection-label not-required"></div>
           <div
-            v-if="scenarioId !== 'es'"
-            class="collection-form"
+            style="width: 500px"
+            class="selected-collection"
           >
-            <div class="collection-label not-required"></div>
-            <div
-              style="width: 500px"
-              class="selected-collection"
-            >
-              <bk-table
-                :loading="tableLoading"
+            <ManagementListLoading :loading="tableLoading">
+              <TTable
+                class="bklog-legacy-table"
                 :data="collectionTableData"
+                :columns="[
+                  { colKey: 'field_name', title: $t('字段'), minWidth: 240 },
+                  { colKey: 'field_type', title: $t('类型'), minWidth: 250 },
+                ]"
                 max-height="400"
+                row-key="field_name"
+                hover
               >
-                <bk-table-column
-                  native-cell-slot
-                  :label="$t('字段')"
-                  min-width="240"
-                  prop="field_name"
-                >
-                  <template #default="props">
-                    <span
-                      v-log-overflow-tips
-                      class="title-overflow"
-                      >{{ props.row.field_name }}</span
-                    >
-                  </template>
-                </bk-table-column>
-                <bk-table-column
-                  native-cell-slot
-                  :label="$t('类型')"
-                  min-width="250"
-                  prop="field_type"
-                >
-                  <template #default="props">
-                    <span
-                      v-log-overflow-tips
-                      class="title-overflow"
-                      >{{ props.row.field_type }}</span
-                    >
-                  </template>
-                </bk-table-column>
+                <template #field_name="{ row }">
+                  <span v-log-overflow-tips class="title-overflow">{{ row.field_name }}</span>
+                </template>
+                <template #field_type="{ row }">
+                  <span v-log-overflow-tips class="title-overflow">{{ row.field_type }}</span>
+                </template>
                 <template #empty>
                   <div class="bklog-table-empty-region">
                     <span v-if="!tableLoading">{{ $t('暂无数据') }}</span>
                   </div>
                 </template>
-              </bk-table>
-            </div>
+              </TTable>
+            </ManagementListLoading>
           </div>
+        </div>
+        <div
+          v-else
+          class="collection-form"
+        >
+          <div class="collection-label not-required"></div>
           <div
-            v-else
-            class="collection-form"
+            style="width: 500px"
+            class="selected-collection"
           >
-            <div class="collection-label not-required"></div>
-            <div
-              style="width: 500px"
-              class="selected-collection"
-            >
-              <bk-table
-                :loading="tableLoading"
+            <ManagementListLoading :loading="tableLoading">
+              <TTable
+                class="bklog-legacy-table"
                 :data="currentMatchedTableIds"
+                :columns="[{ colKey: 'result_table_id', title: $t('匹配到的索引') }]"
                 max-height="400"
+                row-key="result_table_id"
+                hover
               >
-                <bk-table-column
-                  :label="$t('匹配到的索引')"
-                  max-width="490"
-                  property="result_table_id"
-                >
-                </bk-table-column>
                 <template #empty>
                   <div class="bklog-table-empty-region">
                     <span v-if="!tableLoading">{{ $t('暂无数据') }}</span>
                   </div>
                 </template>
-              </bk-table>
-            </div>
+              </TTable>
+            </ManagementListLoading>
           </div>
-          <div
-            v-if="scenarioId === 'es'"
-            class="collection-form"
-          >
-            <div class="collection-label not-required">{{ $t('时间字段') }}</div>
-            <div class="selected-collection time-filed">
-              {{ getTimeFiled }}
-            </div>
+        </div>
+        <div
+          v-if="scenarioId === 'es'"
+          class="collection-form"
+        >
+          <div class="collection-label not-required">{{ $t('时间字段') }}</div>
+          <div class="selected-collection time-filed">
+            {{ getTimeFiled }}
           </div>
-        </template>
+        </div>
       </article>
       <article
         v-if="scenarioId !== 'log'"
@@ -275,22 +256,21 @@
             </span>
           </div>
           <div class="collection-select">
-            <bk-select
-              v-model="formData.target_fields"
-              :collapse-tag="false"
-              :is-tag-width-limit="false"
-              display-tag
+            <t-select
+              clearable
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+              v-model:value="formData.target_fields"
               multiple
-              searchable
+              filterable
             >
-              <bk-option
+              <t-option
                 v-for="option in targetFieldSelectList"
-                :id="option.id"
+                :value="option.id"
                 :key="option.id"
-                :name="option.name"
+                :label="String(option.name ?? option.id ?? '')"
               >
-              </bk-option>
-            </bk-select>
+              </t-option>
+            </t-select>
           </div>
         </div>
         <div class="collection-form">
@@ -305,13 +285,12 @@
           <div class="collection-select sort-box">
             <vue-draggable
               v-model="formData.sort_fields"
+              :item-key="item => item"
               animation="150"
               handle=".icon-grag-fill"
             >
-              <transition-group>
+              <template #item="{ element: item }">
                 <t-tag variant="light" data-v2-display="tag"
-                  v-for="item in formData.sort_fields"
-                  :key="item"
                   :class="'tag-items'"
                   closable
                   @close="({e}) => handleCloseSortFiled(item)"
@@ -319,29 +298,28 @@
                   <i class="bk-icon icon-grag-fill"></i>
                   {{ item }}
                 </t-tag>
-              </transition-group>
-            </vue-draggable>
-            <bk-select
-              :ext-cls="`add-sort-btn ${!formData.sort_fields.length && 'not-sort'}`"
-              :popover-min-width="240"
-              searchable
-              @selected="handleAddSortFields"
-            >
-              <template #trigger>
-                <t-button
-                  class="king-button"
-
-                ><template #icon><span :class="`bk-icon icon-${'plus'}`"></span></template></t-button>
               </template>
-              <bk-option
+            </vue-draggable>
+            <t-select
+              :class="`add-sort-btn ${!formData.sort_fields.length && 'not-sort'}`"
+              :popup-props="{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '240px' } }"
+              :clearable="false"
+              filterable
+              @change="handleAddSortFields"
+            >
+              <template #valueDisplay>
+                <t-button class="king-button">
+                  <template #icon><span :class="`bk-icon icon-${'plus'}`"></span></template>
+                </t-button>
+              </template>
+              <t-option
                 v-for="option in targetFieldSelectList"
-                :id="option.id"
+                :value="option.id"
                 :key="option.id"
                 :disabled="getSortDisabledState(option.id)"
-                :name="option.name"
-              >
-              </bk-option>
-            </bk-select>
+                :label="option.name"
+              />
+            </t-select>
           </div>
         </div>
       </article>
@@ -359,7 +337,7 @@
         :is="scenarioId === 'es' ? 'SelectEs' : 'SelectCollection'"
         ref="selectCollectionRef"
         :parent-data="formData"
-        :time-index.sync="timeIndex"
+        v-model:time-index="timeIndex"
         @selected="addCollection"
       />
     </template>
@@ -367,7 +345,10 @@
 </template>
 
 <script>
-import { mapState as mapPiniaState } from 'pinia';
+  import { Table as TTable } from 'tdesign-vue-next';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { mapState as mapPiniaState } from 'pinia';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -375,10 +356,11 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
   import { projectManages } from '@/shared/lib/util';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
-  import VueDraggable from 'vuedraggable';
+  import VueDraggable from 'vuedraggable-vue3';
 
 
   import * as authorityMap from '../../../../../shared/lib/authority-map';
@@ -391,7 +373,9 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
       SelectCollection,
       SelectEs,
       AuthContainerPage,
+      ManagementListLoading,
       VueDraggable,
+      TTable,
     },
     data() {
       const scenarioId = this.$route.name.split('-')[0];
@@ -471,7 +455,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 
     beforeRouteLeave(to, from, next) {
       if (!this.isSubmit && !this.showRouterLeaveTip) {
-        this.$bkInfo({
+        showConfirmation({
           title: this.$t('是否放弃本次操作？'),
           confirmFn: () => {
             next();
@@ -658,7 +642,7 @@ import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 
         this.submitLoading = true;
         try {
-          await this.$refs.formRef.validate();
+          await assertValidForm(this.$refs.formRef);
           if (!this.formData.indexes.length) {
             return this.messageError(this.$t('请选择索引'));
           }

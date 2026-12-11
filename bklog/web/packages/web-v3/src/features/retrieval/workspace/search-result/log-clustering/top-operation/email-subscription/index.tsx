@@ -29,6 +29,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, onMounted, ref } from 'vue';
+import { Popup as TPopup } from 'tdesign-vue-next';
 
 import { useRoute } from 'vue-router';
 import { debounce } from 'throttle-debounce';
@@ -62,10 +63,12 @@ export default defineComponent({
 
     const isCurrentIndexSetIdCreateSubscription = ref(false);
     const isShowQuickCreateSubscriptionDrawer = ref(false);
+    const subscriptionMenuVisible = ref(false);
 
     const bkBizId = computed(() => store.bkBizId);
 
     const goToMySubscription = () => {
+      subscriptionMenuVisible.value = false;
       window.bus.$emit('showGlobalDialog');
     };
 
@@ -99,9 +102,14 @@ export default defineComponent({
     return () => (
       <div class='email-subscription-main'>
         {isCurrentIndexSetIdCreateSubscription.value ? (
-          <bk-dropdown-menu
+          <TPopup
+            attach='body'
+            placement='bottom-right'
+            popperOptions={{ strategy: 'fixed' }}
+            visible={subscriptionMenuVisible.value}
+            onVisibleChange={visible => (subscriptionMenuVisible.value = visible)}
             v-slots={{
-              'dropdown-trigger': () => (
+              default: () => (
                 <div>
                   <div class='email-subscription'>
                     <log-icon
@@ -113,12 +121,15 @@ export default defineComponent({
                   </div>
                 </div>
               ),
-              'dropdown-content': () => (
+              content: () => (
                 <div>
                   <div class='dropdown-list'>
                     <div
                       class='item'
-                      onClick={() => (isShowQuickCreateSubscriptionDrawer.value = true)}
+                      onClick={() => {
+                        subscriptionMenuVisible.value = false;
+                        isShowQuickCreateSubscriptionDrawer.value = true;
+                      }}
                     >
                       <log-icon
                         type='circle-add'
@@ -140,10 +151,8 @@ export default defineComponent({
                 </div>
               ),
             }}
-            ref='refOfSubscriptionDropdown'
-            align='right'
             trigger='click'
-          ></bk-dropdown-menu>
+          />
         ) : (
           <div
             class='email-subscription'

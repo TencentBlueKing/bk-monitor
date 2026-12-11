@@ -14,7 +14,9 @@ from unittest import mock
 
 from django.conf import settings
 from django.core.files.storage import default_storage
+from django.db import connections
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from bkmonitor.event_plugin.serializers import HttpPullPluginInstSerializer
 from bkmonitor.models import EventPluginInstance, EventPluginV2
@@ -39,7 +41,7 @@ mock.patch(
     return_value=[],
 ).start()
 
-from fta_web.handlers import install_global_event_plugin, register_event_plugin
+from fta_web.handlers import install_global_event_plugin, register_event_plugin, register_global_event_plugin
 
 
 PUBLIC_CLOUD_ALARM_LEVEL_EXPR = "get_field({Warn: '2', Serious: '1', Remind: '3'}, alarmLevel || '') || '1'"
@@ -670,6 +672,43 @@ class TestEventPluginMigrate(TestCase):
             get_public_cloud_alarm_level_exprs(public_cloud_inst.clean_configs),
             [PUBLIC_CLOUD_ALARM_LEVEL_EXPR] * 3,
         )
+
+    def test_register_global_event_plugin_preserves_package_params(self):
+        register_global_event_plugin(None)
+        plugin = EventPluginV2.objects.get(plugin_id="rest_pull", version="1.0.0")
+        self.assertEqual(
+            [param["field"] for param in plugin.config_params], ["method", "url", "begin_time", "end_time"]
+        )
+
+        result = CreateEventPluginInstanceResource().request(
+            bk_biz_id=2,
+            plugin_id=plugin.plugin_id,
+            version=plugin.version,
+            config_params={"method": "POST", "url": "https://example.com/events"},
+        )
+        instance = EventPluginInstance.objects.get(id=result["id"])
+        ingest_config = HttpPullPluginInstSerializer(instance).data["ingest_config"]
+        self.assertEqual(ingest_config["method"], "POST")
+        self.assertEqual(ingest_config["url"], "https://example.com/events")
+        self.assertEqual(
+            json.loads(ingest_config["body"]["content"]),
+            {"begin_time__gte": "{{begin_time}}", "begin_time__lte": "{{end_time}}"},
+        )
+
+    def test_register_global_event_plugin_skips_existing_definition(self):
+        register_event_plugin()
+        plugin = EventPluginV2.objects.get(plugin_id="rest_pull", version="1.0.0")
+        legacy_params = [param for param in plugin.config_params if param["field"] in ("begin_time", "end_time")]
+        EventPluginV2.objects.filter(pk=plugin.pk).update(config_params=legacy_params)
+
+        connection = connections[EventPluginV2.objects.db]
+        with mock.patch.object(default_storage, "save") as save_package, CaptureQueriesContext(connection) as queries:
+            register_global_event_plugin(None)
+
+        plugin.refresh_from_db()
+        self.assertEqual(plugin.config_params, legacy_params)
+        self.assertFalse(any(query["sql"].startswith(("INSERT", "UPDATE", "DELETE")) for query in queries))
+        save_package.assert_not_called()
 
     def test_register_prom_pull_event_plugin(self):
         # test install plugin

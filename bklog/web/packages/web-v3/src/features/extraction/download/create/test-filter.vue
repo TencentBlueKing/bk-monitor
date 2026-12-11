@@ -26,18 +26,20 @@
 
 <template>
   <div class="text-filter-container">
-    <bk-select
-      v-model="filterType"
+    <t-select
+      clearable
+      :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+      v-model:value="filterType"
       style="width: 174px; margin-right: 20px; background-color: var(--bklog-surface, #fff)"
     >
-      <bk-option
+      <t-option
         v-for="option in filterList"
-        :id="option.id"
+        :value="option.id"
         :key="option.id"
-        :name="option.name"
+        :label="String(option.name ?? option.id ?? '')"
       >
-      </bk-option>
-    </bk-select>
+      </t-option>
+    </t-select>
     <!-- 关键字过滤 -->
     <div
       v-show="filterType === 'match_word'"
@@ -51,20 +53,21 @@
         data-test-id="addNewExtraction_input_filterKeyword"
       >
       </t-input>
-      <bk-select
-        v-model="filterContent.keyword_type"
+      <t-select
+        :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+        v-model:value="filterContent.keyword_type"
         style="width: 70px; margin-right: 10px; background-color: var(--bklog-surface, #fff)"
         :clearable="false"
         data-test-id="addNewExtraction_select_filterCondition"
       >
-        <bk-option
+        <t-option
           v-for="option in keywordTypeList"
-          :id="option.id"
+          :value="option.id"
           :key="option.id"
-          :name="option.name"
+          :label="String(option.name ?? option.id ?? '')"
         >
-        </bk-option>
-      </bk-select>
+        </t-option>
+      </t-select>
       {{ $t('关键字匹配模式') }}
     </div>
     <!-- 关键字范围 -->
@@ -92,15 +95,14 @@
       v-show="filterType === 'tail_line'"
       class="filter-content"
     >
-      <bk-input
+      <t-input
         style="width: 120px"
         :placeholder="$t('请输入整数')"
-        :precision="0"
         :value="filterContent.line_num"
         type="number"
         @change="handleChangeNumber('line_num', $event)"
       >
-      </bk-input>
+      </t-input>
     </div>
     <!-- 按行过滤 -->
     <div v-show="filterType === 'line_range'">
@@ -108,23 +110,21 @@
         class="filter-content"
         path="从第{0}行到第{1}行"
       >
-        <bk-input
+        <t-input
           style="width: 120px; margin: 0 6px"
           :placeholder="$t('请输入整数')"
-          :precision="0"
           :value="filterContent.start_line"
           type="number"
           @change="handleChangeNumber('start_line', $event)"
         >
-        </bk-input>
-        <bk-input
+        </t-input>
+        <t-input
           style="width: 120px; margin: 0 6px"
           :placeholder="$t('请输入整数')"
-          :precision="0"
           :value="filterContent.end_line"
           type="number"
           @change="handleChangeNumber('end_line', $event)"
-        ></bk-input>
+        ></t-input>
       </i18n>
     </div>
   </div>

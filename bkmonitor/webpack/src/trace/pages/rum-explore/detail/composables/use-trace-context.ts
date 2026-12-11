@@ -31,16 +31,31 @@ import { useI18n } from 'vue-i18n';
 
 import { useVisibleTraceLinks } from '../../composables/use-visible-trace-links';
 import { formatUnitValue } from '../../utils';
-import { RumTimelineFilterCategoryEnum, RumTimelineSortEnum, TIMELINE_REQUEST_RESOURCE_TYPES } from '../constants';
+import {
+  RumTimelineEllipsisEnum,
+  RumTimelineFilterCategoryEnum,
+  RumTimelineSortEnum,
+  TIMELINE_REQUEST_RESOURCE_TYPES,
+} from '../constants';
 import { getSessionTimeline, getViewTimeline } from '../services';
-import { buildRecordMap, buildTimelineItems, buildViewVM, findSpanPath } from '../utils/timeline-transform';
+import {
+  buildRecordMap,
+  buildTimelineItems,
+  buildViewVM,
+  childrenFoldKey,
+  collectAllFoldKeys,
+  collectCurrentFoldKeys,
+  isTimelineError,
+  sameFoldKey,
+} from '../utils/timeline-transform';
 
+import type { IRumTimelineBuildCtx, IRumTimelineFoldCtx } from '../utils/timeline-transform';
 import type {
-  IRumTimelineCardItemVM,
   IRumTimelineCardVM,
   IRumTimelineNode,
   IRumTimelineRecord,
   IRumTimelineResponse,
+  RumTimelineEllipsisType,
   RumTimelineFilterCategoryType,
   RumTimelineSortType,
 } from '../typings';
@@ -48,10 +63,7 @@ import type {
 /** 慢节点阈值：耗时超过 500ms（elapsed_time 以微秒存储） */
 const SLOW_NODE_THRESHOLD_US = 500 * 1000;
 
-/** 折叠中间 View 时首尾各自保留的卡片数 */
-const COLLAPSE_EDGE_VIEW_COUNT = 2;
-
-/** 星期文案，时间轴开始横幅使用，按 dayjs 的 day() 索引取值 */
+/** 星期文案，时间轴开始分隔条使用，按 dayjs 的 day() 索引取值 */
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /** 类别筛选谓词，口径同 timeline 接口协议 2.12.3 */
@@ -61,11 +73,7 @@ const CATEGORY_PREDICATES: Record<
 > = {
   [RumTimelineFilterCategoryEnum.ACTION]: record =>
     String(record?.origin_data?.attributes?.span_type ?? '') === RumTimelineFilterCategoryEnum.ACTION,
-  [RumTimelineFilterCategoryEnum.ERROR]: record => {
-    const attributes: Record<string, unknown> = record?.origin_data?.attributes ?? {};
-    const statusCode = record?.origin_data?.status.code || 0;
-    return String(attributes.span_type ?? '') === 'error' || attributes.error === true || statusCode === 2;
-  },
+  [RumTimelineFilterCategoryEnum.ERROR]: record => isTimelineError(record),
   [RumTimelineFilterCategoryEnum.SLOW_NODE]: record => {
     const elapsed = record?.origin_data?.elapsed_time;
     return elapsed !== null && elapsed !== undefined && Number(elapsed) > SLOW_NODE_THRESHOLD_US;
@@ -107,7 +115,7 @@ interface IUseTraceContextOptions {
  *
  * 会话时间轴与链路上下文共用同一套产出：按 session_id 查询返回多个顶层 View（每个 View 一张卡片），
  * 按 view_id 查询只返回当前 View，差异只在传入的维度与 scope。
- * 同一维度下切换 Span 不重复请求，只重新定位高亮与折叠锚点；筛选生效时丢弃未命中的 View 卡片，
+ * 同一维度下切换 Span 不重复请求，只重新定位高亮与默认展开的祖先节点；筛选生效时丢弃未命中的 View 卡片，
  * 并平铺展示命中项、自动展开其祖先。关联 Trace 在行进入视口后按批检索。
  * @param {IUseTraceContextOptions} options 查询维度、应用和时间轴的显示上下文
  * @returns 时间轴卡片、筛选状态及交互方法
@@ -123,20 +131,23 @@ export function useTraceContext({
   scrollRoot,
 }: IUseTraceContextOptions) {
   const { t } = useI18n();
-
   const timeline = shallowRef<IRumTimelineResponse | null>(null);
   const loading = shallowRef(false);
   /** 接口失败，与「无数据」区分展示 */
   const error = shallowRef(false);
+  /** 已就地展开的折叠 Tag：键为 `same:<spanId>` 或 `children:<spanId>` */
   const expandedFolds = shallowRef(new Set<string>());
-  const expandedNodes = shallowRef(new Set<string>());
   /** 快捷筛选：Span 名称关键字与类别，均为前端过滤 */
   const filterKeyword = shallowRef('');
   const filterCategory = shallowRef<RumTimelineFilterCategoryType>(RumTimelineFilterCategoryEnum.ALL);
   /** View 卡片的排序方向：按 View 开始时间排序，只影响顶层 View 的顺序 */
   const sortOrder = shallowRef<RumTimelineSortType>(RumTimelineSortEnum.ASC);
-  /** 是否折叠中间的 View：只展示首尾各 2 张卡片，中间收成一张隐藏卡片 */
-  const collapseMiddleView = shallowRef(false);
+  /** 是否合并相邻的同名同类事件为一个折叠行，默认勾选 */
+  const collapseSameTypes = shallowRef(true);
+  /** 是否把 Action 关联的子事件收进折叠 Tag，默认勾选 */
+  const collapseActionChildren = shallowRef(true);
+  /** 「事件名称」「补充信息」列文本超出的省略位置，默认省略中间 */
+  const ellipsis = shallowRef<RumTimelineEllipsisType>(RumTimelineEllipsisEnum.MIDDLE);
   /** 请求序号，用于丢弃过期响应 */
   let requestId = 0;
   /** 已请求过的 `${appName}|${dimension}`，相同时不重复请求 */
@@ -171,12 +182,15 @@ export function useTraceContext({
   watch(
     () => [unref(active), unref(appName), unref(dimension)] as const,
     ([isActive, app, dim]) => {
-      if (!isActive) return;
+      if (!isActive) {
+        /** tab 失活时清空缓存键，保证下次切回该 tab 时重新拉取最新数据 */
+        fetchedKey = '';
+        return;
+      }
       const key = `${app}|${dim}`;
       if (key === fetchedKey) return;
       fetchedKey = key;
       expandedFolds.value = new Set();
-      expandedNodes.value = new Set();
       if (!dim) {
         requestId++;
         timeline.value = null;
@@ -191,8 +205,12 @@ export function useTraceContext({
   );
 
   const recordMap = computed(() => buildRecordMap(timeline.value?.records));
-  /** 当前 Span 的祖先链；会话时间轴没有当前 Span，直接返回空数组避免整树遍历 */
-  const currentPath = computed(() => (currentSpan.value ? findSpanPath(timeline.value?.tree, currentSpan.value) : []));
+
+  /** 节点自身或其子树中是否包含目标 Span */
+  function containsSpan(node: IRumTimelineNode, spanId: string): boolean {
+    if (node.span_id === spanId) return true;
+    return (node.children ?? []).some(child => containsSpan(child, spanId));
+  }
 
   /** 节点是否命中当前筛选条件 */
   function matchRecord(record: IRumTimelineRecord | undefined) {
@@ -241,26 +259,20 @@ export function useTraceContext({
     }, []);
   });
 
+  /** 当前 Span 是否存在于筛选后的可见事件列表中：折叠组内成员仍视为存在，仅被筛选裁掉的才算不存在 */
+  const hasCurrentSpan = computed(() => {
+    if (!currentSpan.value) return false;
+    return visibleViews.value.some(
+      ({ node, children }) =>
+        node.span_id === currentSpan.value || children.some(child => containsSpan(child, currentSpan.value))
+    );
+  });
+
   /** View 的开始时间（微秒），作为排序依据；缺失时按 0 处理 */
   function getViewStartedAt(spanId: string) {
     const startedAt = Number(recordMap.value.get(spanId)?.origin_data?.attributes?.['view.started_at']);
     return Number.isFinite(startedAt) ? startedAt : 0;
   }
-
-  /** View 开始时间的展示值，HH:mm，用于卡片左侧时间轴；缺失时为空串 */
-  function getViewTimeText(spanId: string) {
-    const startTime = recordMap.value.get(spanId)?.origin_data?.start_time;
-    if (startTime === null || startTime === undefined || !Number.isFinite(Number(startTime))) return '';
-    return dayjs.tz(Number(startTime) / 1000).format('HH:mm');
-  }
-
-  /** 时间轴开始日期（如 8月3日 周一），用于首尾横幅的开始标记；接口未返回开始时间时为空 */
-  const beginDateText = computed(() => {
-    const startTime = timeline.value?.start_time;
-    if (startTime === null || startTime === undefined) return '';
-    const startDate = dayjs.tz(startTime);
-    return t('{0}月{1}日 {2}', [startDate.month() + 1, startDate.date(), t(WEEKDAY_LABELS[startDate.day()])]);
-  });
 
   /** 时间轴总耗时（毫秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
   const duration = computed(() => {
@@ -278,7 +290,15 @@ export function useTraceContext({
 
   const durationText = computed(() => (duration.value ? formatUnitValue(duration.value, 'ms') : ''));
 
-  /** 时间轴总时长：仅 status 为 ended 时展示结束横幅，active / expired 也会返回观测截止时间 */
+  /** 时间轴开始日期（如 1月22日 周四），用于首部分隔条；接口未返回开始时间时为空 */
+  const beginDateText = computed(() => {
+    const startTime = timeline.value?.start_time;
+    if (startTime === null || startTime === undefined) return '';
+    const startDate = dayjs.tz(startTime);
+    return t('{0}月{1}日 {2}', [startDate.month() + 1, startDate.date(), t(WEEKDAY_LABELS[startDate.day()])]);
+  });
+
+  /** 时间轴总时长：仅 status 为 ended 时展示结束分隔条，active / expired 返回的 end_time 是观测截止时间 */
   const endDurationText = computed(() => {
     if (timeline.value?.status !== 'ended') return '';
     return durationText.value;
@@ -292,106 +312,87 @@ export function useTraceContext({
     );
   });
 
-  /** 每个可见 View 一张卡片，卡片内为该 View 的 Span 列表 */
+  /** 构造事件列表行的上下文：折叠开关与已展开的折叠组 */
+  const buildCtx = computed<IRumTimelineBuildCtx>(() => ({
+    recordMap: recordMap.value,
+    currentSpanId: currentSpan.value,
+    collapseSameTypes: collapseSameTypes.value,
+    collapseActionChildren: collapseActionChildren.value,
+    expandedFolds: expandedFolds.value,
+    traceInfoMap: traceInfoMap.value,
+  }));
+
+  /** 折叠分组上下文：不含展开态与关联 Trace，供遍历折叠组时使用，避免与展开态互相触发 */
+  const foldCtx = computed<IRumTimelineFoldCtx>(() => ({
+    recordMap: recordMap.value,
+    currentSpanId: currentSpan.value,
+    collapseSameTypes: collapseSameTypes.value,
+    collapseActionChildren: collapseActionChildren.value,
+  }));
+
+  /** 每个可见 View 一张卡片，卡片内为该 View 的事件列表 */
   const cards = computed<IRumTimelineCardVM[]>(() =>
     views.value.map(({ node, children }) => ({
       key: node.span_id,
-      timeText: getViewTimeText(node.span_id),
-      view: buildViewVM(node, recordMap.value, currentSpan.value, formatField),
-      items: buildTimelineItems(children, {
-        recordMap: recordMap.value,
-        currentSpanId: currentSpan.value,
-        currentPath: new Set(currentPath.value),
-        expandedFolds: expandedFolds.value,
-        expandedNodes: expandedNodes.value,
-        showAll: hasFilter.value,
-        traceInfoMap: traceInfoMap.value,
-      }),
+      view: buildViewVM(node, recordMap.value, currentSpan.value, formatField, timeline.value?.status ?? 'active'),
+      items: buildTimelineItems(children, buildCtx.value),
     }))
   );
 
-  /** 折叠中间 View 时的展示列表：首尾各保留 2 张卡片，中间收成一张隐藏卡片，不超过 4 张时全部展示 */
-  const cardItems = computed<IRumTimelineCardItemVM[]>(() => {
-    const list = cards.value;
-    if (!collapseMiddleView.value || list.length <= COLLAPSE_EDGE_VIEW_COUNT * 2) {
-      return list.map(card => ({ kind: 'card', card }));
-    }
-    const head = list.slice(0, COLLAPSE_EDGE_VIEW_COUNT).map(card => ({ kind: 'card' as const, card }));
-    const tail = list.slice(-COLLAPSE_EDGE_VIEW_COUNT).map(card => ({ kind: 'card' as const, card }));
-    const hidden: IRumTimelineCardItemVM = {
-      kind: 'hidden',
-      count: list.length - COLLAPSE_EDGE_VIEW_COUNT * 2,
-    };
-    return [...head, hidden, ...tail];
+  /** 当前 Span 所在折叠组的展开键：定位当前时用于就地铺开所在组 */
+  const currentFoldKeys = computed(() => {
+    if (!currentSpan.value) return [];
+    const target = timeline.value?.tree.find(node => containsSpan(node, currentSpan.value));
+    if (!target) return [];
+    return collectCurrentFoldKeys([target], foldCtx.value);
   });
 
-  /** 点击隐藏卡片：展示全部 View，并同步取消「折叠中间 View」勾选 */
-  const handleExpandHiddenViews = () => {
-    collapseMiddleView.value = false;
+  /** 定位当前：展开当前 Span 所在的折叠组，使其行可见；默认不展开，保持收起 */
+  const expandCurrentFolds = () => {
+    expandedFolds.value = new Set(currentFoldKeys.value);
   };
 
-  /** 数据或当前 Span 变化时重置展开状态：折叠段全部收起，只展开当前 Span 的祖先节点 */
-  watch(
-    currentPath,
-    path => {
+  /** 折叠开关或筛选变化时重置折叠：筛选生效时铺开全部命中组，否则全部收起 */
+  watch([hasFilter, collapseSameTypes, collapseActionChildren, visibleViews], () => {
+    if (!hasFilter.value) {
       expandedFolds.value = new Set();
-      expandedNodes.value = new Set(path.slice(0, -1));
-    },
-    { immediate: true }
-  );
-
-  /** 筛选生效时默认展开命中项的祖先，保证命中可见，之后仍可手动收起；筛选取消时恢复默认展开状态 */
-  watch([hasFilter, visibleViews], ([filterActive, currentViews]) => {
-    if (!filterActive) {
-      expandedFolds.value = new Set();
-      expandedNodes.value = new Set(currentPath.value.slice(0, -1));
       return;
     }
-    const next = new Set<string>();
-    const collectExpandable = (list?: IRumTimelineNode[]) => {
-      for (const node of list ?? []) {
-        if (node.children?.length) {
-          next.add(node.span_id);
-          collectExpandable(node.children);
-        }
-      }
-    };
-    for (const view of currentViews) collectExpandable(view.children);
-    expandedNodes.value = next;
+    const tree = visibleViews.value.map(view => ({ span_id: view.node.span_id, children: view.children }));
+    expandedFolds.value = new Set(collectAllFoldKeys(tree, foldCtx.value));
   });
 
-  /** 展开一段折叠的 Span */
-  const handleExpandFold = (key: string) => {
-    expandedFolds.value = new Set(expandedFolds.value).add(key);
-  };
-
-  /** 切换节点子级的展开 / 收起 */
-  const handleToggleNode = (spanId: string) => {
-    const next = new Set(expandedNodes.value);
-    if (next.has(spanId)) {
-      next.delete(spanId);
+  /** 切换折叠 Tag 的展开 / 收起：同类折叠与 Action 关联折叠各自独立 */
+  const handleToggleFold = (spanId: string, kind: 'children' | 'same') => {
+    const key = kind === 'same' ? sameFoldKey(spanId) : childrenFoldKey(spanId);
+    const next = new Set(expandedFolds.value);
+    if (next.has(key)) {
+      next.delete(key);
     } else {
-      next.add(spanId);
+      next.add(key);
     }
-    expandedNodes.value = next;
+    expandedFolds.value = next;
   };
 
   return {
     loading,
     error,
     cards,
-    cardItems,
     hasFilter,
+    /** 当前 Span 是否存在于当前事件列表中 */
+    hasCurrentSpan,
     filterKeyword,
     filterCategory,
     sortOrder,
-    collapseMiddleView,
+    collapseSameTypes,
+    collapseActionChildren,
+    ellipsis,
     durationText,
     beginDateText,
     endDurationText,
-    handleExpandFold,
-    handleExpandHiddenViews,
-    handleToggleNode,
+    handleToggleFold,
+    /** 定位当前：铺开当前 Span 所在的折叠组，使其行可见 */
+    expandCurrentFolds,
     /** DOM 更新后同步当前时间轴滚动容器中的 Trace 行标记。 */
     observeRows,
   };

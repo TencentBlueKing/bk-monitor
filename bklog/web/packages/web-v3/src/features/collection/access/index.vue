@@ -45,15 +45,20 @@
           :style="{ height: `${getShowStepsConfHeightNum}px` }"
           class="fixed-steps"
         >
-          <bk-steps
-            :before-change="stepChangeBeforeFn"
-            :controllable="isFinishCreateStep"
-            :cur-step.sync="curStep"
-            :steps="getShowStepsConf"
-            direction="vertical"
-            theme="primary"
+          <t-steps
+            :current="curStep"
+            :readonly="!isFinishCreateStep"
+            layout="vertical"
+            separator="line"
+            @change="handleStepsChange"
           >
-          </bk-steps>
+            <t-step-item
+              v-for="step in getShowStepsConf"
+              :key="step.stepStr"
+              :title="step.title"
+              :value="step.icon"
+            />
+          </t-steps>
           <div class="step-arrow"></div>
         </div>
       </section>
@@ -68,13 +73,13 @@
           ref="currentRef"
           :apply-data="applyData"
           :cur-step="curStep"
-          :force-show-component.sync="forceShowComponent"
+          v-model:force-show-component="forceShowComponent"
           :index-set-id="indexSetId"
           :is-container-step="isContainerStep"
           :is-finish-create-step="isFinishCreateStep"
-          :is-physics.sync="isPhysics"
+          v-model:is-physics="isPhysics"
           :is-switch="isSwitch"
-          :is-update.sync="isUpdate"
+          v-model:is-update="isUpdate"
           :operate-type="operateType"
           @change-clean="isCleaning = true"
           @change-index-set-id="v => (indexSetId = v)"
@@ -103,7 +108,9 @@
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { mapState as mapPiniaState } from 'pinia';
+import { StepItem as TStepItem, Steps as TSteps } from 'tdesign-vue-next';
 
 import { renderDrawerInlineFormSkeleton as AccessFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -131,6 +138,8 @@ import { ServicesInstance } from '@/platform/services';
     components: {
       AccessFormSkeleton,
       AuthContainerPage,
+      TStepItem,
+      TSteps,
       stepAdd,
       stepField,
       stepStorage,
@@ -243,7 +252,7 @@ import { ServicesInstance } from '@/platform/services';
 
     beforeRouteLeave(to, from, next) {
       if (!this.isSubmit && !this.isSwitch && !this.showRouterLeaveTip) {
-        this.$bkInfo({
+        showConfirmation({
           title: this.$t('是否放弃本次操作？'),
           confirmFn: () => {
             next();
@@ -400,6 +409,11 @@ import { ServicesInstance } from '@/platform/services';
           },
         });
       },
+      async handleStepsChange(current) {
+        if ((await this.stepChangeBeforeFn()) !== false) {
+          this.curStep = Number(current);
+        }
+      },
       /** 步骤切换时触发该函数 */
       stepChangeBeforeFn() {
         if (this.containerLoading) return false;
@@ -410,7 +424,7 @@ import { ServicesInstance } from '@/platform/services';
           return true;
         }
         return new Promise(resolve => {
-          this.$bkInfo({
+          showConfirmation({
             title: this.$t('是否保存本次操作？'),
             confirmLoading: true,
             confirmFn: async () => {

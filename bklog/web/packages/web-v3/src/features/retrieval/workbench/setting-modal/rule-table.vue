@@ -27,7 +27,7 @@
   <div class="cluster-table">
     <rule-top-tools
       ref="ruleTopToolsRef"
-      v-model="rulesList"
+      v-model:value="rulesList"
       @show-table-loading="showTableLoading()"
     />
     <div
@@ -54,11 +54,10 @@
           v-if="rulesList.length > 0"
           v-bind="dragOptions"
           v-model="rulesList"
+          item-key="__Index__"
         >
-          <transition-group>
+          <template #item="{ element: item, index }">
             <li
-              v-for="(item, index) in rulesList"
-              :key="item.__Index__"
               class="table-row table-row-li flbc"
             >
               <div class="row-left">
@@ -107,10 +106,16 @@
                   >
                     {{ $t('编辑') }}
                   </t-button>
-                  <bk-popover
-                    ref="deletePopoverRef"
-                    ext-cls="config-item"
-                    :tippy-options="tippyOptions"
+                  <TPopup
+                    :visible="deleteRuleIndex === index"
+                    :disabled="!globalEditable"
+                    attach="body"
+                    placement="bottom"
+                    trigger="click"
+                    show-arrow
+                    overlay-class-name="config-item"
+                    :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+                    @visible-change="visible => handleDeleteVisibleChange(index, visible)"
                   >
                     <t-button :variant="(true) ? 'text' : ('base')"
                       :disabled="!globalEditable"
@@ -133,7 +138,7 @@
                             <t-button :variant="(true) ? 'text' : ('base')"
                               theme="danger"
                               
-                              @click="handleCancelDelete(index)"
+                              @click="handleDeleteVisibleChange(index, false)"
                             >
                               {{ $t('取消') }}
                             </t-button>
@@ -141,11 +146,11 @@
                         </div>
                       </div>
                     </template>
-                  </bk-popover>
+                  </TPopup>
                 </div>
               </div>
             </li>
-          </transition-group>
+          </template>
         </vue-draggable>
       </div>
       <div
@@ -194,9 +199,9 @@
         </div>
 
         <div class="log-style">
-          <bk-input
+          <t-textarea
             v-model.trim="logOriginal"
-            :input-style="{
+            :style="{
               'background-color': 'var(--bk-text-strong)',
               height: '100px',
               'line-height': '24px',
@@ -204,11 +209,9 @@
               borderRadius: '2px',
             }"
             :disabled="!globalEditable || logOriginalRequest"
-            :rows="3"
-            :type="'textarea'"
+            :autosize="{ minRows: 3, maxRows: 3 }"
             placeholder=" "
-          >
-          </bk-input>
+          />
         </div>
         <!-- 效果 -->
         <div class="mt18">
@@ -251,6 +254,7 @@
   </div>
 </template>
 <script>
+  import { Popup as TPopup } from 'tdesign-vue-next';
   import { renderFieldListSkeleton, renderCodeSampleSkeleton } from '@/shared/ui/loading/list-skeleton';
   import { ServicesInstance } from '@/platform/services';
 
@@ -259,13 +263,14 @@
   import RegisterColumn from '@/features/retrieval/classic/result-comp/register-column';
   import ClusterEventPopover from '@/features/retrieval/classic/result-table-panel/log-clustering/components/cluster-event-popover';
   import TextHighlight from '@/shared/ui/text-highlight';
-  import VueDraggable from 'vuedraggable';
+  import VueDraggable from 'vuedraggable-vue3';
   import RuleTopTools from './component/rule-top-tools.vue';
 
   export default {
   emits: ["debug-request-change","debugRequestChange","submit-rule","submitRule"],
 
     components: {
+      TPopup,
       VueDraggable,
       ClusterEventPopover,
       RegisterColumn,
@@ -314,12 +319,7 @@
           handle: '.bklog-drag-dots',
           'ghost-class': 'sortable-ghost-class',
         },
-        tippyOptions: {
-          placement: 'bottom',
-          trigger: 'click',
-          theme: 'light',
-          interactive: true,
-        },
+        deleteRuleIndex: null,
       };
     },
     watch: {
@@ -344,10 +344,12 @@
       clusterAddRule(index) {
         this.$refs.ruleTopToolsRef.clusterAddRule(index);
       },
-      handleCancelDelete(index) {
-        this.$refs.deletePopoverRef[index].hideHandler();
+      handleDeleteVisibleChange(index, visible) {
+        if (visible) this.deleteRuleIndex = index;
+        else if (this.deleteRuleIndex === index) this.deleteRuleIndex = null;
       },
       clusterRemove(index) {
+        this.handleDeleteVisibleChange(index, false);
         this.rulesList.splice(index, 1);
         this.showTableLoading();
       },

@@ -130,7 +130,7 @@ export default defineComponent({
     const renderEmpty = (emptyType: string) => {
       return (
         <TLoading class='data-empty-box' loading={favoriteLoading.value}>
-          <bk-exception
+          <log-illustrated-exception
             class='exception-wrap-item exception-part'
             scene='part'
             type={emptyType === 'search-empty' ? 'search-empty' : 'empty'}

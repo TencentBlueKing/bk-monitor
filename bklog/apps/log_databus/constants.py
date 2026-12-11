@@ -267,6 +267,9 @@ BKDATA_DATA_SOURCE = "data_source"
 BKDATA_DATA_SENSITIVITY = "private"
 BKDATA_PERMISSION = "permission"
 
+# 创建bkdata_data_id允许错误最大数，超过该数值则需要人工介入
+MAX_CREATE_BKDATA_DATA_ID_FAIL_COUNT = 3
+
 # 获取biz_topo请求level
 SEARCH_BIZ_INST_TOPO_LEVEL = -1
 
@@ -833,6 +836,9 @@ RETRIEVE_CHAIN = [
 BATCH_SYNC_CLUSTER_COUNT = 500
 
 MIN_FLATTENED_SUPPORT_VERSION = "7.3"
+# ES 8.16+ 支持索引级 index.mapping.ignore_above；8191 为 UTF-8 4 字节编码下的安全字符上限（32766 // 4）。
+MIN_INDEX_IGNORE_ABOVE_SUPPORT_VERSION = "8.16"
+DEFAULT_ES_INDEX_IGNORE_ABOVE = 8191
 
 # ---- 场景化检索 labels 常量 ----
 

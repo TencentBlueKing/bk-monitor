@@ -497,24 +497,25 @@ export default defineComponent({
             {isFileType.value && (
               <div class='item-content-child small-width'>
                 <div class='item-content-title'>{t('字符集')}</div>
-                <bk-select
+                <t-select
+                  popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                   class='encoding-select'
                   clearable={false}
                   value={item.data_encoding}
-                  searchable
-                  onSelected={(val: string) => {
+                  filterable
+                  onChange={(val: string) => {
                     const updatedItem = { ...item, data_encoding: val };
                     handleDataChange(updatedItem, ind);
                   }}
                 >
                   {(globalsData.value?.data_encoding || []).map((option: { id: string; name: string }) => (
-                    <bk-option
-                      id={option.id}
+                    <t-option
+                      value={option.id}
                       key={option.id}
-                      name={option.name}
+                      label={String(option.name ?? option.id ?? '')}
                     />
                   ))}
-                </bk-select>
+                </t-select>
               </div>
             )}
             {/* 采集范围 */}

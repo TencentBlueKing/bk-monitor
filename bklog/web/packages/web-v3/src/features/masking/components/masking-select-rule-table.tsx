@@ -32,7 +32,7 @@ import { Button as Button } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { asDictionary } from '@/shared/utils/typed-record';
 
-import { Component, Model, Emit, Prop, Watch, Ref } from 'vue-property-decorator';
+import { Component, Emit, Prop, Watch, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { Table, Input, type PrimaryTableCol } from 'tdesign-vue-next';
@@ -47,8 +47,6 @@ import MaskingAddRule from './masking-add-rule';
 import './masking-select-rule-table.scss';
 
 interface IProps {
-  value: boolean;
-
   // Public props/events already installed by the source decorators.
   "tableMaxHeight"?: number;
   "submitBoxStyle"?: object;
@@ -59,7 +57,6 @@ interface IProps {
   "propPagination"?: object;
   "isPublicList"?: boolean;
   "addRuleFieldValue"?: IAddRuleFieldValue;
-  "onChange"?: (value: boolean) => void;
   "onNewRuleState"?: (value: boolean, arg0: boolean) => void;
   "onSubmit"?: (value: never[]) => void;
   "onCancel"?: () => void;
@@ -70,9 +67,8 @@ interface IAddRuleFieldValue {
   fieldLog: string;
 }
 
-@Component
+@Component({ emits: ['new-rule-state', 'submit', 'cancel'] })
 export default class MaskingSelectRuleTable extends tsc<IProps> {
-  @Model('change', { type: Boolean, default: false }) value!: IProps['value'];
   @Prop({ type: Number, default: Number.NaN }) tableMaxHeight!: number;
   @Prop({ type: Object, default: () => ({}) }) submitBoxStyle!: object;
   @Prop({ type: Boolean, default: true }) isShowSubmitContent!: boolean;
@@ -148,11 +144,6 @@ export default class MaskingSelectRuleTable extends tsc<IProps> {
   @Watch('selectList.length')
   watchSelectList(newLength: number) {
     this.changeCheckValue(newLength);
-  }
-
-  @Emit('change')
-  hiddenSlider() {
-    return false;
   }
 
   @Watch('isShowMaskingAddRule')
@@ -568,10 +559,9 @@ export default class MaskingSelectRuleTable extends tsc<IProps> {
         )}
 
         <MaskingAddRule
+          v-model={this.isShowMaskingAddRule}
           isEdit={false}
           ruleID={0}
-          value={this.isShowMaskingAddRule}
-          onChange={(value: boolean) => (this.isShowMaskingAddRule = value)}
           addRuleFieldValue={this.addRuleFieldValue}
           isPublicRule={this.isPublicList}
           tableStrList={this.tableStrList}

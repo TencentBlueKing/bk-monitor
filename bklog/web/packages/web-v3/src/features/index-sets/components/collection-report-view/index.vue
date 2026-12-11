@@ -1,28 +1,33 @@
 <template>
   <!-- 一键检测弹窗 -->
-  <bk-sideslider
-    :ext-cls="'collection-report-detail'"
-    :is-show.sync="isShow"
-    :quick-close="true"
-    :width="800"
-    transfer
-    @animation-end="closeReportSlider"
+  <t-drawer
+    :visible="isShow"
+    :z-index="drawerZIndex"
+    drawer-class-name="bklog-compat-drawer collection-report-detail"
+    attach="body"
+    close-on-esc-keydown
+    close-on-overlay-click
+    :footer="false"
+    size="800px"
+    @close="closeReportSlider"
   >
     <template #header>
       <div>{{ $t('一键检测') }}</div>
     </template>
-    <template #content>
-      <div>
+    <template #body>
+      <div v-if="isShow">
         <div class="check-info">{{ checkInfo }}</div>
       </div>
     </template>
-  </bk-sideslider>
+  </t-drawer>
 </template>
 
-<script>import { ServicesInstance } from '@/platform/services';
+<script>
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
+import { ServicesInstance } from '@/platform/services';
 
   export default {
-  emits: ["close-report","closeReport"],
+    emits: ['update:value'],
 
     props: {
       value: {
@@ -37,11 +42,18 @@
     },
     data() {
       return {
+        drawerZIndex: undefined,
         isShow: false,
         checkInfo: '',
       };
     },
     watch: {
+      isShow: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.drawerZIndex = allocateOverlayZIndex('DRAWER');
+        },
+      },
       value(val) {
         if (val) {
           this.isShow = true;
@@ -72,7 +84,8 @@
         }
       },
       closeReportSlider() {
-        this.$emit('close-report');
+        this.isShow = false;
+        this.$emit('update:value', false);
       },
     },
   };

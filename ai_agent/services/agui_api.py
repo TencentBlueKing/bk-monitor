@@ -5,6 +5,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
+from ai_agent.services.generative_ui import hydrate_history_records
 
 
 def enabled():
@@ -26,7 +27,7 @@ def response_data(response):
     return platform_data(response) if enabled() else response
 
 
-def frontend_history(response):
+def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None):
     if not enabled():
         return response
     records = platform_data(response)
@@ -63,7 +64,12 @@ def frontend_history(response):
             continue
         builtin = (record.get("property") or {}).get("builtin_property") or {}
         result.append({**builtin, **record})
-    return result
+    return hydrate_history_records(
+        result,
+        session_code=str(session_code or ""),
+        username=str(username or ""),
+        bk_biz_id=bk_biz_id,
+    )
 
 
 def prepare_history(interface, session_code, username, message_id=None):

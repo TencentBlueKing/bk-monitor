@@ -27,10 +27,37 @@
 import { Loading, LoadingPlugin, LoadingDirective } from '@/shared/ui/loading/native';
 
 import { ServicesInstance } from '@/platform/services';
-import { Button, Checkbox, CheckboxGroup, Radio, RadioButton, RadioGroup, Switch, Alert, Tag, Progress, Badge, Input, Dialog } from 'tdesign-vue-next';
+import {
+  Alert,
+  Badge,
+  Button,
+  Checkbox,
+  CheckboxGroup,
+  Dialog,
+  Drawer,
+  Form,
+  FormItem,
+  Input,
+  InputAdornment,
+  Option,
+  OptionGroup,
+  Popconfirm,
+  Progress,
+  Radio,
+  RadioButton,
+  RadioGroup,
+  Select,
+  Switch,
+  Table,
+  Tag,
+  Textarea,
+} from 'tdesign-vue-next';
 import 'tdesign-vue-next/es/loading/style/index.css';
 
 import VueVirtualScroller from 'vue-virtual-scroller';
+import BkSearchSelect from '@/shared/ui/bk-search-select';
+import BkTagInput from '@/shared/ui/bk-tag-input';
+import LogIllustratedException from '@/shared/ui/empty-status/log-illustrated-exception';
 import LogButton from '@/shared/ui/log-button/index.vue';
 import LogIcon from '@/shared/ui/log-icon/index';
 import { useDocLinks } from '@/shared/composables/use-doc-links';
@@ -38,9 +65,8 @@ import { renderHeader, xssFilter } from '../../shared/lib/util';
 import JsonFormatWrapper from '../../shared/global/json-format-wrapper.vue';
 import methods from '../../platform/plugins/methods';
 import SourceTranslation from '../../platform/i18n/translation';
-import { installLegacyBkControls } from '../../platform/compat/tdesign/legacy-bk-controls';
 import { installHttp } from '@/platform/http';
-import { bkInfoBox } from '@/platform/compat/tdesign/info-box';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { messageError, messageInfo, messageSuccess, messageWarn } from '@/shared/lib/message';
 
 const registerComponent = (app: import('vue').App, name: string, component: import('vue').Component) => {
@@ -63,13 +89,25 @@ export function configureApp(app: import('vue').App) {
   registerComponent(app, 'TProgress', Progress);
   registerComponent(app, 'TBadge', Badge);
   registerComponent(app, 'TInput', Input);
+  registerComponent(app, 'TInputAdornment', InputAdornment);
+  registerComponent(app, 'TTextarea', Textarea);
+  registerComponent(app, 'TSelect', Select);
+  registerComponent(app, 'TOption', Option);
+  registerComponent(app, 'TOptionGroup', OptionGroup);
   registerComponent(app, 'TDialog', Dialog);
+  registerComponent(app, 'TDrawer', Drawer);
+  registerComponent(app, 'TTable', Table);
+  registerComponent(app, 'TPopconfirm', Popconfirm);
+  registerComponent(app, 'TForm', Form);
+  registerComponent(app, 'TFormItem', FormItem);
+  registerComponent(app, 'bk-search-select', BkSearchSelect);
+  registerComponent(app, 'bk-tag-input', BkTagInput);
+  registerComponent(app, 'log-illustrated-exception', LogIllustratedException);
   app.config.globalProperties.$services = ServicesInstance;
-  installLegacyBkControls(app);
   app.component('i18n', SourceTranslation);
   app.use(LoadingPlugin);
   if (!app.directive('loading')) app.directive('loading', LoadingDirective);
-  app.config.globalProperties.$bkInfo = bkInfoBox;
+  app.config.globalProperties.$bkInfo = showConfirmation;
   app.config.globalProperties.messageError = messageError;
   app.config.globalProperties.messageSuccess = messageSuccess;
   app.config.globalProperties.messageInfo = messageInfo;

@@ -25,11 +25,12 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
 import { clusteringFilterLabels } from '@/features/collection/filter-rule/operators';
-import { Component, Prop, Emit, Ref, ModelSync, Watch } from 'vue-property-decorator';
+import { Component, Prop, Emit, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import useFieldNameHook from '@/shared/composables/use-field-name';
@@ -39,7 +40,7 @@ import { formatDate } from '../../../../../../../shared/lib/util';
 import { handleTransformToTimestamp } from '../../../../../../../shared/ui/time-range/utils';
 import { BK_LOG_STORAGE } from '../../../../../../../app/state/store.type.ts';
 
-import type { LegacyFormInstance } from '@/shared/types/legacy-form';
+import type { FormInstanceFunctions } from 'tdesign-vue-next';
 
 import './filter-rule.scss';
 
@@ -48,6 +49,7 @@ interface ClusterFilterRule {
   op: string; value: string[]; logic_operator: string; valueList: { id: string; name: string }[];
 }
 interface IProps {
+  modelValue?: ClusterFilterRule[];
   totalFields: any[];
 
   // Public props/events already installed by the source decorators.
@@ -58,13 +60,13 @@ interface IProps {
 
 const { $i18n } = window.mainComponent;
 
-@Component
+@Component({ emits: ['update:modelValue', 'field-change'] })
 export default class FilterRule extends tsc<IProps> {
-  @ModelSync('value', 'change', { type: Array }) localFilterRule!: ClusterFilterRule[];
+  @Prop({ type: Array, default: () => [] }) modelValue!: ClusterFilterRule[];
   @Prop({ type: Array, required: true }) totalFields!: any[];
   @Prop({ type: Array, required: true }) datePickerValue!: any[];
   @Prop({ type: Object, required: true }) retrieveParams!: object;
-  @Ref('quickClusterFrom') quickClusterFromRef!: LegacyFormInstance;
+  @Ref('quickClusterFrom') quickClusterFromRef!: FormInstanceFunctions;
 
   conditionList = [
     // 过滤条件对比
@@ -78,6 +80,7 @@ export default class FilterRule extends tsc<IProps> {
   ];
   operateIndex = 0;
   isLikeCorrect = true;
+  activeFieldRule: ClusterFilterRule | null = null;
   formData = {
     filter_rules: [] as ClusterFilterRule[],
   };
@@ -125,13 +128,12 @@ export default class FilterRule extends tsc<IProps> {
   }
 
   @Watch('formData.filter_rules', { deep: true })
-  handleIsShowChange(val: ClusterFilterRule[]) {
-    this.localFilterRule = val;
-  }
+  @Emit('update:modelValue')
+  handleFilterRulesEdit(_val: ClusterFilterRule[]) {}
 
-  @Watch('localFilterRule', { deep: true, immediate: true })
+  @Watch('modelValue', { deep: true, immediate: true })
   handleFilterRuleChange(val: ClusterFilterRule[]) {
-    if (val.length) {
+    if (val !== this.formData.filter_rules) {
       this.formData.filter_rules = val;
     }
   }
@@ -228,8 +230,10 @@ export default class FilterRule extends tsc<IProps> {
     return this.isLikeCorrect;
   }
   handleDeleteSelect(index: number) {
+    if (this.activeFieldRule === this.formData.filter_rules[index]) {
+      this.activeFieldRule = null;
+    }
     this.formData.filter_rules.splice(index, 1);
-    (this.$refs[`fieldSelectRef-${index}`] as any).close();
   }
   handleAddFilterRule() {
     this.formData.filter_rules.push({
@@ -239,14 +243,11 @@ export default class FilterRule extends tsc<IProps> {
       logic_operator: 'and',
       valueList: [],
     });
-    this.$nextTick(() => {
-      const index = this.formData.filter_rules.length - 1;
-      (this.$refs[`fieldSelectRef-${index}`] as any).show();
-    });
+    this.activeFieldRule = this.formData.filter_rules.at(-1) ?? null;
   }
   async handleCheckRuleValidate() {
     try {
-      await this.quickClusterFromRef.validate();
+      await assertValidForm(this.quickClusterFromRef);
       return true;
     } catch {
       return false;
@@ -254,20 +255,20 @@ export default class FilterRule extends tsc<IProps> {
   }
   render() {
     return (
-      <bk-form
+      <t-form required-mark-position='right'
         ref='quickClusterFrom'
-        ext-cls='filter-container'
-        form-type='vertical'
+        class='filter-container'
+        label-align='top'
         {...{
           ...{
-            model: this.formData,
+            data: this.formData,
             rules: this.formRules,
           },
         }}
       >
-        <bk-form-item
+        <t-form-item required-mark={false}
           label=''
-          property='filter_rules'
+          name='filter_rules'
         >
           {!this.isLikeCorrect && (
             <div class='like-error-message'>
@@ -282,23 +283,24 @@ export default class FilterRule extends tsc<IProps> {
                 class='filter-rule filter-rule-item'
               >
                 {!!this.formData.filter_rules.length && !!index && !!item.fields_name && (
-                  <bk-select
+                  <t-select
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                     class='icon-box and-or mr-neg1'
                     v-model={item.logic_operator}
                     clearable={false}
                   >
                     {this.comparedList.map(option => (
-                      <bk-option
-                        id={option.id}
+                      <t-option
+                        value={option.id}
                         key={option.id}
-                        name={option.name}
+                        label={String(option.name ?? option.id ?? '')}
                       />
                     ))}
-                  </bk-select>
+                  </t-select>
                 )}
-                <bk-select
+                <t-select
                   v-slots={{
-                    extension: () => (
+                    panelBottomContent: () => (
                       <div
                         style='cursor: pointer'
                         onClick={() => this.handleDeleteSelect(index)}
@@ -308,37 +310,44 @@ export default class FilterRule extends tsc<IProps> {
                       </div>
                     ),
                   }}
-                  ref={`fieldSelectRef-${index}`}
                   class={['min-100 above mr-neg1', { 'is-not-error': !!item.fields_name }]}
                   v-model={item.fields_name}
                   clearable={false}
-                  popover-min-width={150}
-                  searchable
-                  onSelected={(fieldsName: string) => this.handleFieldChange(fieldsName, index)}
+                  filterable
+                  popupProps={{
+                    overlayClassName: 'bklog-native-select-popup',
+                    overlayInnerStyle: { minWidth: '150px' },
+                  }}
+                  popupVisible={this.activeFieldRule === item}
+                  onPopupVisibleChange={(visible: boolean) => {
+                    if (visible) this.activeFieldRule = item;
+                    else if (this.activeFieldRule === item) this.activeFieldRule = null;
+                  }}
+                  onChange={(fieldsName: string) => this.handleFieldChange(fieldsName, index)}
                 >
                   {this.filterSelectList.map(option => (
-                    <bk-option
-                      id={option.id}
+                    <t-option
                       key={option.id}
-                      name={option.name}
+                      value={option.id}
+                      label={String(option.name ?? option.id ?? '')}
                     />
                   ))}
-                </bk-select>
+                </t-select>
                 {!!item.fields_name && (
-                  <bk-select
+                  <t-select
                     class='icon-box condition mr-neg1'
                     v-model={item.op}
                     clearable={false}
-                    popover-min-width={100}
+                    popupProps={{ overlayClassName: 'bklog-native-select-popup', overlayInnerStyle: { minWidth: '100px' } }}
                   >
                     {this.conditionList.map(option => (
-                      <bk-option
-                        id={option.id}
+                      <t-option
+                        value={option.id}
                         key={option.id}
-                        name={option.name}
+                        label={String(option.name ?? option.id ?? '')}
                       />
                     ))}
-                  </bk-select>
+                  </t-select>
                 )}
                 {!!item.fields_name && (
                   <div onClick={() => (this.operateIndex = index)}>
@@ -366,8 +375,8 @@ export default class FilterRule extends tsc<IProps> {
               </button>
             )}
           </div>
-        </bk-form-item>
-      </bk-form>
+        </t-form-item>
+      </t-form>
     );
   }
 }

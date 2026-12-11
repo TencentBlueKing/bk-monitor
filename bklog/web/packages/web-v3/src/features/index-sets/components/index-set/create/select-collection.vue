@@ -26,72 +26,77 @@
 -->
 
 <template>
-  <bk-dialog
-    v-model="showDialog"
-    :mask-close="false"
-    :show-footer="false"
-    :title="$t('新增索引')"
+  <t-dialog
+    attach="body"
+    close-on-esc-keydown
+    v-model:visible="showDialog"
+    :z-index="dialogZIndex"
+    :close-on-overlay-click="false"
+    :footer="false"
+    :header="$t('新增索引')"
     :width="680"
-    header-position="left"
   >
     <div
       v-loading="{ loading: basicLoading, indicator: renderDrawerInlineFormSkeleton }"
       class="slot-container"
     >
-      <bk-form
+      <t-form
+        required-mark-position="right"
         ref="formRef"
         :label-width="100"
-        :model="formData"
+        :data="formData"
         :rules="formRules"
       >
-        <bk-form-item
+        <t-form-item
           v-if="scenarioId === 'bkdata'"
           :label="$t('索引')"
-          property="resultTableId"
-          required
+          name="resultTableId"
+          required-mark
         >
-          <bk-select
-            v-model="formData.resultTableId"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.resultTableId"
             :clearable="false"
             data-test-id="addIndex_select_selectIndex"
-            searchable
-            @selected="val => handleCollectionSelected(val)"
+            filterable
+            @change="val => handleCollectionSelected(val)"
           >
-            <bk-option
+            <t-option
               v-for="item in getShowCollectionList"
-              :id="item.result_table_id"
+              :value="item.result_table_id"
               :key="item.result_table_id"
               class="custom-no-padding-option"
               :disabled="parentData.indexes.some(selectedItem => item.result_table_id === selectedItem.result_table_id)"
-              :name="`${item.result_table_name_alias}(${item.result_table_id})`"
+              :label="`${item.result_table_name_alias}(${item.result_table_id})`"
             >
               <div class="option-slot-container">
                 {{ item.result_table_name_alias }}
               </div>
-            </bk-option>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item
           v-else
           :label="$t('索引')"
-          property="resultTableIds"
-          required
+          name="resultTableIds"
+          required-mark
         >
-          <bk-select
-            v-model="formData.resultTableIds"
+          <t-select
+            :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+            v-model:value="formData.resultTableIds"
             :clearable="false"
             multiple
             data-test-id="addIndex_multiple_select_selectIndex"
-            searchable
-            @selected="value => handleLogSelected(value)"
+            filterable
+            @change="value => handleLogSelected(value)"
           >
-            <bk-option
+            <t-option
               v-for="item in getShowCollectionList"
-              :id="item.result_table_id"
+              :value="item.result_table_id"
               :key="item.result_table_id"
               class="custom-no-padding-option"
               :disabled="parentData.indexes.some(selectedItem => item.result_table_id === selectedItem.result_table_id)"
-              :name="`${item.result_table_name_alias}(${item.result_table_id})`"
+              :label="`${item.result_table_name_alias}(${item.result_table_id})`"
             >
               <div
                 v-if="!(item.permission && item.permission[authorityMap.MANAGE_COLLECTION_AUTH])"
@@ -111,52 +116,37 @@
               >
                 {{ item.result_table_name_alias }}
               </div>
-            </bk-option>
-          </bk-select>
-        </bk-form-item>
-        <bk-form-item label="">
-          <bk-table
-            :loading="tableLoading"
-            :data="tableData"
-            max-height="400"
-            ext-cls="table-container-collection"
-          >
-            <bk-table-column
-              native-cell-slot
-              :label="$t('字段')"
-              min-width="240"
-              prop="field_name"
+            </t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item :required-mark="false" label="">
+          <ManagementListLoading :loading="tableLoading">
+            <TTable
+              :data="tableData"
+              :columns="[
+                { colKey: 'field_name', title: $t('字段'), minWidth: 240 },
+                { colKey: 'field_type', title: $t('类型'), minWidth: 250 },
+              ]"
+              row-key="field_name"
+              max-height="400"
+              class="table-container-collection bklog-legacy-table"
+              hover
             >
-              <template #default="props">
-                <span
-                  v-log-overflow-tips
-                  class="overflow-tips"
-                  >{{ props.row.field_name }}</span
-                >
+              <template #field_name="{ row }">
+                <span v-log-overflow-tips class="overflow-tips">{{ row.field_name }}</span>
               </template>
-            </bk-table-column>
-            <bk-table-column
-              native-cell-slot
-              :label="$t('类型')"
-              min-width="250"
-              prop="field_type"
-            >
-              <template #default="props">
-                <span
-                  v-log-overflow-tips
-                  class="overflow-tips"
-                  >{{ props.row.field_type }}</span
-                >
+              <template #field_type="{ row }">
+                <span v-log-overflow-tips class="overflow-tips">{{ row.field_type }}</span>
               </template>
-            </bk-table-column>
-            <template #empty>
-              <div class="bklog-table-empty-region">
-                <empty-status v-if="!tableLoading" empty-type="empty" />
-              </div>
-            </template>
-          </bk-table>
-        </bk-form-item>
-      </bk-form>
+              <template #empty>
+                <div class="bklog-table-empty-region">
+                  <empty-status v-if="!tableLoading" empty-type="empty" />
+                </div>
+              </template>
+            </TTable>
+          </ManagementListLoading>
+        </t-form-item>
+      </t-form>
       <div
         slot="footer"
         class="button-footer"
@@ -177,16 +167,20 @@
         >
       </div>
     </div>
-  </bk-dialog>
+  </t-dialog>
 </template>
 
 <script>
-import { mapState as mapPiniaState } from 'pinia';
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
+  import { Table as TTable } from 'tdesign-vue-next';
+  import { assertValidForm } from '@/shared/ui/form/validate';
+  import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
+  import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
   import * as authorityMap from '../../../../../shared/lib/authority-map';
 
@@ -197,6 +191,8 @@ import { ServicesInstance } from '@/platform/services';
 
     components: {
       EmptyStatus,
+      ManagementListLoading,
+      TTable,
     },
     props: {
       parentData: {
@@ -204,10 +200,19 @@ import { ServicesInstance } from '@/platform/services';
         required: true,
       },
     },
+    watch: {
+      showDialog: {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.dialogZIndex = allocateOverlayZIndex('DIALOG');
+        },
+      },
+    },
     data() {
       const scenarioId = this.$route.name.split('-')[0];
       return {
         scenarioId,
+        dialogZIndex: undefined,
         showDialog: false,
         basicLoading: false,
         tableLoading: false,
@@ -379,7 +384,7 @@ import { ServicesInstance } from '@/platform/services';
       // 确认添加
       async handleConfirm() {
         try {
-          await this.$refs.formRef.validate();
+          await assertValidForm(this.$refs.formRef);
           this.confirmLoading = true;
           if (this.scenarioId === 'log') {
             this.formData.resultTableIds.forEach(resultTableId => {

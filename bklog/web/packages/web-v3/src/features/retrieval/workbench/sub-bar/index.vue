@@ -489,7 +489,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         class="custom-border-right"
       />
       <ClusterSetting
-        v-model="isShowClusterSetting"
+        v-model:value="isShowClusterSetting"
         class="custom-border-right"
       />
       <BarGlobalSetting
@@ -498,7 +498,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         @show-index-config-slider="handleIndexConfigSliderOpen"
       />
       <div
-        v-if="!isExternal && !isSceneMode"
+        v-if="!isExternal && !isSceneMode && !store.isUnionSearch"
         class="more-setting"
       >
         <MoreSetting v-model:is-show-cluster-setting="isShowClusterSetting" />

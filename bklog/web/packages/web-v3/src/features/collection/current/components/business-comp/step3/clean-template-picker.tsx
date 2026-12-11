@@ -256,16 +256,15 @@ export default defineComponent({
           </div>
         )}
 
-        <bk-input
+        <t-input
           class='search-input'
           value={searchText.value}
-          onInput={(value: string) => (searchText.value = value)}
+          onChange={(value: string) => (searchText.value = value)}
           onEnter={handleSearch}
-          onRightIconClick={handleSearch}
-          onClear={handleSearch}
+          onClear={() => handleSearch()}
           placeholder={t('搜索 模板名称')}
           clearable={true}
-          right-icon='bk-icon icon-search'
+          v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => handleSearch()} /> }}
         />
 
         <div

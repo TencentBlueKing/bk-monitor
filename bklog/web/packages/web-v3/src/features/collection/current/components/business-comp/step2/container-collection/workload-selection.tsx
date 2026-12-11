@@ -191,46 +191,45 @@ export default defineComponent({
       <div class='workload-selection-box'>
         <div class='flex-space-box'>
           <span class='space-item-label'>{t('应用类型')}</span>
-          <bk-select
-            ref='typeSelectRef'
+          <t-select
+            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
             class='workload-type-select'
             value={formData.workload_type}
-            allow-create
+            creatable
             clearable
-            searchable
+            filterable
             onChange={(val: string) => {
               formData.workload_type = val;
             }}
           >
             {typeList.value.map((option, index) => (
-              <bk-option
-                id={option.id}
+              <t-option
+                value={option.id}
                 key={index}
                 class='space-type-select'
-                name={option.name}
+                label={String(option.name ?? option.id ?? '')}
               />
             ))}
-          </bk-select>
+          </t-select>
         </div>
 
         <div class='flex-space-item'>
           <span class='space-item-label'>{t('应用名称')}</span>
-          <bk-select
-            ref='loadSelectRef'
+          <t-select
+            clearable
+            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
             class={[
               'workload-name-select',
               formData.workload_name ? 'application' : '',
               nameCannotClick.value ? 'no-click' : '',
             ].join(' ')}
+            disabled={nameCannotClick.value}
             loading={nameListLoading.value}
             // placeholder={placeHolderStr.value}
             value={formData.workload_name}
-            allow-create={!nameListLoading.value}
-            searchable
-            onSelected={(val: string) => {
-              formData.workload_name = val;
-            }}
-            onToggle={(status: boolean) => {
+            creatable={!nameListLoading.value}
+            filterable
+            onPopupVisibleChange={(status: boolean) => {
               isOptionOpen.value = status;
             }}
             onChange={(val: string) => {
@@ -241,13 +240,13 @@ export default defineComponent({
             }}
           >
             {nameList.value.map((option, index) => (
-              <bk-option
-                id={option.id}
+              <t-option
+                value={option.id}
                 key={`${option.name}_${index}`}
-                name={option.name}
+                label={String(option.name ?? option.id ?? '')}
               />
             ))}
-          </bk-select>
+          </t-select>
           {/* <span class={['bk-icon', 'icon-angle-down', isOptionOpen.value ? 'angle-rotate' : ''].join(' ')} /> */}
         </div>
       </div>

@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import { Button as TButton } from 'tdesign-vue-next';
+import { useOverlayZIndex } from '@/shared/global/overlay';
+import { Button as TButton, Dialog as TDialog } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref } from 'vue';
@@ -52,6 +53,7 @@ export default defineComponent({
   },
   emits: ['close'],
   setup(props, { emit }) {
+    const dialogZIndex = useOverlayZIndex(() => props.visible);
     const { t } = useLocale();
     const selectedTemplate = ref<CleanTemplate | null>(null);
     const exporting = ref(false);
@@ -59,12 +61,6 @@ export default defineComponent({
     const handleClose = () => {
       if (!exporting.value) {
         emit('close');
-      }
-    };
-
-    const handleDialogValueChange = (visible: boolean) => {
-      if (!visible) {
-        handleClose();
       }
     };
 
@@ -100,14 +96,15 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-dialog
-        value={props.visible}
+      <TDialog
+        attach='body'
+        closeOnEscKeydown
+        zIndex={dialogZIndex.value}
+        visible={props.visible}
         width={480}
-        title={t('导出')}
-        header-position='left'
-        mask-close={false}
-        show-footer={true}
-        onValueChange={handleDialogValueChange}
+        header={t('导出')}
+        closeOnOverlayClick={false}
+        onClose={handleClose}
         v-slots={{
           footer: () => (
             <div>
@@ -138,7 +135,7 @@ export default defineComponent({
             onSelect={(template: CleanTemplate | null) => (selectedTemplate.value = template)}
           />
         </div>
-      </bk-dialog>
+      </TDialog>
     );
   },
 });

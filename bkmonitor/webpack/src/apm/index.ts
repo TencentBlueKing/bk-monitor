@@ -48,9 +48,9 @@ import {
   isAidevPermissionPending,
 } from 'monitor-common/utils/space-entry';
 import { userDisplayNameConfigure } from 'monitor-pc/common/user-display-name';
+import AidevPermissionPending from 'monitor-pc/components/aidev-permission-pending/aidev-permission-pending';
 import { dispatchApmK8sCacheFlush } from 'monitor-pc/pages/monitor-k8s/monitor-k8s-apm';
 
-import AidevPermissionPending from './components/aidev-permission-pending/aidev-permission-pending';
 import App from './pages/app';
 import router from './router/router';
 import Authority from './store/modules/authority';
@@ -110,7 +110,7 @@ if (window.__POWERED_BY_BK_WEWEB__) {
   getBasicSpaceContext()
     .then(data => {
       applyBasicSpaceContext(data);
-      // AIDev 的授权仍在同步时展示可刷新的等待页。
+      // AIDev 打开的目标空间可能还在创建或同步权限，沿用原等待页。
       if (isAidevEmbed() && isAidevPermissionPending(data)) {
         new Vue({
           el: '#app',

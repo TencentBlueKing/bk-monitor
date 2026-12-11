@@ -165,26 +165,6 @@
     }
   }
 
-  /* 采集中状态内容 */
-  .collecting-content {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding-bottom: 80px;
-
-    .collecting-spin {
-      margin-bottom: 16px;
-    }
-
-    .collecting-title {
-      font-size: 14px;
-      color: var(--bk-text-body);
-      text-align: center;
-    }
-  }
-
   .tab-container { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
   .client-log-detail-tabs { flex: none; height: 40px; padding: 0 16px; border-bottom: 1px solid #f0f1f5; }
   .client-log-detail-tab {

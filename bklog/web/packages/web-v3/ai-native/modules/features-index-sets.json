@@ -3,7 +3,7 @@
   "id": "features/index-sets",
   "purpose": "按源码职责归属的业务域；功能边界以实际组件和服务为准",
   "root": "src/features/index-sets",
-  "files": 40,
+  "files": 42,
   "entryPoints": [
     "features/index-sets/components/collection-report-view/index.vue",
     "features/index-sets/components/index-set/create/index.vue",

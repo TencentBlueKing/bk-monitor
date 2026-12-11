@@ -47,7 +47,7 @@ import {
   Tooltip as TTooltip,
   type FormInstanceFunctions,
 } from 'tdesign-vue-next';
-import { overlayRegistry } from '@/shared/global/overlay/overlay-registry';
+import { useOverlayZIndex } from '@/shared/global/overlay/use-overlay-z-index';
 
 import { messageError } from '@/shared/lib/message';
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
@@ -236,7 +236,7 @@ export default defineComponent({
     const bizSelectID = ref(''); // 选中的当前按照业务属性选择
     const bizInputStr = ref(''); // 按照业务属性选择输入值
     const isFirstShow = ref(true); // 是否是第一次渲染
-    const selectZIndex = ref(3007);
+    const drawerZIndex = useOverlayZIndex(() => props.showSlider, 'DRAWER');
 
     const mySpaceList = computed(() => store.mySpaceList);
     const userMeta = computed(() => store.userMeta);
@@ -278,11 +278,7 @@ export default defineComponent({
     const watchFormData = computed(() => ({ formData: formData.value, basicFormData: basicFormData.value }));
 
     const { initSidebarFormData, handleCloseSidebar } = useSidebarDiff(watchFormData);
-    const { virtualscrollSpaceList } = useSpaceSelector(visibleBkBiz);
-
-    const handleShowSlider = () => {
-      selectZIndex.value = overlayRegistry.nextZIndex();
-    };
+    const { nativeSpaceOptions } = useSpaceSelector(visibleBkBiz);
 
     // 来源变更：非 other 时清空来源名称
     const handleChangeSource = (val: string) => {
@@ -945,28 +941,25 @@ export default defineComponent({
         </TRadioGroup>
 
         {/* 多空间选择 */}
-        <bk-select
+        <t-select
           v-show={!scopeValueType.value}
-          display-key='space_full_code_name'
-          id-key='bk_biz_id'
-          list={mySpaceList.value}
+          options={nativeSpaceOptions(mySpaceList.value)}
           value={visibleBkBiz.value}
-          virtual-scroll-render={virtualscrollSpaceList}
-          display-tag
-          enable-virtual-scroll
+          scroll={{ type: 'virtual' }}
+          popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
+          clearable
+          filterable
           multiple
-          searchable
           onChange={(v: never[]) => {
             visibleBkBiz.value = v;
           }}
-        ></bk-select>
+        />
 
         {/* 按照空间属性选择 */}
         {isBizAttr.value && (
           <bk-search-select
             ref={searchSelectRef}
             data={bizParentList.value}
-            popover-zindex={selectZIndex.value}
             remote-method={handleRemoteMethod}
             show-condition={false}
             show-popover-tag-change={false}
@@ -992,7 +985,7 @@ export default defineComponent({
             <TSelect
               clearable={false}
               data-test-id='storageBox_select_selectExpiration'
-              popupProps={{overlayClassName: 'cluster-retention-default-options', zIndex: selectZIndex.value + 1}}
+              popupProps={{ overlayClassName: 'bklog-native-select-popup cluster-retention-default-options' }}
               popupVisible={defaultRetentionPopupVisible.value}
               onPopupVisibleChange={visible => (defaultRetentionPopupVisible.value = visible)}
               value={formData.value.setup_config.retention_days_default}
@@ -1021,7 +1014,7 @@ export default defineComponent({
             <TSelect
               clearable={false}
               data-test-id='storageBox_select_selectExpiration'
-              popupProps={{overlayClassName: 'cluster-retention-max-options', zIndex: selectZIndex.value + 1}}
+              popupProps={{ overlayClassName: 'bklog-native-select-popup cluster-retention-max-options' }}
               popupVisible={maxRetentionPopupVisible.value}
               onPopupVisibleChange={visible => (maxRetentionPopupVisible.value = visible)}
               value={formData.value.setup_config.retention_days_max}
@@ -1118,7 +1111,7 @@ export default defineComponent({
                         <TFormItem label={t('来源')} name='source_type' requiredMark>
                           <div class='source-item'>
                             <TSelect
-                              popupProps={{ zIndex: selectZIndex.value + 1 }}
+                              popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                               clearable
                               style='width: 154px; margin-right: 10px'
                               value={basicFormData.value.source_type}
@@ -1184,7 +1177,7 @@ export default defineComponent({
 
                         <TFormItem label={t('协议')} requiredMark>
                           <TSelect
-                            popupProps={{ zIndex: selectZIndex.value + 1 }}
+                            popupProps={{ overlayClassName: 'bklog-native-select-popup' }}
                             clearable={false}
                             data-test-id='esAccessFromBox_select_selectProtocol'
                             value={basicFormData.value.schema}
@@ -1372,7 +1365,7 @@ export default defineComponent({
                                 </div>
                                 <TSelect
                                   clearable
-                                  popupProps={{overlayClassName: 'cluster-hot-node-options', zIndex: selectZIndex.value + 1}}
+                                  popupProps={{ overlayClassName: 'bklog-native-select-popup cluster-hot-node-options' }}
                                   value={selectedHotId.value}
                                   options={hotColdAttrSet.value.map(option => ({
                                     value: option.computedId,
@@ -1396,7 +1389,7 @@ export default defineComponent({
                                 </div>
                                 <TSelect
                                   clearable
-                                  popupProps={{overlayClassName: 'cluster-cold-node-options', zIndex: selectZIndex.value + 1}}
+                                  popupProps={{ overlayClassName: 'bklog-native-select-popup cluster-cold-node-options' }}
                                   value={selectedColdId.value}
                                   options={hotColdAttrSet.value.map(option => ({
                                     value: option.computedId,
@@ -1449,7 +1442,7 @@ export default defineComponent({
                           {/* 集群负责人 */}
                           <TFormItem
                             label={() => (
-                              <TTooltip content={t('集群负责人可以用于容量审核等')} zIndex={selectZIndex.value + 1}>
+                              <TTooltip content={t('集群负责人可以用于容量审核等')}>
                                 <span class='cluster-owner-label'>{t('集群负责人')}</span>
                               </TTooltip>
                             )}
@@ -1512,9 +1505,8 @@ export default defineComponent({
           attach='body'
           closeOnEscKeydown
           closeOnOverlayClick
-          zIndex={selectZIndex.value}
+          zIndex={drawerZIndex.value}
           onClose={handleCancel}
-          onBeforeOpen={handleShowSlider}
         ></TDrawer>
 
         {/* 查看实例列表弹窗 */}

@@ -29,10 +29,11 @@
     v-loading="{ loading: basicLoading, indicator: renderDrawerInlineFormSkeleton }"
     class="step-storage"
   >
-    <bk-form
+    <t-form
+      required-mark-position="right"
       ref="validateForm"
       :label-width="150"
-      :model="formData"
+      :data="formData"
       data-test-id="storage_form_storageBox"
     >
       <div class="add-collection-title">{{ $t('集群选择') }}</div>
@@ -44,8 +45,8 @@
       />
       <cluster-table
         :external-doris-mode="isDorisMode"
-        :is-change-select.sync="isChangeSelect"
-        :storage-cluster-id.sync="formData.storage_cluster_id"
+        v-model:is-change-select="isChangeSelect"
+        v-model:storage-cluster-id="formData.storage_cluster_id"
         :table-list="clusterList"
         :table-loading="clusterLoading"
       />
@@ -53,8 +54,8 @@
       <cluster-table
         style="margin-top: 20px"
         :external-doris-mode="isDorisMode"
-        :is-change-select.sync="isChangeSelect"
-        :storage-cluster-id.sync="formData.storage_cluster_id"
+        v-model:is-change-select="isChangeSelect"
+        v-model:storage-cluster-id="formData.storage_cluster_id"
         :table-list="exclusiveList"
         :table-loading="clusterLoading"
         table-type="exclusive"
@@ -63,101 +64,100 @@
       <div class="add-collection-title">{{ $t('存储信息') }}</div>
       <!-- 存储索索引名 -->
       <div class="form-div mt">
-        <bk-form-item
+        <t-form-item :required-mark="false"
           class="form-inline-div"
           :label="$t('索引名')"
-          :property="'table_id'"
+          :name="'table_id'"
         >
           <!-- <div class="prefix">{{formData.table_id_prefix}}</div> -->
-          <bk-input
-            v-model="formData.table_id"
-            style="width: 320px"
-            :placeholder="$t('英文或者数字，5～50长度')"
-            disabled
-          >
+          <t-input-adornment style="width: 320px">
             <template #prepend>
-              <div class="group-text">{{ formData.table_id_prefix }}</div>
+              <span class="t-input-adornment__text">
+                <div class="group-text">{{ formData.table_id_prefix }}</div>
+              </span>
             </template>
-          </bk-input>
-        </bk-form-item>
+            <t-input
+              v-model="formData.table_id"
+              :placeholder="$t('英文或者数字，5～50长度')"
+              disabled
+              :style="{ flex: 1, minWidth: 0 }"
+            />
+          </t-input-adornment>
+        </t-form-item>
         <!-- <div class="tips">{{ $t('以业务ID+bklog_开头,补充字母、数字或下划线，5~50长度') }}</div> -->
       </div>
       <!-- 过期时间 -->
-      <bk-form-item :label="$t('过期时间')">
-        <bk-select
-          v-model="formData.retention"
+      <t-form-item :required-mark="false" :label="$t('过期时间')">
+        <t-select
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          v-model:value="formData.retention"
           style="width: 320px"
           :clearable="false"
           data-test-id="storageBox_select_selectExpiration"
         >
-          <template #trigger>
+          <template #valueDisplay>
             <div class="bk-select-name">
               {{ formData.retention + $t('天') }}
             </div>
           </template>
-          <template>
-            <bk-option
-              v-for="(option, index) in retentionDaysList"
-              :id="option.id"
-              :key="index"
-              :name="option.name"
-            ></bk-option>
-          </template>
-          <template #extension>
+          <t-option
+            v-for="(option, index) in retentionDaysList"
+            :value="option.id"
+            :key="index"
+            :label="String(option.name ?? option.id ?? '')"
+          ></t-option>
+          <template #panelBottomContent>
             <div style="padding: 8px 0">
-              <bk-input
+              <t-input
                 v-model="customRetentionDay"
                 :placeholder="$t('输入自定义天数，按 Enter 确认')"
-                :show-controls="false"
                 data-test-id="storageBox_input_customDayNumber"
                 size="small"
                 type="number"
-                @enter="enterCustomDay($event, 'retention')"
-              ></bk-input>
+                @enter="enterCustomDay(String($event ?? ''), 'retention')"
+              ></t-input>
             </div>
           </template>
-        </bk-select>
-      </bk-form-item>
+        </t-select>
+      </t-form-item>
       <!-- 热数据\冷热集群存储期限 -->
-      <bk-form-item
+      <t-form-item :required-mark="false"
         v-if="selectedStorageCluster.enable_hot_warm && !isDorisMode"
         class="hot-data-form-item"
         :label="$t('热数据天数')"
       >
-        <bk-select
-          v-model="formData.allocation_min_days"
+        <t-select
+          :popup-props="{ overlayClassName: 'bklog-native-select-popup' }"
+          v-model:value="formData.allocation_min_days"
           style="width: 320px"
           :clearable="false"
           :disabled="!selectedStorageCluster.enable_hot_warm"
           data-test-id="storageBox_select_selectHotData"
         >
-          <template #trigger>
+          <template #valueDisplay>
             <div class="bk-select-name">
               {{ formData.allocation_min_days + $t('天') }}
             </div>
           </template>
-          <template>
-            <bk-option
-              v-for="(option, index) in hotDataDaysList"
-              :id="option.id"
-              :key="index"
-              :name="option.name"
-            ></bk-option>
-          </template>
-          <template #extension>
+          <t-option
+            v-for="(option, index) in hotDataDaysList"
+            :value="option.id"
+            :key="index"
+            :label="String(option.name ?? option.id ?? '')"
+          ></t-option>
+          <template #panelBottomContent>
             <div style="padding: 8px 0">
-              <bk-input
+              <t-input
                 v-model="customHotDataDay"
                 :placeholder="$t('输入自定义天数，按 Enter 确认')"
-                :show-controls="false"
                 data-test-id="storageBox_input_customize"
                 size="small"
                 type="number"
-                @enter="enterCustomDay($event, 'hot')"
-              ></bk-input>
+                @enter="enterCustomDay(String($event ?? ''), 'hot')"
+              ></t-input>
             </div>
           </template>
-        </bk-select>
+        </t-select>
         <span
           v-if="!selectedStorageCluster.enable_hot_warm"
           class="disable-tips"
@@ -169,45 +169,41 @@
             >{{ $t('前往ES源进行设置') }}</a
           >
         </span>
-      </bk-form-item>
+      </t-form-item>
       <!-- 副本数 -->
-      <bk-form-item
+      <t-form-item :required-mark="false"
         v-if="!isDorisMode"
-        ext-cls="number-input"
+        class="number-input"
         :label="$t('副本数')"
-        :property="'storage_replies'"
+        :name="'storage_replies'"
         :rules="rules.storage_replies"
       >
-        <bk-input
+        <t-input
           v-model="formData.storage_replies"
           class="copy-number-input"
           :clearable="false"
-          :min="0"
-          :precision="0"
-          :show-controls="true"
           type="number"
-          @blur="changeCopyNumber"
-        ></bk-input>
-      </bk-form-item>
+          @blur="changeCopyNumber($event ?? '')"
+          placeholder=""
+        ></t-input>
+      </t-form-item>
       <!-- 分片数 -->
-      <bk-form-item
+      <t-form-item :required-mark="false"
         v-if="!isDorisMode"
-        ext-cls="number-input"
+        class="number-input"
         :label="$t('分片数')"
-        :property="'es_shards'"
+        :name="'es_shards'"
         :rules="rules.es_shards"
       >
-        <bk-input
+        <t-input
           v-model="formData.es_shards"
           class="copy-number-input"
           :clearable="false"
-          :min="1"
-          :precision="0"
-          :show-controls="true"
           type="number"
-          @blur="changeShardsNumber"
-        ></bk-input>
-      </bk-form-item>
+          @blur="changeShardsNumber($event ?? '')"
+          placeholder=""
+        ></t-input>
+      </t-form-item>
       <div
         v-if="isCanUseAssessment"
         class="capacity-assessment"
@@ -242,15 +238,15 @@
           </p>
         </div>
 
-        <bk-form-item :label="$t('每日单台日志量')">
+        <t-form-item :required-mark="false" :label="$t('每日单台日志量')">
           <div class="capacity-message">
-            <bk-input
+            <t-input
               v-model="formData.assessment_config.log_assessment"
               class="capacity-input"
-              :min="0.1"
               type="number"
+              placeholder=""
             >
-            </bk-input>
+            </t-input>
             <div class="unit-container">G</div>
             <span
               v-log-tooltip.right="$t('基于单台最大的日志存储量粗略评估')"
@@ -259,7 +255,7 @@
               <i class="bk-icon icon-info"></i>
             </span>
           </div>
-        </bk-form-item>
+        </t-form-item>
 
         <div class="need-approval">
           <t-checkbox
@@ -282,9 +278,9 @@
           </t-alert>
         </div>
 
-        <bk-form-item :label="$t('审批人')">
+        <t-form-item :required-mark="false" :label="$t('审批人')">
           <span class="approver">{{ $t('集群负责人') }}（ {{ getApprover }} ）</span>
-        </bk-form-item>
+        </t-form-item>
       </div>
       <!-- 查看权限 -->
       <!-- <bk-form-item
@@ -310,7 +306,7 @@
           </bk-option>
         </bk-select>
       </bk-form-item> -->
-      <bk-form-item class="operate-container">
+      <t-form-item :required-mark="false" class="operate-container">
         <template v-if="!isFinishCreateStep">
           <t-button
             class="mr10"
@@ -350,13 +346,15 @@
         >
           {{ $t('取消') }}
         </t-button>
-      </bk-form-item>
-    </bk-form>
+      </t-form-item>
+    </t-form>
   </div>
 </template>
 
 <script>
+  import { assertValidForm } from '@/shared/ui/form/validate';
   import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { mapState as mapPiniaState } from 'pinia';
 
 
@@ -729,8 +727,7 @@ import { ServicesInstance } from '@/platform/services';
           // } else {
           //   resolve();
           // }
-          this.$refs.validateForm
-            .validate()
+          assertValidForm(this.$refs.validateForm)
             .then(validator => {
               resolve(validator);
             })
@@ -1020,7 +1017,7 @@ import { ServicesInstance } from '@/platform/services';
             this.formData.storage_cluster_id = collect.storage_cluster_id;
           } else {
             this.formData.storage_cluster_id = '';
-            this.$bkInfo({
+            showConfirmation({
               type: 'warning',
               title: this.$t('导入的集群已被删除，请手动选择集群。'),
             });

@@ -157,20 +157,22 @@ export default defineComponent({
                 ></TAlert>
                 <div class='piece-item'>
                   <span class='title'>{t('分组')}</span>
-                  <bk-select
+                  <t-select
+                    clearable
                     value={group.value}
-                    scroll-height={140}
-                    ext-popover-cls='quick-filter-selected-ext'
-                    display-tag
+                    popupProps={{
+                      overlayClassName: 'bklog-native-select-popup quick-filter-selected-ext',
+                      overlayInnerStyle: { maxHeight: '140px', overflowY: 'auto' },
+                    }}
                     multiple
-                    searchable
+                    filterable
                     onChange={(val: string[]) => (group.value = val)}
                   >
                     {groupList.value.map((option: { id: string; name: any; }) => (
-                      <bk-option
-                        id={option.id}
+                      <t-option
+                        value={option.id}
                         key={option.id}
-                        name={option.name}
+                        label={String(option.name ?? option.id ?? '')}
                       >
                         <TCheckbox
                           checked={group.value.includes(option.id)}
@@ -178,9 +180,9 @@ export default defineComponent({
                         >
                           {option.name}
                         </TCheckbox>
-                      </bk-option>
+                      </t-option>
                     ))}
-                  </bk-select>
+                  </t-select>
                 </div>
                 <div class='popover-button'>
                   <TButton

@@ -35,7 +35,6 @@ import useRouter from '@/shared/composables/use-router';
 import useAdaptivePagination from '@/features/management/manage-v2/hooks/use-adaptive-pagination';
 import { t } from '@/shared/composables/use-locale';
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
-import { isDevUnlockManageMenusEnabled } from '@/features/management/manage/dev-unlock-manage-menus';
 import * as authorityMap from '../../../shared/lib/authority-map';
 
 import CollectionDeploy from './collection-deploy/index';
@@ -153,10 +152,6 @@ export default defineComponent({
 
     // 检查是否为灰度业务
     const checkGrayReleaseAccess = () => {
-      if (isDevUnlockManageMenusEnabled()) {
-        isGrayRelease.value = false;
-        return;
-      }
       const bizId = store.bkBizId;
       const spaceUid = store.spaceUid;
       const hasAccess = isFeatureToggleOn('tgpa_task', [String(bizId), String(spaceUid)], { defaultEnabled: true });
@@ -264,14 +259,14 @@ export default defineComponent({
       if (isGrayRelease.value) {
         return (
           <div class='client-log-main gray-release-content'>
-            <bk-exception
+            <log-illustrated-exception
               class='exception-wrap-item'
               type='403'
               scene='part'
             >
               <span>{t('灰度业务')}</span>
               <div class='text-subtitle'>{t('本功能为灰度业务，请联系管理员开通')}</div>
-            </bk-exception>
+            </log-illustrated-exception>
           </div>
         );
       }

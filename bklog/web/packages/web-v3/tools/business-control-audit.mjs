@@ -11,9 +11,17 @@ const bridgeFiles = new Set([
   ...['bkui-icons', 'bkui-vue', 'info-box-contract', 'info-box', 'legacy-control-styles', 'legacy-functional', 'legacy-slot', 'loading-contract', 'loading', 'magic-controls', 'runtime-contract', 'select-filter']
     .map(name => `platform/compat/tdesign/${name}.ts`),
 ]);
-const legacyModulePattern = /(?:bk-magic-vue|compat\/tdesign\/(?:magic-controls|info-box|loading))/;
-const externalComponents = new Set(['bk-user-selector', 'bk-user-display-name', 'BkUserSelector', 'BkUserDisplayName']);
-const isLegacyComponent = name => !externalComponents.has(name) && (/^bk-/.test(name) || /^Bk[A-Z]/.test(name));
+const legacyModulePattern = /^(?:bk-magic-vue|bkui-vue)(?:\/|$)|compat\/tdesign\/(?:magic-controls|info-box|loading)(?:[./]|$)/;
+const legacyComponents = new Set([
+  'alert', 'badge', 'button', 'checkbox', 'checkbox-group', 'collapse', 'collapse-item',
+  'date-picker', 'dialog', 'dropdown-menu', 'exception', 'form', 'form-item', 'input',
+  'option', 'option-group', 'pagination', 'popconfirm', 'popover', 'progress', 'radio',
+  'radio-button', 'radio-group', 'resize-layout', 'select', 'sideslider', 'slider', 'spin',
+  'steps', 'switch', 'switcher', 'tab', 'tab-panel', 'table', 'table-column', 'tag', 'textarea',
+  'time-picker',
+].map(name => `bk-${name}`));
+const isLegacyComponent = (name) =>
+  legacyComponents.has(name.replace(/[A-Z]/g, (char, index) => `${index ? '-' : ''}${char.toLowerCase()}`));
 const isLegacyDirective = name => /^v?-?bk(?:loading|[-A-Z])/.test(name);
 const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(resolve(dir, entry.name)) : [resolve(dir, entry.name)]);
 export function auditBusinessControls(sourceRoot = resolve(root, 'src')) {
@@ -47,7 +55,7 @@ export function auditBusinessControls(sourceRoot = resolve(root, 'src')) {
         }
       }
       const visit = node => {
-        if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && node.name.text === 'bk-magic-vue') record('declaration', node.name.text, section.offset + node.getStart(ast));
+        if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && /^(?:bk-magic-vue|bkui-vue)(?:\/|$)/.test(node.name.text)) record('declaration', node.name.text, section.offset + node.getStart(ast));
         if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
           const name = node.tagName.getText(ast);
           if (isLegacyComponent(name) || imported.has(name)) record('component', name, section.offset + node.getStart(ast));
@@ -58,6 +66,9 @@ export function auditBusinessControls(sourceRoot = resolve(root, 'src')) {
           if (/\.(?:\$bkMessage|\$bkInfo|\$bkNotify|\$bkLoading|\$bkPopover)$/.test(name) || imported.has(name)) record('service', name, section.offset + node.getStart(ast));
           const first = node.arguments[0];
           const firstText = first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first)) ? first.text : null;
+          if (firstText && (name === 'import' || name === 'require') && legacyModulePattern.test(firstText)) {
+            record('import', firstText, section.offset + node.getStart(ast));
+          }
           if (
             firstText &&
             ((/\.(?:component)$/.test(name) || name === 'resolveComponent' || name === 'h') && isLegacyComponent(firstText) ||
@@ -76,7 +87,7 @@ export function auditBusinessControls(sourceRoot = resolve(root, 'src')) {
   }
   const counts = {};
   for (const item of occurrences) counts[item.kind] = (counts[item.kind] || 0) + 1;
-  return { status: occurrences.length ? 'INCOMPLETE' : 'PASSED', scope: 'business source and declarations excluding explicit vendor bridge files and external user components', files: new Set(occurrences.map(item => item.file)).size, total: occurrences.length, counts, occurrences };
+  return { status: occurrences.length ? 'INCOMPLETE' : 'PASSED', scope: 'bkui-vue / bk-magic-vue controls and compatibility calls in business source; SDK bridges and business components excluded', files: new Set(occurrences.map(item => item.file)).size, total: occurrences.length, counts, occurrences };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const report = auditBusinessControls();

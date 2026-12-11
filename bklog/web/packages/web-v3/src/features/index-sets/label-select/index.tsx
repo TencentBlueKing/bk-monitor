@@ -27,7 +27,7 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 import { Input, MessagePlugin as TDesignMessage, Popup, Tag } from 'tdesign-vue-next';
-import { Component, Emit, Prop, PropSync, Ref } from 'vue-property-decorator';
+import { Component, Emit, Prop, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { xssFilter } from '../../../shared/lib/util';
@@ -35,7 +35,7 @@ import { xssFilter } from '../../../shared/lib/util';
 import './index.scss';
 
 interface IProps {
-  propLabelList: IPropLabelList[];
+  label?: IPropLabelList[];
   selectLabelList: IPropLabelList[];
   rowData: any;
   onRefreshLabelList?: (value: Record<string, never>) => void;
@@ -48,9 +48,9 @@ export interface IPropLabelList {
   is_built_in?: boolean;
 }
 
-@Component
+@Component({ emits: ['update:label', 'refresh-label-list'] })
 export default class IndexSetLabelSelect extends tsc<IProps> {
-  @PropSync('label', { type: Array, default: () => [] }) propLabelList!: IPropLabelList[];
+  @Prop({ type: Array, default: () => [] }) label!: IPropLabelList[];
   @Prop({ type: Object, required: true }) rowData!: any;
   @Prop({ type: Array, required: true }) selectLabelList!: IPropLabelList[];
 
@@ -79,8 +79,11 @@ export default class IndexSetLabelSelect extends tsc<IProps> {
   @Ref('labelEditInput') private readonly labelEditInputRef!: { focus?: () => void } | HTMLElement | undefined;
 
   get safePropLabelList(): IPropLabelList[] {
-    return Array.isArray(this.propLabelList) ? this.propLabelList.filter(Boolean) : [];
+    return Array.isArray(this.label) ? this.label.filter(Boolean) : [];
   }
+
+  @Emit('update:label')
+  updateLabel(_value: IPropLabelList[]) {}
 
   get safeSelectLabelList(): IPropLabelList[] {
     return Array.isArray(this.selectLabelList) ? this.selectLabelList.filter(Boolean) : [];
@@ -180,7 +183,7 @@ export default class IndexSetLabelSelect extends tsc<IProps> {
       .then(() => {
         const newLabel = this.safeSelectLabelList.find(item => item.tag_id === tagID) || fallbackLabel;
         if (newLabel && !this.safePropLabelList.some(item => item.tag_id === newLabel.tag_id)) {
-          this.propLabelList = [...this.safePropLabelList, newLabel];
+          this.updateLabel([...this.safePropLabelList, newLabel]);
         }
         this.closePopup();
         TDesignMessage('success', { content: this.$t('操作成功') });
@@ -256,7 +259,7 @@ export default class IndexSetLabelSelect extends tsc<IProps> {
         },
       })
       .then(() => {
-        this.propLabelList = this.safePropLabelList.filter(item => item.tag_id !== tagID);
+        this.updateLabel(this.safePropLabelList.filter(item => item.tag_id !== tagID));
         TDesignMessage('success', { content: this.$t('操作成功') });
       })
       .finally(() => {});

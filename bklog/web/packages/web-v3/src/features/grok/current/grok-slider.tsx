@@ -25,6 +25,7 @@
  */
 
 
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -66,7 +67,7 @@ export default defineComponent({
   emits: ['confirm', 'cancel'],
   setup(props, { emit }) {
     const store = useApplicationStore();
-    const formRef = ref<import("@/shared/types/legacy-form").LegacyFormInstance | null>(null);
+    const formRef = ref<import("tdesign-vue-next").FormInstanceFunctions | null>(null);
 
     // 表单数据
     const formData = reactive({
@@ -159,7 +160,7 @@ export default defineComponent({
           initSidebarFormData();
         } else {
           resetForm();
-          formRef.value?.clearError();
+          formRef.value?.clearValidate();
         }
       },
     );
@@ -181,8 +182,8 @@ export default defineComponent({
     const handleDebug = async () => {
       try {
         await Promise.all([
-          formRef.value?.validateField('pattern'),
-          formRef.value?.validateField('sample'),
+          assertValidForm(formRef.value, { fields: ['pattern'] }),
+          assertValidForm(formRef.value, { fields: ['sample'] }),
         ]);
 
         debugLoading.value = true;
@@ -234,7 +235,7 @@ export default defineComponent({
       }
 
       try {
-        await (formRef.value as any)?.validate();
+        await assertValidForm((formRef.value as any));
         emit('confirm', {
           ...formData,
           // sample: debugResult.value,
@@ -341,9 +342,11 @@ export default defineComponent({
     };
 
     return () => (
-      <bk-sideslider
+      <t-drawer
+        attach='body'
+        drawer-class-name='bklog-compat-drawer grok-slider'
         v-slots={{
-          content: () => (
+          body: () => props.isShow ? (
             <>
               <BklogLoading
                 class='grok-slider-content'
@@ -351,46 +354,46 @@ export default defineComponent({
                   skeleton='drawer-form'
                 loading={props.loading}
               >
-                <bk-form
+                <t-form required-mark-position='right'
                   class='bklog-form--drawer-stack'
                   ref={formRef}
-                  form-type='vertical'
+                  label-align='top'
                   label-width={560}
                   {...{
                     ...{
-                      model: formData,
+                      data: formData,
                       rules: formRules,
                     },
                   }}
                 >
                   {/* 名称 */}
-                  <bk-form-item
+                  <t-form-item
                     label={t('名称')}
-                    property='name'
-                    required
+                    name='name'
+                    required-mark
                   >
-                    <bk-input
+                    <t-input
                       disabled={props.isEdit}
                       value={formData.name}
                       placeholder={t('请输入名称')}
                       onChange={(val: string) => (formData.name = val)}
                     />
-                  </bk-form-item>
+                  </t-form-item>
 
                   {/* 描述 */}
-                  <bk-form-item label={t('描述')}>
-                    <bk-input
+                  <t-form-item required-mark={false} label={t('描述')}>
+                    <t-input
                       value={formData.description}
                       placeholder={t('选填')}
                       onChange={(val: string) => (formData.description = val)}
                     />
-                  </bk-form-item>
+                  </t-form-item>
 
                   {/* Grok 定义 */}
-                  <bk-form-item
-                    property='pattern'
+                  <t-form-item
+                    name='pattern'
                     label={t('Grok 定义（可引用其他模式）')}
-                    required
+                    required-mark
                   >
                     <GrokInput
                       grokMode={grokModeEnabled.value}
@@ -400,28 +403,26 @@ export default defineComponent({
                       placeholder={`${t('例如')} \\[%{IP:client_ip}\\] (?<http_method>[A-Z]+) %{URIPATH:path}`}
                       onInput={(val: string) => (formData.pattern = val)}
                     />
-                  </bk-form-item>
+                  </t-form-item>
 
                   {/* 调试区域 */}
                   <div class='debug-section'>
                     <div class='debug-section-title'>{t('调试')}</div>
 
                     {/* 输入样例 */}
-                    <bk-form-item
+                    <t-form-item
                       label={t('输入样例')}
-                      property='sample'
-                      required
+                      name='sample'
+                      required-mark
                     >
-                      <bk-input
+                      <t-textarea
                         value={formData.sample}
-                        type='textarea'
-                        rows={4}
+                        autosize={{ minRows: 4, maxRows: 4 }}
                         placeholder={t('请输入需要调试的样例')}
                         maxlength={5000}
-                        show-word-limit
                         onChange={(val: string) => (formData.sample = val)}
                       />
-                    </bk-form-item>
+                    </t-form-item>
 
                     {/* 调试按钮和状态 */}
                     <div class='debug-action'>
@@ -440,23 +441,23 @@ export default defineComponent({
                   </div>
 
                   {/* 底部按钮 */}
-                  <bk-form-item class='slider-footer'>
+                  <t-form-item required-mark={false} class='slider-footer'>
                     {renderSubmitButton()}
                     <TButton theme="default" onClick={handleCancel}>{t('取消')}</TButton>
-                  </bk-form-item>
-                </bk-form>
+                  </t-form-item>
+                </t-form>
               </BklogLoading>
             </>
-          ),
+          ) : null,
         }}
-        width={640}
-        ext-cls='grok-slider'
-        is-show={props.isShow}
-        title={sliderTitle.value}
-        quick-close={true}
-        transfer
-        before-close={handleCancel}
-      ></bk-sideslider>
+        size='640px'
+        visible={props.isShow}
+        header={sliderTitle.value}
+        footer={false}
+        close-on-esc-keydown
+        close-on-overlay-click
+        onClose={handleCancel}
+      />
     );
   },
 });

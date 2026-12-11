@@ -33,46 +33,39 @@
       <span class="bk-icon icon-exclamation-circle"></span>
       <h2 class="text">{{ $t('任务状态') }}</h2>
     </div>
-    <bk-table :data="statusData">
-      <bk-table-column
-        :label="$t('步骤')"
-        prop="name_display"
-      ></bk-table-column>
-      <bk-table-column
-        width="150"
-        :label="$t('开始时间')"
-        prop="start_time"
-      ></bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        width="100"
-        :label="$t('耗时(s)')"
-      >
-        <template #default="{ row }">
-          <span>
-            {{
-              row.finish_time ? (new Date(row.finish_time).getTime() - new Date(row.start_time).getTime()) / 1000 : '--'
-            }}
-          </span>
-        </template>
-      </bk-table-column>
-      <bk-table-column
-        native-cell-slot
-        :label="$t('执行情况')"
-        prop="state_display"
-      >
-        <template #default="{ row }">
-          <span :class="['bk-icon', successState.includes(row.state) ? 'icon-check-circle' : 'icon-close-circle']">
-          </span>
-          <span>{{ row.state_display }}</span>
-        </template>
-      </bk-table-column>
-    </bk-table>
+    <TTable
+      class="bklog-legacy-table"
+      :data="tableRows"
+      :columns="[
+        { colKey: 'name_display', title: $t('步骤') },
+        { colKey: 'start_time', title: $t('开始时间'), width: 150 },
+        { colKey: 'duration', title: $t('耗时(s)'), width: 100 },
+        { colKey: 'state_display', title: $t('执行情况') },
+      ]"
+      row-key="stepRowKey"
+      hover
+    >
+      <template #duration="{ row }">
+        <span>
+          {{
+            row.finish_time ? (new Date(row.finish_time).getTime() - new Date(row.start_time).getTime()) / 1000 : '--'
+          }}
+        </span>
+      </template>
+      <template #state_display="{ row }">
+        <span :class="['bk-icon', successState.includes(row.state) ? 'icon-check-circle' : 'icon-close-circle']">
+        </span>
+        <span>{{ row.state_display }}</span>
+      </template>
+    </TTable>
   </div>
 </template>
 
 <script>
+  import { Table as TTable } from 'tdesign-vue-next';
+
   export default {
+    components: { TTable },
     props: {
       statusData: {
         type: Array,
@@ -85,6 +78,11 @@
       return {
         successState: ['CREATED', 'RUNNING', 'FINISHED'],
       };
+    },
+    computed: {
+      tableRows() {
+        return this.statusData.map((row, index) => ({ ...row, stepRowKey: `step-${index}` }));
+      },
     },
   };
 </script>

@@ -39,113 +39,68 @@
         {{ $t('新建') }}
       </t-button>
       <div class="repository-search fr">
-        <bk-input
+        <t-input
           v-model="params.keyword"
           :clearable="true"
-          :right-icon="'bk-icon icon-search'"
           data-test-id="storehouseContainer_input_searchTableItem"
           @change="handleSearchChange"
           @enter="handleSearch"
+          placeholder=""
         >
-        </bk-input>
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
       </div>
     </section>
     <section
       class="log-repository-table"
       data-test-id="storehouseContainer_section_tableList"
     >
-      <bk-table
+      <management-list-loading :loading="isTableLoading">
+        <t-table
         ref="repositoryTable"
-        :loading="isTableLoading"
-        class="repository-table"
         :data="tableDataPaged"
-        :limit-list="pagination.limitList"
-        :pagination="pagination"
-        @filter-change="handleFilterChange"
-        @page-change="handlePageChange"
-        @page-limit-change="handleLimitChange"
+        :class="['bklog-legacy-table', 'repository-table']"
+        :row-key="'repository_name'"
+        :hover="true"
+        :pagination="tablePagination(pagination, pagination.limitList)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'column-1', title: tableTitle($renderHeader, $t('集群ID')), width: '120' },
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('仓库名称')) },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('ES集群')) },
+          { colKey: 'type', title: tableTitle($renderHeader, $t('类型')), className: 'filter-column', filter: tableFilterOptions(repositoryFilters, false) },
+          { colKey: 'cluster_source_type', title: tableTitle($renderHeader, $t('来源')), className: 'filter-column', filter: tableFilterOptions(sourceFilters, false) },
+          { colKey: 'column-6', title: tableTitle($renderHeader, $t('创建人')) },
+          { colKey: 'column-7', title: tableTitle($renderHeader, $t('创建时间')) },
+          { colKey: 'column-8', title: tableTitle($renderHeader, $t('操作')), width: '160' },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handlePageChange, handleLimitChange)"
+        @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
       >
-        <bk-table-column
-          native-cell-slot
-          width="120"
-          :label="$t('集群ID')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-1="props">
             {{ props.row.cluster_id }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('仓库名称')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-2="props">
             {{ props.row.repository_name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('ES集群')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-3="props">
             {{ props.row.display_name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :filter-multiple="false"
-          :filters="repositoryFilters"
-          :label="$t('类型')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="type"
-          prop="type"
-        >
-          <template #default="props">
+        <template #type="props">
             {{ repoTypeMap[props.row.type] }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :filter-multiple="false"
-          :filters="sourceFilters"
-          :label="$t('来源')"
-          :render-header="$renderHeader"
-          class-name="filter-column"
-          column-key="cluster_source_type"
-          prop="cluster_source_type"
-        >
-          <template #default="props">
+        <template #cluster_source_type="props">
             {{ props.row.cluster_source_name }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('创建人')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-6="props">
             <bk-user-display-name :user-id="props.row.creator"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('创建时间')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-7="props">
             {{ props.row.create_time }}
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="160"
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-        >
-          <template #default="props">
+        <template #column-8="props">
             <div class="repository-table-operate">
               <!-- 编辑 -->
               <!-- <bk-button
@@ -170,7 +125,6 @@
               </t-button>
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div>
             <empty-status
@@ -179,19 +133,24 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
+      </management-list-loading>
     </section>
     <!-- 新增/编辑归档仓库 -->
     <RepositorySlider
       v-if="isRenderSlider"
       :edit-cluster-id="editClusterId"
-      :show-slider.sync="showSlider"
+      v-model:show-slider="showSlider"
       @updated="handleUpdated"
     />
   </section>
 </template>
 
 <script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -208,6 +167,7 @@ import { ServicesInstance } from '@/platform/services';
   export default {
     name: 'ArchiveRepository',
     components: {
+    ManagementListLoading,
       RepositorySlider,
       EmptyStatus,
     },
@@ -279,6 +239,11 @@ import { ServicesInstance } from '@/platform/services';
       this.getTableData();
     },
     methods: {
+    tableTitle,
+    tableFilterOptions,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
       handleSearch() {
         this.isTableLoading = true;
         if (this.params.keyword) {
@@ -404,7 +369,7 @@ import { ServicesInstance } from '@/platform/services';
         // }
 
         if (operateType === 'delete') {
-          this.$bkInfo({
+          showConfirmation({
             type: 'warning',
             subTitle: this.$t('当前仓库名称为{n}，确认要删除？', { n: row.repository_name }),
             confirmFn: () => {

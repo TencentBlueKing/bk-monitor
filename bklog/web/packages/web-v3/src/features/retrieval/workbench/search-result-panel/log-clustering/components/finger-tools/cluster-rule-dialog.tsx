@@ -24,39 +24,43 @@
  * IN THE SOFTWARE.
  */
 
+import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { assertValidForm } from '@/shared/ui/form/validate';
 import { Checkbox as TCheckbox } from 'tdesign-vue-next';
 
 import { Button as TButton } from 'tdesign-vue-next';
 
-import { Component, Emit, Ref, Watch, Model } from 'vue-property-decorator';
+import type { ComponentPublicInstance } from 'vue';
+import { Component, Prop, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { xssFilter } from '@/shared/lib/util';
 
 import xiaojingAI from '../../../../../../../shared/assets/images/xiaojingAI.svg';
 
-import type { Popover, Form } from '@/platform/compat/tdesign/magic-controls';
+import type { FormInstanceFunctions } from 'tdesign-vue-next';
+import type { Instance as Popover } from 'tippy.js';
 
 import './cluster-rule-dialog.scss';
 const { $i18n } = window.mainComponent;
 
 interface IProps {
-  value: string;
+  modelValue?: boolean;
 
   // Public props/events already installed by the source decorators.
-  "onChange"?: (value: boolean, arg0?: boolean) => void;
+  'onUpdate:modelValue'?: (value: boolean) => void;
   "onEventClick"?: (value0: string, value1: boolean) => void;
 }
 
-@Component
+@Component({ emits: ['update:modelValue'] })
 export default class ClusterPopover extends tsc<IProps> {
-  @Model('change', { type: Boolean, default: false }) value!: IProps['value'];
+  @Prop({ type: Boolean, default: false }) modelValue!: boolean;
   @Ref('occupy') occupyRef!: Popover;
-  @Ref('occupyForm') occupyFormRef!: Form;
+  @Ref('occupyForm') occupyFormRef!: FormInstanceFunctions;
   @Ref('sample') sampleRef!: HTMLElement;
 
   popoverInstance: Popover = null;
-  isShowRuleDialog = false;
 
   ruleList = [{ ruleStr: '', originStr: '', occupy: '', isChecked: false }];
   checkedRuleList: string[] = [];
@@ -79,17 +83,12 @@ export default class ClusterPopover extends tsc<IProps> {
     ],
   };
 
-  @Watch('value')
-  handleValueChange(val: boolean) {
-    if (val) {
-      this.isShowRuleDialog = true;
-    }
+  get isShowRuleDialog() {
+    return this.modelValue;
   }
 
-  @Emit('change')
-  handleCancel(val?: boolean) {
-    this.isShowRuleDialog = false;
-    return val ?? !this.value;
+  set isShowRuleDialog(visible: boolean) {
+    (this as unknown as ComponentPublicInstance).$emit('update:modelValue', visible);
   }
 
   checkName() {
@@ -103,7 +102,7 @@ export default class ClusterPopover extends tsc<IProps> {
   }
 
   confirmRuleSubmit() {
-    this.handleCancel();
+    this.isShowRuleDialog = false;
   }
 
   handleClickFeedback() {
@@ -153,7 +152,7 @@ export default class ClusterPopover extends tsc<IProps> {
 
   occupyTargetEvent(e: Event, wrapper: HTMLSpanElement) {
     this.destroyPopover();
-    this.popoverInstance = this.$bkPopover(e.target, {
+    this.popoverInstance = createAnchorPopover(e.target, {
       content: this.occupyRef,
       arrow: true,
       trigger: 'manual',
@@ -290,7 +289,7 @@ export default class ClusterPopover extends tsc<IProps> {
     await this.$nextTick();
     for (const el of document.querySelectorAll('span.conflict')) {
       el.addEventListener('mouseenter', (e: { target: any; }) => {
-        const instance = this.$bkPopover(e.target, {
+        const instance = createAnchorPopover(e.target, {
           content: el.getAttribute('data-index'),
           arrow: true,
           boundary: 'window',
@@ -320,7 +319,7 @@ export default class ClusterPopover extends tsc<IProps> {
   }
 
   handleSubmitOccupy() {
-    this.occupyFormRef.validate().then(() => {
+    assertValidForm(this.occupyFormRef).then(() => {
       this.ruleList.push({
         ruleStr: '',
         originStr: this.occupyOriginStr,
@@ -345,27 +344,27 @@ export default class ClusterPopover extends tsc<IProps> {
           ref='occupy'
           class='occupy-popover'
         >
-          <bk-form
+          <t-form required-mark-position='right'
             ref='occupyForm'
-            form-type='vertical'
+            label-align='top'
             {...{
               ...{
-                model: this.occupyData,
+                data: this.occupyData,
                 rules: this.occupyRules,
               },
             }}
           >
-            <bk-form-item
+            <t-form-item
               label={$i18n.t('占位符')}
-              property='specification'
-              required
+              name='specification'
+              required-mark
             >
-              <bk-input
+              <t-input
                 v-model={this.occupyData.textInputStr}
                 placeholder={$i18n.t('请输入')}
                 onEnter={this.handleSubmitOccupy}
               />
-            </bk-form-item>
+            </t-form-item>
             <div class='btn-box'>
               <TButton
                 size='small'
@@ -381,19 +380,24 @@ export default class ClusterPopover extends tsc<IProps> {
                 {$i18n.t('取消')}
               </TButton>
             </div>
-          </bk-form>
+          </t-form>
         </div>
       </div>
     );
     return (
       <div>
-        <bk-dialog
-          width='960'
-          ext-cls='cluster-rule-dialog'
-          v-model={this.isShowRuleDialog}
-          confirm-fn={this.confirmRuleSubmit}
-          header-position='left'
-          title={$i18n.t('添加正则')}
+        <t-dialog
+          closeOnOverlayClick={true}
+          closeOnEscKeydown={true}
+          dialogClassName={'cluster-rule-dialog'}
+          width={'960'}
+          footer={true}
+          attach={'body'}
+          visible={this.isShowRuleDialog}
+          header={$i18n.t('添加正则')}
+          onClose={() => { this.isShowRuleDialog = false; }}
+          confirmLoading={isDialogConfirming(this.confirmRuleSubmit)}
+          onConfirm={() => runDialogConfirmation(this.confirmRuleSubmit)}
         >
           <div class='sample-box'>
             <span class='title'>{$i18n.t('日志样例')}</span>
@@ -425,10 +429,11 @@ export default class ClusterPopover extends tsc<IProps> {
                       v-model={item.isChecked}
                       onChange={this.handleChangeRuleHighlight}
                     />
-                    <bk-input
+                    <t-input
                       v-model={item.ruleStr}
-                      onBlur={this.handleChangeRuleHighlight}
+                      onBlur={() => this.handleChangeRuleHighlight()}
                       onEnter={this.handleChangeRuleHighlight}
+                      placeholder=''
                     />
                   </div>
                   <div class='btn-content'>
@@ -441,7 +446,7 @@ export default class ClusterPopover extends tsc<IProps> {
                   </div>
                 </div>
                 <div class='right'>
-                  <bk-input v-model={item.occupy} />
+                  <t-input v-model={item.occupy} placeholder='' />
                   <i
                     class='bk-icon icon-minus-circle-shape icon'
                     onClick={() => this.handleDeleteRuleItem(index)}
@@ -450,7 +455,7 @@ export default class ClusterPopover extends tsc<IProps> {
               </div>
             ))}
           </div>
-        </bk-dialog>
+        </t-dialog>
         {popoverSlot()}
       </div>
     );

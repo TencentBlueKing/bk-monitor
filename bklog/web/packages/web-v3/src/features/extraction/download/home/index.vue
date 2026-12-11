@@ -37,90 +37,60 @@
         @click="handleCreateTask"
         >{{ $t('新建') }}</t-button
       >
-      <bk-input
+      <t-input
         v-model="searchKeyword"
         class="king-input-search"
         :clearable="true"
-        :left-icon="'bk-icon icon-search'"
         :placeholder="$t('搜索文件名、创建人，按 enter 键搜索')"
         data-test-id="fromBox_input_searchExtraction"
         @change="handleSearchChange"
-        @clear="handleSearch"
+        @clear="handleSearch()"
         @enter="handleSearch"
-        @left-icon-click="handleSearch"
       >
-      </bk-input>
+        <template #prefix-icon>
+          <i class="bk-icon icon-search" @click="handleSearch()"></i>
+        </template>
+      </t-input>
     </div>
     <management-list-loading :loading="isLoading">
-      <bk-table
-        class="king-table"
+      <t-table
         :data="taskList"
-        :pagination="pagination"
         data-test-id="fromBox_table_tableBox"
-        @page-change="handlePageChange"
-        @page-limit-change="handlePageLimitChange"
+        :class="['bklog-legacy-table', 'king-table']"
+        :row-key="'task_id'"
+        :hover="true"
+        :pagination="tablePagination(pagination)"
+        :disable-data-page="true"
+        :columns="[
+          { colKey: 'column-1', title: tableTitle($renderHeader, $t('文件来源主机')), minWidth: '140' },
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('文件')), minWidth: '240' },
+          { colKey: 'created_at', title: tableTitle($renderHeader, $t('创建时间')), minWidth: '120' },
+          { colKey: 'column-4', title: tableTitle($renderHeader, $t('备注')), minWidth: '120' },
+          { colKey: 'created_by', title: tableTitle($renderHeader, $t('创建人')), minWidth: '100' },
+          { colKey: 'column-6', title: tableTitle($renderHeader, $t('任务状态')), minWidth: '120' },
+          { colKey: 'column-7', title: tableTitle($renderHeader, $t('操作')), width: '200' },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handlePageChange, handlePageLimitChange)"
       >
-        <bk-table-column
-          native-cell-slot
-          :label="$t('文件来源主机')"
-          :render-header="$renderHeader"
-          min-width="140"
-        >
-          <template #default="{ row }">
+        <template #column-1="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ getShowIpList(row) }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('文件')"
-          :render-header="$renderHeader"
-          min-width="240"
-        >
-          <template #default="{ row }">
+        <template #column-2="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ row.file_path.join('; ') }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          :label="$t('创建时间')"
-          :render-header="$renderHeader"
-          min-width="120"
-          prop="created_at"
-        >
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('备注')"
-          :render-header="$renderHeader"
-          min-width="120"
-        >
-          <template #default="{ row }">
+        <template #column-4="{ row }">
             <div class="table-ceil-container">
               <span v-log-overflow-tips>{{ row.remark || '--' }}</span>
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('创建人')"
-          :render-header="$renderHeader"
-          min-width="100"
-          prop="created_by"
-        >
-          <template #default="{ row }">
+        <template #created_by="{ row }">
             <bk-user-display-name :user-id="row.created_by"></bk-user-display-name>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          :label="$t('任务状态')"
-          :render-header="$renderHeader"
-          min-width="120"
-        >
-          <template #default="{ row }">
+        <template #column-6="{ row }">
             <div
               :class="{
                 'task-status-warning': true,
@@ -143,14 +113,7 @@
               />
             </div>
           </template>
-        </bk-table-column>
-        <bk-table-column
-          native-cell-slot
-          width="200"
-          :label="$t('操作')"
-          :render-header="$renderHeader"
-        >
-          <template #default="{ row }">
+        <template #column-7="{ row }">
             <div class="task-operation-container">
               <span
                 class="task-operation"
@@ -188,7 +151,6 @@
               </t-button>
             </div>
           </template>
-        </bk-table-column>
         <template #empty>
           <div v-if="!isLoading" class="bklog-table-empty-region">
             <empty-status
@@ -197,18 +159,23 @@
             />
           </div>
         </template>
-      </bk-table>
+      </t-table>
     </management-list-loading>
     <!-- 表格侧边栏 -->
-    <bk-sideslider
-      :is-show.sync="sideSlider.isShow"
-      :quick-close="true"
-      :title="$t('详情')"
-      :width="660"
-      transfer
+    <t-drawer
+      v-model:visible="sideSlider.isShow"
+      :z-index="drawerZIndex"
+      drawer-class-name="bklog-compat-drawer"
+      attach="body"
+      close-on-esc-keydown
+      close-on-overlay-click
+      :footer="false"
+      :header="$t('详情')"
+      size="660px"
     >
-      <template #content>
+      <template #body>
         <div
+          v-if="sideSlider.isShow"
           v-loading="{ loading: sideSlider.isLoading, indicator: renderDrawerDetailSkeleton }"
           class="task-detail-content"
         >
@@ -245,11 +212,14 @@
           />
         </div>
       </template>
-    </bk-sideslider>
+    </t-drawer>
   </div>
 </template>
 
 <script>
+import { tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+
+import { allocateOverlayZIndex } from '@/shared/global/overlay';
 import { renderDrawerDetailSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
@@ -291,6 +261,7 @@ import { ServicesInstance } from '@/platform/services';
         timeout: 10,
         timeoutID: null,
         // 侧边栏
+        drawerZIndex: undefined,
         sideSlider: {
           isLoading: false,
           isShow: false,
@@ -314,6 +285,12 @@ import { ServicesInstance } from '@/platform/services';
       },
     },
     watch: {
+      'sideSlider.isShow': {
+        immediate: true,
+        handler(visible) {
+          if (visible) this.drawerZIndex = allocateOverlayZIndex('DRAWER');
+        },
+      },
       bkBizId() {
         this.pagination.current = 1;
         this.pagination.count = 0;
@@ -334,6 +311,9 @@ import { ServicesInstance } from '@/platform/services';
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     },
     methods: {
+    tableTitle,
+    tablePagination,
+    updateTablePage,
       renderDrawerDetailSkeleton,
       async initTaskList() {
         const requestId = ++this.listRequestId;

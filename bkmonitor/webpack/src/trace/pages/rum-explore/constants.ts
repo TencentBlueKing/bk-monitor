@@ -98,7 +98,7 @@ export const RumViewLoadingTypeEnum = {
 } as const;
 
 /** 检索复合标签与详情时间轴共用的加载类型图标。 */
-export const RUM_VIEW_LOADING_TYPE_ICONS = {
+export const RUM_VIEW_LOADING_TYPE_ICONS: Record<string, string> = {
   [RumViewLoadingTypeEnum.INITIAL_LOAD]: 'icon-a-Property1chucijiazai',
   [RumViewLoadingTypeEnum.ROUTE_CHANGE]: 'icon-a-Property1luyouqiehuan',
   [RumViewLoadingTypeEnum.SESSION_RENEWAL]: 'icon-shuaxin1',
@@ -246,7 +246,7 @@ export const RUM_DETAIL_SPAN_TYPES = new Set([
 export const SPAN_COLUMN_WIDTH_MAP: Record<string, number> = {
   span_name: 435,
   'attributes.span_type': 130,
-  elapsed_time: 126,
+  elapsed_time: 122,
   'virtual.browser': 220,
   end_time: 220,
   'status.code': 120,
@@ -255,14 +255,14 @@ export const SPAN_COLUMN_WIDTH_MAP: Record<string, number> = {
   'attributes.resource.size': 113,
   'events.attributes.long_task.script.source_url': 165,
   'resource.user_agent.name': 137,
-  'attributes.user.id': 126,
+  'attributes.user.id': 122,
 };
 
 /** 不同 Span 类型按真实字段键覆盖默认列宽。 */
 export const SPAN_TYPE_COLUMN_WIDTH_MAP: Record<string, Record<string, number>> = {
   view: {
     span_name: 448,
-    'attributes.view.loading_time': 246,
+    'attributes.view.loading_time': 150,
     'virtual.browser': 246,
     end_time: 246,
   },
@@ -276,9 +276,9 @@ export const SPAN_TYPE_COLUMN_WIDTH_MAP: Record<string, Record<string, number>> 
     'attributes.code.filepath': 350,
   },
   vital: {
-    span_name: 180,
-    'attributes.vital.value': 140,
-    'attributes.view.url_template': 435,
+    span_name: 126,
+    'attributes.vital.value': 130,
+    'attributes.view.url_template': 400,
   },
   long_task: {
     span_name: 289,
@@ -287,12 +287,12 @@ export const SPAN_TYPE_COLUMN_WIDTH_MAP: Record<string, Record<string, number>> 
     'attributes.view.url_template': 430,
   },
   action: {
-    span_name: 300,
+    span_name: 250,
     'attributes.view.url_template': 411,
   },
   custom: {
-    span_name: 250,
-    'attributes.view.url_template': 423,
+    span_name: 220,
+    'attributes.view.url_template': 410,
   },
   websocket: {
     span_name: 220,
