@@ -36,6 +36,7 @@ from apps.log_desensitize.exceptions import (
 )
 from apps.log_desensitize.handlers.desensitize_operator import OPERATOR_MAPPING
 from apps.log_desensitize.models import DesensitizeFieldConfig, DesensitizeRule
+from apps.log_desensitize.path_match import collect_field_texts, is_field_path_matched
 from apps.log_desensitize.utils import DesensitizeHit, expand_nested_data, merge_nested_data, sync_text_fields
 from apps.log_search.constants import CollectorScenarioEnum
 from apps.log_search.models import LogIndexSet, Scenario
@@ -69,9 +70,11 @@ class DesensitizeHandler:
 
             field_name = _config.get("field_name")
 
+            # match_fields 是规则声明的字段范围，推荐与执行都按最新规则范围校验；
+            # 规则范围调整后历史绑定不再生效；运行时子路径查找见 _find_field_rules。
             if rule_id and field_name:
                 match_fields = effective_rule_mapping[rule_id]["match_fields"]
-                if match_fields and field_name not in match_fields:
+                if match_fields and not is_field_path_matched(field_name, match_fields):
                     continue
 
             operator = _config["operator"]
@@ -129,12 +132,8 @@ class DesensitizeHandler:
         return text
 
     def _find_field_rules(self, field: str):
-        """
-        查找字段对应的规则：完全相同的字段名优先，否则按最长上级字段匹配
+        """查找字段对应的规则：完全相同的字段名优先，否则按最长上级字段匹配。"""
 
-        例如 __ext_json.http.client.ip 依次查找 __ext_json.http.client、__ext_json.http、__ext_json，
-        使配置在嵌套 flattened / object 父字段上的规则能作用于展开后的子字段
-        """
         if field in self.field_rule_mapping:
             return self.field_rule_mapping[field]
         parts = field.split(".")
@@ -561,44 +560,41 @@ class DesensitizeRuleHandler:
         ).order_by("-is_public")
 
         desensitize_rule_info = [model_to_dict(_obj) for _obj in desensitize_rule_objs]
+        wanted_fields = set(fields) if desensitize_rule_info else None
+        log_texts_list = (
+            [collect_field_texts(log, wanted_fields) for log in logs] if desensitize_rule_info else []
+        )
 
         res = dict()
 
-        for _field in fields:
+        for _field in dict.fromkeys(fields):
             if _field not in res:
                 res[_field] = list()
             _hit_rule_ids = set()
             if not desensitize_rule_info:
                 continue
-            for _original_log in logs:
-                _log = expand_nested_data(_original_log)
-                if _field not in _log and _field not in _original_log:
+            for _texts in log_texts_list:
+                _text = _texts.get(_field)
+                if _text is None:
                     continue
-                _text = str(_original_log[_field]) if _field in _original_log else str(_log[_field])
                 for _rule in desensitize_rule_info:
                     match_fields = _rule["match_fields"]
                     match_pattern = _rule["match_pattern"]
+                    if match_fields and not is_field_path_matched(_field, match_fields):
+                        continue
                     if match_fields and match_pattern:
-                        # 规则同时指定匹配字段名和正则  两者都匹配上 -> 命中
-                        if _field not in match_fields:
-                            continue
                         try:
                             if not _text or not re.search(match_pattern, _text):
                                 continue
                         except re.error:
                             continue
-                    elif match_fields and not match_pattern:
-                        # 字段匹配上 -> 命中
-                        if _field not in match_fields:
-                            continue
                     elif not match_fields and match_pattern:
-                        # 正则匹配上 -> 命中
                         try:
                             if not re.search(match_pattern, _text):
                                 continue
                         except re.error:
                             continue
-                    else:
+                    elif not match_fields:
                         continue
 
                     # 命中
