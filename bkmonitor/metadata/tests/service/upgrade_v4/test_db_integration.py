@@ -466,9 +466,9 @@ def test_plugin_verify_only_checks_vm_target(records, mocker, from_report):
     )
     # 查询引擎属于外部 I/O；output_status / AccessVMRecord 查询使用真实实现。
     query = mocker.patch.object(
-        api.bkdata,
-        "query_v4_data",
-        return_value={"list": [{"status": "success", "data": {"result": [{"values": [[1, "1"]]}]}}]},
+        api.unify_query,
+        "query_data",
+        return_value={"series": [{"columns": ["_time", "_value"], "values": [[1, 1]]}], "is_partial": False},
     )
     item = inventory([source.pk])["items"][0]
     if from_report:
@@ -527,3 +527,33 @@ def test_finalize_default_succeeds_with_ready_components(records):
     source.refresh_from_db()
     assert source.created_from == "bkdata"
     models.DataSource.delete_consul_config.assert_called_once_with()
+
+
+@pytest.mark.parametrize("biz_kind", ["business", "public", "space"])
+@pytest.mark.parametrize("partial", [False, True])
+def test_event_output_uses_scoped_unify_query(records, mocker, biz_kind, partial):
+    _, table = records[0](etl="bk_standard_v2_event", storage=models.ClusterInfo.TYPE_ES, table_id="synthetic_event")
+    table.data_label = "synthetic_events"
+    expected_space = "bkcc__2"
+    if biz_kind == "public":
+        table.bk_biz_id = 0
+    elif biz_kind == "space":
+        space = models.Space.objects.create(space_type_id="bkci", space_id="synthetic", space_name="Synthetic")
+        table.bk_biz_id = -space.pk
+        expected_space = "bkci__synthetic"
+    table.save(update_fields=["data_label", "bk_biz_id"])
+    raw = mocker.patch.object(
+        api.unify_query,
+        "query_raw",
+        return_value={
+            "list": [{"synthetic": True}],
+            "total": 1,
+            "status": {"is_partial": partial},
+        },
+    )
+    direct = mocker.patch.object(models.ESStorage, "get_client")
+    result = verification.output_status(table.table_id, start=1, end=2, before_migration=True)
+    assert result["state"] == ("error" if partial else "has_data")
+    assert raw.call_args.kwargs["space_uid"] == expected_space
+    assert raw.call_args.kwargs["query_list"][0]["table_id"] == "synthetic_events"
+    direct.assert_not_called()

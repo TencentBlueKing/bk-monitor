@@ -6,7 +6,7 @@
 
 前三步按顺序单独执行：`check`（基础配置及 BKBase 查询）→ `prepare-storage`（Kafka/ES 注册及默认 VM 检查）→ `inventory`（迁移前盘点）。存储准备默认有限等待就绪，支持 `--skip-status` 与独立 `storage-status`；不自动进入建链。
 
-第四步按场景使用 `migrate --scenes ... --from-inventory ... --output ...`，全量须显式 `--all`，独立 `verify` 检查组件、Kafka 与目标输出。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
+第四步按场景使用 `migrate --scenes ... --from-inventory ... --output ...`，全量须显式 `--all`，独立 `verify` 检查组件、Kafka，并通过 unify-query 验证目标输出及查询路由。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
 
 ## 调用约定
 

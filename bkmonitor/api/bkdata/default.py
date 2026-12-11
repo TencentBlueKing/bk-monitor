@@ -261,12 +261,6 @@ class QueryDataResource(UseSaaSAuthInfoMixin, BkDataQueryAPIGWResource):
         return validated_request_data
 
 
-class QueryV4DataResource(QueryDataResource):
-    """BKBase V4 查询入口，不依赖网关保留 V3 路径别名。"""
-
-    action = "/v4/query_sync/"
-
-
 class QueryProfileDataResource(QueryDataResource):
     """
     Profile专用查询入口，可以独立切换查询地址

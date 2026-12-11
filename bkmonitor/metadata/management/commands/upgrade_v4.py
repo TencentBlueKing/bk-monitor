@@ -456,16 +456,19 @@ class Command(BaseCommand):
     def check_prerequisites(self, options):
         config = upgrade.check_settings()
         connection = upgrade.check_bkbase_api()
+        query = upgrade.check_unify_query_api()
         runtime = upgrade.check_runtime()
         result = {
             "config": config,
             "bkbase_api": connection,
+            "unify_query_api": query,
             "runtime": runtime,
             "success": bool(
                 config["single_tenant"]
                 and config["v4_enabled"]
                 and config.get("data_bk_biz_id")
                 and connection["success"]
+                and query["success"]
                 and runtime["success"]
             ),
         }

@@ -1,6 +1,5 @@
 """独立验收：只保存状态与计数，不保存 Kafka 消息或业务样本。"""
 
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -9,6 +8,7 @@ from django.conf import settings
 from django.db import close_old_connections
 
 from core.drf_resource import api
+from bkm_space.utils import bk_biz_id_to_space_uid
 from metadata import models
 from metadata.service.upgrade_v4.common import check_data_link
 from metadata.service.upgrade_v4.kafka_probe import tail_partitions
@@ -74,34 +74,45 @@ def kafka_status(data_id, *, bk_tenant_id="system"):
         return {"state": "error", "has_data": None, "error": str(error)}
 
 
+def query_space(table):
+    # 公共系统表在默认业务空间验收；非业务空间必须保留其负数业务标识。
+    if table.bk_biz_id < 0:
+        space = models.Space.objects.get(bk_tenant_id=table.bk_tenant_id, id=-table.bk_biz_id)
+        return f"{space.space_type_id}__{space.space_id}"
+    space_uid = bk_biz_id_to_space_uid(table.bk_biz_id or settings.DEFAULT_BKDATA_BIZ_ID)
+    if not space_uid:
+        raise ValueError("结果表没有可用查询空间")
+    return space_uid
+
+
+def require_complete_query(response):
+    if response.get("is_partial") or (response.get("status") or {}).get("is_partial"):
+        raise ValueError("unify-query 返回部分结果，不能作为数据验收成功或无数据")
+
+
 def es_status(table, start, end):
-    storage = models.ESStorage.objects.get(bk_tenant_id=table.bk_tenant_id, table_id=table.table_id)
-    option = models.ResultTableOption.objects.filter(
-        bk_tenant_id=table.bk_tenant_id, table_id=table.table_id, name="time_field"
-    ).first()
-    field = option.get_value() if option else {"name": "time", "unit": "millisecond"}
-    scale = {"second": 1, "millisecond": 1000, "microsecond": 1000000, "nanosecond": 1000000000}[field["unit"]]
-    response = storage.get_client().search(
-        index=f"{storage.index_name}_*_read",
-        ignore_unavailable=True,
-        allow_no_indices=True,
-        body={
-            "size": 1,
-            "track_total_hits": True,
-            "_source": [field["name"]],
-            "sort": [{field["name"]: {"order": "desc", "unmapped_type": "long"}}],
-            "query": {"range": {field["name"]: {"gte": int(start * scale), "lte": int(end * scale)}}},
-        },
+    # 无点事件 RT 按页面使用 data_label 查询；Trace 等带 measurement 的表使用 RT。
+    query_table = table.table_id if "." in table.table_id else (table.data_label or table.table_id)
+    space_uid = query_space(table)
+    response = api.unify_query.query_raw(
+        query_list=[{"data_source": "bkmonitor", "table_id": query_table, "field_name": "*", "reference_name": "a"}],
+        metric_merge="a",
+        start_time=str(int(start)),
+        end_time=str(int(end)),
+        step="30s",
+        space_uid=space_uid,
+        limit=1,
     )
-    if response.get("timed_out") or response.get("_shards", {}).get("failed"):
-        raise ValueError("ES 查询超时或分片失败，不能当作无数据")
-    total = response["hits"]["total"]
-    count = total["value"] if isinstance(total, dict) else total
+    require_complete_query(response)
+    count = response["total"]
+    has_data = bool(response["list"])
     return {
-        "state": "has_data" if count else "no_data",
-        "has_data": bool(count),
+        "state": "has_data" if has_data else "no_data",
+        "has_data": has_data,
         "count": count,
         "storage": "elasticsearch",
+        "via": "unify-query",
+        "space_uid": space_uid,
     }
 
 
@@ -109,36 +120,41 @@ def vm_status(table, record, start, end):
     cluster = models.ClusterInfo.objects.get(
         bk_tenant_id=table.bk_tenant_id, cluster_id=record.vm_cluster_id or record.storage_cluster_id
     )
-    # 与 unify-query 使用同一 BKBase 查询协议；原生查询必须显式带 RT 标签过滤。
-    query = {
-        "api_type": "query_range",
-        "influx_compatible": False,
-        "use_native_or": False,
-        "cluster_name": cluster.cluster_name,
-        "result_table_list": [record.vm_result_table_id],
-        "api_params": {
-            "query": "count(count_over_time({result_table_id=" + json.dumps(record.vm_result_table_id) + "}[60s]))",
-            "start": int(start),
-            "end": int(end),
-            "step": 30,
-            "nocache": 1,
-        },
-    }
-    response = api.bkdata.query_v4_data(sql=json.dumps(query), prefer_storage="vm")
-    if response.get("result_table_error_map"):
-        raise ValueError("VM 查询部分失败，不能当作无数据")
-    series = []
-    for row in response["list"]:
-        if row.get("status") != "success" or row.get("isPartial"):
-            raise ValueError("VM 查询返回失败或部分结果")
-        series.extend(row["data"]["result"])
-    has_data = any(float(value[1]) > 0 for item in series for value in item.get("values", []))
+    space_uid = query_space(table)
+    response = api.unify_query.query_data(
+        query_list=[
+            {
+                "data_source": "bkmonitor",
+                "table_id": table.table_id,
+                "field_name": ".*",
+                "is_regexp": True,
+                "reference_name": "a",
+                "slimit": 1,
+            }
+        ],
+        metric_merge="a",
+        start_time=str(int(start)),
+        end_time=str(int(end)),
+        step="30s",
+        space_uid=space_uid,
+        down_sample_range="",
+        not_time_align=True,
+    )
+    require_complete_query(response)
+    series = response["series"]
+    has_data = False
+    for item in series:
+        value_index = item["columns"].index("_value")
+        # 0 也是有效样本；null 补点不算实际输出。
+        has_data |= any(row[value_index] is not None for row in item["values"])
     return {
         "state": "has_data" if has_data else "no_data",
         "has_data": has_data,
         "series_count": len(series),
         "storage": "victoria_metrics",
         "cluster_name": cluster.cluster_name,
+        "via": "unify-query",
+        "space_uid": space_uid,
     }
 
 

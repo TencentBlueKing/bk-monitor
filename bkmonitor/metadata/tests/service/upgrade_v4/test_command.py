@@ -325,6 +325,7 @@ def test_check_api_failure_returns_nonzero_and_no_register(mocker):
 
 @pytest.fixture(autouse=True)
 def runtime_is_deployed(mocker):
+    mocker.patch.object(upgrade, "check_unify_query_api", return_value={"success": True})
     mocker.patch.object(upgrade, "check_runtime", return_value={"success": True, "results": []})
 
 

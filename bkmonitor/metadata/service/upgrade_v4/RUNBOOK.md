@@ -49,7 +49,7 @@ mkdir -p ./upgrade-reports
 python manage.py upgrade_v4 check --output ./upgrade-reports/01-check.json
 ```
 
-检查升级依赖方法签名（需完整部署 DataSource、task 及 api/bkdata/default.py 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace，并探测 `/v4/query_sync/` 查询接口。空 RT 探测返回受控“无结果表”响应时仅表示 QueryEngine 已接通，`sample_query_verified=false`；404、鉴权及服务异常均失败，真实 VM/ES 样本仍由第四步 verify 验收。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
+检查升级依赖方法签名（需完整部署 DataSource 与 task 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace；另通过 unify-query 常量查询检查统一查询服务可达性。常量查询不验证存储样本，报告保留 `sample_query_verified=false`，真实存储路由与样本由第四步 verify 验收。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
 
 保留高级用法 `check --all` 或 `--storage-cluster-ids` / `--data-ids`，额外读取已有注册和来源；注册存在性不代替第二步就绪判定。
 
@@ -318,7 +318,7 @@ python manage.py upgrade_v4 finalize --data-ids 123 124 --skip-status-check \
 
 收尾逐 DataID 执行。一项失败会继续下一项；已经变成 BKDATA 但 Consul 清理失败时，重跑仍会执行清理，不会跳过。此步骤不刷新路由、不停止整个 Transfer 服务，也不删除 InfluxDB 历史数据。
 
-收尾后还需再次验收新输入和输出，不能只看收尾前报告。记录 finalize 完成时间，待查询窗口完全落在收尾之后再执行 verify，例如持续上报场景使用 `--window 120`，至少经过两分钟再查；低频事件应按实际周期延长。VM 计数查询有一分钟回看，因此用于证明完全收尾后的指标写入时，再留出一分钟边界。若重跑 migrate 验证重入，继续使用新的迁移报告验收，同时回查归属仍为 BKData、Transfer 配置未恢复。
+收尾后还需再次验收新输入和输出，不能只看收尾前报告。记录 finalize 完成时间，待查询窗口完全落在收尾之后再执行 verify，例如持续上报场景使用 `--window 120`，至少经过两分钟再查；低频事件应按实际周期延长。统一查询可能存在采样回看；用于证明完全收尾后的指标写入时，查询窗口外再留出一分钟边界。若重跑 migrate 验证重入，继续使用新的迁移报告验收，同时回查归属仍为 BKData、Transfer 配置未恢复。
 
 ## 10. 拨测分别切换与部署
 
@@ -383,3 +383,11 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 插件 verify --from-migration 仅检查迁移报告目标表；未提供迁移报告时只检查已接 VM 的插件表，保留的旧分表不计入新链路验收。APM Trace 使用原 ES，不依赖默认 VM；共享 Trace 来源同样适用，升级保留已有链路 JSON 配置字段。
 
 集成用例位于 `metadata/tests/service/upgrade_v4/test_db_integration.py`：直接创建 Django 模型记录，真实执行注册、组件组装、元数据回填和重试；只隔离 BKBase/Consul 等外部 I/O，不替换 ORM、迁移函数或 DataLink 组装方法。覆盖单租户写保护、收尾范围与默认状态检查、显式全量范围、旧组件独立停用、插件准备中断/重复执行、空间保留、APM ES/共享配置、拨测切换前置链路、真实目标表验收、空对象/时间窗边界和 Topic 缺失。
+
+### 统一查询入口与临时环境配置
+
+指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 只用于组件/集群注册与状态查询。指标按目标逻辑 RT 查询，事件按页面使用的 data_label（无点 RT）或 RT 查询，始终绑定所属业务/非业务空间；公共表使用默认业务空间。0 值算有效指标点，null 补点不算；统一查询报错或返回部分结果按 query_error 处理。
+
+样本验收前先让查询路由生效：migrate 默认不刷新时，可先用 verify --skip-output 检查组件和 Kafka，再运行 routes --from-report <迁移报告> --mode rt_and_data_label。新增插件 default 表或空间关联还需统一刷新相关 space，可在整批完成后执行一次 --mode all。未刷新路由时的查询失败不能据此断言存储没有写入。
+
+BKBase V4 的 query_sync 地址由运行中的 unify-query 配置决定。例如网关只发布 V4 路径时，将 ConfigMap 中 runcfg 的 bk_data.uri_path 从 api/bk-base/prod/v3/queryengine 改为 api/bk-base/prod/v4，再滚动重启对应 unify-query Deployment；服务会追加 query_sync/。只改该字段，记录原值用于回退。临时 ConfigMap 修改不等于更新 Helm 发布配置，后续发布应同步保留；包含凭据的完整配置不得进入仓库。

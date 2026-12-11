@@ -170,22 +170,25 @@ def test_empty_kafka_before_and_after_allows_empty_vm_with_unavailable_influx():
     assert verification.assess(result, baseline)["success"]
 
 
-def test_vm_query_is_scoped_and_unwraps_queryengine_envelope(mocker):
-    table = SimpleNamespace(bk_tenant_id="system")
-    record = SimpleNamespace(vm_cluster_id=7, vm_result_table_id="1_synthetic_rt")
+@pytest.mark.parametrize("value,has_data", [(0, True), (2, True), (None, False)])
+def test_vm_query_uses_unify_query_and_retains_zero_samples(mocker, value, has_data):
+    table = SimpleNamespace(bk_tenant_id="system", bk_biz_id=2, table_id="synthetic.table")
+    record = SimpleNamespace(vm_cluster_id=7)
     mocker.patch.object(verification.models.ClusterInfo.objects, "get", return_value=SimpleNamespace(cluster_name="vm"))
     query = mocker.patch.object(
-        verification.api.bkdata,
-        "query_v4_data",
-        create=True,
+        verification.api.unify_query,
+        "query_data",
         return_value={
-            "list": [{"status": "success", "isPartial": False, "data": {"result": [{"values": [[100, "2"]]}]}}]
+            "series": [{"columns": ["_time", "_value"], "values": [[100, value]]}],
+            "is_partial": False,
         },
     )
-    assert verification.vm_status(table, record, 0, 100)["has_data"]
-    payload = json.loads(query.call_args.kwargs["sql"])
-    assert 'result_table_id="1_synthetic_rt"' in payload["api_params"]["query"]
-    assert payload["result_table_list"] == ["1_synthetic_rt"]
+    direct = mocker.patch.object(verification.api.bkdata, "query_data")
+    assert verification.vm_status(table, record, 0, 100)["has_data"] is has_data
+    assert query.call_args.kwargs["space_uid"] == "bkcc__2"
+    assert query.call_args.kwargs["query_list"][0]["table_id"] == table.table_id
+    assert query.call_args.kwargs["query_list"][0]["is_regexp"] is True
+    direct.assert_not_called()
 
 
 def test_custom_metric_filter_does_not_include_apm_or_container_metrics():

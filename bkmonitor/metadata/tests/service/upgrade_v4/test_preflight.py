@@ -23,7 +23,6 @@ def cluster(cluster_id, kind, stream=1):
 
 
 def test_api_failure_is_reported_and_other_queries_continue(mocker):
-    mocker.patch.object(prerequisites.api.bkdata, "query_v4_data", return_value={})
     remote = mocker.patch.object(
         prerequisites.api.bkdata, "list_data_link", side_effect=[RuntimeError("denied"), [], [], []]
     )
@@ -181,21 +180,21 @@ def test_log_source_uses_explicit_source_or_table_naming():
     assert not inventory_module.is_log_source("synthetic", ["synthetic.table"])
 
 
-@pytest.mark.parametrize("code,success", [("1532401", True), ("1640401", False), ("403", False)])
-def test_query_api_probe_distinguishes_missing_table_from_route_or_auth_error(mocker, code, success):
-    from core.errors.api import BKAPIError
-
+@pytest.mark.parametrize("partial", [True, False])
+def test_query_preflight_uses_unify_query(mocker, settings, partial):
+    settings.DEFAULT_BKDATA_BIZ_ID = 2
     remote = mocker.patch.object(
-        prerequisites.api.bkdata, "query_v4_data", side_effect=BKAPIError(result={"code": code, "message": "synthetic"})
+        prerequisites.api.unify_query, "query_data_by_promql", return_value={"series": [], "is_partial": partial}
     )
-    result = prerequisites.check_query_api()
-    assert result["success"] is success
+    direct = mocker.patch.object(prerequisites.api.bkdata, "query_data")
+    result = prerequisites.check_unify_query_api()
+    assert result["success"] is (not partial)
     assert result["sample_query_verified"] is False
-    remote.assert_called_once()
+    assert remote.call_args.kwargs["promql"] == "vector(1)"
+    assert remote.call_args.kwargs["bk_biz_ids"] == ["2"]
+    direct.assert_not_called()
 
 
-def test_v4_query_resource_uses_published_v4_path():
-    from api.bkdata.default import QueryDataResource, QueryV4DataResource
-
-    assert QueryV4DataResource.action == "/v4/query_sync/"
-    assert QueryDataResource.action == "/v3/queryengine/query_sync/"
+def test_query_preflight_failure_is_reported(mocker):
+    mocker.patch.object(prerequisites.api.unify_query, "query_data_by_promql", side_effect=RuntimeError("unavailable"))
+    assert prerequisites.check_unify_query_api()["success"] is False
