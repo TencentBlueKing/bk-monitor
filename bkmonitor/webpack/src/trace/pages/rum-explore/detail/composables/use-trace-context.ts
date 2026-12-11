@@ -45,11 +45,11 @@ import {
   childrenFoldKey,
   collectAllFoldKeys,
   collectCurrentFoldKeys,
+  dedupeTreeNodes,
   isTimelineError,
   sameFoldKey,
 } from '../utils/timeline-transform';
 
-import type { IRumTimelineBuildCtx, IRumTimelineFoldCtx } from '../utils/timeline-transform';
 import type {
   IRumTimelineCardVM,
   IRumTimelineNode,
@@ -59,6 +59,7 @@ import type {
   RumTimelineFilterCategoryType,
   RumTimelineSortType,
 } from '../typings';
+import type { IRumTimelineBuildCtx, IRumTimelineFoldCtx } from '../utils/timeline-transform';
 
 /** 慢节点阈值：耗时超过 500ms（elapsed_time 以微秒存储） */
 const SLOW_NODE_THRESHOLD_US = 500 * 1000;
@@ -206,6 +207,9 @@ export function useTraceContext({
 
   const recordMap = computed(() => buildRecordMap(timeline.value?.records));
 
+  /** 去重后的节点树：同一 span_id 只保留首个命中的父节点，避免事件列表出现重复行与重复「当前」标识 */
+  const tree = computed(() => dedupeTreeNodes(timeline.value?.tree ?? []));
+
   /** 节点自身或其子树中是否包含目标 Span */
   function containsSpan(node: IRumTimelineNode, spanId: string): boolean {
     if (node.span_id === spanId) return true;
@@ -248,7 +252,7 @@ export function useTraceContext({
 
   /** 筛选生效后可见的 View：未命中的 View 整张卡片丢弃，View 头部仍按全量统计 */
   const visibleViews = computed(() => {
-    const nodes = timeline.value?.tree ?? [];
+    const nodes = tree.value;
     if (!hasFilter.value) return nodes.map(node => ({ node, children: node.children ?? [] }));
     return nodes.reduce<{ children: IRumTimelineNode[]; node: IRumTimelineNode }[]>((result, node) => {
       const children = filterNodes(node.children);
@@ -342,7 +346,7 @@ export function useTraceContext({
   /** 当前 Span 所在折叠组的展开键：定位当前时用于就地铺开所在组 */
   const currentFoldKeys = computed(() => {
     if (!currentSpan.value) return [];
-    const target = timeline.value?.tree.find(node => containsSpan(node, currentSpan.value));
+    const target = tree.value.find(node => containsSpan(node, currentSpan.value));
     if (!target) return [];
     return collectCurrentFoldKeys([target], foldCtx.value);
   });
