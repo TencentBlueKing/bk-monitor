@@ -16,7 +16,6 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.http import HttpRequest
 from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as JsonSchemaValidationError
-from opentelemetry import trace
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from bkmonitor.utils.local import local
@@ -973,6 +972,7 @@ def build_inline_observability_tools(
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
+    from opentelemetry import trace
 
     from ai_agent.services.hermes_executor import _tool_timeout_seconds, run_sync_with_timeout
     from ai_agent.services.tool_presentation import bound_tool_result_for_model

@@ -8,8 +8,6 @@ from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from opentelemetry import trace
-from requests.exceptions import HTTPError, Timeout
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.generative_ui import normalize_bk_biz_id
@@ -1025,6 +1023,8 @@ def _analysis_upstream_error(http_status: int | None = None) -> dict:
 
 
 def _standalone_analysis_failure(error: Exception) -> dict:
+    from requests.exceptions import HTTPError, Timeout
+
     # APIResource wraps requests exceptions in BKAPIError. Its business code is not an HTTP status.
     current: BaseException | None = error
     while current is not None:
@@ -1065,6 +1065,8 @@ def _fetch_standalone_alert_analysis(
     *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
 ) -> dict:
     """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
+    from opentelemetry import trace
+
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
     params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
     if username:
