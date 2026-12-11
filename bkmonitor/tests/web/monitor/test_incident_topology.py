@@ -130,6 +130,47 @@ class TestIncidentTopologyAggregateVersion(SimpleTestCase):
 
 
 class TestTopologyGroupRoot(SimpleTestCase):
+    def test_module_display_uses_only_the_historical_node(self):
+        cases = [
+            ("BkModule", "unknown", {"bk_module_id": "42"}, {}, "42"),
+            ("BkModule", "", {}, '{"bk_module_id": 0}', "0"),
+            ("BkModule", "BkModule:2:None:payments", {"bk_module_id": 42}, {}, "BkModule:2:None:payments"),
+            ("BkModule", "BkModule:unknown", {"bk_module_id": 42}, {}, "42"),
+            ("BkModule", "old-name", {"bk_module_id": "42"}, {}, "old-name"),
+            ("BkModule", "unknown", {"module_name": "alias", "bk_module_id": 42}, {}, "alias"),
+            ("BkModule", "unknown", {"module_name": "alias"}, {"bk_module_name": "canonical"}, "canonical"),
+            ("BkModule", "unknown", {"bk_module_id": True}, {}, "unknown"),
+            ("BkModule", "", {"bk_module_id": "not-an-id"}, {}, ""),
+            ("BkNodeHost", "unknown", {"bk_module_id": "42"}, {}, "unknown"),
+        ]
+        for kind, old, tags, dimensions, expected in cases:
+            with self.subTest(kind=kind, old=old, tags=tags, dimensions=dimensions):
+                node = build_bcs_pod("target", "demo", None)
+                node.update(entity_type=kind, entity_name=old, tags=tags, dimensions=dimensions, is_root=True)
+                content = build_snapshot_content([node])
+                original = copy.deepcopy(content)
+                snapshot = IncidentSnapshot(content)
+                with patch(
+                    "monitor_web.incident.resources.resource.cc.get_app_by_id", return_value=SimpleNamespace(name="biz")
+                ):
+                    result = IncidentTopologyResource().generate_topology_data_from_snapshot(
+                        SimpleNamespace(feedback=SimpleNamespace(incident_root=None)), snapshot
+                    )
+                self.assertEqual(result["nodes"][0]["entity"]["entity_name"], expected)
+                self.assertEqual(result["nodes"][0]["id"], "target")
+                self.assertEqual(content, original)
+
+    def test_module_alias_preserves_edge_identity_and_names(self):
+        content = self.make_content(entity_type="BkModule")
+        module = content["incident_propagation_graph"]["entities"][1]
+        module.update(entity_name="unknown", properties={"module_name": "payments"}, bk_module_id="42")
+        result = self.render(content)
+        node = next(n for n in result["nodes"] if n["id"] == "parent")
+        self.assertEqual(node["entity"]["entity_name"], "payments")
+        self.assertEqual(
+            [(edge["target"], edge["target_name"]) for edge in result["edges"]], [("parent", "payments")] * 2
+        )
+
     def make_content(self, entity_type="BcsWorkload", is_root=True, on_alert=False):
         parent = build_bcs_pod("parent", "workload", None)
         parent.update(entity_type=entity_type, is_root=is_root, is_on_alert=on_alert, is_anomaly=is_root)
