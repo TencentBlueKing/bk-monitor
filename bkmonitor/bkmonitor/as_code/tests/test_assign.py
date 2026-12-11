@@ -159,3 +159,78 @@ def test_assign_unparse():
 
     last_rule = config["rules"][-1]
     assert "notice_enabled" not in last_rule
+
+
+def test_batch_save_assign_rules_transaction_rollback_preserves_group_and_rules(setup, monkeypatch):
+    """真实 DB 事务语义下，失效或并发消失的子规则 ID 必须回滚整组与子规则写入并保持原状。"""
+    from rest_framework.exceptions import ValidationError
+
+    group = AlertAssignGroup.objects.create(bk_biz_id=2, name="orig-group", priority=10, hash="h1", snippet="s1")
+    rule = AlertAssignRule.objects.create(
+        bk_biz_id=2,
+        assign_group_id=group.id,
+        user_groups=[1],
+        conditions=[],
+        actions=[{"action_type": "notice", "is_enabled": True}],
+        is_enabled=True,
+    )
+
+    # 1. 显式携带失效子规则 ID，事务回滚，整组与子规则均保持原状
+    with pytest.raises(ValidationError):
+        BatchSaveAssignRulesSlz.save(
+            {
+                "bk_biz_id": 2,
+                "assign_group_id": group.id,
+                "name": "tampered-group",
+                "priority": 1,
+                "rules": [
+                    {
+                        "id": rule.id + 9999,
+                        "user_groups": [2],
+                        "conditions": [],
+                        "actions": [{"action_type": "notice", "is_enabled": True}],
+                        "is_enabled": False,
+                    }
+                ],
+            }
+        )
+    group.refresh_from_db()
+    rule.refresh_from_db()
+    assert (group.name, group.priority, group.hash, group.snippet) == ("orig-group", 10, "h1", "s1")
+    assert (rule.is_enabled, rule.user_groups) == (True, [1])
+    assert list(AlertAssignRule.objects.filter(assign_group_id=group.id).values_list("id", flat=True)) == [rule.id]
+
+    # 2. 模拟 group.save() 后、更新子规则时并发消失（update 返回 0），真实 transaction.atomic 回滚整组修改
+    from django.db.models.query import QuerySet
+
+    original_update = QuerySet.update
+
+    def zero_update_for_assign_rule(self, **kwargs):
+        if self.model is AlertAssignRule:
+            return 0
+        return original_update(self, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "update", zero_update_for_assign_rule)
+    with pytest.raises(ValidationError):
+        BatchSaveAssignRulesSlz.save(
+            {
+                "bk_biz_id": 2,
+                "assign_group_id": group.id,
+                "name": "tampered-group",
+                "priority": 1,
+                "rules": [
+                    {
+                        "id": rule.id,
+                        "user_groups": [2],
+                        "conditions": [],
+                        "actions": [{"action_type": "notice", "is_enabled": True}],
+                        "is_enabled": False,
+                    }
+                ],
+            }
+        )
+    group.refresh_from_db()
+    rule.refresh_from_db()
+    assert (group.name, group.priority, group.hash, group.snippet) == ("orig-group", 10, "h1", "s1")
+    assert (rule.is_enabled, rule.user_groups) == (True, [1])
+    assert list(AlertAssignRule.objects.filter(assign_group_id=group.id).values_list("id", flat=True)) == [rule.id]

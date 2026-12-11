@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import copy
 import json
 import logging
 from collections import defaultdict
@@ -357,12 +358,13 @@ def _validate_grafana_dashboards_shape(
     """纯本地校验 Grafana datasources.yaml 与各仪表盘 JSON 顶层及 __inputs 形状，不触发外部调用。"""
     errors: dict[str, str] = {}
     dashboard_map = dict(dashboards)
-    datasource_mapping = dashboard_map.pop("datasources.yaml", {})
-    if datasource_mapping is None:
+    if "datasources.yaml" in dashboard_map:
+        datasource_mapping = dashboard_map.pop("datasources.yaml")
+        if not isinstance(datasource_mapping, dict):
+            errors["grafana/datasources.yaml"] = "datasources.yaml must be an object"
+            return {}, {}, errors
+    else:
         datasource_mapping = {}
-    if not isinstance(datasource_mapping, dict):
-        errors["grafana/datasources.yaml"] = "datasources.yaml must be an object"
-        return {}, {}, errors
     for name, uid in datasource_mapping.items():
         if not isinstance(name, str) or not isinstance(uid, str):
             errors["grafana/datasources.yaml"] = "datasources.yaml must map datasource names to string uids"
@@ -373,12 +375,13 @@ def _validate_grafana_dashboards_shape(
         if not isinstance(dashboard, dict):
             errors[full_path] = "dashboard config must be an object"
             continue
-        raw_inputs = dashboard.get("__inputs", [])
-        if raw_inputs is None:
+        if "__inputs" in dashboard:
+            raw_inputs = dashboard["__inputs"]
+            if not isinstance(raw_inputs, list):
+                errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs must be a list"
+                continue
+        else:
             raw_inputs = []
-        if not isinstance(raw_inputs, list):
-            errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs must be a list"
-            continue
         for input_field in raw_inputs:
             if not isinstance(input_field, dict):
                 errors[full_path] = f"dashboard({dashboard.get('title', orig_path)}) __inputs item must be an object"
@@ -743,8 +746,127 @@ def save_notice_and_action_records(records, app: str) -> None:
         )
 
 
+def _prevalidate_notices_with_pending_duties(
+    bk_biz_id: int,
+    app: str,
+    configs: dict[str, dict],
+    snippets: dict[str, dict],
+    preview_duty_rules: dict[str, int],
+    overwrite: bool = False,
+) -> dict[str, str]:
+    """当同批次存在待写入轮值规则时，在写库前对通知组做只读 schema/引用/序列化预检。"""
+    if not configs:
+        return {}
+    user_groups = UserGroup.objects.filter(bk_biz_id=bk_biz_id).only("id", "path", "hash", "name", "app")
+    path_user_groups = {user_group.path: user_group for user_group in user_groups.filter(app=app)}
+    name_user_groups = {user_group.name.lower(): user_group for user_group in user_groups} if overwrite else {}
+    parser = NoticeGroupConfigParser(bk_biz_id=bk_biz_id, duty_rules=preview_duty_rules, overwrite=overwrite)
+    errors: dict[str, str] = {}
+
+    for path, raw_config in configs.items():
+        config = copy.deepcopy(raw_config)
+        snippet = snippets.get(config.pop("snippet", ""), "")
+        if snippet:
+            config = nested_update(config, snippet)
+        hash_str = xxhash.xxh3_128_hexdigest(json.dumps(config))
+
+        old_user_group = path_user_groups.pop(path, None)
+        if old_user_group and hash_str == old_user_group.hash:
+            continue
+
+        try:
+            config = parser.check(config)
+        except SchemaError as exc:
+            errors[path] = f"schema error: {exc}"
+            continue
+
+        try:
+            config = parser.parse(config)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.exception(exc)
+            errors[path] = f"parse error: {exc}"
+            continue
+
+        if overwrite and config["name"].lower() in name_user_groups:
+            old_user_group = name_user_groups[config["name"].lower()]
+
+        instance = None
+        if old_user_group:
+            config["id"] = old_user_group.id
+            instance = old_user_group
+
+        # 仅将待写入轮值的负占位 ID 从 DB 存在性校验中剔除，其余字段及已有轮值 ID 照常通过 serializer 校验。
+        duty_ids = list(config.get("duty_rules", []))
+        if any(duty_id < 0 for duty_id in duty_ids):
+            real_duty_ids = [duty_id for duty_id in duty_ids if duty_id > 0]
+            config["duty_rules"] = real_duty_ids
+            if not real_duty_ids:
+                config["need_duty"] = False
+
+        slz = UserGroupDetailSlz(data=config, instance=instance)
+        try:
+            slz.is_valid(raise_exception=True)
+        except ValidationError as exc:
+            errors[path] = f"validate error: {exc}"
+
+    return errors
+
+
+def _build_preview_upstream_mappings(
+    *,
+    notice_group_ids: dict[str, int],
+    action_ids: dict[str, int],
+    itsm_action_ids: dict[str, int],
+    itsm_plugin_id: str | int,
+    notice_configs: dict[str, dict],
+    notice_snippets: dict[str, dict],
+    notice_records: list[dict] | None,
+    action_records: list[dict],
+) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """合并既有 DB 映射与本批次待写入通知组/套餐的占位 ID，供写前预检 rule 与 assign_group 引用。"""
+    preview_notice_ids = dict(notice_group_ids)
+    next_notice_id = max(preview_notice_ids.values(), default=0) + 1
+    if notice_records is not None:
+        for record in notice_records:
+            preview_notice_ids[record["path"]] = next_notice_id
+            validated = getattr(record["obj"], "validated_data", None)
+            if isinstance(validated, dict) and isinstance(validated.get("name"), str) and validated["name"]:
+                preview_notice_ids[validated["name"]] = next_notice_id
+            next_notice_id += 1
+    else:
+        for path, raw_config in notice_configs.items():
+            config = copy.deepcopy(raw_config)
+            snippet = notice_snippets.get(config.pop("snippet", ""), "")
+            if snippet:
+                config = nested_update(config, snippet)
+            preview_notice_ids[path] = next_notice_id
+            if isinstance(config.get("name"), str) and config["name"]:
+                preview_notice_ids[config["name"]] = next_notice_id
+            next_notice_id += 1
+
+    preview_action_ids = dict(action_ids)
+    preview_itsm_action_ids = dict(itsm_action_ids)
+    next_action_id = max(preview_action_ids.values(), default=0) + 1
+    for record in action_records:
+        preview_action_ids[record["path"]] = next_action_id
+        validated = getattr(record["obj"], "validated_data", None)
+        is_itsm = False
+        if isinstance(validated, dict):
+            if isinstance(validated.get("name"), str) and validated["name"]:
+                preview_action_ids[validated["name"]] = next_action_id
+            if itsm_plugin_id and str(validated.get("plugin_id", "")) == str(itsm_plugin_id):
+                is_itsm = True
+                if isinstance(validated.get("name"), str) and validated["name"]:
+                    preview_itsm_action_ids[validated["name"]] = next_action_id
+        if is_itsm:
+            preview_itsm_action_ids[record["path"]] = next_action_id
+        next_action_id += 1
+
+    return preview_notice_ids, preview_action_ids, preview_itsm_action_ids
+
+
 def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwrite: bool = False, incremental=False):
-    # 配置分类
+    # 1. 解析全部配置文件并做基础对象形状校验（无写库、无外部调用）
     rule_configs = {}
     rule_snippets = {}
 
@@ -804,6 +926,7 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         elif path.startswith("recording_rule/"):
             recording_rule_configs[path[len("recording_rule/") :]] = config
 
+    # 2. 只读预检 recording_rule 与 grafana（在任何 DB/Grafana 写入前拦截错误）
     recording_import = None
     if recording_rule_configs:
         try:
@@ -820,17 +943,16 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         if grafana_errors:
             return grafana_errors
 
-    # 配置转换及检查
-    # 轮值规则
+    # 3. 在任何写库之前完成 duty、action、notice、rule、assign_group 全量转换与引用校验
     duty_records = convert_duty_rules(
         bk_biz_id=bk_biz_id, app=app, snippets=duty_snippets, configs=duty_configs, overwrite=overwrite
     )
-    errors: dict[str, str] = get_errors(duty_records)
+    action_records = convert_actions(
+        bk_biz_id=bk_biz_id, app=app, snippets=action_snippets, configs=action_configs, overwrite=overwrite
+    )
+    errors: dict[str, str] = get_errors(chain(duty_records, action_records))
     if errors:
         return errors
-
-    for record in duty_records:
-        record["obj"].save()
 
     duty_rules = {}
     for duty_rule in DutyRule.objects.filter(bk_biz_id=bk_biz_id).only("name", "id", "path", "app"):
@@ -838,28 +960,39 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
             duty_rules[duty_rule.path] = duty_rule.id
         duty_rules[duty_rule.name] = duty_rule.id
 
-    # 通知组
-    notice_records = convert_notices(
-        bk_biz_id=bk_biz_id,
-        app=app,
-        snippets=notice_snippets,
-        configs=notice_configs,
-        duty_rules=duty_rules,
-        overwrite=overwrite,
-    )
+    if duty_records:
+        preview_duty_rules = dict(duty_rules)
+        for idx, record in enumerate(duty_records, start=1):
+            placeholder_id = -idx
+            preview_duty_rules[record["path"]] = placeholder_id
+            validated = getattr(record["obj"], "validated_data", None)
+            if isinstance(validated, dict) and isinstance(validated.get("name"), str) and validated["name"]:
+                preview_duty_rules[validated["name"]] = placeholder_id
+        notice_preview_errors = _prevalidate_notices_with_pending_duties(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            configs=notice_configs,
+            snippets=notice_snippets,
+            preview_duty_rules=preview_duty_rules,
+            overwrite=overwrite,
+        )
+        if notice_preview_errors:
+            return notice_preview_errors
+        notice_records = None
+    else:
+        notice_records = convert_notices(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            snippets=notice_snippets,
+            configs=notice_configs,
+            duty_rules=duty_rules,
+            overwrite=overwrite,
+        )
+        errors = get_errors(notice_records)
+        if errors:
+            return errors
 
-    # 处理套餐
-    action_records = convert_actions(
-        bk_biz_id=bk_biz_id, app=app, snippets=action_snippets, configs=action_configs, overwrite=overwrite
-    )
-
-    errors: dict[str, str] = get_errors(chain(notice_records, action_records))
-    if errors:
-        return errors
-
-    save_notice_and_action_records(chain(notice_records, action_records), app)
-
-    # 策略关联通知组及动作配置
+    # 读取现有通知组与动作映射（保留 .only(...) 字段约束）
     notice_group_ids = {}
     all_user_groups = UserGroup.objects.filter(bk_biz_id__in=[bk_biz_id, 0]).only("id", "path", "name", "app")
     for user_group in all_user_groups:
@@ -887,42 +1020,141 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         if action.plugin_id == itsm_plugin_id:
             itsm_action_ids[action.name] = action.id
 
-    rule_records = convert_rules(
-        bk_biz_id=bk_biz_id,
-        app=app,
-        snippets=rule_snippets,
-        configs=rule_configs,
-        notice_group_ids=notice_group_ids,
-        action_ids=action_ids,
-        overwrite=overwrite,
-    )
-
-    errors: dict[str, str] = get_errors(rule_records)
-    if errors:
-        return errors
-
-    for record in rule_records:
-        record["obj"].convert()
-        record["obj"].save()
-        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
-            app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
+    has_pending_upstream = bool(duty_records or notice_records or action_records)
+    if not has_pending_upstream:
+        rule_records = convert_rules(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            snippets=rule_snippets,
+            configs=rule_configs,
+            notice_group_ids=notice_group_ids,
+            action_ids=action_ids,
+            overwrite=overwrite,
         )
+        assign_group_records = convert_assign_groups(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            configs=assign_configs,
+            snippets=assign_snippets,
+            notice_group_ids=notice_group_ids,
+            action_ids=itsm_action_ids,
+            overwrite=overwrite,
+        )
+        errors = get_errors(chain(rule_records, assign_group_records))
+        if errors:
+            return errors
+    else:
+        preview_notice_ids, preview_action_ids, preview_itsm_action_ids = _build_preview_upstream_mappings(
+            notice_group_ids=notice_group_ids,
+            action_ids=action_ids,
+            itsm_action_ids=itsm_action_ids,
+            itsm_plugin_id=itsm_plugin_id,
+            notice_configs=notice_configs,
+            notice_snippets=notice_snippets,
+            notice_records=notice_records,
+            action_records=action_records,
+        )
+        preview_rule_records = (
+            convert_rules(
+                bk_biz_id=bk_biz_id,
+                app=app,
+                snippets=rule_snippets,
+                configs=copy.deepcopy(rule_configs),
+                notice_group_ids=preview_notice_ids,
+                action_ids=preview_action_ids,
+                overwrite=overwrite,
+            )
+            if rule_configs
+            else []
+        )
+        preview_assign_records = (
+            convert_assign_groups(
+                bk_biz_id=bk_biz_id,
+                app=app,
+                configs=copy.deepcopy(assign_configs),
+                snippets=assign_snippets,
+                notice_group_ids=preview_notice_ids,
+                action_ids=preview_itsm_action_ids,
+                overwrite=overwrite,
+            )
+            if assign_configs
+            else []
+        )
+        errors = get_errors(chain(preview_rule_records, preview_assign_records))
+        if errors:
+            return errors
+        rule_records = None
+        assign_group_records = None
 
-    assign_group_records = convert_assign_groups(
-        bk_biz_id=bk_biz_id,
-        app=app,
-        configs=assign_configs,
-        snippets=assign_snippets,
-        notice_group_ids=notice_group_ids,
-        action_ids=itsm_action_ids,
-        overwrite=overwrite,
-    )
+    # 4. 全部校验通过后进入写入阶段：按依赖顺序落库（duty -> notice/action -> assign_group & rule -> grafana -> recording_rule）
+    for record in duty_records:
+        record["obj"].save()
 
-    errors: dict[str, str] = get_errors(assign_group_records)
-    if errors:
-        return errors
+    if notice_records is None:
+        duty_rules = {}
+        for duty_rule in DutyRule.objects.filter(bk_biz_id=bk_biz_id).only("name", "id", "path", "app"):
+            if duty_rule.path and duty_rule.app == app:
+                duty_rules[duty_rule.path] = duty_rule.id
+            duty_rules[duty_rule.name] = duty_rule.id
+        notice_records = convert_notices(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            snippets=notice_snippets,
+            configs=notice_configs,
+            duty_rules=duty_rules,
+            overwrite=overwrite,
+        )
+        errors = get_errors(notice_records)
+        if errors:
+            return errors
 
-    # 保存
+    save_notice_and_action_records(chain(notice_records, action_records), app)
+
+    if rule_records is None or assign_group_records is None:
+        notice_group_ids = {}
+        all_user_groups = UserGroup.objects.filter(bk_biz_id__in=[bk_biz_id, 0]).only("id", "path", "name", "app")
+        for user_group in all_user_groups:
+            if user_group.path and user_group.app == app:
+                notice_group_ids[user_group.path] = user_group.id
+            notice_group_ids[user_group.name] = user_group.id
+
+        action_ids = {}
+        itsm_action_ids = {}
+        all_actions = ActionConfig.objects.filter(bk_biz_id__in=[bk_biz_id, 0]).only(
+            "id", "path", "name", "plugin_id", "app"
+        )
+        for action in all_actions:
+            if action.path and action.app == app:
+                action_ids[action.path] = action.id
+                if action.plugin_id == itsm_plugin_id:
+                    itsm_action_ids[action.path] = action.id
+            action_ids[action.name] = action.id
+            if action.plugin_id == itsm_plugin_id:
+                itsm_action_ids[action.name] = action.id
+
+        rule_records = convert_rules(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            snippets=rule_snippets,
+            configs=rule_configs,
+            notice_group_ids=notice_group_ids,
+            action_ids=action_ids,
+            overwrite=overwrite,
+        )
+        assign_group_records = convert_assign_groups(
+            bk_biz_id=bk_biz_id,
+            app=app,
+            configs=assign_configs,
+            snippets=assign_snippets,
+            notice_group_ids=notice_group_ids,
+            action_ids=itsm_action_ids,
+            overwrite=overwrite,
+        )
+        errors = get_errors(chain(rule_records, assign_group_records))
+        if errors:
+            return errors
+
+    # 先保存分派组（保存期会二次加锁校验子规则 ID），若失败则避免先改写策略
     saved_assign_group_ids = set()
     assign_save_errors: dict[str, str] = {}
     for record in assign_group_records:
@@ -939,6 +1171,13 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         saved_assign_group_ids.add(data["assign_group_id"])
     if assign_save_errors:
         return assign_save_errors
+
+    for record in rule_records:
+        record["obj"].convert()
+        record["obj"].save()
+        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
+            app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
+        )
 
     if grafana_plan is not None:
         grafana_errors = _apply_grafana_dashboards(grafana_plan)
