@@ -45,7 +45,7 @@ import useWheel from '@/shared/composables/use-wheel';
 import { overlayRegistry, resolvePopperPlacementRect } from '@/shared/global/overlay/index';
 import PopInstanceUtil from '@/shared/global/pop-instance-util';
 import { BK_LOG_STORAGE, type FieldInfoItem } from '@/app/state/store.type.ts';
-import { buildHighlightHtml, pageHighlightState, parseResultMarkedText } from '@/features/retrieval/core/page-highlight';
+import { pageHighlightState } from '@/features/retrieval/core/page-highlight';
 import RetrieveHelper, { RetrieveEvent } from '../../../retrieve-helper';
 import ExpandView from '../../components/result-cell-element/expand-view.vue';
 import OperatorTools from '../../components/result-cell-element/operator-tools.vue';
@@ -59,6 +59,7 @@ import useSelectionSearch from '../../hooks/use-selection-search';
 import useTextAction from '../../hooks/use-text-action';
 import LogCell from './log-cell';
 import LogResultException from './log-result-exception';
+import OriginalLogTimeCell from './original-log-time-cell';
 import {
   COLLECTOR_SOURCE_F,
   LOG_SOURCE_F,
@@ -76,6 +77,7 @@ import ScrollXBar from '../../components/scroll-x-bar/index';
 import useLazyRender from './use-lazy-render';
 import useRowHoverTools, { getHorizontalWheelDelta } from './use-row-hover-tools';
 import useHeaderRender from './use-render-header';
+import { useResultSettingsViewport } from './use-result-settings-viewport';
 
 import './log-rows.scss';
 
@@ -123,6 +125,12 @@ export default defineComponent({
   setup(props, { emit }) {
     const store = useApplicationStore();
     const { $t } = useLocale();
+    const settingsViewport = useResultSettingsViewport(computed(() => ({
+      expandLongFields: store.storage[BK_LOG_STORAGE.IS_LIMIT_EXPAND_VIEW],
+      parseJson: store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT],
+      jsonDepth: store.storage[BK_LOG_STORAGE.TABLE_JSON_FORMAT_DEPTH],
+      formatDate: store.isFormatDate,
+    })));
 
     // —— DOM 引用 ——
     const refRootElement= ref<HTMLElement>();
@@ -639,9 +647,6 @@ export default defineComponent({
 
     /** 原始日志模式的两列：时间 + 原文 JSON */
     const originalColumns = computed<ResultColumn[]>(() => {
-      const formatDate = store.isFormatDate;
-      // 依赖划词高亮 version，确保时间列在关键字变化后同步重绘
-      void pageHighlightState.version;
       return [
         {
           field: ROW_F_ORIGIN_TIME,
@@ -650,36 +655,14 @@ export default defineComponent({
           align: 'top',
           resize: false,
           minWidth: timeFieldType.value === 'date_nanos' ? 250 : 200,
-          renderBodyCell: ({ row }: { row: ResultRow }) => {
-            const timezone = store.indexItem.timezone;
-            const fieldType = timeFieldType.value;
-            const fieldName = timeField.value;
-            const rawValue = row[fieldName];
-            const formatValue = formatDate
-              ? RetrieveHelper.formatTimeZoneValue(rawValue, fieldType, timezone)
-              : rawValue === null || rawValue === undefined || rawValue === ''
-                ? '--'
-                : rawValue;
-            // formatTimeZoneValue 可能返回 <mark>格式化时间</mark>，需先解析再渲染，避免标签被 escape
-            const { plainText, markRanges } = parseResultMarkedText(formatValue);
-            const displayText = plainText || String(formatValue ?? '');
-
-            return h(
-              'span',
-              {
-                class: 'time-field',
-                // 划词添加到本次检索时，通过 data-field-name 定位真实时间字段
-                'data-field-name': fieldName,
-                // Vue3 h() reads DOM properties directly from the props object.
-                // resultRanges 还原检索结果 mark；同时叠加页面划词高亮。
-                innerHTML: buildHighlightHtml({
-                  text: displayText,
-                  resultRanges: markRanges,
-                }),
-              },
-              [],
-            );
-          },
+          renderBodyCell: ({ row }: { row: ResultRow }) => (
+            <OriginalLogTimeCell
+              value={row[timeField.value]}
+              fieldName={timeField.value}
+              fieldType={timeFieldType.value}
+              timezone={store.indexItem.timezone}
+            />
+          ),
         },
         {
           field: ROW_F_ORIGIN_CTX,
@@ -693,6 +676,7 @@ export default defineComponent({
             return (
               <JsonFormatter
                 class='bklog-column-wrapper'
+                useRowSettings={true}
                 fields={visibleFields.value}
                 jsonValue={row}
                 limitRow={null}
@@ -735,6 +719,7 @@ export default defineComponent({
           return (
             <JsonFormatter
               class='bklog-column-wrapper'
+              useRowSettings={true}
               fields={field}
               jsonValue={getRowFieldValue(row, field)}
               lazyPaint={true}
@@ -2240,6 +2225,7 @@ type?: undefined; class?: undefined;
               },
             ]}
             rowIndex={rowIndex}
+            settingsViewport={settingsViewport}
             onRowMousedown={handleRowMousedown}
             onRowMouseup={(e: MouseEvent) => handleRowMouseup(e, renderRow, rowIndex)}
           >
@@ -2443,6 +2429,7 @@ type?: undefined; class?: undefined;
     };
 
     onBeforeUnmount(() => {
+      settingsViewport.dispose();
       renderTaskToken += 1;
       paginationRequestToken += 1;
       overlayRegistry.dispose(selectionOverlayId);

@@ -2,57 +2,65 @@
   <t-drawer
     v-if="localVisible"
     v-model:visible="localVisible"
+    :close-btn="true"
     :footer="false"
     size="min(100vw, 1000px)"
     attach="body"
-    class="bklog-full-row-viewer-sideslider"
+    drawer-class-name="bklog-compat-drawer bklog-full-row-viewer-sideslider"
     placement="right"
     @close="handleAnimationEnd"
   >
     <template #header>
       <div class="full-row-sideslider-header">
-      <span class="full-row-sideslider-title">{{ $t('查看全量日志') }}</span>
-      <div class="full-row-sideslider-search-bar">
-        <input
-          v-model.trim="searchValue"
-          class="search-input"
-          :aria-label="$t('搜索')"
-          :placeholder="$t('搜索')"
-          type="text"
-          @input="handleSearchInput"
-          @keydown.enter.prevent="handleSearchEnter"
-        />
-        <div class="search-suffix">
-          <span class="search-count" role="status" aria-atomic="true">{{ matchText }}</span>
-          <span class="search-nav-divider" aria-hidden="true" />
-          <button
-            class="nav-icon-btn"
-            type="button"
-            :disabled="!hasMatches"
-            :aria-label="$t('上一个')"
-            @click="goPrevMatch"
-          >
-            <span class="bk-icon icon-angle-up" aria-hidden="true" />
-          </button>
-          <button
-            class="nav-icon-btn"
-            type="button"
-            :disabled="!hasMatches"
-            :aria-label="$t('下一个')"
-            @click="goNextMatch"
-          >
-            <span class="bk-icon icon-angle-down" aria-hidden="true" />
-          </button>
+        <span class="full-row-sideslider-title">{{ $t('查看全量日志') }}</span>
+        <div class="full-row-sideslider-search-bar">
+          <input
+            v-model.trim="searchValue"
+            class="search-input"
+            :aria-label="$t('搜索')"
+            :placeholder="$t('搜索')"
+            type="text"
+            @input="handleSearchInput"
+            @keydown.enter.prevent="handleSearchEnter"
+          />
+          <div class="search-suffix">
+            <span class="search-count" role="status" aria-atomic="true">{{ matchText }}</span>
+            <span class="search-nav-divider" aria-hidden="true" />
+            <button
+              class="nav-icon-btn"
+              type="button"
+              :disabled="!hasMatches"
+              :aria-label="$t('上一个')"
+              @click="goPrevMatch"
+            >
+              <span class="bk-icon icon-angle-up" aria-hidden="true" />
+            </button>
+            <button
+              class="nav-icon-btn"
+              type="button"
+              :disabled="!hasMatches"
+              :aria-label="$t('下一个')"
+              @click="goNextMatch"
+            >
+              <span class="bk-icon icon-angle-down" aria-hidden="true" />
+            </button>
+          </div>
         </div>
+        <button
+          class="copy-btn"
+          type="button"
+          @click="handleCopy"
+        >
+          {{ $t('复制') }}
+        </button>
       </div>
+    </template>
+    <template #closeBtn>
       <button
-        class="copy-btn"
+        class="full-row-close-btn"
+        :aria-label="$t('关闭')"
         type="button"
-        @click="handleCopy"
-      >
-        {{ $t('复制') }}
-      </button>
-      </div>
+      />
     </template>
     <div class="full-row-sideslider-body">
       <FullRowViewerContent
@@ -165,12 +173,65 @@
 </script>
 
 <style lang="scss">
-  .bklog-full-row-viewer-sideslider {
-    .t-drawer__body {
+  .bklog-full-row-viewer-sideslider.t-drawer__content-wrapper {
+    display: flex;
+    flex-direction: column;
+    max-width: 100vw;
+    min-width: 0;
+    background: var(--bklog-surface);
+
+    > .t-drawer__header {
+      padding-inline: 46px var(--bklog-space-20);
+    }
+
+    // The Drawer prop is applied to the panel, not the overlay on which the shared leading-close selector relies.
+    > .t-drawer__close-btn {
+      inset: 0 auto auto 0;
+      width: 30px;
+      height: 52px;
+    }
+
+    .full-row-close-btn {
+      display: grid;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      place-items: center;
+      color: var(--bklog-text-inverse);
+      cursor: pointer;
+      background: var(--bklog-brand-primary);
+      border: 0;
+      border-radius: 0;
+
+      &:hover {
+        background: var(--bklog-brand-hover);
+      }
+
+      &:active {
+        background: var(--bklog-brand-active);
+      }
+
+      &:focus-visible {
+        outline: var(--bklog-border-width) solid currentColor;
+        outline-offset: -2px;
+      }
+
+      &::after {
+        width: 7px;
+        height: 7px;
+        border-top: 2px solid currentColor;
+        border-right: 2px solid currentColor;
+        content: '';
+        transform: rotate(45deg);
+      }
+    }
+
+    > .t-drawer__body {
       display: flex;
+      flex: 1;
       flex-direction: column;
-      height: calc(100vh - 60px);
-      padding: 16px 24px 24px;
+      min-height: 0;
+      padding: var(--bklog-space-16) var(--bklog-space-24) var(--bklog-space-24);
       overflow: hidden;
       box-sizing: border-box;
     }
@@ -188,7 +249,7 @@
       gap: 12px;
       align-items: center;
       width: 100%;
-      padding-right: 40px;
+      min-width: 0;
     }
 
     .full-row-sideslider-title {
@@ -200,6 +261,7 @@
     }
 
     .full-row-sideslider-search-bar {
+      box-sizing: border-box;
       display: flex;
       flex: 1;
       align-items: center;
@@ -287,10 +349,20 @@
     }
 
     @media (max-width: 640px) {
+      > .t-drawer__header {
+        height: auto;
+        padding-block: var(--bklog-space-8);
+        padding-inline-end: var(--bklog-space-12);
+      }
+
+      > .t-drawer__body {
+        padding-inline: var(--bklog-space-12);
+      }
+
       .full-row-sideslider-header {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        padding-inline-end: var(--bklog-space-24);
+        gap: var(--bklog-space-4) var(--bklog-space-8);
       }
 
       .full-row-sideslider-title {
@@ -313,6 +385,7 @@
     }
 
     .copy-btn {
+      box-sizing: border-box;
       flex-shrink: 0;
       height: var(--bklog-control-size-medium);
       padding: 0 16px;
