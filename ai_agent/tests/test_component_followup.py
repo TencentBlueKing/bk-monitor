@@ -112,6 +112,7 @@ def test_followup_reuses_absolute_window_and_trace_aggregates_before_host_limit(
 
 def test_trace_correlates_child_span_and_persists_only_server_id(monkeypatch, settings):
     settings.AI_AGENT_OTEL_ENABLED = True
+    settings.BK_MONITOR_HOST = "https://monitor.example.test/"
     settings.AI_WHALE_TRACE_APM_APP_NAME = "example"
     settings.AI_WHALE_TRACE_APM_BIZ_ID = "3"
     provider = TracerProvider()
@@ -143,4 +144,4 @@ def test_trace_correlates_child_span_and_persists_only_server_id(monkeypatch, se
     history.finish()
     assert stored[0]["property"]["extra"]["agent_trace_id"] == f"{root.context.trace_id:032x}"
     hydrated = hydrate_history_records(stored, session_code="test-session", username="test-user", bk_biz_id=3)
-    assert "[查看本轮 Trace]" in hydrated[0]["content"]
+    assert "[查看 Trace ↗](https://monitor.example.test/" in hydrated[0]["content"]

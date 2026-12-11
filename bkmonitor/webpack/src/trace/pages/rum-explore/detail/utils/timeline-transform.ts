@@ -102,35 +102,9 @@ const getAttributes = (record?: IRumTimelineRecord): Record<string, any> => reco
 const getSectionData = (record: IRumTimelineRecord | undefined, key: string) =>
   record?.sections?.find(section => section.key === key)?.data as Record<string, any> | undefined;
 
-/** @description 判断一条记录是否表达错误：错误类型、error 标记或 status.code 为 2（口径同 2.12.4） */
-export function isTimelineError(record?: IRumTimelineRecord): boolean {
-  const attributes = getAttributes(record);
-  return (
-    String(attributes.span_type ?? '') === 'error' ||
-    attributes.error === true ||
-    record?.origin_data?.status?.code === 2
-  );
-}
-
 /** @description 按 span_id 索引节点详情 */
 export function buildRecordMap(records: IRumTimelineRecord[] = []) {
   return new Map(records.map(record => [record.span_id, record]));
-}
-
-/**
- * @description 判断两个相邻节点是否可合并为「连续同类事件」
- *
- * 口径：span_type 与 span_name 相同、Resource 的 resource.type 也相同，且不属于 View / Session。
- */
-function isSameEvent(a: IRumTimelineNode, b: IRumTimelineNode, recordMap: Map<string, IRumTimelineRecord>): boolean {
-  const attrA = getAttributes(recordMap.get(a.span_id));
-  const attrB = getAttributes(recordMap.get(b.span_id));
-  const type = String(attrA.span_type ?? '');
-  if (MERGE_EXCLUDED_TYPES.has(type) || type !== String(attrB.span_type ?? '')) return false;
-  const recordA = recordMap.get(a.span_id);
-  const recordB = recordMap.get(b.span_id);
-  if (String(recordA?.origin_data?.span_name ?? '') !== String(recordB?.origin_data?.span_name ?? '')) return false;
-  return String(attrA['resource.type'] ?? '') === String(attrB['resource.type'] ?? '');
 }
 
 /**
@@ -268,63 +242,9 @@ export function buildViewVM(
   };
 }
 
-/** @description View 开始时间，HH:mm:ss.SSS；接口时间以微秒存储，缺失或为旧格式时返回 -- */
-function formatViewTime(attributes: Record<string, any>, originData?: Record<string, any>): string {
-  const time = isValidNumber(originData?.start_time) ? originData.start_time : attributes['view.started_at'];
-  /** 微秒时间戳量级在 1e15 以上，秒 / 毫秒级的旧数据无法还原日期，直接置空 */
-  if (!isValidNumber(time) || Number(time) < 1e15) return '--';
-  return dayjs.tz(Number(time) / 1000).format('HH:mm:ss.SSS');
-}
-
-/** @description 视口尺寸文本，宽高任一缺失时返回空串 */
-function formatViewport(attributes: Record<string, any>): string {
-  const width = attributes['browser.viewport.width'];
-  const height = attributes['browser.viewport.height'];
-  if (!isValidNumber(width) || !isValidNumber(height)) return '';
-  return `${Math.round(Number(width))} × ${Math.round(Number(height))}`;
-}
-
-/** @description 页面地址去掉协议与域名，保留路径、查询与 hash；用于头部展示与复制 */
-function formatViewUrl(attributes: Record<string, any>): string {
-  const url = String(attributes['view.url'] ?? '');
-  return url.replace(/^https?:\/\/[^/]+/i, '');
-}
-
-/**
- * @description 遍历节点树收集折叠组：同名同类事件合并组与 Action 关联子事件组，供默认展开判断复用
- * @returns 每个折叠组的展开键与成员 span_id
- */
-function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx): { key: string; members: string[] }[] {
-  const groups: { key: string; members: string[] }[] = [];
-  const walk = (list: IRumTimelineNode[]) => {
-    let index = 0;
-    while (index < list.length) {
-      const node = list[index];
-      const sameSiblings: IRumTimelineNode[] = [];
-      if (ctx.collapseSameTypes) {
-        let next = index + 1;
-        while (next < list.length && isSameEvent(node, list[next], ctx.recordMap)) {
-          sameSiblings.push(list[next]);
-          next++;
-        }
-        index = next;
-      } else {
-        index++;
-      }
-      if (sameSiblings.length) {
-        groups.push({ key: sameFoldKey(node.span_id), members: sameSiblings.map(sibling => sibling.span_id) });
-      }
-      if (ctx.collapseActionChildren) {
-        const childNodes = node.children ?? [];
-        if (childNodes.length) {
-          groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
-        }
-        walk(childNodes);
-      }
-    }
-  };
-  walk(nodes);
-  return groups;
+/** @description 收集全部折叠组的展开键，筛选生效时用于就地铺开所有命中项 */
+export function collectAllFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  return collectFoldGroups(nodes, ctx).map(group => group.key);
 }
 
 /**
@@ -337,9 +257,37 @@ export function collectCurrentFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRum
     .map(group => group.key);
 }
 
-/** @description 收集全部折叠组的展开键，筛选生效时用于就地铺开所有命中项 */
-export function collectAllFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
-  return collectFoldGroups(nodes, ctx).map(group => group.key);
+/**
+ * @description 按 span_id 去重节点树，保留首次出现的节点
+ *
+ * timeline 的 `tree` 是关联图而非严格树：携带 `attributes.action.ids` 的 Resource / Error / Long Task 会挂到每个命中的 Action 下，
+ * 同一 `span_id` 因此可能出现在多个父节点下。事件列表按 `tree` 展开时须保证每个 Span 只出现一次（子事件归属其首个命中的 Action），
+ * 否则「定位当前」等按 span_id 匹配的标识会命中多行。
+ */
+export function dedupeTreeNodes(nodes: IRumTimelineNode[] = []): IRumTimelineNode[] {
+  const visited = new Set<string>();
+  const walk = (list: IRumTimelineNode[]): IRumTimelineNode[] => {
+    const result: IRumTimelineNode[] = [];
+    for (const node of list) {
+      if (visited.has(node.span_id)) continue;
+      visited.add(node.span_id);
+      /** Action 是否「单独成行」须按接口树判定：去重会把后挂载 Action 的重复子节点清空，不能只看去重后的 children */
+      const hadChildren = !!node.children?.length;
+      result.push({ ...node, hadChildren, children: walk(node.children ?? []) });
+    }
+    return result;
+  };
+  return walk(nodes);
+}
+
+/** @description 判断一条记录是否表达错误：错误类型、error 标记或 status.code 为 2（口径同 2.12.4） */
+export function isTimelineError(record?: IRumTimelineRecord): boolean {
+  const attributes = getAttributes(record);
+  return (
+    String(attributes.span_type ?? '') === 'error' ||
+    attributes.error === true ||
+    record?.origin_data?.status?.code === 2
+  );
 }
 
 /** 构造事件名称后的灰色徽章，口径同 timeline 接口协议 2.12.4 徽章表 */
@@ -441,6 +389,96 @@ function buildSupplement(spanType: string, record?: IRumTimelineRecord): IRumTim
   }
 }
 
+/**
+ * @description 遍历节点树收集折叠组：同名同类事件合并组与 Action 关联子事件组，供默认展开判断复用
+ * @returns 每个折叠组的展开键与成员 span_id
+ */
+function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx): { key: string; members: string[] }[] {
+  const groups: { key: string; members: string[] }[] = [];
+  const walk = (list: IRumTimelineNode[]) => {
+    let index = 0;
+    while (index < list.length) {
+      const node = list[index];
+      const sameSiblings: IRumTimelineNode[] = [];
+      if (ctx.collapseSameTypes) {
+        let next = index + 1;
+        while (next < list.length && isSameEvent(node, list[next], ctx.recordMap)) {
+          sameSiblings.push(list[next]);
+          next++;
+        }
+        index = next;
+      } else {
+        index++;
+      }
+      if (sameSiblings.length) {
+        groups.push({ key: sameFoldKey(node.span_id), members: sameSiblings.map(sibling => sibling.span_id) });
+      }
+      if (ctx.collapseActionChildren) {
+        const childNodes = node.children ?? [];
+        if (childNodes.length) {
+          groups.push({ key: childrenFoldKey(node.span_id), members: childNodes.map(child => child.span_id) });
+        }
+        walk(childNodes);
+      }
+    }
+  };
+  walk(nodes);
+  return groups;
+}
+
+/** @description 视口尺寸文本，宽高任一缺失时返回空串 */
+function formatViewport(attributes: Record<string, any>): string {
+  const width = attributes['browser.viewport.width'];
+  const height = attributes['browser.viewport.height'];
+  if (!isValidNumber(width) || !isValidNumber(height)) return '';
+  return `${Math.round(Number(width))} × ${Math.round(Number(height))}`;
+}
+
+/** @description View 开始时间，HH:mm:ss.SSS；接口时间以微秒存储，缺失或为旧格式时返回 -- */
+function formatViewTime(attributes: Record<string, any>, originData?: Record<string, any>): string {
+  const time = isValidNumber(originData?.start_time) ? originData.start_time : attributes['view.started_at'];
+  /** 微秒时间戳量级在 1e15 以上，秒 / 毫秒级的旧数据无法还原日期，直接置空 */
+  if (!isValidNumber(time) || Number(time) < 1e15) return '--';
+  return dayjs.tz(Number(time) / 1000).format('HH:mm:ss.SSS');
+}
+
+/** @description 页面地址去掉协议与域名，保留路径、查询与 hash；用于头部展示与复制 */
+function formatViewUrl(attributes: Record<string, any>): string {
+  const url = String(attributes['view.url'] ?? '');
+  return url.replace(/^https?:\/\/[^/]+/i, '');
+}
+
+/**
+ * @description 判断两个相邻节点是否可合并为「连续同类事件」，口径同 timeline 接口协议 2.12.4「3）折叠、计数与筛选」
+ *
+ * - Action：仅有子节点的 Action 需单独成行，`children` 缺省或为 `[]` 时才参与合并，组内 `span_name` 可不同；
+ *   是否「有子节点」按接口树口径（`hadChildren`），避免去重清空后挂载 Action 的子节点后误判为可合并；
+ * - 请求 Resource：`resource.type` 取 `xhr`、`fetch` 时须与 `span_name` 同时相同；
+ * - 静态 Resource：其余 Resource 仅按 `resource.type` 合并；
+ * - 其他 Span：其余类型按 `span_name` 合并。
+ */
+function isSameEvent(a: IRumTimelineNode, b: IRumTimelineNode, recordMap: Map<string, IRumTimelineRecord>): boolean {
+  const attrA = getAttributes(recordMap.get(a.span_id));
+  const attrB = getAttributes(recordMap.get(b.span_id));
+  const type = String(attrA.span_type ?? '');
+  if (MERGE_EXCLUDED_TYPES.has(type) || type !== String(attrB.span_type ?? '')) return false;
+  /** 有子节点的 Action 单独成行，前后分别分组，不参与合并 */
+  if (type === 'action') {
+    const hasChildren = (node: IRumTimelineNode) => node.hadChildren === true || !!node.children?.length;
+    return !(hasChildren(a) || hasChildren(b));
+  }
+  const spanNameA = String(recordMap.get(a.span_id)?.origin_data?.span_name ?? '');
+  const spanNameB = String(recordMap.get(b.span_id)?.origin_data?.span_name ?? '');
+  const resourceTypeA = String(attrA['resource.type'] ?? '');
+  if (type === 'resource') {
+    if (TIMELINE_REQUEST_RESOURCE_TYPES.has(resourceTypeA)) {
+      return resourceTypeA === String(attrB['resource.type'] ?? '') && spanNameA === spanNameB;
+    }
+    return resourceTypeA === String(attrB['resource.type'] ?? '');
+  }
+  return spanNameA === spanNameB;
+}
+
 /** 脚本耗时（毫秒），缺失或非数值时为 null */
 const getScriptDuration = (event: any): null | number => {
   const duration = event?.attributes?.['long_task.script.duration'];
@@ -527,14 +565,21 @@ function buildSpanVM(
 /**
  * @description 按固定顺序构造 View 头部的指标列表，口径与列表侧 vital 卡片一致
  *
- * 缺失的指标保留占位，保证不同 View 卡片的指标位置对齐。
+ * 缺失的指标保留占位，保证不同 View 卡片的指标位置对齐；占位同样带上指标说明，
+ * 与有值时一致展示点线下划与 hover 说明窗。
  */
 function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] {
   return TIMELINE_VITAL_ORDER.map(key => {
     const vital = data?.[key];
     const rawValue = vital?.['attributes.vital.value'];
     if (!vital || !isValidNumber(rawValue)) {
-      return { key, label: key.toUpperCase(), valueText: '--', color: VITAL_PLACEHOLDER_COLOR };
+      return {
+        key,
+        label: key.toUpperCase(),
+        valueText: '--',
+        color: VITAL_PLACEHOLDER_COLOR,
+        hover: vital?.hover,
+      };
     }
     const value = Number(rawValue);
     const rating = matchRating(value, vital['display.rating_config'] || []);

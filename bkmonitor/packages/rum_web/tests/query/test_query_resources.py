@@ -645,13 +645,18 @@ class TestRumRecordDetailResource:
             assert config.table_name == table_id
             assert where["bk_biz_id__eq"] == 2 and where["app_name__eq"] == "my_app"
 
-        assert result == span_result
+        assert result["span_id"] == span_result["span_id"]
+        assert result["overview"] == span_result["overview"]
+        assert result["sections"] == span_result["sections"]
         items = {item["field_name"]: item["value"] for item in result["overview"]["items"]}
         assert items["start_time"] == 1000
         assert items["attributes.user.id"] == expected_user
         assert items["end_time"] == close_time
-        assert result["origin_data"] == lifecycle[-1]
-        assert result["origin_data"]["attributes"].get("user.id") == session_user
+        assert span_result["origin_data"] == lifecycle[-1]
+        assert span_result["origin_data"]["attributes"].get("user.id") == session_user
+        assert result["origin_data"]["attributes"]["session.id"] == "s1"
+        assert result["origin_data"]["attributes"]["user.id"] == expected_user
+        assert "span_type" not in result["origin_data"]["attributes"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,10 +1,12 @@
 """Human-readable tool presentation, redaction, 6 controlled Generative UI tools, and System Prompt."""
 
 from copy import deepcopy
+from functools import wraps
 import json
 import re
 from uuid import uuid4
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
 from rest_framework.exceptions import PermissionDenied
 
@@ -24,6 +26,7 @@ from ai_agent.services.generative_ui import (
     GenerativeUIPublicationStore,
     PublicationStorageError,
     TurnPublicationCollector,
+    _safe_close_old_connections,
     normalize_bk_biz_id,
 )
 
@@ -438,6 +441,19 @@ def _validate_components_arg(components) -> tuple[list[str] | None, str | None]:
     return cleaned, None
 
 
+def _publication_tool_handler(handler):
+    # Each call owns its ORM connections. Use the loop's executor so unrelated chats don't share a single thread.
+    @sync_to_async(thread_sensitive=False)
+    @wraps(handler)
+    def invoke(**arguments):
+        try:
+            return handler(**arguments)
+        finally:
+            _safe_close_old_connections()
+
+    return invoke
+
+
 def build_generative_ui_tools(collector: TurnPublicationCollector):
     """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
     from hermes_core import HermesTool
@@ -448,6 +464,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
 
     user_ctx = capture_user_context()
 
+    @_publication_tool_handler
     def handle_alert_diagnosis(alert_id: str | None = None, components: list[str] | None = None) -> str:
         selected, comp_err = _validate_components_arg(components)
         if comp_err:
@@ -544,6 +561,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             },
         )
 
+    @_publication_tool_handler
     def handle_alert_conclusion(
         assessment: str,
         impact: str = "",
@@ -586,6 +604,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             return _err("validation_error", str(error))
         return _ok_receipt(title=ref["title"], refs=[ref], extra={"evidence_refs": verified_refs})
 
+    @_publication_tool_handler
     def handle_metric_series(
         result_ref: str = "",
         series_keys: list[str] | None = None,
@@ -620,6 +639,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             return _err("validation_error", str(error))
         return _ok_receipt(title=ref["title"], refs=[ref], extra=meta)
 
+    @_publication_tool_handler
     def handle_alert_list(result_ref: str = "", title: str = "", alerts: list[dict] | None = None) -> str:
         try:
             if result_ref:
@@ -638,6 +658,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             return _err("validation_error", str(error))
         return _ok_receipt(title=ref["title"], refs=[ref], extra=meta)
 
+    @_publication_tool_handler
     def handle_log_records(
         result_ref: str = "",
         title: str = "",
@@ -669,6 +690,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             return _err("validation_error", str(error))
         return _ok_receipt(title=ref["title"], refs=[ref], extra=meta)
 
+    @_publication_tool_handler
     def handle_event_records(
         result_ref: str = "",
         title: str = "",

@@ -346,7 +346,9 @@ export default defineComponent({
       event.preventDefault();
       event.stopPropagation();
       if (chat.session.loading.value || chat.session.messageStatus.value !== MessageStatus.Complete) return;
-      chat.session.sendCardFollowup(`${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`);
+      chat.session.sendCardFollowup(
+        `${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`
+      );
     };
 
     const generativeUi = createWhaleCardsGenerativeUi({
@@ -364,7 +366,8 @@ export default defineComponent({
         if (interaction.type === 'error') BkMessage({ message: interaction.message, theme: 'error' });
       },
       onPrompt: (event: PromptEvent) => {
-        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete) chat.session.sendCardFollowup(event.text);
+        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete)
+          chat.session.sendCardFollowup(event.text);
       },
       services: cardServices,
     });
@@ -374,7 +377,9 @@ export default defineComponent({
       chat.session.switchSession(sessionCode);
     };
 
-    const hasSessionContents = computed(() => Boolean(chat.session.currentSessionCode.value && chat.session.messages.value.length));
+    const hasSessionContents = computed(() =>
+      Boolean(chat.session.currentSessionCode.value && chat.session.messages.value.length)
+    );
 
     /** 当前已是新会话或正在创建时不再新建 */
     const handleNewChat = async () => {
@@ -454,7 +459,8 @@ export default defineComponent({
     };
 
     const sessionTitle = computed(
-      () => `${chat.session.agentName.value || t('AI 小鲸')}-${chat.session.currentSession.value?.sessionName || t('新会话')}`
+      () =>
+        `${chat.session.agentName.value || t('AI 小鲸')}-${chat.session.currentSession.value?.sessionName || t('新会话')}`
     );
 
     const cancelRename = () => {
@@ -873,7 +879,64 @@ export default defineComponent({
       </header>
     );
 
-    const renderMessage = (slotProps: MessageSlotProps) => <MessageRender {...slotProps} />;
+    const editorSelector = '.ai-chat-input-container .ai-slash-input[contenteditable="true"]';
+    const fillSuggestion = (question: string, editor?: HTMLElement | null) => {
+      if (!chat.canFillSuggestion.value) return;
+      chat.inputValue.value = question;
+      if (editor) nextTick(() => editor.focus());
+    };
+    const handleSuggestionTab = (event: KeyboardEvent) => {
+      const question = chat.suggestions.value[0];
+      if (
+        !question ||
+        !chat.canFillSuggestion.value ||
+        event.key !== 'Tab' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        !(event.target instanceof HTMLElement) ||
+        !event.target.matches(editorSelector)
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      fillSuggestion(question);
+    };
+    const renderMessage = (slotProps: MessageSlotProps) => {
+      const last = chat.messages.value.at(-1);
+      const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
+      if (!isLast || !chat.canFillSuggestion.value || !chat.suggestions.value.length) {
+        return <MessageRender {...slotProps} />;
+      }
+      return (
+        <div>
+          <MessageRender {...slotProps} />
+          <fieldset class='ai-whale-suggestions'>
+            <legend>{this.t('你可能想问')}</legend>
+            <div class='ai-whale-suggestions__options'>
+              {chat.suggestions.value.map((question, index) => (
+                <button
+                  key={question}
+                  aria-keyshortcuts={index === 0 ? 'Tab' : undefined}
+                  aria-label={question}
+                  type='button'
+                  onClick={event => {
+                    const body = (event.currentTarget as HTMLElement).closest('.ai-whale-window__body');
+                    fillSuggestion(question, body?.querySelector<HTMLElement>(editorSelector));
+                  }}
+                >
+                  {question}
+                  {index === 0 && <kbd>Tab</kbd>}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+      );
+    };
 
     return (
       <div class='ai-whale-app'>
@@ -893,7 +956,11 @@ export default defineComponent({
             v-show={this.visible}
           >
             {renderHeader()}
-            <div class='ai-whale-window__body' onClickCapture={this.handleCardFollowup}>
+            <div
+              class='ai-whale-window__body'
+              onClickCapture={this.handleCardFollowup}
+              onKeydownCapture={handleSuggestionTab}
+            >
               <ChatContainer
                 v-slots={{ message: renderMessage }}
                 asideCollapsed={this.asideCollapsed}
