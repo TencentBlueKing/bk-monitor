@@ -2231,7 +2231,7 @@ paths:
           timeout: 0
         pluginConfigs: []
         authConfig:
-          userVerifiedRequired: true
+          userVerifiedRequired: false
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn:
@@ -2253,7 +2253,7 @@ paths:
           timeout: 0
         pluginConfigs: []
         authConfig:
-          userVerifiedRequired: true
+          userVerifiedRequired: false
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn:

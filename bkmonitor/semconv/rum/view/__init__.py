@@ -47,6 +47,39 @@ class ViewSpec(FieldSpec):
     ATTRIBUTES_VIEW_URL_TEMPLATE = common.raw_field("attributes.view.url_template")
     ATTRIBUTES_VIEW_PREVIOUS_URL_TEMPLATE = common.raw_field("attributes.view.previous_url_template")
     ATTRIBUTES_VIEW_LOADING_TIME = common.raw_field("attributes.view.loading_time", FieldTypeEnum.DOUBLE.value)
+    # 页面加载时序与 Span attributes.timing.* 共用元数据。
+    ATTRIBUTES_TIMING_START_TIME = common.raw_field("attributes.timing.start_time")
+    ATTRIBUTES_TIMING_REDIRECT_START = common.raw_field("attributes.timing.redirect_start")
+    ATTRIBUTES_TIMING_REDIRECT_END = common.raw_field("attributes.timing.redirect_end")
+    ATTRIBUTES_TIMING_FETCH_START = common.raw_field("attributes.timing.fetch_start")
+    ATTRIBUTES_TIMING_WORKER_START = common.raw_field("attributes.timing.worker_start")
+    ATTRIBUTES_TIMING_WORKER_ROUTER_EVALUATION_START = common.raw_field(
+        "attributes.timing.worker_router_evaluation_start"
+    )
+    ATTRIBUTES_TIMING_WORKER_CACHE_LOOKUP_START = common.raw_field("attributes.timing.worker_cache_lookup_start")
+    ATTRIBUTES_TIMING_DOMAIN_LOOKUP_START = common.raw_field("attributes.timing.domain_lookup_start")
+    ATTRIBUTES_TIMING_DOMAIN_LOOKUP_END = common.raw_field("attributes.timing.domain_lookup_end")
+    ATTRIBUTES_TIMING_CONNECT_START = common.raw_field("attributes.timing.connect_start")
+    ATTRIBUTES_TIMING_SECURE_CONNECTION_START = common.raw_field("attributes.timing.secure_connection_start")
+    ATTRIBUTES_TIMING_CONNECT_END = common.raw_field("attributes.timing.connect_end")
+    ATTRIBUTES_TIMING_REQUEST_START = common.raw_field("attributes.timing.request_start")
+    ATTRIBUTES_TIMING_RESPONSE_START = common.raw_field("attributes.timing.response_start")
+    ATTRIBUTES_TIMING_FINAL_RESPONSE_HEADERS_START = common.raw_field("attributes.timing.final_response_headers_start")
+    ATTRIBUTES_TIMING_RESPONSE_END = common.raw_field("attributes.timing.response_end")
+    ATTRIBUTES_TIMING_UNLOAD_EVENT_START = common.raw_field("attributes.timing.unload_event_start")
+    ATTRIBUTES_TIMING_UNLOAD_EVENT_END = common.raw_field("attributes.timing.unload_event_end")
+    ATTRIBUTES_TIMING_DOM_INTERACTIVE = common.raw_field("attributes.timing.dom_interactive")
+    ATTRIBUTES_TIMING_DOM_CONTENT_LOADED_EVENT_START = common.raw_field(
+        "attributes.timing.dom_content_loaded_event_start"
+    )
+    ATTRIBUTES_TIMING_DOM_CONTENT_LOADED_EVENT_END = common.raw_field("attributes.timing.dom_content_loaded_event_end")
+    ATTRIBUTES_TIMING_DOM_COMPLETE = common.raw_field("attributes.timing.dom_complete")
+    ATTRIBUTES_TIMING_LOAD_EVENT_START = common.raw_field("attributes.timing.load_event_start")
+    ATTRIBUTES_TIMING_LOAD_EVENT_END = common.raw_field("attributes.timing.load_event_end")
+    ATTRIBUTES_TIMING_ACTIVATION_START = common.raw_field("attributes.timing.activation_start")
+    ATTRIBUTES_TIMING_WORKER_MATCHED_ROUTER_SOURCE = common.raw_field("attributes.timing.worker_matched_router_source")
+    ATTRIBUTES_TIMING_WORKER_FINAL_ROUTER_SOURCE = common.raw_field("attributes.timing.worker_final_router_source")
+    ATTRIBUTES_TIMING_INCOMPLETE = common.raw_field("attributes.timing.incomplete")
     TRACE_COUNT = common.TRACE_COUNT
     ERROR_COUNT = common.ERROR_COUNT
     JS_ERROR_COUNT = common.JS_ERROR_COUNT

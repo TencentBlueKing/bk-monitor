@@ -13,8 +13,9 @@ from unittest import mock
 import pytest
 from django.db import transaction
 from django.db.utils import ConnectionHandler
+from iam import Resource
 
-from bkmonitor.iam import Permission
+from bkmonitor.iam import Permission, ResourceEnum
 from rum_web.models import application as application_module
 from rum_web.models.application import Application
 
@@ -32,7 +33,13 @@ def application(monkeypatch):
     api = mock.Mock()
     api.rum_api.create_application.return_value = {"application_id": app.application_id}
     monkeypatch.setattr(application_module, "api", api)
+    monkeypatch.setattr(application_module, "get_global_user", lambda: app.create_user)
     monkeypatch.setattr(Application, "objects", mock.Mock(**{"create.return_value": app, "get.return_value": app}))
+    monkeypatch.setattr(
+        ResourceEnum.BUSINESS,
+        "create_simple_instance",
+        lambda space_id: Resource(ResourceEnum.BUSINESS.system_id, "space", str(space_id), {}),
+    )
     for method in ("set_init_datasource_config", "set_init_apdex_config", "set_init_qps_config"):
         monkeypatch.setattr(app, method, mock.Mock())
     return app
@@ -52,20 +59,25 @@ def create_application(app):
     return Application.create_application(app.bk_tenant_id, app.bk_biz_id, app.app_name, "Test app", "")
 
 
-def test_creation_grants_only_the_new_rum_instance_after_commit(application, atomic_db):
+def test_creation_grants_app_and_space_permissions_after_commit(application, atomic_db):
     with mock.patch.object(Permission, "grant_creator_action", autospec=True) as grant:
         with transaction.atomic():
             assert create_application(application) is application
             grant.assert_not_called()
 
-        grant.assert_called_once()
-        permission, resource = grant.call_args.args
+        app_grant, space_grant = grant.call_args_list
+        permission, resource = app_grant.args
         assert permission.username == application.create_user
+        assert app_grant.kwargs["creator"] == application.create_user
         assert permission.bk_tenant_id == application.bk_tenant_id
         assert resource.type == "rum_application"
         assert resource.id == str(application.application_id)
         assert resource.attribute["name"] == application.app_name
         assert resource.attribute["_bk_iam_path_"] == f"/space,{application.bk_biz_id}/"
+        assert space_grant.args[0] is permission
+        assert space_grant.args[1].type == "space"
+        assert space_grant.args[1].id == str(application.bk_biz_id)
+        assert space_grant.kwargs["creator"] == application.create_user
 
 
 def test_rolled_back_creation_does_not_grant_permissions(application, atomic_db):

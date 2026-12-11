@@ -880,33 +880,57 @@ export default defineComponent({
       </header>
     );
 
+    const editorSelector = '.ai-chat-input-container .ai-slash-input[contenteditable="true"]';
+    const fillSuggestion = (question: string, editor?: HTMLElement | null) => {
+      if (!chat.canFillSuggestion.value) return;
+      chat.inputValue.value = question;
+      if (editor) nextTick(() => editor.focus());
+    };
+    const handleSuggestionTab = (event: KeyboardEvent) => {
+      const question = chat.suggestions.value[0];
+      if (
+        !question ||
+        !chat.canFillSuggestion.value ||
+        event.key !== 'Tab' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        !(event.target instanceof HTMLElement) ||
+        !event.target.matches(editorSelector)
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      fillSuggestion(question);
+    };
     const renderMessage = (slotProps: MessageSlotProps) => {
       const last = chat.messages.value.at(-1);
-      const isLast =
-        last === slotProps.message || Boolean(last?.messageId && last.messageId === slotProps.message.messageId);
-      const suggestions = chat.suggestions.value;
-      if (!isLast || chat.loading.value || !suggestions.length) return <MessageRender {...slotProps} />;
-      const draft = chat.inputValue.value;
-      const hasDraft =
-        typeof draft === 'string'
-          ? Boolean(draft.trim())
-          : draft.some(line => line.some(node => node.type !== 'text' || node.text?.trim()));
+      const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
+      if (!isLast || !chat.canFillSuggestion.value || !chat.suggestions.value.length) {
+        return <MessageRender {...slotProps} />;
+      }
       return (
         <div>
           <MessageRender {...slotProps} />
           <fieldset class='ai-whale-suggestions'>
             <legend>{this.t('你可能想问')}</legend>
             <div class='ai-whale-suggestions__options'>
-              {suggestions.map(question => (
+              {chat.suggestions.value.map((question, index) => (
                 <button
                   key={question}
-                  disabled={hasDraft}
+                  aria-keyshortcuts={index === 0 ? 'Tab' : undefined}
+                  aria-label={question}
                   type='button'
-                  onClick={() => {
-                    chat.inputValue.value = question;
+                  onClick={event => {
+                    const body = (event.currentTarget as HTMLElement).closest('.ai-whale-window__body');
+                    fillSuggestion(question, body?.querySelector<HTMLElement>(editorSelector));
                   }}
                 >
                   {question}
+                  {index === 0 && <kbd>Tab</kbd>}
                 </button>
               ))}
             </div>
@@ -936,6 +960,7 @@ export default defineComponent({
             <div
               class='ai-whale-window__body'
               onClickCapture={this.handleCardFollowup}
+              onKeydownCapture={handleSuggestionTab}
             >
               <ChatContainer
                 v-slots={{ message: renderMessage }}

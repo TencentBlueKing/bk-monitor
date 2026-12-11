@@ -1277,7 +1277,7 @@ POST /rum/search/record_detail/
 
 | 参数名称        | 类型             | 描述                    |
 | ----------- | -------------- | --------------------- |
-| origin_data | Object         | 原始 Span，保留嵌套结构        |
+| origin_data | Object         | 记录原始数据，保留嵌套结构           |
 | span_id     | String         | 详情对应的 Span ID         |
 | overview    | Object         | 标题、徽标和公共信息，见 Overview |
 | sections    | Array[Section] | 按展示顺序排列的详情区块          |

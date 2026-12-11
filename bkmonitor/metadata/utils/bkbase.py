@@ -14,9 +14,9 @@ import time
 from django.db import transaction
 from metadata import models
 from metadata.models import ClusterInfo
-from metadata.task.constants import BKBASE_RT_STORAGE_TYPES_OPTION_NAME
 
 logger = logging.getLogger("metadata")
+BKBASE_RT_STORAGE_TYPES_OPTION_NAME = "bkbase_rt_storage_types"
 
 
 def sync_bkbase_result_table_meta(round_iter, bkbase_rt_meta_list, biz_id_list):

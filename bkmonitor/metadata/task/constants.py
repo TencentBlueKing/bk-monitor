@@ -98,5 +98,3 @@ BKBASE_V4_KIND_STORAGE_CONFIGS = [
         "cluster_type": models.ClusterInfo.TYPE_KAFKA,
     },
 ]
-
-BKBASE_RT_STORAGE_TYPES_OPTION_NAME = "bkbase_rt_storage_types"

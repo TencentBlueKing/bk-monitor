@@ -287,6 +287,30 @@ class GetChatSessionContentsResource(Resource):
         return aidev_interface.get_chat_session_contents(session_code=session_code, username=username)
 
 
+class CreatePromptSuggestionsResource(Resource):
+    """Generate suggestions from a completed, owned session."""
+
+    class RequestSerializer(serializers.Serializer):
+        session_code = serializers.CharField(label="会话代码", max_length=255)
+
+    def perform_request(self, validated_request_data):
+        from ai_agent.services.prompt_suggestions import suggest_for_session
+
+        username = get_request_username()
+        session_code = validated_request_data["session_code"]
+        aidev_interface.retrieve_owned_chat_session(session_code, username=username)
+        if getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
+            return {"suggestions": []}
+        return {
+            "suggestions": suggest_for_session(
+                aidev_interface,
+                session_code=session_code,
+                username=username,
+                agent_code=get_agent_code_by_scenario_route(),
+            )
+        }
+
+
 class DestroyChatSessionContentResource(Resource):
     """
     删除单条会话内容(根据id)

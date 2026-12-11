@@ -57,9 +57,14 @@ type MessageProperty = IUserMessage['property'];
 
 const LIKE_RATE = 5;
 const UNLIKE_RATE = 0;
+const PROMPT_SUGGESTION_URL = 'prompt_suggestion/';
 const noop = () => undefined;
 
 const hasTag = (docSchema?: TagSchema) => Boolean(docSchema?.some(line => line.some(node => node.type === 'tag')));
+const isEmptyDraft = (value: string | TagSchema) =>
+  typeof value === 'string'
+    ? !value.trim()
+    : value.every(line => line.every(node => node.type === 'text' && !node.text?.trim()));
 
 const buildAlertExtraContext = ({ alarmId, bizId }: AiWhaleAlertContext) =>
   [
@@ -94,26 +99,7 @@ const createChatSession = (
     error => {
       if (active) options.onError(error.message);
     },
-    { ignoreErrors: ['chat_completion/', 'prompt_suggestion/'] }
-  );
-
-  onScopeDispose(() => {
-    active = false;
-    agent.abortChat();
-  });
-
-  const inputValue = shallowRef<string | TagSchema>('');
-  // 用户清空了诊断草稿后，新输入的普通问题不应再携带前一条告警。
-  watch(
-    inputValue,
-    value => {
-      const empty =
-        typeof value === 'string'
-          ? !value.trim()
-          : value.every(line => line.every(node => node.type === 'text' && !node.text?.trim()));
-      if (empty) draftContext = null;
-    },
-    { flush: 'sync' }
+    { ignoreErrors: ['chat_completion/', PROMPT_SUGGESTION_URL] }
   );
 
   const suggestions = shallowRef<string[]>([]);
@@ -123,7 +109,21 @@ const createChatSession = (
     suggestionRequest = undefined;
     suggestions.value = [];
   };
-  onScopeDispose(clearSuggestions);
+  onScopeDispose(() => {
+    active = false;
+    clearSuggestions();
+    agent.abortChat();
+  });
+
+  const inputValue = shallowRef<string | TagSchema>('');
+  // 用户清空了诊断草稿后，新输入的普通问题不应再携带前一条告警。
+  watch(
+    inputValue,
+    value => {
+      if (isEmptyDraft(value)) draftContext = null;
+    },
+    { flush: 'sync' }
+  );
 
   const cite = shallowRef('');
   const selectedShortcut = shallowRef<null | Shortcut>(null);
@@ -151,32 +151,33 @@ const createChatSession = (
   const messages = computed(() => message.list.value as unknown as Message[]);
   const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
   watch(currentSessionCode, clearSuggestions, { flush: 'sync' });
-  watch(
-    sending,
-    value => {
-      if (value) clearSuggestions();
-    },
-    { flush: 'sync' }
-  );
 
   const loadSuggestions = async (sessionCode: string) => {
+    const last = message.list.value.at(-1);
+    if (
+      !active ||
+      sessionCode !== currentSessionCode.value ||
+      last?.role !== MessageRole.Assistant ||
+      last.status !== MessageStatus.Complete
+    )
+      return;
+
+    clearSuggestions();
     const request = new AbortController();
     suggestionRequest = request;
     try {
       const result = await helper.http.fetchClient.post<{ suggestions: string[] }>(
-        'prompt_suggestion/',
+        PROMPT_SUGGESTION_URL,
         { session_code: sessionCode },
         { controller: request }
       );
-      if (
-        suggestionRequest === request &&
-        currentSessionCode.value === sessionCode &&
-        Array.isArray(result?.suggestions)
-      ) {
-        suggestions.value = result.suggestions.filter(item => typeof item === 'string' && !!item.trim()).slice(0, 3);
+      if (suggestionRequest === request && Array.isArray(result?.suggestions)) {
+        suggestions.value = result.suggestions
+          .filter(item => typeof item === 'string' && item.trim() && item.length <= 60)
+          .slice(0, 3);
       }
     } catch {
-      // 推荐作为可选内容，接口不可用时保持会话可用。
+      // 追问建议加载失败时，保留正常聊天。
     } finally {
       if (suggestionRequest === request) suggestionRequest = undefined;
     }
@@ -220,6 +221,9 @@ const createChatSession = (
     return sending.value ? ChatStatus.Pending : ChatStatus.Complete;
   });
   const loading = computed(() => switching.value || message.isListLoading.value);
+  const canFillSuggestion = computed(
+    () => !loading.value && !isGenerating.value && !selectedShortcut.value && isEmptyDraft(inputValue.value)
+  );
 
   const conversationSettings = computed(() => agent.info.value?.conversationSettings);
   const agentName = computed(() => agent.info.value?.agentName || '');
@@ -247,6 +251,7 @@ const createChatSession = (
     await session.chooseSession(sessionCode, { loadMessages: false });
     await message.getMessages(sessionCode);
     markUnanswered();
+    if (!sending.value) void loadSuggestions(sessionCode);
   };
 
   const init = () => {
@@ -309,11 +314,9 @@ const createChatSession = (
     });
 
   const stop = async () => {
+    cancelRequested = true;
     // 用户消息还在保存时无法停止，等流开始后立即停止
-    if (sending.value) {
-      cancelRequested = true;
-      return;
-    }
+    if (sending.value) return;
     const sessionCode = currentSessionCode.value;
     if (!sessionCode || stopping.value) return;
     stopping.value = true;
@@ -330,6 +333,7 @@ const createChatSession = (
   /** 保存用户消息并开始生成回答；prepare 返回本次使用的会话 */
   const dispatch = async (content: string, property: MessageProperty, prepare: () => Promise<null | string>) => {
     if (!active || bizId === null || sending.value) return false;
+    clearSuggestions();
     sending.value = true;
     cancelRequested = false;
     try {
@@ -566,6 +570,7 @@ const createChatSession = (
 
   const switchSession = async (sessionCode: string) => {
     if (!belongsHere(sessionCode) || sessionCode === currentSessionCode.value) return;
+    clearSuggestions();
     clearDraft();
     activeShortcut = null;
     selectedShortcut.value = null;
@@ -635,11 +640,7 @@ const createChatSession = (
         message.syncMessageIds(sessionCode)?.catch(noop);
       }
       if (pendingRename.delete(sessionCode)) autoRename(sessionCode);
-      // AG-UI 在历史落库后才发 RUN_FINISHED。只为本轮已完成的答复生成推荐。
-      const latest = message.list.value.at(-1);
-      if (!cancelRequested && latest?.role === MessageRole.Assistant && latest.status === MessageStatus.Complete) {
-        void loadSuggestions(sessionCode);
-      }
+      if (!cancelRequested && !switching.value) void loadSuggestions(sessionCode);
     }
   );
 
@@ -650,6 +651,7 @@ const createChatSession = (
     ask,
     /** 按会话内容重新生成会话名称 */
     autoRenameSession: autoRename,
+    canFillSuggestion,
     chatShortcuts,
     cite,
     closeShortcut,
