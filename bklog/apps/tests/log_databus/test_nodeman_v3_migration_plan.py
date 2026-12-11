@@ -163,6 +163,61 @@ class BusinessMigrationPlanTest(SimpleTestCase):
         client.update_deploy_policy.assert_not_called()
         client.execute_deploy_policy.assert_not_called()
 
+    def test_business_inventory_does_not_classify_hosts_outside_an_incomplete_scope(self):
+        client = Mock()
+        client.list_v2_processes.return_value = {
+            "total": 1,
+            "items": [{"bk_biz_id": 2, "bk_host_id": 10, "plugin_name": LogPluginInfo.NAME}],
+        }
+        client.list_processes.return_value = {"total": 0, "items": []}
+        client.list_release_plugin_brief.return_value = {"items": [{"version": "1.0.0"}]}
+        with (
+            patch.object(migration_plan.NodeManV3Binding.objects, "filter") as bindings,
+            patch.object(migration_plan.CollectorConfig.objects, "filter") as configs,
+            patch.object(migration_plan, "get_client", return_value=client),
+            patch.object(migration_plan.NodeApi, "get_subscription_info", return_value=[subscription()]),
+        ):
+            bindings.return_value.order_by.return_value = []
+            configs.return_value.order_by.return_value = [collector(target_nodes=[{"ip": "example", "bk_cloud_id": 0}])]
+            plan = migration_plan.build_business_migration_plan("test-tenant", 2)
+        self.assertEqual(plan["active_v2_collectors_with_unresolved_targets"], [1])
+        self.assertIn("active_v2_target_inventory_incomplete", plan["issues"])
+        self.assertNotIn("v2_process_hosts_outside_active_targets", plan)
+        self.assertEqual(plan["v2_process_records"][0]["bk_host_id"], 10)
+
+    def test_business_inventory_continues_when_a_collector_lacks_its_edge_kafka_cluster(self):
+        client = Mock()
+        client.list_v2_processes.return_value = {
+            "total": 1,
+            "items": [{"bk_biz_id": 2, "bk_host_id": 12, "plugin_name": LogPluginInfo.NAME}],
+        }
+        client.list_processes.return_value = {"total": 0, "items": []}
+        client.list_release_plugin_brief.return_value = {"items": [{"version": "1.0.0"}]}
+        with (
+            patch.object(migration_plan.NodeManV3Binding.objects, "filter") as bindings,
+            patch.object(migration_plan.CollectorConfig.objects, "filter") as configs,
+            patch.object(migration_plan, "get_client", return_value=client),
+            patch.object(
+                migration_plan.NodeApi,
+                "get_subscription_info",
+                return_value=[subscription(), {**subscription(), "id": 5}],
+            ),
+            patch("apps.log_databus.handlers.collector_scenario.base.DataLinkConfig.objects.filter") as data_links,
+            patch("apps.log_databus.handlers.storage.TransferApi.get_cluster_info", return_value=[]),
+        ):
+            bindings.return_value.order_by.return_value = []
+            configs.return_value.order_by.return_value = [
+                collector(data_link_id=9),
+                collector(collector_config_id=2, subscription_id=5),
+            ]
+            data_links.return_value.first.return_value = Mock(is_edge_transport=True, kafka_cluster_id=20)
+            plan = migration_plan.build_business_migration_plan("test-tenant", 2)
+        failed, unaffected = plan["collectors"]
+        self.assertIn("edge_kafka_cluster_not_found", failed["issues"])
+        self.assertNotIn("candidate_policy", failed)
+        self.assertIn("candidate_policy", unaffected)
+        self.assertEqual(plan["v2_process_hosts_outside_active_targets"], [12])
+
 
 class MigrationCommandTest(SimpleTestCase):
     def test_plan_defaults_to_read_only_and_binds_tenant(self):

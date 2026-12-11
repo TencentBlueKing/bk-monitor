@@ -27,6 +27,7 @@ from django.db.models import Q
 from apps.api import NodeApi
 from apps.exceptions import ApiError
 from apps.log_databus.constants import LogPluginInfo, TargetObjectTypeEnum
+from apps.log_databus.exceptions import StorageNotExistException
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.nodeman_v3.client import get_client
 from apps.log_databus.nodeman_v3.constants import RESOURCE_TYPE_COLLECTOR_CONFIG
@@ -214,6 +215,8 @@ def _collector_plan(bk_tenant_id, collector, binding, source, subscription_error
                     issues.append("v2_subscription_config_differs_from_current_bklog_config")
     except NodeManV3CapabilityBlocked as error:
         issues.append(str(error))
+    except StorageNotExistException:
+        issues.append("edge_kafka_cluster_not_found")
     except (ApiError, KeyError, TypeError, ValueError, NotImplementedError) as error:
         issues.append(f"v3_policy_unavailable:{type(error).__name__}")
     return entry
@@ -285,17 +288,21 @@ def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
             plan[f"{version}_process_records"] = _read_processes(fetch, bk_biz_id)
         except (BaseNodeManV3Exception, KeyError, TypeError, ValueError):
             plan["issues"].append(f"{version}_process_inventory_unavailable")
-    active_v2_hosts = {
-        host_id
-        for entry in entries
-        if entry["current_backend"] == "v2" and entry["is_active"]
-        for host_id in entry.get("expected_host_ids", [])
-    }
+    active_v2_entries = [entry for entry in entries if entry["current_backend"] == "v2" and entry["is_active"]]
+    unresolved_collectors = [
+        entry["collector_config_id"] for entry in active_v2_entries if "expected_host_ids" not in entry
+    ]
+    active_v2_hosts = {host_id for entry in active_v2_entries for host_id in entry.get("expected_host_ids", [])}
     plan["active_v2_expected_host_ids"] = sorted(active_v2_hosts)
+    if unresolved_collectors:
+        plan["active_v2_collectors_with_unresolved_targets"] = unresolved_collectors
+        plan["issues"].append("active_v2_target_inventory_incomplete")
     if "v2_process_records" in plan:
         recorded_v2_hosts = {process["bk_host_id"] for process in plan["v2_process_records"]}
         plan["active_v2_hosts_without_process_records"] = sorted(active_v2_hosts - recorded_v2_hosts)
-        plan["v2_process_hosts_outside_active_targets"] = sorted(recorded_v2_hosts - active_v2_hosts)
+        # A host may still belong to an unresolved collector's scope.
+        if not unresolved_collectors:
+            plan["v2_process_hosts_outside_active_targets"] = sorted(recorded_v2_hosts - active_v2_hosts)
     if "v3_process_records" in plan:
         running_v3_hosts = {
             process["bk_host_id"] for process in plan["v3_process_records"] if process["status"] == "running"
