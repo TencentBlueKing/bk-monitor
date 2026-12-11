@@ -2557,6 +2557,7 @@
   "content_chunks_e9244855f12c": "分块",
   "content_reading_full_data_224c520d0b21": "正在读取全量数据",
   "content_reading_full_data_5973eea4fba0": "正在读取全量数据...",
+  "content_full_row_read_failed": "读取全量数据失败",
   "content_full_data_for_the_current_row_was_not_found_show_84f5a0242b47": "未找到当前行全量数据，已显示当前渲染数据",
   "content_failed_to_read_full_data_showing_rendered_data_i_209dc249683c": "读取全量数据失败，已显示当前渲染数据",
   "content_bk_assistant_517c6b2b4ec4": "BK助手",

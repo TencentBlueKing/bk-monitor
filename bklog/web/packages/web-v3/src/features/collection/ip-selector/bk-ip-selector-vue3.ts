@@ -27,6 +27,8 @@
 import type { ComponentOptions } from 'vue';
 import createIpSelector from '@blueking/ip-selector-vue3/dist/index.js';
 
+import { showMessage } from '@/shared/lib/message';
+
 /**
  * 原生 Vue3 IP 选择器工厂封装。
  *
@@ -35,7 +37,7 @@ import createIpSelector from '@blueking/ip-selector-vue3/dist/index.js';
  * 这里统一导入完整单文件产物 `dist/index.js`，并显式声明 Vue3 `compatConfig.MODE = 3`。
  */
 export default (options: Record<string, unknown>) => {
-  const definition = createIpSelector(options);
+  const definition = createIpSelector({ messageHandler: showMessage, ...options });
 
   return {
     ...definition,

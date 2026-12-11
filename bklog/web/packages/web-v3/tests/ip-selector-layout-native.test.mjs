@@ -31,13 +31,15 @@ import { loadTypeScript } from './helpers/load-typescript.mjs';
 const { createBlock, createRenderer, h, nextTick, openBlock, ref, useAttrs } =
   loadTypeScript(new URL('../src/platform/compat/vue-runtime.mjs', import.meta.url));
 
-test('IP selector Vue3 wrapper delegates to @blueking/ip-selector-vue3 with MODE 3 compatConfig', () => {
+test('IP selector Vue3 wrapper supplies the host message handler and keeps MODE 3', () => {
   const props = { mode: { type: String, default: 'dialog' } };
   const emits = ['change', 'close-dialog'];
   const setup = () => () => null;
+  const messages = [];
   let receivedOptions = null;
 
   const factory = loadTypeScript(new URL('../src/features/collection/ip-selector/bk-ip-selector-vue3.ts', import.meta.url), {
+    '@/shared/lib/message': { showMessage: message => messages.push(message) },
     '@blueking/ip-selector-vue3/dist/index.js': options => {
       receivedOptions = options;
       return {
@@ -52,7 +54,11 @@ test('IP selector Vue3 wrapper delegates to @blueking/ip-selector-vue3 with MODE
   const options = { version: '3', serviceConfigError: false };
   const component = factory(options);
 
-  assert.equal(receivedOptions, options);
+  const { messageHandler, ...receivedConfig } = receivedOptions;
+  assert.deepEqual(receivedConfig, options);
+  const feedback = { message: 'Copied', theme: 'success', delay: 3000 };
+  messageHandler(feedback);
+  assert.deepEqual(messages, [feedback]);
   assert.equal(component.name, 'bk-ip-selector');
   assert.equal(component.props, props);
   assert.equal(component.emits, emits);
