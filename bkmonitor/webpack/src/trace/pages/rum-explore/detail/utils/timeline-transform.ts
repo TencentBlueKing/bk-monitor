@@ -271,7 +271,9 @@ export function dedupeTreeNodes(nodes: IRumTimelineNode[] = []): IRumTimelineNod
     for (const node of list) {
       if (visited.has(node.span_id)) continue;
       visited.add(node.span_id);
-      result.push({ ...node, children: walk(node.children ?? []) });
+      /** Action 是否「单独成行」须按接口树判定：去重会把后挂载 Action 的重复子节点清空，不能只看去重后的 children */
+      const hadChildren = !!node.children?.length;
+      result.push({ ...node, hadChildren, children: walk(node.children ?? []) });
     }
     return result;
   };
@@ -450,6 +452,7 @@ function formatViewUrl(attributes: Record<string, any>): string {
  * @description 判断两个相邻节点是否可合并为「连续同类事件」，口径同 timeline 接口协议 2.12.4「3）折叠、计数与筛选」
  *
  * - Action：仅有子节点的 Action 需单独成行，`children` 缺省或为 `[]` 时才参与合并，组内 `span_name` 可不同；
+ *   是否「有子节点」按接口树口径（`hadChildren`），避免去重清空后挂载 Action 的子节点后误判为可合并；
  * - 请求 Resource：`resource.type` 取 `xhr`、`fetch` 时须与 `span_name` 同时相同；
  * - 静态 Resource：其余 Resource 仅按 `resource.type` 合并；
  * - 其他 Span：其余类型按 `span_name` 合并。
@@ -460,7 +463,10 @@ function isSameEvent(a: IRumTimelineNode, b: IRumTimelineNode, recordMap: Map<st
   const type = String(attrA.span_type ?? '');
   if (MERGE_EXCLUDED_TYPES.has(type) || type !== String(attrB.span_type ?? '')) return false;
   /** 有子节点的 Action 单独成行，前后分别分组，不参与合并 */
-  if (type === 'action') return !(a.children?.length || b.children?.length);
+  if (type === 'action') {
+    const hasChildren = (node: IRumTimelineNode) => node.hadChildren === true || !!node.children?.length;
+    return !(hasChildren(a) || hasChildren(b));
+  }
   const spanNameA = String(recordMap.get(a.span_id)?.origin_data?.span_name ?? '');
   const spanNameB = String(recordMap.get(b.span_id)?.origin_data?.span_name ?? '');
   const resourceTypeA = String(attrA['resource.type'] ?? '');
