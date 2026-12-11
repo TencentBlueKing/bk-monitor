@@ -72,7 +72,7 @@
       font-family: var(--table-fount-family);
       font-size: var(--table-fount-size);
       line-height: 32px;
-      color: var(--bklog-retrieve-log-text);
+      color: var(--table-fount-color);
 
       .bklog-row-cell {
         align-self: flex-start;
@@ -504,14 +504,33 @@
     width: max-content;
     min-width: 0;
     pointer-events: none;
+    overflow: visible;
     opacity: 0;
-    transform: translateX(12px);
-    transition: opacity 0.16s ease-out, transform 0.16s ease-out;
+    transform: translate(-50%, -100%);
+    transition: opacity 0.16s ease-out;
+
+    &.is-below {
+      transform: translate(-50%, 0);
+    }
 
     &.is-show {
       pointer-events: auto;
       opacity: 1;
-      transform: translate(0, -32px);
+    }
+
+    /* 伸进当前行 4px，移上去时 relatedTarget 不会掉进空隙导致显隐抖动 */
+    &.is-show::after {
+      position: absolute;
+      top: 100%;
+      right: 0;
+      left: 0;
+      height: var(--bklog-space-4);
+      content: '';
+    }
+
+    &.is-below.is-show::after {
+      top: auto;
+      bottom: 100%;
     }
 
     .handle-content {

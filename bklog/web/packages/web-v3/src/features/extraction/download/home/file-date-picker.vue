@@ -137,6 +137,10 @@
     margin-right: 20px;
     background-color: var(--bklog-surface);
 
+    :deep(.t-range-input.t-is-focused) {
+      border-color: var(--bklog-brand-primary);
+    }
+
     &.has-shortcut :deep(.t-range-input-popup) {
       .t-range-input__prefix {
         position: absolute;

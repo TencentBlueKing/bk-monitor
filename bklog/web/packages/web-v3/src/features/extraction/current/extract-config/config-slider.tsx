@@ -309,11 +309,13 @@ export default defineComponent({
         data-test-id='addNewExtractAuthManage_div_addNewExtractBox'
       >
         <div class='directory-manage'>
-          <t-form required-mark-position='right'
+          <t-form
+            required-mark-position='right'
             class='bklog-form--drawer-stack extract-config-form'
             label-align='top'
           >
-            <t-form-item required-mark={false}
+            <t-form-item
+              required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('名称')),
               }}
@@ -328,7 +330,8 @@ export default defineComponent({
               />
             </t-form-item>
 
-            <t-form-item required-mark={false}
+            <t-form-item
+              required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('用户列表')),
               }}
@@ -348,7 +351,8 @@ export default defineComponent({
               </p>
             </t-form-item>
 
-            <t-form-item required-mark={false}
+            <t-form-item
+              required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('授权目录')),
               }}
@@ -366,7 +370,8 @@ export default defineComponent({
               )}
             </t-form-item>
 
-            <t-form-item required-mark={false}
+            <t-form-item
+              required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('文件后缀')),
               }}
@@ -384,7 +389,8 @@ export default defineComponent({
               )}
             </t-form-item>
 
-            <t-form-item required-mark={false}
+            <t-form-item
+              required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('授权目标')),
               }}
@@ -415,7 +421,8 @@ export default defineComponent({
               />
             </t-form-item>
 
-            <t-form-item required-mark={false}
+            <t-form-item
+              required-mark={false}
               v-slots={{
                 label: () => renderLabel(t('执行人')),
               }}

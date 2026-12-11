@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-deprecated-slot-attribute -->
 <!--
 * Tencent is pleased to support the open source community by making
 * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -430,13 +429,9 @@
                   @click="deleteField(props.row)"
                 ></i>
               </template>
-            <div
-              slot="empty"
-              class="empty-text"
-            >
-              {{ $t('请先选择字段提取模式') }}
-            </div>
-            <template #empty>{{ $t('暂无内容') }}</template>
+            <template #empty>
+              <div class="empty-text">{{ $t('暂无内容') }}</div>
+            </template>
           </t-table>
         </management-list-loading>
       </t-form>
@@ -1361,7 +1356,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         display: none;
       }
 
-      .render-header {
+      :deep(.render-header) {
         display: flex;
         align-items: center;
         height: 100%;
@@ -1474,21 +1469,18 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       }
     }
 
-    .bk-table {
+    .field-table {
       .table-link {
         cursor: pointer;
       }
-      .bklog-eye {
-        font-size: 16px;
-        color: var(--bklog-brand-primary);
-      }
+      .bklog-eye,
       .bklog-eye-slash {
         font-size: 16px;
-        color: var(--bklog-brand-primary);
+        color: inherit;
       }
       .bklog-log-delete {
         font-size: 17px;
-        color: #ea3636;
+        color: var(--td-error-color);
       }
     }
 

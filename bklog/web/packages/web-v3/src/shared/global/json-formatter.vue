@@ -1382,7 +1382,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
           font-family: var(--bklog-v3-row-tag-font);
           font-weight: 500;
           color: var(--td-text-color-primary);
-          background-color: var(--td-bg-color-component);
+          background-color: var(--bk-bg-strong);
           border-radius: 2px;
 
           mark.page-highlight {
