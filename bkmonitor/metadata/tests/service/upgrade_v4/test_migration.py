@@ -171,8 +171,10 @@ def test_empty_kafka_before_and_after_allows_empty_vm_with_unavailable_influx():
 
 
 @pytest.mark.parametrize("value,has_data", [(0, True), (2, True), (None, False)])
-def test_vm_query_uses_unify_query_and_retains_zero_samples(mocker, value, has_data):
-    table = SimpleNamespace(bk_tenant_id="system", bk_biz_id=2, table_id="synthetic.table")
+@pytest.mark.parametrize("biz_id", [0, 2])
+def test_vm_query_uses_unify_query_and_retains_zero_samples(mocker, settings, value, has_data, biz_id):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    table = SimpleNamespace(bk_tenant_id="system", bk_biz_id=biz_id, table_id="synthetic.table")
     record = SimpleNamespace(vm_cluster_id=7)
     mocker.patch.object(verification.models.ClusterInfo.objects, "get", return_value=SimpleNamespace(cluster_name="vm"))
     query = mocker.patch.object(
@@ -185,7 +187,7 @@ def test_vm_query_uses_unify_query_and_retains_zero_samples(mocker, value, has_d
     )
     direct = mocker.patch.object(verification.api.bkdata, "query_data")
     assert verification.vm_status(table, record, 0, 100)["has_data"] is has_data
-    assert query.call_args.kwargs["space_uid"] == "bkcc__2"
+    assert query.call_args.kwargs["space_uid"] == ("bkcc__2" if biz_id else None)
     assert query.call_args.kwargs["query_list"][0]["table_id"] == table.table_id
     assert query.call_args.kwargs["query_list"][0]["is_regexp"] is True
     assert query.call_args.kwargs["query_list"][0]["function"] == [{"method": "count", "dimensions": []}]
@@ -332,3 +334,9 @@ def test_kafka_probe_ignores_non_kafka_routes(mocker, settings, kafka_count):
 def test_output_rejects_embedded_query_error(code):
     with pytest.raises(ValueError, match=code):
         verification.require_complete_query({"series": [], "status": {"code": code, "message": "synthetic"}})
+
+
+def test_public_table_query_is_single_tenant_only(settings):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    with pytest.raises(ValueError, match="单租户"):
+        verification.query_space(SimpleNamespace(bk_biz_id=0))

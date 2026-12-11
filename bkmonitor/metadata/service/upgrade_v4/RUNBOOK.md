@@ -403,7 +403,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ### 统一查询入口与临时环境配置
 
-指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 只用于组件/集群注册与状态查询。指标按目标逻辑 RT 查询并在存储端 count 聚合，只取有无样本，避免大表返回全部维度，事件按精确 RT 查询（无点 RT 使用路由标准后缀 `.__default__`，避免共享 data_label 混入其他来源），始终绑定所属业务/非业务空间；公共表使用默认业务空间。0 值算有效指标点，null 补点不算；统一查询报错、响应 status 携带错误码或返回部分结果按 query_error 处理。
+指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 只用于组件/集群注册与状态查询。指标按目标逻辑 RT 查询并在存储端 count 聚合，只取有无样本，避免大表返回全部维度，事件按精确 RT 查询（无点 RT 使用路由标准后缀 `.__default__`，避免共享 data_label 混入其他来源），始终绑定所属业务/非业务空间；公共表仅在单租户模式下使用统一查询的全局空间入口，仍以精确 RT 限定范围，避免把业务 0 或其他业务的数据过滤掉。0 值算有效指标点，null 补点不算；统一查询报错、响应 status 携带错误码或返回部分结果按 query_error 处理。
 
 样本验收前先让查询路由生效：migrate 默认不刷新时，可先用 verify --skip-output 检查组件和 Kafka，再运行 routes --from-report <迁移报告> --mode rt_and_data_label。新增插件 default 表或空间关联还需统一刷新相关 space，可在整批完成后执行一次 --mode all。未刷新路由时的查询失败不能据此断言存储没有写入。
 

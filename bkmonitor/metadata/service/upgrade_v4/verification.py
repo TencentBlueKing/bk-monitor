@@ -11,7 +11,7 @@ from core.drf_resource import api
 from bkm_space.utils import bk_biz_id_to_space_uid
 from metadata import models
 from metadata.models.space.utils import reformat_table_id
-from metadata.service.upgrade_v4.common import check_data_link
+from metadata.service.upgrade_v4.common import check_data_link, require_single_tenant
 from metadata.service.upgrade_v4.kafka_probe import tail_partitions
 
 
@@ -76,11 +76,14 @@ def kafka_status(data_id, *, bk_tenant_id="system"):
 
 
 def query_space(table):
-    # 公共系统表在默认业务空间验收；非业务空间必须保留其负数业务标识。
+    # 单租户公共表跨业务验收，仍按精确 RT 限定；不能强加默认业务过滤。
+    if table.bk_biz_id == 0:
+        require_single_tenant()
+        return None
     if table.bk_biz_id < 0:
         space = models.Space.objects.get(bk_tenant_id=table.bk_tenant_id, id=-table.bk_biz_id)
         return f"{space.space_type_id}__{space.space_id}"
-    space_uid = bk_biz_id_to_space_uid(table.bk_biz_id or settings.DEFAULT_BKDATA_BIZ_ID)
+    space_uid = bk_biz_id_to_space_uid(table.bk_biz_id)
     if not space_uid:
         raise ValueError("结果表没有可用查询空间")
     return space_uid

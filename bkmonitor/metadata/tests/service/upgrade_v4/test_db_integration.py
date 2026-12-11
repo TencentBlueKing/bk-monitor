@@ -539,6 +539,7 @@ def test_event_output_uses_scoped_unify_query(records, mocker, biz_kind, partial
     expected_space = "bkcc__2"
     if biz_kind == "public":
         table.bk_biz_id = 0
+        expected_space = None
     elif biz_kind == "space":
         space = models.Space.objects.create(space_type_id="bkci", space_id="synthetic", space_name="Synthetic")
         table.bk_biz_id = -space.pk
