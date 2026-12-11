@@ -239,6 +239,7 @@ class UnifyQueryMappingHandler:
                     "origin_field": field.get("origin_field", ""),
                     "es_doc_values": field.get("is_agg", False),
                     "is_analyzed": field.get("is_analyzed", False),
+                    "support_match_mode": False,
                     "field_operator": OPERATORS.get(field_type, []),
                     "is_case_sensitive": field.get("is_case_sensitive", False),
                     "tokenize_on_chars": tokenize_on_chars,
@@ -255,6 +256,7 @@ class UnifyQueryMappingHandler:
         }
         if is_doris:
             for field in fields_list:
+                field["support_match_mode"] = DorisFieldTypeEnum.is_match_mode_field(field)
                 field["field_type"] = DorisFieldTypeEnum.get_es_field_type(field)
                 field["field_operator"] = OPERATORS.get(field["field_type"], [])
                 field["es_doc_values"] = field["field_type"] not in ["text", "object"] and field["field_name"] not in [

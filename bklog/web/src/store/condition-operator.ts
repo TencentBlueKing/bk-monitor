@@ -99,6 +99,25 @@ class ConditionOperator {
       return this.item.operator;
     }
 
+    if (this.item.support_match_mode && ['contains', 'not contains'].includes(this.item.operator)) {
+      const relation = String(this.operatorRelationVlaue).toUpperCase();
+      const valueList = Array.isArray(this.item.value) ? this.item.value : [this.item.value];
+      const isNegative = this.item.operator === 'not contains';
+
+      if (this.isWildcardMatch) {
+        if (relation === 'AND' && valueList.length > 1) {
+          return isNegative ? '&!=~' : '&=~';
+        }
+        return isNegative ? '!=~' : '=~';
+      }
+
+      if (relation === 'AND' && valueList.length > 1) {
+        return isNegative ? 'all not contains match phrase' : 'all contains match phrase';
+      }
+
+      return this.item.operator;
+    }
+
     // 在前端的逻辑中，只有Text String类型的字段才支持配置是否启用通配符
     if (
       this.containOperatorList.includes(this.item.operator) &&
@@ -165,6 +184,30 @@ class ConditionOperator {
    * @returns
    */
   formatApiOperatorToFront(isInitializing = false) {
+    if (this.item.support_match_mode) {
+      const matchModeOperatorMap: Record<string, { operator: string; relation: 'AND' | 'OR'; isInclude: boolean }> = {
+        '=~': { operator: 'contains', relation: 'OR', isInclude: true },
+        '!=~': { operator: 'not contains', relation: 'OR', isInclude: true },
+        '&=~': { operator: 'contains', relation: 'AND', isInclude: true },
+        '&!=~': { operator: 'not contains', relation: 'AND', isInclude: true },
+        'all contains match phrase': { operator: 'contains', relation: 'AND', isInclude: false },
+        'all not contains match phrase': { operator: 'not contains', relation: 'AND', isInclude: false },
+      };
+      const matchModeOperator = matchModeOperatorMap[this.item.operator];
+      if (matchModeOperator) {
+        return {
+          operator: matchModeOperator.operator,
+          relation: matchModeOperator.relation,
+          field: this.item.field,
+          isInclude: matchModeOperator.isInclude,
+          value: Array.isArray(this.item.value) ? this.item.value : [this.item.value],
+          hidden_values: this.item.hidden_values ?? [],
+          disabled: this.item.disabled ?? false,
+          support_match_mode: true,
+        };
+      }
+    }
+
     // allContainsStrList 列表中包含的操作关系说明是 string | text 字段类型
     // 这些类型需要反向解析 FormatOpetatorFrontToApi 方法生成的语法
     if (!this.isFulltextField && this.allContainsStrList.includes(this.item.operator)) {
@@ -224,6 +267,7 @@ class ConditionOperator {
       isInclude,
       hidden_values,
       disabled,
+      support_match_mode: this.item.support_match_mode,
     };
   }
 
@@ -237,6 +281,7 @@ class ConditionOperator {
       value: Array.isArray(this.item.value) ? this.item.value : [this.item.value],
       hidden_values: this.item.hidden_values ?? [],
       disabled: this.item.disabled ?? false,
+      support_match_mode: this.item.support_match_mode,
     };
   }
 }

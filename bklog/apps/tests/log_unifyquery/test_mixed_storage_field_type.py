@@ -629,3 +629,51 @@ class TestMixedStorageFieldsEndpoint(MixedStorageFixtureMixin, TestCase):
                 "bk_biz_id": BK_BIZ_ID,
             },
         )
+
+
+class TestDorisMatchModeField(MixedStorageFixtureMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self._create_models()
+        self.mock_field_map = self.enterContext(
+            patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+        )
+        self.enterContext(
+            patch(
+                "apps.log_unifyquery.handler.mapping.ClusteringConfig.get_by_index_set_id",
+                return_value=None,
+            )
+        )
+
+    def test_match_mode_flag_only_for_text_and_string(self):
+        fields = [
+            {"field_name": "log", "field_type": "text", "is_agg": False, "is_analyzed": False},
+            {"field_name": "message", "field_type": "string", "is_agg": False, "is_analyzed": False},
+            {"field_name": "trace_id", "field_type": "varchar(32)", "is_agg": True, "is_analyzed": False},
+            {"field_name": "server_ip", "field_type": "char(10)", "is_agg": True, "is_analyzed": False},
+            {"field_name": "analyzed_log", "field_type": "text", "is_agg": False, "is_analyzed": True},
+        ]
+        child = LogIndexSet.objects.get(index_set_id=CHILD_DORIS_A)
+        handler = self._build_handler(fields, indices="100915_bklog.other_9", index_set=child)
+        by_name = self._by_name(handler.get_final_fields())
+
+        self.assertIs(by_name["log"]["support_match_mode"], True)
+        self.assertEqual(by_name["log"]["field_type"], "keyword")
+        self.assertIs(by_name["log"]["is_analyzed"], False)
+        self.assertEqual(by_name["log"]["field_operator"], OPERATORS["keyword"])
+        self.assertIs(by_name["log"]["es_doc_values"], True)
+
+        self.assertIs(by_name["message"]["support_match_mode"], True)
+        self.assertEqual(by_name["message"]["field_type"], "keyword")
+        self.assertEqual(by_name["message"]["field_operator"], OPERATORS["keyword"])
+
+        for name in ["trace_id", "server_ip"]:
+            with self.subTest(name=name):
+                self.assertIs(by_name[name]["support_match_mode"], False)
+                self.assertEqual(by_name[name]["field_type"], "keyword")
+                self.assertEqual(by_name[name]["field_operator"], OPERATORS["keyword"])
+
+        self.assertIs(by_name["analyzed_log"]["support_match_mode"], False)
+        self.assertEqual(by_name["analyzed_log"]["field_type"], "text")
+        self.assertEqual(by_name["analyzed_log"]["field_operator"], OPERATORS["text"])
+        self.assertIs(by_name["analyzed_log"]["es_doc_values"], False)
