@@ -107,7 +107,11 @@ monitor:
 | `AI_AGENT_HERMES_LLM_API_KEY/BASE_URL/MODEL/PROVIDER` | 配齐后走指定 OpenAI 兼容端点；密钥及地址通过 Secret 注入 |
 | `AI_AGENT_HERMES_ACCESS_TOKEN` | 未配置直连密钥时，沿用 AIDEV 模型网关及应用认证，可选补充网关 access token |
 | `AI_AGENT_OTEL_ENABLED` | `false`；启用时复用监控已经初始化的 TracerProvider 与 exporter |
-| `AI_AGENT_OTEL_CAPTURE_CONTENT` | `false`；是否采集消息及工具内容，按环境要求选择 |
+| `AI_AGENT_OTEL_CAPTURE_CONTENT` | `false`，正文采集总开关 |
+| `BKAI_OTEL_HERMES_CAPTURE_MESSAGES` | 可单独设为 `true`，在 Agent 和模型 Span 记录 `gen_ai.input.messages`、`gen_ai.output.messages`。模型输入可能包含历史对话和工具返回的上下文 |
+| `BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH` | 消息内容长度上限，可设为 `8192`。SDK 会脱敏并对超长内容生成截断摘要 |
+
+只排查输入输出时，保持总开关关闭，单独启用消息采集。配置对生效后产生的新 Trace 有效。
 
 不在适配层新建第二个 Provider 或复制其他应用的上报 Token。Trace 沿用宿主 HTTP/Celery 上下文，SDK 与观测插件产生 Agent、模型和工具 Span；会话内容仍通过原有平台接口保存。
 

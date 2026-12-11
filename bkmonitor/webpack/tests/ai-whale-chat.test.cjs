@@ -495,3 +495,29 @@ test('结论卡按服务名展示故障实体，保留原始引用和交互参�
   assert.equal(output.fields[2].value, fields[2].value);
   assert.equal(element.props.data.fields[0].value, '${APMService:service-a} / ${Strategy:42}');
 });
+
+test('点击建议直接在当前会话发送一次，保留告警上下文', async t => {
+  const { chat, state } = setup(t);
+  chat.setDockContext({ alarmId: 'example', bizId: 12 });
+  await chat.session.send('查看详情');
+  const session = chat.session;
+  const code = session.currentSessionCode.value;
+  session.suggestions.value = ['下一步'];
+  await Promise.all([session.sendSuggestion('下一步'), session.sendSuggestion('下一步')]);
+  assert.equal(state.chats.length, 2);
+  assert.equal(state.chats[1].content, '下一步');
+  assert.equal(state.chats[1].sessionCode, code);
+  assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'example', bk_biz_id: '12' });
+  assert.equal(session.inputValue.value, '');
+});
+
+test('已有草稿或过期的追问按钮不会提交消息', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('开始');
+  chat.session.suggestions.value = ['新问题'];
+  await chat.session.sendSuggestion('旧问题');
+  chat.session.inputValue.value = '我的草稿';
+  await chat.session.sendSuggestion('新问题');
+  assert.equal(state.chats.length, 1);
+  assert.equal(chat.session.inputValue.value, '我的草稿');
+});

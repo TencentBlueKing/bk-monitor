@@ -914,11 +914,6 @@ export default defineComponent({
     );
 
     const editorSelector = '.ai-chat-input-container .ai-slash-input[contenteditable="true"]';
-    const fillSuggestion = (question: string, editor?: HTMLElement | null) => {
-      if (!chat.canFillSuggestion.value) return;
-      chat.inputValue.value = question;
-      if (editor) nextTick(() => editor.focus());
-    };
     const handleSuggestionTab = (event: KeyboardEvent) => {
       const question = chat.suggestions.value[0];
       if (
@@ -937,38 +932,35 @@ export default defineComponent({
         return;
       event.preventDefault();
       event.stopPropagation();
-      fillSuggestion(question);
+      chat.inputValue.value = question;
     };
     const renderMessage = (slotProps: MessageSlotProps) => {
       const last = chat.messages.value.at(-1);
       const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
-      if (!isLast || !chat.canFillSuggestion.value || !chat.suggestions.value.length) {
-        return <MessageRender {...slotProps} />;
-      }
+      const showSuggestions = isLast && chat.canFillSuggestion.value && chat.suggestions.value.length > 0;
       return (
-        <div>
+        <>
           <MessageRender {...slotProps} />
-          <fieldset class='ai-whale-suggestions'>
-            <legend>{this.t('你可能想问')}</legend>
-            <div class='ai-whale-suggestions__options'>
-              {chat.suggestions.value.map((question, index) => (
-                <button
-                  key={question}
-                  aria-keyshortcuts={index === 0 ? 'Tab' : undefined}
-                  aria-label={question}
-                  type='button'
-                  onClick={event => {
-                    const body = (event.currentTarget as HTMLElement).closest('.ai-whale-window__body');
-                    fillSuggestion(question, body?.querySelector<HTMLElement>(editorSelector));
-                  }}
-                >
-                  {question}
-                  {index === 0 && <kbd>Tab</kbd>}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-        </div>
+          {showSuggestions && (
+            <fieldset class='ai-whale-suggestions'>
+              <legend>{this.t('你可能想问')}</legend>
+              <div class='ai-whale-suggestions__options'>
+                {chat.suggestions.value.map((question, index) => (
+                  <button
+                    key={question}
+                    aria-keyshortcuts={index === 0 ? 'Tab' : undefined}
+                    aria-label={question}
+                    type='button'
+                    onClick={() => chat.sendSuggestion(question)}
+                  >
+                    {question}
+                    {index === 0 && <kbd>Tab</kbd>}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          )}
+        </>
       );
     };
 

@@ -367,7 +367,7 @@ const createChatSession = (
   };
 
   /** 输入框发送 */
-  const send = async (content: unknown, docSchema?: TagSchema) => {
+  const send = async (content: unknown, docSchema?: TagSchema, followupSession?: string) => {
     if (typeof content !== 'string' || !content.trim() || isGenerating.value) return;
     const extra: Record<string, unknown> = {};
     if (cite.value) extra.cite = cite.value;
@@ -383,12 +383,21 @@ const createChatSession = (
     inputValue.value = '';
     cite.value = '';
     const sent = await dispatch(content, Object.keys(property).length ? property : undefined, () =>
-      ensureSession(false)
+      followupSession
+        ? Promise.resolve(followupSession === currentSessionCode.value && !loading.value ? followupSession : null)
+        : ensureSession(false)
     );
-    if (!sent && active && !inputValue.value) {
+    if (!sent && active && !inputValue.value && (!followupSession || followupSession === currentSessionCode.value)) {
       draftContext = pendingContext;
-      inputValue.value = draft;
+      inputValue.value = followupSession ? content : draft;
       cite.value = quoted;
+    }
+  };
+
+  const sendSuggestion = (question: string) => {
+    const code = currentSessionCode.value;
+    if (code && canFillSuggestion.value && suggestions.value.includes(question)) {
+      return send(question, undefined, code);
     }
   };
 
@@ -700,6 +709,7 @@ const createChatSession = (
     sendCardFollowup,
     sendExternal,
     sendShortcut,
+    sendSuggestion,
     sessions,
     shortcuts,
     stop,
