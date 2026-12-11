@@ -339,14 +339,17 @@ export default defineComponent({
     // 历史消息里的 Markdown 追问链接需要把卡片引用随问题发送给后端。
     const handleCardFollowup = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
-      const link = event.target.closest<HTMLAnchorElement>('a[href^="#whale-followup="]');
-      if (!link) return;
+      const link = event.target.closest<HTMLAnchorElement>('a[href]');
+      if (link?.origin !== location.origin || link.pathname !== location.pathname || link.search !== location.search)
+        return;
       const match = /^#whale-followup=([a-f0-9]{32}\.[0-9]{1,2})$/.exec(link.hash);
       if (!match) return;
       event.preventDefault();
       event.stopPropagation();
       if (chat.session.loading.value || chat.session.messageStatus.value !== MessageStatus.Complete) return;
-      chat.session.sendCardFollowup(`${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`);
+      chat.session.sendCardFollowup(
+        `${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`
+      );
     };
 
     const generativeUi = createWhaleCardsGenerativeUi({
@@ -364,7 +367,8 @@ export default defineComponent({
         if (interaction.type === 'error') BkMessage({ message: interaction.message, theme: 'error' });
       },
       onPrompt: (event: PromptEvent) => {
-        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete) chat.session.sendCardFollowup(event.text);
+        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete)
+          chat.session.sendCardFollowup(event.text);
       },
       services: cardServices,
     });
@@ -374,7 +378,9 @@ export default defineComponent({
       chat.session.switchSession(sessionCode);
     };
 
-    const hasSessionContents = computed(() => Boolean(chat.session.currentSessionCode.value && chat.session.messages.value.length));
+    const hasSessionContents = computed(() =>
+      Boolean(chat.session.currentSessionCode.value && chat.session.messages.value.length)
+    );
 
     /** 当前已是新会话或正在创建时不再新建 */
     const handleNewChat = async () => {
@@ -454,7 +460,8 @@ export default defineComponent({
     };
 
     const sessionTitle = computed(
-      () => `${chat.session.agentName.value || t('AI 小鲸')}-${chat.session.currentSession.value?.sessionName || t('新会话')}`
+      () =>
+        `${chat.session.agentName.value || t('AI 小鲸')}-${chat.session.currentSession.value?.sessionName || t('新会话')}`
     );
 
     const cancelRename = () => {
@@ -873,7 +880,40 @@ export default defineComponent({
       </header>
     );
 
-    const renderMessage = (slotProps: MessageSlotProps) => <MessageRender {...slotProps} />;
+    const renderMessage = (slotProps: MessageSlotProps) => {
+      const last = chat.messages.value.at(-1);
+      const isLast =
+        last === slotProps.message || Boolean(last?.messageId && last.messageId === slotProps.message.messageId);
+      const suggestions = chat.suggestions.value;
+      if (!isLast || chat.loading.value || !suggestions.length) return <MessageRender {...slotProps} />;
+      const draft = chat.inputValue.value;
+      const hasDraft =
+        typeof draft === 'string'
+          ? Boolean(draft.trim())
+          : draft.some(line => line.some(node => node.type !== 'text' || node.text?.trim()));
+      return (
+        <div>
+          <MessageRender {...slotProps} />
+          <fieldset class='ai-whale-suggestions'>
+            <legend>{this.t('你可能想问')}</legend>
+            <div class='ai-whale-suggestions__options'>
+              {suggestions.map(question => (
+                <button
+                  key={question}
+                  disabled={hasDraft}
+                  type='button'
+                  onClick={() => {
+                    chat.inputValue.value = question;
+                  }}
+                >
+                  {question}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+      );
+    };
 
     return (
       <div class='ai-whale-app'>
@@ -893,7 +933,10 @@ export default defineComponent({
             v-show={this.visible}
           >
             {renderHeader()}
-            <div class='ai-whale-window__body' onClickCapture={this.handleCardFollowup}>
+            <div
+              class='ai-whale-window__body'
+              onClickCapture={this.handleCardFollowup}
+            >
               <ChatContainer
                 v-slots={{ message: renderMessage }}
                 asideCollapsed={this.asideCollapsed}
