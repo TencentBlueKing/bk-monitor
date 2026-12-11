@@ -411,13 +411,6 @@ const createChatSession = (
     );
   };
 
-  // 链接和卡片按钮只在原会话追问，解析卡片所需的告警上下文由后端从发布记录恢复。
-  const sendCardFollowup = async (content: string) => {
-    const code = currentSessionCode.value;
-    if (!code || loading.value || isGenerating.value) return;
-    await dispatch(content, undefined, async () => (code === currentSessionCode.value && !loading.value ? code : null));
-  };
-
   /**
    * 业务侧发起提问，在当前会话继续对话：正在回复时只把内容填进输入框，
    * 不打断本轮回答，也不创建会话。
@@ -706,7 +699,6 @@ const createChatSession = (
     selectedShortcut,
     selectShortcut,
     send,
-    sendCardFollowup,
     sendExternal,
     sendShortcut,
     sendSuggestion,

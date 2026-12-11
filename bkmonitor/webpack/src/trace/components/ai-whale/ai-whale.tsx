@@ -42,7 +42,6 @@ import {
   type AlertConclusionData,
   type ChatDraft,
   type DetailEvent,
-  type PromptEvent,
   appendDiagnosisReference,
   createDefaultServices,
   createFormatTime,
@@ -60,7 +59,6 @@ import {
   ChatContainer,
   EditIcon,
   MessageRender,
-  MessageStatus,
   RebuildIcon,
 } from '@blueking/chat-x';
 import { Message as BkMessage, Input, Loading, Popover } from 'bkui-vue';
@@ -345,22 +343,6 @@ export default defineComponent({
       if (target) sendShortcut(fillSelectedText(target, text));
     };
 
-    // 历史消息里的 Markdown 追问链接需要把卡片引用随问题发送给后端。
-    const handleCardFollowup = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const link = event.target.closest<HTMLAnchorElement>('a[href]');
-      if (link?.origin !== location.origin || link.pathname !== location.pathname || link.search !== location.search)
-        return;
-      const match = /^#whale-followup=([a-f0-9]{32}\.[0-9]{1,2})$/.exec(link.hash);
-      if (!match) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (chat.session.loading.value || chat.session.messageStatus.value !== MessageStatus.Complete) return;
-      chat.session.sendCardFollowup(
-        `${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`
-      );
-    };
-
     const generativeUi = createWhaleCardsGenerativeUi({
       onAddToChat: (event: AddToChatEvent) => {
         chat.session.inputValue.value = appendDiagnosisReference(
@@ -374,10 +356,6 @@ export default defineComponent({
           return;
         }
         if (interaction.type === 'error') BkMessage({ message: interaction.message, theme: 'error' });
-      },
-      onPrompt: (event: PromptEvent) => {
-        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete)
-          chat.session.sendCardFollowup(event.text);
       },
       services: cardServices,
     });
@@ -619,7 +597,6 @@ export default defineComponent({
       frame,
       generativeUi,
       handleAsideResize,
-      handleCardFollowup,
       handleNewChat,
       handleSelectSession,
       handleSelectionShortcut,
@@ -984,7 +961,6 @@ export default defineComponent({
             {renderHeader()}
             <div
               class='ai-whale-window__body'
-              onClickCapture={this.handleCardFollowup}
               onKeydownCapture={handleSuggestionTab}
             >
               <ChatContainer

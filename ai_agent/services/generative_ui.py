@@ -1162,7 +1162,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                     all_authorized = False
                     break
                 try:
-                    fences.append(render_publication(stored["spec"], pub_id))
+                    fences.append(format_generative_ui_fence(stored["spec"]))
                 except ValueError as error:
                     logger.warning("Skip invalid stored generative_ui publication %s: %s", pub_id, error)
                     all_authorized = False
@@ -1268,7 +1268,7 @@ class TurnPublicationCollector:
                 require_biz_id=require_biz_id,
                 query_context=query_context,
             )
-            self._items.append((ref, render_publication(spec, ref["publication_id"])))
+            self._items.append((ref, format_generative_ui_fence(spec)))
             self._by_digest[digest] = ref
             return dict(ref)
 
@@ -1303,14 +1303,3 @@ class TurnPublicationCollector:
     def has_publications(self) -> bool:
         with self._lock:
             return bool(self._items)
-
-
-def render_publication(spec: dict, publication_id: str) -> str:
-    from ai_agent.services.card_followup import card_presentation
-
-    decorated, links = card_presentation(spec, publication_id)
-    try:
-        fence = format_generative_ui_fence(decorated)
-    except ValueError:
-        fence = format_generative_ui_fence(spec)
-    return f"{fence}\n\n{links}" if links else fence

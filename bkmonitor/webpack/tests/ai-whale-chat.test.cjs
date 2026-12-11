@@ -165,19 +165,20 @@ test('同一目标生成期间暂存诊断草稿，手工发送后仍有告警�
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
 });
 
-test('卡片追问沿用原会话且不注入停靠告警，同业务换告警会新开会话', async t => {
+test('追问建议随告警会话切换失效', async t => {
   const { chat, state } = setup(t);
   const first = { alarmId: 'alert-a', bizId: 12 };
   await chat.ask('诊断 A', first);
   chat.setDockContext(first);
-  await chat.session.sendCardFollowup('查看这张卡片');
+  chat.session.suggestions.value = ['查看详情'];
+  await chat.session.sendSuggestion('查看详情');
   assert.equal(state.chats.length, 2);
   assert.equal(state.chats[1].bizId, 12);
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
-  assert.equal(state.chats[1].property?.extra?.context, undefined);
+  assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'alert-a', bk_biz_id: '12' });
 
   chat.setDockContext({ alarmId: 'alert-b', bizId: 12 });
-  await chat.session.sendCardFollowup('不存在的上一张卡片');
+  await chat.session.sendSuggestion('查看详情');
   assert.equal(state.chats.length, 2);
   await chat.session.send('诊断 B');
   assert.notEqual(state.chats[2].sessionCode, state.chats[0].sessionCode);
@@ -246,7 +247,8 @@ test('历史列表隐藏明确属于其他业务的会话，旧版历史在手�
   assert.equal(chat.session.currentSessionCode.value, '');
   await chat.session.switchSession(legacy);
   assert.equal(chat.session.currentSessionCode.value, legacy);
-  await chat.session.sendCardFollowup('追问回放时通过鉴权的卡片');
+  chat.session.suggestions.value = ['继续查看'];
+  await chat.session.sendSuggestion('继续查看');
   assert.equal(state.chats[0].sessionCode, legacy);
   assert.equal(state.chats[0].bizId, 12);
 });

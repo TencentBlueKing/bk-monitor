@@ -391,6 +391,13 @@ def test_stream_events_binds_and_emits_on_clean_commit_and_whitelists_tool_args(
     run = ChatRun("s-ok", "alice")
     collector = TurnPublicationCollector(session_code="s-ok", username="alice", bk_biz_id=2, turn_id="t-ok")
     collector.publish("metric_series", _metric_data())
+    alerts, _ = normalize_alert_list_data(
+        alerts=[
+            {"id": str(i), "title": f"Example {i}", "severity": "warning", "status": "abnormal", "begin_time": 1}
+            for i in range(1, 6)
+        ]
+    )
+    collector.publish("alert_list", alerts)
 
     chunks = [
         'data: {"event": "text", "content": "请看趋势："}\n\n',
@@ -411,7 +418,9 @@ def test_stream_events_binds_and_emits_on_clean_commit_and_whitelists_tool_args(
     replayed = hydrate_history_records(store, session_code="s-ok", username="alice", bk_biz_id=2)
     assert "```generative_ui" in replayed[0]["content"]
     assert replayed[0]["content"] == content_deltas
-    assert "#whale-followup=" in content_deltas
+    assert "Example 5" in content_deltas
+    assert "#whale-followup=" not in content_deltas
+    assert "分析这条告警" not in content_deltas
 
 
 def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(settings, monkeypatch):
