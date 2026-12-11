@@ -75,8 +75,8 @@ The `bk_data_id` response has two shapes, determined by the update parameters an
 
 | Scenario | Parameter condition | `bk_data_id` |
 | -------- | ------------------- | ------------ |
-| Refresh triggered | `is_create_public_data_id` is true or `is_allow_alone_data_id` is false | Number |
-| Existing Data ID kept | Neither condition holds and the plugin already has a Data ID | Number |
+| Refresh triggered | `is_allow_alone_data_id` is false | Number |
+| Existing Data ID kept | The condition above does not hold and the plugin already has a Data ID | Number |
 | No Data ID | No refresh triggered and the plugin has no Data ID | `null` |
 
 With a Data ID:
@@ -132,6 +132,8 @@ Without a Data ID:
 ## Notes
 
 - The interface uses PUT and the path contains `collector_plugin_id`.
+- The update interface determines whether to refresh the Data ID only by `is_allow_alone_data_id`.
+- `is_create_public_data_id` is supported only by the create interface and is not accepted by the update interface.
 - The update interface returns the plugin's current `bk_data_id`, not only at creation time.
 - `null` is returned when the plugin has no Data ID; callers should not assume it always exists.
 - This is a private resource; application authorization is required before calling it.

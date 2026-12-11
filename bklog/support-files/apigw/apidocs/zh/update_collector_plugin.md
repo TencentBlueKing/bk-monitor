@@ -71,8 +71,8 @@ print(response.json())
 
 | 场景 | 参数条件 | `bk_data_id` |
 | ---- | -------- | ------------ |
-| 更新触发刷新 | `is_create_public_data_id` 为 true 或 `is_allow_alone_data_id` 为 false | 数字 |
-| 未触发刷新且插件已有 Data ID | 上述条件均不成立，原值保留 | 数字 |
+| 更新触发刷新 | `is_allow_alone_data_id` 为 false | 数字 |
+| 未触发刷新且插件已有 Data ID | 上述条件不成立，原值保留 | 数字 |
 | 插件没有 Data ID | 未触发刷新且插件本来没有 Data ID | `null` |
 
 有 Data ID 时：
@@ -128,6 +128,7 @@ print(response.json())
 ## 注意事项
 
 - 接口使用 PUT，路径中包含 `collector_plugin_id`。
+- 更新接口只通过 `is_allow_alone_data_id` 判断是否刷新 Data ID；`is_create_public_data_id` 仅创建接口支持，更新接口不接收该字段。
 - 更新接口返回插件当前的 `bk_data_id`，并不只在创建插件时返回。
 - 插件没有 Data ID 时返回 `null`，调用方不要假设一定存在。
 - 该资源为私有资源，调用前需要应用授权。
