@@ -36,9 +36,28 @@ export interface IRumTimelineCardVM {
   view: IRumTimelineViewVM;
 }
 
+/** 事件列表行内的折叠 Tag：同名同类事件合并 或 Action 关联事件收起 */
+export interface IRumTimelineFoldTag {
+  /** 折叠项数量 */
+  count: number;
+  /** 折叠项里含错误的数量，大于 0 时额外展示红色错误数徽标 */
+  errorCount: number;
+  /** 已展开：Tag 切换为收起态（减号） */
+  expanded: boolean;
+  /** 折叠组归属行的 span_id：展开后兄弟行的镜像 Tag 指向组首行，点击收起整组；组首行自身缺省为本行 */
+  groupSpanId?: string;
+  /** same：同名同类事件合并；children：Action 关联的子事件收起 */
+  kind: 'children' | 'same';
+}
+
 /** timeline 接口的节点树，顶层为 View 节点，子节点按开始时间升序 */
 export interface IRumTimelineNode {
   children?: IRumTimelineNode[];
+  /**
+   * 去重前该节点在接口树中是否有子节点：Action 的「单独成行」判定须按接口树口径，
+   * 由 `dedupeTreeNodes` 回填；渲染与子事件折叠仍用去重后的 `children`。
+   */
+  hadChildren?: boolean;
   /** 对应 records[].span_id */
   span_id: string;
 }
@@ -50,9 +69,6 @@ export interface IRumTimelineRecord {
   sections?: IRumDetailSection[];
   span_id: string;
 }
-
-/** 会话 / View 状态 */
-export type RumTimelineStatusType = 'active' | 'ended' | 'expired';
 
 /** timeline 接口返回结构 */
 export interface IRumTimelineResponse {
@@ -71,16 +87,24 @@ export interface IRumTimelineResponse {
   tree: IRumTimelineNode[];
 }
 
+/** 脚本列表面板的一项：脚本文件名与耗时文本 */
+export interface IRumTimelineScript {
+  /** 耗时文本，已按单位格式化 */
+  duration: string;
+  /** 脚本文件名（取 source_url 的末段） */
+  name: string;
+}
+
 /** 事件列表里的一行 Span（新版表格：时间 / 事件名称 / 折叠 / 补充信息 / 资源大小 / 耗时） */
 export interface IRumTimelineSpanVM {
   /** 名称后的灰色徽章：请求方法、状态码、操作类型、目标元素、异常点击、长任务类型等 */
   chips: { label: string; tone: RumTimelineTagToneType }[];
+  /** 嵌套层级：顶层 Span 为 0，子事件逐层 +1，用于渲染缩进引导线 */
+  depth: number;
   /** 耗时文本 */
   durationText: string;
   /** 行内错误态：浅红底 + 红色竖线 */
   error: boolean;
-  /** 嵌套层级：顶层 Span 为 0，子事件逐层 +1，用于渲染缩进引导线 */
-  depth: number;
   /** 折叠 Tag，无可折叠项时为空数组 */
   folds: IRumTimelineFoldTag[];
   /**
@@ -107,14 +131,6 @@ export interface IRumTimelineSpanVM {
   traceId: string;
 }
 
-/** 脚本列表面板的一项：脚本文件名与耗时文本 */
-export interface IRumTimelineScript {
-  /** 耗时文本，已按单位格式化 */
-  duration: string;
-  /** 脚本文件名（取 source_url 的末段） */
-  name: string;
-}
-
 /**
  * 补充信息段悬浮展开的面板数据：
  * selector 为目标元素 Selector 面板；script 为脚本列表面板。
@@ -131,21 +147,6 @@ export interface IRumTimelineSupplementSegment {
   panel?: IRumTimelineSupplementPanel;
   /** 段正文 */
   text: string;
-}
-
-
-/** 事件列表行内的折叠 Tag：同名同类事件合并 或 Action 关联事件收起 */
-export interface IRumTimelineFoldTag {
-  /** 折叠项数量 */
-  count: number;
-  /** 折叠项里含错误的数量，大于 0 时额外展示红色错误数徽标 */
-  errorCount: number;
-  /** 已展开：Tag 切换为收起态（减号） */
-  expanded: boolean;
-  /** 折叠组归属行的 span_id：展开后兄弟行的镜像 Tag 指向组首行，点击收起整组；组首行自身缺省为本行 */
-  groupSpanId?: string;
-  /** same：同名同类事件合并；children：Action 关联的子事件收起 */
-  kind: 'children' | 'same';
 }
 
 /** 链路上下文顶部的 View 头部视图模型 */
@@ -199,3 +200,6 @@ export interface IRumTimelineVitalVM {
   /** 指标值文本，缺失时为 -- */
   valueText: string;
 }
+
+/** 会话 / View 状态 */
+export type RumTimelineStatusType = 'active' | 'ended' | 'expired';
