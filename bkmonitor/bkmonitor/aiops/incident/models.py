@@ -38,11 +38,13 @@ def _module_display_name(entity):
     missing = {"unknown", "none", "null", "nan", "undefined"}
 
     def valid_name(value):
-        return (
-            isinstance(value, str)
-            and value.strip()
-            and not any(part.strip().lower() in missing for part in value.split(":"))
-        )
+        if not isinstance(value, str):
+            return False
+        parts = [part.strip().lower() for part in value.split(":")]
+        if len(parts) > 1 and parts[0] == "bkmodule":
+            parts = parts[1:]
+        # A missing ancestor in a qualified name does not invalidate the module label.
+        return any(part and part not in missing for part in parts)
 
     for key in ("bk_module_name", "module_name"):
         for source in sources:

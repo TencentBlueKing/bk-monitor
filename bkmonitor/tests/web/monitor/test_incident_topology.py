@@ -134,6 +134,8 @@ class TestTopologyGroupRoot(SimpleTestCase):
         cases = [
             ("BkModule", "unknown", {"bk_module_id": "42"}, {}, "42"),
             ("BkModule", "", {}, '{"bk_module_id": 0}', "0"),
+            ("BkModule", "BkModule:2:None:payments", {"bk_module_id": 42}, {}, "BkModule:2:None:payments"),
+            ("BkModule", "BkModule:unknown", {"bk_module_id": 42}, {}, "42"),
             ("BkModule", "old-name", {"bk_module_id": "42"}, {}, "old-name"),
             ("BkModule", "unknown", {"module_name": "alias", "bk_module_id": 42}, {}, "alias"),
             ("BkModule", "unknown", {"module_name": "alias"}, {"bk_module_name": "canonical"}, "canonical"),
