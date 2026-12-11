@@ -48,6 +48,13 @@ from core.prometheus import metrics
 
 tracer = trace.get_tracer(__name__)
 logger = logging.getLogger(__name__)
+MAX_UNIFY_QUERY_LOG_CHARS = 16384
+
+
+def _truncate_query_statement(statement: str, max_chars: int = MAX_UNIFY_QUERY_LOG_CHARS) -> str:
+    if len(statement) <= max_chars:
+        return statement
+    return f"{statement[:max_chars]}...(truncated, total={len(statement)} chars)"
 
 
 class UnifyQuery:
@@ -626,11 +633,12 @@ class UnifyQuery:
             # 使用 instant 查询时 step 固定为 1m
             params["step"] = "1m"
 
-        logger.info(f"UNIFY_QUERY: {json.dumps(params)}")
+        params_json = _truncate_query_statement(json.dumps(params))
+        logger.info(f"UNIFY_QUERY: {params_json}")
 
         with tracer.start_as_current_span("unify_query") as span:
             span.set_attribute("bk.system", "unify_query")
-            span.set_attribute("bk.unify_query.statement", json.dumps(params))
+            span.set_attribute("bk.unify_query.statement", params_json)
             data = api.unify_query.query_data(**params)
             if self.query_output_config and "contract_version" in data:
                 records, is_partial, series_stat = self.process_named_outputs_data(params, data, end_time=end_time)
@@ -679,7 +687,7 @@ class UnifyQuery:
             params["instant"] = instant
             params["step"] = "1m"
 
-        params_json: str = json.dumps(params)
+        params_json: str = _truncate_query_statement(json.dumps(params))
         logger.info("UNIFY_QUERY: %s", params_json)
         with tracer.start_as_current_span("unify_query") as span:
             span.set_attribute("bk.system", "unify_query")
@@ -722,7 +730,7 @@ class UnifyQuery:
             params["query_list"][0]["exact_total"] = True
             params.pop("metric_merge", None)
 
-        params_json: str = json.dumps(params)
+        params_json: str = _truncate_query_statement(json.dumps(params))
         logger.info("UNIFY_QUERY: %s", params_json)
         with tracer.start_as_current_span("unify_query") as span:
             span.set_attribute("bk.system", "unify_query")

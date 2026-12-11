@@ -63,6 +63,7 @@ from core.drf_resource import Resource, api, resource
 from core.errors.api import BKAPIError
 from core.prometheus.base import OPERATION_REGISTRY
 from core.prometheus.metrics import safe_push_to_gateway
+from monitor_web.cc.resources.cmdb import count_target_instances, validate_target_instance_limit
 from monitor_web.grafana.utils import get_cookies_filter, remove_all_conditions
 from monitor_web.statistics.v2.query import unify_query_count
 from monitor_web.strategies.constant import CORE_FILE_SIGNAL_LIST
@@ -818,8 +819,132 @@ class UnifyQueryRawResource(ApiAuthResource):
             query_config["metrics"][0]["field"] = "available"
             query_config["filter_dict"]["error_code"] = str(UPTIMECHECK_ERROR_CODE_MAP[field])
 
-    @staticmethod
-    def get_target_instance(params) -> bool:
+    # 跨序列排序、截断或聚合函数不能在后置过滤前执行，否则会算错排序/聚合或丢失目标曲线。
+    _POST_FILTER_UNSAFE_FUNCTIONS = frozenset(
+        {
+            "top",
+            "bottom",
+            "topk",
+            "bottomk",
+            "sort",
+            "sort_desc",
+            "histogram_quantile",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "stddev",
+            "stdvar",
+            "quantile",
+            "topk_avg",
+            "topk_max",
+            "topk_min",
+            "topk_last",
+        }
+    )
+
+    # 始终走 ES 告警/事件聚合（terms size=1440 桶上限），auto 模式下不可降级为后置过滤，
+    # 否则 ES 桶截断后再后置过滤会让原本有数据的曲线返回空；且此类查询不走 unify-query。
+    _POST_FILTER_UNSAFE_DATA_SOURCES = frozenset(
+        {
+            (DataSourceLabel.BK_MONITOR_COLLECTOR, DataTypeLabel.ALERT),
+            (DataSourceLabel.BK_FTA, DataTypeLabel.ALERT),
+            (DataSourceLabel.BK_FTA, DataTypeLabel.EVENT),
+        }
+    )
+
+    # 仅时序数据源在单云区域展开大目标时会向时序存储生成长正则；
+    # 仅对此类数据源在 auto 模式下按展开总实例数（而非条件组数）判断降级，
+    # 其余 ES 日志/事件及原生 PromQL 保持按条件组数 >=100 的基线阈值，避免引入桶截断回归。
+    _AUTO_POST_FILTER_EXPANDED_COUNT_DATA_SOURCES = frozenset(
+        {
+            (DataSourceLabel.BK_MONITOR_COLLECTOR, DataTypeLabel.TIME_SERIES),
+            (DataSourceLabel.CUSTOM, DataTypeLabel.TIME_SERIES),
+            (DataSourceLabel.BK_DATA, DataTypeLabel.TIME_SERIES),
+        }
+    )
+
+    @classmethod
+    def _can_post_query_filter_target(
+        cls,
+        params: dict,
+        target_instances: list[dict],
+        query_method_name: str | None = None,
+    ) -> bool:
+        """
+        判断 auto 模式下将监控目标降级为后置过滤（post_query_filter_dict）是否保持查询语义等价：
+        - query_reference 路径会将 limit 下推到下游截断，先截断再后置过滤可能丢失目标内数据；
+        - ES 告警/事件聚合（fta_event，存在 terms size=1440 桶上限）不可后置过滤；
+        - 启用 series_num（TopK 预查）时不可后置过滤；
+        - 存在表达式级函数、跨序列排序/截断/聚合函数（如 top/bottom/topk/bottomk/histogram_quantile）时不可后置过滤；
+        - 表达式包含跨序列聚合或非简单单查询别名（如 sum(a)、a + b）时不可后置过滤；
+        - 原始 PromQL 数据源不消费 filter_dict["target"]（列表值），仅在命中历史 >=100 条件组基线时维持后置过滤兼容；
+        - 任一子查询缺少目标维度字段时不可后置过滤。
+        """
+        effective_query_method = query_method_name or params.get("query_method")
+        if effective_query_method == "query_reference":
+            return False
+
+        if params.get("series_num") is not None:
+            return False
+
+        if params.get("functions"):
+            return False
+
+        query_configs = params.get("query_configs") or []
+        if not query_configs:
+            return False
+
+        source_keys = {(qc.get("data_source_label"), qc.get("data_type_label")) for qc in query_configs}
+        if source_keys & cls._POST_FILTER_UNSAFE_DATA_SOURCES:
+            return False
+
+        target_keys: set[str] = set()
+        for group in target_instances:
+            if isinstance(group, dict):
+                target_keys.update(group.keys())
+        if not target_keys:
+            return False
+
+        has_prometheus = any(qc.get("data_source_label") == DataSourceLabel.PROMETHEUS for qc in query_configs)
+        if has_prometheus:
+            # PrometheusTimeSeriesDataSource.filter_dict_to_promql_match 会忽略列表型 filter_dict["target"]，
+            # 维持原有 len(target_instances) >= 100 才走后置过滤的基线兼容行为，避免回归返回目标外曲线。
+            return len(target_instances) >= 100 and all(
+                target_keys.issubset(set(qc.get("group_by") or [])) for qc in query_configs
+            )
+
+        aliases: set[str] = set()
+        for qc in query_configs:
+            if not target_keys.issubset(set(qc.get("group_by") or [])):
+                return False
+            for fn in qc.get("functions") or []:
+                fn_id = fn.get("id") if isinstance(fn, dict) else ""
+                if fn_id in cls._POST_FILTER_UNSAFE_FUNCTIONS:
+                    return False
+            alias = (qc.get("alias") or "").strip()
+            if alias:
+                aliases.add(alias)
+            for metric in qc.get("metrics") or []:
+                m_alias = (metric.get("alias") or "").strip()
+                if m_alias:
+                    aliases.add(m_alias)
+
+        expression = (params.get("expression") or "").strip()
+        if expression:
+            # 仅允许直接引用单个已声明别名（如 "a"），拦截 sum(a)、topk(10, a)、a + b 等跨序列/聚合表达式。
+            if (
+                len(query_configs) > 1
+                or (aliases and expression not in aliases)
+                or not re.fullmatch(r"[A-Za-z_]\w*", expression)
+            ):
+                return False
+
+        return True
+
+    @classmethod
+    def get_target_instance(cls, params, query_method_name: str | None = None) -> bool:
         """
         查询目标实例
         当返回为False时，代表存在目标但值为空
@@ -837,10 +962,22 @@ class UnifyQueryRawResource(ApiAuthResource):
         if not target_instances:
             return target_instances is not None
 
-        # query 模式或 auto 且解析条件组数小于 100 时，在查询前过滤。
+        total_instances = count_target_instances(target_instances)
+        source_keys = {(qc.get("data_source_label"), qc.get("data_type_label")) for qc in params["query_configs"]}
+        use_expanded_count = bool(source_keys) and source_keys.issubset(
+            cls._AUTO_POST_FILTER_EXPANDED_COUNT_DATA_SOURCES
+        )
+        effective_target_count = total_instances if use_expanded_count else len(target_instances)
+        can_post_filter = cls._can_post_query_filter_target(
+            params, target_instances, query_method_name=query_method_name
+        )
+
+        # query 模式，或 auto 且（目标规模小于 100 或不具备后置过滤语义等价条件）时，在查询前过滤。
         if params["target_filter_type"] == "query" or (
-            params["target_filter_type"] == "auto" and len(target_instances) < 100
+            params["target_filter_type"] == "auto" and (effective_target_count < 100 or not can_post_filter)
         ):
+            if not (source_keys & cls._POST_FILTER_UNSAFE_DATA_SOURCES):
+                validate_target_instance_limit(target_instances)
             for query_config in params["query_configs"]:
                 query_config["filter_dict"]["target"] = target_instances
         else:
@@ -971,7 +1108,7 @@ class UnifyQueryRawResource(ApiAuthResource):
             query_config["where"] = remove_all_conditions(query_config["where"])
 
         # 查询目标实例
-        if not self.get_target_instance(params):
+        if not self.get_target_instance(params, query_method_name=query_method_name):
             return {"series": [], "metrics": metrics, "series_stat": {}}
 
         # 维度top/bottom排序

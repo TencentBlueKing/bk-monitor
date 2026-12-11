@@ -527,6 +527,8 @@ SKIP_PLUGIN_DEBUG = False
 # 统一查询模块配置
 UNIFY_QUERY_URL = f"http://{os.getenv('BK_MONITOR_UNIFY_QUERY_HOST')}:{os.getenv('BK_MONITOR_UNIFY_QUERY_PORT')}/"
 UNIFY_QUERY_ROUTING_RULES = []
+# 单次下推到 unify-query 的监控目标展开后最大实例数上限（默认 0 表示不限制，可按实测画像或应急需求通过全局配置热开）
+UNIFY_QUERY_MAX_TARGET_INSTANCES = 0
 # Named native-query endpoints scoped to this installation (for example, test).
 ADMIN_UNIFY_QUERY_TARGETS = {}
 

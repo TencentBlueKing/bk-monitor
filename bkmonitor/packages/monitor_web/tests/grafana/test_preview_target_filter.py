@@ -3,6 +3,8 @@ from copy import deepcopy
 import pytest
 
 from bkmonitor.utils.range import load_agg_condition_instance
+from core.errors.api import UnifyQueryLimitError
+from monitor_web.cc.resources.cmdb import count_target_instances
 from monitor_web.grafana.resources.unify_query import GraphUnifyQueryResource, UnifyQueryRawResource
 
 
@@ -171,3 +173,219 @@ def test_condition_loader_keeps_existing_missing_field_default():
 
     assert load_agg_condition_instance(condition).is_match({})
     assert not load_agg_condition_instance(condition, default_value_if_not_exists=False).is_match({})
+
+
+def ts_query_config(**overrides):
+    config = {
+        "data_source_label": "bk_monitor",
+        "data_type_label": "time_series",
+        "table": "system.cpu_summary",
+        "metrics": [{"field": "usage", "method": "AVG", "alias": "a"}],
+        "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+        "interval": 60,
+    }
+    config.update(overrides)
+    return config
+
+
+def test_auto_threshold_counts_expanded_instances_within_single_cloud_group(preview_backend):
+    # 时序查询在同云区域展开出 100 个 IP（len(target_instances)==1，但总实例数==100），auto 模式应降级为后置过滤
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        query_configs=[ts_query_config()],
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["post_query_filter_dict"]
+    assert count_target_instances(params["post_query_filter_dict"]["target"]) == 100
+    assert "target" not in params["query_configs"][0]["filter_dict"]
+
+
+@pytest.mark.parametrize(
+    "data_source_label,data_type_label",
+    [
+        ("bk_monitor", "alert"),
+        ("bk_fta", "alert"),
+        ("bk_fta", "event"),
+    ],
+)
+@pytest.mark.parametrize("multi_cloud", [False, True])
+def test_auto_mode_keeps_pre_filter_for_es_alert_aggregations(
+    preview_backend, settings, data_source_label, data_type_label, multi_cloud
+):
+    # 有桶数上限（size=1440）的 ES 告警/事件聚合必须保留前置过滤，且不受 unify-query 实例上限拦截。
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 50
+    target = (
+        [{"bk_target_ip": "192.0.2.10", "bk_target_cloud_id": cloud} for cloud in range(100)]
+        if multi_cloud
+        else [{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)]
+    )
+    params = preview_params(
+        target=target,
+        target_filter_type="auto",
+        query_configs=[
+            {
+                "data_source_label": data_source_label,
+                "data_type_label": data_type_label,
+                "table": "",
+                "metrics": [{"field": "_index", "method": "COUNT", "alias": "a"}],
+                "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+                "interval": 60,
+            }
+        ],
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+
+@pytest.mark.parametrize(
+    "data_source_label,data_type_label",
+    [
+        ("custom", "event"),
+        ("bk_monitor", "log"),
+        ("bk_log_search", "log"),
+    ],
+)
+def test_auto_mode_keeps_pre_filter_for_single_cloud_es_event_and_log(
+    preview_backend, data_source_label, data_type_label
+):
+    # 非时序 ES 事件/日志查询在单云区域（len(target_instances)==1）维持基线前置过滤，避免 ES 桶上限截断后返回空曲线。
+    qc = {
+        "data_source_label": data_source_label,
+        "data_type_label": data_type_label,
+        "table": "test_event",
+        "metrics": [{"field": "_index", "method": "COUNT", "alias": "a"}],
+        "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+        "interval": 60,
+    }
+    if data_source_label == "bk_log_search":
+        qc["index_set_id"] = 1
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        query_configs=[qc],
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+
+def test_series_num_keeps_query_filter_and_enforces_upper_limit(preview_backend, settings):
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 120
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        series_num=10,
+        query_configs=[ts_query_config()],
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    # 带 series_num 时不可退化为后置过滤，以保持 TopK 语义
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+    # 超过配置上限时在入口直接拒绝
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 50
+    over_limit_params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        series_num=10,
+        query_configs=[ts_query_config()],
+    )
+    with pytest.raises(UnifyQueryLimitError):
+        UnifyQueryRawResource().perform_request(over_limit_params)
+
+
+def test_query_mode_enforces_target_instance_limit(preview_backend, settings):
+    # 默认值为 0（关闭硬拒绝），不误伤存量查询
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 0
+    default_params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="query",
+        query_configs=[ts_query_config()],
+    )
+    UnifyQueryRawResource().perform_request(default_params)
+    assert "target" in default_params["query_configs"][0]["filter_dict"]
+
+    # 显式开启上限后按配置拦截并返回 HTTP 400
+    settings.UNIFY_QUERY_MAX_TARGET_INSTANCES = 50
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="query",
+        query_configs=[ts_query_config()],
+    )
+
+    with pytest.raises(UnifyQueryLimitError) as exc_info:
+        UnifyQueryRawResource().perform_request(params)
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"query_configs": [ts_query_config()], "functions": [{"id": "topk", "params": [{"id": "k", "value": "5"}]}]},
+        {"query_configs": [ts_query_config()], "expression": "sum(a)"},
+        {"query_configs": [ts_query_config(functions=[{"id": "top", "params": [{"id": "n", "value": "5"}]}])]},
+        {"query_configs": [ts_query_config(functions=[{"id": "topk", "params": [{"id": "k", "value": "5"}]}])]},
+    ],
+)
+def test_auto_mode_keeps_pre_filter_for_ranking_and_aggregation(preview_backend, mocker, overrides):
+    # 存在排序（top/bottom/topk）或聚合表达式时，大分组不能降级到后置过滤，否则会算错排序/聚合。
+    mocker.patch("monitor_web.grafana.resources.unify_query.RankProcessor.process_params", side_effect=lambda p: p)
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        **overrides,
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+
+def test_auto_mode_keeps_pre_filter_for_query_reference_truncation(preview_backend):
+    # query_reference 会把 limit 下推到下游截断，auto 模式大分组必须保留前置过滤，避免先截断再过滤丢失目标数据。
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        query_method="query_reference",
+        limit=10,
+        query_configs=[ts_query_config()],
+    )
+
+    GraphUnifyQueryResource()._perform_query(params, query_method_name="query_reference")
+
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+
+def test_auto_mode_preserves_prometheus_post_filter_for_100_groups(preview_backend):
+    # 原生 PromQL 不消费列表型 filter_dict["target"]；命中 >=100 条件组基线时维持后置过滤，不返回目标外曲线。
+    params = preview_params(
+        target=[{"bk_target_ip": "192.0.2.10", "bk_target_cloud_id": cloud} for cloud in range(100)],
+        target_filter_type="auto",
+        query_configs=[
+            {
+                "data_source_label": "prometheus",
+                "data_type_label": "time_series",
+                "promql": "up",
+                "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+                "interval": 60,
+            }
+        ],
+    )
+
+    result = UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["post_query_filter_dict"]
+    assert "target" not in params["query_configs"][0]["filter_dict"]
+    assert [point["id"] for point in result["series"]] == ["first", "cross-cloud"]
