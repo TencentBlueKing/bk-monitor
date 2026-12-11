@@ -50,8 +50,10 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
         self.addCleanup(patcher.stop)
         return value
 
-    def set_health(self, health):
-        self.health.return_value = [{"index": "v2_101_bklog_example_20260101_0", "health": health}]
+    def set_health(self, health, replicas=1):
+        self.health.return_value = [
+            {"index": "v2_101_bklog_example_20260101_0", "health": health, "pri": "3", "rep": str(replicas)}
+        ]
 
     def test_preview_only_generates_payload_after_health_check(self):
         rules = [{"operator": "example"}]
@@ -60,7 +62,7 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
             migration.collector_tasks.modify_result_table.delay(
                 {
                     **self.table,
-                    "default_storage_config": {"cluster_id": 301},
+                    "default_storage_config": {"cluster_id": 301, "index_settings": {"number_of_replicas": 1}},
                     "option": {"enable_log_v4_data_link": True, "log_v4_data_link": {"clean_rules": rules}},
                 }
             )
@@ -68,10 +70,16 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
         self.start_patch(migration.transfer, "TransferEtlHandler").return_value = SimpleNamespace(
             data=Mock(), patch_update=preview_save
         )
-        status, detail = migration.migrate_one(1, "system", 101, False, {})
-        self.assertEqual(status, "WOULD_MIGRATE")
-        self.assertIn("es_health=green", detail)
-        self.assertIn("clean_rules=1", detail)
+        for replicas in (0, 1):
+            with self.subTest(replicas=replicas):
+                self.set_health("green", replicas=replicas)
+                status, detail = migration.migrate_one(1, "system", 101, False, {})
+                self.assertEqual(status, "WOULD_MIGRATE")
+                self.assertIn("es_health=green", detail)
+                self.assertIn("es_primary_shards=3", detail)
+                self.assertIn(f"es_replicas={replicas} es_save_replicas=1", detail)
+                self.assertEqual("副本数不一致" in detail, replicas != 1)
+                self.assertIn("clean_rules=1", detail)
         self.configs.filter.assert_not_called()
         self.modify.assert_not_called()
 
@@ -80,8 +88,11 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
         for health in ("yellow", "red", "--", None):
             with self.subTest(health=health):
                 self.set_health(health)
-                with self.assertRaisesRegex(migration.MigrationBlocked, f"es_health={health or 'unknown'}"):
+                with self.assertRaisesRegex(migration.MigrationBlocked, f"es_health={health or 'unknown'}") as blocked:
                     migration.migrate_one(1, "system", 101, True, {})
+                self.assertIn("es_primary_shards=3 es_replicas=1", str(blocked.exception))
+                if health == "yellow":
+                    self.assertIn("请检查 ES 数据节点数量和目标索引的副本分配", str(blocked.exception))
         self.health.return_value = []
         with self.assertRaisesRegex(migration.MigrationBlocked, "无法确认当前 ES 物理索引"):
             migration.migrate_one(1, "system", 101, True, {})

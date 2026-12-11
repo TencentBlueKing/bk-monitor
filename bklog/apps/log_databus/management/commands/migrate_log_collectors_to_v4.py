@@ -36,10 +36,17 @@ def check_es_index(table_id):
     if not indices or not indices[0].get("index"):
         raise MigrationBlocked("无法确认当前 ES 物理索引，请核对 Metadata 存储状态")
     index = indices[0]
-    detail = f"es_index={index['index']} es_health={index.get('health') or 'unknown'}"
-    if index.get("health") != "green":
+    health = index.get("health") or "unknown"
+    replicas = index.get("rep")
+    detail = (
+        f"es_index={index['index']} es_health={health} "
+        f"es_primary_shards={index.get('pri', 'unknown')} es_replicas={replicas if replicas is not None else 'unknown'}"
+    )
+    if health == "yellow":
+        raise MigrationBlocked(f"{detail}，请检查 ES 数据节点数量和目标索引的副本分配")
+    if health != "green":
         raise MigrationBlocked(f"{detail}，等待当前物理索引恢复 green")
-    return detail
+    return detail, replicas
 
 
 def get_scope(bk_tenant_id, bk_biz_id, collector_ids):
@@ -146,9 +153,9 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                 CollectorConfig.objects.filter(pk=collector_id).update(enable_v4=True)
                 return "RECONCILED_V4", "已对齐采集项标记"
 
-            health = ""
+            es_detail, es_replicas = "", None
             if baseline["default_storage"] == STORAGE_CLUSTER_TYPE:
-                health = check_es_index(collector.table_id)
+                es_detail, es_replicas = check_es_index(collector.table_id)
 
             index_set = LogIndexSet.objects.get(pk=collector.index_set_id)
             baseline_fields = get_field_names(baseline)
@@ -159,6 +166,7 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                 transaction.on_commit(partial(original_clustering_delay, *args, **kwargs))
 
             def submit(params):
+                nonlocal es_detail
                 if (
                     params["table_id"] != collector.table_id
                     or params["bk_data_id"] != collector.bk_data_id
@@ -176,6 +184,13 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                 if not rules:
                     raise ValueError("重存生成的 Metadata V4 清洗规则为空")
                 state["rules"] = rules
+                if es_detail:
+                    index_settings = params["default_storage_config"].get("index_settings") or {}
+                    save_replicas = index_settings.get("number_of_replicas")
+                    if save_replicas is not None:
+                        es_detail += f" es_save_replicas={save_replicas}"
+                        if es_replicas is not None and str(es_replicas) != str(save_replicas):
+                            es_detail += "；物理索引与重存配置的副本数不一致，请核对 ES 与 BKLog 存储配置"
                 if not apply:
                     raise PreviewComplete
 
@@ -205,7 +220,7 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                     handler.patch_update(**save_options)
             except PreviewComplete:
                 transaction.set_rollback(True)
-                return "WOULD_MIGRATE", f"clean_rules={len(state['rules'])} {health}".rstrip()
+                return "WOULD_MIGRATE", f"clean_rules={len(state['rules'])} {es_detail}".rstrip()
 
             if not state.get("submitted"):
                 raise ValueError("清洗重存未触发 Metadata 结果表更新")
@@ -216,7 +231,7 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                 raise ValueError("Metadata 回读的 Data ID 或存储类型有变化")
             if not CollectorConfig.objects.values_list("enable_v4", flat=True).get(pk=collector_id):
                 raise ValueError("BKLog 采集项开关回读仍为关闭")
-            return "METADATA_V4", f"clean_rules={len(state['rules'])} {health}".rstrip()
+            return "METADATA_V4", f"clean_rules={len(state['rules'])} {es_detail}".rstrip()
 
 
 class Command(BaseCommand):
