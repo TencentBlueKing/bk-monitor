@@ -148,7 +148,38 @@ python manage.py upgrade_v4 migrate --from-inventory /path/outside-repo/before.j
   --output /path/outside-repo/checked-batch.json
 ```
 
-不等待时先让各批配置到位，然后独立检查。统一查询验收前须按下文刷新本批 RT/标签路由；涉及新增空间可见性时合并批次后刷新一次空间。刷新前可用 `--skip-output` 仅核对组件和输入，不能把旧路由查询当作迁移后的输出证明：
+不等待时先让各批配置到位，可单独检查组件。尚未刷新查询路由时，可用 `verify --skip-output` 检查组件和 Kafka，但不能据此宣称样本验收通过。
+
+```bash
+python manage.py upgrade_v4 status --from-report /path/outside-repo/metric-batch.json
+```
+
+新建拨测等时序组在首批上报后可能尚无指标字段，统一查询会报告选表/字段路由错误。使用独立步骤同步指标发现结果，此步骤只同步元数据，下一步统一刷新路由：
+
+```bash
+python manage.py upgrade_v4 sync-metrics --from-report /path/outside-repo/metric-batch.json \
+  --output /path/outside-repo/metric-metadata.json
+```
+
+也可使用 `--data-ids` 只同步部分来源，或显式 `--route-refresh rt` 合并本批 RT 刷新。默认不刷新空间、不等待 Ready、不切归属；重复执行更新同一指标记录。该步骤调用 BKBase 指标发现元数据接口，不作为样本验收；`metric_count=0` 不表示已有数据，仍需 verify。无启用时序组的来源跳过，未接 VM 或接口失败逐项报错。创建新 DataID 时可能已按当前版本归属 BKData，不能用归属判断是否已下发采集或通过验收。
+
+平台共享来源没有显式 SpaceDataSource 关联时，迁移报告也会收集适用空间；空间仅在 `space/all` 模式按批次去重刷新，不逐个来源刷新。
+
+在样本验收前刷新本批 RT/标签，再按需合并多个批次刷新空间。每个代码块是独立步骤：
+
+```bash
+python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
+  --mode rt_and_data_label
+```
+
+合并多个批次后统一刷新空间：
+
+```bash
+python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
+  /path/outside-repo/other-vm-batch.json --mode space
+```
+
+完成所需指标同步和路由刷新后，再独立验收：
 
 ```bash
 python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.json \
@@ -158,16 +189,6 @@ python manage.py upgrade_v4 verify --from-inventory /path/outside-repo/before.js
 ```
 
 `verify` 不建链、不重新注册、不刷新路由。默认检查组件记录及状态、Kafka 尾部、目标 ES/VM 输出；支持 `--skip-components`、`--skip-kafka`、`--skip-output`。`--wait-timeout 0` 只查一次；超时后明确未就绪/查询失败对象。`--from-migration` 只取成功且未跳过对象，并使用迁移开始时间限定输出窗口；也可不传迁移报告，按第三步范围或局部筛选批量检查。
-
-新建拨测等时序组在首批上报后可能尚无指标字段，统一查询会报告选表/字段路由错误。使用独立步骤同步指标发现结果，再刷新本批 RT：
-
-```bash
-python manage.py upgrade_v4 sync-metrics --from-report /path/outside-repo/metric-batch.json \
-  --output /path/outside-repo/metric-metadata.json
-python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-metadata.json --mode rt
-```
-
-也可使用 `--data-ids` 只同步部分来源，或显式 `--route-refresh rt` 合并本批 RT 刷新。默认不刷新空间、不等待 Ready、不切归属；重复执行更新同一指标记录。该步骤调用 BKBase 指标发现元数据接口，不作为样本验收；`metric_count=0` 不表示已有数据，仍需 verify。无启用时序组的来源跳过，未接 VM 或接口失败逐项报错。创建新 DataID 时可能已按当前版本归属 BKData，不能用归属判断是否已下发采集或通过验收。
 
 验收结果含义：
 
@@ -186,18 +207,6 @@ python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-metad
 组件就绪后，Kafka 消费分配及存储出数仍可能需要时间；出现 input_without_output 时，先保留报告并只读复验，可增大 --wait-timeout，不要直接重复建链。
 
 配置失败与组件未就绪分别记录。重复运行原迁移命令会复用来源及组件身份再次 apply；一项失败不阻断其余项。只等待组件时重跑 verify，路由失败只重跑 routes。进程被终止时，报告可能不完整；以原第三步范围重跑该批，而不是依赖残缺报告猜测已完成对象。
-
-平台共享来源没有显式 SpaceDataSource 关联时，迁移报告也会收集适用空间；空间仅在 `space/all` 模式按批次去重刷新，不逐个来源刷新。
-
-批量路由刷新与显式 Transfer 收尾仍分别执行：
-
-```bash
-python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
-  --mode rt_and_data_label
-# 合并多个批次后统一刷新空间
-python manage.py upgrade_v4 routes --from-report /path/outside-repo/metric-batch.json \
-  /path/outside-repo/other-vm-batch.json --mode space
-```
 
 ### 原散件入口 prepare
 
@@ -373,6 +382,8 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ## 12. 验证边界
 
+当前升级模块 206 项测试通过；此前 438 项关联 metadata 回归是另一轮验证范围，不应相加或理解为最新完整回归。
+
 隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，438 项 upgrade_v4 及受影响 metadata 测试通过（含 48 项真实 DB 集成用例），包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
 
 | 场景 / 能力 | 已有真实验证证据 | 尚未完成 |
@@ -381,12 +392,13 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 | 自定义指标与事件 | 两类空间迁移与输出、整批重跑、Transfer 收尾及重复收尾；已收尾后重跑迁移未恢复旧配置 | 持续观察与其他来源覆盖 |
 | APM Trace / Metric | 两类空间迁移；Ready 超时后独立 verify 通过；Transfer 收尾及重复执行成功 | 特殊尾采及预计算来源不按普通 Trace 自动处理 |
 | 中断重入 | 远端 apply 后 / VM 映射前、归属保存后 / Transfer 清理前两处注入异常，均可原范围重跑恢复 | 其他失败位置仍需继续覆盖 |
-| 主机指标 / 系统事件 | 已收尾、旧配置不存在；主机在收尾后新窗口有输出，系统事件基线和当前窗口均为空 | 系统事件收尾后的真实事件写入尚未触发 |
-| 平台内置指标 | 三来源配置完成；一个有输入且后续 VM 有输出，两个迁移前后均无输入，正确标注空基线 | 尚未收尾；空基线不等于真实写入已验证 |
+| 主机指标 | 完成收尾，旧配置不存在，收尾后新窗口有输出 | 更长周期稳定性观察 |
+| 系统事件 | 组件就绪；当前验证窗口与基线均无事件 | 当前环境仍保留 Transfer，缺少真实新事件样本，不能引用先前环境的收尾记录作为当前证据 |
+| 平台内置指标及自监控 | 活跃来源完成收尾，公共表按精确 RT 跨业务查询，收尾后新窗口有输出；进程事件来源也已验收 | 无输入或陈旧样本来源单列保留；进程事件不替代进程性能/端口验收 |
 | 系统进程 | 组件 Ok | Kafka 有近期消息，但实际进程记录为空、目标无输出，真实写入验收未完成 |
-| 容器指标 / 事件 | 三来源完成收尾，旧配置不存在；收尾后新窗口 Kafka 有输入、VM/ES 有输出 | 更长时间稳定性观察；首次 VM OOM 及扩容另有独立记录 |
+| 容器指标 / 事件 | 三来源完成收尾，旧配置不存在；收尾后新窗口 Kafka 有输入、VM/ES 有输出 | 另一集群存在非预期格式输入及无指标字段来源，未验收；先前环境的 OOM/扩容记录不代表当前环境状态 |
 | 拨测 | HTTP/TCP/UDP/ICMP 按业务准备独立来源；分步切换与部署流水线成功，指标元数据同步后，四种协议 Kafka 与统一查询均有实时数据 | 旧共享来源按存量清单保留，不随单业务完成自动清理 |
-| 插件 | 多表转换、选项保留与重入已通过隔离真实 DB 用例 | 实际采集部署和写入验收仍需继续 |
+| 插件 | 多表转换、选项保留与重入有真实 DB 测试；现场存量配置和重跑复用身份 | 专项插件安装因节点管理业务集定位失败受阻；存量来源缺新样本，均不能宣称真实写入通过 |
 | 批量路由 | 合并测试批次，定向刷新 RT/标签及去重后的相关空间 | 平台来源适用空间已纳入迁移报告，仍需显式执行 space/all 刷新 |
 
 组件 Ok 只证明控制面状态，不能代替写入及查询检查。VM/ES 查询失败应保留 query_error；旧基线为空也不能把当前 unavailable/unsupported 当作验收成功。
@@ -403,7 +415,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 ### 统一查询入口与临时环境配置
 
-指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 只用于组件/集群注册与状态查询。指标按目标逻辑 RT 查询并在存储端 count 聚合，只取有无样本，避免大表返回全部维度，事件按精确 RT 查询（无点 RT 使用路由标准后缀 `.__default__`，避免共享 data_label 混入其他来源），始终绑定所属业务/非业务空间；公共表仅在单租户模式下使用统一查询的全局空间入口，仍以精确 RT 限定范围，避免把业务 0 或其他业务的数据过滤掉。0 值算有效指标点，null 补点不算；统一查询报错、响应 status 携带错误码或返回部分结果按 query_error 处理。
+指标、事件及 Trace 样本均通过 unify-query 查询，不直调 BKBase QueryEngine 或 ES 客户端；BKBase 用于组件/集群注册、状态查询和显式指标发现元数据同步。指标按目标逻辑 RT 查询并在存储端 count 聚合，只取有无样本，避免大表返回全部维度，事件按精确 RT 查询（无点 RT 使用路由标准后缀 `.__default__`，避免共享 data_label 混入其他来源），始终绑定所属业务/非业务空间；公共表仅在单租户模式下使用统一查询的全局空间入口，仍以精确 RT 限定范围，避免把业务 0 或其他业务的数据过滤掉。0 值算有效指标点，null 补点不算；统一查询报错、响应 status 携带错误码或返回部分结果按 query_error 处理。
 
 样本验收前先让查询路由生效：migrate 默认不刷新时，可先用 verify --skip-output 检查组件和 Kafka，再运行 routes --from-report <迁移报告> --mode rt_and_data_label。新增插件 default 表或空间关联还需统一刷新相关 space，可在整批完成后执行一次 --mode all。未刷新路由时的查询失败不能据此断言存储没有写入。
 
