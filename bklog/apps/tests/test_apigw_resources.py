@@ -269,6 +269,47 @@ class ApiGatewayResourcesTests(SimpleTestCase):
                 self.assertEqual(re.findall(r"^### (.+)$", zh_content, re.MULTILINE), zh_subsections)
                 self.assertEqual(re.findall(r"^### (.+)$", en_content, re.MULTILINE), en_subsections)
 
+    def test_collector_plugin_create_update_gateway_docs(self):
+        expected_zh_sections = [
+            "功能描述",
+            "请求参数",
+            "调用示例",
+            "返回结果示例",
+            "失败响应示例",
+            "返回字段",
+            "注意事项",
+        ]
+        expected_en_sections = [
+            "Functional Description",
+            "Request Parameters",
+            "Call Example",
+            "Response Example",
+            "Failure Response Example",
+            "Response Fields",
+            "Notes",
+        ]
+        expected_subsections = {
+            "create_collector_plugin": (
+                ["鉴权头", "请求体参数"],
+                ["Authentication Headers", "Request Body Parameters"],
+            ),
+            "update_collector_plugin": (
+                ["鉴权头", "路径参数", "请求体参数"],
+                ["Authentication Headers", "Path Parameters", "Request Body Parameters"],
+            ),
+        }
+        for operation_id, (zh_subsections, en_subsections) in expected_subsections.items():
+            with self.subTest(operation_id=operation_id):
+                zh_content = (self.zh_docs_dir / f"{operation_id}.md").read_text(encoding="utf-8")
+                en_content = (self.en_docs_dir / f"{operation_id}.md").read_text(encoding="utf-8")
+                self.assertEqual(re.findall(r"^## (.+)$", zh_content, re.MULTILINE), expected_zh_sections)
+                self.assertEqual(re.findall(r"^## (.+)$", en_content, re.MULTILINE), expected_en_sections)
+                self.assertEqual(re.findall(r"^### (.+)$", zh_content, re.MULTILINE), zh_subsections)
+                self.assertEqual(re.findall(r"^### (.+)$", en_content, re.MULTILINE), en_subsections)
+                for content in (zh_content, en_content):
+                    self.assertIn('"bk_data_id": 1001', content)
+                    self.assertIn('"bk_data_id": null', content)
+
     def test_public_resources_have_chinese_docs(self):
         for methods in self.resources["paths"].values():
             for operation in methods.values():
