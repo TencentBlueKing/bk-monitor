@@ -8,9 +8,12 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import re
+
 import sqlparse
 from django.core.paginator import Paginator
 from django.db import models
+from requests.exceptions import RequestException
 from rest_framework import serializers
 from sqlparse import sql as sql_nodes
 from sqlparse import tokens as sql_tokens
@@ -19,6 +22,7 @@ from bkmonitor.utils.request import get_request_tenant_id
 from bkm_space.utils import bk_biz_id_to_space_uid
 from core.drf_resource import api, resource
 from core.drf_resource.base import logger
+from core.errors.api import BKAPIError
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.resource.mcp_response import is_mcp_request
 from kernel_api.serializers.mixins import TimeSpanValidationPassThroughSerializer
@@ -49,6 +53,30 @@ def ensure_time_series_table_belongs_to_biz(
     ):
         return
     raise serializers.ValidationError({"table_id": "The time-series table does not belong to the target space."})
+
+
+def ensure_bkbase_result_table_belongs_to_biz(bk_biz_id: int | str, table_id: str) -> None:
+    """以当前租户的 BkBase 元数据核对结果表，避免用监控时序分组判断其归属。"""
+    from api.bkdata.default import GetResultTableResource
+
+    from kernel_api.unified_mcp.permissions import AuthorizationUnavailable
+
+    if not re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", table_id):
+        raise serializers.ValidationError({"table_id": "Invalid BkBase result table ID."})
+    expected_biz = int(bk_biz_id)
+    if expected_biz <= 0:
+        raise serializers.ValidationError({"bk_biz_id": "A positive BkBase business ID is required."})
+    try:
+        # A fresh instance keeps tenant and user state local to this request.
+        info = GetResultTableResource().request(bk_tenant_id=get_request_tenant_id(), result_table_id=table_id)
+    except (BKAPIError, RequestException) as exc:
+        raise AuthorizationUnavailable("BkBase result table metadata is unavailable.") from exc
+    if not isinstance(info, dict):
+        raise AuthorizationUnavailable("BkBase result table metadata is unavailable.")
+    if not info:
+        raise serializers.ValidationError({"table_id": "The BkBase result table does not exist."})
+    if info.get("result_table_id") != table_id or str(info.get("bk_biz_id")) != str(expected_biz):
+        raise serializers.ValidationError({"table_id": "The BkBase result table does not belong to the target space."})
 
 
 def ensure_sql_reads_declared_table(sql: str, table_id: str) -> None:

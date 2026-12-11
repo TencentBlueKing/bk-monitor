@@ -41,9 +41,12 @@ import type {
   CollectionTaskColumn,
   CollectionTaskTableColumn,
   HostPid,
+  InvalidHostGroup,
+  PluginVersionCheckResult,
   PreviewSelector,
   ProcessRow,
   ProcessSelector,
+  ProcessSelectorDisplay,
 } from '../types/collection';
 
 /** 采集方式，值与后端下发的 collection_method 一致 */
@@ -89,6 +92,19 @@ export const CRON_SHORTCUTS = [
 export const scheduleLabels = { immediate: '立即执行', once_at: 'trace-指定时间', cron: '周期执行' };
 /** 进程匹配方式对应的展示名 */
 export const processLabels = { command: '命令行匹配', pid_file: 'PID 文件匹配', pid: '搜索 PID' };
+/** 进程选择展示模型的 kind，组件按此判别文本渲染与主机分组渲染 */
+export const ProcessSelectorDisplayKindEnum = {
+  /** 动态命令行匹配，展示包含与排除条件 */
+  COMMAND: 'command',
+  /** 手动选择进程但无 PID，展示占位符 */
+  EMPTY: 'empty',
+  /** 手动选择进程，按主机分组展示 PID */
+  HOSTS: 'hosts',
+  /** 直接指定 PID 列表 */
+  PID: 'pid',
+  /** PID 文件匹配，展示文件路径 */
+  PID_FILE: 'pid_file',
+} as const;
 /** 部署状态对应的展示名（未知状态直接展示原始值） */
 export const deploymentStatusLabels: Record<string, string> = {
   deploying: window.i18n.t('部署中'),
@@ -345,6 +361,25 @@ export const collectionTarget = (hosts: CollectionHost[]) => ({
   nodes: hosts.map(host => ({ bk_host_id: host.host_id })),
 });
 
+/**
+ * @description 按插件汇总版本校验不通过的主机，IP 去重后完整保留，供提示逐台展示
+ * @param result 插件版本校验结果
+ * @returns 各插件及其版本不满足的主机
+ */
+export function summarizeInvalidHosts(result: PluginVersionCheckResult): InvalidHostGroup[] {
+  const groups: InvalidHostGroup[] = [];
+  for (const [name, hosts] of Object.entries(result.invalid_host || {})) {
+    // 后端按插件分组返回不满足最低版本的主机，[ip, 云区域 ID]
+    const ips = new Set<string>();
+    for (const [ip] of hosts || []) {
+      if (ip) ips.add(ip);
+    }
+    if (!ips.size) continue;
+    groups.push({ name, version: result.plugin_version?.[name] || '--', hosts: [...ips] });
+  }
+  return groups;
+}
+
 /** 表单项改动后，哪些字段的旧错误提示应随之清除 */
 export const ERROR_FIELDS_BY_DRAFT_KEY: Partial<Record<keyof CollectionDraft, CollectionFieldKey[]>> = {
   collectionType: ['method', 'duration_sec'],
@@ -574,6 +609,46 @@ export function formatCollectionTime(value: number, timezone: string) {
 }
 
 /**
+ * @description 将进程选择配置转为展示模型：命令行手动选择时按主机分组去重 PID 并解析 IP，其余场景保留渲染所需的原始字段
+ * @param selector 进程选择配置
+ * @param hosts 已选主机列表，手动选择时用于按 host_id 匹配 IP
+ * @returns 带 kind 判别字段的展示模型，文案由组件按 kind 组装
+ */
+export function getProcessSelectorDisplay(
+  selector: ProcessSelector,
+  hosts: readonly Pick<CollectionHost, 'host_id' | 'ip' | 'ipv6'>[]
+): ProcessSelectorDisplay {
+  if (selector.type === 'command') {
+    if (selector.config.enable_dynamic_collection === false) {
+      const pidsByHost = new Map<number, Set<number>>();
+      for (const row of selector.config.host_pids || []) {
+        let pids = pidsByHost.get(row.bk_host_id);
+        if (!pids) {
+          pids = new Set();
+          pidsByHost.set(row.bk_host_id, pids);
+        }
+        pids.add(row.pid);
+      }
+      if (!pidsByHost.size) return { kind: ProcessSelectorDisplayKindEnum.EMPTY };
+
+      const hostIps = new Map(hosts.map(host => [host.host_id, host.ip || host.ipv6]));
+      return {
+        groups: Array.from(pidsByHost, ([hostId, pids]) => ({ hostId, ip: hostIps.get(hostId), pids: [...pids] })),
+        kind: ProcessSelectorDisplayKindEnum.HOSTS,
+      };
+    }
+    return {
+      excludePattern: selector.config.exclude_pattern,
+      kind: ProcessSelectorDisplayKindEnum.COMMAND,
+      matchPattern: selector.config.match_pattern,
+    };
+  }
+  if (selector.type === 'pid_file')
+    return { kind: ProcessSelectorDisplayKindEnum.PID_FILE, pidPath: selector.config.pid_path };
+  return { kind: ProcessSelectorDisplayKindEnum.PID, pids: selector.config.pids };
+}
+
+/**
  * @description 复用已有任务配置，生成一次立即执行的提交载荷
  * @param task 采集任务
  * @param bizId 业务 ID
@@ -602,30 +677,6 @@ export function immediateCollectionPayload(task: CollectionTask, bizId: number, 
     schedule: { type: 'immediate', execute_at: now, timezone: task.schedule.timezone },
     source_task_id: task.task_id,
   };
-}
-
-/**
- * @description 进程匹配选择的展示文案，动态下发展示包含与排除条件，非动态下发展示实际选择的 PID
- * @param selector 进程匹配条件
- * @param t i18n 翻译函数
- * @returns 已翻译的展示文案
- */
-export function processSelectorText(selector: ProcessSelector, t: (key: string) => string): string {
-  if (selector.type === 'command') {
-    if (selector.config.enable_dynamic_collection === false) {
-      // 同一 PID 可能分布在多台主机，按主机 + PID 去重，避免折叠掉不同主机上的进程
-      const items = new Map<string, HostPid>();
-      for (const row of selector.config.host_pids || []) {
-        items.set(`${row.bk_host_id}:${row.pid}`, row);
-      }
-      const hostPids = [...items.values()];
-      return hostPids.length ? `PID: ${hostPids.map(row => `#${row.bk_host_id}:${row.pid}`).join(';')}` : '--';
-    }
-    const matched = `${t(processLabels.command)} - ${t('包含')}：${selector.config.match_pattern}`;
-    return selector.config.exclude_pattern ? `${matched}；${t('排除')}：${selector.config.exclude_pattern}` : matched;
-  }
-  if (selector.type === 'pid_file') return `${t(processLabels.pid_file)}：${selector.config.pid_path}`;
-  return `${t(processLabels.pid)}：${selector.config?.pids}`;
 }
 
 /**

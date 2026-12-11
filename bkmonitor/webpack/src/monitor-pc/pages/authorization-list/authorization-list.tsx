@@ -122,6 +122,7 @@ export const ACTION_MAP = {
 // export default class AuthorizationList extends Mixins(authorityMixinCreate(ruleAuth)) {
 export default class AuthorizationList extends tsc<object> {
   bizId = window.cc_biz_id;
+  private scopeVersion = 0;
   bizCMDBRoleList: string[] = []; // 该业务下的cmdb运维角色列表
   memberSelect = ''; // 展示的授权人
   memberValue = ''; // 编辑授权人输入框的值
@@ -328,8 +329,7 @@ export default class AuthorizationList extends tsc<object> {
         const val = Array.isArray(item[key]) ? item[key] : [item[key]];
         if (key === TableColumnEnum.resources || key === TableColumnEnum.resource_id) {
           return val.some(id => {
-            const { text } = this.resourceList.find(item => item.uid === id);
-            return text.includes(this.searchValue);
+            return this.resourceList.find(item => item.uid === id)?.text?.includes(this.searchValue);
           });
         }
         if (key === TableColumnEnum.action_id) {
@@ -343,10 +343,7 @@ export default class AuthorizationList extends tsc<object> {
   }
 
   created() {
-    this.bizId = this.$store.getters.bizId;
-    this.getBizRoleList();
-    this.getListData();
-    this.getAuthUser();
+    this.handleBizChange(+this.$store.getters.bizId);
   }
 
   /**
@@ -355,10 +352,22 @@ export default class AuthorizationList extends tsc<object> {
    * @description 业务选择器选择业务时触发
    */
   handleBizChange(v: number) {
+    this.scopeVersion++;
     this.bizId = v;
+    this.bizCMDBRoleList = [];
+    this.memberSelect = '';
+    this.memberValue = '';
+    this.isEditMember = false;
+    this.visible = false;
+    this.rowData = null;
+    this.totalListData = [];
+    this.resourceList = [];
+    this.pagination.count = 0;
     this.getListData();
-    this.getAuthUser();
-    this.getBizRoleList();
+    if (v !== 0) {
+      this.getAuthUser();
+      this.getBizRoleList();
+    }
 
     // 业务选择器选择全部选项时，才有权限展示该列
     Object.values(this.tableColumns).forEach(columns => {
@@ -372,12 +381,16 @@ export default class AuthorizationList extends tsc<object> {
 
   // 获取业务运维角色列表
   async getBizRoleList() {
-    this.bizCMDBRoleList = await getAuthorizerList({ bk_biz_id: this.bizId });
+    const scope = this.scopeVersion;
+    const roles = await getAuthorizerList({ bk_biz_id: this.bizId });
+    if (scope === this.scopeVersion) this.bizCMDBRoleList = roles;
   }
 
   // 获取授权人
   async getAuthUser() {
-    this.memberSelect = await getAuthorizerByBiz({ bk_biz_id: this.bizId });
+    const scope = this.scopeVersion;
+    const member = await getAuthorizerByBiz({ bk_biz_id: this.bizId });
+    if (scope === this.scopeVersion) this.memberSelect = member;
   }
 
   // 展示编辑授权人
@@ -396,8 +409,11 @@ export default class AuthorizationList extends tsc<object> {
       return;
     }
     try {
-      await createOrUpdateAuthorizer({ bk_biz_id: this.bizId, authorizer: this.memberValue });
-      this.memberSelect = this.memberValue;
+      const scope = this.scopeVersion;
+      const authorizer = this.memberValue;
+      await createOrUpdateAuthorizer({ bk_biz_id: this.bizId, authorizer });
+      if (scope !== this.scopeVersion) return;
+      this.memberSelect = authorizer;
       this.isEditMember = false;
     } catch (err) {
       console.log(err);
@@ -432,6 +448,7 @@ export default class AuthorizationList extends tsc<object> {
   }
 
   async getListData() {
+    const scope = this.scopeVersion;
     this.loading = true;
     this.pagination.current = 1;
     let res: [boolean, any];
@@ -440,6 +457,7 @@ export default class AuthorizationList extends tsc<object> {
     } else {
       res = await this.getAuthListData();
     }
+    if (scope !== this.scopeVersion) return;
     const [isSuccess, data] = res;
     if (isSuccess) {
       this.totalListData = data;
@@ -482,15 +500,12 @@ export default class AuthorizationList extends tsc<object> {
   }
 
   async getResources() {
+    const scope = this.scopeVersion;
     this.resourcesLoading = true;
-    try {
-      // 目前后端只支持view_grafana， 也没有确定后续多个时，action_id的传值格式
-      const res = await getByAction({ bk_biz_id: this.bizId, action_id: 'view_grafana' });
-      this.resourceList = res;
-      this.columnFilter();
-    } catch (_error) {
-      this.resourceList = [];
-    }
+    const resources = await getByAction({ bk_biz_id: this.bizId, action_id: 'view_grafana' }).catch(() => []);
+    if (scope !== this.scopeVersion) return;
+    this.resourceList = resources;
+    this.columnFilter();
     this.resourcesLoading = false;
   }
 
@@ -518,7 +533,7 @@ export default class AuthorizationList extends tsc<object> {
         const { prop } = item;
         this.totalListData.forEach(item => {
           const data = Array.isArray(item[prop]) ? item[prop] : [item[prop]];
-          data.forEach(val => set.add(val));
+          for (const val of data) set.add(val);
         });
         // 操作实例列需要通过ID在resourceList找到匹配的text
         if (prop === TableColumnEnum.resource_id || prop === TableColumnEnum.resources) {
@@ -702,7 +717,9 @@ export default class AuthorizationList extends tsc<object> {
         view_type: this.angleType,
       });
       this.getListData();
-    } catch (_error) {}
+    } catch {
+      // The API client already displays failed requests.
+    }
   }
 
   showDialog(row = null) {
@@ -748,6 +765,7 @@ export default class AuthorizationList extends tsc<object> {
               minWidth={310}
               theme='light'
               value={+this.bizId}
+              remote
               onChange={this.handleBizChange}
             />
           </div>
@@ -761,7 +779,10 @@ export default class AuthorizationList extends tsc<object> {
             type='error'
           />
 
-          <div class='authorization-header'>
+          <div
+            class='authorization-header'
+            v-show={this.bizId !== 0}
+          >
             <span class='label'>{this.$t('授权人')}：</span>
             {this.isEditMember ? (
               <div class='member-select edit'>
@@ -964,6 +985,7 @@ export default class AuthorizationList extends tsc<object> {
         </div>
 
         <AuthorizationDialog
+          key={this.scopeVersion}
           v-model={this.visible}
           authorizer={this.memberSelect || '--'}
           bizId={this.bizId}

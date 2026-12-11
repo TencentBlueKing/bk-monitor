@@ -26,7 +26,7 @@ from rest_framework.response import Response
 from apps.generic import ModelViewSet
 from apps.iam import ActionEnum, Permission, ResourceEnum
 from apps.iam.exceptions import PermissionDeniedError
-from apps.iam.handlers.drf import ViewBusinessPermission, insert_permission_field
+from apps.iam.handlers.drf import InstanceActionPermission, ViewBusinessPermission, insert_permission_field
 from apps.log_databus.handlers.clean import CleanHandler, CleanTemplateHandler
 from apps.log_databus.handlers.etl import EtlHandler
 from apps.log_databus.models import BKDataClean, CleanTemplate
@@ -55,6 +55,8 @@ class CleanViewSet(ModelViewSet):
     model = BKDataClean
 
     def get_permissions(self):
+        if self.action == "destroy_clean":
+            return [InstanceActionPermission([ActionEnum.MANAGE_COLLECTION], ResourceEnum.COLLECTION)]
         return [ViewBusinessPermission()]
 
     @insert_permission_field(

@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from django.utils.translation import gettext_lazy as _
 
+from semconv.rum import hover
 from semconv.rum.field import FieldSpec
 from semconv.rum.constants import LongTaskEntryType
 from semconv.constants import FieldUnit, FieldDisplayType
@@ -32,6 +33,7 @@ LONG_TASK_SCRIPT_FORCED_STYLE_AND_LAYOUT_DURATION = FieldSpec(
     field_alias=_("强制样式与布局耗时"),
     field_unit=FieldUnit.MS.value,
     field_display_type=FieldDisplayType.DURATION.value,
+    extra_config={"hover": hover.LONG_TASK_SCRIPT_FORCED_STYLE_AND_LAYOUT_DURATION},
 )
 LONG_TASK_SCRIPT_PAUSE_DURATION = FieldSpec(
     field_name="long_task.script.pause_duration",
@@ -41,12 +43,6 @@ LONG_TASK_SCRIPT_PAUSE_DURATION = FieldSpec(
 )
 LONG_TASK_SCRIPT_SOURCE_CHAR_POSITION = FieldSpec(
     field_name="long_task.script.source_char_position", field_alias=_("源码字符位置")
-)
-LONG_TASK_SCRIPT_START_TIME = FieldSpec(
-    field_name="long_task.script.start_time",
-    field_alias=_("脚本开始时间"),
-    field_unit=FieldUnit.MS.value,
-    field_display_type=FieldDisplayType.DURATION.value,
 )
 LONG_TASK_SCRIPT_INVOKER = FieldSpec(field_name="long_task.script.invoker", field_alias=_("脚本触发来源"))
 LONG_TASK_SCRIPT_INVOKER_TYPE = FieldSpec(field_name="long_task.script.invoker_type", field_alias=_("脚本触发类型"))
@@ -58,16 +54,18 @@ LONG_TASK_SCRIPT_WINDOW_ATTRIBUTION = FieldSpec(
     field_name="long_task.script.window_attribution", field_alias=_("脚本窗口关系")
 )
 
-LONG_TASK_ID = FieldSpec(field_name="long_task.id", field_alias=_("长任务 ID"))
-LONG_TASK_NAME = FieldSpec(field_name="long_task.name", field_alias=_("长任务名称"))
 LONG_TASK_ENTRY_TYPE = FieldSpec(
-    field_name="long_task.entry_type", field_alias=_("长任务类型"), option_values=LongTaskEntryType
+    field_name="long_task.entry_type",
+    field_alias=_("长任务类型"),
+    option_values=LongTaskEntryType,
+    extra_config={"hover": hover.LONG_TASK_ENTRY_TYPE},
 )
 LONG_TASK_BLOCKING_DURATION = FieldSpec(
     field_name="long_task.blocking_duration",
     field_alias=_("主线程阻塞耗时"),
     field_unit=FieldUnit.MS.value,
     field_display_type=FieldDisplayType.DURATION.value,
+    extra_config={"hover": hover.LONG_TASK_BLOCKING_DURATION},
 )
 LONG_TASK_FIRST_UI_EVENT_TIMESTAMP = FieldSpec(
     field_name="long_task.first_ui_event_timestamp",

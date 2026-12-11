@@ -206,7 +206,47 @@ def test_apply_log_datalink_falls_back_when_default_storage_missing(log_v4_datal
     assert mocked_sync.call_args.kwargs["storage_cluster_id"] == ctx["doris_cluster"].cluster_id
 
 
-def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink_records):
+@pytest.mark.parametrize(
+    "removed_option,binding_model,target",
+    [
+        ("es_storage_config", models.ESStorageBindingConfig, models.ClusterInfo.TYPE_DORIS),
+        ("doris_storage_config", models.DorisStorageBindingConfig, models.ClusterInfo.TYPE_ES),
+    ],
+)
+def test_apply_log_keeps_previous_binding(log_v4_datalink_records, mocker, removed_option, binding_model, target):
+    ctx = log_v4_datalink_records
+    tenant, table = ctx["bk_tenant_id"], ctx["table_id"]
+    rt = ctx["rt"]
+    rt.default_storage = target
+    rt.save(update_fields=["default_storage"])
+    link_name = "bklog_existing_link"
+    models.BkBaseResultTable.objects.create(data_link_name=link_name, monitor_table_id=table, bk_tenant_id=tenant)
+    binding = binding_model.objects.create(
+        bk_tenant_id=tenant,
+        bk_biz_id=rt.bk_biz_id,
+        table_id=table,
+        namespace="bklog",
+        data_link_name=link_name,
+        name="old_binding",
+    )
+    option = models.ResultTableOption.objects.get(
+        bk_tenant_id=tenant, table_id=table, name=models.ResultTableOption.OPTION_V4_LOG_DATA_LINK
+    )
+    value = option.get_value()
+    del value[removed_option]
+    option.value = json.dumps(value)
+    option.save(update_fields=["value"])
+
+    mocker.patch.object(DataLink, "apply_data_link")
+    mocker.patch.object(DataLink, "sync_metadata")
+    delete = mocker.patch.object(binding_model, "delete_config")
+    apply_log_datalink(tenant, table)
+    delete.assert_not_called()
+    assert binding_model.objects.filter(pk=binding.pk).exists()
+
+
+@pytest.mark.parametrize("defer_cleanup", [False, True])
+def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink_records, defer_cleanup):
     ctx = log_v4_datalink_records
     ds = ctx["ds"]
     ds.created_from = DataIdCreatedFromSystem.BKGSE.value
@@ -216,17 +256,29 @@ def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink
         defaults={"topic": "0bkmonitor_510010", "partition": 1},
     )
 
+    group = f"{settings.TRANSFER_CONSUMER_GROUP_ID}0bkmonitor_510010"
+    if defer_cleanup:
+        models.ResultTableOption.create_option(
+            ctx["table_id"],
+            models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP,
+            group,
+            "test",
+            ctx["bk_tenant_id"],
+        )
+
     with (
         patch.object(models.DataSource, "register_to_bkbase", return_value=None),
-        patch.object(models.DataSource, "delete_consul_config", return_value=None),
+        patch.object(models.DataSource, "delete_consul_config") as delete,
         patch.object(DataLink, "apply_data_link", return_value=None) as mocked_apply,
         patch.object(DataLink, "sync_metadata"),
     ):
         apply_log_datalink(bk_tenant_id=ctx["bk_tenant_id"], table_id=ctx["table_id"])
 
-    assert mocked_apply.call_args.kwargs["consumer_group"] == (
-        f"{settings.TRANSFER_CONSUMER_GROUP_ID}0bkmonitor_510010"
-    )
+    assert mocked_apply.call_args.kwargs["consumer_group"] == group
+    if defer_cleanup:
+        delete.assert_not_called()
+    else:
+        delete.assert_called_once()
 
 
 @pytest.fixture

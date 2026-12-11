@@ -1,0 +1,46 @@
+.rum-action-target-cell {
+  display: flex;
+
+  // 占满复合单元格正文的剩余宽度，作为 CollapseTags 溢出测量的可用宽度。
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: inherit;
+
+  // 单元格空白区域不参与命中，悬浮与点击只由路径内容触发（命中区由 CollapseArrayCell 恢复）。
+  pointer-events: none;
+
+  // 整块路径可点击弹出条件菜单。
+  &.explore-table-condition-menu {
+    cursor: pointer;
+  }
+
+  .collapse-array-col.bk-common-tag-show {
+    --collapse-array-accent-color: #7b8ba8;
+    --collapse-array-underline-color: transparent;
+
+    .collapse-tag {
+      font-weight: 700;
+    }
+
+    // 值文本沿用二级行颜色，悬浮时随外层统一高亮。
+    .item-tags .collapse-array-value-item .collapse-array-value-text {
+      color: inherit;
+    }
+
+    // 元素已包裹尖括号，不再拼接分隔符，仅保留元素间距。
+    .item-tags .collapse-array-value-item {
+      column-gap: 0;
+    }
+  }
+
+  // 悬浮路径任意位置时整条路径（含分隔符与 +N）按可点击色高亮。
+  &:has(.item-tags:hover, .collapse-tag-visible:hover) {
+    color: #3a84ff;
+
+    .collapse-array-col.bk-common-tag-show {
+      --collapse-array-accent-color: #3a84ff;
+    }
+  }
+}

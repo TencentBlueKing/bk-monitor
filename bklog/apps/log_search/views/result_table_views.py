@@ -19,10 +19,13 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+from django.conf import settings
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
-from apps.iam.handlers.drf import insert_permission_field
+from apps.iam.handlers.drf import IAMPermission, insert_permission_field
+from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_search.handlers.result_table import ResultTableHandler
 from apps.log_search.serializers import (
     ResultTableAdaptSerializer,
@@ -31,6 +34,7 @@ from apps.log_search.serializers import (
     ResultTableTraceMatchSerializer,
 )
 from apps.log_search.models import Scenario
+from apps.log_search.utils import get_search_request_scope
 from apps.log_search.exceptions import (
     IndexDuplicateException,
     FieldsDateNotSameException,
@@ -38,6 +42,7 @@ from apps.log_search.exceptions import (
 )
 
 from apps.utils.drf import list_route
+from bkm_space.utils import space_uid_to_bk_biz_id
 
 
 class ResultTablesViewSet(APIViewSet):
@@ -48,12 +53,34 @@ class ResultTablesViewSet(APIViewSet):
     lookup_field = "result_table_id"
     lookup_value_regex = "[^/]+"
 
-    def get_permissions(self):
-        # TODO 鉴权逻辑需要细化
-        return []
-        # if self.action in ["adapt"]:
-        #     return []
-        # return [ViewBusinessPermission()]
+    def _authorize_source(self, request, data, table_ids=()):
+        # Keep the existing service contract for authenticated application
+        # calls to the non-public APIGW result-table resources.
+        app = getattr(request, "app", None)
+        if settings.BKAPP_IS_BKLOG_API and getattr(app, "verified", False):
+            return
+        if settings.IGNORE_IAM_PERMISSION or request.user.is_superuser:
+            return
+
+        bk_biz_id, space_uid = get_search_request_scope(request, data)
+        bk_biz_id = bk_biz_id or (space_uid_to_bk_biz_id(space_uid) if space_uid else None)
+        if not bk_biz_id:
+            raise PermissionDenied("A business is required for result-table access")
+        IAMPermission([ActionEnum.VIEW_BUSINESS], [ResourceEnum.BUSINESS.create_instance(bk_biz_id)]).has_permission(
+            request, self
+        )
+        scenario_id = data["scenario_id"]
+        storage_cluster_id = data.get("storage_cluster_id")
+        if scenario_id == Scenario.ES:
+            storage = StorageHandler(storage_cluster_id)
+            config = storage.get_cluster_info_by_id()["cluster_config"]
+            if not storage.can_visible(bk_biz_id, config.get("custom_option", {}), config["registered_system"]):
+                raise PermissionDenied("The storage cluster is not available to this business")
+        elif table_ids:
+            candidates = ResultTableHandler(scenario_id, storage_cluster_id).list(bk_biz_id, with_storage=False)
+            allowed = {str(table["result_table_id"]) for table in candidates}
+            if any(str(table_id) not in allowed for table_id in table_ids):
+                raise PermissionDenied("The result table is not available to this business")
 
     @insert_permission_field(
         id_field=lambda d: d.get("collector_config_id"),
@@ -91,6 +118,7 @@ class ResultTablesViewSet(APIViewSet):
         }
         """
         data = self.params_valid(ResultTableListSerializer)
+        self._authorize_source(request, data)
         return Response(
             ResultTableHandler(data["scenario_id"], data.get("storage_cluster_id")).list(
                 data.get("bk_biz_id"), data.get("result_table_id")
@@ -149,6 +177,7 @@ class ResultTablesViewSet(APIViewSet):
         """
         data = self.params_valid(ResultTableDetailSerializer)
         result_table_id = kwargs.get("result_table_id")
+        self._authorize_source(request, data, result_table_id.split(","))
         return Response(
             ResultTableHandler(
                 data["scenario_id"], data.get("storage_cluster_id"), bk_biz_id=data.get("bk_biz_id")
@@ -209,6 +238,7 @@ class ResultTablesViewSet(APIViewSet):
                 if basic_index["time_field_type"] != append_index["time_field_type"]:
                     raise FieldsDateTypeNotSameException()
 
+        self._authorize_source(request, data, [*basic_indices_index, append_index["index"]])
         return Response(
             ResultTableHandler(
                 data["scenario_id"], data.get("storage_cluster_id"), bk_biz_id=data.get("bk_biz_id")
@@ -254,6 +284,7 @@ class ResultTablesViewSet(APIViewSet):
         }
         """
         data = self.params_valid(ResultTableTraceMatchSerializer)
+        self._authorize_source(request, data, data["indices"])
         result = ResultTableHandler(
             data.get("scenario_id"), data.get("storage_cluster_id"), bk_biz_id=data.get("bk_biz_id")
         ).trace_fields_match(data.get("indices"))

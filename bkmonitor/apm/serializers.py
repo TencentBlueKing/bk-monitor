@@ -140,7 +140,8 @@ class ActiveProfilingExecutionDetailRequestSerializer(
 class ActiveProfilingExecutionCancelRequestSerializer(ActiveProfilingExecutionKeySerializer):
     class HostSerializer(serializers.Serializer):
         bk_host_id = serializers.IntegerField(label="主机 ID")
-        ip = serializers.CharField(label="主机 IP")
+        # 取消按主机 ID 下发，IP 只用于报错文案；执行时 CMDB 取不到 IP 的主机，执行记录里 IP 为空
+        ip = serializers.CharField(label="主机 IP", allow_blank=True, default="")
 
     hosts = serializers.ListField(label="待取消主机", child=HostSerializer(), allow_empty=False)
 
@@ -168,6 +169,13 @@ class ActiveProfilingTaskSubmitRequestSerializer(serializers.Serializer):
     schedule = serializers.DictField(label="调度配置")
     collector_config = serializers.DictField(label="采集参数")
     resource_guard_config = serializers.DictField(label="资源保护参数")
+    # 从计划点立即执行时传该计划 ID，按计划筛选执行时一并命中
+    source_task_id = serializers.IntegerField(label="触发计划 ID", min_value=1, required=False)
+
+    def validate(self, attrs):
+        if "source_task_id" in attrs and attrs["schedule"].get("type") != "immediate":
+            raise serializers.ValidationError("source_task_id 只能随立即执行提交")
+        return attrs
 
 
 class ActiveProfilingTaskEditRequestSerializer(ActiveProfilingTaskSubmitRequestSerializer):

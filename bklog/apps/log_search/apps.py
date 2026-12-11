@@ -27,7 +27,7 @@ from django.contrib.auth.signals import user_logged_in
 from django.db.models.signals import post_migrate
 
 from apps.iam.model_sync import migrate_iam_models
-from apps.utils.local import activate_request
+from apps.utils.local import single_tenant_backend_username, temporary_request
 from apps.utils.log import logger
 from apps.utils.thread import generate_request
 
@@ -92,7 +92,6 @@ class ApiConfig(AppConfig):
         is_deploy_monitor = False
         is_deploy_bkdata = False
         if settings.IS_K8S_DEPLOY_MODE:
-            activate_request(generate_request())
             from apps.api import BKPAASApi
 
             uni_apps_query_by_id_part_params = {"format": "bk_std_json", "include_deploy_info": True}
@@ -110,27 +109,32 @@ class ApiConfig(AppConfig):
                 return deploy_info.get("prod", {}).get("deployed", False)
 
             try:
-                result = BKPAASApi.uni_apps_query_by_id(
-                    {"id": settings.SAAS_MONITOR, **uni_apps_query_by_id_part_params}
-                )
-                is_deploy_monitor = uni_apps_is_exist(result)
+                with temporary_request(generate_request()):
+                    result = BKPAASApi.uni_apps_query_by_id(
+                        {"id": settings.SAAS_MONITOR, **uni_apps_query_by_id_part_params}
+                    )
+                    is_deploy_monitor = uni_apps_is_exist(result)
 
-                result = BKPAASApi.uni_apps_query_by_id(
-                    {"id": settings.SAAS_BKDATA, **uni_apps_query_by_id_part_params}
-                )
-                is_deploy_bkdata = uni_apps_is_exist(result)
+                    result = BKPAASApi.uni_apps_query_by_id(
+                        {"id": settings.SAAS_BKDATA, **uni_apps_query_by_id_part_params}
+                    )
+                    is_deploy_bkdata = uni_apps_is_exist(result)
             except Exception as e:  # pylint: disable=broad-except
                 # 忽略这个API请求的错误, 避免错误导致整个APP启动失败
                 # 错误情况下，记录下日志，同时认为对应的APP未部署
                 logger.exception(e)
         else:
-            client = get_client_by_user(user_or_username=settings.SYSTEM_USE_API_ACCOUNT)
-            bk_apps = client.bk_paas.get_app_info()
-            if bk_apps["result"]:
-                bk_apps = [item["bk_app_code"] for item in bk_apps["data"]]
-
-                is_deploy_monitor = bool(settings.SAAS_MONITOR in bk_apps)
-                is_deploy_bkdata = bool(settings.SAAS_BKDATA in bk_apps)
+            try:
+                username = single_tenant_backend_username(settings.SYSTEM_USE_API_ACCOUNT)
+            except Exception:
+                logger.exception("无法解析后台用户，跳过 PaaS 应用探测")
+            else:
+                client = get_client_by_user(user_or_username=username)
+                bk_apps = client.bk_paas.get_app_info()
+                if bk_apps["result"]:
+                    bk_apps = [item["bk_app_code"] for item in bk_apps["data"]]
+                    is_deploy_monitor = settings.SAAS_MONITOR in bk_apps
+                    is_deploy_bkdata = settings.SAAS_BKDATA in bk_apps
 
         # 是否部署监控SaaS
         for menu in settings.MENUS:

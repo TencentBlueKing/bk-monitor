@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Any, Protocol
 
 from django.utils.functional import Promise
@@ -67,9 +68,14 @@ class BaseOverview(BaseComponent):
     ITEMS: tuple[NamedKeyValueItem, ...] = ()
 
     def render(self) -> dict[str, Any]:
+        badges = []
+        for item in self.BADGES:
+            badge = item.render(self.flatten_data)
+            if badge["value"] is not None:
+                badges.append(badge)
         return {
             "title": self.flatten_data.get("span_name"),
-            "badges": [item.render(self.flatten_data) for item in self.BADGES],
+            "badges": badges,
             "items": [item.render(self.flatten_data) for item in self.ITEMS],
         }
 
@@ -86,13 +92,17 @@ class BaseSection(BaseComponent):
     def get_data(self) -> dict[str, Any] | None:
         if self.DATA is not None:
             return {key: value for item in self.DATA for key, value in item.render(self.flatten_data).items()}
+        return None
+
+    def get_items(self) -> Sequence[NamedKeyValueItem] | None:
+        return self.ITEMS
 
     def render(self) -> dict[str, Any] | None:
         result: dict[str, Any] = {"key": self.KEY, "type": self.TYPE}
         if (data := self.get_data()) is not None:
             result["data"] = data
-        if self.ITEMS is not None:
-            result["items"] = [item.render(self.flatten_data) for item in self.ITEMS]
+        if (items := self.get_items()) is not None:
+            result["items"] = [item.render(self.flatten_data) for item in items]
         return result if result.get("data") or result.get("items") else None
 
 
@@ -101,11 +111,39 @@ class KeyInfoSection(BaseSection):
     TYPE = SectionType.SUMMARY_CARDS.value
 
 
+class KeyValueListSection(BaseSection):
+    KEY = "key_info_list"
+    TYPE = SectionType.KEY_VALUE_LIST.value
+
+
 class WaterfallSection(BaseSection):
     TYPE = SectionType.WATERFALL.value
     PHASE_ALIASES: dict[str, Any]
     PHASE_HOVERS: Mapping[str, Hover] = {}
+    PHASE_GROUP_RULES: tuple[tuple[str | Promise, tuple[str, ...]], ...] = ()
     MIN_START: int | None = None
+
+    def render(self) -> dict[str, Any] | None:
+        result: dict[str, Any] | None = super().render()
+        if result is None or (data := result.get("data")) is None:
+            return result
+
+        raw_phases: list[dict[str, Any]] = data.pop("phases", [])
+        if not self.PHASE_GROUP_RULES:
+            data["groups"] = [{"phases": raw_phases}] if raw_phases else []
+            return result
+
+        group_indexes: dict[str, int] = {
+            key: index for index, (_, keys) in enumerate(self.PHASE_GROUP_RULES) for key in keys
+        }
+        groups: list[dict[str, Any]] = []
+        for index, phases in groupby(raw_phases, key=lambda phase: group_indexes.get(phase["key"])):
+            group: dict[str, Any] = {"phases": list(phases)}
+            if index is not None:
+                group["alias"] = self.PHASE_GROUP_RULES[index][0]
+            groups.append(group)
+        data["groups"] = groups
+        return result
 
     def phases(
         self, specs: Iterable[tuple[str, int | float | None, int | float | None]]

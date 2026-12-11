@@ -31,6 +31,8 @@ CATEGORY_ACTIONS = {
     "log_collection": "using_log_collection_mcp",
     "log_extract": "using_log_extract_mcp",
     "recording_rule": "view_recording_rule_v2",
+    "uptime_check": "using_uptime_check_mcp",
+    "metric_collection": "using_metric_collection_mcp",
     "metadata": "using_metadata_mcp",
 }
 
@@ -43,6 +45,28 @@ TOOL_ACTIONS = {
     "update_recording_rule": "manage_recording_rule_v2",
     "delete_recording_rule": "manage_recording_rule_v2",
     "apply_recording_rule": "manage_recording_rule_v2",
+    "run_uptime_check_test": "using_uptime_check_edit_mcp",
+    "add_uptime_check_task": "using_uptime_check_edit_mcp",
+    "update_uptime_check_task": "using_uptime_check_edit_mcp",
+    "apply_uptime_check_task": "using_uptime_check_edit_mcp",
+    "toggle_uptime_check_task": "using_uptime_check_edit_mcp",
+    "clone_uptime_check_task": "using_uptime_check_edit_mcp",
+    "remove_uptime_check_task": "using_uptime_check_edit_mcp",
+    "create_metric_collector": "using_metric_collection_edit_mcp",
+    "update_metric_collector": "using_metric_collection_edit_mcp",
+    "toggle_metric_collector": "using_metric_collection_edit_mcp",
+    "retry_metric_collector": "using_metric_collection_edit_mcp",
+    "clone_metric_collector": "using_metric_collection_edit_mcp",
+    "delete_metric_collector": "using_metric_collection_edit_mcp",
+    # Profiling 主动采集会在主机上执行作业或下发计划，使用独立的管理权限；查询与导出仍用 using_apm_mcp
+    "preview_active_profiling_processes": "using_profiling_collect_mcp",
+    "start_active_profiling": "using_profiling_collect_mcp",
+    "create_active_profiling_plan": "using_profiling_collect_mcp",
+    "update_active_profiling_plan": "using_profiling_collect_mcp",
+    "switch_active_profiling_plan": "using_profiling_collect_mcp",
+    "delete_active_profiling_plan": "using_profiling_collect_mcp",
+    "cancel_active_profiling": "using_profiling_collect_mcp",
+    "update_active_profiling_execution_name": "using_profiling_collect_mcp",
 }
 
 # 显式维护公开 Source：新增 APIGW MCP YAML 必须经过评审，不能因文件名匹配就自动进入目录。
@@ -69,6 +93,8 @@ SOURCE_FILES = {
     ),
     "log_extract": ("log_extract_mcp.yaml",),
     "recording_rule": ("recording_rule_mcp.yaml",),
+    "uptime_check": ("uptime_check_mcp.yaml",),
+    "metric_collection": ("metric_collector_mcp.yaml",),
     "metadata": ("metadata_mcp.yaml",),
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
@@ -115,14 +141,15 @@ NATIVE_PERMISSIONS: dict[str, dict[str, Any]] = {}
 for _name in (
     "list_time_series_groups",
     "list_time_series_metrics",
+    "find_metrics",
     "execute_range_query",
     "execute_sql_query",
     "find_relations",
     "find_relations_range",
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission("explore_metric_v2")
-for _name in ("list_time_series_metrics", "execute_sql_query"):
-    NATIVE_PERMISSIONS[_name].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["list_time_series_metrics"].update(target_kind="time_series_table", target_arg="table_id")
+NATIVE_PERMISSIONS["execute_sql_query"].update(target_kind="bkbase_result_table", target_arg="table_id")
 
 # 固定索引集使用日志检索实例权限；场景模式先检查日志业务访问，日志平台再按
 # 动态命中的索引集执行原 search_log_v2 校验。
@@ -150,7 +177,13 @@ NATIVE_PERMISSIONS["analyze_field"]["conditional"] = {
     "equals": "scene",
     "permission": _log_scene_permission,
 }
-for _name in ("list_index_sets", "list_log_scenes", "list_scene_dimension_values", "get_scene_log_fields"):
+for _name in (
+    "list_index_sets",
+    "find_index_sets",
+    "list_log_scenes",
+    "list_scene_dimension_values",
+    "get_scene_log_fields",
+):
     NATIVE_PERMISSIONS[_name] = deepcopy(_log_scene_permission)
 
 # 告警查询复用事件查看权限，当前策略配置使用策略查看权限。
@@ -196,7 +229,7 @@ for _name in ("get_event_view_config", "search_event_log"):
     )
 
 # APM 目录只要求业务访问；具体查询按 APM 应用实例授权。
-for _name in ("list_apm_applications", "get_profile_application_service"):
+for _name in ("list_apm_applications", "find_apm_applications", "get_profile_application_service"):
     NATIVE_PERMISSIONS[_name] = _native_permission("view_business_v2")
 for _name in (
     "get_apm_filter_fields",
@@ -225,13 +258,39 @@ NATIVE_PERMISSIONS["export_profile_pprof"] = _native_permission(
     conditional={"arg": "global_query", "equals": True, "permission": _native_permission("view_business_v2")},
 )
 
-# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权。
+# Profiling 主动采集与检索页面一致，查询与采集都只要求业务访问；
+# 指向计划、执行或目标主机的工具在 IAM 判定前校验这些资源属于请求的业务。
+ACTIVE_PROFILING_TARGETS = {
+    "get_active_profiling_config": None,
+    "list_active_profiling_plans": None,
+    "search_active_profiling_executions": None,
+    "search_active_profiling_host_executions": None,
+    "get_active_profiling_execution": ("active_profiling_execution", "scheduled_at"),
+    "query_active_profiling_result": ("active_profiling_execution", "scheduled_at"),
+    "export_active_profiling_result": ("active_profiling_execution", "scheduled_at"),
+    "cancel_active_profiling": ("active_profiling_execution", "scheduled_at"),
+    "update_active_profiling_execution_name": ("active_profiling_execution", "scheduled_at"),
+    "preview_active_profiling_processes": ("active_profiling_hosts", "bk_host_ids"),
+    "start_active_profiling": ("active_profiling_hosts", "bk_host_ids"),
+    "create_active_profiling_plan": ("active_profiling_hosts", "bk_host_ids"),
+    "update_active_profiling_plan": ("active_profiling_plan", "task_id"),
+    "switch_active_profiling_plan": ("active_profiling_plan", "task_id"),
+    "delete_active_profiling_plan": ("active_profiling_plan", "task_id"),
+}
+ACTIVE_PROFILING_TOOL_NAMES = tuple(ACTIVE_PROFILING_TARGETS)
+for _name, _target in ACTIVE_PROFILING_TARGETS.items():
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_business_v2")
+    if _target:
+        NATIVE_PERMISSIONS[_name].update(target_kind=_target[0], target_arg=_target[1])
+
+# 仪表盘目录按业务角色授权，详情按具体仪表盘实例授权，变量查询入口按业务角色授权（实际数据权限在执行层校验）。
 NATIVE_PERMISSIONS["get_dashboard_tree_list"] = _native_permission("view_dashboard_v2")
 NATIVE_PERMISSIONS["get_dashboard_detail_by_uid"] = _native_permission(
     "view_single_dashboard",
     resource_type="grafana_dashboard",
     resource_arg="dashboard_uid",
 )
+NATIVE_PERMISSIONS["get_dashboard_variable_value"] = _native_permission("view_dashboard_v2")
 
 # 告警处置中的只读工具复用各自原页面的查看权限。
 for _name in (
@@ -249,8 +308,10 @@ NATIVE_PERMISSIONS["search_alarm_notice_groups"] = _native_permission("view_noti
 # 日志采集查询复用原 ViewSet 已有的业务访问或采集查看权限。
 for _name in (
     "list_log_collectors",
+    "find_log_collectors",
     "get_log_collector",
     "get_log_index_set",
+    "list_log_storage_clusters",
     "list_third_party_es_clusters",
     "list_result_tables",
     "list_log_index_set_groups",
@@ -291,6 +352,7 @@ for _name in ("create_dashboard", "update_dashboard"):
 # 日志采集写工具复用 Unified 旧路径已补回的采集管理权限。
 for _name in (
     "update_log_collector_clean_config",
+    "update_log_collector_storage",
     "fast_create_log_collector",
     "create_custom_report",
     "create_bkdata_index_set",
@@ -308,6 +370,47 @@ NATIVE_PERMISSIONS["create_log_extract_task"] = _native_permission("create_clien
 NATIVE_PERMISSIONS["get_log_extract_download_url"] = _native_permission(
     "download_client_log", system_id="bk_log_search"
 )
+
+# 拨测只读与管理复用拨测页面权限；使用公共节点由后端继续执行公共节点使用权限校验。
+for _name in (
+    "list_uptime_check_nodes",
+    "list_uptime_check_tasks",
+    "get_uptime_check_task",
+    "get_uptime_check_task_metrics",
+    "get_uptime_check_task_status",
+    "list_uptime_check_groups",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_synthetic_v2")
+for _name in (
+    "run_uptime_check_test",
+    "add_uptime_check_task",
+    "update_uptime_check_task",
+    "apply_uptime_check_task",
+    "toggle_uptime_check_task",
+    "clone_uptime_check_task",
+    "remove_uptime_check_task",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("manage_synthetic_v2")
+
+# 指标采集插件与配置分别复用插件查看、采集查看和采集管理权限。
+for _name in ("list_metric_collector_plugins", "get_metric_collector_plugin"):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_plugin_v2")
+for _name in (
+    "list_metric_collectors",
+    "get_metric_collector",
+    "get_metric_collector_status",
+    "get_metric_collector_log",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("view_collection_v2")
+for _name in (
+    "create_metric_collector",
+    "update_metric_collector",
+    "toggle_metric_collector",
+    "retry_metric_collector",
+    "clone_metric_collector",
+    "delete_metric_collector",
+):
+    NATIVE_PERMISSIONS[_name] = _native_permission("manage_collection_v2")
 
 
 def native_tool_names() -> tuple[str, ...]:
@@ -339,10 +442,12 @@ CAPABILITIES = {
     # 指标查询
     "list_time_series_groups": ("discovery",),
     "list_time_series_metrics": ("discovery",),
+    "find_metrics": ("discovery",),
     "execute_range_query": ("query",),
     "execute_sql_query": ("query",),
     # 日志查询
     "list_index_sets": ("discovery",),
+    "find_index_sets": ("discovery",),
     "get_index_set_fields": ("discovery",),
     "search_logs": ("query",),
     "search_index_set_context": ("detail",),
@@ -370,6 +475,7 @@ CAPABILITIES = {
     "search_event_log": ("query",),
     # APM 链路与性能分析
     "list_apm_applications": ("discovery",),
+    "find_apm_applications": ("discovery",),
     "get_apm_filter_fields": ("discovery",),
     "search_spans": ("query",),
     "get_trace_detail": ("detail",),
@@ -379,6 +485,22 @@ CAPABILITIES = {
     "get_profile_label": ("discovery",),
     "query_graph_profile": ("query", "analysis"),
     "export_profile_pprof": ("export",),
+    # Profiling 主动采集：预览通过作业平台在主机上执行脚本，与日志文件发现一样按任务确认
+    "get_active_profiling_config": ("discovery",),
+    "list_active_profiling_plans": ("discovery",),
+    "search_active_profiling_executions": ("query",),
+    "search_active_profiling_host_executions": ("query",),
+    "get_active_profiling_execution": ("detail",),
+    "query_active_profiling_result": ("query", "analysis"),
+    "export_active_profiling_result": ("export",),
+    "preview_active_profiling_processes": ("discovery", "mutation"),
+    "start_active_profiling": ("mutation",),
+    "create_active_profiling_plan": ("mutation",),
+    "update_active_profiling_plan": ("mutation",),
+    "switch_active_profiling_plan": ("mutation",),
+    "delete_active_profiling_plan": ("mutation",),
+    "cancel_active_profiling": ("mutation",),
+    "update_active_profiling_execution_name": ("mutation",),
     "calculate_by_range": ("analysis",),
     "list_apm_services": ("discovery",),
     # LLM 观测
@@ -389,9 +511,37 @@ CAPABILITIES = {
     # 仪表盘
     "get_dashboard_tree_list": ("discovery",),
     "get_dashboard_detail_by_uid": ("detail",),
+    "get_dashboard_variable_value": ("query",),
     # 资源关联
     "find_relations": ("relation",),
     "find_relations_range": ("relation",),
+    # 拨测
+    "list_uptime_check_nodes": ("discovery",),
+    "list_uptime_check_tasks": ("discovery",),
+    "get_uptime_check_task": ("detail",),
+    "get_uptime_check_task_metrics": ("query",),
+    "get_uptime_check_task_status": ("detail",),
+    "list_uptime_check_groups": ("discovery",),
+    "run_uptime_check_test": ("analysis",),
+    "add_uptime_check_task": ("mutation",),
+    "update_uptime_check_task": ("mutation",),
+    "apply_uptime_check_task": ("mutation",),
+    "toggle_uptime_check_task": ("mutation",),
+    "clone_uptime_check_task": ("mutation",),
+    "remove_uptime_check_task": ("mutation",),
+    # 指标采集
+    "list_metric_collector_plugins": ("discovery",),
+    "get_metric_collector_plugin": ("detail",),
+    "list_metric_collectors": ("discovery",),
+    "get_metric_collector": ("detail",),
+    "get_metric_collector_status": ("detail",),
+    "get_metric_collector_log": ("detail",),
+    "create_metric_collector": ("mutation",),
+    "update_metric_collector": ("mutation",),
+    "toggle_metric_collector": ("mutation",),
+    "retry_metric_collector": ("mutation",),
+    "clone_metric_collector": ("mutation",),
+    "delete_metric_collector": ("mutation",),
 }
 
 CAPABILITIES.update(
@@ -420,9 +570,12 @@ CAPABILITIES.update(
         "delete_alarm_assign_group": ("mutation",),
         # 日志采集
         "list_log_collectors": ("discovery",),
+        "find_log_collectors": ("discovery",),
         "get_log_collector": ("detail",),
         "get_log_index_set": ("detail",),
         "update_log_collector_clean_config": ("mutation",),
+        "update_log_collector_storage": ("mutation",),
+        "list_log_storage_clusters": ("discovery",),
         "fast_create_log_collector": ("mutation",),
         "list_third_party_es_clusters": ("discovery",),
         "list_result_tables": ("discovery",),
@@ -461,9 +614,11 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("view_business_v2",)
         for name in (
             "list_log_collectors",
+            "find_log_collectors",
             "get_log_collector",
             "get_log_index_set",
             "list_log_index_set_groups",
+            "list_log_storage_clusters",
             "list_third_party_es_clusters",
             "list_result_tables",
         )
@@ -479,6 +634,7 @@ ADDITIONAL_IAM_ACTIONS = {
         name: ("manage_collection_v2",)
         for name in (
             "update_log_collector_clean_config",
+            "update_log_collector_storage",
             "fast_create_log_collector",
             "create_custom_report",
             "create_bkdata_index_set",
@@ -502,9 +658,11 @@ TITLES = {
     "list_recording_rules": "列出预计算规则",
     "list_time_series_groups": "列出时序分组",
     "list_time_series_metrics": "列出时序指标",
+    "find_metrics": "查找指标与 PromQL 模板",
     "execute_range_query": "执行 PromQL 范围查询",
     "execute_sql_query": "执行 SQL 原始数据查询",
     "list_index_sets": "列出日志索引集",
+    "find_index_sets": "查找日志索引集",
     "get_index_set_fields": "获取索引集字段",
     "search_logs": "查询日志",
     "search_index_set_context": "查询日志上下文",
@@ -529,6 +687,7 @@ TITLES = {
     "get_event_view_config": "获取事件视图配置",
     "search_event_log": "查询事件",
     "list_apm_applications": "列出 APM 应用",
+    "find_apm_applications": "查找 APM 应用",
     "get_apm_filter_fields": "获取 APM 过滤字段",
     "search_spans": "查询 Span",
     "get_trace_detail": "获取 Trace 详情",
@@ -538,6 +697,21 @@ TITLES = {
     "get_profile_label": "获取 Profile 标签",
     "query_graph_profile": "查询 Profile 火焰图",
     "export_profile_pprof": "导出 Profile pprof 文件",
+    "get_active_profiling_config": "获取主动采集配置",
+    "list_active_profiling_plans": "列出主动采集计划",
+    "search_active_profiling_executions": "查询主动采集任务历史",
+    "search_active_profiling_host_executions": "查询主动采集已采数据",
+    "get_active_profiling_execution": "获取主动采集执行详情",
+    "query_active_profiling_result": "查询主动采集结果 TopN",
+    "export_active_profiling_result": "导出主动采集结果 pprof 文件",
+    "preview_active_profiling_processes": "预览主动采集目标进程",
+    "start_active_profiling": "立即执行主动采集",
+    "create_active_profiling_plan": "创建主动采集计划",
+    "update_active_profiling_plan": "修改主动采集计划",
+    "switch_active_profiling_plan": "启停主动采集计划",
+    "delete_active_profiling_plan": "删除主动采集计划",
+    "cancel_active_profiling": "取消主动采集执行",
+    "update_active_profiling_execution_name": "修改主动采集执行的任务名",
     "calculate_by_range": "分析 APM 指标",
     "list_apm_services": "列出 APM 服务",
     "llm_mcp_search_traces": "查询 LLM 会话",
@@ -546,6 +720,7 @@ TITLES = {
     "llm_mcp_calculate_by_range": "分析 LLM 指标",
     "get_dashboard_tree_list": "获取仪表盘目录树",
     "get_dashboard_detail_by_uid": "获取仪表盘详情",
+    "get_dashboard_variable_value": "获取仪表盘变量可选值",
     "find_relations": "查询资源关联",
     "find_relations_range": "查询资源关联变化",
 }
@@ -572,9 +747,12 @@ TITLES.update(
         "save_alarm_assign_group": "保存告警分派组",
         "delete_alarm_assign_group": "删除告警分派组",
         "list_log_collectors": "列出日志采集项",
+        "find_log_collectors": "查找日志采集项",
         "get_log_collector": "获取日志采集项",
         "get_log_index_set": "获取日志索引集",
         "update_log_collector_clean_config": "更新日志清洗配置",
+        "update_log_collector_storage": "修改日志采集存储配置",
+        "list_log_storage_clusters": "列出日志存储集群",
         "fast_create_log_collector": "快速创建日志采集项",
         "list_third_party_es_clusters": "列出第三方 ES 集群",
         "list_result_tables": "列出结果表",
@@ -597,6 +775,33 @@ TITLES.update(
         "get_log_extract_download_url": "获取日志提取下载地址",
         "list_bcs_clusters": "列出 BCS 集群",
         "search_spaces": "查询业务空间",
+        # 拨测
+        "list_uptime_check_nodes": "列出拨测节点",
+        "list_uptime_check_tasks": "列出拨测任务",
+        "get_uptime_check_task": "获取拨测任务详情",
+        "get_uptime_check_task_metrics": "查询拨测任务指标",
+        "get_uptime_check_task_status": "查询拨测任务下发状态",
+        "list_uptime_check_groups": "列出拨测任务组",
+        "run_uptime_check_test": "试探拨测连通性",
+        "add_uptime_check_task": "新建拨测任务",
+        "update_uptime_check_task": "更新拨测任务",
+        "apply_uptime_check_task": "下发拨测任务",
+        "toggle_uptime_check_task": "启停拨测任务",
+        "clone_uptime_check_task": "克隆拨测任务",
+        "remove_uptime_check_task": "删除拨测任务",
+        # 指标采集
+        "list_metric_collector_plugins": "列出指标采集插件",
+        "get_metric_collector_plugin": "获取指标采集插件详情",
+        "list_metric_collectors": "列出指标采集配置",
+        "get_metric_collector": "获取指标采集配置详情",
+        "get_metric_collector_status": "查询指标采集下发状态",
+        "get_metric_collector_log": "查询指标采集下发日志",
+        "create_metric_collector": "新建指标采集配置",
+        "update_metric_collector": "更新指标采集配置",
+        "toggle_metric_collector": "启停指标采集配置",
+        "retry_metric_collector": "重试指标采集失败实例",
+        "clone_metric_collector": "克隆指标采集配置",
+        "delete_metric_collector": "删除指标采集配置",
     }
 )
 
@@ -613,8 +818,8 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_recording_rule": ("list_recording_rules",),
     "apply_recording_rule": ("list_recording_rules",),
     "list_time_series_metrics": ("list_time_series_groups",),
-    "execute_range_query": ("list_time_series_groups", "list_time_series_metrics"),
-    "execute_sql_query": ("list_time_series_groups",),
+    "execute_range_query": ("find_metrics", "list_time_series_groups", "list_time_series_metrics"),
+    "execute_sql_query": ("list_result_tables",),
     "get_index_set_fields": ("list_index_sets",),
     "search_logs": ("list_index_sets", "get_index_set_fields"),
     "search_index_set_context": ("search_logs",),
@@ -642,6 +847,17 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "get_profile_type": ("get_profile_application_service",),
     "get_profile_label": ("get_profile_application_service",),
     "query_graph_profile": ("get_profile_application_service", "get_profile_type"),
+    "get_active_profiling_execution": ("search_active_profiling_executions",),
+    "query_active_profiling_result": ("search_active_profiling_host_executions", "get_active_profiling_execution"),
+    "export_active_profiling_result": ("search_active_profiling_host_executions", "get_active_profiling_execution"),
+    "preview_active_profiling_processes": ("get_active_profiling_config",),
+    "start_active_profiling": ("get_active_profiling_config", "preview_active_profiling_processes"),
+    "create_active_profiling_plan": ("get_active_profiling_config", "preview_active_profiling_processes"),
+    "update_active_profiling_plan": ("list_active_profiling_plans",),
+    "switch_active_profiling_plan": ("list_active_profiling_plans",),
+    "delete_active_profiling_plan": ("list_active_profiling_plans",),
+    "cancel_active_profiling": ("get_active_profiling_execution",),
+    "update_active_profiling_execution_name": ("search_active_profiling_executions",),
     "calculate_by_range": ("list_apm_applications",),
     "list_apm_services": ("list_apm_applications",),
     "llm_mcp_search_traces": ("list_apm_services",),
@@ -649,6 +865,7 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     "llm_mcp_search_spans": ("llm_mcp_search_flows",),
     "llm_mcp_calculate_by_range": ("list_apm_services",),
     "get_dashboard_detail_by_uid": ("get_dashboard_tree_list",),
+    "get_dashboard_variable_value": ("get_dashboard_detail_by_uid",),
 }
 PREREQUISITES.update(
     {
@@ -673,6 +890,8 @@ PREREQUISITES.update(
         "get_log_collector": ("list_log_collectors",),
         "get_log_index_set": ("list_log_collectors",),
         "update_log_collector_clean_config": ("get_log_collector",),
+        "update_log_collector_storage": ("get_log_collector",),
+        "fast_create_log_collector": ("list_log_storage_clusters",),
         "create_bkdata_index_set": ("list_result_tables",),
         "create_third_party_es": ("list_third_party_es_clusters", "list_result_tables"),
         "update_custom_report": ("get_log_collector",),
@@ -686,6 +905,28 @@ PREREQUISITES.update(
         "get_log_extract_task": ("create_log_extract_task",),
         "get_log_extract_download_url": ("get_log_extract_task",),
         "list_bcs_clusters": ("search_spaces",),
+        # 拨测
+        "get_uptime_check_task": ("list_uptime_check_tasks",),
+        "get_uptime_check_task_metrics": ("list_uptime_check_tasks",),
+        "get_uptime_check_task_status": ("list_uptime_check_tasks",),
+        "run_uptime_check_test": ("list_uptime_check_nodes",),
+        "add_uptime_check_task": ("list_uptime_check_nodes", "run_uptime_check_test"),
+        "update_uptime_check_task": ("get_uptime_check_task", "list_uptime_check_nodes"),
+        "apply_uptime_check_task": ("list_uptime_check_tasks",),
+        "toggle_uptime_check_task": ("list_uptime_check_tasks",),
+        "clone_uptime_check_task": ("get_uptime_check_task",),
+        "remove_uptime_check_task": ("get_uptime_check_task",),
+        # 指标采集
+        "get_metric_collector_plugin": ("list_metric_collector_plugins",),
+        "get_metric_collector": ("list_metric_collectors",),
+        "get_metric_collector_status": ("list_metric_collectors",),
+        "get_metric_collector_log": ("get_metric_collector_status",),
+        "create_metric_collector": ("list_metric_collector_plugins", "get_metric_collector_plugin"),
+        "update_metric_collector": ("get_metric_collector",),
+        "toggle_metric_collector": ("list_metric_collectors",),
+        "retry_metric_collector": ("get_metric_collector_status",),
+        "clone_metric_collector": ("get_metric_collector",),
+        "delete_metric_collector": ("get_metric_collector",),
     }
 )
 
@@ -723,6 +964,16 @@ class ToolDefinition:
     backend_derived_fields: tuple[str, ...] = ()  # 由服务端派生、模型无需传入的字段。
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
     output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
+
+    def standalone_query_args(self, query):
+        """按 Schema 保留 query 数组，标量继续使用 QueryDict 的单值语义。"""
+        args = query.dict()
+        for name, schema in self.input_schema.get("properties", {}).items():
+            field_type = schema.get("type")
+            is_array = field_type == "array" or isinstance(field_type, list) and "array" in field_type
+            if is_array and name in args:
+                args[name] = query.getlist(name)
+        return args
 
     def normalize_standalone_args(self, tool_args):
         """适配 standalone 历史标量字符串，Schema 和资源校验仍由执行器负责。
@@ -1061,6 +1312,14 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
             for target_type, tool_names in ANALYZE_FIELD_PREREQUISITES.items()
             for tool_name in tool_names
         ]
+    if tool.name == "execute_sql_query":
+        return [
+            {
+                "tool": "list_result_tables",
+                "kind": "conditional",
+                "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
+            }
+        ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}
         for tool_name in tool.prerequisites
@@ -1093,7 +1352,12 @@ def _build_guidelines(tool: ToolDefinition) -> list[str]:
             "target_type=index_set 时前置工具为 list_index_sets、get_index_set_fields；"
             "target_type=scene 时前置工具为 list_log_scenes、list_scene_dimension_values、get_scene_log_fields。"
         )
-    if tool.prerequisites:
+    if tool.name == "execute_sql_query":
+        guidelines.append(
+            "使用已确认的本业务 BkBase 结果表 ID。list_result_tables(scenario_id=bkdata) "
+            "仅列出带 ES 存储的表，可能包含关联空间的表；执行 SQL 时会重新检查表归属。"
+        )
+    elif tool.prerequisites:
         guidelines.append("标识和字段必须来自前置工具返回，不能自行猜测。")
     if tool.backend_derived_fields:
         guidelines.append("后台兼容字段由统一 MCP Server 派生，Agent 不需要填写。")

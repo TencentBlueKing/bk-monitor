@@ -216,8 +216,6 @@ RUM_SEARCH_PAGE_GROUPS: dict[str, list[dict]] = {
                 "resource.user_agent.os.name",
                 "virtual.browser",
                 "virtual.viewport",
-                "attributes.browser.viewport.width",
-                "attributes.browser.viewport.height",
             ],
         },
         {
@@ -316,6 +314,13 @@ for _mode, _spec in (("view", ViewSpec), ("session", SessionSpec)):
                 for field in _spec.fields()
                 if field.field_name.startswith("attributes.view.")
                 or field.field_name in {"enter_url_template", "exit_url_template"}
+            ],
+        },
+        {
+            "name": "TIMING",
+            "alias": _("页面时序"),
+            "field_names": [
+                field.field_name for field in _spec.fields() if field.field_name.startswith("attributes.timing.")
             ],
         },
         {

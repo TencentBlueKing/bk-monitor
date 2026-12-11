@@ -23,6 +23,8 @@ from rum_web.handlers.query.base import equal_filter
 from rum_web.handlers.query.fallback import BaseFallbackRumQuery
 from rum_web.handlers.query.session import SessionQuery
 from rum_web.handlers.query.view import ViewQuery
+from semconv.rum.attributes import timing_attributes
+from semconv.rum.field import FieldSpec
 
 
 def target(level=None):
@@ -57,6 +59,7 @@ COMMON = {
 COMPUTED = {
     "trace_count",
     "error_count",
+    "js_error_count",
     "action_count",
     "frustration_count",
     "request_count",
@@ -73,10 +76,14 @@ VIEW_RAW = {
     "attributes.view.name",
     "attributes.view.loading_type",
     "attributes.view.url",
-    "attributes.view.previous",
     "attributes.view.url_template",
     "attributes.view.previous_url_template",
     "attributes.view.loading_time",
+}
+VIEW_TIMING = {
+    f"attributes.{spec.field_name}"
+    for spec in vars(timing_attributes).values()
+    if isinstance(spec, FieldSpec) and spec.field_name.startswith("timing.")
 }
 VIEW_DERIVED = {f"web_vitals.{metric}" for metric in ("cls", "lcp", "fcp", "inp", "ttfb")}
 SESSION_DERIVED = {"view_count", "enter_url_template", "exit_url_template"}
@@ -86,8 +93,8 @@ VIRTUAL_DIMENSIONS = {"virtual.browser", "virtual.network", "virtual.viewport"}
 @pytest.mark.parametrize(
     "mode, expected_raw, expected_derived",
     [
-        ("session", COMMON | {"attributes.session.has_replay"}, COMPUTED | SESSION_DERIVED),
-        ("view", COMMON | VIEW_RAW, COMPUTED | VIEW_DERIVED),
+        ("session", COMMON, COMPUTED | SESSION_DERIVED),
+        ("view", COMMON | VIEW_RAW | VIEW_TIMING, COMPUTED | VIEW_DERIVED),
     ],
 )
 def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, expected_derived):
@@ -98,7 +105,8 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
     virtual_dimensions = VIRTUAL_DIMENSIONS
     assert fields.keys() == expected_raw | expected_derived | virtual_dimensions
     for name in expected_raw:
-        assert fields[name]["is_agg"] and fields[name]["is_searchable"] and fields[name]["is_real"]
+        assert fields[name]["is_agg"] == (name not in {"attributes.session.id", "attributes.view.id"})
+        assert fields[name]["is_searchable"] and fields[name]["is_real"]
         assert fields[name]["supported_operations"]
     for name in expected_derived:
         assert not fields[name]["is_agg"] and not fields[name]["is_searchable"] and not fields[name]["is_real"]
@@ -112,7 +120,7 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
         }
     grouped = [name for group in config["groups"] for name in group["field_names"]]
     assert len(grouped) == len(set(grouped))
-    assert set(grouped) == fields.keys()
+    assert set(grouped) == fields.keys() - {"attributes.browser.viewport.width", "attributes.browser.viewport.height"}
     assert set(config["display_fields"]) <= fields.keys()
     assert config["display_fields"][0] == (
         "attributes.view.url_template" if mode == "view" else "attributes.session.id"
@@ -126,9 +134,11 @@ def test_field_catalog_matches_retained_table_without_uq(mode, expected_raw, exp
             "resource.user_agent.os.name",
         ],
         "view": [
-            "attributes.view.id",
+            "attributes.session.id",
             "attributes.view.url_template",
             "attributes.view.loading_type",
+            "resource.deployment.environment.name",
+            "resource.user_agent.name",
             "attributes.user.id",
         ],
     }
@@ -224,23 +234,18 @@ def test_option_values_use_list_scope(query_class, mode, precomputed):
 
 
 def test_original_field_statistics_and_option_protocol():
-    handler = RumLevelHandlerFactory.create("session", [target()])
+    handler = RumLevelHandlerFactory.create("span", [target()])
+    field_name = "attributes.timing.incomplete"
     with patch.object(
         handler.query, "query_field_aggregated_value", side_effect=lambda *args: 4 if args[3] == "count" else 2
     ):
-        with patch.object(
-            handler.query, "query_field_topk", return_value=[{"attributes.session.has_replay": "false", "_result_": 3}]
-        ):
-            result = handler.field_topk(1, 2, "attributes.session.has_replay")
+        with patch.object(handler.query, "query_field_topk", return_value=[{field_name: "true", "_result_": 3}]):
+            result = handler.field_topk(1, 2, field_name)
     assert result["distinct_count"] == 2
-    assert result["list"][0]["value"] is False
+    assert result["list"][0]["value"] is True
     assert float(result["list"][0]["proportions"]) == 75
-    with patch.object(
-        handler.query, "query_option_values", return_value={"attributes.session.has_replay": ["false", "true"]}
-    ):
-        assert handler.get_fields_option_values(1, 2, ["attributes.session.has_replay"]) == {
-            "attributes.session.has_replay": [False, True]
-        }
+    with patch.object(handler.query, "query_option_values", return_value={field_name: ["true"]}):
+        assert handler.get_fields_option_values(1, 2, [field_name]) == {field_name: [True]}
 
 
 def test_supplement_batches_by_page_ids_not_rows():
@@ -301,9 +306,10 @@ def test_supplement_batches_by_page_ids_not_rows():
 
     with patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute):
         summaries = query.query_summaries(ids)
-    assert len(captured_metrics) == 5 and len(captured_records) == 2
+    assert len(captured_metrics) == 6 and len(captured_records) == 2
     assert summaries["s1"]["view_count"] == 2
     assert summaries["s1"]["error_count"] == 2
+    assert summaries["s1"]["js_error_count"] == 1
     assert summaries["s1"]["request_count"] == 3
     assert summaries["s1"]["request_error_count"] == 1
     assert summaries["s1"]["frustration_count"] == 1
@@ -379,6 +385,7 @@ def test_session_views_deduplicate_updates_and_order_across_sources(mocker):
     assert summaries == {
         "s1": {"view_count": 2, "enter_url_template": "/enter", "exit_url_template": "/exit"},
         "s2": {"view_count": 1, "enter_url_template": None, "exit_url_template": "/only"},
+        "s3": {"view_count": 0},
     }
 
 
@@ -427,8 +434,17 @@ def test_vitals_use_latest_snapshot_per_metric_and_preserve_zero():
                     "end_time": 500,
                 },
             ]
-        assert config["order_by"] == ["attributes.view.version desc", "end_time desc"]
-        return [{"attributes.view.id": "v1", "attributes.view.phase": "update", "end_time": 400}]
+        assert config["order_by"] == ["end_time desc"]
+        snapshots = [
+            {"attributes.view.id": "v1", "attributes.view.phase": "start", "end_time": 400},
+            {"attributes.view.id": "v1", "attributes.view.phase": "update", "end_time": 400},
+            {"attributes.view.id": "v1", "attributes.view.phase": "end", "end_time": 300},
+            {"attributes.view.id": "v2", "end_time": 450},
+        ]
+        phases = config["filter_dict"].get("attributes.view.phase")
+        if phases is None:
+            return [snapshots[0], snapshots[-1]]
+        return [snapshot for snapshot in snapshots if snapshot.get("attributes.view.phase") in phases]
 
     with patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute):
         summaries = query.query_summaries(["v1", "v2"])
@@ -437,6 +453,8 @@ def test_vitals_use_latest_snapshot_per_metric_and_preserve_zero():
     assert summaries["v2"]["web_vitals.cls"] == 9
     assert summaries["v1"]["web_vitals.lcp"] == 1200
     assert "web_vitals.inp" not in summaries["v1"]
+    assert summaries["v1"]["snapshot"]["attributes.view.phase"] == "update"
+    assert summaries["v2"]["snapshot"] == {"attributes.view.id": "v2", "end_time": 450}
     row = query.fill_records([{"attributes.view.id": "v1"}], summaries)[0]
     assert row["web_vitals.cls"] == 0 and row["web_vitals.inp"] is None
     assert row["frustration_count"] == 0
@@ -509,13 +527,33 @@ def test_empty_page_avoids_supplement(mode):
             assert handler.list_records(1, 2) == []
 
 
-def test_resource_to_uq_list_and_supplement(mocker):
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+def test_resource_to_uq_list_and_supplement(mocker, reverse):
     from rum_web.query.resources import RumRecordsResource
     from rum_web.query.serializers import RumRecordsRequestSerializer
 
     app = mocker.Mock(bk_biz_id=2, app_name="test", span_result_table_id="bk_rum.test.span", retention_days=3)
     mocker.patch("rum_web.query.resources._get_application", return_value=app)
     captured = []
+    snapshots = [
+        {
+            "attributes": {
+                "view.id": "v1",
+                "view.phase": phase,
+                "view.name": "首页",
+                "view.loading_time": loading_time,
+                "view.loading_type": loading_type,
+            },
+            "end_time": 800,
+        }
+        for phase, loading_time, loading_type in (
+            ("start", 40, "route_change"),
+            ("update", 60, "route_change"),
+            ("end", 820, "initial_load"),
+        )
+    ]
+    if reverse:
+        snapshots.reverse()
 
     def execute(table_id, query_body):
         body = query_body
@@ -547,7 +585,14 @@ def test_resource_to_uq_list_and_supplement(mocker):
             ]
         assert config["distinct"] == "attributes.view.id"
         if "attributes.span_type" in where:
-            return [{"attributes": {"view.id": "v1", "view.phase": "end", "view.name": "首页"}, "end_time": 800}]
+            assert config["order_by"] == ["end_time desc"]
+            assert body["limit"] == 1
+            phases = config["filter_dict"].get("attributes.view.phase")
+            # 时间相同，模拟 UQ 按存储顺序折叠并返回第一条匹配快照。
+            matches = [
+                snapshot for snapshot in snapshots if phases is None or snapshot["attributes"]["view.phase"] in phases
+            ]
+            return matches[:1]
         assert body["offset"] == 10 and body["limit"] == 2
         return [
             {"attributes": {"view.id": "v1", "view.url_template": "/home", "span_type": "resource"}, "start_time": 700}
@@ -571,14 +616,16 @@ def test_resource_to_uq_list_and_supplement(mocker):
     response = RumRecordsResource().perform_request(data)
     row = response["list"][0]
     assert row["attributes.view.name"] == "首页"
+    assert row["attributes.view.loading_time"] == 820
+    assert row["attributes.view.loading_type"] == "initial_load"
     assert row["attributes.view.url_template"] == "/home"
     assert row["start_time"] == 100 and row["duration"] == 800
     assert row["action_count"] == 7 and row["trace_count"] == 2
     assert row["request_count"] == 3 and row["request_error_count"] == 2
     assert row["frustration_count"] == 2
     assert row["web_vitals.cls"] == 0.05 and row["web_vitals.lcp"] is None
-    assert row["is_active"] is False and row["close_time"] == 800
-    assert len(captured) == 8
+    assert row["is_active"] is False and row["close_time"] == 800 and row["close_reason"] == "normal"
+    assert len(captured) == 12
 
 
 def test_shared_targets_keep_application_isolation():
@@ -648,13 +695,60 @@ def test_semantic_catalog_survives_metadata_failure(mode):
     assert fields["attributes.user.id"]["field_alias"]
 
 
-def test_statistical_supplement_uses_existing_failed_window_behavior():
-    query = SessionQuery([target()])
-    q = query._get_q("end_time")
-    with patch(
-        "bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=RuntimeError("UQ unavailable")
-    ):
-        assert query._query_metric_records(q, "_index", "count", 2) == []
+@pytest.mark.parametrize("query_class", [ViewQuery, SessionQuery])
+@pytest.mark.parametrize("failure", [None, "task", "backend"], ids=["empty-buckets", "task-error", "uq-error"])
+def test_list_counts_distinguish_empty_buckets_from_failed_queries(mocker, query_class, failure):
+    query = query_class([target()])
+    group_field = query.group_field
+
+    def execute(table_id, query_body):
+        config = query_body["query_configs"][0]
+        if not config["metrics"]:
+            return [{group_field: "id1"}] if config["distinct"] and query_body["limit"] == 10 else []
+        if "status.code" in config["group_by"]:
+            if failure == "backend":
+                raise RuntimeError("UQ count unavailable")
+            return []
+        metric_values = {"start_time": 100, "end_time": 900, "links.trace_id": 2, "_index": 3}
+        return [{group_field: "id1", "_result_": metric_values[config["metrics"][0]["field"]]}]
+
+    mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute)
+    if failure == "task":
+        mocker.patch.object(query, "_query_counts", side_effect=RuntimeError("count task failed"))
+
+    (row,) = query.query_list(10, 20, 0, 10)
+    expected = 0 if failure is None else None
+    for field in ("error_count", "action_count", "long_task_count", "request_count", "request_error_count"):
+        assert row[field] == expected
+    assert row["trace_count"] == 2
+    assert row["frustration_count"] == 3
+    assert row["js_error_count"] == 3
+    assert row["duration"] == 800
+    if query_class is SessionQuery:
+        assert row["view_count"] == 0
+
+
+def test_view_list_keeps_other_summary_results_when_snapshot_query_fails(mocker):
+    query = ViewQuery([target()])
+    mocker.patch.object(query.span_query, "query_group_list", return_value=[{query.group_field: "v1"}])
+    snapshot = mocker.patch.object(query, "_query_snapshot", side_effect=RuntimeError("UQ snapshot unavailable"))
+    mocker.patch.object(query, "_query_vitals", return_value={"v1": {"web_vitals.lcp": 42}})
+
+    def query_metric_records(q, field, method, limit, group_by=None):
+        values = {"start_time": 1000, "end_time": 4000, "links.trace_id": 2}
+        return [{query.group_field: "v1", "_result_": values[field]}] if field in values else []
+
+    mocker.patch.object(query, "_query_metric_records", side_effect=query_metric_records)
+
+    (row,) = query.query_list(10, 20, 0, 10)
+
+    snapshot.assert_called_once()
+    assert row[query.group_field] == "v1"
+    assert row["duration"] == 3000
+    assert row["trace_count"] == 2
+    assert row["web_vitals.lcp"] == 42
+    assert row["is_active"] is None
+    assert row["close_time"] is None
 
 
 def test_summaries_skip_invalid_and_unrequested_ids():
@@ -815,7 +909,7 @@ def test_summary_builders_preserve_sources_windows_and_metric_values(mocker, que
         mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", side_effect=execute)
         summaries = query.query_summaries(["id1", "id2"])
 
-    assert len(requests) == 7
+    assert len(requests) == (11 if query_class is ViewQuery else 8)
     assert summaries["id1"]["trace_count"] == 3
     assert summaries["id1"]["start_time"] == 3.46
     assert summaries["id1"]["action_count"] == 3
@@ -848,8 +942,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "start",
-            "view.version": 1,
-            "view.started_at": 1,
         },
     }
     latest = {
@@ -861,8 +953,6 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
             "span_type": mode,
             f"{mode}.id": "business-id",
             f"{mode}.phase": "end",
-            "view.version": 2,
-            "view.started_at": 1,
             "user.id": "alice",
         },
     }
@@ -875,10 +965,38 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
     data_source = target(mode if precomputed else None)
     business_handler = RumLevelHandlerFactory.create(mode, [data_source])
     span_handler = SpanLevelHandler([data_source])
+    precomputed_session = {
+        "attributes": {"session.id": "business-id"},
+        "duration": 4000,
+        "is_active": False,
+        "view_count": 2,
+        "action_count": 3,
+        "request_count": 4,
+        "request_error_count": 1,
+        "js_error_count": 2,
+        "enter_url_template": "/enter",
+        "exit_url_template": "/exit",
+    }
+    precomputed_view = {
+        "attributes": {"view.id": "business-id", "session.id": "sess-1"},
+        "duration": 4000,
+        "is_active": False,
+        "trace_count": 2,
+        "error_count": 1,
+        "js_error_count": 1,
+        "action_count": 3,
+        "request_count": 4,
+        "request_error_count": 1,
+        "web_vitals.lcp": 1500,
+    }
 
     def execute(queries, start, end, offset, limit):
         config = queries[0].query
         where = q_to_dict(config.where)
+        if precomputed and config.table_name == f"bk_rum.test.{mode}":
+            assert (start, end, offset, limit) == (None, None, 0, 1)
+            assert where == {f"attributes.{mode}.id__eq": ["business-id"]}
+            return [precomputed_session if mode == "session" else precomputed_view]
         assert config.table_name == "bk_rum.test.span"
         assert f"attributes.{mode}.phase" not in json.dumps(where)
         assert (start, end, offset) == (None, None, 0)
@@ -890,13 +1008,68 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         assert where["attributes.span_type__eq"] == [mode]
         return [canonical]
 
-    with patch.object(BaseQuery, "_query_list", side_effect=execute):
+    with (
+        patch.object(BaseQuery, "_query_list", side_effect=execute),
+        patch.object(BaseQuery, "_query_statistic_group", return_value=[]),
+    ):
         business_detail = business_handler.record_detail("business-id")
         span_detail = span_handler.record_detail(span_id)
-    assert business_detail == span_detail
-    assert business_detail["origin_data"] == canonical
+    assert business_detail["span_id"] == span_detail["span_id"]
+    assert business_detail["overview"] == span_detail["overview"]
+    assert business_detail["sections"] == span_detail["sections"]
+    assert span_detail["origin_data"] == canonical
+
+    expected_spec_fields = {
+        field.get_full_field_name() for field in business_handler.SPEC.fields() if "virtual" not in field.extra_config
+    }
+    origin = business_detail["origin_data"]
+    assert set(origin["attributes"]) == {
+        name.removeprefix("attributes.") for name in expected_spec_fields if name.startswith("attributes.")
+    }
+    assert set(origin["resource"]) == {
+        name.removeprefix("resource.") for name in expected_spec_fields if name.startswith("resource.")
+    }
+    assert {key for key in origin if key not in ("attributes", "resource")} == {
+        name for name in expected_spec_fields if not name.startswith(("attributes.", "resource."))
+    }
+    assert origin["app_name"] == "test"
+    assert origin["attributes"][f"{mode}.id"] == "business-id"
+    assert origin["start_time"] == 1000
+    assert origin["duration"] == 4000
+    assert origin["is_active"] is False
+    assert origin["close_reason"] == "normal"
+    assert origin["close_time"] == 5000
     if mode == "session":
-        assert business_detail["sections"] == []
+        assert origin["attributes"]["user.id"] == "alice"
+        assert origin["enter_url_template"] == "/enter"
+        assert origin["exit_url_template"] == "/exit"
+        expected_counts = (
+            {
+                "view_count": 2,
+                "action_count": 3,
+                "request_count": 4,
+                "request_error_count": 1,
+                "js_error_count": 2,
+            }
+            if precomputed
+            else {
+                "view_count": 0,
+                "action_count": 0,
+                "request_count": 0,
+                "request_error_count": 0,
+                "js_error_count": 0,
+            }
+        )
+        assert business_detail["sections"] == [
+            {
+                "key": "key_info",
+                "type": "summary_cards",
+                "data": {
+                    "duration": {"duration": 4000, "is_active": False},
+                    "counts": expected_counts,
+                },
+            }
+        ]
         items = {item["field_name"]: item["value"] for item in business_detail["overview"]["items"]}
         assert list(items) == [
             "display.span_type",
@@ -912,3 +1085,166 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
         assert items["enter_url_template"] == "/enter"
         assert items["exit_url_template"] == "/exit"
         assert (items["start_time"], items["end_time"], items["attributes.user.id"]) == (1000, 5000, "alice")
+    elif precomputed:
+        assert origin["trace_count"] == 2
+        assert origin["web_vitals.lcp"] == 1500
+
+
+@pytest.mark.parametrize("mode", ["session", "view"])
+def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
+    mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=1788451625)
+    fallback_span: dict = {
+        "span_id": "err-1",
+        "span_name": "TypeError",
+        "app_name": "test",
+        "start_time": 1788451564000000,
+        "end_time": 1788451564200000,
+        "attributes": {
+            "span_type": "error",
+            "error.message": "boom",
+            "session.id": "sess-fallback",
+            "view.id": "view-fallback",
+            "view.url_template": "/demo",
+            "timing.start_time": 0,
+            "timing.fetch_start": 10,
+            "timing.dom_complete": 120,
+        },
+        "resource": {"service.name": "web-app", "user_agent.name": "Chrome"},
+    }
+    related_spans: list[dict] = (
+        [
+            {
+                "span_id": "v1",
+                "start_time": 1788451565000000,
+                "end_time": 1788451566000000,
+                "attributes": {
+                    "span_type": "view",
+                    "session.id": "sess-fallback",
+                    "view.id": "v-enter",
+                    "view.url_template": "/enter",
+                    "user.id": "tester",
+                },
+            },
+            {
+                "span_id": "v2",
+                "start_time": 1788451567000000,
+                "end_time": 1788451568000000,
+                "attributes": {
+                    "span_type": "view",
+                    "session.id": "sess-fallback",
+                    "view.id": "v-exit",
+                    "view.url_template": "/exit",
+                },
+            },
+        ]
+        if mode == "session"
+        else [
+            {
+                "span_id": "vital-1",
+                "start_time": 1788451565300000,
+                "end_time": 1788451565500000,
+                "attributes": {
+                    "span_type": "vital",
+                    "view.id": "view-fallback",
+                    "vital.metric": "LCP",
+                    "vital.value": 1200,
+                },
+            }
+        ]
+    )
+    record_id: str = "sess-fallback" if mode == "session" else "view-fallback"
+    handler = RumLevelHandlerFactory.create(mode, [target()])
+    detail_queries: list[tuple[dict, list[str]]] = []
+
+    def execute_list(queries, start, end, offset, limit):
+        config = queries[0].query
+        where = q_to_dict(config.where)
+        if limit == 1:
+            detail_queries.append((where, list(config.order_by)))
+            if "attributes.span_type__eq" in where:
+                return []
+            return [fallback_span]
+        assert where[f"attributes.{mode}.id__eq"] == [record_id]
+        return related_spans
+
+    def execute_stat(queries, start, end, field, method, group_by, interval):
+        if field == "start_time" and method == "min":
+            return [{f"attributes.{mode}.id": record_id, "_result_": 1788451564000000}]
+        if field == "end_time" and method == "max":
+            return [{f"attributes.{mode}.id": record_id, "_result_": 1788451570000000}]
+        if field == "links.trace_id" and method == "count":
+            return [{f"attributes.{mode}.id": record_id, "_result_": 3}]
+        return []
+
+    with (
+        patch.object(BaseQuery, "_query_list", side_effect=execute_list),
+        patch.object(BaseQuery, "_query_statistic_group", side_effect=execute_stat),
+    ):
+        detail = handler.record_detail(record_id)
+
+    assert [where for where, _ in detail_queries] == [
+        {f"attributes.{mode}.id__eq": [record_id], "attributes.span_type__eq": [mode]},
+        {f"attributes.{mode}.id__eq": [record_id]},
+    ]
+    assert detail_queries[1][1] == ["start_time"]
+    assert detail["overview"]["title"] == mode
+
+    # origin_data 按当前层级 SPEC 输出，虚拟字段除外。
+    origin = detail["origin_data"]
+    expected_spec_fields = {
+        field.get_full_field_name() for field in handler.SPEC.fields() if "virtual" not in field.extra_config
+    }
+    assert set(origin["attributes"]) == {
+        name.removeprefix("attributes.") for name in expected_spec_fields if name.startswith("attributes.")
+    }
+    assert set(origin["resource"]) == {
+        name.removeprefix("resource.") for name in expected_spec_fields if name.startswith("resource.")
+    }
+    assert {key for key in origin if key not in ("attributes", "resource")} == {
+        name for name in expected_spec_fields if not name.startswith(("attributes.", "resource."))
+    }
+    assert "error.message" not in origin["attributes"]
+    assert "span_type" not in origin["attributes"]
+    assert "span_id" not in origin
+    assert origin["resource"]["service.name"] == "web-app"
+    assert origin["trace_count"] == 3
+
+    items = {item["field_name"]: item["value"] for item in detail["overview"]["items"]}
+    if mode == "session":
+        assert items["display.span_type"] == "Session"
+        assert items["enter_url_template"] == "/enter"
+        assert items["exit_url_template"] == "/exit"
+        assert items["attributes.user.id"] == "tester"
+        assert items["start_time"] is None
+        assert items["end_time"] is None
+        assert origin["start_time"] == 1788451564000000
+        assert origin["duration"] == 6000000
+        assert origin["is_active"] is True
+        assert origin["view_count"] == 2
+        assert origin["attributes"]["user.id"] == "tester"
+        assert origin["attributes"]["session.id"] == "sess-fallback"
+        key_info = next(section["data"] for section in detail["sections"] if section["key"] == "key_info")
+        assert key_info["duration"] == {"duration": 6000000, "is_active": True}
+        assert key_info["counts"]["view_count"] == 2
+    else:
+        assert items["display.span_type"] == "View"
+        assert origin["attributes"]["view.id"] == "view-fallback"
+        assert origin["attributes"]["view.url_template"] == "/demo"
+        assert origin["attributes"]["timing.start_time"] is None
+        assert origin["attributes"]["timing.dom_complete"] is None
+        assert origin["web_vitals.lcp"] == 1200
+        assert origin["duration"] == 1500000
+        assert origin["is_active"] is True
+        web_vitals = next(section["data"] for section in detail["sections"] if section["key"] == "web_vitals")
+        assert web_vitals["lcp"]["attributes.vital.value"] == 1200
+        assert not any(section["key"] == "loading_timing" for section in detail["sections"])
+
+
+@pytest.mark.parametrize("mode", ["session", "view"])
+def test_business_detail_raises_when_no_span_exists(mode):
+    from rest_framework.exceptions import ValidationError
+
+    handler = RumLevelHandlerFactory.create(mode, [target()])
+    with patch.object(BaseQuery, "_query_list", return_value=[]):
+        with pytest.raises(ValidationError):
+            handler.record_detail("missing-id")

@@ -32,8 +32,10 @@ the project delivered to anyone in the future.
 # 反向回调仍走 views/resources.py 与 views/resources_v4.py，不经过本门面。
 # ---------------------------------------------------------------------------
 
+import sys
 import warnings
 from collections.abc import Mapping
+from os.path import basename
 
 from django.conf import settings
 from iam import Resource
@@ -69,7 +71,14 @@ from iam_engine.provider.capabilities import (
 )
 from iam_engine.provider.router import ModeRouter
 from apps.iam.mode import get_mode_provider
-from apps.utils.local import get_request, get_request_username, get_local_username, get_request_tenant_id
+from apps.utils.local import (
+    get_local_param,
+    get_local_username,
+    get_request,
+    get_request_tenant_id,
+    get_request_username,
+    single_tenant_backend_username,
+)
 from apps.utils.log import logger
 
 # 探测「不限实例」授权用的哨兵实例 ID。真实资源 ID 都是自增整数，
@@ -100,11 +109,18 @@ class Permission:
                     )
                     # 后台设置
                     self.username = get_local_username()
-                    if self.username is None:
-                        raise ValueError("must provide `username` or `request` param to init")
             except Exception:  # pylint: disable=broad-except
                 self.bk_tenant_id = settings.BK_APP_TENANT_ID
-                self.username = get_request_username()
+                self.username = None
+
+            is_worker = "celery" in sys.argv or (basename(sys.argv[0]) == "celery" and "worker" in sys.argv)
+            if is_worker:
+                self.username = username or get_local_param("request.username") or self.username
+            if self.username is None:
+                self.username = get_request_username(use_backend=is_worker)
+            elif is_worker and not self.username:
+                # 启动探测可能留下匿名 request；未配置时沿用它的空用户名。
+                self.username = single_tenant_backend_username(self.username)
 
         self.iam_client = self.get_iam_client(self.bk_tenant_id)
         # 是否跳过权限中心校验
@@ -420,6 +436,8 @@ class Permission:
         actions: list[ActionMeta],
         resources: list[list[Resource]],
         raise_exception: bool = False,
+        *,
+        fail_on_dependency_error: bool = False,
     ):
         """
         查询某批资源某批操作是否有权限
@@ -431,6 +449,8 @@ class Permission:
         request = self.make_engine_batch_request(actions, resources)
         decision = self.mode_router.batch_is_allowed(request)
         self._record_batch_decision(decision, request)
+        if fail_on_dependency_error and any(item.decision.degraded for item in decision.items):
+            raise IAMDependencyError("Incomplete batch authorization")
         result = decision.as_allowed_dict()
 
         # ===== 针对demo业务的权限豁免 开始 ===== #

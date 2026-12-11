@@ -104,6 +104,9 @@ class TestQuixReopenRunner(TestCase):
         self.transfer.operate_log_clustering.assert_not_called()
 
     def test_reopen_redeclares_tables_while_worker_is_not_ready(self):
+        runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
+        runtime.active_config["kafka_cluster_id"] = 21
+        runtime.save()
         self.assertIsNone(self.run_operation())
 
         self.bkfara.restart_clustering.assert_called_once_with(
@@ -118,6 +121,8 @@ class TestQuixReopenRunner(TestCase):
         self.assertEqual(actions, ["enable"])
         # 重新声明当前集群的 Pattern 表并按声明注册路由，由 metadata 完成 Databus 接入。
         params = self.transfer.set_log_clustering_config.call_args.args[0]
+        self.assertEqual(params["kafka_cluster_id"], 21)
+        self.transfer.get_data_id.assert_not_called()
         self.assertEqual(
             params["pattern_store"], {"table_id": "2_bklog.index_set_42_pattern", "cluster_id": STORAGE_CLUSTER_ID}
         )
@@ -164,6 +169,43 @@ class TestQuixReopenRunner(TestCase):
         self.assertEqual(first, retry)
         self.assertEqual(first.args[0]["Idempotency-Key"], f"{self.operation.operation_id}-restart")
         self.bkfara.get_task.assert_called_once()
+
+    @patch("apps.log_clustering.handlers.quix.operation.LogIndexSet.delete_tag_by_name")
+    @patch("apps.log_clustering.tasks.quix.run_quix_clustering_operation.delay")
+    def test_bound_task_survives_two_stop_start_cycles(self, delay, delete_tag):
+        self.assertIsNone(self.run_operation())
+        index_set = LogIndexSet.objects.get(index_set_id=INDEX_SET_ID)
+        handler = QuixClusteringHandler(index_set)
+        self.transfer.get_log_clustering_status.return_value = {"detached": True}
+        self.bkfara.stop_clustering.return_value = {"state": "STOPPED"}
+        for expected_version in (8, 10):
+            disable_id = handler.disable()
+            self.assertIsNone(QuixClusteringOperationRunner(disable_id).run())
+            runtime = LogClusteringRuntime.objects.get(index_set_id=INDEX_SET_ID)
+            self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.STOPPED.value)
+            self.assertEqual(runtime.bkfara_task_id, "task-uuid")
+            self.assertEqual(runtime.sink["name"], "existing-sink")
+            self.assertFalse(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).access_finished)
+
+            self.bkfara.get_task.return_value = {"control_version": expected_version - 1}
+            self.bkfara.restart_clustering.return_value = {"state": "RUNNING", "control_version": expected_version}
+            self.transfer.get_log_clustering_status.return_value = ADOPTED
+            with self.captureOnCommitCallbacks(execute=True):
+                started = handler.enable({})
+            self.assertEqual(
+                LogClusteringOperation.objects.get(operation_id=started["operation_id"]).operation_type,
+                ClusteringOperationTypeEnum.REOPEN.value,
+            )
+            delay.assert_called_with(started["operation_id"])
+            self.assertIsNone(QuixClusteringOperationRunner(started["operation_id"]).run())
+            runtime.refresh_from_db()
+            self.assertEqual(runtime.phase, ClusteringRuntimePhaseEnum.RUNNING.value)
+            self.assertEqual(runtime.control_version, expected_version)
+            self.assertEqual(runtime.bkfara_task_id, "task-uuid")
+            self.assertTrue(ClusteringConfig.objects.get(index_set_id=INDEX_SET_ID).access_finished)
+            self.transfer.get_log_clustering_status.return_value = {"detached": True}
+        self.bkfara.create_task.assert_not_called()
+        delete_tag.assert_called()
 
 
 @patch("apps.log_clustering.tasks.quix.run_quix_clustering_operation.delay")

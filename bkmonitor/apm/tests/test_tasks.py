@@ -1,7 +1,6 @@
 import datetime
 from types import SimpleNamespace
 
-import pytest
 from pytest_mock import MockerFixture
 
 from apm.task import tasks
@@ -101,11 +100,13 @@ def test_datasource_cron_dispatches_independent_module_switches(mocker: MockerFi
         assert client.get(f"apm.tasks.datasource.discover.{app_id}") is not None
 
     dispatch = mocker.patch("apm.task.tasks.datasource_discover_handler.delay", side_effect=check_dispatch_lock)
+    lock = mocker.spy(tasks.ApmCacheHandler, "distributed_lock")
     tasks.datasource_discover_cron()
     assert dispatch.call_args_list == [
         mocker.call(sources[1], 10, int(now.timestamp()) - 600, "metric"),
         mocker.call(sources[0], 10, int(now.timestamp()) - 600, "log"),
     ]
+    assert [call.kwargs["app_id"] for call in lock.call_args_list] == [20, 10]
     assert client.get("apm.tasks.datasource.discover.10") is None
     assert client.get("apm.tasks.datasource.discover.20") is None
 
@@ -132,23 +133,27 @@ def test_datasource_cron_skips_legacy_locked_app_and_continues(mocker: MockerFix
     ]
 
 
-def test_datasource_cron_releases_lock_when_dispatch_fails(mocker: MockerFixture) -> None:
+def test_datasource_cron_releases_lock_and_continues_when_dispatch_fails(mocker: MockerFixture) -> None:
     mocker.patch("apm.task.tasks.timezone.now", return_value=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC))
     mocker.patch("apm.task.tasks.ApmApplication.objects.filter").return_value.values.return_value = [
         {"id": 10, "bk_biz_id": 2, "app_name": "app", "is_enabled_log": False, "is_enabled_metric": True},
+        {"id": 20, "bk_biz_id": 2, "app_name": "next", "is_enabled_log": False, "is_enabled_metric": True},
     ]
-    mocker.patch("apm.task.tasks.MetricDataSource.objects.filter", return_value=[make_app(2, "app")])
+    sources = [make_app(2, "app"), make_app(2, "next")]
+    mocker.patch("apm.task.tasks.MetricDataSource.objects.filter", return_value=sources)
     mocker.patch("apm.task.tasks.LogDataSource.objects.filter", return_value=[])
     client = tasks.ApmCacheHandler().redis_client
 
     def fail_dispatch(source: SimpleNamespace, interval: int, start_time: int, data_type: str) -> None:
-        assert client.get("apm.tasks.datasource.discover.10") is not None
-        raise RuntimeError("dispatch failed")
+        if source.app_name == "app":
+            assert client.get("apm.tasks.datasource.discover.10") is not None
+            raise RuntimeError("dispatch failed")
 
-    mocker.patch("apm.task.tasks.datasource_discover_handler.delay", side_effect=fail_dispatch)
-    with pytest.raises(RuntimeError, match="dispatch failed"):
-        tasks.datasource_discover_cron()
+    dispatch = mocker.patch("apm.task.tasks.datasource_discover_handler.delay", side_effect=fail_dispatch)
+    tasks.datasource_discover_cron()
+    assert [call.args[0].app_name for call in dispatch.call_args_list] == ["app", "next"]
     assert client.get("apm.tasks.datasource.discover.10") is None
+    assert client.get("apm.tasks.datasource.discover.20") is None
 
 
 def test_profile_cron_filters_enabled_apps_and_runs_synchronously(mocker: MockerFixture) -> None:
@@ -225,3 +230,55 @@ def test_profile_handler_logs_query_failure(mocker) -> None:
     log = mocker.patch("apm.task.tasks.logger.error")
     tasks.profile_handler(2, "app")
     assert "query failed" in log.call_args.args[0]
+
+
+def _mock_tail_sampling_es_sync(mocker: MockerFixture, settings, *, should_sync=True, trace_exists=True):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    trace = SimpleNamespace(bk_biz_id=2, app_name="demo") if trace_exists else None
+    queryset = mocker.Mock()
+    queryset.first.return_value = trace
+    mocker.patch.object(tasks.TraceDataSource.objects, "filter", return_value=queryset)
+    flow = mocker.Mock()
+    flow_cls = mocker.patch.object(tasks, "TailSamplingFlow", return_value=flow)
+    flow_cls.should_sync_v4_es_storage.return_value = should_sync
+    report = mocker.patch.object(tasks.EventReportHelper, "report")
+    return trace, flow_cls, flow, report
+
+
+def test_sync_tail_sampling_es_storage_reports_switched_flow(mocker: MockerFixture, settings) -> None:
+    trace, flow_cls, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
+    flow.sync_v4_es_storage.return_value = ("es-old(10)", "es-new(20)")
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    flow_cls.assert_called_once_with(trace, {})
+    # 通知中带切换前后的集群，便于确认切换结果
+    assert report.call_args.args[0] == "应用：(2)demo 尾部采样 Flow 已切换存储集群：es-old(10) -> es-new(20)"
+
+
+def test_sync_tail_sampling_es_storage_unchanged_flow_does_not_report(mocker: MockerFixture, settings) -> None:
+    _, _, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
+    flow.sync_v4_es_storage.return_value = None
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    report.assert_not_called()
+
+
+def test_sync_tail_sampling_es_storage_logs_failure_without_raising(mocker: MockerFixture, settings) -> None:
+    _, _, flow, report = _mock_tail_sampling_es_sync(mocker, settings)
+    flow.sync_v4_es_storage.side_effect = ValueError("boom")
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    flow.logger.exception.assert_called_once()
+    assert "切换存储集群失败" in report.call_args.args[0]
+
+
+def test_sync_tail_sampling_es_storage_skips_disabled_tail_sampling(mocker: MockerFixture, settings) -> None:
+    _, flow_cls, _, report = _mock_tail_sampling_es_sync(mocker, settings, should_sync=False)
+
+    tasks.sync_tail_sampling_es_storage(2, "demo")
+
+    flow_cls.assert_not_called()
+    report.assert_not_called()

@@ -1,0 +1,59 @@
+.rum-ellipsis-mode {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+
+  .mode-label {
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 32px;
+    color: #49576b;
+  }
+
+  .mode-group {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    padding: 4px;
+    background: #f0f1f5;
+    border-radius: 4px;
+  }
+
+  .split-line {
+    width: 1px;
+    height: 10px;
+    background: #dde3f0;
+  }
+
+  .mode-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    font-family: ui-monospace;
+    font-size: 12px;
+    font-weight: 900;
+    color: #49576b;
+    cursor: pointer;
+    border-radius: 4px;
+
+    .mode-item-icon {
+      font-size: 16px;
+
+      // 颜色继承 .mode-item，hover / active 才能作用到图标字形；图标字体无 900 字重，避免合成加粗
+      font-weight: normal;
+    }
+
+    &:not(.active):hover {
+      color: #3a84ff;
+    }
+
+    &.active {
+      color: #3a84ff;
+      background: #fff;
+      box-shadow: 0 2px 4px 0 rgb(25 25 41 / 6%);
+    }
+  }
+}

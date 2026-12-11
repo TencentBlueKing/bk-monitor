@@ -452,7 +452,7 @@ class RecordRuleV4Operator:
             return result
 
         try:
-            self.prepare_output_resources()
+            new_data_label = self.prepare_output_resources()
         except Exception as err:  # pylint: disable=broad-except
             self.record_prepare_failure(
                 condition_type=CONDITION_RECONCILED,
@@ -474,7 +474,7 @@ class RecordRuleV4Operator:
             return result
 
         previous_resolved_id = current_spec.latest_resolved_id
-        resolved = self._refresh_resolved_unlocked(force=False)
+        resolved = self.resolver.resolve_current(new_data_label=new_data_label)
         result.resolved = resolved
         if resolved is None:
             result.succeeded = False
@@ -515,8 +515,8 @@ class RecordRuleV4Operator:
             result.succeeded = result.apply_succeeded
         return result
 
-    def prepare_output_resources(self) -> None:
-        """准备本地输出 RT、VMRT 映射和指标字段，并刷新必要的 Redis 路由。"""
+    def prepare_output_resources(self) -> bool:
+        """准备输出资源并刷新路由，返回本次是否为该输出表发布了新的非空 data_label。"""
 
         from metadata import models as metadata_models
 
@@ -532,8 +532,10 @@ class RecordRuleV4Operator:
         data_label_changed = previous_data_label != self.rule.data_label
         if output_created or data_label_changed:
             RecordRuleV4OutputResources.push_output_route(self.rule, previous_data_label=previous_data_label)
-        elif metric_fields_created:
+            return bool(self.rule.data_label)
+        if metric_fields_created:
             RecordRuleV4OutputResources.push_table_id_detail(self.rule)
+        return False
 
     def record_prepare_failure(self, *, condition_type: str, reason: str, err: Exception) -> None:
         """执行准备阶段失败时只写 condition，不回滚已经提交的声明。"""

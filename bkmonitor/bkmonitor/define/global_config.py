@@ -17,6 +17,10 @@ from rest_framework import serializers as slz
 
 ADVANCED_OPTIONS = OrderedDict(
     [
+        (
+            "ADMIN_UNIFY_QUERY_TARGETS",
+            slz.DictField(label="Admin 原生统一查询实例", default=settings.ADMIN_UNIFY_QUERY_TARGETS),
+        ),
         ("UNIFY_QUERY_ROUTING_RULES", slz.ListField(label="统一查询路由规则", default=[])),
         (
             "ENABLE_BMW_ROUTE_REFRESH",
@@ -206,6 +210,24 @@ ADVANCED_OPTIONS = OrderedDict(
             slz.IntegerField(label="MCP最大JSON响应体大小（字节）", default=5 * 1024 * 1024, min_value=1),
         ),
         (
+            "MCP_RATE_LIMIT_CONFIG",
+            slz.DictField(
+                label="MCP入口限频配置（默认关闭，按用户+工具维度动态控制）",
+                default={
+                    "enabled": False,
+                    "dry_run": False,
+                    "window_seconds": 60,
+                    "default_tool_limit": 0,
+                    "user_limit": 0,
+                    "tool_limits": {},
+                    "user_overrides": {},
+                    "blocked_users": [],
+                    "whitelist_users": [],
+                    "exempt_tools": [],
+                },
+            ),
+        ),
+        (
             "APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS",
             slz.IntegerField(label="APM Profiling MCP 查询跨度限制(秒)", default=30 * 60),
         ),
@@ -254,6 +276,23 @@ ADVANCED_OPTIONS = OrderedDict(
             slz.BooleanField(label="APM应用操作BkdataFlow的尾部采样 Flow 时是否需要创建临时中转节点", default=False),
         ),
         ("APM_APP_BKDATA_TAIL_SAMPLING_PROJECT_ID", slz.IntegerField(label="APM尾部采样项目id", default=0)),
+        # 用 getattr 取默认值：精简 settings（如离线单测）下导入本模块时不因缺少配置而失败。
+        # 尾部采样是否走 V4 的开关 ENABLE_APM_TRACE_TAIL_SAMPLING_V4 是环境变量，不在全局配置中。
+        (
+            "APM_TRACE_TAIL_SAMPLING_V4_RESOURCES",
+            slz.DictField(
+                label="APM Trace V4 尾部采样 BKBase 资源"
+                "（kafka_channel：前置 KafkaChannel，tenant/namespace/name；stream_cluster：Flink 计算集群）",
+                default=getattr(
+                    settings,
+                    "APM_TRACE_TAIL_SAMPLING_V4_RESOURCES",
+                    {
+                        "kafka_channel": "default/bkbase/bkmonitor-bkbase-inner",
+                        "stream_cluster": "StreamCluster/bkmonitor/stream-bkmonitor-cluster",
+                    },
+                ),
+            ),
+        ),
         ("APM_APP_BKDATA_VIRTUAL_METRIC_PROJECT_ID", slz.IntegerField(label="APM虚拟指标项目id", default=0)),
         ("APM_APP_BKDATA_VIRTUAL_METRIC_STORAGE_EXPIRE", slz.IntegerField(label="APM虚拟指标存储过期时间", default=30)),
         ("APM_APP_BKDATA_VIRTUAL_METRIC_STORAGE", slz.CharField(label="APM虚拟指标存储集群", default="")),
@@ -905,8 +944,6 @@ STANDARD_CONFIGS = OrderedDict(
         ("RUM_FUNC_INTRODUCTION_URL", slz.CharField(label=_("RUM产品白皮书"), default="", allow_blank=True)),
         # RUM新版灰度配置
         ("RUM_BIZ_LIST", slz.ListField(label=_("RUM 新版灰度配置"), default=[])),
-        # Profiling 主动采集灰度配置
-        ("ACTIVE_PROFILING_BIZ_LIST", slz.ListField(label=_("Profiling 主动采集灰度配置"), default=[])),
         # Profiling 主动采集下发的 bkmonitorbeat 插件版本
         ("ACTIVE_PROFILING_PLUGIN_VERSION", slz.CharField(label=_("Profiling 主动采集插件版本"), default="latest")),
         # LLM 观测灰度业务列表

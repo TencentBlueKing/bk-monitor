@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Component, Emit, Prop, Ref } from 'vue-property-decorator';
+import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { formatWithTimezone } from 'monitor-common/utils/timezone';
@@ -34,6 +34,7 @@ import EmptyStatus from '../../../../components/empty-status/empty-status';
 import TableSkeleton from '../../../../components/skeleton/table-skeleton';
 import { TABLE_DEFAULT_DISPLAY_FIELDS, TABLE_FIXED_DISPLAY_FIELDS, TemplateDetailTabEnum } from '../../constants';
 import TemplateDetail from '../../detail/template-detail';
+import { resolveTemplateSpaceNames } from '../../service/space-names';
 import DeleteConfirm, { type DeleteConfirmEvent } from './components/delete-confirm';
 
 import type {
@@ -98,6 +99,18 @@ export default class QueryTemplateTable extends tsc<QueryTemplateTableProps, Que
   @Prop({ type: Number }) total: number;
   /** 空数据类型 */
   @Prop({ type: String, default: 'empty' }) emptyType: 'empty' | 'search-empty';
+
+  ownerNames: Record<number, string> = {};
+
+  @Watch('tableData', { immediate: true })
+  async loadOwnerNames(rows: QueryTemplateListItem[]) {
+    this.ownerNames = {};
+    const names = await resolveTemplateSpaceNames(
+      rows.map(row => row.bk_biz_id),
+      this.$store.getters.bizIdMap
+    );
+    if (this.tableData === rows) this.ownerNames = names;
+  }
 
   /** 模板详情 - 侧弹抽屉显示状态 */
   sliderShow = false;
@@ -408,7 +421,7 @@ export default class QueryTemplateTable extends tsc<QueryTemplateTableProps, Que
     }
     if (row?.bk_biz_id !== this.$store.getters.bizId) {
       const bizId = row?.bk_biz_id;
-      const bizName = this.$store.getters.bizIdMap.get(bizId)?.name;
+      const bizName = this.ownerNames[bizId] || bizId;
       const url = `${location.origin}${location.pathname}?bizId=${bizId}${location.hash}`;
       return (
         <i18n
@@ -438,7 +451,7 @@ export default class QueryTemplateTable extends tsc<QueryTemplateTableProps, Que
     }
     if (row?.bk_biz_id !== this.$store.getters.bizId) {
       const bizId = row?.bk_biz_id;
-      const bizName = this.$store.getters.bizIdMap.get(bizId)?.name;
+      const bizName = this.ownerNames[bizId] || bizId;
       const url = `${location.origin}${location.pathname}?bizId=${bizId}${location.hash}`;
 
       return (

@@ -9,9 +9,10 @@
 - refresh_task_status: 含公共节点的多订阅场景下的状态聚合与业务隔离
 """
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connections, models
 
 from bk_monitor_base.domains.uptime_check.constants import CollectStatus
 from bk_monitor_base.domains.uptime_check.define import (
@@ -26,7 +27,17 @@ from bk_monitor_base.domains.uptime_check.models import (
     UptimeCheckTaskModel,
     UptimeCheckTaskSubscription,
 )
-from bk_monitor_base.domains.uptime_check.operation import count_tasks, list_nodes, list_tasks, refresh_task_status
+from bk_monitor_base.domains.uptime_check.operation import (
+    count_tasks,
+    delete_group,
+    delete_task,
+    list_nodes,
+    list_tasks,
+    manage_group_tasks,
+    refresh_task_status,
+)
+from bk_monitor_base.infras.constant import OLD_MONITOR_SAAS_DB_NAME
+from bk_monitor_base.infras.db_models.manger import OldModelManager
 
 pytestmark = pytest.mark.django_db(databases=["default"])
 
@@ -85,6 +96,71 @@ def task_with_relations(task_full: UptimeCheckTaskModel, node: UptimeCheckNodeMo
     task_full.nodes.add(node)
     group.tasks.add(task_full)
     return task_full
+
+
+@pytest.mark.django_db(databases=["default", OLD_MONITOR_SAAS_DB_NAME], transaction=True)
+@pytest.mark.parametrize("action", ["delete_task", "delete_group", "add", "remove"])
+def test_legacy_group_relation_rolls_back_when_save_fails(
+    monkeypatch: pytest.MonkeyPatch, biz_id: int, action: str
+) -> None:
+    """旧库更新分组关联后，保存任务或分组失败会回滚关联变更。"""
+    monkeypatch.setattr("bk_monitor_base.domains.uptime_check.operation.bk_biz_id_to_bk_tenant_id", lambda _: "default")
+    for model in (UptimeCheckTaskModel, UptimeCheckGroupModel):
+        manager = OldModelManager(default_db_name=OLD_MONITOR_SAAS_DB_NAME)
+        manager.model = model
+        monkeypatch.setattr(model, "objects", manager)
+        monkeypatch.setattr(model, "_old_db_name", OLD_MONITOR_SAAS_DB_NAME, raising=False)
+    task = UptimeCheckTaskModel.objects.create(bk_biz_id=biz_id, name="测试旧库任务")
+    group = UptimeCheckGroupModel.objects.create(bk_biz_id=biz_id, name="测试旧库分组")
+    originally_linked = action != "add"
+    if originally_linked:
+        group.tasks.add(task)
+
+    with pytest.raises(RuntimeError, match="测试保存失败"):
+        if action == "delete_task":
+            with (
+                patch("bk_monitor_base.domains.uptime_check.operation.TaskManager.delete"),
+                patch.object(UptimeCheckTaskModel, "save", side_effect=RuntimeError("测试保存失败")),
+            ):
+                delete_task("default", biz_id, task.pk, "tester")
+        else:
+            with patch.object(UptimeCheckGroupModel, "save", side_effect=RuntimeError("测试保存失败")):
+                if action == "delete_group":
+                    delete_group("default", biz_id, group.pk, "tester")
+                else:
+                    manage_group_tasks("default", biz_id, group.pk, task.pk, action, "tester")
+
+    assert group.tasks.filter(pk=task.pk).exists() is originally_linked
+
+
+@pytest.mark.django_db(databases=["default", OLD_MONITOR_SAAS_DB_NAME], transaction=True)
+def test_delete_task_reads_group_relations_from_write_database(settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """读库还没有分组关联时，删除任务仍会清理写库中的关联。"""
+
+    class UptimeCheckRouter:
+        def db_for_read(self, model: type[models.Model], **hints: object) -> str | None:
+            return "default" if model._meta.app_label == "uptime_check" else None
+
+        def db_for_write(self, model: type[models.Model], **hints: object) -> str | None:
+            return OLD_MONITOR_SAAS_DB_NAME if model._meta.app_label == "uptime_check" else None
+
+    settings.DATABASE_ROUTERS = [UptimeCheckRouter()]
+    monkeypatch.setattr("bk_monitor_base.domains.uptime_check.operation.bk_biz_id_to_bk_tenant_id", lambda _: "default")
+    reader_task = UptimeCheckTaskModel.objects.using("default").create(bk_biz_id=4321, name="测试读库任务")
+    writer_task = UptimeCheckTaskModel.objects.using(OLD_MONITOR_SAAS_DB_NAME).create(
+        pk=reader_task.pk, bk_biz_id=reader_task.bk_biz_id, name=reader_task.name
+    )
+    group = UptimeCheckGroupModel.objects.using(OLD_MONITOR_SAAS_DB_NAME).create(
+        bk_biz_id=reader_task.bk_biz_id, name="测试写库分组"
+    )
+    group.tasks.add(writer_task)
+
+    with patch("bk_monitor_base.domains.uptime_check.operation.TaskManager.delete"):
+        delete_task("default", reader_task.bk_biz_id, reader_task.pk, "tester")
+
+    writer_task.refresh_from_db(using=OLD_MONITOR_SAAS_DB_NAME)
+    assert writer_task.is_deleted
+    assert not group.tasks.using(OLD_MONITOR_SAAS_DB_NAME).filter(pk=writer_task.pk).exists()
 
 
 # =============================================================================
@@ -790,7 +866,87 @@ class TestRefreshTaskStatusMultiSubscription:
         """
         return [{"status": status}], 1
 
+    @pytest.mark.parametrize(
+        "status",
+        [
+            UptimeCheckTaskStatus.NEW_DRAFT,
+            UptimeCheckTaskStatus.STOPING,
+            UptimeCheckTaskStatus.STOPED,
+            UptimeCheckTaskStatus.STOP_FAILED,
+        ],
+    )
+    @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+    def test_refresh_leaves_draft_and_stop_states_unchanged(
+        self,
+        mock_batch_result: MagicMock,
+        task_with_subs: UptimeCheckTaskModel,
+        biz_id: int,
+        status: UptimeCheckTaskStatus,
+    ) -> None:
+        """草稿和停用状态不根据节点管理的订阅结果刷新。"""
+        task_with_subs.status = status.value
+        task_with_subs.save(update_fields=["status"])
+        mock_batch_result.return_value = self._mock_status(CollectStatus.SUCCESS)
+
+        result = refresh_task_status(bk_tenant_id="default", bk_biz_id=biz_id, task_ids=[task_with_subs.pk])
+
+        mock_batch_result.assert_not_called()
+        assert result == {}
+        task_with_subs.refresh_from_db()
+        assert task_with_subs.status == status.value
+
+    @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+    def test_refresh_preserves_stop_during_subscription_lookup(
+        self, mock_batch_result: MagicMock, task_with_subs: UptimeCheckTaskModel, biz_id: int
+    ) -> None:
+        """节点管理请求期间完成的停用不会被写回的启动状态覆盖。"""
+
+        def stop_while_fetching(**kwargs: object) -> tuple[list[dict[str, str]], int]:
+            UptimeCheckTaskModel.objects.filter(pk=task_with_subs.pk).update(status=UptimeCheckTaskStatus.STOPED.value)
+            return self._mock_status(CollectStatus.SUCCESS)
+
+        mock_batch_result.side_effect = stop_while_fetching
+
+        result = refresh_task_status(bk_tenant_id="default", bk_biz_id=biz_id, task_ids=[task_with_subs.pk])
+
+        assert mock_batch_result.call_count == 2
+        assert result == {}
+        task_with_subs.refresh_from_db()
+        assert task_with_subs.status == UptimeCheckTaskStatus.STOPED.value
+
     # --- 业务隔离与订阅查询 -------------------------------------------------
+
+    @pytest.mark.django_db(databases=["default", OLD_MONITOR_SAAS_DB_NAME], transaction=True)
+    @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
+    def test_refresh_uses_transaction_on_legacy_database(
+        self, mock_batch_result: MagicMock, monkeypatch: pytest.MonkeyPatch, biz_id: int
+    ) -> None:
+        """旧模型通过 SaaS 连接读写，状态刷新必须在该连接的事务中加锁。"""
+        for model in (UptimeCheckTaskModel, UptimeCheckTaskSubscription):
+            manager = OldModelManager(default_db_name=OLD_MONITOR_SAAS_DB_NAME)
+            manager.model = model
+            monkeypatch.setattr(model, "objects", manager)
+        task = UptimeCheckTaskModel.objects.create(
+            bk_biz_id=biz_id,
+            name="测试旧模型状态刷新",
+            protocol=UptimeCheckTaskProtocol.HTTP.value,
+            status=UptimeCheckTaskStatus.STARTING.value,
+        )
+        UptimeCheckTaskSubscription.objects.create(uptimecheck_id=task.pk, subscription_id=1001, bk_biz_id=biz_id)
+        mock_batch_result.return_value = self._mock_status(CollectStatus.SUCCESS)
+
+        connection = connections[OLD_MONITOR_SAAS_DB_NAME]
+        assert not connection.in_atomic_block
+        if connection.vendor == "sqlite":
+            # 让 Django 执行与 MySQL 相同的事务检查，SQLite 不支持 FOR UPDATE 语法。
+            monkeypatch.setattr(connection.features, "has_select_for_update", True)
+            monkeypatch.setattr(connection.ops, "for_update_sql", lambda **kwargs: "")
+
+        result = refresh_task_status(bk_tenant_id="default", bk_biz_id=biz_id, task_ids=[task.pk])
+
+        assert result == {task.pk: UptimeCheckTaskStatus.RUNNING.value}
+        task.refresh_from_db(using=OLD_MONITOR_SAAS_DB_NAME)
+        assert task.status == UptimeCheckTaskStatus.RUNNING.value
 
     @patch("bk_monitor_base.domains.uptime_check.operation.batch_get_subscription_task_result")
     def test_fetch_includes_public_node_subscription(

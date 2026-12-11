@@ -21,6 +21,7 @@ from django.core.management.base import BaseCommand
 
 from alarm_backends.management.commands.hash_ring import HashRing
 from alarm_backends.management.story import sc
+from api.unify_query.query_user import backend_query_batch
 from core.drf_resource import api
 
 logger = logging.getLogger("self_monitor")
@@ -73,7 +74,8 @@ class Command(BaseCommand):
         if options.get("d"):
             self.run_daemon(interval=options["interval"])
         else:
-            self.run_once(options.get("t"))
+            with backend_query_batch(warm=False):
+                self.run_once(options.get("t"))
 
         sys.exit(len(sc.problems))
 
@@ -167,6 +169,7 @@ class HealthzLoop(IntervalLoop):
         # 跑一天
         self.max_cycle = int(60 * 60 * 24 / interval)
 
+    @backend_query_batch()
     def on_start(self):
         self.cmd.run_once(t=True)
 

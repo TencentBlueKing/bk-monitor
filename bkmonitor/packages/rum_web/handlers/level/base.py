@@ -10,8 +10,10 @@ specific language governing permissions and limitations under the License.
 
 import bisect
 import copy
+import re
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
+from uuid import UUID
 
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
@@ -29,7 +31,12 @@ from constants.otel_query import EnabledStatisticsDimension, FieldTypeEnum, Oper
 from core.drf_resource import resource
 from rum_web.constants import RUM_SEARCH_PAGE_GROUPS, RumQueryMode
 from rum_web.handlers.builder.span import BUILDERS, build as build_span_detail
+from rum_web.handlers.builder.span.base import SpanBuilder
 from rum_web.handlers.query.base import BaseRumQuery, equal_filter
+from rum_web.handlers.query.fallback import BaseFallbackRumQuery
+from rum_web.handlers.query.session import SessionQuery
+from semconv.constants import FieldDisplayType, FieldUnit
+from semconv.rum.constants import RumSpanType
 from semconv.rum.trace import SpanSpec
 
 
@@ -42,6 +49,18 @@ class BaseRumLevelHandler:
 
     SPEC = SpanSpec
     MODE: str = RumQueryMode.SPAN.value
+
+    SPAN_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
+    # SDK 的随机值为 0 时，回退 ID 的十六进制尾串为空。
+    PREFIXED_ID_PATTERN = re.compile(r"(view|session)-[0-9]+-[0-9a-f]*")
+
+    _BUCKET_SIZES_BY_UNIT: dict[str | None, tuple[int, ...]] = {
+        FieldUnit.BYTES.value: tuple(
+            step * multiplier
+            for multiplier in (1, 1024, 1024**2, 1024**3, 1024**4, 1024**5, 1024**6)
+            for step in (1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 400, 512)
+        ),
+    }
 
     VIEW_CONFIG_IGNORE_KEYS = ["is_case_sensitive", "is_analyzed", "wildcard_case_insensitive", "tokenize_on_chars"]
     BASE_STATISTICS_PROPERTIES: set[str] = {
@@ -70,6 +89,31 @@ class BaseRumLevelHandler:
     def __init__(self, data_sources: list[TraceDatasourceTarget]):
         self.data_sources = data_sources
 
+    @classmethod
+    def enhance_query_string(cls, query_string: str) -> str:
+        """将裸 ID 转为当前层级的字段等值查询。"""
+        raw = query_string.strip()
+        if match := cls.PREFIXED_ID_PATTERN.fullmatch(raw):
+            candidates = (f"attributes.{match.group(1)}.id",)
+        elif len(raw) == 36:
+            try:
+                uuid = UUID(raw)
+            except ValueError:
+                return query_string
+            if uuid.version != 4 or str(uuid) != raw:
+                return query_string
+            candidates = ("attributes.view.id", "attributes.session.id")
+        elif cls.SPAN_ID_PATTERN.fullmatch(raw):
+            candidates = ("span_id",)
+        else:
+            return query_string
+
+        available_fields = {field.get_full_field_name() for field in cls.SPEC.fields()}
+        terms = [f'{field}:"{raw}"' for field in candidates if field in available_fields]
+        if len(terms) > 1:
+            return "(" + " OR ".join(terms) + ")"
+        return terms[0] if terms else query_string
+
     def list_records(
         self,
         start_time: int,
@@ -81,6 +125,7 @@ class BaseRumLevelHandler:
         sort: list[str] | None = None,
         extra_config: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        query_string = self.enhance_query_string(query_string)
         return self.query.query_list(start_time, end_time, offset, limit, filters, query_string, sort)
 
     def total(
@@ -90,21 +135,24 @@ class BaseRumLevelHandler:
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, int]:
+        query_string = self.enhance_query_string(query_string)
         return {"total": self.query.query_total(start_time, end_time, filters, query_string)}
 
     def time_series(
         self,
         start_time: int,
         end_time: int,
-        interval: int,
+        interval: int | str,
         group_by: list[str],
         filters: list[types.Filter] | None = None,
         query_string: str = "",
     ) -> dict[str, Any]:
+        query_string = self.enhance_query_string(query_string)
         config: dict[str, Any] = self.query.query_time_series_config(
             start_time, end_time, interval, group_by, filters, query_string
         )
-        return {**self._query_graph(config), "query_config": {"interval": interval}}
+        # 返回实际生效的间隔（auto 已按有效窗口换算）。
+        return {**self._query_graph(config), "query_config": {"interval": config["query_configs"][0]["interval"]}}
 
     @staticmethod
     def _query_graph(config: dict[str, Any]) -> dict[str, Any]:
@@ -208,6 +256,17 @@ class BaseRumLevelHandler:
 
         return {"field": field, "distinct_count": distinct_count, "list": topk_list}
 
+    @classmethod
+    def _uses_range_buckets(cls, field: dict[str, Any]) -> bool:
+        """耗时和字节大小的数值字段始终按区间展示。"""
+        if not EnabledStatisticsDimension.from_value(field["field_type"]).is_numeric():
+            return False
+        spec = cls.SPEC.from_field(field["field_name"])
+        return spec.field_unit == FieldUnit.BYTES.value or (
+            spec.field_display_type == FieldDisplayType.DURATION.value
+            and spec.field_unit in {FieldUnit.US.value, FieldUnit.MS.value}
+        )
+
     def field_statistics_info(
         self,
         start_time: int,
@@ -221,19 +280,24 @@ class BaseRumLevelHandler:
 
         - keyword 类型：返回 total_count、field_count、distinct_count、field_percent
         - 数值类型：额外补充 value_analysis: {max, min, avg, median}
+        - 区间字段：仅查询分桶所需的 min/max 和展示用的 avg，桶计数由 graph 查询
         - 支持通过 extra_config["exclude_property"] 排除部分统计属性
         """
         filters = filters or []
         extra_config = extra_config or {}
-        exclude_property: list[str] = extra_config.get("exclude_property") or []
+        exclude_property = set(extra_config.get("exclude_property") or [])
 
-        # 基础统计属性
         statistics_properties: set[str] = (
             self.BASE_STATISTICS_PROPERTIES | self.NUMERIC_STATISTICS_PROPERTIES
             if EnabledStatisticsDimension.from_value(field["field_type"]).is_numeric()
             else self.BASE_STATISTICS_PROPERTIES
         )
-        target_properties: set[str] = statistics_properties - set(exclude_property)
+        if self._uses_range_buckets(field):
+            exclude_property.update(
+                statistics_properties
+                - {StatisticsProperty.MIN.value, StatisticsProperty.MAX.value, StatisticsProperty.AVG.value}
+            )
+        target_properties = statistics_properties - exclude_property
 
         statistics_info: dict[str, Any] = {}
         if field["field_name"] in self.query.virtual_fields:
@@ -295,9 +359,10 @@ class BaseRumLevelHandler:
     @classmethod
     def _process_statistics_info(cls, statistics_info: dict[str, Any]) -> dict[str, Any]:
         processed: dict[str, Any] = {}
-        # 分类并处理结果
         for statistics_property, value in statistics_info.items():
-            value = format_percent(value, 3, 3, 3)
+            # graph 使用原始极值确定分桶边界，不能在 info 中提前舍入。
+            if statistics_property not in (StatisticsProperty.MIN.value, StatisticsProperty.MAX.value):
+                value = format_percent(value, 3, 3, 3)
             if statistics_property in cls.NUMERIC_STATISTICS_PROPERTIES:
                 processed.setdefault("value_analysis", {})[statistics_property] = value
                 continue
@@ -373,12 +438,13 @@ class BaseRumLevelHandler:
         if min_value is None or max_value is None or interval_num is None:
             return self._process_graph_info([])
 
-        # 字段枚举数量小于等于区间数量，或 INTEGER / LONG 类型的区间最大数量小于等于区间数，直接查询枚举值返回
-        use_discrete_values = distinct_count is not None and distinct_count <= interval_num
-        if field_type_enum.is_integer():
-            use_discrete_values |= (max_value - min_value + 1) <= interval_num
+        # 普通数值字段在去重数较少或整数取值范围较窄时可按值枚举。
+        use_discrete_values = distinct_count is not None and (
+            distinct_count <= interval_num
+            or (field_type_enum.is_integer() and (max_value - min_value + 1) <= interval_num)
+        )
 
-        if use_discrete_values:
+        if use_discrete_values and not self._uses_range_buckets(field):
             topk_buckets = self.query.query_field_topk(
                 start_time, end_time, field_name, distinct_count, filters, query_string
             )
@@ -389,7 +455,13 @@ class BaseRumLevelHandler:
             datapoints.sort(key=lambda b: b[1])
             return self._process_graph_info(datapoints)
 
-        intervals = self._calculate_intervals(min_value, max_value, interval_num, field["field_type"])
+        intervals = self._calculate_intervals(
+            min_value,
+            max_value,
+            interval_num,
+            field["field_type"],
+            bucket_sizes=self._BUCKET_SIZES_BY_UNIT.get(self.SPEC.from_field(field_name).field_unit),
+        )
         return self._process_graph_info(
             self._calculate_interval_buckets(start_time, end_time, field_name, filters, query_string, intervals)
         )
@@ -437,6 +509,8 @@ class BaseRumLevelHandler:
         max_value: int | float,
         interval_num: int,
         field_type: str = "",
+        *,
+        bucket_sizes: tuple[int, ...] | None = None,
     ) -> list[tuple[int | float, int | float]]:
         """计算区间列表，每个元素为 [左闭右开) 区间 (min, max)。
 
@@ -445,7 +519,7 @@ class BaseRumLevelHandler:
         """
         if EnabledStatisticsDimension.from_value(field_type).is_integer():
             left_x, _right_x, bucket_size, num_buckets = HistogramNiceNumberGenerator.align_histogram_bounds(
-                min_value, max_value, interval_num
+                min_value, max_value, interval_num, bucket_sizes=bucket_sizes
             )
             return [(left_x + i * bucket_size, left_x + (i + 1) * bucket_size) for i in range(num_buckets)]
 
@@ -580,22 +654,45 @@ class BaseRumLevelHandler:
         record_id: str,
         extra_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """共用原始记录定位、关联查询与详情构建。"""
+        """共用原始记录定位、关联查询与详情构建；非 Span 层级按当前 SPEC 输出 origin_data。"""
         span: dict[str, Any] = self.query.query_detail(record_id)
         if not span:
             raise ValidationError(_("{} = {} 记录不存在").format(self.query.RECORD_ID_FIELD, record_id))
-        related_spans: list[dict[str, Any]] = self._query_related_spans(span)
-        return build_span_detail(span, related_spans)
+        if isinstance(self.query, BaseFallbackRumQuery):
+            related_spans: list[dict[str, Any]] = self._query_related_spans(span, BUILDERS[self.MODE], record_id)
+            summary: dict[str, Any] | None = self.query.query_summary(record_id)
+            return build_span_detail(
+                span, related_spans, summary=summary, span_type=self.MODE, origin_fields=self.SPEC.fields()
+            )
+        related_spans = self._query_related_spans(span)
+        return build_span_detail(span, related_spans, summary=self._query_session_summary(span))
 
     RELATED_SPAN_LIMIT = 1000
 
-    def _query_related_spans(self, span: dict[str, Any]) -> list[dict[str, Any]]:
-        """按业务 ID 补查保留期内的生命周期记录与详情所需的关联记录。"""
+    def _query_session_summary(self, span: dict[str, Any]) -> dict[str, Any] | None:
         flat = flatten_dict_data(span)
-        builder = BUILDERS.get(flat.get("attributes.span_type") or "")
-        if builder is None or not builder.RELATED_SPAN_TYPES:
+        if flat.get("attributes.span_type") != RumSpanType.SESSION.value:
+            return None
+        session_id = flat.get("attributes.session.id")
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        return SessionQuery(self.query.data_sources).query_summary(session_id)
+
+    def _query_related_spans(
+        self,
+        span: dict[str, Any],
+        builder: type[SpanBuilder] | None = None,
+        record_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """按业务 ID 补查保留期内的生命周期记录与详情所需的关联记录。"""
+        if builder is None or record_id is None:
+            flat = flatten_dict_data(span)
+            builder = builder or BUILDERS.get(flat.get("attributes.span_type") or "")
+            if builder is None or not builder.RELATED_SPAN_TYPES:
+                return []
+            record_id = flat.get(builder.RECORD_ID_FIELD)
+        elif not builder.RELATED_SPAN_TYPES:
             return []
-        record_id = flat.get(builder.RECORD_ID_FIELD)
         if not isinstance(record_id, str) or not record_id:
             return []
         return self.query.raw_query.query_list(

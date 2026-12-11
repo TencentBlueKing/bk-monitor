@@ -11,8 +11,17 @@ specific language governing permissions and limitations under the License.
 from dataclasses import dataclass
 from typing import Any
 
-from rum_web.handlers.builder.base import KeyInfoSection, KeyValueItem, group
+from django.utils.functional import Promise
+from django.utils.translation import gettext_lazy as _
+
+from rum_web.handlers.builder.base import KeyInfoSection, KeyValueItem, KeyValueListSection, NamedKeyValueItem, group
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, named
+from semconv.rum.constants import ErrorSource
+
+
+def _primary_exception_type(flatten_data: dict[str, Any]) -> Any:
+    value: Any = flatten_data.get("events.attributes.exception.type")
+    return (value[0] if value else None) if isinstance(value, list) else value
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,12 +29,59 @@ class ExceptionTypeItem(KeyValueItem):
     key: str = "events.attributes.exception.type"
 
     def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
-        value = flatten_data.get(self.key)
-        return {self.key: (value[0] if value else None) if isinstance(value, list) else value}
+        return {self.key: _primary_exception_type(flatten_data)}
+
+
+@dataclass(frozen=True, slots=True)
+class ExceptionTypeBadgeItem(NamedKeyValueItem):
+    field_name: str = "events.attributes.exception.type"
+
+    def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
+        return {"field_name": self.field_name, "value": _primary_exception_type(flatten_data)}
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorLocationItem(NamedKeyValueItem):
+    field_name: str = "display.error.location"
+    field_alias: str | Promise = _("错误位置")
+
+    def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
+        parts: list[str] = [
+            str(raw)
+            for key in ("attributes.code.filepath", "attributes.code.lineno", "attributes.code.column")
+            if (raw := flatten_data.get(key)) not in (None, "")
+        ]
+        return {
+            "field_name": self.field_name,
+            "field_alias": self.field_alias,
+            "value": ":".join(parts) if parts else None,
+        }
 
 
 class ErrorSpanOverview(SpanOverview):
-    BADGES = named("attributes.outcome.type")
+    BADGES = (ExceptionTypeBadgeItem(),)
+
+
+class ErrorKeyInfoListSection(KeyValueListSection):
+    SOURCE_ITEMS: dict[str, tuple[NamedKeyValueItem, ...]] = {
+        ErrorSource.RESOURCE.value: named("attributes.url.full"),
+        ErrorSource.CSP.value: named(
+            "attributes.csp.effective_directive",
+            "attributes.csp.blocked_uri",
+            "attributes.csp.disposition",
+        ),
+        ErrorSource.BLANK_SCREEN.value: named(
+            "attributes.blank_screen.reason",
+            "attributes.blank_screen.empty_sample_count",
+            "attributes.blank_screen.valid_sample_count",
+            "attributes.blank_screen.id",
+        ),
+    }
+    DEFAULT_ITEMS: tuple[NamedKeyValueItem, ...] = (ErrorLocationItem(),)
+
+    def get_items(self) -> tuple[NamedKeyValueItem, ...]:
+        source: Any = self.flatten_data.get("attributes.error.source")
+        return (*named("attributes.error.source"), *self.SOURCE_ITEMS.get(source, self.DEFAULT_ITEMS))
 
 
 class ErrorKeyInfoSection(KeyInfoSection):
@@ -37,4 +93,4 @@ class ErrorKeyInfoSection(KeyInfoSection):
 
 class ErrorSpanBuilder(SpanBuilder):
     OVERVIEW = ErrorSpanOverview
-    SECTIONS = (ErrorKeyInfoSection,)
+    SECTIONS = (ErrorKeyInfoListSection, ErrorKeyInfoSection)

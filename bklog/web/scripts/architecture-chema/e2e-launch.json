@@ -1,0 +1,46 @@
+{
+  "globalSmokeDir": "",
+  "casesDir": "",
+  "caseDocsDir": "",
+  "mockSource": "",
+  "defaultScene": "retrieve-default",
+  "task": {
+    "id": "retrieve-default-e2e",
+    "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
+    "priority": ["P0"],
+    "includeDetail": false,
+    "entryIncludes": "/retrieve",
+    "excludeIds": ["APP-002"]
+  },
+  "scenes": {
+    "retrieve-default": {
+      "task": {
+        "id": "retrieve-default-e2e",
+        "modules": ["APP", "QUERY", "SCENE", "RESULT", "FIELDS"],
+        "priority": ["P0"],
+        "includeDetail": false,
+        "entryIncludes": "/retrieve",
+        "excludeIds": ["APP-002"]
+      }
+    },
+    "collect-bkdata-select-dialog": {
+      "task": {
+        "id": "collect-bkdata-select-dialog",
+        "modules": ["BKDATA"],
+        "priority": [],
+        "includeDetail": true,
+        "entryIncludes": ["/manage/log-collection"],
+        "scene": "collect-bkdata-select-dialog"
+      }
+    },
+    "manage-log-collection": {
+      "task": {
+        "id": "manage-log-collection-e2e",
+        "modules": ["COLLECT", "INDEX", "CLEAN", "SOURCE", "ARCHIVE", "EXTRACT", "MASK", "REPORT", "CLIENT", "CLUSTER"],
+        "priority": [],
+        "includeDetail": true,
+        "entryIncludes": ["/manage", "/template-manage"]
+      }
+    }
+  }
+}

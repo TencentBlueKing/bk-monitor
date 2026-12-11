@@ -156,9 +156,10 @@ class FilePackingService(BaseService):
     def _schedule(self, data, parent_data, callback_data=None):
         task_instance_id = data.get_one_of_outputs("task_instance_id")
         bk_biz_id = data.get_one_of_inputs("bk_biz_id")
+        operator = data.get_one_of_inputs("operator")
         query_result = self._poll_status(
             task_instance_id=task_instance_id,
-            operator=data.get_one_of_inputs("operator"),
+            operator=operator,
             bk_biz_id=bk_biz_id,
         )
 
@@ -193,7 +194,9 @@ class FilePackingService(BaseService):
         step_instance_id = FileServer.get_step_instance_id(query_result)
         try:
             for host_list in host_list_group:
-                host_list_log = FileServer.get_host_list_log(host_list, task_instance_id, step_instance_id, bk_biz_id)
+                host_list_log = FileServer.get_host_list_log(
+                    host_list, task_instance_id, step_instance_id, bk_biz_id, operator=operator
+                )
                 for log_content in host_list_log.get("script_task_logs", []):
                     content = html.unescape(log_content.get("log_content"))
                     log_output_kv = FileServer.get_bk_kv_log(content)

@@ -1,9 +1,16 @@
 """DataLink 组件状态批量刷新测试。"""
 
+import gzip
+import json
+from io import BytesIO
 from unittest.mock import call
 
 import pytest
+from ijson import IncompleteJSONError
+from requests import Response
+from urllib3.response import HTTPResponse
 
+from api.bkdata.default import ListDatabusForRefresh
 from metadata import models
 from metadata.models.data_link.constants import DataLinkKind, DataLinkResourceStatus
 from metadata.models.data_link.data_link_configs import COMPONENT_CLASS_MAP
@@ -757,6 +764,7 @@ def test_refresh_discovers_all_component_kinds_without_local_records(mocker):
         return []
 
     list_data_link.side_effect = list_side_effect
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_databus_for_refresh", new=list_data_link)
 
     _, _, _, refresh_stats = _reconcile_data_link_components()
 
@@ -823,7 +831,7 @@ def test_refresh_updates_databus_consumer_group(mocker):
     component = _create_databus_component("consumer_databus", "consumer_link")
     remote_config = _remote_databus_component("consumer_databus", DataLinkResourceStatus.OK.value)
     remote_config["spec"]["consumerGroup"] = "bkmonitor_consumer"
-    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", return_value=[remote_config])
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_databus_for_refresh", return_value=[remote_config])
 
     _, _, _, refresh_stats = _reconcile_data_link_components()
 
@@ -869,7 +877,7 @@ def test_refresh_records_databus_options(mocker, existing, options):
     mocker.patch("metadata.task.bkbase.COMPONENT_CLASS_MAP", {DataLinkKind.DATABUS.value: models.DataBusConfig})
     mocker.patch("metadata.task.bkbase.DATA_LINK_DISCOVERY_NAMESPACES", ["bkmonitor"])
     mocker.patch("metadata.task.bkbase._get_data_link_discovery_tenant_ids", return_value=["system"])
-    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", return_value=[remote_config])
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_databus_for_refresh", return_value=[remote_config])
 
     _, _, _, refresh_stats = _reconcile_data_link_components()
 
@@ -1008,6 +1016,7 @@ def test_refresh_aggregates_mixed_component_status_as_pending(mocker):
         return [_remote_databus_component("mixed_databus", DataLinkResourceStatus.FAILED.value)]
 
     mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=list_side_effect)
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_databus_for_refresh", side_effect=list_side_effect)
 
     _refresh_and_aggregate()
 
@@ -1027,6 +1036,7 @@ def test_refresh_aggregates_all_ok_components_as_ok(mocker):
         return [_remote_databus_component("ok_databus", DataLinkResourceStatus.OK.value)]
 
     mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=list_side_effect)
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_databus_for_refresh", side_effect=list_side_effect)
 
     _refresh_and_aggregate()
 
@@ -1088,7 +1098,7 @@ def test_refresh_rolls_back_failed_batch_and_skips_link_aggregation(mocker):
         "metadata.task.bkbase.api.bkdata.list_data_link",
         return_value=[_remote_component("rollback_rt", DataLinkResourceStatus.OK.value)],
     )
-    mocker.patch.object(models.ResultTableConfig.objects, "bulk_update", side_effect=RuntimeError("db unavailable"))
+    mocker.patch("django.db.models.query.QuerySet.update", side_effect=RuntimeError("db unavailable"))
 
     statuses_by_link, untrusted_links, biz_id_by_link, refresh_stats = _reconcile_data_link_components()
     changed_bkbase_count = _refresh_bkbase_result_table_statuses(
@@ -1119,6 +1129,7 @@ def test_refresh_skips_link_aggregation_when_one_component_batch_is_untrusted(mo
         return []
 
     mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=list_side_effect)
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_databus_for_refresh", side_effect=list_side_effect)
 
     changed_count, changed_bkbase_count = _refresh_and_aggregate()
 
@@ -1190,3 +1201,62 @@ def test_refresh_preserves_disabled_link_with_healthy_retained_components(mocker
         assert changed_count == 0
         assert record.status == DataLinkResourceStatus.TERMINATING.value
         assert report.call_args.kwargs["status"] == DataLinkResourceStatus.TERMINATING.value
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_stream_databus_refresh_keeps_only_transform_kind(wrapped):
+    component = _remote_databus_component("test", "Ok")
+    component["spec"].update(transforms=[{"kind": "Clean", "rules": [{"a": "b"}]}], batch={"size": 3})
+    payload = {"data": [component], "result": True, "code": 0} if wrapped else [component]
+    stream = BytesIO(json.dumps(payload).encode())
+    component["spec"]["transforms"] = [{"kind": "Clean"}]
+    assert ListDatabusForRefresh.stream_json_decoder(stream) == payload
+
+
+def test_stream_databus_refresh_preserves_error_and_rejects_truncated_response():
+    error = {"result": False, "code": 17, "message": "access denied"}
+    assert ListDatabusForRefresh.stream_json_decoder(BytesIO(json.dumps(error).encode())) == error
+    with pytest.raises(IncompleteJSONError):
+        ListDatabusForRefresh.stream_json_decoder(BytesIO(b'{"data": [{"spec": {}}]'))
+
+
+def test_refresh_api_reads_compressed_http_response(mocker):
+    payload = {"code": 0, "result": True, "data": [_remote_databus_component("test", "Ok")]}
+    response = Response()
+    response.status_code = 200
+    response.raw = HTTPResponse(
+        body=BytesIO(gzip.compress(json.dumps(payload).encode())),
+        headers={"Content-Encoding": "gzip"},
+        preload_content=False,
+    )
+    endpoint = ListDatabusForRefresh()
+    get = mocker.patch.object(endpoint.session, "get", return_value=response)
+    mocker.patch.object(endpoint, "get_headers", return_value={})
+    mocker.patch.object(endpoint, "full_request_data", side_effect=lambda data: data)
+    assert (
+        endpoint.perform_request({"bk_tenant_id": "system", "namespace": "bklog", "kind": "databuses"})
+        == payload["data"]
+    )
+    assert get.call_args.kwargs["stream"] is True
+    assert response.raw.closed
+
+
+@pytest.mark.parametrize("status_code", [200, 503])
+def test_refresh_api_closes_response_and_reports_body_timeout(mocker, status_code):
+    from core.errors.api import BKAPIError
+    from urllib3.exceptions import ReadTimeoutError
+
+    response = Response()
+    response.status_code = status_code
+    response.raw = mocker.Mock()
+    response.raw.read.side_effect = ReadTimeoutError(None, "/databuses", "timed out")
+    endpoint = ListDatabusForRefresh()
+    mocker.patch.object(endpoint.session, "get", return_value=response)
+    mocker.patch.object(endpoint, "get_headers", return_value={})
+    mocker.patch.object(endpoint, "full_request_data", side_effect=lambda data: data)
+    failure = mocker.patch.object(endpoint, "report_api_failure_metric")
+    with pytest.raises(BKAPIError) as err:
+        endpoint.perform_request({"bk_tenant_id": "system", "namespace": "bklog", "kind": "databuses"})
+    assert isinstance(err.value.__cause__, ReadTimeoutError)
+    failure.assert_called_once_with(error_code=0, exception_type="ReadTimeoutError")
+    response.raw.close.assert_called_once()

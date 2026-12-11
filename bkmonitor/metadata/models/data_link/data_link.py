@@ -54,6 +54,7 @@ from metadata.models.data_link.data_link_configs import (
     DataBusConfig,
     DorisStorageBindingConfig,
     ESStorageBindingConfig,
+    FlowConfig,
     LogClusteringSinkConfig,
     ResultTableConfig,
     SurrealDBBindingConfig,
@@ -114,6 +115,7 @@ DATABUS_MONITOR_METRIC_STRATEGIES = {
     "basereport_time_series_v1",
     "system_proc_perf",
     "system_proc_port",
+    "uptimecheck_time_series",
 }
 DATABUS_MONITOR_GRAPH_STRATEGIES = {"graph_relation_time_series"}
 DATABUS_MONITOR_EVENT_STRATEGIES = {"bk_standard_v2_event", "base_event_v1"}
@@ -451,8 +453,10 @@ class DataLink(models.Model):
     SYSTEM_PROC_PERF = "system_proc_perf"  # 系统进程性能链路
     SYSTEM_PROC_PORT = "system_proc_port"  # 系统进程端口链路
     BASE_EVENT_V1 = "base_event_v1"  # 基础事件链路
+    BK_APM_TAIL_SAMPLING = "bk_apm_tail_sampling"
     BK_LOG = "bk_log"  # 日志链路
     CUSTOM_FORMAT_VM = "custom_format_vm"
+    UPTIMECHECK_TIME_SERIES = "uptimecheck_time_series"
     CUSTOM_FORMAT_ES = "custom_format_es"
     CUSTOM_FORMAT_DORIS = "custom_format_doris"
     DATA_LINK_STRATEGY_CHOICES = (
@@ -468,7 +472,9 @@ class DataLink(models.Model):
         (SYSTEM_PROC_PERF, "系统进程性能链路"),
         (SYSTEM_PROC_PORT, "系统进程端口链路"),
         (BK_LOG, "日志链路"),
+        (BK_APM_TAIL_SAMPLING, "APM 尾部采样链路"),
         (CUSTOM_FORMAT_VM, "自定义格式 VM 链路"),
+        (UPTIMECHECK_TIME_SERIES, "共享拨测时序链路"),
         (CUSTOM_FORMAT_ES, "自定义格式 Elasticsearch 链路"),
         (CUSTOM_FORMAT_DORIS, "自定义格式 Doris 链路"),
     )
@@ -502,6 +508,13 @@ class DataLink(models.Model):
         SYSTEM_PROC_PERF: [ResultTableConfig, VMStorageBindingConfig, BasereportSinkConfig, DataBusConfig],
         SYSTEM_PROC_PORT: [ResultTableConfig, VMStorageBindingConfig, BasereportSinkConfig, DataBusConfig],
         # 删除链路时逆序处理：Databus 先于引用它的聚类 Sink，聚类 Sink 先于其 raw_sink 指向的存储绑定
+        BK_APM_TAIL_SAMPLING: [
+            ResultTableConfig,
+            ChannelBindingConfig,
+            DataBusConfig,
+            FlowConfig,
+            ESStorageBindingConfig,
+        ],
         BK_LOG: [
             ResultTableConfig,
             ESStorageBindingConfig,
@@ -511,6 +524,7 @@ class DataLink(models.Model):
         ],
         BK_STANDARD_V2_EVENT: [ResultTableConfig, ESStorageBindingConfig, DorisStorageBindingConfig, DataBusConfig],
         CUSTOM_FORMAT_VM: [ResultTableConfig, ChannelBindingConfig, VMStorageBindingConfig, DataBusConfig],
+        UPTIMECHECK_TIME_SERIES: [ResultTableConfig, ChannelBindingConfig, VMStorageBindingConfig, DataBusConfig],
         CUSTOM_FORMAT_ES: [ResultTableConfig, ESStorageBindingConfig, DataBusConfig],
         CUSTOM_FORMAT_DORIS: [ResultTableConfig, DorisStorageBindingConfig, DataBusConfig],
     }
@@ -529,6 +543,7 @@ class DataLink(models.Model):
         BK_LOG: ClusterInfo.TYPE_ES,
         BK_STANDARD_V2_EVENT: ClusterInfo.TYPE_ES,
         CUSTOM_FORMAT_VM: ClusterInfo.TYPE_VM,
+        UPTIMECHECK_TIME_SERIES: ClusterInfo.TYPE_VM,
         CUSTOM_FORMAT_ES: ClusterInfo.TYPE_ES,
         CUSTOM_FORMAT_DORIS: ClusterInfo.TYPE_DORIS,
     }
@@ -626,6 +641,9 @@ class DataLink(models.Model):
     def _get_compose_method(self):
         """获取当前 strategy 对应的配置组装方法。"""
 
+        if self.data_link_strategy == self.BK_APM_TAIL_SAMPLING:
+            raise NotImplementedError("尾部采样链路由 APM 下发，metadata 仅登记组件归属。")
+
         switcher = {
             DataLink.BK_STANDARD_V2_TIME_SERIES: self.compose_standard_time_series_configs,
             DataLink.BK_STANDARD_TIME_SERIES: self.compose_bk_plugin_time_series_config,
@@ -644,6 +662,7 @@ class DataLink(models.Model):
             DataLink.BK_LOG: self.compose_log_configs,
             DataLink.BK_STANDARD_V2_EVENT: self.compose_custom_event_configs,
             DataLink.CUSTOM_FORMAT_VM: self.compose_custom_format_configs,
+            DataLink.UPTIMECHECK_TIME_SERIES: self.compose_custom_format_configs,
             DataLink.CUSTOM_FORMAT_ES: self.compose_custom_format_configs,
             DataLink.CUSTOM_FORMAT_DORIS: self.compose_custom_format_configs,
         }
@@ -694,43 +713,83 @@ class DataLink(models.Model):
         inner_kafka_channel_name: str = "",
         consumer_group: str | None = None,
     ) -> list[dict[str, Any]]:
-        """组装自定义格式的 VM、Elasticsearch 或 Doris 单目标链路。"""
-        from metadata.models import ResultTableOption
+        """组装原生 Clean 链路，包含自定义格式和共享拨测两种来源。"""
+        from metadata.models import AccessVMRecord, ResultTableField, ResultTableOption
+        from metadata.models.data_link import uptimecheck
         from metadata.models.result_table import CustomFormatV4DataLinkOption
 
-        option_record = ResultTableOption.objects.get(
-            bk_tenant_id=self.bk_tenant_id,
-            table_id=table_id,
-            name=ResultTableOption.OPTION_CUSTOM_FORMAT_V4_DATA_LINK,
-        )
-        option = CustomFormatV4DataLinkOption.from_option_value(option_record.get_value())
-        expected_strategy = {
-            ClusterInfo.TYPE_VM: self.CUSTOM_FORMAT_VM,
-            ClusterInfo.TYPE_ES: self.CUSTOM_FORMAT_ES,
-            ClusterInfo.TYPE_DORIS: self.CUSTOM_FORMAT_DORIS,
-        }[option.target_storage_type]
-        if self.data_link_strategy != expected_strategy:
-            raise ValueError(
-                f"自定义格式目标存储与链路策略不一致: target={option.target_storage_type}, "
-                f"strategy={self.data_link_strategy}"
-            )
-
-        clean_rules = [rule.model_dump() for rule in option.clean_rules]
-        if option.target_storage_type == ClusterInfo.TYPE_VM:
-            fields = self._compose_custom_format_vm_intermediate_fields()
-        else:
-            fields = generate_result_table_field_list(table_id=table_id, bk_tenant_id=self.bk_tenant_id)
+        is_uptimecheck = self.data_link_strategy == self.UPTIMECHECK_TIME_SERIES
         vm_whitelist: dict[Literal["metrics", "tags"], list[str]] | None = None
-        if option.target_storage_type == ClusterInfo.TYPE_VM:
-            vm_whitelist = self._compose_custom_format_vm_whitelist(table_id)
+        vm_transform = {
+            "kind": "PreDefinedLogic",
+            "name": "avro_to_metric",
+            "tags": [],
+            "fields": [],
+            "schemaless": True,
+        }
+        predefined_rt_id = ""
+        if is_uptimecheck:
+            charset_fields = ("charset",)
+            if data_source.etl_config == EtlConfigs.BK_UPTIMECHECK_HTTP.value:
+                charset_fields = (
+                    tuple(
+                        ResultTableField.objects.filter(
+                            bk_tenant_id=self.bk_tenant_id,
+                            table_id=table_id,
+                            field_name__in=["charset", "chartset"],
+                        )
+                        .order_by("field_name")
+                        .values_list("field_name", flat=True)
+                    )
+                    or charset_fields
+                )
+            fields, clean_transform, vm_transform = uptimecheck.compose_transforms(
+                data_source.etl_config, charset_fields
+            )
+            target_storage_type = ClusterInfo.TYPE_VM
+            inner_kafka_channel_name = inner_kafka_channel_name or uptimecheck.resolve_inner_kafka_channel(
+                self.bk_tenant_id, self.namespace
+            )
+            predefined_rt_id = (
+                AccessVMRecord.objects.filter(bk_tenant_id=self.bk_tenant_id, result_table_id=table_id)
+                .order_by("-id")
+                .values_list("vm_result_table_id", flat=True)
+                .first()
+                or ""
+            )
+            consumer_group = consumer_group or utils.compose_transfer_consumer_group(data_source)
+        else:
+            option_record = ResultTableOption.objects.get(
+                bk_tenant_id=self.bk_tenant_id,
+                table_id=table_id,
+                name=ResultTableOption.OPTION_CUSTOM_FORMAT_V4_DATA_LINK,
+            )
+            option = CustomFormatV4DataLinkOption.from_option_value(option_record.get_value())
+            target_storage_type = option.target_storage_type
+            expected_strategy = {
+                ClusterInfo.TYPE_VM: self.CUSTOM_FORMAT_VM,
+                ClusterInfo.TYPE_ES: self.CUSTOM_FORMAT_ES,
+                ClusterInfo.TYPE_DORIS: self.CUSTOM_FORMAT_DORIS,
+            }[target_storage_type]
+            if self.data_link_strategy != expected_strategy:
+                raise ValueError(
+                    f"自定义格式目标存储与链路策略不一致: target={target_storage_type}, "
+                    f"strategy={self.data_link_strategy}"
+                )
+            clean_transform = {
+                "kind": "Clean",
+                "rules": [rule.model_dump() for rule in option.clean_rules],
+                "filter_rules": option.filter_rules,
+            }
+            if target_storage_type == ClusterInfo.TYPE_VM:
+                fields = self._compose_custom_format_vm_intermediate_fields()
+                vm_whitelist = self._compose_custom_format_vm_whitelist(table_id)
+            else:
+                fields = generate_result_table_field_list(table_id=table_id, bk_tenant_id=self.bk_tenant_id)
+
         data_id_name = utils.get_registered_bkdata_data_id_name(data_source, namespace=self.namespace)
         clean_name = f"{self.data_link_name}_clean"
         clean_consumer_group = consumer_group or f"bkmonitor_{self.data_link_name}_clean"
-        clean_transform = {
-            "kind": "Clean",
-            "rules": clean_rules,
-            "filter_rules": option.filter_rules,
-        }
 
         with transaction.atomic(using=DATABASE_CONNECTION_NAME):
             result_table, _ = ResultTableConfig.objects.update_or_create(
@@ -741,9 +800,16 @@ class DataLink(models.Model):
                 name=self.data_link_name,
                 defaults={"table_id": table_id, "data_type": "log"},
             )
-            configs: list[dict[str, Any]] = [result_table.compose_config(fields=fields)]
+            if predefined_rt_id and not result_table.bkbase_table_id:
+                result_table.bkbase_table_id = predefined_rt_id
+                result_table.save(update_fields=["bkbase_table_id"])
+            rt_config = result_table.compose_config(fields=fields)
+            if is_uptimecheck and result_table.bkbase_table_id:
+                # BKBase 的字段名沿用历史拼写；保留原 VM result_table_id 以连续查询历史数据。
+                rt_config["spec"]["predefiendResultTableId"] = result_table.bkbase_table_id
+            configs: list[dict[str, Any]] = [rt_config]
 
-            if option.target_storage_type == ClusterInfo.TYPE_ES:
+            if target_storage_type == ClusterInfo.TYPE_ES:
                 storage = ESStorage.objects.filter(bk_tenant_id=self.bk_tenant_id, table_id=table_id).first()
                 if storage is None:
                     raise ValueError(f"自定义格式 ResultTable({table_id}) 缺少 ESStorage")
@@ -772,7 +838,7 @@ class DataLink(models.Model):
                         rt_name=result_table.name,
                     )
                 )
-            elif option.target_storage_type == ClusterInfo.TYPE_DORIS:
+            elif target_storage_type == ClusterInfo.TYPE_DORIS:
                 storage = DorisStorage.objects.filter(bk_tenant_id=self.bk_tenant_id, table_id=table_id).first()
                 if storage is None:
                     raise ValueError(f"自定义格式 ResultTable({table_id}) 缺少 DorisStorage")
@@ -866,20 +932,9 @@ class DataLink(models.Model):
                     "name": vm_binding.name,
                     "namespace": self.namespace,
                 }
-                configs.append(
-                    shipper.compose_config(
-                        sinks=[vm_sink],
-                        transforms=[
-                            {
-                                "kind": "PreDefinedLogic",
-                                "name": "avro_to_metric",
-                                "tags": [],
-                                "fields": [],
-                                "schemaless": True,
-                            }
-                        ],
-                    )
-                )
+                if settings.ENABLE_MULTI_TENANT_MODE:
+                    vm_sink["tenant"] = self.bk_tenant_id
+                configs.append(shipper.compose_config(sinks=[vm_sink], transforms=[vm_transform]))
 
             if settings.ENABLE_MULTI_TENANT_MODE:
                 sink["tenant"] = self.bk_tenant_id
@@ -2803,25 +2858,28 @@ class DataLink(models.Model):
             type(self).objects.select_for_update().get(pk=self.pk)
             existing_context = ExistingComponentContext.from_datalink(self)
 
-        supports_cmdb_output = self.data_link_strategy in {
-            self.BK_EXPORTER_TIME_SERIES,
-            self.BK_STANDARD_TIME_SERIES,
-        }
-        cmdb_output_enabled = False
-        if supports_cmdb_output:
-            from metadata.models.result_table import ResultTableOption
+        from metadata.models.result_table import ResultTableOption
 
-            cmdb_level_option = ResultTableOption.objects.filter(
-                bk_tenant_id=self.bk_tenant_id,
-                table_id=table_id,
-                name=ResultTableOption.OPTION_CMDB_LEVEL_CONFIG,
-            ).first()
-            cmdb_levels = cmdb_level_option.get_value() if cmdb_level_option is not None else None
-            cmdb_output_enabled = isinstance(cmdb_levels, list) and bool(cmdb_levels)
-
-        # 白名单配置
+        cmdb_level_option = ResultTableOption.objects.filter(
+            bk_tenant_id=self.bk_tenant_id,
+            table_id=table_id,
+            name=ResultTableOption.OPTION_CMDB_LEVEL_CONFIG,
+        ).first()
+        cmdb_levels = cmdb_level_option.get_value() if cmdb_level_option is not None else None
+        cmdb_output_enabled = isinstance(cmdb_levels, list) and bool(cmdb_levels)
         whitelist = self._compose_time_series_field_whitelist(table_id)
+        if cmdb_output_enabled and whitelist is not None:
+            # CMDB 展开序列与普通序列共用 sink，白名单需保留层级维度和逐条路由标签。
+            whitelist["tags"] = list(
+                dict.fromkeys(
+                    [*whitelist["tags"], "bk_obj_id", "bk_inst_id", "result_table_id", "app_for_bkbase_system_rt"]
+                )
+            )
 
+        # 关闭关联输出时保留历史查询资源。先认领它们，再按原规则复用主表和主绑定。
+        cmdb_table_id = f"{table_id}_cmdb"
+        existing_context.claim(ResultTableConfig, lambda c: c.table_id == cmdb_table_id, require_unique=True)
+        existing_context.claim(VMStorageBindingConfig, lambda c: c.table_id == cmdb_table_id, require_unique=True)
         existing_rt = existing_context.claim(ResultTableConfig, lambda c: c.data_type != "graph", require_unique=True)
         existing_binding = existing_context.claim(VMStorageBindingConfig, lambda c: True, require_unique=True)
         existing_databus = existing_context.claim(
@@ -2924,29 +2982,42 @@ class DataLink(models.Model):
         )
         data_bus_ins.apply_consumer_group(consumer_group)
 
-        transform_format = self.DATABUS_TRANSFORMER_FORMAT.get(self.data_link_strategy)
+        main_rt_config = vm_table_id_ins.compose_config()
+        configs = [
+            main_rt_config,
+            vm_storage_ins.compose_config(whitelist=whitelist, rt_name=vm_table_id_ins.name),
+        ]
         transform_options = None
         if cmdb_output_enabled:
-            bkbase_table_id = vm_table_id_ins.bkbase_table_id or (
-                f"{vm_table_id_ins.datalink_biz_ids.data_biz_id}_{vm_table_id_ins.name}"
+            data_biz_id = main_rt_config["spec"]["bizId"]
+            main_name = vm_table_id_ins.name.removeprefix(f"{data_biz_id}_").replace("-", "_")
+            main_rt_id = vm_table_id_ins.bkbase_table_id or f"{data_biz_id}_{main_name}"
+            cmdb_rt_id = f"{main_rt_id}_cmdb"
+            cmdb_name = self._strip_bkbase_biz_prefix(cmdb_rt_id)
+            identity = {"bk_tenant_id": self.bk_tenant_id, "namespace": self.namespace, "name": cmdb_name}
+            defaults = {"data_link_name": self.data_link_name, "bk_biz_id": bk_biz_id, "table_id": cmdb_table_id}
+            # BKBase 已有的资源可能先以无所属链路的镜像同步回来。
+            owners = ["", self.data_link_name]
+            cmdb_rt, _ = ResultTableConfig.objects.filter(data_link_name__in=owners).update_or_create(
+                **identity, defaults={**defaults, "bkbase_table_id": cmdb_rt_id}
             )
-            transform_options = {
-                "exporter_cmdb": True,
-                "exporter_cmdb_rt": f"{bkbase_table_id}__cmdb",
-            }
+            cmdb_binding, _ = VMStorageBindingConfig.objects.filter(data_link_name__in=owners).update_or_create(
+                **identity,
+                defaults={**defaults, "bkbase_result_table_name": cmdb_name, "vm_cluster_name": storage_cluster_name},
+            )
+            configs.extend(
+                [cmdb_rt.compose_config(), cmdb_binding.compose_config(whitelist=whitelist, rt_name=cmdb_name)]
+            )
+            # 关联 Binding 供查询引擎定位 VM。清洗输出走同一个 sink，由 result_table_id 区分。
+            transform_options = {"exporter_cmdb": True, "exporter_cmdb_rt": cmdb_rt_id}
 
-        configs = [
-            vm_table_id_ins.compose_config(),
-            # 显式透传 RT 的 name，避免 compose_bk_plugin 场景下开启复用后
-            # RT / Binding name 被独立 claim 成不同值时，binding payload 的
-            # spec.data.name 仍然指向 "binding.name" 这个并不存在的 RT。
-            vm_storage_ins.compose_config(whitelist=whitelist, rt_name=vm_table_id_ins.name),
+        configs.append(
             data_bus_ins.compose_config(
                 sinks=sinks,
-                transform_format=transform_format,
+                transform_format=self.DATABUS_TRANSFORMER_FORMAT.get(self.data_link_strategy),
                 transform_options=transform_options,
-            ),
-        ]
+            )
+        )
         return configs
 
     def _get_databus_monitor_label_table(self) -> "ResultTable | None":
@@ -3001,17 +3072,14 @@ class DataLink(models.Model):
         return labels
 
     def _get_databus_prefer_cluster(self) -> dict[str, str] | None:
-        """聚类链路使用已绑定的专用集群，否则读取原单表优先集群。"""
-        clustering_sink = LogClusteringSinkConfig.objects.filter(
+        """聚类链路沿用 Databus 的调度配置，普通链路读取单表优先集群。"""
+        if LogClusteringSinkConfig.objects.filter(
             bk_tenant_id=self.bk_tenant_id,
             namespace=self.namespace,
             data_link_name=self.data_link_name,
             attached=True,
-        ).first()
-        if clustering_sink is not None:
-            if not clustering_sink.runtime_cluster:
-                raise ValueError(f"log clustering sink({clustering_sink.name}) missing runtime_cluster")
-            return dict(clustering_sink.runtime_cluster)
+        ).exists():
+            return None
 
         from metadata.models import ResultTableOption
 
@@ -3080,6 +3148,7 @@ class DataLink(models.Model):
 
         databus_option_labels = self._get_databus_option_labels()
         consumer_group: str | None = kwargs.pop("consumer_group", None)
+        attach_clustering_cluster = kwargs.pop("attach_clustering_cluster", None)
         force_cleanup_absent_components = kwargs.pop("cleanup_absent_components", False)
         raise_on_cleanup_error = kwargs.pop("raise_on_cleanup_error", False)
         storage_type = kwargs.pop("storage_type", None)
@@ -3207,11 +3276,24 @@ class DataLink(models.Model):
 
         # 本地组件及引用已提交；后续合并远端配置或下发失败时，重试仍读取同一组资源名称。
         configs = self.merge_existing_component_configs(configs)
-        if databus_prefer_cluster is not None:
-            for config in configs:
-                if config.get("kind") == DataLinkKind.DATABUS.value:
-                    # 配置优先；未配置时保留合并得到的远端 preferCluster。
-                    config["spec"]["preferCluster"] = dict(databus_prefer_cluster)
+        for config in configs:
+            if config.get("kind") != DataLinkKind.DATABUS.value:
+                continue
+            spec = config.get("spec", {})
+            if any(sink.get("kind") == DataLinkKind.LOGCLUSTERINGSINK.value for sink in spec.get("sinks", [])):
+                # Let BKBase preserve its current placement instead of sending the merged snapshot.
+                config["metadata"].get("annotations", {}).pop("Cluster", None)
+                if attach_clustering_cluster is not None:
+                    spec["preferCluster"] = dict(attach_clustering_cluster)
+                else:
+                    spec.pop("preferCluster", None)
+            elif databus_prefer_cluster is not None:
+                if self.data_link_strategy == self.UPTIMECHECK_TIME_SERIES and not any(
+                    transform.get("kind") == "Clean" for transform in spec["transforms"]
+                ):
+                    continue
+                # 配置优先；共享拨测的 shipper 仍由 VM 集群调度。
+                config["spec"]["preferCluster"] = dict(databus_prefer_cluster)
         if data_source is None and self.bk_data_id:
             from metadata.models.data_source import DataSource
 
@@ -3531,9 +3613,13 @@ class DataLink(models.Model):
     @staticmethod
     def _is_remote_component_not_found(error: Exception) -> bool:
         if isinstance(error, BKAPIError):
-            code = str(error.data.get("code", "")).lower()
-            message = str(error.data.get("message", "")).lower()
-            return code in {"404", "not_found", "resource_not_found"} or "not found" in message
+            error_data = error.data if isinstance(error.data, dict) else {}
+            code = str(error_data.get("code", "")).lower()
+            message = str(error_data.get("message", "")).lower()
+            detail = str(error_data.get("data", "")).lower()
+            return code in {"404", "1558025", "not_found", "resource_not_found"} or any(
+                marker in text for text in (message, detail) for marker in ("not found", "资源不存在")
+            )
         return False
 
     def _cleanup_absent_components(
@@ -3652,6 +3738,7 @@ class DataLink(models.Model):
         )
         if self.data_link_strategy in {
             self.CUSTOM_FORMAT_VM,
+            self.UPTIMECHECK_TIME_SERIES,
             self.CUSTOM_FORMAT_ES,
             self.CUSTOM_FORMAT_DORIS,
         }:

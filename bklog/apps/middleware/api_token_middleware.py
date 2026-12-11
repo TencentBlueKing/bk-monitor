@@ -4,6 +4,7 @@ from django.contrib import auth
 from django.contrib.auth.backends import ModelBackend
 from django.http import HttpResponseForbidden
 
+from apps.constants import ApiTokenAuthType
 from apps.log_commons.models import ApiAuthToken
 
 
@@ -35,41 +36,38 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
         # 统一查询逻辑
         try:
             record = ApiAuthToken.objects.get(**query_kwargs)
-        except ApiAuthToken.DoesNotExist:
+        except (ApiAuthToken.DoesNotExist, ApiAuthToken.MultipleObjectsReturned):
             return HttpResponseForbidden("not valid token")
 
-            if record.is_expired():
-                return HttpResponseForbidden("token has expired")
+        if record.is_expired():
+            return HttpResponseForbidden("token has expired")
 
-        # 统一处理认证逻辑
-        self._handle_authentication(request, record, token)
-        return
-
-    def _handle_authentication(self, request, record, token):
-        """处理认证逻辑"""
-        backend = "apps.middleware.api_token_middleware.ApiTokenAuthBackend"
         auth_type = record.type.lower()
-        # 字典映射
-        auth_handlers = {
-            "grafana": self._handle_grafana_auth,
-            "codecc": self._handle_codecc_auth,
-        }
+        # Older share records may have been stored under a service token type.
+        if auth_type != ApiTokenAuthType.SEARCH.value.lower() and "expire_period" in record.params:
+            return HttpResponseForbidden("not valid token")
 
-        handler = auth_handlers.get(auth_type, self._handle_default_auth)
-        handler(request, record, backend, token)
-
-    def _handle_grafana_auth(self, request, record, backend, token):
-        """处理Grafana认证：替换请求用户为system并跳过权限检查"""
-        user = auth.authenticate(username="system")
-        auth.login(request, user, backend=backend)
-        request.skip_check = True
-
-    def _handle_codecc_auth(self, request, record, backend, token):
-        """处理CodeCC认证：使用token创建者作为用户"""
-        user = auth.authenticate(username=record.created_by)
-        auth.login(request, user, backend=backend)
         request.token = token
+        if auth_type == ApiTokenAuthType.GRAFANA.value.lower():
+            from apps.grafana.views import CustomESDatasourceViewSet
 
-    def _handle_default_auth(self, request, record, backend, token):
-        """处理默认认证：仅设置token"""
-        request.token = token
+            if getattr(view, "cls", None) is not CustomESDatasourceViewSet or not record.space_uid:
+                return HttpResponseForbidden("not valid token for this endpoint")
+            request.grafana_token_space_uid = record.space_uid
+            username = "system"
+        elif auth_type == ApiTokenAuthType.CODECC.value.lower():
+            from apps.log_search.views.search_views import SearchViewSet
+
+            action = getattr(view, "actions", {}).get(request.method.lower())
+            if getattr(view, "cls", None) is not SearchViewSet or action != "search_log_for_code":
+                return HttpResponseForbidden("not valid token for this endpoint")
+            request.codecc_token_space_uid = record.space_uid
+            username = record.created_by
+        else:
+            return super().process_view(request, view, *args, **kwargs)
+
+        user = auth.authenticate(request, username=username)
+        if user is None:
+            return HttpResponseForbidden("not valid token user")
+        # A service token establishes identity for this request only.
+        request.user = user

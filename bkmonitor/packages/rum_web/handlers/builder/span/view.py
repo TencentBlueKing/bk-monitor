@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,7 +15,15 @@ from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import RumSpanType, ViewLoadingTimeSource, ViewLoadingType
-from rum_web.handlers.builder.base import BaseSection, DictItem, KeyInfoSection, KeyValueItem, WaterfallSection, group
+from rum_web.handlers.builder.base import (
+    BaseSection,
+    DictItem,
+    KeyInfoSection,
+    KeyValueItem,
+    KeyValueListSection,
+    WaterfallSection,
+    group,
+)
 from rum_web.handlers.builder.constants import SectionType
 from rum_web.handlers.builder.hover import (
     VIEW_NAVIGATION_PHASE_HOVERS,
@@ -25,6 +32,7 @@ from rum_web.handlers.builder.hover import (
     get_milestone_hover,
     get_vital_hover,
 )
+from rum_web.handlers.builder.lifecycle import Lifecycle, resolve_lifecycle, view_time_range
 from rum_web.handlers.builder.span.base import (
     RatingConfigItem,
     SpanBuilder,
@@ -34,14 +42,18 @@ from rum_web.handlers.builder.span.base import (
     named,
 )
 from rum_web.handlers.builder.span.timing.view import ViewTimingLayout
-from rum_web.handlers.builder.utils import build_rating_config, get_safe_number, phase, safe_diff, waterfall
+from rum_web.handlers.builder.utils import (
+    build_rating_config,
+    phase,
+    safe_diff,
+    select_latest_vitals,
+    view_snapshot_key,
+    waterfall,
+)
 
 
 VITAL_METRICS = ("ttfb", "fcp", "lcp", "inp", "cls")
 MARKER_METRICS = VITAL_METRICS[:3]
-TTFB_SEGMENTS = tuple(
-    f"attributes.vital.ttfb.{segment}_duration" for segment in ("waiting", "dns", "connection", "request")
-)
 VIEW_SNAPSHOT_FIELDS = (
     "end_time",
     "elapsed_time",
@@ -59,21 +71,20 @@ def vital_key(metric: str, field: str) -> str:
     return f"display.vitals.{metric}.{field}"
 
 
-def _finite(value: Any) -> int | float | None:
-    number = get_safe_number(value, None)
-    return number if number is not None and math.isfinite(number) else None
-
-
 class ViewSpanOverview(SpanOverview):
-    BADGES = named("display.view.duration")
+    BADGES = named("duration", "is_active")
     ITEMS = insert_after(
         SpanOverview.ITEMS, "attributes.view.url_template", *named("attributes.view.previous_url_template")
     )
 
 
+class ViewKeyInfoListSection(KeyValueListSection):
+    ITEMS = named("attributes.view.url", "attributes.view.loading_type")
+
+
 class ViewKeyInfoSection(KeyInfoSection):
     DATA = (
-        group("duration", "display.view.duration"),
+        group("duration", "duration", "is_active"),
         group(
             "loading",
             "attributes.view.loading_time",
@@ -96,7 +107,7 @@ class ViewKeyInfoSection(KeyInfoSection):
 
 class ViewNavigationKeyInfoSection(KeyInfoSection):
     DATA = (
-        group("duration", "display.view.duration"),
+        group("duration", "duration", "is_active"),
         group(
             "loading",
             "attributes.view.loading_time",
@@ -109,8 +120,8 @@ class ViewNavigationKeyInfoSection(KeyInfoSection):
     )
 
 
-def vital_group(metric: str, extra: tuple[str, ...] = ()) -> DictItem:
-    fields = ("attributes.vital.metric", "attributes.vital.value", *extra)
+def vital_group(metric: str) -> DictItem:
+    fields = ("attributes.vital.metric", "attributes.vital.value")
     return DictItem(
         metric,
         (
@@ -124,7 +135,7 @@ def vital_group(metric: str, extra: tuple[str, ...] = ()) -> DictItem:
 class ViewWebVitalsSection(BaseSection):
     KEY = "web_vitals"
     TYPE = SectionType.SUMMARY_CARDS.value
-    DATA = (vital_group("ttfb", TTFB_SEGMENTS), *(vital_group(metric) for metric in VITAL_METRICS[1:]))
+    DATA = tuple(vital_group(metric) for metric in VITAL_METRICS)
 
 
 class ViewLoadingTimingSection(WaterfallSection):
@@ -142,6 +153,11 @@ class ViewLoadingTimingSection(WaterfallSection):
         "resource_load": _("资源加载"),
         "page_stable": _("页面趋于稳定"),
     }
+
+    PHASE_GROUP_RULES = (
+        (_("TTFB 分解"), ("redirect", "prepare", "dns", "connect", "tls", "first_byte")),
+        (_("页面加载"), ("download", "dom_parsing", "dom_processing", "resource_load", "page_stable")),
+    )
 
     def get_data(self) -> dict[str, Any] | None:
         if self.flatten_data.get("attributes.view.loading_type") != ViewLoadingType.INITIAL_LOAD.value:
@@ -262,40 +278,52 @@ class ViewSpanBuilder(SpanBuilder):
     RECORD_ID_FIELD = "attributes.view.id"
     RELATED_SPAN_TYPES = (RumSpanType.VIEW.value, RumSpanType.VITAL.value)
     OVERVIEW = ViewSpanOverview
-    SECTIONS = (ViewKeyInfoSection, ViewWebVitalsSection, ViewLoadingTimingSection)
+    SECTIONS = (ViewKeyInfoListSection, ViewKeyInfoSection, ViewWebVitalsSection, ViewLoadingTimingSection)
 
     @classmethod
     def _prepare_flatten_data(
         cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()
     ) -> dict[str, Any]:
-        flatten_data = flatten_dict_data(span)
-        flat_related = [flatten_dict_data(item) for item in related_spans]
-        views = [item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value]
-        views.append(flatten_data)
-        views.sort(key=lambda item: get_safe_number(item.get("attributes.view.version")), reverse=True)
-        latest_view = views[0]
-        # 导航时间点随 View 生命周期补报，按版本覆盖已上报的字段。
-        flatten_data.update(
-            {
-                field: value
-                for snapshot in reversed(views)
-                for field, value in snapshot.items()
-                if field.startswith(ViewTimingLayout.TIMING_PREFIX) or field == "attributes.view.dom_interactive"
-            }
-        )
-        flatten_data.update({field: latest_view[field] for field in VIEW_SNAPSHOT_FIELDS if field in latest_view})
-        # 瞬时 View 的根级 start_time 是上报时刻，优先使用最新快照的导航开始时间（ms）。
-        started_at = _finite(latest_view.get("attributes.view.started_at")) or _finite(
-            flatten_data.get("attributes.view.started_at")
-        )
-        if started_at is not None:
-            flatten_data["start_time"] = int(started_at * 1000)
-        duration = safe_diff(
-            get_safe_number(flatten_data.get("end_time"), None), get_safe_number(flatten_data.get("start_time"), None)
-        )
-        flatten_data["display.view.duration"] = None if duration is None else duration / 1000
-        vital_map = cls._build_vital_map(flat_related)
+        flatten_data: dict[str, Any] = flatten_dict_data(span)
+        flat_related: list[dict[str, Any]] = [flatten_dict_data(item) for item in related_spans]
+        views: list[dict[str, Any]] = [
+            item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VIEW.value
+        ]
+        if flatten_data.get("attributes.span_type") == RumSpanType.VIEW.value:
+            views.append(flatten_data)
+        views.sort(key=view_snapshot_key, reverse=True)
+        lifecycle_end: int | float | None = None
+        if views:
+            latest_view: dict[str, Any] = views[0]
+            # 导航时间点随 View 生命周期补报，按快照顺序从早到晚合并。
+            flatten_data.update(
+                {
+                    field: value
+                    for snapshot in reversed(views)
+                    for field, value in snapshot.items()
+                    if field.startswith(ViewTimingLayout.TIMING_PREFIX) or field == "attributes.view.dom_interactive"
+                }
+            )
+            flatten_data.update({field: latest_view[field] for field in VIEW_SNAPSHOT_FIELDS if field in latest_view})
+            start_time: int | float | None
+            start_time, lifecycle_end = view_time_range(views)
+            lifecycle: Lifecycle = resolve_lifecycle(views, start_time, lifecycle_end)
+            flatten_data["start_time"] = start_time
+        else:
+            for field in [key for key in flatten_data if key.startswith(ViewTimingLayout.TIMING_PREFIX)]:
+                flatten_data.pop(field, None)
+            lifecycle = resolve_lifecycle([flatten_data, *flat_related], None, None)
+            flatten_data["span_name"] = RumSpanType.VIEW.value
+            flatten_data["start_time"] = lifecycle.start_time
+            flatten_data["end_time"] = lifecycle.end_time
+        flatten_data["attributes.span_type"] = RumSpanType.VIEW.value
+        flatten_data["close_reason"] = "normal" if lifecycle_end is not None else None
+        flatten_data["close_time"] = lifecycle_end
+        flatten_data["duration"] = lifecycle.duration
+        flatten_data["is_active"] = lifecycle.is_active
+        vital_map: dict[str, dict[str, Any]] = cls._build_vital_map(flat_related)
         for metric, snapshot in vital_map.items():
+            flatten_data[f"web_vitals.{metric}"] = snapshot.get("attributes.vital.value")
             flatten_data.update(
                 {vital_key(metric, key): value for key, value in snapshot.items() if key.startswith("attributes.vital")}
             )
@@ -303,16 +331,8 @@ class ViewSpanBuilder(SpanBuilder):
 
     @staticmethod
     def _build_vital_map(flat_related: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        vital_map: dict[str, dict[str, Any]] = {}
-        for item in flat_related:
-            if item.get("attributes.span_type") != RumSpanType.VITAL.value:
-                continue
-            metric = str(item.get("attributes.vital.metric", "")).lower()
-            if metric not in VITAL_METRICS:
-                continue
-            previous = vital_map.get(metric)
-            if previous is None or (get_safe_number(item.get("end_time")) or 0) > (
-                get_safe_number(previous.get("end_time")) or 0
-            ):
-                vital_map[metric] = item
-        return vital_map
+        # 与 View 列表 Web Vitals 汇总共用选取规则，避免两处取到不同快照。
+        return select_latest_vitals(
+            (item for item in flat_related if item.get("attributes.span_type") == RumSpanType.VITAL.value),
+            VITAL_METRICS,
+        )

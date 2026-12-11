@@ -23,715 +23,343 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-export const OT_MD = `# @blueking/open-telemetry
+const RUM_WEB_VERSION = '0.1.6';
 
-\`@blueking/open-telemetry\` 是蓝鲸 RUM Web 上报 SDK。它基于 OpenTelemetry 采集页面访问、接口请求、静态资源、JS 错误、Web Vitals、白屏、设备、会话等数据，并通过 OTLP HTTP 上报到 collector。
+export const OT_MD = `# 蓝鲸 RUM Web SDK 接入指引
 
-## 1. 安装和使用
+第一次接入，完成第 1、2 节即可在平台找到一条自己发送的事件。第 3～9 节说明如何观察页面、接口、用户操作和异常，第 10 节提供可直接改用的生产配置。已有数据但和预期不符，可直接看最后的排障表。
 
-### npm 使用
+## 1. 安装并初始化
+
+在浏览器客户端入口、业务请求发出前创建一个实例。微前端由主应用初始化，子应用复用实例。SSR 应用在客户端初始化。npm 和 CDN 任选一种。
+
+| 配置 | 实际要填的值 |
+| --- | --- |
+| \`application.name\` | 侧栏顶部的应用名（\`app_name\`），与平台登记的名字一致。应用别名仅用于展示。 |
+| \`transport.endpoint\` | 向当前环境的 RUM 管理员获取浏览器可访问的 Collector 根地址，可包含网关前缀。SDK 会追加 \`/v1/rum\`，填写时去掉这个后缀。 |
+| \`transport.token\` | 复制侧栏的 TOKEN，只填值。SDK 会添加 \`Authorization: Bearer\`。浏览器中的值对访问者可见，请使用应用专用的上报凭证。 |
+
+### npm 接入
 
 \`\`\`bash
-npm install @blueking/open-telemetry
+npm install --save-exact @blueking/rum-web@${RUM_WEB_VERSION}
 \`\`\`
 
 \`\`\`javascript
-import { BkOpenTelemetry } from '@blueking/open-telemetry';
+// rum.js，在客户端主入口导入一次
+import { BkRumWeb } from '@blueking/rum-web';
 
-const bkOT = new BkOpenTelemetry({
-  app: {
-    name: 'demo-app',
-    environment: 'production',
+export const rum = new BkRumWeb({
+  application: {
+    name: 'YOUR_APP_NAME',
+    environment: 'staging',
     version: '1.0.0',
   },
   transport: {
-    endpoint: 'https://bk-rum.tencent.com/',
-    token: 'your-report-token',
-  },
-  user: {
-    id: window.USER_ID,
+    endpoint: 'https://collector.example.com',
+    token: 'YOUR_RUM_WRITE_TOKEN',
   },
 });
 \`\`\`
 
-### CDN 使用
+将 \`environment\` 换成实际环境，将 \`version\` 换成业务应用的发布版本。后续业务模块从这个文件导入 \`rum\`。
+
+### CDN 接入
+
+在普通 HTML 页面的业务脚本之前加载固定版本的脚本，再通过全局构造函数创建实例。
 
 \`\`\`html
-<script src="https://unpkg.com/@blueking/open-telemetry/dist/bk-rum.global.js"></script>
+<script src="https://staticfile.qq.com/bkmagicbox/bk-rum/${RUM_WEB_VERSION}/bk-rum-web.global.js"></script>
 <script>
-  window.bkOT = new window.BkOpenTelemetry({
-    app: {
-      name: 'demo-app',
-      environment: 'production',
-      version: '1.0.0',
-    },
+  const rum = new window.BkRumWeb({
+    application: { name: 'YOUR_APP_NAME', environment: 'staging', version: '1.0.0' },
     transport: {
-      endpoint: 'https://bk-rum.tencent.com/',
-      token: 'your-report-token',
-    },
-    user: {
-      id: window.USER_ID,
+      endpoint: 'https://collector.example.com',
+      token: 'YOUR_RUM_WRITE_TOKEN',
     },
   });
 </script>
 \`\`\`
 
-\`new BkOpenTelemetry()\` 后默认自动启动，不需要再手动调用 \`start()\`。
+## 2. 从浏览器到平台验证第一条数据
 
-\`transport.endpoint\` 填 OTLP collector 根地址即可，SDK 会自动拼出三类上报地址：
-
-- traces: \`endpoint/v1/traces\`
-- metrics: \`endpoint/v1/metrics\`
-- logs: \`endpoint/v1/logs\`
-
-\`transport.token\` 会作为默认鉴权头发送：\`Authorization: Bearer <token>\`。
-
-## 2. 默认采集
-
-只配置 \`app\` 和 \`transport\` 后，SDK 已经默认开启常用能力：
-
-- \`documentLoad\`: 页面加载链路。
-- \`pageView\`: 页面访问和 SPA 路由切换。
-- \`fetch\`: 自动采集 fetch 接口请求。
-- \`xhr\`: 自动采集 XMLHttpRequest 接口请求。
-- \`resource\`: 静态资源加载耗时。
-- \`error\`: JS 错误、Promise 异常、资源加载失败。
-- \`webVitals\`: CLS、FCP、INP、LCP、TTFB。
-- \`blankScreen\`: 首屏白屏检测。
-- \`device\`: 设备、浏览器、屏幕、网络信息。
-- \`session\`: 连续访问会话。
-- \`userInteraction\`: OpenTelemetry 官方用户交互 instrumentation。
-
-默认关闭的能力需要手动打开：
-
-- \`action\`: 轻量用户操作事件，支持点击、输入、提交等。
-- \`httpBody\`: 接口异常时采集请求和响应 body。
-- \`longTask\`: 主线程 Long Task。
-- \`routeTiming\`: SPA 路由切换耗时。
-- \`cspViolation\`: CSP 违规事件。
-- \`websocket\`: WebSocket 连接、消息、错误指标。
-
-如果要关闭默认能力，显式配置为 \`false\`：
+在测试环境打开前台页面，先在开发者工具 Network 中按 \`v1/rum\` 过滤，再临时把下面的代码加到实例初始化之后并刷新。构造函数默认异步启动，手动事件没有启动前队列。
 
 \`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://bk-rum.tencent.com/',
-  },
-  instrumentations: {
-    fetch: false,
-    xhr: false,
-    userInteraction: false,
-  },
-  plugins: {
-    webVitals: false,
-    blankScreen: false,
-    session: false,
-  },
-});
+async function verifyRum() {
+  await rum.start();
+  rum.reportCustomEvent({ name: 'integration_check' });
+  await rum.flush();
+}
+verifyRum();
 \`\`\`
 
-## 3. 给数据加上应用、用户和路由
+1. **检查发送。** 找到 \`POST <上报根地址>/v1/rum\`，确认返回 2xx。展开请求体的 \`resourceSpans\`，在 Resource 属性中核对 \`service.name\`，在 Spans 中找到 \`custom.integration_check\`，记下它的 \`view.id\`。
+2. **检查入库。** 进入「数据探索 → RUM 检索」，选择当前应用和刚才的时间范围。在「Span (OT)」的 Custom 类型里找到同名事件，用 \`view.id\` 核对是否来自这次页面访问。\`flush()\` 完成只表示 SDK 已尝试导出，平台检索结果才能确认入库。
+3. **移除验证代码。** 保留实例初始化。再切换一次路由并触发一次业务请求，分别在 View 和 Resource 中查看自动采集的数据。
 
-建议先补齐应用标识、用户 ID 和路由归类。这样后续排查问题时，可以按应用、版本、用户、页面聚合。
+## 3. 默认采什么，数据在哪里看
+
+SDK 通过同一条 OTLP/HTTP JSON 通道发送 Span。一条会话可以包含多个页面，\`session.id\` 贯穿会话，\`view.id\` 标识一次页面访问。在原始数据中看 \`span_type\` 区分类别。
+
+| 能力 | 默认状态 | 可以回答的问题 |
+| --- | --- | --- |
+| 会话、页面（View） | 开启 | 用户访问过哪些页面？哪次路由切换慢？页面和后续事件可用 \`view.id\` 关联。 |
+| 接口、静态资源（Resource） | 开启 | 哪条 Fetch/XHR 请求慢？哪张图片加载久？通过 \`resource.type\` 区分接口与静态资源。 |
+| 用户操作（Action） | 开启 | 用户点击了哪个控件？哪些资源、异常或长任务出现在这次操作中？ |
+| 浏览器异常、白屏 | 开启 | 是否发生 JS 错误、未处理的 Promise 拒绝、资源加载错误或白屏？已捕获的业务异常见第 7 节。 |
+| Web Vitals、设备上下文 | 开启 | 用户看到内容和完成交互用了多久？可按可用的浏览器和设备信息分析，指标取决于浏览器能力。 |
+| 长任务、WebSocket、CSP 违规 | 按需开启 | \`tracking.longTask\` 观察主线程卡顿，\`tracking.websocket\` 观察连接生命周期，\`tracking.cspViolation\` 观察浏览器的安全策略违规。 |
+| 控制台错误 | 按需开启 | \`tracking.error.captureConsole\` 可采集 \`console.error\`。普通控制台日志不会因此上报。 |
+
+SDK 不读取 HTTP 请求体、响应体或 WebSocket 消息正文。需要按业务结果统计时，在业务代码已知道结果的位置记录事件。
+
+## 4. 会话、用户与 SPA 路由
+
+**登录后再绑定用户。** 用户标识可以晚于 SDK 初始化。传入允许用于监控的 ID，SDK 不会自动哈希。更新影响后续事件，登录和退出都不会主动切换会话。
 
 \`\`\`javascript
-const bkOT = new BkOpenTelemetry({
-  app: {
-    name: 'order-center',
-    environment: 'production',
-    version: '1.2.0',
-  },
-  transport: {
-    endpoint: 'https://bk-rum.tencent.com/',
-    token: 'your-report-token',
-  },
-  user: {
-    id: window.USER_ID,
-  },
-  route: {
-    getPathGroup: url => {
-      const { pathname } = new URL(url, location.href);
-      return pathname.replace(//user/d+/, '/user/:id');
+// 登录成功后调用，传入业务侧允许上报的字符串标识
+function onLogin(monitoringUserId) {
+  rum.setUser({ id: monitoringUserId });
+}
+function onLogout() {
+  rum.setUser({ id: undefined });
+}
+\`\`\`
+
+会话连续 15 分钟没有有效用户活动，或达到 4 小时上限时过期，后台轮询不会续期。在同源且存储、Web Locks 可用时，标签页可以共享有效会话。降级到内存时，刷新后可能产生新会话。
+
+**按页面边界选择一种接法。**
+
+| 你的页面怎样切换 | 接入方式 |
+| --- | --- |
+| 普通 History 或 hash SPA | 保持默认值。逻辑路径变化时建立新 View，只改查询参数或页内锚点通常不会新建。多页应用要忽略同文档导航可设 \`tracking.view.routeMode: 'document'\`。 |
+| Vue Router 4/5 或 3 | 将现有 router 交给适配器，按成功导航与路由定义建立 View，见下方示例。Router 3 使用 \`@blueking/rum-web/vue-router3\` 的 \`vueRouter3Source\`。 |
+| React Router 或 Angular Router | React Data Router 用 \`/react-router\` 的 \`reactRouterSource(router)\`。声明式 React Router 用包根的 \`createViewSource()\` 配合 \`ReactRouterView\`。Angular 用 \`/angular-router\` 的 \`angularRouterSource(router)\`。子入口均以 \`@blueking/rum-web\` 开头。 |
+| 向导步骤、标签面板等业务页面不改变 URL | 仅在这些切换确实代表新页面时设 \`tracking.view.tracking: 'manual'\`。在首屏和每次确认切换后调用 \`rum.startView({ name: '订单详情', urlTemplate: '/orders/:id' })\`。手动事件放在首个 View 建立之后。 |
+
+例如 Vue Router 4/5 的 \`/orders/42\` 和 \`/orders/43\` 应记录两次访问，但都可按路由定义 \`/orders/:id\` 汇总。把下面的 \`view\` 合并进原实例的 \`tracking\`。使用框架路由源后，保留原有路由初始化，不要再指定 \`tracking: 'auto'\` 或从路由钩子重复调用 \`startView()\`。
+
+\`\`\`javascript
+import { vueRouterSource } from '@blueking/rum-web/vue-router';
+import router from './router';
+
+const view = { source: vueRouterSource(router) };
+\`\`\`
+
+## 5. 接口、静态资源与后端 Trace
+
+Fetch/XHR 自动生成 Resource。\`http.response.status_code\` 可区分 HTTP 状态，HTTP 4xx/5xx 会标为错误。网络失败和超时也可产生错误，主动取消有单独的 \`abort\` 结果。HTTP 200 里返回的业务错误码，需要业务侧判断。
+
+下面示例可作为原实例的 \`tracking\` 配置。健康检查无需出现在接口列表，长轮询仍然可查，但不应该让页面一直处于加载中。\`beforeSend\` 是同步钩子，返回 \`false\` 会丢弃该次请求的遥测，不会取消真实请求。
+
+\`\`\`typescript
+import type { BkRumWebTrackingConfig } from '@blueking/rum-web';
+
+const tracking: BkRumWebTrackingConfig = {
+  request: {
+    excludedUrls: [url => new URL(url).pathname === '/healthz'],
+    allowedTracingUrls: ['https://api.example.com/orders'],
+    beforeSend(event) {
+      if (event.resource.outcome.type === 'abort') return false;
+      event.attributes['biz.request_outcome'] = event.resource.outcome.type;
     },
   },
-});
+  view: {
+    excludedActivityUrls: [url => new URL(url).pathname === '/notifications/poll'],
+  },
+};
 \`\`\`
 
-常用基础配置：
+- **关联后端。** 默认采集耗时不会主动注入链路头。把示例地址换成自己负责且已接入 APM 的 API，匹配来源和路径范围的请求才允许注入 W3C \`traceparent\`。已有受支持的合法链路头会保留。跨域时，业务 API 还需允许 \`traceparent\` 请求头。
+- **看资源瀑布。** \`tracking.resource\` 和 \`tracking.request\` 独立控制静态资源与接口。要查看跨域资源的 DNS、连接、下载等详细阶段，需要资源服务器通过 \`Timing-Allow-Origin\` 向页面开放计时数据。没有阶段明细时先检查此响应头和浏览器是否提供 Resource Timing。
 
-- \`app.name\`: 应用名，会写入 \`service.name\`，默认 \`unknown_service\`。
-- \`app.environment\`: 环境名，会写入 \`deployment.environment.name\`，默认 \`production\`。
-- \`app.version\`: 应用版本，会写入 \`service.version\`。
-- \`user.id\`: 用户 ID，会写入 \`user.id\`。SDK 原样透传，不做 hash 和脱敏。
-- \`route.getPathGroup\`: 把高基数 URL 归类成低基数路由，例如 \`/user/123\` 归类成 \`/user/:id\`。
+## 6. 页面性能、长任务与白屏
 
-运行中也可以更新用户和当前 View：
+| 要观察的问题 | 用什么看 | 如何解读 |
+| --- | --- | --- |
+| 首屏何时开始或完成主要内容绘制 | TTFB、FCP、LCP | 它们描述文档导航，普通 SPA 切页不会重新产生一套首屏指标。 |
+| 这次切页何时可用 | \`view.loading_time\` | 默认根据页面活动稳定情况估算。若业务能准确判断主体可用，可在真实就绪回调里调用 \`rum.setViewLoadingTime()\`。 |
+| 用户有没有看到布局跳动、点了多久才有反馈 | CLS、INP | 按 View 观测。INP 需要真实交互和支持的浏览器，没有值时先核对这两个条件。 |
+| 业务内容何时就绪 | \`rum.addTiming('content_ready')\` | 在内容渲染就绪时调用，记录从当前 View 起点到此刻的毫秒数。可在 \`view.custom_timings.content_ready\` 查看。 |
+
+**卡顿排查。** 需要脚本归因时，可在 \`tracking\` 中设置 \`longTask: { threshold: 80, maxScripts: 5 }\`，观察 80 ms 以上的长任务。SDK 优先用 Long Animation Frames，必要时退回 Long Tasks。浏览器都不支持时不会产生该类事件。
+
+**白屏排查。** 检测根节点选主要业务内容区。如果选了包含常驻导航栏的整页容器，正文为空时仍可能被判有内容。把业务骨架屏列入等待元素，在正常空状态里提供可见内容。下例替换为应用真实的选择器后，作为 \`tracking.blankScreen\` 的值。
 
 \`\`\`javascript
-bkOT.setUser({ id: 'user-001' });
-
-bkOT.setView({
-  id: 'view-001',
-  url: location.href,
-  urlPathGroup: '/order/:id',
-  loadingType: 'route_change',
-});
+const blankScreen = {
+  rootSelector: '#order-content',
+  ignoreSelectors: ['.order-skeleton'],
+  checkDelay: 1000,
+  confirmationDelay: 200,
+  threshold: 0.8,
+};
 \`\`\`
 
-\`setUser\` 和 \`setView\` 会更新运行期公共属性，后续 span、metric、log 都会自动带上这些字段。
+页面活动稳定后，连续两次采样的空白比例达到阈值，才会生成 \`blank_screen.detected\`（Error）。观察到内容恢复时生成 \`blank_screen.recovered\`（Custom）。加载中、无法判断和 SDK 本身未执行，都不能据此断言页面发生了白屏。
 
-## 4. 按需打开接口、资源和路由能力
+## 7. 用户操作、业务耗时与异常
 
-多数 Web 应用可以从这一组配置开始：
+**给关键按钮一个稳定名称。** 点击默认可以从安全的可访问名称或 DOM 文本取名。优先为关键控件添加固定标签。若只允许显式命名，可设 \`tracking.action.nameCollection: 'explicit'\`，没有标签时回退到元素名。不要在名称中拼用户名、订单号或表单值。
+
+\`\`\`html
+<button data-bk-action-name="submit_order">提交订单</button>
+\`\`\`
+
+**记录一次业务结果。** 自动点击可关联当时的请求和错误。\`rum.reportAction({ name: 'confirm_payment' })\` 适合补充有业务含义的瞬时动作，它不会等待后续请求。已有自动点击的按钮仅需命名时，使用上面的 HTML 即可。
+
+业务步骤的独立耗时可自己计时。下面的函数接收应用已有的导出操作，成功时记录毫秒数，失败时保留原有错误处理流程。在平台的 Custom 中查 \`custom.export_finished\`，耗时在 \`biz.duration_ms\` 属性里。
 
 \`\`\`javascript
-new BkOpenTelemetry({
-  app: {
-    name: 'demo-app',
+async function measureExport(exportFile) {
+  const start = performance.now();
+  const result = await exportFile();
+  rum.reportCustomEvent({
+    name: 'export_finished',
+    attributes: { 'biz.duration_ms': Math.round(performance.now() - start) },
+  });
+  return result;
+}
+\`\`\`
+
+**将已处理的异常放进 Error。** 在已有的 catch、Vue 异常处理器或 React Error Boundary 里调用 \`reportError\`。例如下面的处理函数可把失败归到导出场景，平台中查看 \`error.source=custom\` 及 \`exception\` 事件的消息和可用堆栈。
+
+\`\`\`javascript
+function reportExportFailure(error) {
+  rum.reportError(error, {
+    attributes: { 'biz.scene': 'file_export' },
+    fingerprint: 'export_failed',
+  });
+}
+\`\`\`
+
+\`reportCustomEvent({ name, error })\` 仍归为 Custom。同一故障选一个上报入口，以免既手动报告又被未处理异常监听器重复记录。自动错误、手动错误和启用的 \`console.error\` 共用每实例每分钟的错误额度，默认 100 条，可用 \`tracking.error.maxPerMinute\` 调整。超出部分以 \`custom.error_suppressed\` 汇总。
+
+## 8. 会话采样、批量发送与生命周期
+
+- **控制流量。** \`session.sampleRate\` 取 0～1，默认 1。\`0.1\` 表示约选取 10% 的会话，同一会话的页面、接口、异常和手动事件共用采样决定。联调先设为 1，上线前依据访问量和接收端容量选择比例。
+- **控制批量发送。** \`transport.processor\` 默认 \`'batch'\`。可通过 \`transport.batch.scheduledDelayMillis\` 调整批量发送间隔，通过 \`maxQueueSize\` 和 \`maxExportBatchSize\` 调整队列与单批上限。仅在本地排障需要逐条观察时用 \`'simple'\`。
+- **理解丢数边界。** \`transport.timeoutMillis\` 限制一次导出及其重试的总时间。429、502、503、504 和部分网络错误会有限重试。队列满时可能丢数，页面关闭时尽力发送，无离线持久队列。不要依靠它记账或确认交易成功。
+
+| 什么时候调用 | API 与行为 |
+| --- | --- |
+| 自己控制启动时刻，或注册扩展 | 构造时设 \`autoStart: false\`，需要时先 \`rum.use(plugin)\` 或 \`rum.useInstrumentation(instrumentation)\`，然后 \`await rum.start()\`。避免再注册一套采集相同 Fetch/XHR 的 instrumentation。 |
+| 联调，或重要跳转前尝试发送 | \`await rum.flush()\` 刷新已采集的数据。正常页面由 SDK 批量发送，无需给每个点击加 flush。 |
+| 用户改变授权 | 用 \`await rum.setTrackingConsent('granted')\` 或 \`'not-granted'\` 更改状态。撤销后停止记录新事件，此前采集的数据仍可能发送。 |
+| 应用完全卸载 | \`await rum.shutdown()\` 移除监听并关闭实例。关闭后的实例不能重新启动，普通 SPA 切页无需调用。 |
+
+## 9. 用户授权、URL 脱敏与发送前过滤
+
+如果必须等用户同意才采集，初始化时设 \`privacy.trackingConsent: 'not-granted'\`，在同意回调里授权。若要求同意前连设备信息也不能读取，请等到同意后再创建实例。
+
+| 要处理的数据 | 配置位置 | 容易忽略的地方 |
+| --- | --- | --- |
+| URL 中的敏感值 | \`privacy.redactUrl\` | 默认去掉用户名、密码、查询串和片段，保留路径。自定义函数会替换默认实现，需保留这些清洗步骤。 |
+| 路由或接口的聚合维度 | \`tracking.view.getUrlTemplate\`、\`tracking.request.getUrlTemplate\` | 路径模板决定如何归组。原始 URL、页面名称和模板都应检查，尤其是将凭据放在路径里的分享页。 |
+| 业务属性和异常文本 | \`privacy.redactAttributes\` | 可清洗 Span、Event、Link 的属性和错误状态消息。函数可能被多次调用，应对同一输入产生稳定结果。不要把原始错误对象、输入框内容或响应体塞进属性。 |
+| 不希望导出的整条记录 | \`tracking.beforeSend\` | 同步返回 \`false\` 丢弃该 Span。如果只想处理接口结果，用第 5 节的请求级钩子。 |
+
+例如仅屏蔽内部自检事件，不影响其余业务事件。在原实例的 \`tracking\` 中配置此钩子。
+
+\`\`\`typescript
+import type { BkRumWebTrackingConfig } from '@blueking/rum-web';
+
+const filterSelfCheck: BkRumWebTrackingConfig = {
+  beforeSend(event) {
+    if (event.name === 'custom.internal_self_check') return false;
+  },
+};
+\`\`\`
+
+## 10. 一份可改用的生产配置
+
+下面是一套 **History 路由订单应用** 的完整入口示例。它把分享页凭据和订单 ID 从 URL 与分组路径中移除，只向订单 API 传播链路头，保留轮询请求的耗时供排查。首次联调保留全量采样。上线前换成真实应用参数，核对所有敏感路由、字段和选择器，再按容量调整采样。这份配置用于替换第 1 节的初始化。
+
+\`\`\`javascript
+import { BkRumWeb } from '@blueking/rum-web';
+
+function pageTemplate(rawUrl) {
+  const path = new URL(rawUrl, location.href).pathname;
+  if (path.startsWith('/share/')) return '/share/:token';
+  if (path.startsWith('/orders/')) return '/orders/:id';
+  // 其他路径交给 SDK 的默认分组规则。
+  return undefined;
+}
+
+export const rum = new BkRumWeb({
+  application: {
+    name: 'YOUR_APP_NAME',
+    environment: 'production',
     version: '1.0.0',
   },
   transport: {
-    endpoint: 'https://your-otlp-collector',
-    token: 'your-report-token',
+    endpoint: 'https://collector.example.com',
+    token: 'YOUR_RUM_WRITE_TOKEN',
+    processor: 'batch',
   },
-  route: {
-    getPathGroup: url => new URL(url, location.href).pathname,
-  },
-  plugins: {
-    routeTiming: true,
-    longTask: { threshold: 80 },
-  },
-});
-\`\`\`
-
-- \`fetch\` / \`xhr\`: 默认开启，采集接口耗时、状态码、请求方法、URL 归类等。
-- \`resource\`: 默认开启，采集 img、script、css 等静态资源耗时、大小、缓存命中和协议。
-- \`pageView\`: 默认开启，监听 \`pushState\`、\`replaceState\`、\`popstate\`、\`hashchange\`。
-- \`routeTiming\`: 默认关闭，估算 SPA 路由切换到下一帧渲染完成的耗时。
-- \`longTask\`: 默认关闭，采集主线程长任务。\`threshold\` 默认 \`50\` ms。
-
-SDK 会自动忽略指向自身 OTLP 上报地址的请求，避免上报请求被再次采集导致循环放大。
-
-## 5. 配置错误、白屏和 CSP
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://bk-rum.tencent.com/',
-  },
-  plugins: {
-    error: {
-      windowMs: 60 * 1000,
-      maxPerWindow: 5,
+  session: { sampleRate: 1 },
+  tracking: {
+    view: {
+      routeMode: 'history',
+      getUrlTemplate: pageTemplate,
+      excludedActivityUrls: [url => new URL(url).pathname === '/notifications/poll'],
     },
-    blankScreen: {
-      rootSelector: '#app',
-      checkDelay: 3000,
-      threshold: 0.8,
-      ignoreSelectors: ['.app-loading', '.page-skeleton'],
+    request: {
+      getUrlTemplate: pageTemplate,
+      allowedTracingUrls: ['https://api.example.com/orders'],
     },
-    cspViolation: true,
-  },
-});
-\`\`\`
-
-错误采集说明：
-
-- \`error\`: 默认开启，采集 \`window.error\`、\`unhandledrejection\`、资源加载失败。
-- \`error.windowMs\`: 同类错误节流窗口，默认 \`60000\` ms。
-- \`error.maxPerWindow\`: 同类错误在窗口内最多上报条数，默认 \`5\`。
-- \`cspViolation\`: 默认关闭，监听 \`securitypolicyviolation\` 事件。适合有 CSP 策略的站点开启。
-
-白屏检测说明：
-
-- \`blankScreen\`: 默认开启，只在判定为白屏时上报。
-- \`blankScreen.rootSelector\`: 应用挂载点。Vue / React 项目建议配置为 \`#app\` 或 \`#root\`。
-- \`blankScreen.checkDelay\`: DOM ready 后延迟多久检测，默认 \`3000\` ms。
-- \`blankScreen.threshold\`: 空白采样点比例阈值，范围 \`0 - 1\`，默认 \`0.8\`。
-- \`blankScreen.ignoreSelectors\`: 追加 loading、骨架屏等忽略选择器，命中后不计入空白比例。
-
-## 6. 配置用户操作和 WebSocket
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://bk-rum.tencent.com/',
-  },
-  plugins: {
-    action: {
-      eventNames: ['click', 'submit', 'keydown'],
-    },
-    websocket: true,
-  },
-});
-\`\`\`
-
-\`action\` 用于上报轻量用户操作：
-
-- \`action: true\`: 采集 \`click\`、\`submit\`、\`keydown\`。
-- \`action.eventNames\`: 自定义采集事件，支持 \`click\`、\`input\`、\`keydown\`、\`pointerdown\`、\`scroll\`、\`submit\`。
-- 上报时会截取元素文本、标签名，并写入 \`action.type\`、\`target.text_short\`、\`target.tag\`。
-
-\`websocket\` 用于采集 WebSocket：
-
-- 连接成功耗时：\`browser.websocket.connect.duration\`。
-- 收发消息数：\`browser.websocket.message.count\`。
-- 收发字节数：\`browser.websocket.message.bytes\`。
-- 错误数：\`browser.websocket.error.count\`。
-
-SDK 会忽略指向自身上报地址的 WebSocket URL。
-
-## 7. 采集异常接口 body
-
-\`httpBody\` 默认关闭。它会 patch \`fetch\` 和 \`XMLHttpRequest\`，只在请求失败、请求抛错或状态码 \`>= 400\` 时上报 body。
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://bk-rum.tencent.com/',
-  },
-  plugins: {
-    httpBody: {
-      maxBodySize: 4 * 1024,
-      redact: ({ body, type, url, status, truncated }) => {
-        return body.replace(/password=[^&]+/g, 'password=***').replace(/token=[^&]+/g, 'token=***');
-      },
-    },
-  },
-});
-\`\`\`
-
-配置项：
-
-- \`httpBody: true\`: 使用默认配置开启。
-- \`httpBody.maxBodySize\`: 单个请求或响应 body 最大采集长度，默认 \`10 * 1024\` 字符。
-- \`httpBody.redact\`: body 上报前的脱敏函数，必须返回字符串。
-
-\`redact\` 入参：
-
-- \`body\`: 已截断后的 body 字符串。
-- \`type\`: \`request\` 或 \`response\`。
-- \`url\`: 请求 URL。
-- \`method\`: 请求方法。
-- \`status\`: 响应状态码，网络错误时可能为空。
-- \`contentType\`: body 的 content-type。
-- \`truncated\`: 是否被 \`maxBodySize\` 截断。
-
-建议只在排障需要时开启 \`httpBody\`，并务必处理密码、token、手机号等敏感信息。
-
-## 8. 加公共属性和脱敏
-
-公共属性适合放业务线、模块、页面类型等每条数据都想带上的信息。
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-  },
-  attributes: {
-    page: () => ({
-      'biz.module': 'order',
-      'rum.page.host': location.host,
-      'rum.page.path': location.pathname,
-    }),
-    metric: () => ({
-      'biz.metric_source': 'rum',
-    }),
-    error: () => ({
-      'biz.error_source': 'browser',
-    }),
-    custom: () => ({
-      'biz.team': 'demo',
-    }),
+    action: { nameCollection: 'explicit' },
+    blankScreen: { rootSelector: '#order-content', ignoreSelectors: ['.order-skeleton'] },
   },
   privacy: {
-    redactUrl: url => url.replace(/token=[^&]+/g, 'token=***'),
-    redactAttributes: attributes => {
-      const next = { ...attributes };
-      for (const key of Object.keys(next)) {
-        if (typeof next[key] === 'string') {
-          next[key] = next[key].replace(/\bd{11}\b/g, '***');
-        }
+    redactUrl(rawUrl) {
+      if (!rawUrl) return '';
+      try {
+        const url = new URL(rawUrl, location.href);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+        return url.origin + (pageTemplate(url.href) ?? url.pathname);
+      } catch {
+        return '';
       }
-      return next;
+    },
+    redactAttributes(attributes) {
+      const clean = { ...attributes };
+      delete clean['biz.email'];
+      return clean;
     },
   },
 });
 \`\`\`
 
-\`attributes\` 配置项：
+\`redactAttributes\` 在这里仅演示移除一个已知的业务字段。如果异常消息、堆栈或点击标签可能包含个人信息，还需针对实际内容配置规则。先在测试环境查看一条真实形状的请求体，再扩大采样。
 
-- \`attributes.page\`: 页面、接口、资源、错误等 RUM 数据都会带上。
-- \`attributes.metric\`: Web Vitals、Long Task、Route Timing、WebSocket 等 metric 会带上。
-- \`attributes.error\`: JS 错误、白屏、CSP 等错误类数据会带上。
-- \`attributes.custom\`: \`reportCustomEvent\` 上报的自定义事件会带上。
+## 11. 配置速查与常见故障
 
-\`privacy\` 配置项：
+| 常用配置 | 0.1.6 默认值与调整时机 |
+| --- | --- |
+| \`application.name\`、\`transport.endpoint\` | 两项必填。\`application.environment\` 默认 \`production\`，\`application.version\` 由业务发布流程提供。 |
+| \`context.user.id\`、\`context.attributes\` | 默认不提供业务用户和自定义属性。可通过 \`page\`、\`error\`、\`custom\` 函数给相应事件添加稳定维度，例如发布渠道。只给当前页面添加属性可用 \`rum.setViewContextProperty('biz.page_kind', 'order_detail')\`。 |
+| \`session.sampleRate\`、\`tracking.view.routeMode\` | 采样率默认 \`1\`，路由识别默认 \`'auto'\`。前者决定哪些会话可导出，后者影响自动 View 的划分。 |
+| \`tracking.request.allowedTracingUrls\` | 默认不主动传播链路头。用可信任的 API 来源和路径限定范围，独立于接口采集开关。 |
+| \`tracking.blankScreen\`、\`tracking.longTask\` | 白屏默认检测 \`body\`，按业务实际内容区调整。长任务默认关闭，开启后默认阈值 50 ms。 |
+| \`transport.batch\` | 默认内存队列 2048 条，单批最多 512 条，调度间隔 5000 ms。批满或主动 flush 可以提早发送。 |
+| \`privacy.trackingConsent\`、\`privacy.redactAttributes\` | 授权状态默认 \`'granted'\`，业务属性默认原样保留。有授权或脱敏要求时显式配置。 |
+| \`enabled\`、\`autoStart\`、\`debug\` | 依次默认为 \`true\`、\`true\`、\`false\`。临时打开 \`debug\` 可观察 SDK 诊断信息，注意控制台可见的数据。 |
+| \`extensions.plugins\`、\`extensions.instrumentations\` | 默认无业务扩展。分别注册自定义 RUM 插件、标准 OpenTelemetry instrumentation。 |
 
-- \`privacy.redactUrl\`: 处理 URL，例如 \`url.full\`、\`document.referrer\`、资源 URL。
-- \`privacy.redactAttributes\`: 处理 span 和 log 属性。适合兜底清理敏感字段。
-- \`plugins.httpBody.redact\`: 只处理请求和响应 body。
+| 现象 | 排查顺序 |
+| --- | --- |
+| Network 中没有 POST | 确认前台页面执行了初始化，\`enabled\` 已开启、授权已授予且会话采样率为 1。按第 2 节发送事件并 flush。手动 View 模式要先建立页面。 |
+| Collector 只有失败的 OPTIONS | 在接收端允许页面的 Origin、POST，以及 \`Content-Type\`、\`Authorization\` 请求头。只对白名单业务 API 传播的 \`traceparent\` 要在对应 API 的跨域配置里放行。 |
+| 请求返回 401、403 或 404 | 前两种先查应用和环境是否匹配 Token，确认没有手工重复拼接 Bearer。404 先查网关前缀和是否写成 \`/v1/rum/v1/rum\`。 |
+| POST 返回 2xx，平台查不到 | 先核对请求体内的 \`service.name\` 和事件名，再核对平台所选应用、时间范围及 Span 类型。仍查不到时向管理员提供操作时间与 \`view.id\`，不要附带 Token。 |
+| 页面或请求被记录两次 | 核对 npm 与 CDN 是否同时初始化、子应用是否重复创建实例、框架路由源是否与手动 \`startView()\` 混用。 |
+| 有接口耗时却没有后端 Trace，或瀑布缺少阶段明细 | 前者看业务 API 白名单、链路头和后端 APM，后者看浏览器计时能力与资源服务器的 \`Timing-Allow-Origin\`。 |
+| 看到 Custom 却找不到 Error | 检查业务是否只调用了 \`reportCustomEvent\`。需要 Error 类型时，在负责处理异常的位置调用 \`reportError\`。 |
 
-脱敏顺序可以简单理解为：URL 先走 \`redactUrl\`，属性整体再走 \`redactAttributes\`。
-
-## 9. 配置设备和会话
-
-\`device\` 和 \`session\` 默认开启，一般不需要配置。多应用共用同一域名时，可以自定义 storage key。
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-  },
-  plugins: {
-    device: {
-      storageKey: 'DEMO_DEVICE_ID',
-    },
-    session: {
-      storageKey: 'DEMO_SESSION',
-      inactivityMs: 30 * 60 * 1000,
-      maxLifetimeMs: 24 * 60 * 60 * 1000,
-    },
-  },
-});
-\`\`\`
-
-\`device\` 配置项：
-
-- \`device: true\`: 使用默认设备配置。
-- \`device.storageKey\`: 设备 ID 的 localStorage key，默认 \`BK_RUM_DEVICE_ID\`。
-- 设备 ID 跨会话持久，会写入 \`device.id\`。
-
-\`session\` 配置项：
-
-- \`session: true\`: 使用默认会话配置。
-- \`session.storageKey\`: 会话 storage key。默认会按上报 endpoint host 自动生成隔离后缀。
-- \`session.inactivityMs\`: 用户不活跃多久后创建新会话，默认 \`30\` 分钟。
-- \`session.maxLifetimeMs\`: 会话最长持续时间，默认 \`24\` 小时。
-
-会话会写入 \`session.id\`，并在首次创建或轮换时上报 \`session.start\` / \`session.rotate\` log。
-
-## 10. 手动上报业务事件
-
-### 自定义事件
-
-\`\`\`javascript
-bkOT.reportCustomEvent({
-  name: 'order.checkout',
-  attributes: {
-    'biz.order_id': 'O20260527001',
-    'biz.order_amount': 199,
-  },
-});
-\`\`\`
-
-### 自定义失败事件
-
-\`\`\`javascript
-bkOT.reportCustomEvent({
-  name: 'order.checkout',
-  attributes: {
-    'biz.order_id': 'O20260527001',
-  },
-  error: new Error('库存不足'),
-});
-\`\`\`
-
-### 手动上报用户操作
-
-\`\`\`javascript
-bkOT.reportAction({
-  type: 'click',
-  targetText: '立即购买',
-  targetTag: 'button',
-  attributes: {
-    'biz.order_id': 'O20260527001',
-  },
-});
-\`\`\`
-
-说明：
-
-- \`reportCustomEvent.name\`: 事件名，会生成 \`custom.${name}\` span。
-- \`reportCustomEvent.attributes\`: 业务属性，会和 \`attributes.custom\` 合并。
-- \`reportCustomEvent.error\`: 传入后事件结果会标记为 error，并记录 exception。
-- \`reportAction.type\`: 操作类型，会生成 \`action.\${type}\` span。
-- 未命中采样时，手动上报事件会被静默丢弃；\`debug: true\` 时会打印提示。
-
-## 11. 控制采样、调试和上报
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  debug: true,
-  enabled: true,
-  sampling: {
-    rate: 0.2,
-  },
-  spanProcessor: 'batch',
-  spanBatch: {
-    maxQueueSize: 2048,
-    maxExportBatchSize: 512,
-    scheduledDelayMillis: 5000,
-    exportTimeoutMillis: 30000,
-  },
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-    token: 'your-report-token',
-    headers: {
-      'X-Biz-ID': 'demo',
-    },
-    signals: {
-      traces: {
-        timeoutMillis: 10000,
-      },
-      metrics: {
-        concurrencyLimit: 2,
-      },
-    },
-  },
-});
-\`\`\`
-
-常用控制项：
-
-- \`enabled\`: 是否启用 SDK，默认 \`true\`。设为 \`false\` 后不会启动采集和上报。
-- \`debug\`: 是否在控制台输出 exporter 数据和插件异常，默认 \`false\`。
-- \`sampling.rate\`: 采样率，范围 \`0 - 1\`，默认 \`1\`。
-- \`spanProcessor\`: trace processor 模式，默认 \`batch\`。本地调试可用 \`simple\`。
-- \`spanBatch\`: \`batch\` 模式的批量上报配置。
-- \`transport.endpoint\`: OTLP collector 根地址，默认 \`http://localhost:4318\`。
-- \`transport.token\`: 默认鉴权 token。
-- \`transport.headers\`: 所有信号共用请求头。
-- \`transport.signals.traces/metrics/logs\`: 分别配置某一类信号。
-
-采样结果会在一次浏览器会话中保持稳定。\`rate < 1\` 时，SDK 会把采样结果写入 \`sessionStorage\`；不可用时降级到内存缓存。
-
-如果三类信号要发到不同地址：
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-    token: 'your-report-token',
-    signals: {
-      endpoints: {
-        traces: 'https://trace.example.com/v1/traces',
-        metrics: 'https://metric.example.com/v1/metrics',
-        logs: 'https://log.example.com/v1/logs',
-      },
-    },
-  },
-});
-\`\`\`
-
-请求头优先级为：\`transport.token\` 默认头 < \`transport.headers\` < 单信号 \`headers\`。
-
-## 12. 控制启动和生命周期
-
-默认 \`autoStart: true\`。如果要先注册自定义插件或 instrumentation，再启动 SDK，可以关闭自动启动。
-
-\`\`\`javascript
-const bkOT = new BkOpenTelemetry({
-  autoStart: false,
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-  },
-});
-
-await bkOT.start();
-\`\`\`
-
-生命周期方法：
-
-\`\`\`javascript
-await bkOT.flush();
-await bkOT.shutdown();
-\`\`\`
-
-- \`start\`: 启动 provider、instrumentation 和插件。重复调用会直接返回。
-- \`flush\`: 立即刷新插件、trace、metric、log。
-- \`shutdown\`: 先刷新，再卸载插件、事件监听和 instrumentation。关闭后不能再次启动同一个实例。
-
-## 13. 扩展插件
-
-普通接入方通常不需要扩展插件。只有默认采集不满足时，再使用插件能力。
-
-\`\`\`javascript
-import { BkOpenTelemetry, createPlugin } from '@blueking/open-telemetry';
-
-const plugin = createPlugin({
-  name: 'demo-plugin',
-  init(context) {
-    context.setRuntimeAttributes({
-      'biz.plugin_enabled': true,
-    });
-
-    const span = context.startSpan('demo.plugin_ready', {
-      'biz.plugin': 'demo',
-    });
-    span.end();
-  },
-});
-
-const bkOT = new BkOpenTelemetry({
-  autoStart: false,
-  plugins: {
-    custom: [plugin],
-  },
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-  },
-});
-
-await bkOT.start();
-\`\`\`
-
-也可以在 \`start()\` 前链式注册：
-
-\`\`\`javascript
-bkOT.use(plugin);
-\`\`\`
-
-插件上下文常用方法：
-
-- \`context.startSpan\`: 创建 span。
-- \`context.emitLog\`: 上报 log，并自动带上运行期公共属性和脱敏。
-- \`context.meter\`: 创建 metric。
-- \`context.setRuntimeAttributes\`: 更新后续数据都会携带的公共属性。
-- \`context.getRuntimeAttributes\`: 获取当前公共属性快照。
-- \`context.setUser\`: 更新用户上下文。
-- \`context.setView\`: 更新 View 上下文。
-
-## 14. 接入原生 OpenTelemetry Instrumentation
-
-\`\`\`javascript
-import { BkOpenTelemetry } from '@blueking/open-telemetry';
-import { MyCustomInstrumentation } from './my-custom-instrumentation';
-
-const bkOT = new BkOpenTelemetry({
-  autoStart: false,
-  instrumentations: {
-    custom: [new MyCustomInstrumentation()],
-  },
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-  },
-});
-
-await bkOT.start();
-\`\`\`
-
-也可以在 \`start()\` 前链式注册：
-
-\`\`\`javascript
-bkOT.useInstrumentation(new MyCustomInstrumentation());
-\`\`\`
-
-注意：\`use\` 和 \`useInstrumentation\` 必须在 \`start()\` 前调用。如果使用默认自动启动，请改成 \`autoStart: false\`。
-
-## 15. 完整配置速查
-
-\`\`\`javascript
-new BkOpenTelemetry({
-  app: {
-    name: 'demo-app',
-    environment: 'production',
-    version: '1.0.0',
-  },
-  user: {
-    id: 'user-001',
-  },
-  transport: {
-    endpoint: 'https://your-otlp-collector',
-    token: 'your-report-token',
-    headers: {},
-    signals: {
-      endpoints: {
-        traces: 'https://your-otlp-collector/v1/traces',
-        metrics: 'https://your-otlp-collector/v1/metrics',
-        logs: 'https://your-otlp-collector/v1/logs',
-      },
-      traces: {
-        headers: {},
-        timeoutMillis: 10000,
-        concurrencyLimit: 2,
-      },
-      metrics: {},
-      logs: {},
-    },
-  },
-  enabled: true,
-  autoStart: true,
-  debug: false,
-  sampling: {
-    rate: 1,
-  },
-  spanProcessor: 'batch',
-  spanBatch: {
-    maxQueueSize: 2048,
-    maxExportBatchSize: 512,
-    scheduledDelayMillis: 5000,
-    exportTimeoutMillis: 30000,
-  },
-  route: {
-    getPathGroup: url => new URL(url, location.href).pathname,
-  },
-  attributes: {
-    page: () => ({}),
-    metric: () => ({}),
-    error: () => ({}),
-    custom: () => ({}),
-  },
-  privacy: {
-    redactUrl: url => url,
-    redactAttributes: attributes => attributes,
-  },
-  instrumentations: {
-    documentLoad: true,
-    fetch: true,
-    xhr: true,
-    userInteraction: true,
-  },
-  plugins: {
-    pageView: true,
-    resource: true,
-    error: true,
-    webVitals: true,
-    blankScreen: true,
-    device: true,
-    session: true,
-    action: false,
-    httpBody: false,
-    longTask: false,
-    routeTiming: false,
-    cspViolation: false,
-    websocket: false,
-  },
-});
-\`\`\`
-
-配置默认值：
-
-- \`autoStart\`: 默认 \`true\`。
-- \`enabled\`: 默认 \`true\`。
-- \`debug\`: 默认 \`false\`。
-- \`sampling.rate\`: 默认 \`1\`。
-- \`spanProcessor\`: 默认 \`batch\`。
-- \`transport.endpoint\`: 默认 \`http://localhost:4318\`。
-- \`app.environment\`: 默认 \`production\`。
-- \`app.name\`: 默认 \`unknown_service\`。
-
-## 16. 推荐接入顺序
-
-新项目建议按下面顺序接入：
-
-1. 先配置 \`app\`、\`transport\`、\`user\`，确认页面访问、错误、接口请求能上报。
-2. 再配置 \`route.getPathGroup\`，避免 URL 动态 ID 导致维度过高。
-3. 按业务需要开启 \`routeTiming\`、\`longTask\`、\`action\`、\`websocket\`。
-4. 排障时再开启 \`httpBody\`，并先做好脱敏。
-5. 最后补充 \`attributes\` 和 \`privacy\`，统一业务维度和敏感信息处理。
-`;
+更多参数与框架示例随 npm 包发布。打开 \`skills/bk-rum-web/SKILL.md\` 可按主题找到同版本的配置、路由、隐私、字段字典和排障说明。`;
 
 export const AEGIS_MD = `# @tencent/aegis-web-sdk-v2
 

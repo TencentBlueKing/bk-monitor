@@ -1,16 +1,92 @@
+import json
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, TestCase
+from django.http import Http404, JsonResponse
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import Resolver404, resolve
 from django.utils import timezone
 from rest_framework.response import Response
+from rest_framework.exceptions import PermissionDenied
 
 from apps.constants import ExternalPermissionActionEnum, TokenStatusEnum
 from apps.iam.handlers.actions import ActionEnum
 from apps.log_commons.constants import DEFAULT_EXTERNAL_PERMISSION_EXPIRE_DAYS
 from apps.log_commons.handlers.external_permission import ExternalPermissionHandler
-from apps.log_commons.models import ExternalPermission
+from apps.log_commons.models import ExternalPermission, ExternalPermissionApplyRecord
+from apps.utils.local import get_request, get_request_username, temporary_request
+
+
+class TestExternalGatewayIdentity(SimpleTestCase):
+    def make_request(self, *, index_set_ids=None):
+        selector = {"index_set_ids": index_set_ids} if index_set_ids is not None else {}
+        request = RequestFactory().post(
+            "/dispatch_external_proxy/",
+            {
+                "url": "/field/",
+                "space_uid": "bkcc__123",
+                "method": "POST",
+                "data": json.dumps(selector),
+            },
+            content_type="application/json",
+        )
+        request.user = SimpleNamespace(username="viewer")
+        request.session = {}
+        request.app = SimpleNamespace(bk_app_code="proxy_app", verified=True)
+        request.jwt = SimpleNamespace(payload={"user": {"verified": True, "bk_username": "viewer"}})
+        return request
+
+    def test_proxy_requires_gateway_user(self):
+        from log_adapter.home.views import dispatch_external_proxy
+
+        request = self.make_request()
+        request.jwt = None
+        self.assertEqual(dispatch_external_proxy(request).status_code, 403)
+
+    def test_proxy_delegates_only_during_view_call(self):
+        from log_adapter.home import views
+
+        request = self.make_request()
+
+        def destination(fake_request):
+            self.assertIs(get_request(), fake_request)
+            self.assertEqual(get_request_username(), "maintainer")
+            self.assertEqual(fake_request.request_id, "request-id")
+            self.assertEqual(fake_request.external_user_info["username"], "viewer")
+            self.assertFalse(hasattr(fake_request, "app"))
+            return JsonResponse({"result": True})
+
+        with (
+            patch.object(views, "resolve", return_value=SimpleNamespace(func=destination, kwargs={})),
+            patch.object(views.RequestProcessor, "is_default_allowed", return_value=True),
+            patch.object(views.AuthorizerSettings, "get_authorizer", return_value="maintainer"),
+            patch.object(views.auth, "authenticate", return_value=SimpleNamespace(username="maintainer")),
+            patch.object(views.ExternalAuditRecorder, "push"),
+            temporary_request(request, request_id="request-id"),
+        ):
+            self.assertEqual(views.dispatch_external_proxy(request).status_code, 200)
+            self.assertIs(get_request(), request)
+            self.assertEqual(request.user.username, "viewer")
+            self.assertEqual(request.session, {})
+
+    def test_proxy_field_query_checks_every_selected_index(self):
+        from log_adapter.home import views
+
+        request = self.make_request(index_set_ids=[21, 22])
+        destination = SimpleNamespace(cls=SimpleNamespace(__name__="FieldViewSet"), actions={"post": "fetch_topk_list"})
+        with (
+            patch.object(views, "resolve", return_value=SimpleNamespace(func=destination, kwargs={})),
+            patch.object(views.AuthorizerSettings, "get_authorizer", return_value="maintainer"),
+            patch.object(
+                views.ExternalPermission,
+                "get_authorizer_permission",
+                return_value={"bkcc__123": [ExternalPermissionActionEnum.LOG_SEARCH.value]},
+            ),
+            patch.object(views.ExternalPermission, "get_resources", return_value={"allowed": True, "resources": [21]}),
+            patch.object(views.ExternalAuditRecorder, "push"),
+        ):
+            self.assertEqual(views.dispatch_external_proxy(request).status_code, 403)
 
 
 class TestExternalIndexSetListFilter(SimpleTestCase):
@@ -121,6 +197,69 @@ class TestExternalPermissionCreate(TestCase):
             kwargs["expire_time"] = expire_time
         ExternalPermission.create(**kwargs)
         return kwargs.get("expire_time")
+
+    def _edit(self, users, resources, request_user=None, **overrides):
+        from apps.log_commons.views import ExternalPermissionViewSet
+
+        data = {
+            "action_id": self.ACTION_ID,
+            "space_uid": self.SPACE_UID,
+            "authorized_users": users,
+            "resources": resources,
+            "operate_type": "update",
+            "expire_time": None,
+            **overrides,
+        }
+        view = ExternalPermissionViewSet()
+        request = SimpleNamespace(user=request_user or SimpleNamespace(is_superuser=True))
+        with patch.object(view, "params_valid", return_value=data):
+            return view.create_or_update(request).data
+
+    @patch("apps.log_commons.views.get_maintainers", return_value=["maintainer"])
+    def test_space_viewer_cannot_change_existing_grants(self, _maintainers):
+        viewer = SimpleNamespace(is_superuser=False, username="viewer")
+        with self.assertRaises(PermissionDenied):
+            self._edit(["receiver"], ["index"], request_user=viewer)
+
+    @override_settings(ESB_DISABLED=True)
+    def test_reduce_existing_grant_without_itsm(self):
+        expiry = self._create(["alice"], ["a", "b"])
+        earlier = expiry - timedelta(days=1)
+        with patch.object(ExternalPermission, "create_approval_ticket") as ticket:
+            self.assertFalse(self._edit(["alice"], ["a"], expire_time=earlier)["need_approval"])
+            self.assertFalse(self._edit(["alice"], ["a"])["need_approval"])
+            ticket.assert_not_called()
+        grant = self._get("alice")
+        self.assertEqual((grant.resources, grant.expire_time), (["a"], earlier))
+
+    @override_settings(ESB_DISABLED=True)
+    def test_expansion_rejected_before_removals_or_audit(self):
+        expiry = self._create(["alice", "bob"], ["a", "b"])
+        for args in [
+            (["alice"], ["new"], {"operate_type": "create"}),
+            (["alice"], ["new"], {}),
+            (["alice"], ["a"], {"expire_time": expiry + timedelta(days=1)}),
+            (["alice", "new"], ["a"], {"view_type": "resource"}),
+        ]:
+            with self.subTest(args=args), self.assertRaises(Http404):
+                self._edit(*args[:2], **args[2])
+        self.assertEqual(set(self._get("bob").resources), {"a", "b"})
+        self.assertEqual(set(self._get("alice").resources), {"a", "b"})
+        self.assertEqual(self._get("alice").expire_time, expiry)
+        self.assertFalse(ExternalPermissionApplyRecord.objects.filter(space_uid=self.SPACE_UID).exists())
+        self.assertFalse(self._edit(["alice"], ["a"], view_type="resource")["need_approval"])
+        self.assertEqual(self._get("bob").resources, ["b"])
+
+    @override_settings(ESB_DISABLED=False)
+    def test_default_switch_keeps_approval_for_new_grants(self):
+        for multi in (False, True):
+            with (
+                self.subTest(multi=multi),
+                override_settings(ENABLE_MULTI_TENANT_MODE=multi),
+                patch.object(ExternalPermission, "create_approval_ticket") as ticket,
+            ):
+                self.assertTrue(self._edit(["alice"], ["new"], operate_type="create")["need_approval"])
+                ticket.assert_called_once()
 
     # ---------- 全新用户创建 ----------
     def test_new_users_created(self):

@@ -9,6 +9,7 @@
 「自定义上报」不处理：即排除 collector_scenario_id in [custom, client]
 （与采集项列表 NOT_CUSTOM 过滤口径一致）。
 """
+
 import sys
 
 from django.core.management import BaseCommand, CommandError
@@ -16,7 +17,7 @@ from django.core.management import BaseCommand, CommandError
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.models import CollectorConfig
 from apps.log_search.constants import CollectorScenarioEnum
-from apps.utils.local import activate_request
+from apps.utils.local import activate_request, single_tenant_backend_username
 from apps.utils.thread import generate_request
 
 # 自定义上报对应的采集场景，停用时跳过
@@ -137,12 +138,7 @@ class Command(BaseCommand):
         )
         for c in collectors:
             Prompt.print(
-                "  - [biz {bk_biz_id}] id={cid} scenario={scenario} name={name}".format(
-                    bk_biz_id=c.bk_biz_id,
-                    cid=c.collector_config_id,
-                    scenario=c.collector_scenario_id,
-                    name=c.collector_config_name,
-                )
+                f"  - [biz {c.bk_biz_id}] id={c.collector_config_id} scenario={c.collector_scenario_id} name={c.collector_config_name}"
             )
 
         if dry_run:
@@ -155,8 +151,8 @@ class Command(BaseCommand):
                 Prompt.warning(msg="已取消操作")
                 return
 
-        # 以 admin 身份执行，避免 stop() 内获取请求用户失败
-        activate_request(generate_request("admin"))
+        # 使用后台身份，为 stop() 提供请求上下文
+        activate_request(generate_request(single_tenant_backend_username("admin")))
 
         success_ids = []
         failed_items = []

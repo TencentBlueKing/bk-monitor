@@ -9,7 +9,8 @@
 
 ## Server 与权限
 
-声明包含 16 个公开业务 Server。`name` 使用现有名称的后缀，例如 `alarm`，网关生成
+声明包含 21 个业务 Server。`prod` 在 MCP 市场公开，`stage` 同步为非公开并保持启用。
+`name` 使用现有名称的后缀，例如 `alarm`，网关生成
 `bk-monitor-prod-alarm`。同名 Server 原位更新，既有访问地址保持有效；未声明的 Server 不由此接口删除。
 
 全部声明的 Server 使用 Streamable HTTP，开启 OAuth2 公开客户端模式和个人令牌，关闭原始响应。
@@ -18,42 +19,57 @@
 Server 的个人令牌开关与每个 API 资源的 `oauth2PersonalClientEnabled` 是两层控制；本次不修改资源级鉴权设置。
 
 工具以 `resource_names` 显式列出，工具名沿用资源的 `operationId`，包括 `apm_mcp_calculate_by_range`。
-新增工具时应同时更新资源声明、对应 Server 清单及 `release.version`。`operation_mcp.yaml` 不纳入 Server 注册，
+新增工具时应同时更新资源声明、对应 Server 清单及 `release.version`。
+Profiling 主动采集的 15 个工具与其他 APM 工具一样定义在 `apm_mcp.yaml`：6 个查询工具和结果导出
+`export_active_profiling_result` 并入 `profiling-query`（导出与 `export_profile_pprof` 一样需要 `confirm`，资源级不开启个人令牌）；
+预览进程、立即采集、取消执行、执行改名和计划增删改启停共 8 个写操作工具单独放在 `profiling-collect`（前三个会在主机上执行作业，计划类会下发配置），
+使用独立的管理权限 `using_profiling_collect_mcp`（IAM 迁移 `0020_profiling_collect_mcp`），请求 Schema 必填 `confirm=true`，
+资源级不开启个人令牌；查询与导出仍使用 `using_apm_mcp`，SaaS 权限回退均为 `view_business_v2`。`operation_mcp.yaml` 不纳入 Server 注册，
 `ops_mcp.yaml` 和 `openclaw_recovering_mcp.yaml` 属于专用入口，本次不注册成通用业务 Server。
 
-## 三环境核对记录
+## Server 清单
 
-2026-11-09 通过各环境 `bk-monitor` 网关的 MCP Server 列表和编辑表单只读核对，均为 `prod`。
-下表数字为表单中的已选工具数，`—` 表示该网关没有注册此 Server。核对时未保存任何网关配置。
+下表的工具数来自 `definition.yaml` 中各 Server 的 `resource_names`。
 
-| Server 后缀 | BKOP | BKTE | BK2GAME | 声明工具数 |
-| --- | ---: | ---: | ---: | ---: |
-| metadata-query | — | — | 2 | 2 |
-| metrics-query | — | 4 | 4 | 4 |
-| log-query | — | 5 | 6 | 6 |
-| log-scene-search | 4 | — | — | 4 |
-| event-query | — | — | 3 | 3 |
-| alarm | — | 10 | 11 | 12 |
-| alarm-handling | 18 | 17 | — | 18 |
-| dashboard-query | — | — | 2 | 2 |
-| dashboard-edit | — | — | 2 | 2 |
-| tracing | — | — | 7 | 11 |
-| profiling-query | 4 | 4 | 4 | 4 |
-| relation-query | — | — | 2 | 2 |
-| log-collector | 17 | 17 | — | 17 |
-| log-extract | 7 | — | — | 7 |
-| recording-rule | 7 | 7 | — | 7 |
-| unified | 5 | 5 | — | 5 |
-| operation-data-query（不公开，已排除） | 3 | — | — | — |
-| Server 总数 | 8 | 8 | 10 | 16 |
+| Server 后缀 | 声明工具数 |
+| --- | ---: |
+| metadata-query | 2 |
+| metrics-query | 5 |
+| log-query | 7 |
+| log-scene-search | 4 |
+| event-query | 3 |
+| alarm | 12 |
+| alarm-handling | 18 |
+| dashboard-query | 3 |
+| dashboard-edit | 2 |
+| tracing | 12 |
+| profiling-query | 12 |
+| profiling-collect | 8 |
+| relation-query | 2 |
+| log-collector | 20 |
+| log-extract | 7 |
+| recording-rule | 7 |
+| uptime-check-query | 6 |
+| uptime-check-edit | 7 |
+| metric-collector-query | 6 |
+| metric-collector-edit | 6 |
+| unified | 5 |
 
-本次只管理表中 16 个公开 Server。BKOP 已有的内部运营 Server 不由本次同步删除，若没有其他变更，
-其网关列表发布后预计共 17 个；BKTE、BK2GAME 预计各 16 个。
+## 从告警找指标
 
-已有同名 Server 的工具均被保留。BKTE 的 `log-query` 补充 `search_index_set_context`，`alarm` 补充
-`get_strategy_snapshot` 与 `get_strategy_detail`，`alarm-handling` 补充 `create_alarm_notice_group`；
-BK2GAME 的 `alarm` 补充 `get_strategy_detail`。其他缺失 Server 在对应环境发布此代码时创建。
-核对范围为上述三个环境的 `bk-monitor` 网关；旧网关及其他环境尚未核对。
+在 `metrics-query` 中调用 `find_metrics`，设置 `mode=diagnostic` 并传入 `bk_biz_id` 和 `alert_id`。仅提供告警时，`trigger_metrics` 是触发指标，`alert_object_metrics` 是可按同一实体查询的其他候选。加 `keyword` 可检索任务相关的指标，加 `table_id` 可列出表内指标，两者同传时在指定表内匹配。
+
+从候选的 `templates` 选择语句，交给 `execute_range_query` 核验故障窗口内有无样本。实体身份缺失时检查 `entity_resolution`，跨天告警可用 `window_page` 获取后续分段。省略 `mode` 时沿用原有返回结构。Unified 可通过 `lookup_tool_schema` 获取相同的入参。
+
+## 按关键词查找日志采集配置
+
+在 `log-collector` 中调用 `find_log_collectors`，传入 `bk_biz_id` 和 `keyword`。结果只包含当前用户在该业务可查看的采集配置，按可见实例计算 `total` 和分页。可以将条目里的 `next_tool.arguments` 交给 `get_log_collector` 查看详情。索引集使用 `log-query` 中的 `find_index_sets` 单独查询。
+
+日志平台需要先支持按可见采集实例过滤，再启用监控侧的新工具。旧日志平台返回的列表缺少可见性确认标志时，工具会报告上游不可用。
+
+## 查询仪表盘变量可选值
+
+在 `dashboard-query` 中调用 `get_dashboard_variable_value`，先从 `get_dashboard_detail_by_uid` 读取 `templating.list` 变量定义，再传入 `bk_biz_id`、`scenario`、`type` 和 `params`（级联变量通过 `params.where` 传入上游已选值）。工具在 `using_dashboard_mcp`（或原生 `view_dashboard_v2`）入口校验之外，按变量实际访问的数据源校验对应的业务数据权限与资源归属（CMDB 主机/拓扑、采集配置、指标/事件结果表、日志索引集、PromQL、Kubernetes 集群资源）。
 
 ## 验证与发布验收
 
@@ -70,7 +86,7 @@ python -m pytest -c /dev/null -p no:cacheprovider \
 
 线上验收需在每个环境发布后单独完成：
 
-1. 确认资源版本 `0.0.10` 已在目标 stage 生效，MCP 同步日志中的 Server 名称和数量与声明一致。
+1. 确认当前声明的资源版本已在目标 stage 生效，MCP 同步日志中的 Server 名称和数量与声明一致。
 2. 若网关返回 `pending`，等待网关异步同步完成，回读 Server 清单；命令退出成功不等于异步同步已经完成。
 3. 对照声明检查 `tools/list`，确认补充工具可见、现有应用授权保留，且内部运营入口未被新增注册。
 4. 使用当前用户凭据执行指标、日志、告警等只读查询，分别验证业务成功与权限不足时的响应。

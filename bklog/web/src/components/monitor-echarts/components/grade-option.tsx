@@ -32,78 +32,11 @@ import { bkMessage } from 'bk-magic-vue';
 
 import { parseTableRowData } from '../../../common/util';
 import { GradeFieldValueType, type GradeSetting } from '../../../views/retrieve-core/interface';
+import { getDefaultGradeOption, isGradeField } from '../../../views/retrieve-core/grade-options';
 import $http from '@/api';
 import { retrieveRowCacheService } from '@/storage';
 
 import './grade-option.scss';
-
-const getDefaultGradeOption = () => {
-  return {
-    disabled: false,
-    type: 'normal',
-    field: null,
-    fieldType: 'string',
-    valueType: GradeFieldValueType.VALUE,
-    settings: [
-      {
-        id: 'level_1',
-        color: '#D46D5D',
-        name: 'fatal',
-        regExp: '/\\b(?:FATAL|CRITICAL|EMERGENCY)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_2',
-        color: '#F59789',
-        name: 'error',
-        regExp: '/\\b(?:ERROR|ERR|FAIL(?:ED|URE)?)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_3',
-        color: '#F5C78E',
-        name: 'warn',
-        regExp: '/\\b(?:WARNING|WARN|ALERT|NOTICE)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_4',
-        color: '#6FC5BF',
-        name: 'info',
-        regExp: '/\\b(?:INFO|INFORMATION)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_5',
-        color: '#92D4F1',
-        name: 'debug',
-        regExp: '/\\b(?:DEBUG|DIAGNOSTIC)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'level_6',
-        color: '#A3B1CC',
-        name: 'trace',
-        regExp: '/\\b(?:TRACE|TRACING)\\b/i',
-        fieldValue: [],
-        enable: true,
-      },
-      {
-        id: 'others',
-        color: '#DCDEE5',
-        name: 'others',
-        regExp: '--',
-        fieldValue: [],
-        enable: true,
-      },
-    ],
-  };
-};
 
 export default defineComponent({
   emits: ['change'],
@@ -150,9 +83,13 @@ export default defineComponent({
     const isLoading = ref(false);
     const indexedRows = ref<Record<string, any>[]>([]);
 
-    const fieldList = computed(() =>
-      store.getters.rawFieldList.filter(f => f.es_doc_values && f.field_type === 'keyword'),
-    );
+    const fieldList = computed(() => {
+      const indexSet = store.state.retrieve.flatIndexSetList.find(
+        item => String(item.index_set_id) === String(store.state.indexId),
+      );
+      const isCustomReport = !store.state.indexItem.isUnionIndex && indexSet?.collector_scenario_id === 'custom';
+      return store.getters.rawFieldList.filter(field => isGradeField(field, isCustomReport));
+    });
 
     const gradeOptionField = computed(() => fieldList.value.find(f => f.field_name === gradeOptionForm.value.field));
 

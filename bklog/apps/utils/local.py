@@ -25,6 +25,7 @@ the project delivered to anyone in the future.
 import sys  # noqa
 import uuid  # noqa
 
+from contextlib import contextmanager
 from functools import lru_cache
 
 from apps.api import BKLoginApi  # noqa
@@ -47,6 +48,21 @@ def activate_request(request, request_id=None):
     request.request_id = request_id
     _local.request = request
     return request
+
+
+@contextmanager
+def temporary_request(request, request_id=None):
+    """临时绑定请求，退出时保留调用方的原始 request 和 request_id。"""
+    missing = object()
+    previous = get_local_param("request", missing)
+    activate_request(request, request_id=request_id)
+    try:
+        yield
+    finally:
+        if previous is missing:
+            del_local_param("request")
+        else:
+            set_local_param("request", previous)
 
 
 def get_request(peaceful=False):
@@ -77,9 +93,12 @@ def get_request_username(default="admin", *, use_backend=False):
     """
     from apps.utils.function import ignored
 
+    task_username = get_local_param("request.username", default="")
+    if task_username:
+        return task_username
     username = ""
     with ignored(Exception):
-        username = get_request().user.username or get_local_param("request.username", default="")
+        username = get_request().user.username or ""
     if username:
         return username
     if "celery" in sys.argv:
@@ -181,10 +200,27 @@ def get_request_tenant_id():
     """
     if settings.ENABLE_MULTI_TENANT_MODE:
         request = get_request(peaceful=True)
-        if request and request.META.get("HTTP_X_BK_TENANT_ID", ""):
-            return request.META.get("HTTP_X_BK_TENANT_ID", "")
-        if request and hasattr(request.user, "tenant_id"):
-            return request.user.tenant_id
+        if request:
+            user = getattr(request, "user", None)
+            jwt = getattr(request, "jwt", None)
+            if jwt:
+                app = getattr(request, "app", None)
+                if getattr(app, "verified", False) is True:
+                    claims = jwt.payload.get("user") or {}
+                    if claims.get("verified") is True:
+                        if claims.get("tenant_id"):
+                            return claims["tenant_id"]
+                        jwt_username = claims.get("bk_username") or claims.get("username")
+                        if jwt_username == getattr(user, "username", None) and getattr(user, "tenant_id", ""):
+                            return user.tenant_id
+                    if app.tenant_id:
+                        return app.tenant_id
+                    if getattr(app, "tenant_mode", "") == "global":
+                        gateway_tenant_id = request.META.get("HTTP_X_BK_TENANT_ID")
+                        if gateway_tenant_id:
+                            return gateway_tenant_id
+            elif getattr(user, "is_authenticated", False) and getattr(user, "tenant_id", ""):
+                return user.tenant_id
     # 后台任务没有请求上下文时，由调用方写入线程变量，避免回落到应用默认租户
     local_tenant_id = get_local_param("bk_tenant_id")
     if local_tenant_id:
@@ -219,10 +255,8 @@ def _single_tenant_admin_username(login_name: str) -> str:
 def _lookup_admin_username(bk_tenant_id: str, login_name: str) -> str | None:
     result = BKLoginApi.batch_lookup_virtual_user(
         {
-            "bk_tenant_id": bk_tenant_id,
             "lookup_field": "login_name",
             "lookups": login_name,
-            "bk_username": "admin",
         },
         bk_tenant_id=bk_tenant_id,
     )

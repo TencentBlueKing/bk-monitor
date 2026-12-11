@@ -8,12 +8,23 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from rum_web.handlers.builder.base import KeyInfoSection, group
+from rum_web.handlers.builder.base import KeyInfoSection, KeyValueListSection, group
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, named
 
 
 class ActionSpanOverview(SpanOverview):
-    BADGES = named("elapsed_time", "attributes.action.type", "attributes.outcome.type")
+    BADGES = named("elapsed_time", "attributes.action.type", "attributes.action.frustration.type", "status.code")
+
+
+class ActionKeyInfoListSection(KeyValueListSection):
+    ITEMS = named(
+        "attributes.action.type",
+        "attributes.action.id",
+        "attributes.action.target.name",
+        "attributes.action.target.tag",
+        "attributes.action.target.selector",
+        "attributes.action.end_reason",
+    )
 
 
 class ActionKeyInfoSection(KeyInfoSection):
@@ -25,4 +36,4 @@ class ActionKeyInfoSection(KeyInfoSection):
 
 class ActionSpanBuilder(SpanBuilder):
     OVERVIEW = ActionSpanOverview
-    SECTIONS = (ActionKeyInfoSection,)
+    SECTIONS = (ActionKeyInfoListSection, ActionKeyInfoSection)

@@ -29,6 +29,7 @@
     <span class="text">
       {{ tipsText }}
       <span
+        v-if="linkUrl"
         class="link"
         @click="handleOpenLink(linkUrl)"
         >{{ linkText }}</span

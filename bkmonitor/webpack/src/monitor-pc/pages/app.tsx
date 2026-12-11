@@ -24,6 +24,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { canSwitchSpace } from 'monitor-common/utils/space-entry';
 import { Component, ProvideReactive, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
@@ -134,6 +135,10 @@ export default class App extends tsc<object> {
   get bizId() {
     return this.$store.getters.bizId;
   }
+  /** RUM / RUM 检索灰度：列表含 0 时对所有业务开放 */
+  get isRumEnabled() {
+    return window.rum_biz_list?.some(id => (id === 0 ? true : +id === +this.bizId));
+  }
   get platformData() {
     const { appLogo, footerCopyrightContent, i18n } = platformConfigStore.publicConfig;
     return {
@@ -175,7 +180,7 @@ export default class App extends tsc<object> {
       // 异常检测或 Issue AI 分析任一能力开放时展示 AI 设置
       if (item.id === 'ai') return !!window.enable_aiops || !!window.enable_issue_ai_analysis;
       if (item.id === 'rum-explore') {
-        return window.rum_biz_list?.includes(+this.bizId);
+        return this.isRumEnabled;
       }
       return true;
     });
@@ -440,6 +445,7 @@ export default class App extends tsc<object> {
   }
   // 切换业务
   async handleBizChange(v: number) {
+    if (!(await canSwitchSpace(+v))) return;
     this.handleHeaderSettingShowChange(false);
     this.showBizList = false;
     this.$store.commit('app/SET_BIZ_ID', +v);
@@ -880,6 +886,8 @@ export default class App extends tsc<object> {
                     stickyList={this.spaceStickyList}
                     theme='dark'
                     value={+this.bizId}
+                    rememberDirectory
+                    remote
                     onChange={this.handleBizChange}
                     onOpenSpaceManager={this.handleOpenSpace}
                   />
@@ -920,7 +928,7 @@ export default class App extends tsc<object> {
                                 return false;
                               }
                               if (menu.id === 'rum') {
-                                return window.rum_biz_list?.includes(+this.bizId);
+                                return this.isRumEnabled;
                               }
                               return true;
                             })

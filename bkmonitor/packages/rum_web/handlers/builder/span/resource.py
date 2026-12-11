@@ -8,14 +8,15 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from django.utils.translation import gettext_lazy as _
 
 from bkmonitor.data_source.format import flatten_dict_data
 from semconv.rum.constants import ResourceType
-from rum_web.handlers.builder.base import BaseSection, KeyInfoSection, WaterfallSection, group
+from semconv.rum.field import FieldSpec
+from rum_web.handlers.builder.base import BaseSection, KeyInfoSection, KeyValueListSection, WaterfallSection, group
 from rum_web.handlers.builder.constants import SectionType
 from rum_web.handlers.builder.hover import RESOURCE_PHASE_HOVERS
 from rum_web.handlers.builder.span.base import SpanBuilder, SpanOverview, named
@@ -31,29 +32,80 @@ from rum_web.handlers.builder.span.timing.resource import (
 from rum_web.handlers.builder.utils import get_safe_number, safe_diff, waterfall
 
 
+def _decoded_body_size(flatten_data: dict[str, Any]) -> Any:
+    size = flatten_data.get("attributes.resource.size")
+    return size if size is not None else flatten_data.get("attributes.resource.decoded_body_size")
+
+
 class ResponseBodySizeItem:
     """解压后大小和正文压缩率共用同一个来源。"""
 
     def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
-        decoded_key = "attributes.resource.decoded_body_size"
-        decoded_size = flatten_data.get("attributes.resource.size")
-        if decoded_size is None:
-            decoded_size = flatten_data.get(decoded_key)
-
+        decoded_size = _decoded_body_size(flatten_data)
         encoded = get_safe_number(flatten_data.get("attributes.resource.encoded_body_size"), None)
         decoded = get_safe_number(decoded_size, None)
         return {
-            decoded_key: decoded_size,
+            "attributes.resource.decoded_body_size": decoded_size,
             "display.compression_ratio": None if encoded is None or not decoded else 1 - encoded / decoded,
         }
+
+
+class ResourceCacheHitItem:
+    def render(self, flatten_data: dict[str, Any]) -> dict[str, Any]:
+        return {"display.resource.cache_hit": self._infer_cache_hit(flatten_data)}
+
+    @staticmethod
+    def _infer_cache_hit(flatten_data: dict[str, Any]) -> bool | None:
+        delivery_type = flatten_data.get("attributes.resource.delivery_type")
+        timing_prefixes = (CURRENT_TIMING_PREFIX, OLD_TIMING_PREFIX)
+        # Service Worker 静态路由也可能返回缓存，此时无法确认 HTTP 缓存命中。
+        for prefix in timing_prefixes:
+            if any(
+                get_safe_number(flatten_data.get(f"{prefix}{field}")) > 0
+                for field in ("worker_start", "worker_router_evaluation_start", "worker_cache_lookup_start")
+            ) or any(
+                flatten_data.get(f"{prefix}{field}")
+                for field in ("worker_matched_router_source", "worker_final_router_source")
+            ):
+                return None
+        if delivery_type == "cache":
+            return True
+
+        transfer_size = get_safe_number(flatten_data.get("attributes.resource.transfer_size"), None)
+        decoded_size = get_safe_number(_decoded_body_size(flatten_data))
+        if delivery_type or transfer_size != 0 or decoded_size <= 0:
+            return None
+        for prefix in timing_prefixes:
+            request_start = get_safe_number(flatten_data.get(f"{prefix}request_start"))
+            response_start = get_safe_number(flatten_data.get(f"{prefix}response_start"))
+            if request_start > 0 and response_start > 0:
+                return True
+        return None
 
 
 class ResourceSpanOverview(SpanOverview):
     BADGES = named("elapsed_time", "attributes.resource.type", "attributes.http.response.status_code")
 
 
+class ResourceXhrAndFetchSpanOverview(SpanOverview):
+    BADGES = named(
+        "attributes.http.request.method",
+        "attributes.http.response.status_code",
+        "attributes.resource.type",
+        "elapsed_time",
+    )
+
+
+class ResourceXhrAndFetchKeyInfoListSection(KeyValueListSection):
+    ITEMS = named("attributes.url.full", "attributes.url.template", "attributes.server.address")
+
+
+class ResourceOthersKeyInfoListSection(KeyValueListSection):
+    ITEMS = named("attributes.url.full", "attributes.url.template")
+
+
 DURATION = group("duration", "elapsed_time")
-HTTP_RESULT = group("http_result", "attributes.http.response.status_code", "attributes.outcome.type")
+HTTP_RESULT = group("http_result", "attributes.http.response.status_code", "status.code")
 TRANSFER = group(
     "transfer",
     "attributes.resource.transfer_size",
@@ -86,21 +138,53 @@ class LoadingTimingSection(WaterfallSection):
         "total": _("总耗时"),
         "redirect": _("重定向"),
         "prepare": _("发起前等待"),
-        "queueing": _("[资源调度] 正在排队"),
-        "sw_startup": _("[ServiceWorker] 启动"),
-        "sw_request": _("[ServiceWorker] 发送请求"),
-        "sw_respond_with": _("[ServiceWorker] respondWith"),
+        "queueing": _("正在排队"),
+        "sw_startup": _("启动"),
+        "sw_request": _("发送请求"),
+        "sw_respond_with": _("respondWith"),
         "dns": _("DNS 查询"),
         "connect": _("连接建立"),
         "tls": _("TLS 建连"),
         "first_byte": _("等待首字节"),
         "download": _("内容传输"),
     }
+    PHASE_GROUP_RULES = (
+        (_("资源调度"), ("redirect", "prepare", "queueing")),
+        (_("Service Worker"), ("sw_startup", "sw_request", "sw_respond_with")),
+        (_("Request / Response"), ("dns", "connect", "tls", "first_byte", "download")),
+    )
 
     # 按 A→E 顺序匹配，连接复用需要优先于普通网络请求。
     LAYOUTS = (CrossOriginLayout, ServiceWorkerLayout, LocalLayout, ReusedLayout, NetworkLayout)
 
+    def _build_resource_transfer(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = [
+            item.render(self.flatten_data)
+            for item in named(
+                "attributes.resource.initiator_type",
+                "attributes.resource.delivery_type",
+                "attributes.resource.protocol",
+            )
+        ]
+        if (blocking := self.flatten_data.get("attributes.resource.render_blocking_status")) is not None:
+            items.append({"field_name": "attributes.resource.render_blocking_status", "value": blocking})
+        items.extend(
+            item.render(self.flatten_data)
+            for item in named(
+                "attributes.resource.transfer_size",
+                "attributes.resource.encoded_body_size",
+            )
+        )
+        items.append({"field_name": "attributes.resource.size", "value": _decoded_body_size(self.flatten_data)})
+        return items
+
     def get_data(self) -> dict[str, Any] | None:
+        data: dict[str, Any] | None = self._build_waterfall()
+        if data is not None:
+            data["resource_transfer"] = self._build_resource_transfer()
+        return data
+
+    def _build_waterfall(self) -> dict[str, Any] | None:
         # SDK 双写期间优先使用旧时间点，沿用旧版瀑布图的判定和分段。
         for timing_prefix in (OLD_TIMING_PREFIX, CURRENT_TIMING_PREFIX):
             start = self.numeric_or_none(f"{timing_prefix}start_time")
@@ -164,7 +248,7 @@ class ResourceOthersKeyInfoSection(KeyInfoSection):
         HTTP_RESULT,
         DURATION,
         TRANSFER,
-        group("delivery", "attributes.resource.delivery_type", "attributes.resource.cache.hit"),
+        group("delivery", "attributes.resource.delivery_type", ResourceCacheHitItem()),
         group("blocking", "attributes.resource.render_blocking_status"),
     )
 
@@ -175,27 +259,37 @@ class ResourceOthersResourceInfoSection(BaseSection):
     ITEMS = named(
         "attributes.resource.type",
         "attributes.url.template",
-        "attributes.server.address",
-        "attributes.http.request.method",
         "attributes.resource.protocol",
     )
 
 
 class ResourceXhrAndFetchSpanBuilder(SpanBuilder):
-    OVERVIEW = ResourceSpanOverview
-    SECTIONS = (ResourceXhrAndFetchKeyInfoSection, LoadingTimingSection)
+    OVERVIEW = ResourceXhrAndFetchSpanOverview
+    SECTIONS = (ResourceXhrAndFetchKeyInfoListSection, ResourceXhrAndFetchKeyInfoSection, LoadingTimingSection)
 
 
 class ResourceOthersSpanBuilder(SpanBuilder):
     OVERVIEW = ResourceSpanOverview
-    SECTIONS = (ResourceOthersKeyInfoSection, ResourceOthersResourceInfoSection, LoadingTimingSection)
+    SECTIONS = (
+        ResourceOthersKeyInfoListSection,
+        ResourceOthersKeyInfoSection,
+        ResourceOthersResourceInfoSection,
+        LoadingTimingSection,
+    )
 
 
 class ResourceSpanBuilder(SpanBuilder):
     XHR_FETCH_TYPES = frozenset({ResourceType.XHR.value, ResourceType.FETCH.value})
 
     @classmethod
-    def process(cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+    def process(
+        cls,
+        span: dict[str, Any],
+        related_spans: Sequence[dict[str, Any]] = (),
+        summary: Mapping[str, Any] | None = None,
+        *,
+        origin_fields: Sequence[FieldSpec] | None = None,
+    ) -> dict[str, Any]:
         resource_type = flatten_dict_data(span).get("attributes.resource.type")
         builder = ResourceXhrAndFetchSpanBuilder if resource_type in cls.XHR_FETCH_TYPES else ResourceOthersSpanBuilder
-        return builder.process(span, related_spans)
+        return builder.process(span, related_spans, summary=summary, origin_fields=origin_fields)
