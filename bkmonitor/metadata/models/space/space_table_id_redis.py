@@ -649,7 +649,7 @@ class SpaceTableIDRedis:
             models.ESStorage.objects.filter(
                 bk_tenant_id=bk_tenant_id,
                 table_id__in=table_id_list,
-            ).values("table_id", "storage_cluster_id", "source_type", "index_set", "origin_table_id")
+            ).values("table_id", "storage_cluster_id", "source_type", "index_set", "origin_table_id", "retention")
         )
         doris_rows = list(
             models.DorisStorage.objects.filter(
@@ -661,6 +661,7 @@ class SpaceTableIDRedis:
                 "bkbase_table_id",
                 "physical_tables",
                 "origin_table_id",
+                "expire_days",
             )
         )
         es_map = {row["table_id"]: row for row in es_rows}
@@ -979,7 +980,163 @@ class SpaceTableIDRedis:
             else:
                 continue
 
+        trace_candidate_table_ids = [
+            table_id for table_id in result if record_source_table_id.get(table_id, table_id) == table_id
+        ]
+        trace_meta_by_table_id = self._compose_apm_trace_sources(
+            bk_tenant_id=bk_tenant_id,
+            candidate_table_ids=trace_candidate_table_ids,
+            es_map=es_map,
+            doris_map=doris_map,
+        )
+        for table_id, (is_shared, sources) in trace_meta_by_table_id.items():
+            result[table_id]["is_shared"] = is_shared
+            result[table_id]["trace_sources"] = sources
+
         return result, claimed_table_ids
+
+    @staticmethod
+    def _compose_apm_trace_sources(
+        *,
+        bk_tenant_id: str,
+        candidate_table_ids: list[str],
+        es_map: dict[str, dict],
+        doris_map: dict[str, dict],
+    ) -> dict[str, tuple[bool, list[dict]]]:
+        """批量组装 APM Trace 表的共享标记与关联应用路由元信息。"""
+        if not candidate_table_ids:
+            return {}
+
+        from apm.models import ApmApplication, TraceDataSource
+
+        trace_data_sources = list(
+            TraceDataSource.objects.filter(result_table_id__in=candidate_table_ids).values(
+                "result_table_id",
+                "bk_biz_id",
+                "app_name",
+                "history_link_info",
+            )
+        )
+
+        trace_table_ids = {
+            table_id
+            for table_id in candidate_table_ids
+            if table_id.startswith("apm_global.shared_trace_") or "_bkapm.trace_" in table_id
+        }
+        trace_table_ids.update(row["result_table_id"] for row in trace_data_sources)
+        if not trace_table_ids:
+            return {}
+
+        data_sources_by_table_id: dict[str, list[dict]] = {}
+        biz_ids: set[int] = set()
+        app_names: set[str] = set()
+        for row in trace_data_sources:
+            data_sources_by_table_id.setdefault(row["result_table_id"], []).append(row)
+            biz_ids.add(row["bk_biz_id"])
+            app_names.add(row["app_name"])
+
+        app_map: dict[tuple[int, str], dict] = {}
+        if biz_ids and app_names:
+            app_rows = ApmApplication.objects.filter(
+                bk_biz_id__in=biz_ids,
+                app_name__in=app_names,
+                is_deleted=False,
+            ).values(
+                "bk_tenant_id",
+                "bk_biz_id",
+                "app_name",
+                "is_enabled",
+                "is_enabled_trace",
+                "update_time",
+            )
+            app_map = {(row["bk_biz_id"], row["app_name"]): row for row in app_rows}
+
+        def _to_unix_seconds(value: Any) -> int:
+            if isinstance(value, bool) or value is None:
+                return 0
+            if isinstance(value, (int, float)):
+                return int(value)
+            try:
+                return int(value.timestamp())
+            except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+                return 0
+
+        trace_meta_by_table_id: dict[str, tuple[bool, list[dict]]] = {}
+        for table_id in candidate_table_ids:
+            if table_id not in trace_table_ids:
+                continue
+
+            is_shared = table_id.startswith("apm_global.shared_")
+            matched_pairs: list[tuple[dict, dict]] = []
+            for data_source in data_sources_by_table_id.get(table_id, []):
+                app = app_map.get((data_source["bk_biz_id"], data_source["app_name"]))
+                if not app:
+                    continue
+                if not is_shared and app["bk_tenant_id"] != bk_tenant_id:
+                    continue
+                matched_pairs.append((data_source, app))
+
+            if not matched_pairs:
+                trace_meta_by_table_id[table_id] = (is_shared, [])
+                continue
+
+            retention = (es_map.get(table_id) or {}).get("retention")
+            if not isinstance(retention, (int, float)) or isinstance(retention, bool) or retention <= 0:
+                retention = (doris_map.get(table_id) or {}).get("expire_days")
+            if not isinstance(retention, (int, float)) or isinstance(retention, bool) or retention <= 0:
+                logger.warning(
+                    "compose apm trace sources: retention missing, tenant->[%s], table_id->[%s]",
+                    bk_tenant_id,
+                    table_id,
+                )
+                retention = 0
+            else:
+                retention = int(retention)
+
+            sources: list[dict] = []
+            for data_source, app in matched_pairs:
+                raw_history = data_source.get("history_link_info")
+                history_link_info: list[dict] = []
+                if isinstance(raw_history, list):
+                    for item in raw_history:
+                        if not isinstance(item, dict):
+                            continue
+                        item_table_id = item.get("table_id") or ""
+                        if not item_table_id:
+                            continue
+                        item_is_shared = item_table_id.startswith("apm_global.shared_")
+                        item_retention = item.get("retention")
+                        normalized_retention = (
+                            int(item_retention)
+                            if isinstance(item_retention, (int, float)) and not isinstance(item_retention, bool)
+                            else 0
+                        )
+                        history_link_info.append(
+                            {
+                                "table_id": item_table_id,
+                                "route_tenant": DEFAULT_TENANT_ID if item_is_shared else app["bk_tenant_id"],
+                                "is_shared": item_is_shared,
+                                "switched_at": _to_unix_seconds(item.get("switched_at")),
+                                "retention": normalized_retention,
+                            }
+                        )
+
+                sources.append(
+                    {
+                        "bk_tenant_id": app["bk_tenant_id"],
+                        "bk_biz_id": app["bk_biz_id"],
+                        "app_name": app["app_name"],
+                        "is_active": bool(app["is_enabled"] and app["is_enabled_trace"]),
+                        "updated_at": _to_unix_seconds(app.get("update_time")),
+                        "retention": retention,
+                        "history_link_info": history_link_info,
+                    }
+                )
+
+            sources.sort(key=lambda item: (item["bk_tenant_id"], item["bk_biz_id"], item["app_name"]))
+            trace_meta_by_table_id[table_id] = (is_shared, sources)
+
+        return trace_meta_by_table_id
 
     @staticmethod
     def _write_table_id_detail(
