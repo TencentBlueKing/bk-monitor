@@ -1,0 +1,86 @@
+name: Observability AI review
+
+on:
+  pull_request_target:
+    branches: [master]
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  review:
+    if: >-
+      github.repository == 'TencentBlueKing/bk-monitor' &&
+      !github.event.pull_request.draft &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ai-contract-review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: observability-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      # The base workflow reads GitHub metadata only. Never check out or execute PR code here.
+      - name: Select relevant changes
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if jq -e 'any(.pull_request.labels[]?; .name == "ai-contract-review")' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo "matched=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          number=$(jq -er '.pull_request.number' "$GITHUB_EVENT_PATH")
+          files="$RUNNER_TEMP/review-files.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$number/files?per_page=100" > "$files"
+          matched=$(jq -r '
+            def in_scope:
+              test("(^|[/_.-])(mcp|bkm_cli|api_token|personal_api|user_as_?code)([/_.-]|$)"; "i") or
+              test("^bkmonitor/(kernel_api/(rpc/|urls[.]py$|middlewares/authentication[.]py$)|bkmonitor/middlewares/authentication[.]py$|support-files/bkai/)") or
+              test("^bkmonitor/support-files/apigw/(resources/[^/]+/user/|definition[.]yaml$|resources[.]yaml$|scripts/merge_resources[.]py$)");
+            any(.[][]; any((.filename, .previous_filename) | strings; in_scope))
+          ' "$files")
+          if [[ "$matched" == false ]] && [[ $(jq '[.[][]] | length' "$files") -ge 3000 ]]; then
+            echo "::warning::GitHub caps PR file lists at 3000. Apply ai-contract-review to request a review."
+          fi
+          echo "matched=$matched" >> "$GITHUB_OUTPUT"
+
+      - name: Request a Cursor review
+        if: steps.scope.outputs.matched == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURSOR_WEBHOOK_URL: ${{ secrets.OBS_REVIEW_WEBHOOK_URL }}
+          CURSOR_WEBHOOK_KEY: ${{ secrets.OBS_REVIEW_WEBHOOK_KEY }}
+        run: |
+          set -euo pipefail
+          : "${CURSOR_WEBHOOK_KEY:?Missing OBS_REVIEW_WEBHOOK_KEY}"
+          case "$CURSOR_WEBHOOK_URL" in
+            https://api2.cursor.sh/automations/webhook/*) ;;
+            *) echo "Check OBS_REVIEW_WEBHOOK_URL" >&2; exit 1 ;;
+          esac
+
+          number=$(jq -er '.pull_request.number' "$GITHUB_EVENT_PATH")
+          sha=$(jq -er '.pull_request.head.sha' "$GITHUB_EVENT_PATH")
+          live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '[.head.sha,.state,(.draft|tostring)]|@tsv')
+          if [[ "$live" != "$(printf '%s\topen\tfalse' "$sha")" ]]; then
+            echo "Skipping a stale, closed or draft PR."
+            exit 0
+          fi
+
+          payload=$(jq -cn --arg repo "$GITHUB_REPOSITORY" --argjson number "$number" --arg sha "$sha" \
+            '{event:"observability_pr_review",repository:$repo,number:$number,head_sha:$sha}')
+          status=$(curl --silent --max-time 25 --proto '=https' \
+            --header "Authorization: Bearer $CURSOR_WEBHOOK_KEY" \
+            --header 'Content-Type: application/json' --data-binary "$payload" \
+            --output "$RUNNER_TEMP/cursor-response.json" --write-out '%{http_code}' "$CURSOR_WEBHOOK_URL")
+          if [[ "$status" != 2?? ]]; then
+            echo "Cursor webhook returned HTTP $status" >&2
+            exit 1
+          fi
+          if ! jq -e '.success == true and (.backgroundComposerId | type == "string" and length > 0)' \
+            "$RUNNER_TEMP/cursor-response.json" >/dev/null; then
+            echo "Cursor did not acknowledge an automation run" >&2
+            exit 1
+          fi
