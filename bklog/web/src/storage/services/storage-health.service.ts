@@ -1,8 +1,30 @@
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
  */
+
 import db from '../core/db';
+import {
+  classifyIndexedDBError,
+  collectRuntimeEnvironmentSnapshot,
+  type IndexedDBDiagnosticInfo,
+  type IndexedDBFailureStage,
+} from '../utils/indexeddb-diagnostic';
 import { PAGE_INSTANCE_ID } from '../utils/page-instance';
 
 const SUPPORT_NOTICE_KEY = '__bklog_storage_support_notice__';
@@ -29,6 +51,7 @@ const showWarning = (message: string) => {
 
 class StorageHealthService {
   private indexedDBUsable: boolean | null = null;
+  private indexedDBDiagnostic: IndexedDBDiagnosticInfo | null = null;
   private readonly pageInstanceId = PAGE_INSTANCE_ID;
   private workerFallbackNotified = false;
   private indexedDBFallbackNotified = false;
@@ -64,23 +87,102 @@ class StorageHealthService {
     if (this.indexedDBUsable !== null) return this.indexedDBUsable;
 
     if (!this.isIndexedDBSupported()) {
-      this.indexedDBUsable = false;
+      this.recordIndexedDBFailure(new Error('window.indexedDB is undefined'), 'support-check');
       return false;
     }
 
     try {
       await db.open();
       this.indexedDBUsable = true;
+      this.indexedDBDiagnostic = {
+        ...collectRuntimeEnvironmentSnapshot(),
+        usable: true,
+        supported: true,
+        category: 'none',
+        errorName: '',
+        errorMessage: '',
+        stage: 'none',
+        timestamp: Date.now(),
+      };
       return true;
     } catch (error) {
       console.warn('[bklog-storage] IndexedDB open failed', error);
-      this.indexedDBUsable = false;
+      this.recordIndexedDBFailure(error, 'open');
+      return false;
+    }
+  }
+
+  recordIndexedDBFailure(
+    error: unknown,
+    stage: IndexedDBFailureStage = 'open',
+    explicit?: { errorMessage?: string; errorName?: string },
+  ) {
+    const env = collectRuntimeEnvironmentSnapshot();
+    const classified = classifyIndexedDBError(error, {
+      supported: env.supported,
+      errorName: explicit?.errorName,
+      errorMessage: explicit?.errorMessage,
+    });
+    this.indexedDBUsable = false;
+    this.indexedDBDiagnostic = {
+      ...env,
+      usable: false,
+      category: classified.category,
+      errorName: classified.errorName,
+      errorMessage: classified.errorMessage,
+      stage,
+      timestamp: Date.now(),
+    };
+    return this.indexedDBDiagnostic;
+  }
+
+  getIndexedDBDiagnostic(): IndexedDBDiagnosticInfo {
+    const env = collectRuntimeEnvironmentSnapshot();
+    if (this.indexedDBDiagnostic) {
+      return {
+        ...this.indexedDBDiagnostic,
+        ...env,
+      };
+    }
+
+    return {
+      ...env,
+      usable: this.indexedDBUsable,
+      category: this.indexedDBUsable === false ? 'unknown' : 'none',
+      errorName: '',
+      errorMessage: '',
+      stage: 'none',
+      timestamp: Date.now(),
+    };
+  }
+
+  async recheckIndexedDBUsable() {
+    if (this.indexedDBUsable === false && db.isOpen()) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close error on broken database handle before re-probing.
+      }
+    }
+    this.resetIndexedDBUsable();
+    const usable = await this.ensureIndexedDBUsable();
+    if (!usable) {
+      return false;
+    }
+
+    try {
+      await db.activeRetrieveQueries.limit(1).toArray();
+      return true;
+    } catch (error) {
+      console.warn('[bklog-storage] IndexedDB probe read failed', error);
+      this.recordIndexedDBFailure(error, 'open');
       return false;
     }
   }
 
   resetIndexedDBUsable() {
     this.indexedDBUsable = null;
+    this.indexedDBDiagnostic = null;
   }
 
   notifyCompatibilityIssue(reason?: string) {
@@ -89,7 +191,7 @@ class StorageHealthService {
     this.safeSessionSet(SUPPORT_NOTICE_KEY, '1');
     showWarning(
       reason ||
-        '当前浏览器不支持或限制了 IndexedDB，本次检索将使用内存降级模式；大日志结果可能出现加载变慢或无法完整展示，建议使用最新版 Chrome / Edge。',
+        '当前浏览器不支持或限制了 IndexedDB，日志检索结果暂无法写入本地缓存并展示，请按页面排查方案检查浏览器环境后重试。',
     );
   }
 
