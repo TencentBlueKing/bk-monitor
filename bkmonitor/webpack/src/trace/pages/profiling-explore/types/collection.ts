@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import type { CollectionMethodEnum, ProcessSelectorDisplayKindEnum, ShortcutCronEnum } from '../utils/collection';
+import type { ProcessSelectorDisplayKindEnum, ShortcutCronEnum } from '../utils/collection';
 import type { CollectionHistoryFilters, CollectionResultSelection } from './collection-history';
 import type { CollectionResultsState } from './collection-results';
 import type { TableProps } from '@blueking/tdesign-ui';
@@ -37,7 +37,7 @@ export interface CollectionDraft {
   endAt: null | number;
   executeAt: null | number;
   hosts: CollectionHost[];
-  method: CollectionMethod;
+  method: string;
   name: string;
   process: ProcessDraft;
   processMode: ProcessMode;
@@ -75,8 +75,8 @@ export interface CollectionHost {
   os_type?: string;
 }
 export interface CollectionMeta {
-  collection_methods: CollectionMethod[];
-  collection_types_by_method: Record<CollectionMethod, CollectionType[]>;
+  collection_methods: string[];
+  collection_types_by_method: Record<string, CollectionType[]>;
   collector_config: Record<CollectionType, CollectorConfig>;
   enabled: boolean;
   execution_status_filters?: string[];
@@ -86,11 +86,10 @@ export interface CollectionMeta {
   schedule_types: ScheduleType[];
   stack_unwinds: string[];
 }
-export type CollectionMethod = GetEnumTypeTool<typeof CollectionMethodEnum>;
 
 export interface CollectionPayload {
   bk_biz_id: number;
-  collection_method: CollectionMethod;
+  collection_method: string;
   collection_type: CollectionType;
   collector_config: CollectorConfig;
   name: string;
