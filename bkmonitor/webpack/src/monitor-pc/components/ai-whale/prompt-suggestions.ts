@@ -76,7 +76,7 @@ export default class WhalePromptSuggestions {
 
   private async load(context: NonNullable<ReturnType<typeof requestContext>>) {
     const biz = this.options.business();
-    if (!this.options.active() || !/^[1-9][0-9]*$/.test(biz)) return;
+    if (!this.options.active() || !/^-?[0-9]+$/.test(biz)) return;
 
     this.pending?.abort();
     const controller = new AbortController();
