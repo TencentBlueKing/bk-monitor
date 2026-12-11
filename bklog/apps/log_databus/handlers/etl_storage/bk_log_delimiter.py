@@ -269,7 +269,12 @@ class BkLogDelimiterEtlStorage(EtlStorage):
             {
                 "input_id": "iter_string",
                 "output_id": "bk_separator_object",
-                "operator": {"type": "split_str", "delimiter": etl_params.get("separator", ""), "max_parts": None},
+                "operator": {
+                    "type": "split_str",
+                    "delimiter": etl_params.get("separator", ""),
+                    "max_parts": None,
+                    "error_strategy": self.get_v4_parse_error_strategy(etl_params),
+                },
             }
         )
 
