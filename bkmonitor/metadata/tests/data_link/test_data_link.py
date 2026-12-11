@@ -5805,6 +5805,50 @@ def test_create_bkbase_data_link_for_bk_standard(create_or_delete_records, mocke
 
 
 @pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize(
+    ("create_link", "data_name"),
+    [
+        (create_basereport_datalink_for_bkcc, "test_tenant_42_sys_base"),
+        (create_biz_ping_datalink_for_bkcc, "base_42_pingserver"),
+        (create_gather_up_datalink_for_bkcc, "base_42_bkmonitorbeat_gather_up"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["biz", "tenant"])
+def test_builtin_datalink_creates_space_datasource(
+    create_or_delete_records, mocker, settings, create_link, data_name, mode
+):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    settings.ENABLE_PING_ALARM = True
+    settings.SPACE_BUILTIN_DATA_LINK_MODE = mode
+    mocker.patch("metadata.task.tasks.get_tenant_default_biz_id", return_value=42)
+    _prepare_ping_datalink_base_records("test_tenant", (42,), mocker)
+    mocker.patch.object(models.DataSource, "refresh_gse_config_to_gse")
+    mocker.patch.object(models.DataSource, "refresh_outer_config")
+    mocker.patch("metadata.task.tasks.create_bkbase_data_link")
+    mocker.patch.object(DataLink, "apply_data_link")
+    mocker.patch.object(DataLink, "sync_basereport_metadata")
+
+    create_link(bk_tenant_id="test_tenant", bk_biz_id=42)
+
+    data_source = models.DataSource.objects.get(bk_tenant_id="test_tenant", data_name=data_name)
+    assert data_source.space_uid == "bkcc__42"
+    if mode == "tenant":
+        assert data_source.is_platform_data_id
+        assert data_source.space_type_id == "all"
+        return
+
+    assert not data_source.is_platform_data_id
+    assert data_source.space_type_id == "bkcc"
+    assert models.SpaceDataSource.objects.filter(
+        bk_tenant_id="test_tenant",
+        space_type_id="bkcc",
+        space_id="42",
+        bk_data_id=data_source.bk_data_id,
+        from_authorization=False,
+    ).exists()
+
+
+@pytest.mark.django_db(databases="__all__")
 def test_create_biz_ping_datalink_for_bkcc_metadata_part(create_or_delete_records, mocker):
     settings.ENABLE_MULTI_TENANT_MODE = True
     settings.ENABLE_PING_ALARM = True
