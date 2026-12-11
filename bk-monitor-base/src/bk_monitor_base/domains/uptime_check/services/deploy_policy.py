@@ -95,8 +95,9 @@ class UptimeCheckDeployPolicy:
     def deploy(self, template_name: str, context: dict[str, Any], bk_host_ids: list[int]) -> str:
         """正向声明并执行。
 
-        策略 ID 在执行前落库，执行失败时下次操作复用同一条策略。上一次执行的下发主机中不在本次范围内的，
-        由节点管理在本次执行中删除子配置，记为本次移出范围的主机，状态汇总时一并统计删除结果。
+        策略 ID 在执行前落库，执行失败时下次操作复用同一条策略。移出范围主机上的子配置由节点管理删除，
+        监控只观察删除结果：上一次执行的下发主机，加上之前移出范围、尚未确认清理完成的主机，不在本次范围
+        内的都记为本次移出范围的主机，状态汇总时一并统计，直到确认清理完成（见 ``refresh_status``）。
 
         Args:
             template_name: 子配置模板名
@@ -128,7 +129,9 @@ class UptimeCheckDeployPolicy:
         record.save(update_fields=["deploy_policy_id", "ensure_absent", "update_time"])
 
         target_host_ids = set(bk_host_ids)
-        removed_host_ids = sorted(set(record.bk_host_ids or []) - target_host_ids)
+        removed_host_ids = sorted(
+            (set(record.bk_host_ids or []) | set(record.removed_host_ids or [])) - target_host_ids
+        )
         workflow_id = self.policies.execute(self.bk_tenant_id, deploy_policy_id)
         record.last_workflow_id = workflow_id
         record.bk_host_ids = sorted(target_host_ids)
@@ -210,7 +213,8 @@ class UptimeCheckDeployPolicy:
 
         反相（停止、删除）后的执行不改变任务状态；本轮还没有提交执行（下发中，或下发失败）时也不更新，
         保留下发时记下的状态。查询节点管理时不持锁，写入前锁定绑定并确认执行记录仍属于当前轮次：
-        查询期间开始或完成了新一轮下发时放弃本次结果，状态和失败日志都不写。
+        查询期间开始或完成了新一轮下发时放弃本次结果，状态和失败日志都不写。写入状态时一并去掉已确认
+        清理完成的移出范围主机。
 
         Returns:
             写入的任务状态；未更新时返回 None
@@ -257,7 +261,31 @@ class UptimeCheckDeployPolicy:
                         for message in failure_messages
                     ]
                 )
+            pending = self._pending_removed_hosts(record.removed_host_ids or [], state)
+            if pending != sorted(record.removed_host_ids or []):
+                UptimeCheckTaskDeployPolicy.objects.using(db_alias).filter(pk=record.pk).update(
+                    removed_host_ids=pending
+                )
         return status
+
+    @staticmethod
+    def _pending_removed_hosts(removed_host_ids: list[int], state: ExecutionState) -> list[int]:
+        """尚未确认清理完成的移出范围主机，下一轮继续统计。
+
+        删除操作成功的主机已清理；本次执行成功结束时仍没有操作的主机，说明上面已没有本策略的子配置
+        （节点管理每次执行都会删除管理集合中不在范围内的配置）。删除失败、仍在执行，或本次执行因其他
+        原因未成功结束而无法判断的主机保留。
+        """
+        host_states = {host.bk_host_id: host.state for host in state.hosts}
+        pending: list[int] = []
+        for host_id in sorted(set(removed_host_ids)):
+            host_state = host_states.get(host_id)
+            if host_state is DeployState.SUCCESS:
+                continue
+            if host_state is None and state.state is DeployState.SUCCESS:
+                continue
+            pending.append(host_id)
+        return pending
 
     def _collect_failure_messages(self, state: ExecutionState) -> list[str]:
         """查询失败节点的日志；同一次下发只记录一次（下发时会清空旧日志），已记录过就不再查询。"""

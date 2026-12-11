@@ -569,10 +569,31 @@ def test_redeploy_reports_cleanup_failure_of_removed_node(task, policies, v3_ena
     assert [log.error_log for log in logs] == ["已移除的节点(主机 202): [删除配置] 删除失败"]
     policies.failure_logs.assert_called_once_with(DEFAULT_TENANT_ID, "inst-202")
 
-    # 下一轮范围不变：只统计上一轮下发主机中移出范围的，已移除的节点不再计入
+    # 以相同范围重新下发：A 尚未确认清理完成，继续统计；再次失败仍判启动失败
     TaskManager(task=_reload(task)).deploy()
     binding.refresh_from_db()
-    assert (binding.bk_host_ids, binding.removed_host_ids) == ([101], [])
+    assert (binding.bk_host_ids, binding.removed_host_ids) == ([101], [202])
+    refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+    policies.execution_state.assert_called_with(
+        DEFAULT_TENANT_ID, "wf-3", [101], plugin_name="bkmonitorbeat", removed_host_ids=[202]
+    )
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+    binding.refresh_from_db()
+    assert binding.removed_host_ids == [202]
+
+    # 节点管理这次删除成功：任务恢复运行中，A 确认清理完成后不再统计
+    policies.execution_state.return_value = ExecutionState(
+        DeployState.SUCCESS,
+        [HostDeployState(101, DeployState.SUCCESS, "inst-101"), HostDeployState(202, DeployState.SUCCESS, "inst-202")],
+    )
+    assert refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk]) == {
+        task.pk: UptimeCheckTaskStatus.RUNNING.value
+    }
+    binding.refresh_from_db()
+    assert binding.removed_host_ids == []
+    TaskManager(task=_reload(task)).deploy()
+    binding.refresh_from_db()
+    assert binding.removed_host_ids == []
 
 
 def test_deploy_blocked_names_node_without_ip_by_host_id(task, policies, v3_enabled):
@@ -582,3 +603,46 @@ def test_deploy_blocked_names_node_without_ip_by_host_id(task, policies, v3_enab
 
     with pytest.raises(DeployTaskError, match=r"公共节点\(主机 202\)"):
         TaskManager(task=_reload(task)).deploy()
+
+
+@pytest.mark.parametrize(
+    "case,state,expected_pending",
+    [
+        ("删除成功", ExecutionState(DeployState.SUCCESS, [HostDeployState(202, DeployState.SUCCESS)]), []),
+        ("执行成功结束且没有操作：没有需要删除的配置", ExecutionState(DeployState.SUCCESS), []),
+        ("删除失败", ExecutionState(DeployState.FAILED, [HostDeployState(202, DeployState.FAILED)]), [202]),
+        ("仍在执行", ExecutionState(DeployState.RUNNING, [HostDeployState(202, DeployState.RUNNING)]), [202]),
+        ("派发中还没有操作", ExecutionState(DeployState.DISPATCHING), [202]),
+        (
+            "其他主机失败、本主机没有操作：无法判断，继续统计",
+            ExecutionState(DeployState.FAILED, [HostDeployState(101, DeployState.FAILED)]),
+            [202],
+        ),
+        ("派发失败", ExecutionState(DeployState.FAILED, message="deploy policy dispatch failed"), [202]),
+    ],
+)
+def test_refresh_keeps_removed_host_until_cleanup_confirmed(task, policies, v3_enabled, case, state, expected_pending):
+    """移出范围的主机在确认清理完成前一直统计：删除成功或执行成功结束且没有操作才移出。"""
+    TaskManager(task=task).deploy()
+    task.nodes.remove(UptimeCheckNodeModel.objects.get(bk_host_id=202))  # pyright: ignore[reportAttributeAccessIssue]
+    TaskManager(task=_reload(task)).deploy()
+    policies.execution_state.return_value = state
+
+    refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).removed_host_ids == expected_pending, case
+
+
+def test_readded_node_leaves_removed_hosts(task, policies, v3_enabled):
+    """移出范围的主机重新加回任务后作为目标主机下发，不再按移出统计。"""
+    TaskManager(task=task).deploy()
+    node = UptimeCheckNodeModel.objects.get(bk_host_id=202)
+    task.nodes.remove(node)  # pyright: ignore[reportAttributeAccessIssue]
+    TaskManager(task=_reload(task)).deploy()
+    assert UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk).removed_host_ids == [202]
+
+    task.nodes.add(node)  # pyright: ignore[reportAttributeAccessIssue]
+    TaskManager(task=_reload(task)).deploy()
+
+    binding = UptimeCheckTaskDeployPolicy.objects.get(uptimecheck_id=task.pk)
+    assert (binding.bk_host_ids, binding.removed_host_ids) == ([101, 202], [])
