@@ -910,22 +910,18 @@ class UserGroupDetailSlz(UserGroupSlz):
     def validate(self, attrs):
         attrs = super().validate(attrs)
         duty_rule_ids = set(attrs.get("duty_rules", []))
-        db_duty_rule_ids = duty_rule_ids - self.pending_duty_rule_ids
-        if db_duty_rule_ids:
+        if duty_rule_ids:
             bk_biz_id = self.instance.bk_biz_id if self.instance is not None else attrs["bk_biz_id"]
             allowed_rule_ids = set(
-                DutyRule.objects.filter(id__in=db_duty_rule_ids, bk_biz_id__in=[0, bk_biz_id]).values_list(
-                    "id", flat=True
-                )
+                DutyRule.objects.filter(id__in=duty_rule_ids, bk_biz_id__in=[0, bk_biz_id]).values_list("id", flat=True)
             )
-            if db_duty_rule_ids - allowed_rule_ids:
+            if duty_rule_ids - allowed_rule_ids:
                 raise ValidationError({"duty_rules": _("轮值规则不存在或不属于当前业务")})
         return attrs
 
     def __init__(self, instance=None, data=empty, **kwargs):
         self.duty_arranges_mapping = kwargs.pop("duty_arranges_mapping", {})
         self.duty_rules_mapping = kwargs.pop("duty_rules", {})
-        self.pending_duty_rule_ids = set(kwargs.pop("pending_duty_rule_ids", None) or ())
         super().__init__(instance=instance, data=data, **kwargs)
 
     def __new__(cls, *args, **kwargs):

@@ -185,14 +185,7 @@ def prepare_import(
     return space, records, errors
 
 
-def import_recording_rules(
-    space: Space,
-    app: str,
-    records: list[dict],
-    *,
-    incremental: bool,
-    enqueue_errors: dict[str, str] | None = None,
-) -> dict[str, str]:
+def import_recording_rules(space: Space, app: str, records: list[dict], *, incremental: bool) -> dict[str, str]:
     errors = {}
     saved_ids = []
     changed_ids = []
@@ -230,13 +223,10 @@ def import_recording_rules(
                 api.metadata.sync_as_code_recording_rules(rule_ids=changed_ids, operator=operator)
             except Exception as error:
                 logger.exception("RecordingRule task enqueue failed, ids: %s", changed_ids)
-                message = f"规则声明已保存，异步任务投递失败: {error}"
-                if enqueue_errors is not None:
-                    enqueue_errors["recording_rule"] = message
-                return message
+                return f"规则声明已保存，异步任务投递失败: {error}"
 
         if transaction.get_connection(metadata_config.DATABASE_CONNECTION_NAME).in_atomic_block:
-            # 外层事务提交后才能投递；若调用方提供 enqueue_errors 容器，则在提交后回传投递失败信息。
+            # 外层事务提交后才能投递；回调失败仅记录日志，不修改已经返回的 errors。
             transaction.on_commit(enqueue, using=metadata_config.DATABASE_CONNECTION_NAME)
         elif error := enqueue():
             errors["recording_rule"] = error
