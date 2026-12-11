@@ -1,0 +1,831 @@
+/* stylelint-disable selector-class-pattern */
+.ai-whale-window {
+  position: fixed;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 12px;
+  color: #4d4f56;
+  text-align: left;
+
+  // 与 ai-blueking 一致：未开始对话时为渐变背景，有消息后为白色
+  background:
+    linear-gradient(
+      154deg,
+      rgb(163 150 234 / 16%) 0%,
+      rgb(187 176 234 / 12%) 8%,
+      rgb(95 107 246 / 8%) 13%,
+      rgb(35 93 250 / 4%) 35%,
+      transparent 50%
+    ),
+    #fff;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px 0 rgb(0 0 0 / 20%);
+
+  &.has-messages {
+    background: #fff;
+  }
+
+  // 展开收起侧栏、缩小高度时的过渡，与 ai-blueking 一致
+  &.is-animating {
+    transition:
+      left 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      top 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      width 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      height 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  code,
+  pre {
+    text-shadow: none !important;
+  }
+
+  // chat-x 的输入提示按行拼接，保留换行
+  .ai-slash-input-wrapper [contenteditable='true']:empty::before {
+    white-space: pre-line;
+  }
+
+  &.is-full-screen {
+    border: 0;
+    border-radius: 0;
+  }
+
+  &__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+
+    .ai-chat-container {
+      height: 100%;
+      min-height: 0;
+    }
+
+    .ai-chat-container-resize-layout,
+    .ai-chat-container-resize-layout > main {
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .ai-chat-container-resize-layout {
+      flex: 1;
+    }
+
+    .ai-chat-container-resize-layout > main {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+  }
+
+  &__resize-hint {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    z-index: 3;
+    width: 14px;
+    height: 14px;
+    color: #a7adb9;
+    pointer-events: none;
+
+    svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  }
+
+  &__resize {
+    position: absolute;
+    z-index: 3;
+
+    &.is-left,
+    &.is-right {
+      top: 0;
+      bottom: 10px;
+      width: 4px;
+      cursor: ew-resize;
+    }
+
+    &.is-left {
+      left: 0;
+    }
+
+    // 内嵌时左边缘铺满高度，拖动改变小鲸宽度
+    &.is-dock {
+      bottom: 0;
+      width: 6px;
+
+      &:hover {
+        background: #3a84ff;
+        opacity: 0.4;
+      }
+    }
+
+    &.is-right {
+      right: 0;
+    }
+
+    &.is-bottom {
+      right: 10px;
+      bottom: 0;
+      left: 10px;
+      height: 4px;
+      cursor: ns-resize;
+    }
+
+    &.is-bottom-left,
+    &.is-bottom-right {
+      bottom: 0;
+      width: 10px;
+      height: 10px;
+    }
+
+    &.is-bottom-left {
+      left: 0;
+      cursor: nesw-resize;
+    }
+
+    &.is-bottom-right {
+      right: 0;
+      cursor: nwse-resize;
+    }
+  }
+
+  // 生成式卡片节点本身没有间距，贴住上下正文。与 Markdown 段落的下边距对齐。
+  .ai-assistant-message-content .ai-generative-ui-spec {
+    margin: 10px 0;
+  }
+
+  // 告警详情内嵌时铺满面板，输入框更醒目
+  &.is-docked {
+    border: 0;
+    border-left: 1px solid #e9edf5;
+    border-radius: 0;
+    box-shadow: none;
+
+    .ai-message-container {
+      max-width: none;
+    }
+
+    .ai-assistant-message-content .ai-generative-ui-spec {
+      width: 100%;
+    }
+
+    .ai-chat-input-container {
+      flex-shrink: 0;
+      margin: 0;
+
+      .chat-input-wrapper {
+        min-width: 0;
+      }
+
+      .chat-input {
+        min-height: 120px;
+        border: 1px solid #6cbaff;
+        border-radius: 12px;
+
+        &::before {
+          content: none;
+        }
+
+        &:focus-within {
+          border-color: #6cbaff;
+        }
+      }
+
+      .ai-slash-input {
+        min-height: 78px;
+        padding: 8px 12px;
+      }
+
+      .send-message-icon {
+        width: 32px;
+        height: 32px;
+        background: #646df1;
+        border-radius: 8px;
+
+        &::before {
+          display: inline-block;
+          width: 16px;
+          height: 16px;
+          font-family: icon-monitor, sans-serif !important;
+          font-size: 16px;
+          font-style: normal;
+          line-height: 16px;
+          color: #fff;
+          content: '\e89b';
+          background: none;
+        }
+      }
+
+      .send-message-icon__disabled {
+        background: #f0f1f5;
+
+        &::before {
+          color: #c4c6cc;
+        }
+      }
+    }
+  }
+}
+
+.ai-whale-header {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-shrink: 0;
+  gap: 12px;
+  align-items: center;
+  height: 48px;
+  padding: 0 14px;
+  cursor: move;
+  user-select: none;
+  border-bottom: 1px solid transparent;
+
+  // 侧栏展开时与下方内容分隔
+  &.is-aside-expanded {
+    border-bottom-color: #eaebf0;
+  }
+
+  &.is-docked {
+    cursor: default;
+  }
+
+  &__main {
+    position: relative;
+    display: flex;
+    flex: 1;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+  }
+
+  &__logo {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+  }
+
+  &__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    color: #4d4f56;
+    white-space: nowrap;
+  }
+
+  &__actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 12px;
+    align-items: center;
+  }
+
+  &__divider {
+    flex-shrink: 0;
+    width: 1px;
+    height: 8px;
+    background: #dcdee5;
+  }
+
+  &__button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    color: #63656e;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 2px;
+
+    &:hover,
+    &.is-active {
+      color: #4d4f56;
+      background: #eaebf0;
+    }
+
+    &.is-disabled,
+    &.is-disabled:hover {
+      color: #c4c6cc;
+      cursor: not-allowed;
+      background: transparent;
+    }
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+  }
+}
+
+// 重命名浮层：标题下方，与 ai-blueking 一致
+.ai-whale-rename {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 300px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  cursor: default;
+  background: #fff;
+  border: 1px solid #dcdee5;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
+
+  &__input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    font-size: 20px;
+    cursor: pointer;
+    background: #fff;
+    border: 1px solid #c4c6cc;
+    border-radius: 2px;
+    transition: all 0.2s ease;
+
+    &:hover {
+      border-color: #979ba5;
+    }
+
+    &.is-confirm {
+      color: #2caf5e;
+    }
+
+    &.is-cancel {
+      color: #979ba5;
+    }
+  }
+}
+
+// 与 ai-blueking 的 v-bk-tooltips 深色提示一致
+.tippy-box[data-theme~='ai-whale-tooltip'] {
+  font-size: 12px;
+  line-height: 18px;
+  color: #fff;
+  background-color: #333;
+  border-radius: 4px;
+
+  .tippy-content {
+    padding: 7px 14px;
+  }
+
+  .tippy-arrow {
+    color: #333;
+  }
+}
+
+/*
+ * 主站加载 @blueking/ip-selector 的样式后，其 `[data-tippy-root] .tippy-box`（特异性 0,2,0）
+ * 会把页面上所有 tippy 6 气泡改成灰字（#63656e）、浅色描边和阴影，
+ * chat-x 消息工具栏（点赞、复制等）的深色提示与小鲸标题栏提示都会被影响。
+ * 带上 [data-tippy-root] 抬高特异性，还原 tippy 默认的深色提示外观。
+ */
+[data-tippy-root] .tippy-box[data-theme~='ai-chat-box'],
+[data-tippy-root] .tippy-box[data-theme~='ai-whale-tooltip'] {
+  font-size: 12px;
+  color: #fff;
+  border: 0;
+  box-shadow: none;
+}
+
+// 模式切换、更多菜单；浮层渲染在窗口内
+.ai-whale-window .ai-whale-menu-popover.ai-whale-menu-popover[data-theme] {
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #e5e6eb;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px 0 rgb(0 0 0 / 10%);
+}
+
+.ai-whale-nimbus__mini svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ai-whale-history__action svg {
+  width: 14px;
+  height: 14px;
+}
+
+// 更多菜单，与 ai-blueking 一致
+.ai-whale-window .ai-whale-menu-popover.is-more-menu.is-more-menu[data-theme] {
+  padding: 0;
+  border-color: #dcdee5;
+  border-radius: 2px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
+}
+
+.ai-whale-menu {
+  min-width: 96px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+
+  &.is-mode {
+    width: 144px;
+  }
+
+  &__item {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+    color: #313238;
+    white-space: nowrap;
+    cursor: pointer;
+    border-radius: 4px;
+
+    &:hover {
+      background: #f5f7fa;
+    }
+
+    &.is-active {
+      font-weight: 500;
+      color: #3a84ff;
+      background: #eaf2ff;
+    }
+
+    &.is-disabled {
+      color: #a8acb5;
+      cursor: not-allowed;
+      background: transparent;
+    }
+
+    svg {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      color: #636b7c;
+    }
+
+    &.is-active svg {
+      color: #3a84ff;
+    }
+
+    &.is-disabled svg {
+      color: #a8acb5;
+    }
+  }
+}
+
+.ai-whale-nimbus {
+  position: fixed;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 4px #1919291f;
+  transition:
+    right 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &.is-dragging {
+    cursor: grabbing;
+    transition: none;
+  }
+
+  &__wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    pointer-events: none;
+    background: #f0f5ff;
+    border-radius: 50%;
+
+    img {
+      width: 32px;
+      height: 32px;
+    }
+  }
+
+  &__mini {
+    position: absolute;
+    top: 0;
+    right: -6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    color: #979ba5;
+    pointer-events: none;
+    cursor: pointer;
+    background: #fff;
+    border: 0;
+    border-radius: 50%;
+    box-shadow: 0 2px 6px #0000001a;
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+
+  &:hover &__mini,
+  &:focus-visible &__mini {
+    pointer-events: auto;
+    opacity: 1;
+  }
+
+  // 最小化后贴到右边缘，只露出一部分，悬停时滑出
+  &.is-minimize {
+    right: 0;
+    transform: translateX(26px);
+
+    &:hover {
+      transform: translateX(-5px);
+    }
+  }
+}
+
+.ai-whale-history {
+  position: absolute;
+  z-index: 7;
+  box-sizing: border-box;
+  width: 245px;
+  height: 507px;
+  max-height: calc(100% - 56px);
+  padding: 8px 4px;
+  overflow-y: auto;
+  cursor: default;
+  background: #fff;
+  border: 1px solid #dcdee5;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 10%);
+
+  &__header {
+    display: flex;
+    flex-direction: column;
+    padding: 0 8px;
+  }
+
+  &__title {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 22px;
+    color: #313238;
+  }
+
+  &__search {
+    height: 22px;
+  }
+
+  &__search-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    color: #979ba5;
+  }
+
+  &__content {
+    margin-top: 10px;
+  }
+
+  &__load-more {
+    display: block;
+    padding: 4px 8px;
+    margin: 4px auto;
+    font-size: 12px;
+    color: #3a84ff;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+
+    &:disabled {
+      color: #979ba5;
+      cursor: default;
+    }
+  }
+
+  &__group-title {
+    padding: 0 8px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #979ba5;
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  &__item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: #4d4f56;
+    cursor: pointer;
+    border-radius: 2px;
+
+    &:hover {
+      background: #f0f1f5;
+    }
+
+    &.is-active {
+      font-weight: 700;
+      color: #3a84ff;
+      background: #e1ecff;
+    }
+
+    &.is-editing {
+      cursor: default;
+      background: transparent;
+    }
+  }
+
+  &__input {
+    width: 100%;
+    height: 28px;
+  }
+
+  &__actions {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    color: #979ba5;
+    opacity: 0;
+    transition: opacity 0.1s ease;
+  }
+
+  &__item:hover &__actions {
+    opacity: 1;
+  }
+
+  &__action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    cursor: pointer;
+
+    &:hover {
+      color: #3a84ff;
+    }
+  }
+
+  &__loading {
+    display: flex;
+    gap: 3px;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 0;
+  }
+
+  &__dot {
+    width: 5px;
+    height: 5px;
+    background: #c4c6cc;
+    border-radius: 50%;
+    animation: ai-whale-history-dot 1.2s ease-in-out infinite;
+    animation-delay: calc(var(--dot-index, 0) * 0.16s);
+  }
+}
+
+@keyframes ai-whale-history-dot {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0) scale(0.85);
+  }
+
+  40% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1);
+  }
+}
+
+.ai-whale-menu.is-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+  padding: 4px 0;
+
+  .ai-whale-menu__item {
+    gap: 8px;
+    height: 32px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: #4d4f56;
+    border-radius: 0;
+
+    &:hover {
+      color: #3a84ff;
+      background: #f5f7fa;
+    }
+
+    &.is-disabled,
+    &.is-disabled:hover {
+      color: #c4c6cc;
+      cursor: not-allowed;
+      background: transparent;
+    }
+  }
+
+  .ai-whale-menu__icon {
+    display: inline-flex;
+    font-size: 14px;
+    color: #979ba5;
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+  }
+
+  .ai-whale-menu__item:hover .ai-whale-menu__icon {
+    color: #3a84ff;
+  }
+
+  .ai-whale-menu__item.is-disabled .ai-whale-menu__icon {
+    color: #c4c6cc;
+  }
+
+  .ai-whale-menu__loading {
+    width: 14px;
+  }
+}
+
+.ai-whale-window.is-docked .ai-chat-input-container .send-message-icon svg {
+  display: none;
+}
+
+.ai-whale-suggestions {
+  min-width: 0;
+  padding: 0;
+  margin: 8px 0 0;
+  border: 0;
+
+  legend {
+    padding: 0;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: #4d4f56;
+  }
+
+  &__options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  button {
+    max-width: 100%;
+    min-height: 28px;
+    padding: 3px 10px;
+    font-size: 14px;
+    color: #2762c9;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    background: #f0f5ff;
+    border: 1px solid #b8d1fa;
+    border-radius: 14px;
+
+    &:focus-visible {
+      outline: 2px solid #2762c9;
+      outline-offset: 2px;
+    }
+  }
+
+  kbd {
+    margin-inline-start: 6px;
+    font-size: 12px;
+  }
+}

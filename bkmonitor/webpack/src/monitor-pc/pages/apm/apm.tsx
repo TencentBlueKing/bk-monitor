@@ -30,6 +30,7 @@ import { activated, deactivated, loadApp } from '@blueking/bk-weweb';
 import EventDetailSlider from 'fta-solutions/pages/event/event-detail/event-detail-slider';
 
 import introduce from '../../common/introduce';
+import { getAiWhaleHandle } from '../../components/ai-whale/ai-whale-bridge';
 import GuidePage from '../../components/guide-page/guide-page';
 
 import './apm.scss';
@@ -91,6 +92,7 @@ export default class ApmPage extends tsc<object> {
         host: this.apmHost,
         parentRoute: '/apm/',
         $baseStore: this.$store,
+        aiWhale: getAiWhaleHandle(),
         showDetailSlider: this.handleShowDetail,
         setUnmountCallback: (callback: () => void) => {
           this.unmountCallback = callback;

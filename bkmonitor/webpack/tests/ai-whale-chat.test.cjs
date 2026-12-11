@@ -1,0 +1,447 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const ts = require('typescript');
+const vue = require(require.resolve('vue', { paths: [path.resolve(__dirname, '../src/trace')] }));
+
+const dir = path.resolve(__dirname, '../src/trace/components/ai-whale');
+const compiled = new Map();
+function load(name, deps) {
+  if (!compiled.has(name)) {
+    const source = fs.readFileSync(path.join(dir, name + '.ts'), 'utf8');
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    });
+    compiled.set(name, new Function('exports', 'require', 'window', outputText));
+  }
+  const exports = {};
+  compiled.get(name)(exports, id => {
+    if (Object.hasOwn(deps, id)) return deps[id];
+    if (id.startsWith('./')) return load(id.slice(2), deps);
+    throw new Error('Unexpected dependency ' + id);
+  }, {});
+  return exports;
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(yes => { resolve = yes; });
+  return { promise, resolve };
+}
+
+function setup(t, initialBiz = 12) {
+  const biz = vue.shallowRef(initialBiz);
+  const state = { calls: [], history: [], chats: [], helpers: [], pages: [], beforeList: null };
+  let nonce = 0;
+  const ref = vue.shallowRef;
+  const sdk = {
+    MessageRole: { Assistant: 'assistant', User: 'user', Interrupt: 'interrupt' },
+    MessageStatus: { Error: 'error', Pending: 'pending', Streaming: 'streaming' },
+    resolveRequestValue: value => typeof value === 'function' ? value() : value,
+    useChatHelper({ interceptors }) {
+      function request(url, data, method = 'GET') {
+        const config = interceptors.request({ url, method, data });
+        const bizId = config.params.bk_biz_id;
+        state.calls.push({ url, bizId, data });
+        return bizId;
+      }
+      // 与 SDK 一致：第一页替换列表，其余页按会话号去重追加。服务端先按用户分页。
+      const pageSize = 20;
+      const readPage = async page => {
+        const bizId = request('session/');
+        state.pages.push(page);
+        await state.beforeList?.(bizId, page);
+        const rows = state.history.slice((page - 1) * pageSize, page * pageSize);
+        session.page.value = page;
+        session.hasMore.value = state.history.length > page * pageSize;
+        return rows;
+      };
+      const session = {
+        current: ref(null), list: ref([]), page: ref(0), hasMore: ref(false), isLoadingMore: ref(false),
+        async getSessions() {
+          session.list.value = await readPage(1);
+        },
+        async loadMoreSessions() {
+          if (!session.hasMore.value || session.isLoadingMore.value) return;
+          session.isLoadingMore.value = true;
+          try {
+            const rows = await readPage(session.page.value + 1);
+            const codes = new Set(session.list.value.map(row => row.sessionCode));
+            session.list.value = [...session.list.value, ...rows.filter(row => !codes.has(row.sessionCode))];
+          } finally {
+            session.isLoadingMore.value = false;
+          }
+        },
+        async deleteSession(code) {
+          state.history = state.history.filter(row => row.sessionCode !== code);
+          session.list.value = session.list.value.filter(row => row.sessionCode !== code);
+        },
+        async createSession(item) {
+          request('session/', item, 'POST');
+          session.current.value = item;
+          session.list.value = [item, ...session.list.value];
+          state.history.unshift(item);
+        },
+        async chooseSession(sessionCode) {
+          session.current.value = session.list.value.find(item => item.sessionCode === sessionCode);
+        },
+        reset() { session.current.value = null; session.list.value = []; },
+      };
+      const message = {
+        list: ref([]), isListLoading: ref(false),
+        async getMessages(sessionCode) {
+          request('session_content/', { session_code: sessionCode });
+          message.list.value = [{ role: 'assistant', sessionCode }];
+        },
+        reset() { message.list.value = []; },
+      };
+      const agent = {
+        info: ref(null), isChatting: ref(false),
+        async getAgentInfo() { request('agent/info/'); },
+        async chat(content, sessionCode, _a, _b, property) {
+          request('session_content/', { role: 'user', session_code: sessionCode }, 'POST');
+          const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
+          state.chats.push({ bizId, sessionCode, content, property });
+        },
+        abortChat() { agent.isChatting.value = false; },
+        async stopChat() { agent.isChatting.value = false; },
+      };
+      const helper = { agent, message, session, onError() {} };
+      state.helpers.push(helper);
+      return helper;
+    },
+  };
+  const deps = {
+    vue,
+    '@blueking/chat-helper': sdk,
+    '@blueking/chat-x': { MessageStatus: { Complete: 'complete', Pending: 'pending', Streaming: 'streaming' } },
+    'monitor-common/utils/utils': {
+      getCookie: () => '',
+      random: length => (++nonce).toString(16).padStart(length, '0'),
+    },
+    'monitor-pc/components/ai-whale/types': { AI_BLUEKING_SHORTCUTS: [] },
+    'vue-i18n': { useI18n: () => ({ t: value => value }) },
+    './shortcuts': {},
+  };
+  const client = load('chat-client', deps);
+  const { useAiWhaleChat } = load('use-ai-whale-chat', { ...deps, './chat-client': client });
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const chat = scope.run(() => useAiWhaleChat({ getBizId: () => biz.value, onError() {} }));
+  return { chat, biz, state, client };
+}
+
+function alertFields(property) {
+  return Object.assign({}, ...property.extra.context.map(({ __key, __value }) => ({ [__key]: __value })));
+}
+
+test('浮窗跨业务诊断使用告警业务创建新会话，消息与补全业务一致', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('主站提问');
+  const original = state.chats[0];
+  const start = state.calls.length;
+  await chat.ask('诊断', { alarmId: 'alert-x', bizId: '-42' });
+  const diagnosis = state.chats[1];
+  assert.notEqual(diagnosis.sessionCode, original.sessionCode);
+  assert.deepEqual(alertFields(diagnosis.property), { alert_id: 'alert-x', bk_biz_id: '-42' });
+  assert.equal(diagnosis.bizId, -42);
+  assert.ok(state.calls.slice(start).every(call => call.bizId === -42));
+});
+
+test('同一目标生成期间暂存诊断草稿，手工发送后仍有告警上下文', async t => {
+  const { chat, state } = setup(t);
+  const target = { alarmId: 'alert-x', bizId: 12 };
+  await chat.ask('首问', target);
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  await chat.ask('继续诊断', target);
+  assert.equal(chat.session.inputValue.value, '继续诊断');
+  assert.equal(state.chats.length, 1);
+  stream.value = false;
+  await vue.nextTick();
+  await chat.session.send(chat.session.inputValue.value);
+  assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'alert-x', bk_biz_id: '12' });
+  assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
+});
+
+test('卡片追问沿用原会话且不注入停靠告警，同业务换告警会新开会话', async t => {
+  const { chat, state } = setup(t);
+  const first = { alarmId: 'alert-a', bizId: 12 };
+  await chat.ask('诊断 A', first);
+  chat.setDockContext(first);
+  await chat.session.sendCardFollowup('查看这张卡片');
+  assert.equal(state.chats.length, 2);
+  assert.equal(state.chats[1].bizId, 12);
+  assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
+  assert.equal(state.chats[1].property?.extra?.context, undefined);
+
+  chat.setDockContext({ alarmId: 'alert-b', bizId: 12 });
+  await chat.session.sendCardFollowup('不存在的上一张卡片');
+  assert.equal(state.chats.length, 2);
+  await chat.session.send('诊断 B');
+  assert.notEqual(state.chats[2].sessionCode, state.chats[0].sessionCode);
+  assert.deepEqual(alertFields(state.chats[2].property), { alert_id: 'alert-b', bk_biz_id: '12' });
+});
+
+test('切空间后从空白会话开始，旧业务的历史记录不会被自动打开', async t => {
+  const { biz, chat, state } = setup(t);
+  chat.setDockContext({ alarmId: 'old', bizId: 12 });
+  await chat.session.send('旧业务');
+  biz.value = 24;
+  chat.reset();
+  const start = state.calls.length;
+  await chat.session.init();
+  assert.equal(chat.session.currentSessionCode.value, '');
+  assert.ok(state.calls.slice(start).every(call => call.bizId === 24));
+  await chat.session.send('新业务');
+  assert.equal(state.chats[1].bizId, 24);
+  assert.notEqual(state.chats[1].sessionCode, state.chats[0].sessionCode);
+  assert.equal(state.chats[1].property?.extra?.context, undefined);
+});
+
+test('旧业务历史请求迟到，不能覆盖新会话或继续发送排队的旧问题', async t => {
+  const { biz, chat, state } = setup(t);
+  const started = deferred();
+  const release = deferred();
+  state.beforeList = id => {
+    if (id !== 12) return;
+    started.resolve();
+    return release.promise;
+  };
+  const old = chat.session.send('已退出版面的提问');
+  await started.promise;
+  biz.value = 24;
+  chat.reset();
+  await chat.session.send('当前问题');
+  const current = chat.session.currentSessionCode.value;
+  release.resolve();
+  await old;
+  assert.deepEqual(state.chats.map(item => item.content), ['当前问题']);
+  assert.equal(chat.session.currentSessionCode.value, current);
+  assert.equal(chat.session.inputValue.value, '');
+});
+
+test('没有有效业务时不发会话请求，恢复有效业务后可发起诊断', async t => {
+  const { biz, chat, state } = setup(t, '');
+  await chat.session.init();
+  await chat.session.send('无业务');
+  assert.equal(state.calls.length, 0);
+  biz.value = 24;
+  chat.reset();
+  await chat.ask('诊断', { alarmId: 'alert', bizId: 24 });
+  assert.equal(state.chats.length, 1);
+  assert.equal(state.chats[0].bizId, 24);
+});
+
+test('历史列表隐藏明确属于其他业务的会话，旧版历史在手工选择后才加载', async t => {
+  const { chat, state, client } = setup(t);
+  const legacy = 'monitor-' + 'a'.repeat(32);
+  const foreign = client.createSessionCode(-42);
+  state.history.push({ sessionCode: foreign }, { sessionCode: legacy });
+  await chat.session.init();
+  assert.equal(chat.session.currentSessionCode.value, '');
+  assert.deepEqual(chat.session.sessions.value.map(s => s.sessionCode), [legacy]);
+  await chat.session.switchSession(foreign);
+  assert.equal(chat.session.currentSessionCode.value, '');
+  await chat.session.switchSession(legacy);
+  assert.equal(chat.session.currentSessionCode.value, legacy);
+  await chat.session.sendCardFollowup('追问回放时通过鉴权的卡片');
+  assert.equal(state.chats[0].sessionCode, legacy);
+  assert.equal(state.chats[0].bizId, 12);
+});
+
+test('用户清空浮窗诊断草稿后，新的普通问题不会附加原告警', async t => {
+  const { chat, state } = setup(t);
+  const target = { alarmId: 'alert-x', bizId: 12 };
+  await chat.ask('首问', target);
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  await chat.ask('待发诊断', target);
+  assert.equal(chat.session.inputValue.value, '待发诊断');
+  chat.session.inputValue.value = [];
+  chat.session.inputValue.value = '普通问题';
+  stream.value = false;
+  await vue.nextTick();
+  await chat.session.send('普通问题');
+  assert.equal(state.chats.at(-1).content, '普通问题');
+  assert.equal(state.chats.at(-1).property?.extra?.context, undefined);
+});
+
+function seedHistory(state, client, bizIds) {
+  const rows = bizIds.map(id => ({ sessionCode: client.createSessionCode(id) }));
+  state.history.push(...rows);
+  return rows;
+}
+
+test('自动恢复跨页查找，找到本业务会话后不再翻页', async t => {
+  const { chat, state, client } = setup(t);
+  const rows = seedHistory(state, client, [...Array(20).fill(-42), 12, ...Array(20).fill(-42)]);
+  await chat.session.init();
+  assert.deepEqual(state.pages, [1, 2]);
+  assert.equal(chat.session.currentSessionCode.value, rows[20].sessionCode);
+});
+
+test('自动恢复最多追加五页，用户可继续加载并手工选择', async t => {
+  const { chat, state, client } = setup(t);
+  const rows = seedHistory(state, client, [...Array(120).fill(-42), 12]);
+  await chat.session.init();
+  assert.deepEqual(state.pages, [1, 2, 3, 4, 5, 6]);
+  assert.equal(chat.session.currentSessionCode.value, '');
+  await chat.session.loadMoreSessions();
+  assert.deepEqual(state.pages, [1, 2, 3, 4, 5, 6, 7]);
+  await chat.session.switchSession(rows[120].sessionCode);
+  assert.equal(chat.session.currentSessionCode.value, rows[120].sessionCode);
+});
+
+test('切换空间时保持空白，不触发跨页恢复', async t => {
+  const { biz, chat, state, client } = setup(t);
+  seedHistory(state, client, [...Array(20).fill(12), -42]);
+  biz.value = -42;
+  chat.reset();
+  await chat.session.init();
+  assert.deepEqual(state.pages, [1]);
+  assert.equal(chat.session.currentSessionCode.value, '');
+});
+
+for (const [candidateIndex, expectedPages] of [[20, [1, 1]], [21, [1, 1, 2]]]) {
+  test('删除当前会话后，从最新分页恢复原第 ' + (candidateIndex + 1) + ' 条会话', async t => {
+    const { chat, state, client } = setup(t);
+    const rows = seedHistory(state, client, [12, ...Array(candidateIndex - 1).fill(-42), 12]);
+    await chat.session.init();
+    await chat.session.deleteSession(rows[0].sessionCode);
+    assert.deepEqual(state.pages, expectedPages);
+    assert.equal(chat.session.currentSessionCode.value, rows[candidateIndex].sessionCode);
+  });
+}
+
+test('恢复过程中业务切换，迟到的分页不会触发后续请求', async t => {
+  const { biz, chat, state, client } = setup(t);
+  seedHistory(state, client, [...Array(40).fill(-42), 12]);
+  const started = deferred();
+  const release = deferred();
+  state.beforeList = (id, page) => {
+    if (id !== 12 || page !== 2) return;
+    started.resolve();
+    return release.promise;
+  };
+  const init = chat.session.init();
+  await started.promise;
+  biz.value = -42;
+  chat.reset();
+  await chat.session.init();
+  release.resolve();
+  await init;
+  assert.deepEqual(state.pages, [1, 2, 1]);
+  assert.equal(chat.session.currentSessionCode.value, '');
+});
+
+const windowComponent = ts.transpileModule(fs.readFileSync(path.join(dir, 'ai-whale.tsx'), 'utf8'), {
+  fileName: 'ai-whale.tsx',
+  compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function setupWindow(t) {
+  const { chat, state, biz } = setup(t);
+  const shortcuts = [];
+  const deps = {
+    vue: { ...vue, provide() {}, onMounted() {}, onBeforeUnmount() {} },
+    'vue-i18n': { useI18n: () => ({ t: text => text }) },
+    '@blueking/ai-whale-cards': { createDefaultServices: () => ({}), createFormatTime() {} },
+    '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi() {} },
+    'monitor-common/utils/timezone': { getTimezone() {} },
+    './use-window-frame': { useWindowFrame: () => ({ follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false) }) },
+    './use-ai-whale-chat': { useAiWhaleChat: () => ({
+      ...chat,
+      get session() {
+        const session = chat.session;
+        return { ...session, openShortcut: () => shortcuts.push(session.bizId) };
+      },
+    }) },
+  };
+  const mod = {};
+  new Function('exports', 'require', 'document', windowComponent)(mod, id => deps[id] || {}, { body: {} });
+  let handle;
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const view = scope.run(() => mod.default.setup({}, { emit() {}, expose(api) { handle = api; } }));
+  return { chat, view, handle, state, biz, shortcuts };
+}
+
+const settleWindow = () => new Promise(resolve => setImmediate(resolve));
+
+test('跨空间浮窗关闭后回到宿主，重新打开并从首页提问不会使用告警空间', async t => {
+  const { chat, view, handle, state } = setupWindow(t);
+  handle.diagnoseAlert({ alarmId: 'x', bizId: -42 });
+  await settleWindow();
+  assert.equal(state.chats.at(-1).bizId, -42);
+  handle.close();
+  assert.equal(view.visible.value, false);
+  assert.equal(chat.session.bizId, 12);
+  handle.open();
+  handle.sendMessage('首页提问');
+  await settleWindow();
+  assert.equal(state.chats.at(-1).bizId, 12);
+  assert.equal(state.chats.at(-1).property, undefined);
+});
+
+test('离开停靠仍可见时保留跨空间诊断和流，最终关闭后恢复宿主', async t => {
+  const { chat, view, handle, state } = setupWindow(t);
+  handle.diagnoseAlert({ alarmId: 'x', bizId: -42 });
+  await settleWindow();
+  const original = chat.session;
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  handle.dock({ alarmId: 'x', bizId: -42, el: { isConnected: true } });
+  view.switchMode('fullScreen');
+  assert.equal(view.visible.value, true);
+  assert.equal(chat.session, original);
+  assert.equal(stream.value, true);
+  handle.close();
+  assert.equal(stream.value, false);
+  assert.equal(chat.session.bizId, 12);
+});
+
+test('隐藏状态直接停靠再卸载时恢复实时宿主业务，过期解除停靠不影响新面板', async t => {
+  const { chat, view, handle, biz } = setupWindow(t);
+  const target = { alarmId: 'a', bizId: -42, el: { isConnected: true } };
+  const first = handle.dock(target);
+  const current = handle.dock({ ...target, alarmId: 'b' });
+  first.undock();
+  assert.equal(chat.session.bizId, -42);
+  assert.equal(view.visible.value, true);
+  biz.value = 15;
+  current.undock();
+  assert.equal(view.visible.value, false);
+  assert.equal(chat.session.bizId, 15);
+});
+
+test('外部页面消息和快捷指令从跨空间诊断主动切回宿主，迟到的侧栏卸载不关闭新浮窗', async t => {
+  const { chat, view, handle, state, shortcuts } = setupWindow(t);
+  const alert = { alarmId: 'x', bizId: -42 };
+  let closeRequests = 0;
+  const dock = handle.dock({ ...alert, el: { isConnected: true }, onClose: () => { closeRequests++; } });
+  handle.sendMessage('页面提问');
+  await settleWindow();
+  assert.equal(closeRequests, 1);
+  assert.equal(state.chats.at(-1).bizId, 12);
+  assert.equal(state.chats.at(-1).property, undefined);
+  dock.undock();
+  assert.equal(view.visible.value, true);
+  handle.diagnoseAlert(alert);
+  await settleWindow();
+  assert.equal(chat.session.bizId, -42);
+  handle.sendShortcut({ id: 'page-shortcut' });
+  assert.deepEqual(shortcuts, [12]);
+});
+
+test('关闭停靠后立即诊断另一业务，旧详情稍后卸载时不能隐藏新窗口', async t => {
+  const { chat, view, handle } = setupWindow(t);
+  const old = handle.dock({ alarmId: 'a', bizId: -42, el: { isConnected: true }, onClose() {} });
+  handle.close();
+  handle.diagnoseAlert({ alarmId: 'b', bizId: 8 });
+  old.undock();
+  await settleWindow();
+  assert.equal(view.visible.value, true);
+  assert.equal(chat.session.bizId, 8);
+});

@@ -30,6 +30,8 @@ import { loadApp, mount, unmount } from '@blueking/bk-weweb';
 import EventDetailSlider from 'fta-solutions/pages/event/event-detail/event-detail-slider';
 import { random } from 'monitor-common/utils';
 
+import { getAiWhaleHandle } from '../../components/ai-whale/ai-whale-bridge';
+
 import type { IShowDetail } from 'fta-solutions/pages/event/event-table';
 
 import './incident-detail.scss';
@@ -79,6 +81,7 @@ export default class IncidentDetail extends tsc<{ id: string }> {
       host: this.incidentDetailHost,
       parentRoute: '/trace/',
       showDetailSlider: this.handleShowDetail,
+      aiWhale: getAiWhaleHandle(),
       setUnmountCallback: (callback: () => void) => {
         this.unmountCallback = callback;
       },
