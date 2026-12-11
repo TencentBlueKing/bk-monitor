@@ -1005,6 +1005,7 @@ class CollectorEtlSerializer(serializers.Serializer):
 
 class CleanTemplatePreviewSerializer(serializers.Serializer):
     data = serializers.CharField(label=_("日志内容"), required=True, trim_whitespace=False)
+    collector_config_id = serializers.IntegerField(label=_("采集项 ID"), required=False, min_value=1)
 
 
 class CollectorRegexDebugSerializer(serializers.Serializer):

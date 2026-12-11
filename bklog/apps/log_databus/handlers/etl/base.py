@@ -33,6 +33,7 @@ from apps.feature_toggle.plugins.constants import FEATURE_COLLECTOR_ITSM
 from apps.log_clustering.handlers.clustering_config import ClusteringConfigHandler
 from apps.log_clustering.tasks.flow import update_clustering_clean
 from apps.log_databus.constants import (
+    DORIS_CLUSTER_TYPE,
     ETL_PARAMS,
     REGISTERED_SYSTEM_DEFAULT,
     STORAGE_CLUSTER_TYPE,
@@ -275,10 +276,20 @@ class EtlHandler:
         }
 
     @staticmethod
-    def etl_preview(etl_config, etl_params, data, bk_biz_id=None):
+    def etl_preview(etl_config, etl_params, data, bk_biz_id=None, *, collector: CollectorConfig | None = None):
+        use_v4 = None
+        if collector is not None:
+            bk_biz_id = collector.get_bk_biz_id()
+            if collector.enable_v4 or collector.storage_cluster_type == DORIS_CLUSTER_TYPE:
+                use_v4 = True
+            elif collector.table_id:
+                use_v4 = False
+        if use_v4 is None:
+            use_v4 = FeatureToggleObject.switch("log_v4_data_link", bk_biz_id)
+
         etl_storage = EtlStorage.get_instance(etl_config=etl_config)
         etl_params["bk_biz_id"] = bk_biz_id
-        if FeatureToggleObject.switch("log_v4_data_link", bk_biz_id):
+        if use_v4:
             fields = etl_storage.etl_preview_v4(data, etl_params)
         else:
             fields = etl_storage.etl_preview(data, etl_params)
