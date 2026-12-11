@@ -573,3 +573,12 @@ def test_redeploy_reports_cleanup_failure_of_removed_node(task, policies, v3_ena
     TaskManager(task=_reload(task)).deploy()
     binding.refresh_from_db()
     assert (binding.bk_host_ids, binding.removed_host_ids) == ([101], [])
+
+
+def test_deploy_blocked_names_node_without_ip_by_host_id(task, policies, v3_enabled):
+    """只按主机 ID 添加、没有记录 IP 的节点，报错里用主机 ID 标识。"""
+    UptimeCheckNodeModel.objects.filter(bk_host_id=202).update(ip="")
+    policies.hosts_without_plugin.return_value = [202]
+
+    with pytest.raises(DeployTaskError, match=r"公共节点\(主机 202\)"):
+        TaskManager(task=_reload(task)).deploy()

@@ -676,7 +676,12 @@ class TaskManager:
         missing = set(self.deploy_policy.hosts_without_beat(host_ids))
         if not missing:
             return
-        labels = {int(node.bk_host_id): f"{node.name}({node.ip})" for node in self.task.nodes.all() if node.bk_host_id}
+        # 只按主机 ID 添加的节点没有记录 IP，用主机 ID 标识
+        labels = {
+            int(node.bk_host_id): f"{node.name}({node.ip or f'主机 {node.bk_host_id}'})"
+            for node in self.task.nodes.all()
+            if node.bk_host_id
+        }
         raise DeployTaskError(
             _("以下拨测节点未在节点管理 V3 中安装 bkmonitorbeat，无法下发：%s")
             % ",".join(labels.get(host_id, str(host_id)) for host_id in sorted(missing))
