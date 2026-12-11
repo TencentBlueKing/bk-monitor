@@ -19,7 +19,8 @@ def request_view(monkeypatch):
         monkeypatch.setattr(resource, "request", Mock(return_value=output))
         request = APIRequestFactory().generic(method, path)
         force_authenticate(request, user=Mock(is_authenticated=True))
-        return resolve(path, urlconf="ai_whale.urls").func(request)
+        match = resolve(path, urlconf="ai_whale.urls")
+        return match.func(request, **match.kwargs)
 
     return dispatch
 
@@ -48,6 +49,24 @@ def test_preformatted_response(request_view, result, code, expected_code):
     response = request_view("GET", "/chat/agent/info/", GetAgentInfoResource, envelope)
     assert json.loads(response.render().content) == {**envelope, "code": expected_code}
     assert envelope["code"] == code
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_content_saved_header_tracks_persistence(request_view, saved):
+    from ai_whale.resources.resources import UpdateChatSessionContentResource
+
+    response = request_view(
+        "PUT", "/chat/session_content/12/", UpdateChatSessionContentResource, {"result": saved, "data": None}
+    )
+    assert response.status_code == 200
+    assert response.get("X-AI-Whale-Content-Saved") == ("1" if saved else None)
+
+
+def test_legacy_sdk_success_status_is_accepted():
+    from ai_whale.resources.session_serializers import UpdateSessionContentSerializer
+
+    serializer = UpdateSessionContentSerializer(data={"id": "12", "role": "ai", "status": "success"})
+    assert serializer.is_valid(), serializer.errors
 
 
 def test_http_error_keeps_monitor_response(request_view):
