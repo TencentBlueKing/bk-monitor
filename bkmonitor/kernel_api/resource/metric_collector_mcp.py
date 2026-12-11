@@ -12,7 +12,7 @@ from rest_framework import serializers
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.time_tools import utc2biz_str
-from kernel_api.resource.mcp_response import MCPResource
+from kernel_api.resource.mcp_response import MCPResource, check_json_size, get_max_response_bytes
 from kernel_api.unified_mcp.permissions import _principal
 from monitor_web.collecting.resources.backend import (
     BatchRetryConfigResource,
@@ -26,6 +26,7 @@ from monitor_web.collecting.resources.backend import (
     ToggleCollectConfigStatusResource,
 )
 from monitor_web.collecting.resources.status import CollectTargetStatusResource
+from monitor_web.collecting.resources.tencent_cloud import validate_configmap_params
 from monitor_web.collecting.tencent_cloud import is_qcloud_plugin, new_form_definition
 from monitor_web.models.collecting import CollectConfigMeta, DeploymentConfigVersion
 from monitor_web.models.plugin import CollectorPluginMeta, PluginVersionHistory
@@ -141,6 +142,26 @@ def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, A
         "update_user": "system",
         "update_time": now_time,
     }
+
+
+def _validate_qcloud_configmap_params(params: dict[str, Any]) -> None:
+    """复用 ConfigMap 参数序列化器，把字段级错误带回 MCP 调用方。"""
+    try:
+        validate_configmap_params(params)
+    except serializers.ValidationError as exc:
+        raise serializers.ValidationError({"params": exc.detail}) from None
+
+
+def _validate_qcloud_configmaps_size(configmaps: Any) -> None:
+    """入口粗筛：文件列表本身超过 MCP 响应上限时直接拒绝。"""
+    max_bytes = get_max_response_bytes()
+    try:
+        check_json_size(configmaps or [], max_bytes)
+    except serializers.ValidationError:
+        raise serializers.ValidationError(
+            {"params": {"configmaps": f"文件列表超过 MCP 回读上限（{max_bytes} 字节），请减小文件体积或拆分采集配置"}},
+            code="result_too_large",
+        ) from None
 
 
 def _normalize_order(order: str) -> str:
@@ -328,13 +349,21 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
         plugin_id = validated_request_data["plugin_id"]
 
         if is_qcloud_plugin(plugin_id, bk_biz_id):
-            if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
-                raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
-            detail = _qcloud_virtual_detail(plugin_id, bk_biz_id=bk_biz_id)
-            detail.pop("logo", None)
-            detail.pop("signature", None)
-            new_form_definition(detail)
-            return detail
+            existing = CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id).first()
+            if existing is None or existing.plugin_type == PluginType.K8S:
+                if existing is not None and existing.bk_biz_id not in (0, bk_biz_id):
+                    raise serializers.ValidationError({"plugin_id": f"采集插件 {plugin_id} 不存在或当前业务无权使用"})
+                if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
+                    raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+                detail = (
+                    existing.get_plugin_detail()
+                    if existing is not None
+                    else _qcloud_virtual_detail(plugin_id, bk_biz_id=bk_biz_id)
+                )
+                detail.pop("logo", None)
+                detail.pop("signature", None)
+                new_form_definition(detail)
+                return detail
 
         plugin = _get_visible_plugin(
             bk_tenant_id=user.tenant_id,
@@ -527,40 +556,53 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
         bk_biz_id = validated_request_data["bk_biz_id"]
         user = self._current_user(bk_biz_id)
         plugin_id = validated_request_data["plugin_id"]
+        collect_type = validated_request_data["collect_type"]
+        plugin_params = validated_request_data["params"].get("plugin")
+        is_configmap = isinstance(plugin_params, dict) and plugin_params.get("config_mode") == "configmap"
+        is_qcloud = is_qcloud_plugin(plugin_id, bk_biz_id)
+        has_non_k8s_same_name = (
+            CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id)
+            .exclude(plugin_type=PluginType.K8S)
+            .exists()
+            if is_qcloud
+            else False
+        )
 
-        if is_qcloud_plugin(plugin_id, bk_biz_id):
+        expected_bk_biz_id = None
+        if (
+            is_qcloud
+            and not has_non_k8s_same_name
+            and collect_type == CollectConfigMeta.CollectType.K8S
+            and is_configmap
+        ):
             if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
                 raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
-            if validated_request_data["collect_type"] != CollectConfigMeta.CollectType.K8S:
+            _validate_qcloud_configmap_params(validated_request_data["params"])
+            _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
+            expected_bk_biz_id = bk_biz_id
+        elif is_qcloud and not has_non_k8s_same_name and plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
+            if collect_type != CollectConfigMeta.CollectType.K8S:
                 raise serializers.ValidationError({"collect_type": "腾讯云指标采集必须使用 K8S 采集方式"})
-            # 免查 DB 前拦截同名普通插件，避免落到腾讯云 K8S 槽位
-            if (
-                CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id)
-                .exclude(plugin_type=PluginType.K8S)
-                .exists()
-            ):
-                raise serializers.ValidationError(
-                    {"plugin_id": f"插件 {plugin_id} 已存在且不是腾讯云 K8S 插件，无法用于腾讯云采集"}
-                )
-            plugin_params = validated_request_data["params"].get("plugin")
-            if not isinstance(plugin_params, dict) or plugin_params.get("config_mode") != "configmap":
-                raise serializers.ValidationError(
-                    {"params": "腾讯云指标采集新建必须提交 params.plugin.config_mode=configmap 及 configmaps 文件列表"}
-                )
+            raise serializers.ValidationError(
+                {"params": "腾讯云指标采集新建必须提交 params.plugin.config_mode=configmap 及 configmaps 文件列表"}
+            )
         else:
             plugin = _get_visible_plugin(
                 bk_tenant_id=user.tenant_id,
                 bk_biz_id=bk_biz_id,
                 plugin_id=plugin_id,
             )
-            if plugin.plugin_type != validated_request_data["collect_type"]:
+            if plugin.plugin_type != collect_type:
                 raise serializers.ValidationError(
                     {"collect_type": f"插件 {plugin.plugin_id} 类型为 {plugin.plugin_type}，与 collect_type 不一致"}
                 )
 
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return SaveCollectConfigResource().request(**payload)
+        return SaveCollectConfigResource(
+            expected_plugin_type=PluginType.K8S if expected_bk_biz_id is not None else None,
+            expected_bk_biz_id=expected_bk_biz_id,
+        ).request(**payload)
 
 
 class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
@@ -597,6 +639,15 @@ class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
             raise serializers.ValidationError({"collect_type": "更新已有采集配置时不允许变更 collect_type"})
         if existing.plugin_id != validated_request_data["plugin_id"]:
             raise serializers.ValidationError({"plugin_id": "更新已有采集配置时不允许变更 plugin_id"})
+        plugin_params = (validated_request_data.get("params") or {}).get("plugin") or {}
+        if (
+            existing.collect_type == CollectConfigMeta.CollectType.K8S
+            and is_qcloud_plugin(existing.plugin_id, existing.bk_biz_id)
+            and isinstance(plugin_params, dict)
+            and plugin_params.get("config_mode") == "configmap"
+        ):
+            _validate_qcloud_configmap_params(validated_request_data["params"])
+            _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
         return SaveCollectConfigResource().request(**payload)

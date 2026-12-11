@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import logging
 from copy import copy
+from functools import partial
 from typing import Any
 
 from django.conf import settings
@@ -899,6 +900,11 @@ class SaveCollectConfigResource(Resource):
     新增或编辑采集配置
     """
 
+    def __init__(self, context=None, *, expected_plugin_type=None, expected_bk_biz_id=None):
+        super().__init__(context)
+        self.expected_plugin_type = expected_plugin_type
+        self.expected_bk_biz_id = expected_bk_biz_id
+
     class RequestSerializer(serializers.Serializer):
         class RemoteCollectingSlz(serializers.Serializer):
             ip = serializers.CharField(required=False)
@@ -1048,7 +1054,14 @@ class SaveCollectConfigResource(Resource):
             except CollectConfigMeta.DoesNotExist:
                 raise CollectConfigNotExist({"msg": data["id"]})
         if tencent_cloud.uses_configmap_request(data, collect_config):
-            config, result = tencent_cloud.save_configmap(data, collect_config, self.get_collector_plugin)
+            get_plugin = self.get_collector_plugin
+            if self.expected_plugin_type is not None:
+                get_plugin = partial(
+                    self.get_collector_plugin,
+                    expected_plugin_type=self.expected_plugin_type,
+                    expected_bk_biz_id=self.expected_bk_biz_id,
+                )
+            config, result = tencent_cloud.save_configmap(data, collect_config, get_plugin)
             return self.after_save(config, config.plugin, result)
         if collect_config is not None:
             prepare_edit_params(collect_config, data["params"])
@@ -1107,7 +1120,7 @@ class SaveCollectConfigResource(Resource):
         return result
 
     @staticmethod
-    def get_collector_plugin(data) -> CollectorPluginMeta:
+    def get_collector_plugin(data, *, expected_plugin_type=None, expected_bk_biz_id=None) -> CollectorPluginMeta:
         bk_tenant_id = get_request_tenant_id()
         plugin_id = data["plugin_id"]
         # 虚拟日志采集器
@@ -1166,6 +1179,22 @@ class SaveCollectConfigResource(Resource):
                 "config_json": plugin_config.get("config_json", []),
                 "data_label": settings.TENCENT_CLOUD_METRIC_PLUGIN_ID,
             }
+
+            # MCP 首次创建会跳过业务可见性检查，这里对实际业务插件做归属与类型校验
+            if expected_plugin_type is not None:
+                existing = CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id).first()
+                if existing is not None:
+                    if existing.plugin_type != expected_plugin_type or existing.bk_biz_id != expected_bk_biz_id:
+                        raise CollectConfigParamsError(
+                            msg=f"插件 {existing.plugin_id} 归属或类型与当前腾讯云采集不匹配"
+                        )
+                    plugin_manager = PluginManagerFactory.get_manager(
+                        bk_tenant_id=bk_tenant_id, plugin=existing, plugin_type=PluginType.K8S
+                    )
+                    plugin_manager.update_version(plugin_params)
+                    return existing
+                resource.plugin.create_plugin(plugin_params)
+                return CollectorPluginMeta.objects.get(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
 
             # 检查是否已经创建了腾讯云指标采集插件
             if CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id).exists():
