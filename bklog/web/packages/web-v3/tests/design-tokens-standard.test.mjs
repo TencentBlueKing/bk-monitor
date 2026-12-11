@@ -73,6 +73,21 @@ test('design-tokens-standard.json matches compiled palette.scss and tokens.scss'
   assert.equal(actualTokens.get('--bklog-font-special'), '13px');
 });
 
+test('retrieval uses the V2 log text colors without a version selector', () => {
+  const css = compile(resolve(pkgRoot, 'src/shared/styles/theme/tokens.scss')).css;
+  const root = postcss.parse(css);
+  for (const [token, expected] of [
+    ['--bklog-retrieve-log-text', '#16171a'],
+    ['--bklog-retrieve-log-strong', '#313238'],
+  ]) {
+    const declarations = [];
+    root.walkDecls(token, decl => declarations.push(decl));
+    assert.deepEqual(declarations.map(decl => decl.value), [expected]);
+    assert.equal(declarations[0].parent.selector, ':root:not([theme-mode=dark])');
+  }
+  assert.doesNotMatch(css, /data-bklog-log-color/);
+});
+
 test('check-design-tokens detects legacy MagicBox hex, raw font-family, bold weight, and 2px radius', () => {
   const dirtyScss = [
     '.demo-card {',

@@ -6,7 +6,6 @@ import { ServicesInstance } from '@/platform/services';
 
   import { getFeatureToggleStatus, isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import useLocale from '@/shared/composables/use-locale';
-  import { useRetrieveLogColor } from '@/shared/composables/use-retrieve-log-color';
 
   import { computed, onMounted, ref, watch } from 'vue';
   import { useRoute } from "vue-router";
@@ -21,7 +20,6 @@ import { ServicesInstance } from '@/platform/services';
 
   const showDialog = ref(false); // 控制弹窗显示状态
   const { $t } = useLocale();
-  const { isV2LogColor, logColorLabel, toggleLogColor } = useRetrieveLogColor();
   const store = useApplicationStore();
   const route = useRoute();
 
@@ -204,15 +202,6 @@ import { ServicesInstance } from '@/platform/services';
       >
     </div>
     <div class="retrieve2-tab-right">
-      <div
-        :class="['btn-log-color', 'btn-spacing', { 'is-v2': isV2LogColor }]"
-        data-testid="retrieve-log-color-toggle"
-        :title="$t('切换检索结果列表字体颜色')"
-        @click="toggleLogColor"
-      >
-        <span class="bklog-icon bklog-qiehuanbanben" />
-        <span>{{ $t('字体颜色') }} · {{ logColorLabel }}</span>
-      </div>
       <div
         v-if="!isExternal && !isSceneMode"
         class="btn-alert-dashboard btn-spacing"

@@ -41,23 +41,25 @@ const v2Time = load(source(timePath));
 const v3Time = load(target(nativeTimePath));
 
 test('master sync: exact business and space IDs precede fuzzy text, with signed IDs ranked correctly', () => {
+  const syntheticId = 900097;
+  const searchId = String(syntheticId);
   const list = [
-    { id: 1, bk_biz_id: -793, space_id: 8, space_name: '793 matching', py_text: 'demo', space_uid: 'bkcc__-793' },
-    { id: 2, bk_biz_id: 793, space_id: 9, space_name: 'demo', py_text: 'demo', space_uid: 'bkcc__793' },
-    { id: 3, bk_biz_id: 45, space_id: 793, space_name: 'space', py_text: 'space', space_uid: 'custom__45' },
-    { id: 4, bk_biz_id: 56, space_id: 10, space_name: '793', py_text: 'name', space_uid: 'custom__56' },
+    { id: 1, bk_biz_id: -syntheticId, space_id: 8, space_name: `${searchId} matching`, py_text: 'demo', space_uid: `bkcc__-${searchId}` },
+    { id: 2, bk_biz_id: syntheticId, space_id: 9, space_name: 'demo', py_text: 'demo', space_uid: `bkcc__${searchId}` },
+    { id: 3, bk_biz_id: 45, space_id: syntheticId, space_name: 'space', py_text: 'space', space_uid: 'custom__45' },
+    { id: 4, bk_biz_id: 56, space_id: 10, space_name: searchId, py_text: 'name', space_uid: 'custom__56' },
   ];
-  for (const search of ['', '793', '-793', 'demo', 'BKCC__793', 'space', 'missing']) {
+  for (const search of ['', searchId, `-${searchId}`, 'demo', `BKCC__${searchId}`, 'space', 'missing']) {
     const results = [v2Sort, v3Sort].map(module => {
       const hook = module.default(list, ['space_name', 'py_text', 'space_uid'], ['bk_biz_id', 'space_id']);
       hook.updateSearchText(search);
       return hook.sortList.value.map(item => item.id);
     });
     assert.deepEqual(results[1], results[0], search);
-    if (search === '793') assert.deepEqual(results[1].slice(0, 3), [2, 1, 3]);
+    if (search === searchId) assert.deepEqual(results[1].slice(0, 3), [2, 1, 3]);
   }
-  assert.equal(v3Sort.isExactHiddenMatch(list[2], '793', ['space_id']), true);
-  assert.equal(v3Sort.isExactSearchFieldMatch(list[3], ' 793 ', ['space_name']), true);
+  assert.equal(v3Sort.isExactHiddenMatch(list[2], searchId, ['space_id']), true);
+  assert.equal(v3Sort.isExactSearchFieldMatch(list[3], ` ${searchId} `, ['space_name']), true);
 });
 
 test('master sync: timezone parsing and timestamp snapshots follow V2 without mutating templates', () => {

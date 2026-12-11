@@ -88,14 +88,17 @@ export default defineComponent({
     const tipColorList = [
       {
         status: 'located',
+        color: 'var(--bk-color-brand-06)',
         name: t('默认定位'),
       },
       {
         status: 'hit',
+        color: 'var(--bk-color-warning-06)',
         name: t('上下文命中'),
       },
       {
         status: 'new',
+        color: 'var(--bk-color-success-05)',
         name: t('新增'),
       },
     ];
@@ -383,15 +386,16 @@ export default defineComponent({
           </div>
           <div class='operate-right'>
             <div class='color-tip-main'>
-              {tipColorList.map((item, index) => (
+              {tipColorList.map(item => (
                 <div
-                  key={index}
+                  key={item.status}
                   class='color-item'
                 >
                   <div
-                    style={{ background: `var(--bklog-${showType.value === 'code' ? 'code' : 'log'}-view-${item.status})` }}
+                    style={{ backgroundColor: item.color }}
+                    aria-hidden='true'
                     class='rect'
-                  ></div>
+                  />
                   <div>{item.name}</div>
                 </div>
               ))}
