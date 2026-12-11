@@ -360,7 +360,7 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
         )
     if "publish_alert_diagnosis" in names:
         paragraphs.append(
-            "用户问某条告警的原因、影响或关联线索时，优先调用 `publish_alert_diagnosis` 读取已有诊断并展示。"
+            "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的独立分析。"
             "原样传用户给出的纯数字 `alert_id`；明确追问刚展示的同一条告警时可省略 `alert_id`；"
             "只问日志、Trace、维度或事件等单项时，仅传对应 `components`（`report` 不可与其他项混传）。"
             "对象有歧义或缺少 ID 时请用户确认。"
@@ -516,7 +516,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     username=user_ctx.username,
                 )
         except PermissionDenied:
-            return _err("permission_denied", "当前用户无权查看目标空间或故障的诊断。")
+            return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
         except AuthorizationUnavailable:
             return _err("authorization_unavailable", "权限服务暂时不可用，请稍后重试。")
         status = result.get("status")
@@ -540,8 +540,6 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
         }
         followup_context = {"alert_window": window} if window else {}
-        if result.get("source_type", "incident_analysis") == "incident_analysis":
-            followup_context["requires_incident_view"] = True
         try:
             for card in result["cards"]:
                 ref = collector.publish(
@@ -563,7 +561,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             refs=staged_refs,
             extra={
                 "alert_id": resolved_alert_id,
-                "source_type": result.get("source_type") or "incident_analysis",
+                "source_type": result["source_type"],
                 "is_mock": bool(result.get("is_mock")),
                 "shown_panels": [c["card_type"] for c in result["cards"]],
                 "missing_panels": result.get("missing_panels") or [],
@@ -729,7 +727,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         HermesTool(
             name="publish_alert_diagnosis",
             description=(
-                "读取指定告警已有的诊断并展示为结构化卡片。已有明确告警 ID 时逐字传入 alert_id；"
+                "读取指定告警已有的独立分析并展示为结构化卡片。已有明确告警 ID 时逐字传入 alert_id；"
                 "追问上一轮刚展示的同一条告警（如只看日志或 Trace）时省略 alert_id，仅传所需 components。"
                 "服务端负责 report 排他校验、权限隔离与数据投影。"
             ),

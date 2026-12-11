@@ -562,8 +562,8 @@ export default {
   请先发起会话: 'Start a conversation first',
   '最小化，将缩成锚点': 'Minimize to an anchor',
   恢复默认大小: 'Restore default size',
-  '帮我诊断分析这个告警，告警 id: {alarmId}，业务 id: {bizId}':
-    'Help me diagnose and analyze this alert. Alert ID: {alarmId}, Business ID: {bizId}',
+  '帮我分析告警ID为{alarmId}的告警事件': 'Analyze the alert with ID {alarmId}',
+  '以下结论基于告警自身的观测数据：': 'Based on observations for this alert:',
   新增会话: 'New chat',
   当前已是新会话: 'Already a new chat',
   '正在创建会话...': 'Creating chat...',

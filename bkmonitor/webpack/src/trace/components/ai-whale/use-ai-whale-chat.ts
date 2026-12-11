@@ -149,6 +149,14 @@ const createChatSession = (
   };
 
   const messages = computed(() => message.list.value as unknown as Message[]);
+  // 仅投影展示文本；原始消息仍用于鉴权追问、重发与历史持久化。
+  const displayMessages = computed(() =>
+    messages.value.map(item => {
+      if (item.role !== MessageRole.User || typeof item.content !== 'string') return item;
+      const content = item.content.replace(/\n\n\[卡片上下文\]\(#whale-context=[a-f0-9]{32}\.\d{1,2}\)\s*$/, '');
+      return content === item.content ? item : { ...item, content };
+    })
+  );
   const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
   watch(currentSessionCode, clearSuggestions, { flush: 'sync' });
 
@@ -222,7 +230,12 @@ const createChatSession = (
   });
   const loading = computed(() => switching.value || message.isListLoading.value);
   const canFillSuggestion = computed(
-    () => !loading.value && !isGenerating.value && !selectedShortcut.value && isEmptyDraft(inputValue.value)
+    () =>
+      !loading.value &&
+      !message.isDeleteLoading.value &&
+      !isGenerating.value &&
+      !selectedShortcut.value &&
+      isEmptyDraft(inputValue.value)
   );
 
   const conversationSettings = computed(() => agent.info.value?.conversationSettings);
@@ -234,7 +247,6 @@ const createChatSession = (
       command => !AI_BLUEKING_SHORTCUTS.some(item => item.id === command.id)
     ),
   ]);
-  const chatShortcuts = computed(() => shortcuts.value.map(toChatShortcut));
 
   /** 本轮没有拿到任何回复时补一条提示，否则界面会一直处于等待状态 */
   const markUnanswered = () => {
@@ -494,13 +506,20 @@ const createChatSession = (
     const list = message.list.value;
     const start = list.indexOf(target);
     if (start < 0 || isGenerating.value) return;
-    clearSuggestions();
     let end = start + 1;
     while (end < list.length && list[end].role !== MessageRole.User) end++;
+    const code = currentSessionCode.value;
+    const removed = list.slice(start, end);
+    const removedLast = end === list.length;
+    const previous = list[start - 1];
     try {
-      await message.deleteMessages(list.slice(start, end));
+      await message.deleteMessages(removed);
     } catch {
-      // 删除失败时 chat-helper 会恢复列表
+      return;
+    }
+    if (removedLast && code === currentSessionCode.value && message.list.value.at(-1) === previous) {
+      clearSuggestions();
+      if (code) void loadSuggestions(code);
     }
   };
 
@@ -652,13 +671,13 @@ const createChatSession = (
     /** 按会话内容重新生成会话名称 */
     autoRenameSession: autoRename,
     canFillSuggestion,
-    chatShortcuts,
     cite,
     closeShortcut,
     conversationSettings,
     currentSession,
     currentSessionCode,
     deleteSession,
+    displayMessages,
     editMessage,
     editShortcutMessage,
     handleAgentAction,
