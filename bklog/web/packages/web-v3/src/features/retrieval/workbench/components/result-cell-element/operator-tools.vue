@@ -432,6 +432,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       &:focus-visible {
         color: var(--td-text-color-link);
         background: var(--td-brand-color-light);
+        border-radius: 1px;
       }
 
       &:focus-visible {

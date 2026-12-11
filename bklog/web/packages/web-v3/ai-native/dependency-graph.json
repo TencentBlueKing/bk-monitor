@@ -1239,7 +1239,6 @@
     "shared/composables/use-nav-menu.ts",
     "shared/composables/use-resize-observe.ts",
     "shared/composables/use-retrieve-event.ts",
-    "shared/composables/use-retrieve-log-color.ts",
     "shared/composables/use-retrieve-params.ts",
     "shared/composables/use-route.ts",
     "shared/composables/use-router.ts",
@@ -19649,11 +19648,6 @@
     {
       "from": "features/retrieval/workbench/search-result-tab/index.vue",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/search-result-tab/index.vue",
-      "to": "shared/composables/use-retrieve-log-color.ts",
       "kind": "module"
     },
     {

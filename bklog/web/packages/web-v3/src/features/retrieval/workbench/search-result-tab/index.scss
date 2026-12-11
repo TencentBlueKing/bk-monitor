@@ -25,7 +25,6 @@
     gap: var(--bklog-space-16);
   }
 
-  .btn-log-color,
   .btn-alert-dashboard,
   .btn-alert-policy {
     display: inline-flex;
@@ -45,10 +44,6 @@
     &:hover {
       color: var(--bklog-brand-primary);
     }
-  }
-
-  .btn-log-color.is-v2 {
-    color: var(--bklog-brand-primary);
   }
 
   .retrieve-panel {
