@@ -2642,8 +2642,10 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
             # 如果 attributes 为 {}，UnifyQuery 将不会返回该字段，而在 Trace 场景，部分 object 字段是必需的，
             # 例如 attributes、resource、status，下面逻辑将对上述情况，对标准字段进行补全。
             if self.select:
-                # 指定某些字段进行返回，仅需确保这些字段存在。
-                select_object_fields: set[str] = set(self.select) & self.OBJECT_FIELDS
+                # 指定字段（含对象子键）返回时，确保对应对象根字段存在。
+                select_object_fields: set[str] = {
+                    field.split(self.OBJECT_FIELD_SEPERATOR, 1)[0] for field in self.select
+                } & self.OBJECT_FIELDS
             else:
                 # 如果没有指定 select，则需根据数据类型（Span or 预计算），确保返回的对象字段存在。
                 is_span: bool = OtlpKey.SPAN_ID in processed_record
@@ -2731,7 +2733,8 @@ class BkApmTraceDataSource(BaseBkMonitorLogDataSource):
         self, start_time: int = None, end_time: int = None, limit: int = None, offset: int = None, *args, **kwargs
     ) -> tuple[list, int]:
         start_time, end_time = self._process_time_range(start_time, end_time)
-        return super().query_log(start_time, end_time, limit, offset, *args, **kwargs)
+        result, total = super().query_log(start_time, end_time, limit, offset, *args, **kwargs)
+        return self.process_unify_query_log(result), total
 
 
 class BkApmTraceTimeSeriesDataSource(BkApmTraceDataSource):

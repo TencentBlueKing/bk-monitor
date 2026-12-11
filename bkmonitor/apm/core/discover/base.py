@@ -14,17 +14,14 @@ import itertools
 import logging
 import time
 from abc import ABC
-from collections import defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from math import ceil
 from typing import Any, NamedTuple
 
+import requests
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
-from elasticsearch.exceptions import ConnectionTimeout
-from elasticsearch5.exceptions import ConnectionTimeout as ConnectionTimeout5
-from elasticsearch6.exceptions import ConnectionTimeout as ConnectionTimeout6
 from opentelemetry.semconv.resource import ResourceAttributes
 
 from apm import constants
@@ -32,15 +29,15 @@ from apm.constants import ApmCacheConfig, ApmCacheType, DiscoverRuleType
 from apm.core.discover.cached_mixin import CachedDiscoverMixin
 from apm.core.discover.instance_data import BaseInstanceData
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
+from apm.core.handlers.query.builder import QueryConfigBuilder, UnifyQuerySet
 from apm.core.handlers.query.span_query import SpanQuery
 from apm.models import ApmApplication, ApmTopoDiscoverRule, TopoNode, TraceDataSource
-from apm.utils.base import divide_biscuit
-from apm.utils.es_search import limits
 from bkmonitor.data_source.utils.apm import TraceDatasourceTarget, TraceQueryGuard
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from bkmonitor.utils.thread_backend import ThreadPool
 from constants.apm import OtlpKey, SpanKind, TelemetryDataType
 from core.drf_resource.exceptions import CustomException
+from core.errors.api import BKAPIError
 
 logger = logging.getLogger("apm")
 
@@ -167,10 +164,16 @@ class DiscoverBase(ABC):
     # 依赖 Trace 上下文的发现器不能使用按服务折叠后的独立 Span。
     DISCOVERY_REQUIRES_TRACE_CONTEXT: bool = False
 
-    def __init__(self, bk_biz_id, app_name):
+    def __init__(
+        self,
+        bk_biz_id,
+        app_name,
+        rule_instances: list[ApmTopoDiscoverRule] | None = None,
+    ):
         self.bk_biz_id = bk_biz_id
         self.bk_tenant_id = bk_biz_id_to_bk_tenant_id(bk_biz_id)
         self.app_name = app_name
+        self._rule_instances: list[ApmTopoDiscoverRule] | None = rule_instances
 
     @property
     def application(self):
@@ -189,11 +192,20 @@ class DiscoverBase(ABC):
     def join_keys(cls, keys):
         return ".".join(keys)
 
-    def get_rules(self, _type=DiscoverRuleType.CATEGORY.value):
-        rule_instances = ApmTopoDiscoverRule.get_application_rule(self.bk_biz_id, self.app_name, _type=_type)
+    def get_rules(
+        self, _type: str = DiscoverRuleType.CATEGORY.value
+    ) -> tuple[list[ApmTopoDiscoverRuleCls], ApmTopoDiscoverRuleCls]:
+        if self._rule_instances is not None:
+            rule_instances: list[ApmTopoDiscoverRule] = (
+                self._rule_instances
+                if _type == "all"
+                else [rule for rule in self._rule_instances if rule.type == _type]
+            )
+        else:
+            rule_instances = ApmTopoDiscoverRule.get_application_rule(self.bk_biz_id, self.app_name, _type=_type)
 
-        rules = []
-        other_rules = []
+        rules: list[ApmTopoDiscoverRuleCls] = []
+        other_rules: list[ApmTopoDiscoverRuleCls] = []
 
         for rule in rule_instances:
             # [!!!] predicate_key 可能为单个也可能为多个
@@ -340,6 +352,13 @@ class DiscoverBase(ABC):
         return res
 
 
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, requests.Timeout):
+        return True
+    exc_message: str = str(exc).lower()
+    return any(token in exc_message for token in ("timeout", "timed out", "deadline exceeded"))
+
+
 @dataclass
 class TracePageStats:
     requests: int = 0
@@ -349,11 +368,19 @@ class TracePageStats:
     limit_reached: bool = False
 
 
+@dataclass
+class SpanFetchStats:
+    requests: int = 0
+    partial_batches: int = 0
+    skipped_trace_ids: int = 0
+    budget_exhausted: bool = False
+
+
 class TopoHandler:
     """编排常规 Trace 发现与按服务折叠的兜底发现，完成后维护服务 Trace 心跳。"""
 
-    TRACE_ID_CHUNK_MAX_DURATION = 10 * 60
-    TRACE_ID_LOOKBACK_MS = 10 * 60 * 1000
+    ROUND_BUDGET_SECONDS = 10 * 60
+    TRACE_ID_LOOKBACK_SECONDS = 10 * 60
     TRACE_ID_SCAN_SLICES = 5
     TRACE_ID_SCAN_PAGE_SIZE = 1000
     FALLBACK_MAX_LOOKBACK_SECONDS = 60 * 60
@@ -361,14 +388,17 @@ class TopoHandler:
     TRACE_ID_MAX_SIZE = 50000
     # 每一轮最多分析多少个TraceId
     PER_ROUND_TRACE_ID_MAX_SIZE = 100
-    FILTER_KIND = [
+    SPAN_PAGE_SIZE = 2000
+    SPAN_BATCH_MAX_SPANS = 10000
+    SPAN_FETCH_MAX_LOOKBACK_DAYS = 1
+    SPAN_FETCH_END_BUFFER_SECONDS = 300
+    HEAVY_TRACE_MIN_RATIO = 0.2
+    FILTER_KIND = (
         SpanKind.SPAN_KIND_SERVER,
         SpanKind.SPAN_KIND_CLIENT,
         SpanKind.SPAN_KIND_PRODUCER,
         SpanKind.SPAN_KIND_CONSUMER,
-    ]
-
-    _ES_MAX_RESULT_WINDOWS = 10000
+    )
 
     def __init__(self, bk_biz_id, app_name, task_id: str | None = None):
         self.bk_biz_id = bk_biz_id
@@ -387,167 +417,351 @@ class TopoHandler:
 
     def is_valid(self) -> bool:
         """Topo Instance validator"""
-        if not self.datasource:
-            logger.warning(f"[TopoHandler]validated fail {self} not init datasource, skip")
+        if not self.datasource or not self.datasource.result_table_id:
+            logger.warning(f"[TopoHandler] validated fail {self} not init datasource, skip")
             return False
 
         return True
 
-    def list_trace_ids(
-        self, index_name: str, stats: TracePageStats, max_result_count: int
+    def get_span_keep_columns(self, rule_instances: list[ApmTopoDiscoverRule] | None = None) -> list[str]:
+        """构造常规 Span 回查的按需字段清单，合并固定字段、LLM 信号字段及当前应用生效规则引用字段。"""
+        fields: list[str] = [
+            *constants.TRACE_DISCOVER_BASE_FIELDS,
+            *constants.TRACE_DISCOVER_ATTRIBUTE_FIELDS,
+        ]
+        if self.app_name.startswith(constants.AIDEV_APP_PREFIX):
+            fields.extend(constants.TRACE_DISCOVER_AIDEV_ATTRIBUTE_FIELDS)
+
+        resource_prefix: str = f"{OtlpKey.RESOURCE}."
+        active_rules: list[ApmTopoDiscoverRule] = (
+            rule_instances
+            if rule_instances is not None
+            else ApmTopoDiscoverRule.get_application_rule(self.bk_biz_id, self.app_name, _type="all")
+        )
+        rule_attrs = itertools.chain.from_iterable(
+            (rule.predicate_key, rule.instance_key, rule.endpoint_key) for rule in active_rules
+        )
+        for raw_key in itertools.chain.from_iterable(keys.split(",") for keys in rule_attrs if keys):
+            field_name: str = raw_key.strip()
+            if field_name and not field_name.startswith(resource_prefix):
+                fields.append(field_name)
+
+        return list(dict.fromkeys(fields))
+
+    def _get_span_retention_days(self) -> int:
+        """获取 Span 查询保留天数，缺失或无效配置时回退默认保留期。"""
+        default_days: int = settings.APM_APP_DEFAULT_ES_RETENTION
+        try:
+            retention: int | None = self.datasource.retention
+        except IndexError:
+            return default_days
+        return retention if isinstance(retention, int) and retention > 0 else default_days
+
+    def _build_query_set(
+        self,
+        query_builder: QueryConfigBuilder,
+        start_time: int,
+        end_time: int,
+        offset: int,
+        limit: int,
+    ) -> UnifyQuerySet:
+        return (
+            UnifyQuerySet()
+            .scope(self.bk_biz_id)
+            .start_time(max(1, start_time) * 1000)
+            .end_time(max(1, end_time) * 1000)
+            .time_align(False)
+            .offset(offset)
+            .limit(limit)
+            .add_query(query_builder)
+        )
+
+    def _scan_trace_slice(
+        self,
+        base_query: QueryConfigBuilder,
+        slice_start: int,
+        slice_end: int,
+        slice_limit: int,
+        slice_deadline: float,
+        seen: set[str],
+        page_stats: TracePageStats,
     ) -> Generator[list[str], None, None]:
-        """分时间片扫描 Span，只取 TraceID 并在 Worker 跨片去重。"""
-        deadline = time.monotonic() + self.TRACE_ID_CHUNK_MAX_DURATION
-        window_end_ms = time.time_ns() // 1_000_000
-        window_start_ms = window_end_ms - self.TRACE_ID_LOOKBACK_MS
-        slice_count = self.TRACE_ID_SCAN_SLICES
+        """在单个时间片内通过 QueryBuilder.is_scroll() 滚动扫描原始 Span，跨片去重并按批产出唯一 TraceID。"""
+        queryset: UnifyQuerySet = self._build_query_set(
+            query_builder=base_query,
+            start_time=slice_start,
+            end_time=slice_end,
+            offset=0,
+            limit=self.TRACE_ID_SCAN_PAGE_SIZE,
+        ).is_scroll()
+        batch_size: int = self.PER_ROUND_TRACE_ID_MAX_SIZE
+        batch: list[str] = []
+        sample_sent: bool = False
+
+        while not queryset.done and len(seen) + len(batch) < slice_limit:
+            query_started: float = time.monotonic()
+            if query_started >= slice_deadline:
+                page_stats.budget_exhausted = True
+                return
+
+            page_stats.requests += 1
+            try:
+                rows: list[dict[str, Any]] = list(queryset)
+            except (requests.Timeout, BKAPIError) as exc:
+                if time.monotonic() < slice_deadline or not _is_timeout_error(exc):
+                    raise
+                page_stats.budget_exhausted = True
+                return
+            finally:
+                page_stats.query_duration_s += time.monotonic() - query_started
+
+            page_stats.scanned_hits += len(rows)
+
+            for row in rows:
+                trace_id: Any = row.get(OtlpKey.TRACE_ID)
+                if not isinstance(trace_id, str) or not trace_id or trace_id in seen or trace_id in batch:
+                    continue
+                batch.append(trace_id)
+                if len(seen) + len(batch) >= slice_limit:
+                    break
+
+            # 重复 Span 较多时首批不足 batch_size 也先发一批样本，后续页再攒满批次；达配额或读完时清空尾批。
+            while len(batch) >= batch_size or (
+                batch and (not sample_sent or bool(queryset.done) or len(seen) + len(batch) >= slice_limit)
+            ):
+                if time.monotonic() >= slice_deadline:
+                    page_stats.budget_exhausted = True
+                    return
+                chunk, batch = batch[:batch_size], batch[batch_size:]
+                seen.update(chunk)
+                if len(seen) >= slice_limit:
+                    page_stats.limit_reached = True
+                sample_sent = True
+                yield chunk
+
+    def list_trace_ids(
+        self,
+        stats: TracePageStats | None = None,
+        end_time: int | None = None,
+        round_deadline: float | None = None,
+    ) -> Generator[list[str], None, None]:
+        """分时间片通过 QueryBuilder.is_scroll() 滚动扫描 Span，跨片去重并按每片 1 万、整轮 5 万限流。"""
+        page_stats: TracePageStats = stats if stats is not None else TracePageStats()
+        deadline: float = round_deadline if round_deadline is not None else time.monotonic() + self.ROUND_BUDGET_SECONDS
+        resolved_end_time: int = end_time if end_time is not None else int(time.time())
+        window_start: int = resolved_end_time - self.TRACE_ID_LOOKBACK_SECONDS
+        slice_count: int = self.TRACE_ID_SCAN_SLICES
         quota, extra = divmod(self.TRACE_ID_MAX_SIZE, slice_count)
-        slot = window_end_ms // (self.TRACE_ID_LOOKBACK_MS // slice_count)
+        slot: int = resolved_end_time // (self.TRACE_ID_LOOKBACK_SECONDS // slice_count)
         # 额外加上窗口序号，窗口每次平移 10 分钟时也会轮换起始片。
-        first_slice = (slot + slot // slice_count) % slice_count
-        target = self._trace_target
-        client = self.datasource.es_client
+        first_slice: int = (slot + slot // slice_count) % slice_count
+        base_query: QueryConfigBuilder = (
+            TraceQueryGuard.get_q([self._trace_target])
+            .time_field(OtlpKey.END_TIME)
+            .filter(**{f"{OtlpKey.TRACE_ID}__exists": ""})
+            .order_by("_doc")
+            .values(OtlpKey.TRACE_ID)
+        )
         seen: set[str] = set()
 
-        def scan_slice(start_ms: int, end_ms: int, limit: int, slice_deadline: float):
-            time_range = {"gte": start_ms, "lt": end_ms, "format": "epoch_millis"}
-            body = TraceQueryGuard.build_dsl(
-                {
-                    "size": min(self.TRACE_ID_SCAN_PAGE_SIZE, max_result_count),
-                    "_source": [OtlpKey.TRACE_ID],
-                    "sort": ["_doc"],
-                    "query": {"bool": {"filter": [{"range": {"time": time_range}}]}},
-                },
-                target,
-            )
-            scroll_id: str | None = None
-            batch: list[str] = []
-            sample_sent = False
-            try:
-                while len(seen) < limit and (query_started := time.monotonic()) < slice_deadline:
-                    remaining = slice_deadline - query_started
-                    options = {"scroll": f"{ceil(remaining)}s", "request_timeout": min(60, remaining)}
-                    stats.requests += 1
-                    try:
-                        if scroll_id is None:
-                            response = client.search(index=index_name, body=body, **options)
-                        else:
-                            response = client.scroll(scroll_id=scroll_id, **options)
-                    except (ConnectionTimeout, ConnectionTimeout5, ConnectionTimeout6):
-                        if time.monotonic() < slice_deadline:
-                            raise
-                        break
-                    finally:
-                        stats.query_duration_s += time.monotonic() - query_started
-                    scroll_id = response.get("_scroll_id") or scroll_id
-                    if response.get("timed_out") or response.get("_shards", {}).get("failed"):
-                        raise RuntimeError("TraceID scroll returned partial results")
-                    hits = response["hits"]["hits"]
-                    stats.scanned_hits += len(hits)
-                    if not hits or time.monotonic() >= slice_deadline:
-                        break
-                    if scroll_id is None:
-                        raise RuntimeError("TraceID scroll did not return a cursor")
-
-                    for hit in hits:
-                        trace_id = hit["_source"].get(OtlpKey.TRACE_ID)
-                        if not isinstance(trace_id, str) or not trace_id or trace_id in seen:
-                            continue
-                        seen.add(trace_id)
-                        batch.append(trace_id)
-                        if len(seen) == limit:
-                            stats.limit_reached = True
-                            break
-                        if len(batch) == self.PER_ROUND_TRACE_ID_MAX_SIZE:
-                            yield batch
-                            batch = []
-                            sample_sent = True
-                            if time.monotonic() >= slice_deadline:
-                                break
-                    # 重复 Span 较多时先发一批样本，避免本片限时前一直攒不满一批。
-                    if batch and not sample_sent and time.monotonic() < slice_deadline:
-                        yield batch
-                        batch = []
-                        sample_sent = True
-            finally:
-                if scroll_id:
-                    try:
-                        client.clear_scroll(scroll_id=scroll_id, request_timeout=1)
-                    except Exception:
-                        logger.exception("[TopoHandler] %s failed to clear TraceID scroll", self)
-            if batch and time.monotonic() < slice_deadline:
-                yield batch
-            stats.budget_exhausted |= time.monotonic() >= slice_deadline
-
-        for offset in range(slice_count):
-            now = time.monotonic()
+        for step in range(slice_count):
+            now: float = time.monotonic()
             if now >= deadline:
-                stats.budget_exhausted = True
+                page_stats.budget_exhausted = True
                 break
-            slice_index = (first_slice + offset) % slice_count
-            start_ms = window_start_ms + self.TRACE_ID_LOOKBACK_MS * slice_index // slice_count
-            end_ms = window_start_ms + self.TRACE_ID_LOOKBACK_MS * (slice_index + 1) // slice_count
-            slice_deadline = now + (deadline - now) / (slice_count - offset)
-            yield from scan_slice(start_ms, end_ms, len(seen) + quota + (offset < extra), slice_deadline)
+            slice_index: int = (first_slice + step) % slice_count
+            slice_start: int = window_start + self.TRACE_ID_LOOKBACK_SECONDS * slice_index // slice_count
+            slice_end: int = window_start + self.TRACE_ID_LOOKBACK_SECONDS * (slice_index + 1) // slice_count
+            slice_limit: int = len(seen) + quota + (step < extra)
+            slice_deadline: float = now + (deadline - now) / (slice_count - step)
+            yield from self._scan_trace_slice(
+                base_query=base_query,
+                slice_start=slice_start,
+                slice_end=slice_end,
+                slice_limit=slice_limit,
+                slice_deadline=slice_deadline,
+                seen=seen,
+                page_stats=page_stats,
+            )
 
-    @limits(calls=100, period=1)
-    def list_span_by_trace_ids(self, trace_ids, max_result_count, index_name):
-        if max_result_count > constants.DISCOVER_BATCH_SIZE * len(trace_ids):
-            # 直接获取
-            query = {
-                "query": {"bool": {"must": [{"terms": {OtlpKey.TRACE_ID: trace_ids}}]}},
-                "size": constants.DISCOVER_BATCH_SIZE * len(trace_ids),
-            }
-            query = TraceQueryGuard.build_dsl(query, self._trace_target)
-            response = self.datasource.es_client.search(index=index_name, body=query)
-            hits = response["hits"]["hits"]
-            return [i["_source"] for i in hits]
+    def _fetch_span_batch(
+        self,
+        trace_ids: list[str],
+        retention_start_time: int,
+        end_time: int,
+        keep_columns: list[str],
+        fetch_stats: SpanFetchStats,
+        round_deadline: float | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """通过 QueryBuilder 常规分页按有界回看窗口拉取单批 TraceID 的全部 Span，超限或预算耗尽时返回熔断原因。"""
+        query_builder: QueryConfigBuilder = (
+            TraceQueryGuard.get_q([self._trace_target])
+            .time_field(OtlpKey.END_TIME)
+            .filter(**{f"{OtlpKey.TRACE_ID}__eq": trace_ids})
+            .order_by(f"{OtlpKey.END_TIME} desc", OtlpKey.SPAN_ID)
+            .values(*keep_columns)
+        )
+        spans: list[dict[str, Any]] = []
+
+        for offset in range(0, self.SPAN_BATCH_MAX_SPANS, self.SPAN_PAGE_SIZE):
+            if round_deadline is not None and time.monotonic() >= round_deadline:
+                return spans, "round_budget"
+
+            page_limit: int = min(self.SPAN_PAGE_SIZE, self.SPAN_BATCH_MAX_SPANS - offset)
+            queryset: UnifyQuerySet = self._build_query_set(
+                query_builder=query_builder,
+                start_time=retention_start_time,
+                end_time=end_time,
+                offset=offset,
+                limit=page_limit,
+            )
+            fetch_stats.requests += 1
+            page_rows: list[dict[str, Any]] = list(queryset)
+            spans.extend(page_rows)
+            if len(page_rows) < page_limit:
+                return spans, None
+
+        return spans, "max_spans"
+
+    def _isolate_tripped_batch(
+        self,
+        batch_trace_ids: list[str],
+        batch_spans: list[dict[str, Any]],
+        pending_batches: deque[list[str]],
+    ) -> int:
+        """处理单批熔断：单 ID 或已占满上限的重 Trace 直接跳过，其余高占比嫌疑 ID 拆单复验并优先重查正常 ID，无嫌疑重 Trace 时二分降批。"""
+        if not batch_trace_ids:
+            return 0
+
+        suspect_ids: list[str]
+        confirmed_skip: set[str]
+        if len(batch_trace_ids) == 1:
+            suspect_ids = list(batch_trace_ids)
+            confirmed_skip = set(batch_trace_ids)
         else:
-            query = {
-                "query": {"bool": {"must": [{"terms": {OtlpKey.TRACE_ID: trace_ids}}]}},
-                "size": max_result_count,
-            }
-            query = TraceQueryGuard.build_dsl(query, self._trace_target)
-            response = self.datasource.es_client.search(index=index_name, body=query)
-            hits = response["hits"]["hits"]
-            if len(hits) < max_result_count:
-                return [i["_source"] for i in hits]
+            trace_counts: Counter[str] = Counter(
+                str(trace_id) for row in batch_spans if (trace_id := row.get(OtlpKey.TRACE_ID))
+            )
+            ratio_threshold: float = len(batch_spans) * self.HEAVY_TRACE_MIN_RATIO
+            suspect_ids = [tid for tid in batch_trace_ids if trace_counts[tid] >= ratio_threshold]
+            confirmed_skip = {tid for tid in suspect_ids if trace_counts[tid] >= self.SPAN_BATCH_MAX_SPANS}
 
-            # 满页无法确认是否读全，从独立的 scroll 快照重新读取，避免拼接重复结果。
-            res = []
-            scroll_id = None
-            query_succeeded = False
+        if suspect_ids:
+            suspect_set: set[str] = set(suspect_ids)
+            retry_singles: list[str] = [tid for tid in suspect_ids if tid not in confirmed_skip]
+            remaining_trace_ids: list[str] = [tid for tid in batch_trace_ids if tid not in suspect_set]
+            logger.warning(
+                "[trace_discovery] event=span_batch_tripped bk_biz_id=%s app_name=%s task_id=%s "
+                "reason=max_spans batch_trace_count=%s prefix_spans=%s "
+                "skipped_trace_count=%s remaining_trace_count=%s retry_trace_count=%s",
+                self.bk_biz_id,
+                self.app_name,
+                self.task_id,
+                len(batch_trace_ids),
+                len(batch_spans),
+                len(confirmed_skip),
+                len(remaining_trace_ids),
+                len(retry_singles),
+            )
+            for tid in reversed(retry_singles):
+                pending_batches.appendleft([tid])
+            if remaining_trace_ids:
+                pending_batches.appendleft(remaining_trace_ids)
+            return len(confirmed_skip)
+
+        mid: int = len(batch_trace_ids) // 2
+        logger.warning(
+            "[trace_discovery] event=span_batch_halved bk_biz_id=%s app_name=%s task_id=%s "
+            "reason=max_spans batch_trace_count=%s prefix_spans=%s left_count=%s right_count=%s",
+            self.bk_biz_id,
+            self.app_name,
+            self.task_id,
+            len(batch_trace_ids),
+            len(batch_spans),
+            mid,
+            len(batch_trace_ids) - mid,
+        )
+        pending_batches.appendleft(batch_trace_ids[mid:])
+        pending_batches.appendleft(batch_trace_ids[:mid])
+        return 0
+
+    def list_span_by_trace_ids(
+        self,
+        trace_ids: list[str],
+        stats: SpanFetchStats | None = None,
+        end_time: int | None = None,
+        keep_columns: list[str] | None = None,
+        round_deadline: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """整页合批常规分页回查 Span；超限时拆离高占比嫌疑重 Trace（单查确认超限才跳过）或二分降批，受整轮预算约束。"""
+        fetch_stats: SpanFetchStats = stats if stats is not None else SpanFetchStats()
+        normalized_trace_ids: list[str] = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
+        if not normalized_trace_ids:
+            return []
+
+        now: int = int(time.time())
+        base_end_time: int = end_time if end_time is not None else now
+        lookback_days: int = min(self._get_span_retention_days(), self.SPAN_FETCH_MAX_LOOKBACK_DAYS)
+        retention_start_time: int = base_end_time - lookback_days * 86_400
+        fetch_end_time: int = max(base_end_time, now) + self.SPAN_FETCH_END_BUFFER_SECONDS
+        resolved_keep_columns: list[str] = keep_columns if keep_columns is not None else self.get_span_keep_columns()
+
+        recovered_spans: list[dict[str, Any]] = []
+        pending_batches: deque[list[str]] = deque([normalized_trace_ids])
+        skipped_count: int = 0
+
+        while pending_batches:
+            batch_trace_ids: list[str] = pending_batches.popleft()
             try:
-                response = self.datasource.es_client.search(index=index_name, body=query, scroll="5m")
-                scroll_id = response["_scroll_id"]
-                hits = response["hits"]["hits"]
-                while hits:
-                    res += [i["_source"] for i in hits]
-                    response = self.datasource.es_client.scroll(scroll_id=scroll_id, scroll="5m")
-                    scroll_id = response.get("_scroll_id") or scroll_id
-                    hits = response["hits"]["hits"]
-                query_succeeded = True
-                return res
-            finally:
-                if scroll_id:
-                    try:
-                        self.datasource.es_client.clear_scroll(scroll_id=scroll_id)
-                    except Exception:
-                        if query_succeeded:
-                            raise
+                batch_spans, trip_reason = self._fetch_span_batch(
+                    batch_trace_ids,
+                    retention_start_time=retention_start_time,
+                    end_time=fetch_end_time,
+                    keep_columns=resolved_keep_columns,
+                    fetch_stats=fetch_stats,
+                    round_deadline=round_deadline,
+                )
+            except Exception:
+                skipped_count += len(batch_trace_ids)
+                logger.exception(
+                    "[trace_discovery] event=span_fetch_failed bk_biz_id=%s app_name=%s task_id=%s trace_count=%s",
+                    self.bk_biz_id,
+                    self.app_name,
+                    self.task_id,
+                    len(batch_trace_ids),
+                )
+                continue
 
-    def _discover_handle(self, discover, spans, handle_type, remain_data) -> bool:
-        def _topo_handle():
-            instance = discover(self.bk_biz_id, self.app_name) if isinstance(discover, type) else discover
-            instance.discover(spans, remain_data)
+            if trip_reason is None:
+                recovered_spans.extend(batch_spans)
+                continue
 
-        def _pre_calculate_handle():
-            discover.handle(spans)
+            if trip_reason == "round_budget":
+                fetch_stats.budget_exhausted = True
+                unfinished_count: int = len(batch_trace_ids) + sum(len(batch) for batch in pending_batches)
+                skipped_count += unfinished_count
+                logger.warning(
+                    "[trace_discovery] event=span_batch_budget_exhausted bk_biz_id=%s app_name=%s task_id=%s "
+                    "remaining_trace_count=%s prefix_spans=%s",
+                    self.bk_biz_id,
+                    self.app_name,
+                    self.task_id,
+                    unfinished_count,
+                    len(batch_spans),
+                )
+                break
 
+            skipped_count += self._isolate_tripped_batch(batch_trace_ids, batch_spans, pending_batches)
+
+        if skipped_count:
+            fetch_stats.partial_batches += 1
+            fetch_stats.skipped_trace_ids += skipped_count
+        return recovered_spans
+
+    def _discover_handle(self, discoverer: DiscoverBase, spans: list[dict[str, Any]], remain_data: Any) -> bool:
         start: float = time.monotonic()
-        discover_name: str = getattr(discover, "__name__", type(discover).__name__)
         try:
-            {"topo": _topo_handle, "pre_calculate": _pre_calculate_handle}[handle_type]()
+            discoverer.discover(spans, remain_data)
         except Exception:
             logger.exception(
                 "[trace_discovery] event=discoverer_failed bk_biz_id=%s app_name=%s "
@@ -555,7 +769,7 @@ class TopoHandler:
                 self.bk_biz_id,
                 self.app_name,
                 self.task_id,
-                discover_name,
+                type(discoverer).__name__,
                 len(spans),
                 time.monotonic() - start,
             )
@@ -563,85 +777,49 @@ class TopoHandler:
 
         return True
 
-    def _get_trace_task_splits(self):
-        """根据此索引最大的结果返回数量判断每个子任务需要传递多少个traceId"""
-        lastly_index_name = self.datasource.index_name.split(",")[0]
-        index_settings = self.datasource.es_client.indices.get_settings(index=lastly_index_name)
-        max_size_count = None
-        if not index_settings:
-            max_size_count = self._ES_MAX_RESULT_WINDOWS
-        else:
-            if lastly_index_name in index_settings:
-                max_size_count = (
-                    index_settings[lastly_index_name].get("settings", {}).get("index", {}).get("max_result_window")
-                )
-        # ES 1.x-7.x默认值为 10000
-        max_size_count = int(max_size_count) if max_size_count else self._ES_MAX_RESULT_WINDOWS
-
-        if max_size_count >= constants.DISCOVER_BATCH_SIZE:
-            return max_size_count, max_size_count // constants.DISCOVER_BATCH_SIZE, lastly_index_name
-
-        logger.info(f"[TopoHandler] found max_size_count: {max_size_count} < {constants.DISCOVER_BATCH_SIZE}")
-
-        return max_size_count, 1, lastly_index_name
-
-    @classmethod
-    def calculate_round_count(cls, avg_group_span_count):
-        # 最大分析 Span 的数量不能超过 1000，防止每轮 Trace 数量增多导致OOM
-        if cls.PER_ROUND_TRACE_ID_MAX_SIZE * avg_group_span_count > settings.PER_ROUND_SPAN_MAX_SIZE:
-            max_span_count = settings.PER_ROUND_SPAN_MAX_SIZE
-        else:
-            max_span_count = cls.PER_ROUND_TRACE_ID_MAX_SIZE * avg_group_span_count
-
-        per_trace_size = int(max_span_count / avg_group_span_count)
-        if per_trace_size > cls.PER_ROUND_TRACE_ID_MAX_SIZE:
-            per_trace_size = cls.PER_ROUND_TRACE_ID_MAX_SIZE
-
-        return 1 if not per_trace_size else per_trace_size
-
     def _discover_spans(
         self,
         spans: list[dict[str, Any]],
-        template: list[tuple[DiscoverBase | type[DiscoverBase], Any]],
+        template: list[tuple[DiscoverBase, Any]],
         is_fallback: bool = False,
     ) -> bool:
-        """按 Span kind 分发；兜底轮重读已有对象，并跳过依赖 Trace 上下文的发现器。"""
+        """按 Span kind 分发；兜底轮重读已有对象，沿用同轮规则快照并跳过依赖 Trace 上下文的发现器。"""
+        if not spans and not is_fallback:
+            return True
         filter_spans: list[dict[str, Any]] = [span for span in spans if span[OtlpKey.KIND] in self.FILTER_KIND]
-        topo_params: list[tuple[DiscoverBase | type[DiscoverBase], list[dict[str, Any]], str, Any]] = []
-        for cls, remain_data in template:
-            if is_fallback and cls.DISCOVERY_REQUIRES_TRACE_CONTEXT:
-                continue
+        topo_params: list[tuple[DiscoverBase, list[dict[str, Any]], Any]] = []
+        for discoverer, remain_data in template:
             if is_fallback:
+                if discoverer.DISCOVERY_REQUIRES_TRACE_CONTEXT:
+                    continue
                 # 常规轮已完成写入，不能继续用轮次开始前的快照判断是否需要创建。
-                cls = cls if isinstance(cls, type) else type(cls)
-                remain_data = cls(self.bk_biz_id, self.app_name).get_remain_data()
-            selected_spans = spans if cls.DISCOVERY_ALL_SPANS else filter_spans
-            topo_params.append((cls, selected_spans, "topo", remain_data))
+                discoverer = type(discoverer)(self.bk_biz_id, self.app_name, discoverer._rule_instances)
+                remain_data = discoverer.get_remain_data()
+            selected_spans: list[dict[str, Any]] = spans if discoverer.DISCOVERY_ALL_SPANS else filter_spans
+            topo_params.append((discoverer, selected_spans, remain_data))
         pool = ThreadPool()
         results: list[bool] = pool.map_ignore_exception(self._discover_handle, topo_params)
         return len(results) == len(topo_params) and all(results)
 
-    def discover(self) -> bool | None:
+    def discover(self) -> bool:
         """常规发现后按服务折叠补齐稀疏服务，并记录所选 Span 的 Trace 心跳。"""
         start = datetime.datetime.now()
+        end_time: int = int(start.timestamp())
+        round_deadline: float = time.monotonic() + self.ROUND_BUDGET_SECONDS
         success: bool = True
         trace_id_count = 0
         span_count = 0
-        try:
-            max_result_count, per_trace_size, index_name = self._get_trace_task_splits()
-        except Exception:
-            logger.exception(
-                "[trace_discovery] event=prepare_failed bk_biz_id=%s app_name=%s task_id=%s",
-                self.bk_biz_id,
-                self.app_name,
-                self.task_id,
-            )
-            return
+
+        # 同一轮仅加载一次规则快照，字段投影、常规发现与兜底发现共用。
+        rule_instances: list[ApmTopoDiscoverRule] = ApmTopoDiscoverRule.get_application_rule(
+            self.bk_biz_id, self.app_name, _type="all"
+        )
+        keep_columns: list[str] = self.get_span_keep_columns(rule_instances)
 
         # 提前读取各发现器的已有对象。
         topo_params_template: list[tuple[DiscoverBase, Any]] = []
         for discover_cls in DiscoverContainer.list_discovers(TelemetryDataType.TRACE.value):
-            discoverer = discover_cls(self.bk_biz_id, self.app_name)
+            discoverer = discover_cls(self.bk_biz_id, self.app_name, rule_instances)
             remain_data = discoverer.get_remain_data()
             if isinstance(discoverer, CachedDiscoverMixin):
                 discoverer.begin_cache_batch()
@@ -649,35 +827,32 @@ class TopoHandler:
 
         cache_flush_success = True
         page_stats = TracePageStats()
+        fetch_stats = SpanFetchStats()
         span_fetch_duration_s = 0.0
         discovery_duration_s = 0.0
-        trace_pages = self.list_trace_ids(index_name, page_stats, max_result_count)
+        trace_pages = self.list_trace_ids(page_stats, end_time, round_deadline)
         try:
-            for round_index, trace_ids in enumerate(trace_pages):
+            for trace_ids in trace_pages:
                 if not trace_ids:
                     continue
 
                 trace_id_count += len(trace_ids)
 
-                pool = ThreadPool()
-                get_spans_params = [
-                    (i, max_result_count, index_name) for i in divide_biscuit(trace_ids, per_trace_size)
-                ]
                 span_fetch_started = time.monotonic()
-                results = pool.map_ignore_exception(self.list_span_by_trace_ids, get_spans_params)
+                all_spans: list[dict[str, Any]] = self.list_span_by_trace_ids(
+                    trace_ids,
+                    stats=fetch_stats,
+                    end_time=end_time,
+                    keep_columns=keep_columns,
+                    round_deadline=round_deadline,
+                )
                 span_fetch_duration_s += time.monotonic() - span_fetch_started
-                success = len(results) == len(get_spans_params) and success
-                all_spans_group = [i for i in results if i]
-                all_spans = list(itertools.chain(*all_spans_group))
-                avg_group_span_count = len(all_spans) / len(get_spans_params)
-                if round_index == 0 and avg_group_span_count:
-                    per_trace_size = self.calculate_round_count(avg_group_span_count)
-
                 span_count += len(all_spans)
-
                 discovery_started = time.monotonic()
                 success = self._discover_spans(all_spans, topo_params_template) and success
                 discovery_duration_s += time.monotonic() - discovery_started
+                if fetch_stats.budget_exhausted:
+                    break
         finally:
             trace_pages.close()
             # 一个发现器刷新失败时，其余发现器仍需发布已完成页面的心跳。
@@ -696,7 +871,6 @@ class TopoHandler:
                     )
 
         # 只扩展按服务折叠的兜底窗口，不放大常规 Trace 上下文查询。
-        end_time: int = int(start.timestamp())
         cache: ApmCacheHandler = ApmCacheHandler()
         check_key: str = cache.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, self.bk_biz_id, self.app_name)
         last_check = cache.redis_client.get(check_key)
@@ -758,11 +932,14 @@ class TopoHandler:
                 heartbeat_success,
             )
 
+        budget_exhausted: bool = page_stats.budget_exhausted or fetch_stats.budget_exhausted
         logger.info(
             "[trace_discovery] event=summary bk_biz_id=%s app_name=%s task_id=%s "
             "trace_count=%s span_count=%s service_count=%s fallback_duration_s=%.3f "
-            "trace_page_requests=%s trace_page_duration_s=%.3f span_fetch_duration_s=%.3f "
-            "regular_discovery_duration_s=%.3f budget_exhausted=%s trace_scan_hits=%s trace_id_limit_reached=%s",
+            "trace_page_requests=%s trace_page_duration_s=%.3f span_fetch_requests=%s "
+            "span_fetch_duration_s=%.3f regular_discovery_duration_s=%.3f "
+            "partial_batches=%s skipped_trace_ids=%s budget_exhausted=%s "
+            "trace_scan_hits=%s trace_id_limit_reached=%s",
             self.bk_biz_id,
             self.app_name,
             self.task_id,
@@ -772,10 +949,14 @@ class TopoHandler:
             time.monotonic() - fallback_started,
             page_stats.requests,
             page_stats.query_duration_s,
+            fetch_stats.requests,
             span_fetch_duration_s,
             discovery_duration_s,
-            page_stats.budget_exhausted,
+            fetch_stats.partial_batches,
+            fetch_stats.skipped_trace_ids,
+            budget_exhausted,
             page_stats.scanned_hits,
             page_stats.limit_reached,
         )
-        return success and checkpoint_ready
+        regular_success: bool = success and fetch_stats.partial_batches == 0 and not budget_exhausted
+        return regular_success and checkpoint_ready

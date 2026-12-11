@@ -11,8 +11,9 @@ specific language governing permissions and limitations under the License.
 from django.conf import settings
 from django.db.models import TextChoices
 from django.utils.translation import gettext as _
+from opentelemetry.semconv.trace import SpanAttributes
 
-from constants.apm import SpanKind
+from constants.apm import OtlpKey, SpanKind, TrpcAttributes
 
 
 class ApdexEnum:
@@ -40,8 +41,50 @@ DATABASE_CONNECTION_NAME = getattr(settings, "BACKEND_DATABASE_NAME", "monitor_a
 ############################################################################
 # Topo Discover Constants
 #############################################################################
-DISCOVER_TIME_RANGE = "10m"
 DISCOVER_BATCH_SIZE = 10000
+AIDEV_APP_PREFIX = "bkapp_ai0us0"
+
+# 常规拓扑发现所需的外层核心字段与完整 resource 对象
+TRACE_DISCOVER_BASE_FIELDS: tuple[str, ...] = (
+    OtlpKey.TRACE_ID,
+    OtlpKey.SPAN_ID,
+    OtlpKey.PARENT_SPAN_ID,
+    OtlpKey.SPAN_NAME,
+    OtlpKey.KIND,
+    OtlpKey.START_TIME,
+    OtlpKey.END_TIME,
+    OtlpKey.ELAPSED_TIME,
+    OtlpKey.RESOURCE,
+)
+TRACE_DISCOVER_ATTRIBUTE_FIELDS: tuple[str, ...] = (
+    # 常规发现与内置分类规则字段
+    OtlpKey.get_attributes_key(SpanAttributes.NET_HOST_IP),
+    OtlpKey.get_attributes_key(SpanAttributes.HTTP_METHOD),
+    OtlpKey.get_attributes_key(SpanAttributes.RPC_SYSTEM),
+    OtlpKey.get_attributes_key(SpanAttributes.DB_SYSTEM),
+    OtlpKey.get_attributes_key(SpanAttributes.MESSAGING_SYSTEM),
+    OtlpKey.get_attributes_key(SpanAttributes.MESSAGING_DESTINATION),
+    OtlpKey.get_attributes_key(TrpcAttributes.TRPC_NAMESPACE),
+    OtlpKey.get_attributes_key(SpanAttributes.NET_PEER_NAME),
+    OtlpKey.get_attributes_key(SpanAttributes.NET_PEER_IP),
+    OtlpKey.get_attributes_key(SpanAttributes.NET_PEER_PORT),
+    OtlpKey.get_attributes_key(SpanAttributes.PEER_SERVICE),
+    # GenAI / Galileo / AgentLens / Langfuse 核心识别字段
+    OtlpKey.get_attributes_key("gen_ai.operation.name"),
+    OtlpKey.get_attributes_key("gen_ai.provider.name"),
+    OtlpKey.get_attributes_key("gen_ai.system"),
+    OtlpKey.get_attributes_key("gen_ai.request.model"),
+    OtlpKey.get_attributes_key("gen_ai.span.kind"),
+    OtlpKey.get_attributes_key("langfuse.observation.type"),
+)
+TRACE_DISCOVER_AIDEV_ATTRIBUTE_FIELDS: tuple[str, ...] = (
+    OtlpKey.get_attributes_key("chain.type"),
+    OtlpKey.get_attributes_key("agent.info.code"),
+    OtlpKey.get_attributes_key("agent.info.id"),
+    OtlpKey.get_attributes_key("agent.info.name"),
+    OtlpKey.get_attributes_key("traceloop.span.kind"),
+    OtlpKey.get_attributes_key("llm.request.type"),
+)
 
 ############################################################################
 # 计算平台清洗规则

@@ -333,6 +333,17 @@ class QueryRawResource(UnifyQueryAPIResource):
         return super().perform_request(params)
 
 
+class QueryRawWithScrollResource(QueryRawResource):
+    """
+    滚动查询原始数据
+    """
+
+    path = "/query/ts/raw_with_scroll"
+
+    class RequestSerializer(QueryRawResource.RequestSerializer):
+        clear_cache = serializers.BooleanField(required=False)
+
+
 class QueryReferenceResource(UnifyQueryAPIResource):
     """
     查询原始数据
