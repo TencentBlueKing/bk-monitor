@@ -845,14 +845,25 @@ class UnifyQueryRawResource(ApiAuthResource):
     )
 
     @classmethod
-    def _can_post_query_filter_target(cls, params: dict, target_instances: list[dict]) -> bool:
+    def _can_post_query_filter_target(
+        cls,
+        params: dict,
+        target_instances: list[dict],
+        query_method_name: str | None = None,
+    ) -> bool:
         """
         判断 auto 模式下将监控目标降级为后置过滤（post_query_filter_dict）是否保持查询语义等价：
+        - query_reference 路径会将 limit 下推到下游截断，先截断再后置过滤可能丢失目标内数据；
         - 启用 series_num（TopK 预查）时不可后置过滤；
         - 存在表达式级函数、跨序列排序/截断/聚合函数（如 top/bottom/topk/bottomk/histogram_quantile）时不可后置过滤；
         - 表达式包含跨序列聚合或非简单单查询别名（如 sum(a)、a + b）时不可后置过滤；
-        - 原始 PromQL 数据源或任一子查询缺少目标维度字段时不可后置过滤。
+        - 原始 PromQL 数据源不消费 filter_dict["target"]（列表值），仅在命中历史 >=100 条件组基线时维持后置过滤兼容；
+        - 任一子查询缺少目标维度字段时不可后置过滤。
         """
+        effective_query_method = query_method_name or params.get("query_method")
+        if effective_query_method == "query_reference":
+            return False
+
         if params.get("series_num") is not None:
             return False
 
@@ -870,10 +881,16 @@ class UnifyQueryRawResource(ApiAuthResource):
         if not target_keys:
             return False
 
+        has_prometheus = any(qc.get("data_source_label") == DataSourceLabel.PROMETHEUS for qc in query_configs)
+        if has_prometheus:
+            # PrometheusTimeSeriesDataSource.filter_dict_to_promql_match 会忽略列表型 filter_dict["target"]，
+            # 维持原有 len(target_instances) >= 100 才走后置过滤的基线兼容行为，避免回归返回目标外曲线。
+            return len(target_instances) >= 100 and all(
+                target_keys.issubset(set(qc.get("group_by") or [])) for qc in query_configs
+            )
+
         aliases: set[str] = set()
         for qc in query_configs:
-            if qc.get("data_source_label") == DataSourceLabel.PROMETHEUS:
-                return False
             if not target_keys.issubset(set(qc.get("group_by") or [])):
                 return False
             for fn in qc.get("functions") or []:
@@ -897,7 +914,7 @@ class UnifyQueryRawResource(ApiAuthResource):
         return True
 
     @classmethod
-    def get_target_instance(cls, params) -> bool:
+    def get_target_instance(cls, params, query_method_name: str | None = None) -> bool:
         """
         查询目标实例
         当返回为False时，代表存在目标但值为空
@@ -916,7 +933,9 @@ class UnifyQueryRawResource(ApiAuthResource):
             return target_instances is not None
 
         total_instances = count_target_instances(target_instances)
-        can_post_filter = cls._can_post_query_filter_target(params, target_instances)
+        can_post_filter = cls._can_post_query_filter_target(
+            params, target_instances, query_method_name=query_method_name
+        )
 
         # query 模式，或 auto 且（展开实例总数小于 100 或不具备后置过滤语义等价条件）时，在查询前过滤。
         if params["target_filter_type"] == "query" or (
@@ -1053,7 +1072,7 @@ class UnifyQueryRawResource(ApiAuthResource):
             query_config["where"] = remove_all_conditions(query_config["where"])
 
         # 查询目标实例
-        if not self.get_target_instance(params):
+        if not self.get_target_instance(params, query_method_name=query_method_name):
             return {"series": [], "metrics": metrics, "series_stat": {}}
 
         # 维度top/bottom排序

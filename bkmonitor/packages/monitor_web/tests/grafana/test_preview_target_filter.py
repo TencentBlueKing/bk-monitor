@@ -272,3 +272,41 @@ def test_auto_mode_keeps_pre_filter_for_ranking_and_aggregation(preview_backend,
 
     assert "target" in params["query_configs"][0]["filter_dict"]
     assert params["post_query_filter_dict"] == {}
+
+
+def test_auto_mode_keeps_pre_filter_for_query_reference_truncation(preview_backend):
+    # query_reference 会把 limit 下推到下游截断，auto 模式大分组必须保留前置过滤，避免先截断再过滤丢失目标数据。
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        query_method="query_reference",
+        limit=10,
+    )
+
+    GraphUnifyQueryResource()._perform_query(params, query_method_name="query_reference")
+
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}
+
+
+def test_auto_mode_preserves_prometheus_post_filter_for_100_groups(preview_backend):
+    # 原生 PromQL 不消费列表型 filter_dict["target"]；命中 >=100 条件组基线时维持后置过滤，不返回目标外曲线。
+    params = preview_params(
+        target=[{"bk_target_ip": "192.0.2.10", "bk_target_cloud_id": cloud} for cloud in range(100)],
+        target_filter_type="auto",
+        query_configs=[
+            {
+                "data_source_label": "prometheus",
+                "data_type_label": "time_series",
+                "promql": "up",
+                "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+                "interval": 60,
+            }
+        ],
+    )
+
+    result = UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["post_query_filter_dict"]
+    assert "target" not in params["query_configs"][0]["filter_dict"]
+    assert [point["id"] for point in result["series"]] == ["first", "cross-cloud"]
