@@ -1,12 +1,14 @@
 """可独立调用的只读检查和集群注册；不初始化租户、不修改默认集群。"""
 
 import inspect
+import json
 import time
 
 from django.conf import settings
 from django.db.models import Q
 
 from core.drf_resource import api
+from core.errors.api import BKAPIError
 from metadata.models import ClusterInfo, DataSource, ESStorage, KafkaTopicInfo
 from metadata.models.data_link.constants import DataLinkKind
 from metadata.models.data_link.data_link_configs import ClusterConfig
@@ -25,6 +27,7 @@ def check_settings():
 def check_runtime():
     """确认完整升级代码已部署，避免仅拷贝 management command 后才遇到签名错误。"""
     from metadata.task import datalink
+    from api.bkdata import default as bkdata_api
 
     checks = [
         ("DataSource.register_to_bkbase", DataSource.register_to_bkbase, {"update_created_from"}),
@@ -37,10 +40,11 @@ def check_runtime():
         parameters = inspect.signature(getattr(function, "run", function)).parameters
         missing = sorted(required - set(parameters))
         results.append({"name": name, "success": not missing, "missing_parameters": missing})
+    results.append({"name": "QueryV4DataResource", "success": hasattr(bkdata_api, "QueryV4DataResource")})
     return {
         "success": all(item["success"] for item in results),
         "results": results,
-        "message": "缺少参数时请完整部署升级代码，包含 metadata/models/data_source.py 和 metadata/task/datalink.py",
+        "message": "缺少参数时请完整部署升级代码，包含 metadata/models/data_source.py、metadata/task/datalink.py 和 api/bkdata/default.py",
     }
 
 
@@ -59,7 +63,31 @@ def check_bkbase_api(*, bk_tenant_id="system"):
             except Exception as error:
                 item.update(success=False, error=str(error))
             results.append(item)
+    results.append(check_query_api())
     return {"results": results, "success": all(item["success"] for item in results)}
+
+
+def check_query_api():
+    """空 RT 请求只探测 V4 查询路由/服务，不创建健康检查表，不冒充真实样本验收。"""
+    result = {"name": "v4_query_api", "sample_query_verified": False}
+    query = {
+        "api_type": "query",
+        "influx_compatible": False,
+        "result_table_list": [],
+        "api_params": {"query": "vector(1)"},
+    }
+    try:
+        api.bkdata.query_v4_data(sql=json.dumps(query), prefer_storage="vm")
+        result.update(success=True, message="V4 查询接口已响应；实际样本由第四步 verify 检查")
+    except BKAPIError as error:
+        # 新部署尚无 RT；该受控业务错误证明请求到达 QueryEngine。404/鉴权/服务错误不放行。
+        if str(error.data.get("code")) == "1532401":
+            result.update(success=True, message="V4 查询接口已响应无结果表；尚未验证样本查询")
+        else:
+            result.update(success=False, error=str(error))
+    except Exception as error:
+        result.update(success=False, error=str(error))
+    return result
 
 
 def storage_scope(cluster_ids=None, *, bk_tenant_id="system"):

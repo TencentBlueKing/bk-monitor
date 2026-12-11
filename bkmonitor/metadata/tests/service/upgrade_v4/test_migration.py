@@ -176,7 +176,7 @@ def test_vm_query_is_scoped_and_unwraps_queryengine_envelope(mocker):
     mocker.patch.object(verification.models.ClusterInfo.objects, "get", return_value=SimpleNamespace(cluster_name="vm"))
     query = mocker.patch.object(
         verification.api.bkdata,
-        "query_data",
+        "query_v4_data",
         create=True,
         return_value={
             "list": [{"status": "success", "isPartial": False, "data": {"result": [{"values": [[100, "2"]]}]}}]

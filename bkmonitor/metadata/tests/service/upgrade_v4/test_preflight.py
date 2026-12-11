@@ -23,6 +23,7 @@ def cluster(cluster_id, kind, stream=1):
 
 
 def test_api_failure_is_reported_and_other_queries_continue(mocker):
+    mocker.patch.object(prerequisites.api.bkdata, "query_v4_data", return_value={})
     remote = mocker.patch.object(
         prerequisites.api.bkdata, "list_data_link", side_effect=[RuntimeError("denied"), [], [], []]
     )
@@ -178,3 +179,23 @@ def test_log_source_uses_explicit_source_or_table_naming():
     assert inventory_module.is_log_source("unrelated", ["space_42_bklog.synthetic"])
     assert not inventory_module.is_log_source("space_42_bkapm_trace_synthetic", [])
     assert not inventory_module.is_log_source("synthetic", ["synthetic.table"])
+
+
+@pytest.mark.parametrize("code,success", [("1532401", True), ("1640401", False), ("403", False)])
+def test_query_api_probe_distinguishes_missing_table_from_route_or_auth_error(mocker, code, success):
+    from core.errors.api import BKAPIError
+
+    remote = mocker.patch.object(
+        prerequisites.api.bkdata, "query_v4_data", side_effect=BKAPIError(result={"code": code, "message": "synthetic"})
+    )
+    result = prerequisites.check_query_api()
+    assert result["success"] is success
+    assert result["sample_query_verified"] is False
+    remote.assert_called_once()
+
+
+def test_v4_query_resource_uses_published_v4_path():
+    from api.bkdata.default import QueryDataResource, QueryV4DataResource
+
+    assert QueryV4DataResource.action == "/v4/query_sync/"
+    assert QueryDataResource.action == "/v3/queryengine/query_sync/"

@@ -467,7 +467,7 @@ def test_plugin_verify_only_checks_vm_target(records, mocker, from_report):
     # 查询引擎属于外部 I/O；output_status / AccessVMRecord 查询使用真实实现。
     query = mocker.patch.object(
         api.bkdata,
-        "query_data",
+        "query_v4_data",
         return_value={"list": [{"status": "success", "data": {"result": [{"values": [[1, "1"]]}]}}]},
     )
     item = inventory([source.pk])["items"][0]

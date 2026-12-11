@@ -124,7 +124,7 @@ def vm_status(table, record, start, end):
             "nocache": 1,
         },
     }
-    response = api.bkdata.query_data(sql=json.dumps(query), prefer_storage="vm")
+    response = api.bkdata.query_v4_data(sql=json.dumps(query), prefer_storage="vm")
     if response.get("result_table_error_map"):
         raise ValueError("VM 查询部分失败，不能当作无数据")
     series = []

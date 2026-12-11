@@ -49,7 +49,7 @@ mkdir -p ./upgrade-reports
 python manage.py upgrade_v4 check --output ./upgrade-reports/01-check.json
 ```
 
-检查升级依赖方法签名（需完整部署 DataSource 与 task 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
+检查升级依赖方法签名（需完整部署 DataSource、task 及 api/bkdata/default.py 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace，并探测 `/v4/query_sync/` 查询接口。空 RT 探测返回受控“无结果表”响应时仅表示 QueryEngine 已接通，`sample_query_verified=false`；404、鉴权及服务异常均失败，真实 VM/ES 样本仍由第四步 verify 验收。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
 
 保留高级用法 `check --all` 或 `--storage-cluster-ids` / `--data-ids`，额外读取已有注册和来源；注册存在性不代替第二步就绪判定。
 
@@ -92,7 +92,7 @@ python manage.py upgrade_v4 inventory --output ./upgrade-reports/03-inventory.js
 
 默认按 BKBase V4 新部署、存量尚未迁移的前提，只读遍历 DataSource，关联 RT、指标/事件组、容器集群及拨测任务。不因 `created_from=bkdata` 就跳过，也不把默认集群已注册当成数据链路已迁移。
 
-每个 DataID 只输出一项，保留多场景和全部已发现使用方，标注共享来源。展示当前 ETL、业务、Kafka、表与现有存储、目标默认 VM/事件 ES。状态为 pending（待迁移）、skipped（停用/无启用表或使用方）、blocked（缺配置或不支持）、excluded（不在本次范围），并列出原因。日志按来源名/表名的明确 bklog 前缀识别，交由日志平台正常变更流程处理，本脚本暂时跳过；不单凭 bk_flat_batch ETL 判断日志。APM Trace/预计算单独标注尚未覆盖的专用迁移入口，不混同日志。自定义格式目标沿用既有配置，不推测清洗规则。
+每个 DataID 只输出一项，保留多场景和全部已发现使用方，标注共享来源。展示当前 ETL、业务、Kafka、表与现有存储、目标默认 VM/事件 ES。状态为 pending（待迁移）、skipped（停用/无启用表或使用方）、blocked（缺配置或不支持）、excluded（不在本次范围），并列出原因。日志按来源名/表名的明确 bklog 前缀识别，交由日志平台正常变更流程处理，本脚本暂时跳过；不单凭 bk_flat_batch ETL 判断日志。APM 普通 Trace 沿用已有清洗声明迁往原 ES，直接写 ES 的预计算来源排除；其他专用入口单独标注，不混同日志。自定义格式目标沿用既有配置，不推测清洗规则。
 
 ```bash
 python manage.py upgrade_v4 inventory --scene plugin
