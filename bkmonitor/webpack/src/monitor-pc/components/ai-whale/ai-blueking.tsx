@@ -73,6 +73,7 @@ export default class AiBluekingWrapper extends tsc<object> {
       business: () => this.businessId,
       headers: () => ({ ...this.csrfHeaders, 'Monitor-Route-Name': this.$route.name || '' }),
       label: () => String(this.$t('你可能想问')),
+      messages: () => this.aiBluekingRef?.sessionContents ?? [],
     });
     document.addEventListener('click', this.handleCardFollowup, true);
   }

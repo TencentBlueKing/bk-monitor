@@ -28,12 +28,28 @@ const COMPOSER_SELECTOR = '.chat-input-wrapper';
 const EDITOR_SELECTOR = 'textarea.input-area';
 const API_PATH = '/ai_whale/chat';
 const CHAT_PATH = `${API_PATH}/chat_completion/`;
-const HISTORY_PATH = `${API_PATH}/session_content/content/`;
+const CONTENT_PATH = `${API_PATH}/session_content/`;
+const HISTORY_PATH = `${CONTENT_PATH}content/`;
 const SESSION_PATH = `${API_PATH}/session/`;
+const CONTENT_SAVED_HEADER = 'X-AI-Whale-Content-Saved';
 
 interface ChatRequest {
   data?: unknown;
   url: string;
+}
+
+interface SessionMessage {
+  id?: number | string;
+  role: string;
+  sessionCode: string;
+}
+
+interface SuggestionContext {
+  assistantId?: string;
+  business: string;
+  historyRequest?: ChatRequest;
+  requested: boolean;
+  session: string;
 }
 
 /** The installed Vue 2 bridge exposes request hooks, but no setter or slot for its textarea. */
@@ -60,11 +76,13 @@ export default class WhalePromptSuggestions {
     event.stopPropagation();
     first.click();
   };
-  private latest: ReturnType<typeof requestContext> = null;
+  private latest: null | SuggestionContext = null;
 
   private panel: HTMLElement | null = null;
 
   private pending: AbortController | null = null;
+
+  private saveRequests = new WeakMap<ChatRequest, SuggestionContext>();
 
   private fill(suggestion: string) {
     const editor = this.editor;
@@ -74,18 +92,25 @@ export default class WhalePromptSuggestions {
     editor.focus();
   }
 
-  private async load(context: NonNullable<ReturnType<typeof requestContext>>) {
-    const biz = this.options.business();
-    if (!this.options.active() || !/^-?[0-9]+$/.test(biz)) return;
+  private async load(context: SuggestionContext) {
+    const { business, session } = context;
+    if (
+      context.requested ||
+      !this.options.active() ||
+      this.options.business() !== business ||
+      !/^-?[0-9]+$/.test(business)
+    ) {
+      return;
+    }
 
-    this.pending?.abort();
+    context.requested = true;
     const controller = new AbortController();
     this.pending = controller;
     try {
-      const response = await fetch(`${API_PATH}/prompt_suggestion/?bk_biz_id=${biz}`, {
+      const response = await fetch(`${API_PATH}/prompt_suggestion/?bk_biz_id=${business}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...this.options.headers() },
-        body: JSON.stringify({ session_code: context.session }),
+        body: JSON.stringify({ session_code: session }),
         signal: controller.signal,
       });
       if (!response.ok) return;
@@ -93,9 +118,9 @@ export default class WhalePromptSuggestions {
       const items = payload?.data?.suggestions;
       if (
         this.pending === controller &&
-        this.latest?.key === context.key &&
+        this.latest === context &&
         this.options.active() &&
-        this.options.business() === biz &&
+        this.options.business() === business &&
         payload?.result === true &&
         Array.isArray(items)
       ) {
@@ -103,6 +128,8 @@ export default class WhalePromptSuggestions {
       }
     } catch {
       // Suggestions are optional and must never affect chat completion.
+    } finally {
+      if (this.pending === controller) this.pending = null;
     }
   }
 
@@ -146,6 +173,7 @@ export default class WhalePromptSuggestions {
       business: () => string;
       headers: () => Record<string, string>;
       label: () => string;
+      messages: () => readonly SessionMessage[];
     }
   ) {
     document.addEventListener('keydown', this.handleTab, true);
@@ -165,24 +193,63 @@ export default class WhalePromptSuggestions {
     return this.composer?.querySelector<HTMLTextAreaElement>(EDITOR_SELECTOR);
   }
 
-  afterRequest(request: ChatRequest, response: Response) {
-    const context = requestContext(request);
+  afterRequest(request: ChatRequest, response?: Response) {
+    const context = this.latest;
+    if (!context || !response?.ok) return;
+    // The SDK consumes the JSON body before calling this hook.
     if (
-      !response.ok ||
-      !context ||
-      context.key !== this.latest?.key ||
-      ![CHAT_PATH, HISTORY_PATH].includes(context.path)
+      context.historyRequest === request ||
+      (this.saveRequests.get(request) === context && response.headers.get(CONTENT_SAVED_HEADER) === '1')
     ) {
-      return;
+      void this.load(context);
     }
-    void this.load(context);
   }
 
   beforeRequest(request: ChatRequest) {
-    const context = requestContext(request);
-    if (context && [CHAT_PATH, HISTORY_PATH, SESSION_PATH].includes(context.path)) {
+    const url = new URL(request.url, window.location.origin);
+    if (url.origin !== window.location.origin) return;
+    const { pathname } = url;
+    const data =
+      typeof request.data === 'object' && request.data !== null ? (request.data as Record<string, unknown>) : {};
+    const session = data.session_code ?? url.searchParams.get('session_code');
+    if (typeof session !== 'string' || !session) return;
+
+    if (pathname === SESSION_PATH || (pathname === CONTENT_PATH && data.role === 'user')) {
       this.clear();
-      this.latest = context;
+    } else if (pathname === HISTORY_PATH) {
+      this.clear();
+      this.latest = { business: this.options.business(), historyRequest: request, requested: false, session };
+    } else if (pathname === CHAT_PATH) {
+      // The SDK gives the stream the user ID and creates its assistant placeholder before this hook.
+      const messages = this.options.messages();
+      const user = messages.at(-2);
+      const assistant = messages.at(-1);
+      const assistantId = contentId(assistant?.id);
+      const userId = contentId(data.session_content_id);
+      if (
+        userId &&
+        user?.sessionCode === session &&
+        contentId(user.id) === userId &&
+        assistantId &&
+        assistant?.sessionCode === session &&
+        isAssistant(assistant.role)
+      ) {
+        this.clear();
+        this.latest = { assistantId, business: this.options.business(), requested: false, session };
+      }
+    } else {
+      const context = this.latest;
+      const assistantId = contentId(data.id);
+      if (
+        assistantId &&
+        assistantId === context?.assistantId &&
+        session === context.session &&
+        pathname === `${CONTENT_PATH}${assistantId}/` &&
+        isAssistant(data.role) &&
+        data.status === 'success'
+      ) {
+        this.saveRequests.set(request, context);
+      }
     }
   }
 
@@ -201,12 +268,10 @@ export default class WhalePromptSuggestions {
   }
 }
 
-function requestContext(request: ChatRequest) {
-  const url = new URL(request.url, window.location.origin);
-  if (url.origin !== window.location.origin) return null;
-  const data =
-    typeof request.data === 'object' && request.data !== null ? (request.data as Record<string, unknown>) : {};
-  const session = data.session_code ?? url.searchParams.get('session_code');
-  if (typeof session !== 'string' || !session) return null;
-  return { session, path: url.pathname, key: JSON.stringify([url.pathname, session, data.session_content_id]) };
+function contentId(value: unknown) {
+  return typeof value === 'number' || typeof value === 'string' ? String(value) : undefined;
+}
+
+function isAssistant(role: unknown) {
+  return role === 'ai' || role === 'assistant';
 }
