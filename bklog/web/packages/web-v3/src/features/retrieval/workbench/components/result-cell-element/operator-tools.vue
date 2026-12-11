@@ -400,9 +400,9 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
     width: max-content;
     overflow: visible;
     background: var(--td-bg-color-container);
-    border: var(--bklog-border-width) solid var(--td-component-stroke);
+    border: var(--bklog-border-width) solid var(--bk-border-form);
     border-radius: var(--bklog-standard-control-radius);
-    box-shadow: var(--td-shadow-1);
+    box-shadow: var(--bklog-shadow-popup);
 
     .handle-item {
       display: inline-flex;
@@ -454,12 +454,26 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
           transform: translateY(-50%);
         }
 
+        .bklog-ai-mofabang,
         .ai-label {
-          font-weight: 500;
           color: transparent;
           background: linear-gradient(118deg, #235dfa 0%, #e28bed 100%);
           background-clip: text;
+          -webkit-background-clip: text;
           -webkit-text-fill-color: transparent;
+        }
+
+        .ai-label {
+          font-weight: 500;
+        }
+
+        &:hover,
+        &:focus-visible {
+          .bklog-ai-mofabang,
+          .ai-label {
+            color: transparent;
+            -webkit-text-fill-color: transparent;
+          }
         }
       }
     }
