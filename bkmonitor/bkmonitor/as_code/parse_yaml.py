@@ -89,9 +89,23 @@ def is_reusable_target(target: Any) -> bool:
                 or not isinstance(detail.get("method"), str)
                 or not isinstance(detail.get("value"), list)
                 or not detail["value"]
+                or not all(isinstance(value, dict) for value in detail["value"])
             ):
                 return False
     return True
+
+
+def is_target_compatible_with_scenario(target: Any, scenario: str) -> bool:
+    """目标字段类型是否与 scenario 的主机/服务对象类型一致。"""
+    if not is_reusable_target(target):
+        return False
+    fields = {detail["field"] for group in target for detail in group}
+    is_service_scenario = scenario in SERVICE_SCENARIOS
+    if fields <= SERVICE_TARGET_FIELDS:
+        return is_service_scenario
+    if fields <= HOST_TARGET_FIELDS:
+        return not is_service_scenario
+    return False
 
 
 class SnippetRenderer:
@@ -381,25 +395,16 @@ class StrategyConfigParser(BaseConfigParser):
         # 旧目标字段必须与新 scenario 的对象类型一致，避免主机/服务目标混用。
         if "target" not in config["query"]:
             fallback_target = fallback_target if is_reusable_target(fallback_target) else None
-            if fallback_target:
-                fallback_fields = {detail["field"] for group in fallback_target for detail in group}
-                is_service_scenario = scenario in SERVICE_SCENARIOS
-                if fallback_fields <= SERVICE_TARGET_FIELDS:
-                    fallback_compatible = is_service_scenario
-                elif fallback_fields <= HOST_TARGET_FIELDS:
-                    fallback_compatible = not is_service_scenario
-                else:
-                    fallback_compatible = False
-                if not fallback_compatible:
-                    logger.warning(
-                        "[as_code] fallback target incompatible with scenario, ignored: "
-                        "bk_biz_id=%s, name=%s, scenario=%s, fields=%s",
-                        self.bk_biz_id,
-                        config.get("name"),
-                        scenario,
-                        sorted(fallback_fields),
-                    )
-                    fallback_target = None
+            if fallback_target and not is_target_compatible_with_scenario(fallback_target, scenario):
+                logger.warning(
+                    "[as_code] fallback target incompatible with scenario, ignored: "
+                    "bk_biz_id=%s, name=%s, scenario=%s, fields=%s",
+                    self.bk_biz_id,
+                    config.get("name"),
+                    scenario,
+                    sorted({detail["field"] for group in fallback_target for detail in group}),
+                )
+                fallback_target = None
 
         # 监控目标
         if "target" in config["query"]:
@@ -693,6 +698,10 @@ class StrategyConfigParser(BaseConfigParser):
 
             if nodes:
                 query["target"] = {"type": target_type, "nodes": nodes}
+        else:
+            # 默认全部显式导出为空 nodes，并用 mode=auto 标记“导出快照”：
+            # 普通同步不接管 target，覆盖导入时可还原默认全部。
+            query["target"] = {"type": "topo", "nodes": [], "mode": "auto"}
 
     def update_notice_config(self, config: dict, code_config: dict):
         # 通知配置

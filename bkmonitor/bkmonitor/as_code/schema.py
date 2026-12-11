@@ -86,6 +86,9 @@ BkMonitorQuerySchema = Schema(
         Optional("target"): {
             "type": Or("host", "topo", "set_template", "service_template", "dynamic_group"),
             "nodes": [str],
+            # auto：导出“默认全部”时生成的快照；普通同步不覆盖页面已修改的目标，
+            # 覆盖导入（overwrite=true）时才用于还原“默认全部”
+            Optional("mode", default="explicit"): Or("explicit", "auto"),
         },
     },
     ignore_extra_keys=True,

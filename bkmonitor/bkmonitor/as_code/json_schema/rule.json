@@ -280,6 +280,11 @@
                 "type": "string"
               },
               "description": "目标节点"
+            },
+            "mode": {
+              "enum": ["explicit", "auto"],
+              "default": "explicit",
+              "description": "监控目标来源。explicit（默认）：目标由配置显式声明，导入时以配置为准；auto：导出“默认全部”时自动生成的快照标记，普通同步（overwrite=false）不会用它覆盖页面上已修改的监控目标，仅在覆盖导入（overwrite=true）时用于还原“默认全部”"
             }
           }
         }
