@@ -1089,10 +1089,16 @@ def _fetch_standalone_alert_analysis(
             result = _standalone_analysis_failure(error)
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
-            if not mock_enabled and isinstance(raw, dict) and raw.get("is_mock") is True:
+            source = raw.get("source") if isinstance(raw, dict) else None
+            # Real results must explicitly identify themselves as non-mock; conflicting markers fail closed.
+            if (
+                not mock_enabled
+                and isinstance(raw, dict)
+                and (raw.get("is_mock") is not False or (isinstance(source, dict) and source.get("type") == "mock"))
+            ):
                 result = {
                     "status": "unexpected_mock_result",
-                    "hint": "真实告警分析查询返回了测试数据，已停止展示，请检查分析服务配置。",
+                    "hint": "真实告警分析查询返回了测试数据或无效来源标记，已停止展示，请检查分析服务配置。",
                 }
             else:
                 result = project_alert_analysis_result(raw, components=components, alert_id=alert_id)
@@ -1166,13 +1172,12 @@ def load_and_project_alert_diagnosis(
             alert_summary[key] = value
 
     # Independent alert results require alert/scope permission, not permission on a linked incident.
-    # Only absence permits the legacy incident fallback; errors and in-progress analysis stay visible.
+    # Until independent cards are ready, preserve separately authorized linked incident diagnosis.
     standalone = _fetch_standalone_alert_analysis(
         alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
     )
-    if standalone["status"] not in {"no_precomputed_analysis", "analysis_task_missing"}:
-        if standalone["status"] != "permission_denied":
-            standalone["alert_summary"] = alert_summary
+    if standalone["status"] == "ready":
+        standalone["alert_summary"] = alert_summary
         return standalone
 
     incident_failure = None
