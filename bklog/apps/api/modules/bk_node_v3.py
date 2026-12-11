@@ -92,6 +92,30 @@ class _BKNodeV3Api:
             before_request=get_bk_node_v3_request_before,
             use_superuser=True,
         )
+        self.install_plugin_no_start = DataAPI(
+            method="POST",
+            url=self._build_url("api/v3/plugin/install_no_start"),
+            module=self.MODULE,
+            description="安装采集器但不启动",
+            before_request=get_bk_node_v3_request_before,
+            use_superuser=True,
+        )
+        self.stop_plugin_v2 = DataAPI(
+            method="POST",
+            url=self._build_url("api/v3/plugin/stop_v2"),
+            module=self.MODULE,
+            description="停止 V2 采集器",
+            before_request=get_bk_node_v3_request_before,
+            use_superuser=True,
+        )
+        self.start_plugin = DataAPI(
+            method="POST",
+            url=self._build_url("api/v3/plugin/start"),
+            module=self.MODULE,
+            description="启动 V3 采集器",
+            before_request=get_bk_node_v3_request_before,
+            use_superuser=True,
+        )
         self.get_process_distribution_by_plugin_name = DataAPI(
             method="POST",
             url=self._build_url("api/v3/process/get_distribution_by_plugin_name"),

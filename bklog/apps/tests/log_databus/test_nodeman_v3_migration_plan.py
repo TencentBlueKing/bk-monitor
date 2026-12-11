@@ -25,13 +25,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
+from apps.exceptions import ApiRequestError
 from apps.log_databus.constants import LogPluginInfo
-from apps.log_databus.nodeman_v3 import migration_plan
-from apps.log_databus.nodeman_v3.exceptions import NodeManV3TransportError
+from apps.log_databus.nodeman_v3 import migration_execute, migration_plan
+from apps.log_databus.nodeman_v3.exceptions import NodeManV3TransportError, NodeManV3UnknownResultError
 from apps.utils.local import del_local_param, get_local_param, set_local_param
-
 
 COMMAND = "upgrade_bkunifylogbeat_nodeman_v3"
 COMMAND_MODULE = f"apps.log_databus.management.commands.{COMMAND}"
@@ -84,7 +84,11 @@ def subscription(bk_biz_id=2, enabled=True):
 class BusinessMigrationPlanTest(SimpleTestCase):
     def test_inactive_collector_keeps_v2_and_builds_an_empty_candidate_scope(self):
         item = collector(is_active=False)
-        with patch.object(migration_plan, "build_policy_payload", wraps=migration_plan.build_policy_payload) as build:
+        with patch.object(
+            migration_plan,
+            "build_policy_payload",
+            wraps=migration_plan.build_policy_payload,
+        ) as build:
             row = migration_plan._collector_plan("test-tenant", item, None, subscription(enabled=False), False)
         self.assertEqual(row["issues"], [])
         self.assertEqual(row["current_backend"], "v2")
@@ -125,13 +129,23 @@ class BusinessMigrationPlanTest(SimpleTestCase):
             "plugin_name": LogPluginInfo.NAME,
             "process_info": {"status": "running"},
         }
-        fetch = Mock(side_effect=[{"items": [row], "total": 2}, {"items": [{**row, "bk_host_id": 11}], "total": 2}])
-        self.assertEqual([process["bk_host_id"] for process in migration_plan._read_processes(fetch, 2)], [10, 11])
+        fetch = Mock(
+            side_effect=[
+                {"items": [row], "total": 2},
+                {"items": [{**row, "bk_host_id": 11}], "total": 2},
+            ]
+        )
+        self.assertEqual(
+            [process["bk_host_id"] for process in migration_plan._read_processes(fetch, 2)],
+            [10, 11],
+        )
         self.assertEqual(fetch.call_args.args[0]["page"]["offset"], 1)
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             migration_plan._read_processes(Mock(return_value={"items": [], "total": 1}), 2)
 
-    def test_business_inventory_keeps_v3_binding_and_reports_unavailable_v2_processes(self):
+    def test_business_inventory_keeps_v3_binding_and_reports_unavailable_v2_processes(
+        self,
+    ):
         existing = SimpleNamespace(collector_config_id=2, deploy_policy_id=21, bk_tenant_id="test-tenant")
         client = Mock()
         client.list_v2_processes.side_effect = NodeManV3TransportError()
@@ -141,7 +155,11 @@ class BusinessMigrationPlanTest(SimpleTestCase):
             patch.object(migration_plan.NodeManV3Binding.objects, "filter") as bindings,
             patch.object(migration_plan.CollectorConfig.objects, "filter") as configs,
             patch.object(migration_plan, "get_client", return_value=client),
-            patch.object(migration_plan.NodeApi, "get_subscription_info", return_value=[subscription()]),
+            patch.object(
+                migration_plan.NodeApi,
+                "get_subscription_info",
+                return_value=[subscription()],
+            ),
         ):
             bindings.return_value.order_by.return_value = [existing]
             configs.return_value.order_by.return_value = [
@@ -163,7 +181,9 @@ class BusinessMigrationPlanTest(SimpleTestCase):
         client.update_deploy_policy.assert_not_called()
         client.execute_deploy_policy.assert_not_called()
 
-    def test_business_inventory_does_not_classify_hosts_outside_an_incomplete_scope(self):
+    def test_business_inventory_does_not_classify_hosts_outside_an_incomplete_scope(
+        self,
+    ):
         client = Mock()
         client.list_v2_processes.return_value = {
             "total": 1,
@@ -175,7 +195,11 @@ class BusinessMigrationPlanTest(SimpleTestCase):
             patch.object(migration_plan.NodeManV3Binding.objects, "filter") as bindings,
             patch.object(migration_plan.CollectorConfig.objects, "filter") as configs,
             patch.object(migration_plan, "get_client", return_value=client),
-            patch.object(migration_plan.NodeApi, "get_subscription_info", return_value=[subscription()]),
+            patch.object(
+                migration_plan.NodeApi,
+                "get_subscription_info",
+                return_value=[subscription()],
+            ),
         ):
             bindings.return_value.order_by.return_value = []
             configs.return_value.order_by.return_value = [collector(target_nodes=[{"ip": "example", "bk_cloud_id": 0}])]
@@ -185,7 +209,9 @@ class BusinessMigrationPlanTest(SimpleTestCase):
         self.assertNotIn("v2_process_hosts_outside_active_targets", plan)
         self.assertEqual(plan["v2_process_records"][0]["bk_host_id"], 10)
 
-    def test_business_inventory_continues_when_a_collector_lacks_its_edge_kafka_cluster(self):
+    def test_business_inventory_continues_when_a_collector_lacks_its_edge_kafka_cluster(
+        self,
+    ):
         client = Mock()
         client.list_v2_processes.return_value = {
             "total": 1,
@@ -203,7 +229,10 @@ class BusinessMigrationPlanTest(SimpleTestCase):
                 return_value=[subscription(), {**subscription(), "id": 5}],
             ),
             patch("apps.log_databus.handlers.collector_scenario.base.DataLinkConfig.objects.filter") as data_links,
-            patch("apps.log_databus.handlers.storage.TransferApi.get_cluster_info", return_value=[]),
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                return_value=[],
+            ),
         ):
             bindings.return_value.order_by.return_value = []
             configs.return_value.order_by.return_value = [
@@ -224,9 +253,19 @@ class MigrationCommandTest(SimpleTestCase):
         output = StringIO()
         with (
             patch(f"{COMMAND_MODULE}.Space.get_tenant_id", return_value="test-tenant"),
-            patch(f"{COMMAND_MODULE}.build_business_migration_plan", return_value={"mode": "read_only"}) as plan,
+            patch(
+                f"{COMMAND_MODULE}.build_business_migration_plan",
+                return_value={"mode": "read_only"},
+            ) as plan,
         ):
-            call_command(COMMAND, "--bk_tenant_id", "test-tenant", "--bk_biz_id", "2", stdout=output)
+            call_command(
+                COMMAND,
+                "--bk_tenant_id",
+                "test-tenant",
+                "--bk_biz_id",
+                "2",
+                stdout=output,
+            )
         self.assertEqual(json.loads(output.getvalue()), {"mode": "read_only"})
         plan.assert_called_once_with("test-tenant", 2)
 
@@ -239,12 +278,497 @@ class MigrationCommandTest(SimpleTestCase):
                 call_command(COMMAND, "--bk_tenant_id", "test-tenant", "--bk_biz_id", "2")
         plan.assert_not_called()
 
-    def test_confirmed_execution_stops_before_dispatching_when_capabilities_are_pending(self):
+    def test_full_cutover_requires_handoff_file_before_any_operation(self):
         with (
             patch(f"{COMMAND_MODULE}.Space.get_tenant_id", return_value="test-tenant"),
-            patch(f"{COMMAND_MODULE}.build_business_migration_plan") as plan,
+            patch(f"{COMMAND_MODULE}.execute_business_migration") as execute,
         ):
-            for phase, expected in (([], "Cutover"), (["--prepare_only"], "Preparation"), (["--rollback"], "Recovery")):
-                with self.subTest(phase=phase), self.assertRaisesRegex(CommandError, expected):
-                    call_command(COMMAND, "--bk_tenant_id", "test-tenant", "--bk_biz_id", "2", "--confirm", *phase)
-        plan.assert_not_called()
+            with self.assertRaisesRegex(CommandError, "requires --state_handoff_file"):
+                call_command(
+                    COMMAND,
+                    "--bk_tenant_id",
+                    "test-tenant",
+                    "--bk_biz_id",
+                    "2",
+                    "--confirm",
+                )
+        execute.assert_not_called()
+
+    def test_confirm_dispatches_the_whole_business_and_supports_prepare_only(self):
+        with (
+            patch(f"{COMMAND_MODULE}.Space.get_tenant_id", return_value="test-tenant"),
+            patch(f"{COMMAND_MODULE}.build_business_migration_plan") as preview,
+            patch(
+                f"{COMMAND_MODULE}.execute_business_migration",
+                return_value={"completed": 1},
+            ) as execute,
+        ):
+            out = StringIO()
+            call_command(
+                COMMAND,
+                "--bk_tenant_id",
+                "test-tenant",
+                "--bk_biz_id",
+                "2",
+                "--confirm",
+                "--prepare_only",
+                "--host_batch_size",
+                "5",
+                stdout=out,
+            )
+        preview.assert_not_called()
+        self.assertEqual(execute.call_args.args, ("test-tenant", 2))
+        self.assertTrue(execute.call_args.kwargs["prepare_only"])
+        self.assertEqual(execute.call_args.kwargs["batch_size"], 5)
+        self.assertEqual(json.loads(out.getvalue()), {"completed": 1})
+
+
+class BusinessCutoverTest(SimpleTestCase):
+    def test_prepare_only_never_disables_a_subscription_or_stops_v2(self):
+        with (
+            patch.object(migration_execute, "get_client"),
+            patch.object(
+                migration_execute,
+                "build_business_migration_plan",
+                return_value={"collectors": [{"current_backend": "v2"}]},
+            ),
+            patch.object(
+                migration_execute.NodeManV3Binding.objects,
+                "get_or_create",
+                return_value=(Mock(), True),
+            ),
+        ):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+            item = {"hosts": {10}}
+            with patch.multiple(
+                executor,
+                _load_items=Mock(return_value=[item]),
+                _resume_workflows=Mock(),
+                _prepare_hosts=Mock(),
+                _prepare_policy=Mock(),
+                _verify_configs=Mock(),
+                _disable_subscription=Mock(),
+                _host_batches=Mock(),
+                _publish=Mock(),
+            ):
+                self.assertEqual(executor.run(prepare_only=True)["prepared"], 1)
+                executor._verify_configs.assert_called_once_with([item])
+                executor._disable_subscription.assert_not_called()
+                executor._host_batches.assert_not_called()
+                executor._publish.assert_not_called()
+
+    def test_execution_excludes_completed_collectors_and_orders_shared_host_cutover(
+        self,
+    ):
+        installed = {"current_backend": "v3", "collector_config_id": 6}
+        v2_items = [
+            {"current_backend": "v2", "collector_config_id": 7},
+            {"current_backend": "v2", "collector_config_id": 8},
+        ]
+        plan = {
+            "collectors": [installed, *v2_items],
+            "v3_default_plugin_version": "1.0",
+        }
+        journal = Mock()
+        first = {
+            "hosts": {10, 11},
+            "collector": SimpleNamespace(collector_scenario_id="row"),
+        }
+        second = {
+            "hosts": {10},
+            "collector": SimpleNamespace(collector_scenario_id="row"),
+        }
+        refs = []
+        with (
+            patch.object(migration_execute, "get_client"),
+            patch.object(
+                migration_execute,
+                "build_business_migration_plan",
+                return_value=plan,
+            ),
+            patch.object(
+                migration_execute.NodeManV3Binding.objects,
+                "get_or_create",
+                return_value=(journal, True),
+            ),
+        ):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+            with patch.multiple(
+                executor,
+                _load_items=Mock(return_value=[first, second]),
+                _resume_workflows=Mock(),
+                _prepare_hosts=Mock(),
+                _prepare_policy=Mock(),
+                _verify_configs=Mock(side_effect=lambda items: refs.append("verify_configs")),
+                _verify_inventory=Mock(),
+                _disable_subscription=Mock(side_effect=lambda item: refs.append("disable")),
+                _processes=Mock(
+                    side_effect=[
+                        {10: "stopped", 11: "running"},
+                        {10: "running", 11: "stopped"},
+                    ]
+                ),
+                _stop_workflow_ids=Mock(return_value={10: "existing-stop"}),
+                _verify_registry_handoff=Mock(side_effect=lambda *args: refs.append("handoff")),
+                _host_batches=Mock(side_effect=lambda journal, phase, submit, hosts: refs.append((phase, hosts))),
+                _require_process_state=Mock(side_effect=lambda fetch, hosts, states, phase: refs.append(phase)),
+                _publish=Mock(side_effect=lambda item: refs.append("publish")),
+            ):
+                result = executor.run(prepare_only=False)
+                executor._load_items.assert_called_once_with(plan, v2_items)
+                self.assertEqual(
+                    result,
+                    {"mode": "execute", "completed": 2, "skipped": 1, "hosts": 2},
+                )
+        self.assertEqual(
+            refs,
+            [
+                "verify_configs",
+                "disable",
+                "disable",
+                ("stop_v2", {11}),
+                "V2 stop",
+                "handoff",
+                ("start_v3", {11}),
+                "V3 start",
+                "V2 final verification",
+                "verify_configs",
+                "publish",
+                "publish",
+            ],
+        )
+
+    def test_failed_v2_readback_blocks_v3_start_and_publication(self):
+        with (
+            patch.object(migration_execute, "get_client"),
+            patch.object(
+                migration_execute,
+                "build_business_migration_plan",
+                return_value={"collectors": [{"current_backend": "v2"}]},
+            ),
+            patch.object(
+                migration_execute.NodeManV3Binding.objects,
+                "get_or_create",
+                return_value=(Mock(), True),
+            ),
+        ):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+            with patch.multiple(
+                executor,
+                _load_items=Mock(
+                    return_value=[
+                        {
+                            "hosts": {10},
+                            "collector": SimpleNamespace(collector_scenario_id="row"),
+                        }
+                    ]
+                ),
+                _resume_workflows=Mock(),
+                _prepare_hosts=Mock(),
+                _prepare_policy=Mock(),
+                _verify_configs=Mock(),
+                _verify_inventory=Mock(),
+                _disable_subscription=Mock(),
+                _processes=Mock(return_value={10: "running"}),
+                _stop_workflow_ids=Mock(return_value={}),
+                _host_batches=Mock(),
+                _require_process_state=Mock(side_effect=CommandError("V2 not stopped")),
+                _publish=Mock(),
+            ):
+                with self.assertRaisesRegex(CommandError, "V2 not stopped"):
+                    executor.run(prepare_only=False)
+                self.assertEqual(
+                    [call.args[1] for call in executor._host_batches.call_args_list],
+                    ["stop_v2"],
+                )
+                executor._publish.assert_not_called()
+
+    def test_resume_waits_for_saved_workflow_and_does_not_resubmit(self):
+        with patch.object(migration_execute, "get_client"):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+        journal, operation = Mock(), Mock()
+        operation.request_summary = {"phase": "stop_v2", "hosts": [10]}
+        operation.status = "running"
+        operation.workflows.first.return_value.workflow_id = "stop-test-workflow"
+        journal.operations.filter.return_value.order_by.return_value = [operation]
+        with patch.object(executor, "_wait_host_workflow") as wait:
+            executor._resume_workflows(journal)
+        wait.assert_called_once_with(operation, "stop-test-workflow")
+
+    def test_config_presence_is_insufficient_if_context_differs(self):
+        with patch.object(migration_execute, "get_client"):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+        item = {
+            "binding": SimpleNamespace(deploy_policy_id=7, collector_config_id=2),
+            "hosts": {10},
+            "staged": {
+                "specs": [
+                    {
+                        "param": {
+                            "custom_config_context": {"dataid": 4},
+                            "config_files_detail": [{"template_name": "collector.conf"}],
+                        }
+                    }
+                ]
+            },
+        }
+        executor.client.list_config_files.return_value = {
+            "items": [
+                {
+                    "name": "collector_deploy_7.conf",
+                    "md5": "recorded-md5",
+                    "template_name": "collector.conf",
+                    "custom_config_context": {"dataid": 5},
+                }
+            ]
+        }
+        with self.assertRaisesRegex(CommandError, "V3 configuration not verified"):
+            executor._config_matches(item)
+        executor.client.list_config_files.return_value["items"][0]["custom_config_context"] = {"dataid": 4}
+        self.assertTrue(executor._config_matches(item))
+        self.assertEqual(item["verified"], [(10, "collector_deploy_7.conf", "recorded-md5")])
+
+
+class MigrationPublicationTest(TestCase):
+    def test_handoff_writes_v3_binding_and_preserves_data_id_and_config(self):
+        config = migration_execute.CollectorConfig.objects.create(
+            bk_biz_id=2,
+            collector_config_name="test collector",
+            collector_scenario_id="row",
+            bk_data_id=15,
+            subscription_id=22,
+            target_nodes=[{"bk_host_id": 41}],
+            params={"tail_files": True},
+        )
+        binding = migration_execute.MigrationPolicy(config).get_or_create_binding()
+        binding.deploy_policy_id = 7
+        binding.generation = 1
+        binding.save()
+        self.assertEqual(binding.resource_type, migration_execute.MIGRATION_RESOURCE)
+        payload = {
+            "scopes": [{"type": "instance"}],
+            "specs": [{"param": {"config_files_detail": [{"template_name": "collector.conf"}]}}],
+        }
+        with patch.object(migration_execute, "get_client"):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+            executor._publish(
+                {
+                    "collector": config,
+                    "binding": binding,
+                    "desired": payload,
+                    "staged": payload,
+                    "workflow_id": "prepare-test-workflow",
+                    "verified": [(41, "collector_deploy_7.conf", "test-md5")],
+                }
+            )
+            config.refresh_from_db()
+            binding.refresh_from_db()
+            self.assertIsNone(config.subscription_id)
+            self.assertEqual(config.bk_data_id, 15)
+            self.assertEqual(config.params, {"tail_files": True})
+            self.assertEqual(config.task_id_list, ["prepare-test-workflow"])
+            self.assertEqual(binding.resource_type, migration_execute.RESOURCE_TYPE_COLLECTOR_CONFIG)
+            self.assertEqual(binding.targets.get().applied_md5, "test-md5")
+
+            with patch.object(
+                migration_execute,
+                "build_business_migration_plan",
+                return_value={
+                    "collectors": [{"current_backend": "v3", "collector_config_id": config.pk}],
+                    "issues": ["v2_process_inventory_unavailable"],
+                },
+            ):
+                self.assertEqual(executor.run(False)["skipped"], 1)
+                self.assertEqual(migration_execute.NodeManV3Binding.objects.count(), 1)
+
+    def test_preparation_resumes_saved_policy_workflow_instead_of_dispatching_again(
+        self,
+    ):
+        config = migration_execute.CollectorConfig.objects.create(
+            bk_biz_id=2,
+            collector_config_name="test collector",
+            collector_scenario_id="row",
+            bk_data_id=15,
+            subscription_id=22,
+        )
+        policy = migration_execute.MigrationPolicy(config)
+        saved_binding = policy.get_or_create_binding()
+        payload = {"scopes": [], "specs": []}
+        fingerprint = migration_execute.calculate_fingerprint(payload)
+        saved_binding.deploy_policy_id = 7
+        saved_binding.generation = 1
+        saved_binding.policy_fingerprint = fingerprint
+        saved_binding.save()
+        operation = saved_binding.operations.create(
+            operation_type="reconcile",
+            generation=1,
+            status="running",
+            request_summary={"fingerprint": fingerprint},
+        )
+        operation.workflows.create(parent_workflow_id="previous-test-workflow")
+
+        def acknowledge(saved_operation):
+            self.assertEqual(saved_operation.pk, operation.pk)
+            saved_operation.status = "success"
+
+        with patch.object(migration_execute, "get_client"):
+            executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+            with (
+                patch.object(executor, "_wait_policy", side_effect=acknowledge),
+                patch.object(policy, "dispatch") as dispatch,
+            ):
+                item = {"policy": policy, "staged": payload, "hosts": set()}
+                executor._prepare_policy(item)
+                dispatch.assert_not_called()
+                self.assertEqual(item["workflow_id"], "previous-test-workflow")
+
+
+class CutoverResumptionTest(SimpleTestCase):
+    def setUp(self):
+        with patch.object(migration_execute, "get_client"):
+            self.executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+
+    def test_stopped_v2_requires_matching_per_host_receipt_before_start(self):
+        journal = Mock()
+        digest = "a" * 64
+        with (
+            patch.object(self.executor, "_stop_workflow_ids", return_value={10: "stop-10"}),
+            patch.object(self.executor, "_registered_handoffs", return_value={}),
+        ):
+            with self.assertRaisesRegex(CommandError, "V2 is stopped"):
+                self.executor._verify_registry_handoff(journal, {10}, set())
+            self.executor.handoff = {
+                "10": {
+                    "stop_workflow_id": "stop-10",
+                    "artifacts": {
+                        "registry": {"source_sha256": digest, "target_sha256": digest},
+                    },
+                }
+            }
+            with self.assertRaisesRegex(CommandError, "V2 is stopped"):
+                self.executor._verify_registry_handoff(journal, {10}, {10})
+            journal.operations.create.assert_not_called()
+            self.executor._verify_registry_handoff(journal, {10}, set())
+        self.assertEqual(
+            journal.operations.create.call_args.kwargs["request_summary"]["stop_workflows"],
+            {"10": "stop-10"},
+        )
+
+    def test_prepare_retries_init_only_for_own_terminal_failed_install(self):
+        with (
+            patch.object(self.executor, "_processes", return_value={10: "init", 11: "stopped"}),
+            patch.object(self.executor, "_failed_install_hosts", return_value={10}),
+            patch.object(self.executor, "_host_batches") as submit,
+            patch.object(self.executor, "_require_process_state"),
+        ):
+            self.executor._prepare_hosts(Mock(), {10, 11}, "1.0.0")
+        self.assertEqual(submit.call_args.args[1], "install_no_start")
+        self.assertEqual(submit.call_args.args[3], {10})
+
+    def test_gateway_rejection_is_definitely_unsubmitted_but_timeout_is_unknown(self):
+        for http_status, status in ((403, "failed"), (None, "unknown")):
+            with self.subTest(http_status=http_status):
+                journal = Mock()
+                rejected = journal.operations.create.return_value
+                rejected.request_summary = {}
+
+                def submit(*args):
+                    cause = ApiRequestError()
+                    cause.http_status = http_status
+                    raise NodeManV3UnknownResultError("request failed") from cause
+
+                with self.assertRaisesRegex(CommandError, "submission failed"):
+                    self.executor._host_batches(journal, "start_v3", submit, {10})
+                self.assertEqual(rejected.status, status)
+
+    def test_resume_marks_pre_dispatch_checkpoint_retryable_without_querying_node_man(
+        self,
+    ):
+        journal, operation = Mock(), Mock(status="pending")
+        journal.operations.filter.return_value.order_by.return_value = [operation]
+        with patch.object(self.executor, "_find_unrecorded_workflow") as find:
+            self.executor._resume_workflows(journal)
+        find.assert_not_called()
+        self.assertEqual(operation.status, "failed")
+
+    def test_resume_links_lost_workflow_id_and_never_resubmits(self):
+        journal, operation = Mock(), Mock(status="dispatching")
+        operation.workflows.first.return_value = None
+        operation.request_summary = {"phase": "start_v3", "hosts": [10]}
+        journal.operations.filter.return_value.order_by.return_value = [operation]
+        with (
+            patch.object(
+                self.executor,
+                "_find_unrecorded_workflow",
+                return_value="already-submitted",
+            ),
+            patch.object(self.executor, "_record_workflow") as record,
+            patch.object(self.executor, "_wait_host_workflow") as wait,
+        ):
+            self.executor._resume_workflows(journal)
+        record.assert_called_once_with(operation, "already-submitted")
+        wait.assert_called_once_with(operation, "already-submitted")
+
+    def test_workflow_discovery_matches_hosts_plugin_and_submitted_version(self):
+        stamp = int(migration_execute.timezone.now().timestamp()) - 180
+        operation = Mock()
+        operation.request_summary = {
+            "phase": "install_no_start",
+            "hosts": [10],
+            "version": "1.0.0",
+            "submitted_at": stamp,
+        }
+        self.executor.client.list_workflows.return_value = {
+            "items": [
+                {"workflow_id": "different-host", "bk_host_id": [11]},
+                {"workflow_id": "different-version", "bk_host_id": [10]},
+                {"workflow_id": "submitted", "bk_host_id": [10]},
+            ],
+            "total": 3,
+        }
+        rows = [
+            {
+                "plugin_deployment_info": {
+                    "bk_biz_id": 2,
+                    "bk_host_id": 10,
+                    "plugin_name": "bkunifylogbeat",
+                }
+            }
+        ]
+        with (
+            patch.object(migration_execute, "get_backend_username", return_value="test-user"),
+            patch.object(
+                self.executor,
+                "_host_operations",
+                side_effect=[
+                    [
+                        {
+                            "plugin_deployment_info": {
+                                **rows[0]["plugin_deployment_info"],
+                                "plugin_version": version,
+                            }
+                        }
+                    ]
+                    for version in ("0.9.0", "1.0.0")
+                ],
+            ),
+        ):
+            self.assertEqual(self.executor._find_unrecorded_workflow(operation), "submitted")
+        request = self.executor.client.list_workflows.call_args.args[0]
+        self.assertEqual(request["exact_include_conditions"]["operator"], ["test-user"])
+        self.assertEqual(request["operate_time_range"]["start_timestamp_sec"], stamp - 1)
+
+    def test_unknown_without_candidate_requires_operator_confirmation_for_that_operation(
+        self,
+    ):
+        journal, operation = Mock(), Mock(pk="lost-op", status="unknown")
+        operation.workflows.first.return_value = None
+        operation.request_summary = {"phase": "start_v3", "hosts": [10]}
+        journal.operations.filter.return_value.order_by.return_value = [operation]
+        with patch.object(self.executor, "_find_unrecorded_workflow", return_value=""):
+            with self.assertRaisesRegex(CommandError, "--retry_unsubmitted"):
+                self.executor._resume_workflows(journal)
+            operation.save.assert_not_called()
+            self.executor.retry_unsubmitted.add("lost-op")
+            self.executor._resume_workflows(journal)
+        self.assertEqual(operation.status, "failed")

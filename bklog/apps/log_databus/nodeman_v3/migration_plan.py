@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 import copy
 from collections import Counter
+from contextlib import contextmanager
 
 from django.db.models import Q
 
@@ -31,7 +32,10 @@ from apps.log_databus.exceptions import StorageNotExistException
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.nodeman_v3.client import get_client
 from apps.log_databus.nodeman_v3.constants import RESOURCE_TYPE_COLLECTOR_CONFIG
-from apps.log_databus.nodeman_v3.exceptions import BaseNodeManV3Exception, NodeManV3CapabilityBlocked
+from apps.log_databus.nodeman_v3.exceptions import (
+    BaseNodeManV3Exception,
+    NodeManV3CapabilityBlocked,
+)
 from apps.log_databus.nodeman_v3.installer import NodeManV3CollectorInstaller
 from apps.log_databus.nodeman_v3.models import NodeManV3Binding
 from apps.log_databus.nodeman_v3.policy import (
@@ -44,7 +48,6 @@ from apps.log_databus.nodeman_v3.scopes import build_scopes
 from apps.log_databus.nodeman_v3.targets import expand_target_hosts
 from apps.log_databus.nodeman_v3.versions import resolve_plugin_version
 from apps.utils.local import del_local_param, get_local_param, set_local_param
-
 
 SUBSCRIPTION_BATCH_SIZE = 100
 PROCESS_PAGE_SIZE = 100
@@ -222,17 +225,24 @@ def _collector_plan(bk_tenant_id, collector, binding, source, subscription_error
     return entry
 
 
-def build_business_migration_plan(bk_tenant_id, bk_biz_id):
-    """Inventory BKLog-owned subscriptions and V3 bindings without writing either control plane."""
+@contextmanager
+def migration_tenant(bk_tenant_id):
+    """Use the migration tenant for helpers that resolve identity from local context."""
     previous_tenant_id = get_local_param("bk_tenant_id")
     set_local_param("bk_tenant_id", bk_tenant_id)
     try:
-        return _build_business_migration_plan(bk_tenant_id, bk_biz_id)
+        yield
     finally:
         if previous_tenant_id is None:
             del_local_param("bk_tenant_id")
         else:
             set_local_param("bk_tenant_id", previous_tenant_id)
+
+
+def build_business_migration_plan(bk_tenant_id, bk_biz_id):
+    """Inventory BKLog-owned subscriptions and V3 bindings without writing either control plane."""
+    with migration_tenant(bk_tenant_id):
+        return _build_business_migration_plan(bk_tenant_id, bk_biz_id)
 
 
 def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
