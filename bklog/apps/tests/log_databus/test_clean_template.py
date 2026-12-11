@@ -1078,6 +1078,25 @@ class TestCleanTemplateAssociation(CleanTemplateTestCase):
         collector.refresh_from_db()
         self.assertTrue(collector.is_active)
 
+    def test_start_uses_v4_flag_prepared_after_handler_was_created(self):
+        collector = self.create_collector(is_active=False, table_id="706_bklog.collector")
+        handler = HostCollectorHandler(collector_config_id=collector.collector_config_id)
+        self.assertFalse(handler.data.enable_v4)
+        CollectorConfig.objects.filter(pk=collector.pk).update(enable_v4=True)
+
+        with (
+            patch.object(handler, "_itsm_start_judge"),
+            patch("apps.log_databus.handlers.collector.base.EtlStorage.get_instance") as get_etl_storage,
+            patch("apps.log_databus.handlers.collector.base.user_operation_record.delay"),
+        ):
+            handler.start()
+
+        switched = get_etl_storage.return_value.switch_result_table.call_args.kwargs
+        self.assertTrue(switched["collector_config"].enable_v4)
+        collector.refresh_from_db()
+        self.assertTrue(collector.is_active)
+        self.assertTrue(collector.enable_v4)
+
     def test_start_keeps_collector_inactive_when_template_submission_fails(self):
         template = self.create_template()
         collector = self.create_collector(

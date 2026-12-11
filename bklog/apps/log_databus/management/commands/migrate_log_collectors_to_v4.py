@@ -22,8 +22,10 @@ from apps.utils.local import get_backend_username, temporary_request
 from apps.utils.thread import generate_request
 
 
-class PreviewComplete(Exception):
-    pass
+class PayloadCaptured(Exception):
+    def __init__(self, params):
+        super().__init__()
+        self.params = params
 
 
 class MigrationBlocked(Exception):
@@ -71,7 +73,7 @@ def get_scope(bk_tenant_id, bk_biz_id, collector_ids):
             raise CommandError(f"采集项不存在或不属于指定业务和租户 {missing_ids}")
         return sorted(selected_ids)
 
-    collectors = collectors.filter(is_active=True, etl_processor=ETLProcessorChoices.TRANSFER.value)
+    collectors = collectors.filter(etl_processor=ETLProcessorChoices.TRANSFER.value)
     return list(
         collectors.exclude(table_id__isnull=True).exclude(table_id="").order_by("pk").values_list("pk", flat=True)
     )
@@ -117,8 +119,8 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
         state["table_id"] = collector.table_id
         if bk_biz_id is not None and collector.bk_biz_id != bk_biz_id:
             raise ValueError("采集项已离开指定业务")
-        if not collector.is_active or collector.etl_processor != ETLProcessorChoices.TRANSFER.value:
-            return "SKIP", "采集项已停用，或清洗引擎不是 Transfer"
+        if collector.etl_processor != ETLProcessorChoices.TRANSFER.value:
+            return "SKIP", "清洗引擎不是 Transfer"
         if not collector.table_id or not collector.bk_data_id or not collector.index_set_id:
             return "SKIP", "采集项缺少结果表、Data ID 或索引集"
 
@@ -130,10 +132,13 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
             baseline = read_result_table({"table_id": collector.table_id})
             if baseline["table_id"] != collector.table_id or baseline["bk_data_id"] != collector.bk_data_id:
                 raise ValueError("Metadata 的结果表或 Data ID 与采集项不一致")
-            if not baseline["is_enable"]:
-                return "SKIP", "Metadata 结果表已停用"
+            if collector.is_active != baseline["is_enable"]:
+                raise MigrationBlocked("采集项与 Metadata 结果表启停状态不一致")
+            prepare_only = not collector.is_active
             metadata_v4 = bool(get_clean_rules(baseline))
             if collector.enable_v4 and metadata_v4:
+                if prepare_only:
+                    return "ALREADY_PREPARED_V4", "停用采集项已预置 V4 清洗规则"
                 return "ALREADY_V4", "已开启 V4 并存在清洗规则"
 
             old_clustering = (
@@ -146,15 +151,16 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
             if old_clustering.exists() or (baseline.get("option") or {}).get("log_clustering_transfer_takeover_group"):
                 return "SKIP", "采集项由旧聚类链路接管，需要按旧聚类迁移流程处理"
 
-            # Metadata 已切换时仅对齐本地标记，避免重存清洗和再次下发链路。
+            # Metadata 已保存 V4 清洗规则时，只对齐本地标记。
             if metadata_v4:
                 if not apply:
-                    return "WOULD_RECONCILE_V4", "Metadata 已是 V4，仅需对齐采集项标记"
+                    return "WOULD_RECONCILE_V4", "Metadata 已配置 V4，仅需对齐采集项标记"
                 CollectorConfig.objects.filter(pk=collector_id).update(enable_v4=True)
                 return "RECONCILED_V4", "已对齐采集项标记"
 
             es_detail, es_replicas = "", None
-            if baseline["default_storage"] == STORAGE_CLUSTER_TYPE:
+            # 停用时只保存配置，索引和写别名由 Metadata 在启用结果表时准备。
+            if not prepare_only and baseline["default_storage"] == STORAGE_CLUSTER_TYPE:
                 es_detail, es_replicas = check_es_index(collector.table_id)
 
             index_set = LogIndexSet.objects.get(pk=collector.index_set_id)
@@ -164,6 +170,13 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
 
             def schedule_clustering(*args, **kwargs):
                 transaction.on_commit(partial(original_clustering_delay, *args, **kwargs))
+
+            def save_result_table(params):
+                current = read_result_table({"table_id": collector.table_id})
+                if current != baseline:
+                    raise ValueError("Metadata 结果表在准备重存期间已变化，请重跑预览")
+                state["submitted"] = True
+                original_sync(params)
 
             def submit(params):
                 nonlocal es_detail
@@ -191,17 +204,12 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                         es_detail += f" es_save_replicas={save_replicas}"
                         if es_replicas is not None and str(es_replicas) != str(save_replicas):
                             es_detail += "；物理索引与重存配置的副本数不一致，请核对 ES 与 BKLog 存储配置"
-                if not apply:
-                    raise PreviewComplete
-
-                current = read_result_table({"table_id": collector.table_id})
-                if current != baseline:
-                    raise ValueError("Metadata 结果表在准备重存期间已变化，请重跑预览")
-                state["submitted"] = True
-                original_sync(params)
+                if not apply or prepare_only:
+                    raise PayloadCaptured(params)
+                save_result_table(params)
 
             handler = transfer.TransferEtlHandler(collector_config_id=collector_id)
-            if apply and not collector.enable_v4:
+            if apply and not prepare_only and not collector.enable_v4:
                 CollectorConfig.objects.filter(pk=collector_id).update(enable_v4=True)
             handler.data.enable_v4 = True
 
@@ -212,15 +220,21 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
 
             try:
                 with (
+                    transaction.atomic(),
                     patch.object(TransferApi, "create_result_table", new=reject_create_result_table),
                     patch.object(collector_tasks, "modify_result_table_sync", new=submit),
                     patch.object(collector_tasks.modify_result_table, "delay", new=submit),
                     patch.object(transfer.update_clustering_clean, "delay", new=schedule_clustering),
                 ):
                     handler.patch_update(**save_options)
-            except PreviewComplete:
-                transaction.set_rollback(True)
-                return "WOULD_MIGRATE", f"clean_rules={len(state['rules'])} {es_detail}".rstrip()
+            except PayloadCaptured as captured:
+                if not apply:
+                    if prepare_only:
+                        return "WOULD_PREPARE_V4", f"保持停用 clean_rules={len(state['rules'])}"
+                    return "WOULD_MIGRATE", f"clean_rules={len(state['rules'])} {es_detail}".rstrip()
+
+                # 回滚生成载荷过程中的本地副作用，仅保存仍处于停用状态的结果表配置。
+                save_result_table({**captured.params, "is_enable": False})
 
             if not state.get("submitted"):
                 raise ValueError("清洗重存未触发 Metadata 结果表更新")
@@ -229,13 +243,18 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
                 raise ValueError("Metadata 回读的 V4 清洗规则或结果表字段与预期不一致")
             if actual["bk_data_id"] != collector.bk_data_id or actual["default_storage"] != baseline["default_storage"]:
                 raise ValueError("Metadata 回读的 Data ID 或存储类型有变化")
+            if actual["is_enable"] != baseline["is_enable"]:
+                raise ValueError("Metadata 结果表启停状态发生变化")
+            if prepare_only:
+                CollectorConfig.objects.filter(pk=collector_id).update(enable_v4=True)
+                return "PREPARED_V4", f"保持停用 clean_rules={len(state['rules'])}"
             if not CollectorConfig.objects.values_list("enable_v4", flat=True).get(pk=collector_id):
                 raise ValueError("BKLog 采集项开关回读仍为关闭")
             return "METADATA_V4", f"clean_rules={len(state['rules'])} {es_detail}".rstrip()
 
 
 class Command(BaseCommand):
-    help = "预览或执行 BKLog 存量 Transfer 采集项的 V4 迁移。"
+    help = "预览或执行 BKLog 存量 Transfer 采集项的 V4 迁移，停用项保留停用状态并预置 V4。"
 
     def add_arguments(self, parser):
         parser.add_argument("--bk_tenant_id", required=True, help="业务所属租户")
