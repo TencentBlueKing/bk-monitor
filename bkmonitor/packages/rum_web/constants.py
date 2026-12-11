@@ -317,6 +317,13 @@ for _mode, _spec in (("view", ViewSpec), ("session", SessionSpec)):
             ],
         },
         {
+            "name": "TIMING",
+            "alias": _("页面时序"),
+            "field_names": [
+                field.field_name for field in _spec.fields() if field.field_name.startswith("attributes.timing.")
+            ],
+        },
+        {
             "name": "WEB_VITALS",
             "alias": _("网页指标（Web Vitals）"),
             "field_names": [field.field_name for field in _spec.fields() if field.field_name.startswith("web_vitals.")],

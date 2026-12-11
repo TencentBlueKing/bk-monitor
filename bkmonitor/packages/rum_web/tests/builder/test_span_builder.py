@@ -1329,3 +1329,98 @@ def test_session_counts_and_4h_expiration(mocker):
             "js_error_count": 2,
         },
     }
+
+
+def test_session_fallback_without_session_lifecycle_spans(mocker):
+    from rum_web.handlers.builder.span.session import SessionSpanBuilder
+
+    mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=REPORT_TIME / 1_000_000 + 60)
+    fallback_resource = _span(
+        "resource",
+        {"resource.type": "xhr", "session.id": "sess-1"},
+        span_id="res-1",
+        span_name="GET /api/demo",
+        start_time=REPORT_TIME,
+        end_time=REPORT_TIME + 200,
+    )
+    fallback_resource["attributes"].pop("user.id", None)
+    related = [
+        _span(
+            "view",
+            {"view.id": "v1", "view.url_template": "/home", "user.id": "alice"},
+            span_id="view-1",
+            start_time=REPORT_TIME + 500,
+            end_time=REPORT_TIME + 2000,
+        ),
+        _span(
+            "view",
+            {"view.id": "v2", "view.url_template": "/settings", "user.id": ""},
+            span_id="view-2",
+            start_time=REPORT_TIME + 3000,
+            end_time=REPORT_TIME + 4000,
+        ),
+    ]
+    before = deepcopy([fallback_resource, *related])
+    summary = {
+        "end_time": REPORT_TIME + 5000,
+        "action_count": 2,
+        "request_count": 3,
+        "request_error_count": 1,
+        "js_error_count": 0,
+    }
+    result = SessionSpanBuilder.process(fallback_resource, related, summary=summary)
+    items = _items(result)
+    assert result["overview"]["title"] == "session"
+    assert items["display.span_type"] == "Session"
+    assert items["start_time"] is None
+    assert items["end_time"] is None
+    assert items["enter_url_template"] == "/home"
+    assert items["exit_url_template"] == "/settings"
+    assert items["attributes.user.id"] == "alice"
+    assert _items(result, "badges") == {"duration": 5000, "is_active": True}
+    assert _section(result, "key_info")["data"] == {
+        "duration": {"duration": 5000, "is_active": True},
+        "counts": {
+            "view_count": 2,
+            "action_count": 2,
+            "request_count": 3,
+            "request_error_count": 1,
+            "js_error_count": 0,
+        },
+    }
+    assert result["origin_data"] is fallback_resource
+    assert [fallback_resource, *related] == before
+
+
+def test_view_fallback_without_view_lifecycle_spans(mocker):
+    from rum_web.handlers.builder.span.view import ViewSpanBuilder
+
+    mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=REPORT_TIME / 1_000_000 + 60)
+    fallback_resource = _span(
+        "resource",
+        {
+            "resource.type": "xhr",
+            "view.id": "view-1",
+            "view.url_template": "/demo",
+            "timing.start_time": 0,
+            "timing.fetch_start": 10,
+            "timing.dom_complete": 120,
+        },
+        span_id="res-1",
+        span_name="GET /api/demo",
+        start_time=REPORT_TIME,
+        end_time=REPORT_TIME + 500,
+    )
+    vital = _vital_span("LCP", 1800, end_time=REPORT_TIME + 2000)
+    before = deepcopy([fallback_resource, vital])
+    result = ViewSpanBuilder.process(fallback_resource, [vital])
+    items = _items(result)
+    assert result["overview"]["title"] == "view"
+    assert items["display.span_type"] == "View"
+    assert items["start_time"] == REPORT_TIME
+    assert items["end_time"] == REPORT_TIME + 2000
+    assert _items(result, "badges") == {"duration": 2000, "is_active": True}
+    assert _section(result, "web_vitals")["data"]["lcp"]["attributes.vital.value"] == 1800
+    assert not any(section["key"] == "loading_timing" for section in result["sections"])
+    assert result["origin_data"] is fallback_resource
+    assert [fallback_resource, vital] == before
