@@ -31,6 +31,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 
 from apps.api.exception import DataAPIException
+from apps.exceptions import ApiError
 from apps.log_search.constants import (
     ASYNC_EXPORT_SCROLL,
     ExportErrorCode,
@@ -55,6 +56,14 @@ class PartError(Exception):
     def __init__(self, code, detail=""):
         super().__init__(detail or code)
         self.code = code
+
+
+def _api_error_fields(error):
+    http_status = getattr(error, "http_status", None)
+    if http_status is None:
+        response = getattr(error, "response", None)
+        http_status = getattr(response, "status_code", None)
+    return http_status, getattr(error, "request_id", "") or "", getattr(error, "code", "") or ""
 
 
 def _sha256(path):
@@ -235,11 +244,27 @@ def run_part(part_id, task_id):
     except PartError as error:
         logger.warning("[run_part] part=%s code=%s detail=%s", part.pk, error.code, error)
         state.fail_part(part.pk, fence, error_code=error.code, error_detail=str(error), retryable=True)
-    except DataAPIException as error:
-        # 取数失败可能只是 UnifyQuery 抖动，按可重试处理；与数据密度无关，不做时间细分
-        logger.warning("[run_part] part=%s unify query failed: %s", part.pk, error)
+    except (ApiError, DataAPIException) as error:
+        http_status, request_id, upstream_code = _api_error_fields(error)
+        error_code = ExportErrorCode.UNIFY_QUERY_FAILED
+        logger.error(
+            "[run_part] part=%s api error code=%s http_status=%s request_id=%s upstream_code=%s detail=%s",
+            part.pk,
+            error_code,
+            http_status,
+            request_id,
+            upstream_code,
+            str(error)[:2000],
+        )
         state.fail_part(
-            part.pk, fence, error_code=ExportErrorCode.UNIFY_QUERY_FAILED, error_detail=str(error), retryable=True
+            part.pk,
+            fence,
+            error_code=error_code,
+            error_detail=(
+                f"{type(error).__name__} http_status={http_status or '-'} "
+                f"request_id={request_id or '-'} code={upstream_code or '-'}"
+            ),
+            retryable=True,
         )
     except Exception as error:  # pylint: disable=broad-except
         logger.exception("[run_part] part=%s unexpected failure: %s", part.pk, error)

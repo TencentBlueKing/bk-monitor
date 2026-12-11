@@ -113,7 +113,7 @@ def sharded_job_history_item(job):
         "end_time": job.end_time,
         "export_type": ExportType.ASYNC,
         "export_status": export_status,
-        "error_msg": job.error_detail or (ExportErrorCode.label(job.error_code) if job.error_code else ""),
+        "error_msg": ExportErrorCode.label(job.error_code) or job.error_detail,
         "download_url": "",
         "export_pkg_name": PurePosixPath(job.merged_object_key).name
         if job.merged_bytes is not None and job.merged_checksum

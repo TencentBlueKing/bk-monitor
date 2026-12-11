@@ -13,6 +13,7 @@ from rest_framework.test import APIRequestFactory
 
 from apps.log_search.constants import (
     ASYNC_EXPORT_SCENE_ID,
+    ExportErrorCode,
     ExportJobStatus,
     ExportPartStatus,
     ExportPlanStatus,
@@ -250,6 +251,25 @@ class ExportJobDetailTests(TestCase):
                 self.job.merged_bytes = size
 
                 self.assertEqual(sharded_job_history_item(self.job)["export_pkg_name"], name)
+
+    def test_history_error_msg_uses_stable_label(self):
+        self.job.status = ExportJobStatus.FAILED
+        self.job.error_code = ExportErrorCode.UNIFY_QUERY_FAILED
+        self.job.error_detail = "分片 1 执行失败：UNIFY_QUERY_FAILED"
+
+        item = sharded_job_history_item(self.job)
+
+        self.assertEqual(item["error_msg"], ExportErrorCode.label(ExportErrorCode.UNIFY_QUERY_FAILED))
+        self.assertNotIn("分片", item["error_msg"])
+
+    def test_history_error_msg_falls_back_to_detail_without_code(self):
+        self.job.status = ExportJobStatus.FAILED
+        self.job.error_code = ""
+        self.job.error_detail = "legacy detail"
+
+        item = sharded_job_history_item(self.job)
+
+        self.assertEqual(item["error_msg"], "legacy detail")
 
     def test_summary_counts_leaves_and_concurrent_stages(self):
         ExportPlan.objects.create(job=self.job, plan_version=1, planned_parts=5, status=ExportPlanStatus.SUCCESS)
