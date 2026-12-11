@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import copy
 import datetime
+import logging
 import re
 from abc import abstractmethod
 from copy import deepcopy
@@ -48,12 +49,49 @@ from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from constants.action import DEFAULT_CONVERGE_CONFIG, NoticeChannel, NoticeWay
 from constants.common import DutyCategory, DutyGroupType
 from constants.data_source import DataSourceLabel, DataTypeLabel
-from constants.strategy import CUSTOM_PRIORITY_GROUP_PREFIX
+from constants.strategy import CUSTOM_PRIORITY_GROUP_PREFIX, TargetFieldType
+
+logger = logging.getLogger(__name__)
 
 LEVEL_NAME_TO_ID = {"fatal": 1, "warning": 2, "remind": 3}
 LEVEL_ID_TO_NAME = {v: k for k, v in LEVEL_NAME_TO_ID.items()}
 ACTION_PHASE_NAME_TO_ID = {"execute_failed": 1, "execute_success": 2, "execute": 3}
 ACTION_PHASE_ID_TO_NAME = {v: k for k, v in ACTION_PHASE_NAME_TO_ID.items()}
+
+# 服务实例场景；其余场景按主机目标处理（与 parse 内 target_prefix 的推导保持一致）
+SERVICE_SCENARIOS = ("component", "service_module", "service_process")
+HOST_TARGET_FIELDS = {
+    TargetFieldType.host_topo,
+    TargetFieldType.host_ip,
+    TargetFieldType.host_target_ip,
+    TargetFieldType.host_service_template,
+    TargetFieldType.host_set_template,
+    TargetFieldType.dynamic_group,
+}
+SERVICE_TARGET_FIELDS = {
+    TargetFieldType.service_topo,
+    TargetFieldType.service_service_template,
+    TargetFieldType.service_set_template,
+}
+
+
+def is_reusable_target(target: Any) -> bool:
+    """校验是否为可复用的具体监控目标（排除默认全部、未配置及非法结构）。"""
+    if not isinstance(target, list) or not target:
+        return False
+    for group in target:
+        if not isinstance(group, list) or not group:
+            return False
+        for detail in group:
+            if (
+                not isinstance(detail, dict)
+                or not isinstance(detail.get("field"), str)
+                or not isinstance(detail.get("method"), str)
+                or not isinstance(detail.get("value"), list)
+                or not detail["value"]
+            ):
+                return False
+    return True
 
 
 class SnippetRenderer:
@@ -293,7 +331,7 @@ class StrategyConfigParser(BaseConfigParser):
             "alert_levels": [LEVEL_NAME_TO_ID[level] for level in issue_config["levels"]],
         }
 
-    def parse(self, config: dict, fallback_scenario: str | None = None) -> dict:
+    def parse(self, config: dict, fallback_scenario: str | None = None, fallback_target: list | None = None) -> dict:
         # 生效时间段解析 yaml -> config
         time_ranges = self.get_time_ranges(config)
 
@@ -339,13 +377,37 @@ class StrategyConfigParser(BaseConfigParser):
             config, detect, fallback_scenario=fallback_scenario
         )
 
+        # 仅当 YAML 未声明 target 时才考虑旧目标兜底；
+        # 旧目标字段必须与新 scenario 的对象类型一致，避免主机/服务目标混用。
+        if "target" not in config["query"]:
+            fallback_target = fallback_target if is_reusable_target(fallback_target) else None
+            if fallback_target:
+                fallback_fields = {detail["field"] for group in fallback_target for detail in group}
+                is_service_scenario = scenario in SERVICE_SCENARIOS
+                if fallback_fields <= SERVICE_TARGET_FIELDS:
+                    fallback_compatible = is_service_scenario
+                elif fallback_fields <= HOST_TARGET_FIELDS:
+                    fallback_compatible = not is_service_scenario
+                else:
+                    fallback_compatible = False
+                if not fallback_compatible:
+                    logger.warning(
+                        "[as_code] fallback target incompatible with scenario, ignored: "
+                        "bk_biz_id=%s, name=%s, scenario=%s, fields=%s",
+                        self.bk_biz_id,
+                        config.get("name"),
+                        scenario,
+                        sorted(fallback_fields),
+                    )
+                    fallback_target = None
+
         # 监控目标
         if "target" in config["query"]:
             target_type = config["query"]["target"]["type"]
             target_nodes = config["query"]["target"]["nodes"]
             nodes = []
             field = ""
-            target_prefix = "service" if scenario in ("component", "service_module", "service_process") else "host"
+            target_prefix = "service" if scenario in SERVICE_SCENARIOS else "host"
             if target_type == "host":
                 for node in target_nodes:
                     result = node.split("|")
@@ -376,7 +438,8 @@ class StrategyConfigParser(BaseConfigParser):
             else:
                 target = [[]]
         else:
-            target = [[]]
+            # YAML 未声明监控目标：沿用旧策略的目标，避免 AsCode 同步覆盖 UI 设置；新策略保持“默认全部”
+            target = fallback_target or [[]]
 
         # 算法配置
         algorithms = []

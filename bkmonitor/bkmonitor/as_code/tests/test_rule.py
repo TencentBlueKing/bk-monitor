@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+import logging
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
@@ -124,6 +125,15 @@ def _mock_query_types(mapping: dict[int, tuple[str, str]]):
     return mock.patch("bkmonitor.as_code.parse.QueryConfigModel.objects.filter", return_value=query_configs_qs)
 
 
+def _mock_item_targets(rows: list[tuple[int, list]]):
+    items_qs = mock.MagicMock()
+    items_qs.values_list.return_value = rows
+    return mock.patch("bkmonitor.as_code.parse.ItemModel.objects.filter", return_value=items_qs)
+
+
+_OLD_TARGET = [[{"field": "host_topo_node", "method": "eq", "value": [{"bk_obj_id": "module", "bk_inst_id": 5}]}]]
+
+
 def _promql_config(name: str = "promql rule") -> dict:
     return {
         "name": name,
@@ -229,7 +239,11 @@ def test_convert_rules_changed_query_type_does_not_use_old_scenario(cmdb_apis):
         scenario="os",
     )
 
-    with _mock_strategies([old_strategy]), _mock_query_types({1: ("prometheus", "time_series")}):
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
         records = convert_rules(
             bk_biz_id=2,
             app="app1",
@@ -242,6 +256,206 @@ def test_convert_rules_changed_query_type_does_not_use_old_scenario(cmdb_apis):
     assert len(records) == 1
     assert records[0]["obj"] is not None, records[0]["validate_error"] or records[0]["schema_error"]
     assert records[0]["obj"].scenario == "other_rt"
+    assert records[0]["obj"].items[0].target == [[]]
+
+
+def _old_strategy_for(config: dict) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=1,
+        path="promql.yaml",
+        hash="outdated-hash",
+        name=config["name"],
+        app="app1",
+        scenario="os",
+    )
+
+
+def test_convert_rules_preserves_target_when_yaml_omits_target(cmdb_apis):
+    """YAML 未声明 target 时，保留旧策略中 UI 设置的监控目标。"""
+    config = _promql_config()
+    old_strategy = _old_strategy_for(config)
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert records[0]["obj"] is not None, records[0]["validate_error"] or records[0]["schema_error"]
+    assert records[0]["obj"].items[0].target == _OLD_TARGET
+
+
+def test_convert_rules_multi_item_strategy_does_not_reuse_old_target(cmdb_apis):
+    """多监控项策略无法确定沿用哪个 target，保持默认全部。"""
+    config = _promql_config()
+    old_strategy = _old_strategy_for(config)
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET), (1, _OLD_TARGET)]),
+    ):
+        records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert records[0]["obj"].items[0].target == [[]]
+
+
+def test_convert_rules_changed_object_type_does_not_reuse_old_target(cmdb_apis):
+    """数据源类型未变但 scenario 切换为服务实例时，不复用主机目标。"""
+    config = _promql_config()
+    config["scenario"] = "component"
+    old_strategy = _old_strategy_for(config)
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, _OLD_TARGET)]),
+    ):
+        records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert records[0]["obj"].items[0].target == [[]]
+
+
+def test_convert_rules_invalid_old_target_does_not_break_import(cmdb_apis):
+    """旧 target 结构异常时不影响导入，保持默认全部。"""
+    config = _promql_config()
+    old_strategy = _old_strategy_for(config)
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, {"field": "host_topo_node"})]),
+    ):
+        records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert records[0]["obj"].items[0].target == [[]]
+
+
+def test_convert_rules_empty_value_old_target_does_not_break_import(cmdb_apis):
+    """旧 target 的 value 为空时不用它兜底，避免序列化失败阻断整批导入。"""
+    config = _promql_config()
+    old_strategy = _old_strategy_for(config)
+    empty_target = [[{"field": "host_topo_node", "method": "eq", "value": []}]]
+
+    with (
+        _mock_strategies([old_strategy]),
+        _mock_query_types({1: ("prometheus", "time_series")}),
+        _mock_item_targets([(1, empty_target)]),
+    ):
+        records = convert_rules(
+            bk_biz_id=2,
+            app="app1",
+            configs={"promql.yaml": deepcopy(config)},
+            snippets={},
+            notice_group_ids={"ops.yaml": 1},
+            action_ids={},
+        )
+
+    assert records[0]["obj"].items[0].target == [[]]
+
+
+def test_strategy_parse_uses_fallback_target_when_yaml_omits_target():
+    """YAML 未声明 target 时使用 fallback_target。"""
+    parser = make_parser(notice_group_ids={"ops.yaml": 1})
+    config = parser.parse(parser.check(load_rule_config("cpu_simple.yaml")), fallback_target=_OLD_TARGET)
+
+    assert config["items"][0]["target"] == _OLD_TARGET
+
+
+def test_strategy_parse_explicit_target_wins_over_fallback():
+    """YAML 显式声明 target 时优先使用 YAML，不受 fallback_target 影响。"""
+    parser = StrategyConfigParser(
+        2,
+        {"ops.yaml": 1},
+        {},
+        {"空闲机池/空闲机": {"bk_obj_id": "module", "bk_inst_id": 5}},
+        {},
+        {},
+        {},
+    )
+    code_config = load_rule_config("cpu_simple.yaml")
+    code_config["query"]["target"] = {"type": "topo", "nodes": ["空闲机池/空闲机"]}
+
+    config = parser.parse(parser.check(code_config), fallback_target=_OLD_TARGET)
+
+    assert config["items"][0]["target"] == [
+        [{"field": "host_topo_node", "method": "eq", "value": [{"bk_obj_id": "module", "bk_inst_id": 5}]}]
+    ]
+
+
+def test_strategy_parse_explicit_empty_target_keeps_default():
+    """显式声明空 nodes 表示默认全部，不沿用 fallback_target。"""
+    parser = make_parser(notice_group_ids={"ops.yaml": 1})
+    code_config = load_rule_config("cpu_simple.yaml")
+    code_config["query"]["target"] = {"type": "topo", "nodes": []}
+
+    config = parser.parse(parser.check(code_config), fallback_target=_OLD_TARGET)
+
+    assert config["items"][0]["target"] == [[]]
+
+
+def test_strategy_parse_unresolved_target_keeps_default():
+    """显式声明的节点全部无法解析时，沿用修改前逻辑降级为默认全部，不使用 fallback_target。"""
+    parser = make_parser(notice_group_ids={"ops.yaml": 1})
+    code_config = load_rule_config("cpu_simple.yaml")
+    code_config["query"]["target"] = {"type": "topo", "nodes": ["已删除的节点"]}
+
+    config = parser.parse(parser.check(code_config), fallback_target=_OLD_TARGET)
+
+    assert config["items"][0]["target"] == [[]]
+
+
+def test_strategy_parse_incompatible_fallback_target_ignored(caplog):
+    """主机目标不能兜底到服务实例场景，避免目标字段与对象类型错配。"""
+    parser = make_parser(notice_group_ids={"ops.yaml": 1})
+    code_config = load_rule_config("cpu_simple.yaml")
+    code_config["scenario"] = "component"
+
+    with caplog.at_level(logging.WARNING, logger="bkmonitor.as_code.parse_yaml"):
+        config = parser.parse(parser.check(code_config), fallback_target=_OLD_TARGET)
+
+    assert config["items"][0]["target"] == [[]]
+    assert "fallback target incompatible" in caplog.text
+
+
+def test_strategy_parse_invalid_fallback_target_ignored():
+    """非法 fallback_target 结构不应影响解析，保持默认全部。"""
+    parser = make_parser(notice_group_ids={"ops.yaml": 1})
+
+    config = parser.parse(
+        parser.check(load_rule_config("cpu_simple.yaml")), fallback_target={"field": "host_topo_node"}
+    )
+
+    assert config["items"][0]["target"] == [[]]
 
 
 def test_strategy_parse_issue_config():

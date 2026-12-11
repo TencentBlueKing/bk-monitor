@@ -38,6 +38,7 @@ from bkmonitor.as_code.parse_yaml import (
     DutyRuleParser,
     NoticeGroupConfigParser,
     StrategyConfigParser,
+    is_reusable_target,
 )
 from bkmonitor.models import (
     ActionConfig,
@@ -45,6 +46,7 @@ from bkmonitor.models import (
     AlertAssignGroup,
     AlertAssignRule,
     DutyRule,
+    ItemModel,
     QueryConfigModel,
     StrategyModel,
     UserGroup,
@@ -290,6 +292,21 @@ def convert_rules(
         ):
             old_query_types[row["strategy_id"]].add((row["data_source_label"], row["data_type_label"]))
 
+    # YAML 未声明 target 时用旧策略目标兜底，避免 AsCode 同步覆盖 UI 修改。
+    # 仅单监控项策略可确定复用值；默认全部([[]])无复用意义，不纳入兜底。
+    old_targets: dict[int, list] = {}
+    if old_strategy_ids:
+        item_targets: dict[int, list] = defaultdict(list)
+        for strategy_id, target in ItemModel.objects.filter(strategy_id__in=old_strategy_ids).values_list(
+            "strategy_id", "target"
+        ):
+            item_targets[strategy_id].append(target)
+        old_targets = {
+            strategy_id: targets[0]
+            for strategy_id, targets in item_targets.items()
+            if len(targets) == 1 and is_reusable_target(targets[0])
+        }
+
     topo_nodes, service_templates, set_templates, dynamic_groups = _load_cmdb_target_mappings(bk_biz_id)
     parser = StrategyConfigParser(
         bk_biz_id=bk_biz_id,
@@ -314,13 +331,15 @@ def convert_rules(
                 old_strategy = name_strategies.get(config["name"].lower(), old_strategy)
 
             fallback_scenario = None
+            fallback_target = None
             if old_strategy:
                 new_query_type = (config["query"]["data_source"], config["query"]["data_type"])
                 if new_query_type in old_query_types.get(old_strategy.id, set()):
                     fallback_scenario = getattr(old_strategy, "scenario", None)
+                    fallback_target = old_targets.get(old_strategy.id)
 
             try:
-                config = parser.parse(config, fallback_scenario=fallback_scenario)
+                config = parser.parse(config, fallback_scenario=fallback_scenario, fallback_target=fallback_target)
             except Exception as e:
                 logger.exception(e)
                 parse_error = e
