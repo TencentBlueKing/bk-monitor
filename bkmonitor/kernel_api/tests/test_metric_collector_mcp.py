@@ -649,7 +649,7 @@ def test_qcloud_credential_rejection_messages_are_actionable():
     assert err["code"] == "CREDENTIAL_IN_CONFIGMAP"
     assert err["path"] == "qcloud.yml.credential.access_key"
     assert "credential.region" in err["message"]
-    assert "params.plugin.access_key/secret_key" in err["message"]
+    assert "凭据字段" in err["message"]
 
     with pytest.raises(CollectConfigParamsError) as exc_info:
         validated_files(
@@ -670,5 +670,5 @@ def test_qcloud_credential_rejection_messages_are_actionable():
             }
         )
     msg = str(exc_info.value)
-    assert "params.plugin" in msg
+    assert "凭据字段" in msg
     assert "页面" not in msg

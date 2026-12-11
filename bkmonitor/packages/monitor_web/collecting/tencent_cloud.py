@@ -210,7 +210,7 @@ def effective_config(config, collector):
             raise ConfigError(
                 "CREDENTIAL_IN_CONFIGMAP",
                 f"qcloud.yml.credential.{key}",
-                "凭据不要写入 ConfigMap YAML：请保留 credential.region，移除或留空 credential.access_key/secret_key/token，改由 params.plugin.access_key/secret_key 传入（不支持 token）",
+                "凭据不要写入 ConfigMap YAML：请保留 credential.region，移除或留空 credential.access_key/secret_key/token，凭据请在采集表单的凭据字段中填写（不支持 token）",
             )
     if not credential.get("region", "").strip():
         raise ConfigError("QCLOUD_CONFIG_INVALID", "qcloud.yml.credential.region", "必须指定地域")
