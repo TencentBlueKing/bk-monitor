@@ -1,4 +1,4 @@
-"""可独立调用的只读检查和集群注册；不初始化租户、不修改默认集群。"""
+"""可独立调用的只读检查和集群注册；第二步修正约定的默认存储配置。"""
 
 import inspect
 import time
@@ -64,7 +64,7 @@ def check_bkbase_api(*, bk_tenant_id="system"):
 
 def check_unify_query_api():
     """只读常量查询检查统一查询服务；存储路由和真实样本在 verify 中验收。"""
-    result = {"sample_query_verified": False}
+    result = {"sample_query_verified": False, "via": "unify-query", "probe": "vector(1)"}
     now = int(time.time())
     try:
         response = api.unify_query.query_data_by_promql(
@@ -152,8 +152,23 @@ def prepare_storage(
     clusters = storage_scope(cluster_ids, bk_tenant_id=bk_tenant_id)
     results = []
     default_vm = [c for c in clusters if c.cluster_type == ClusterInfo.TYPE_VM]
+    selected_vm = None
+    if register and not default_vm:
+        selected_vm = ClusterInfo.objects.filter(
+            bk_tenant_id=bk_tenant_id, cluster_type=ClusterInfo.TYPE_VM, cluster_name="vm_default"
+        ).first()
+        if selected_vm is not None:
+            selected_vm.is_default_cluster = True
+            selected_vm.save(update_fields=["is_default_cluster"])
+            clusters.append(selected_vm)
+            default_vm.append(selected_vm)
     if not default_vm:
-        results.append({"success": False, "error": "默认 VM 集群不存在，请先完成新环境 VM 初始化"})
+        results.append(
+            {
+                "success": False,
+                "error": "默认 VM 集群不存在；prepare-storage 可选用已有 vm_default，否则请先完成 VM 初始化",
+            }
+        )
     found = {c.cluster_id for c in clusters}
     for missing in sorted(set(cluster_ids or []) - found):
         results.append({"cluster_id": missing, "success": False, "error": "指定 Kafka/ES 集群不存在或类型不适用"})
@@ -164,7 +179,14 @@ def prepare_storage(
             "cluster_type": cluster.cluster_type,
             "action": "check-only",
         }
+        if selected_vm is not None and cluster.cluster_id == selected_vm.cluster_id:
+            item["action"] = "set-default"
+            item["changes"] = {"is_default_cluster": {"before": False, "after": True}}
         try:
+            if register and cluster.cluster_type == ClusterInfo.TYPE_KAFKA and cluster.domain_name == "bk-kafka":
+                cluster.domain_name = "bk-kafka.blueking.svc.cluster.local"
+                cluster.save(update_fields=["domain_name"])
+                item["changes"] = {"domain_name": {"before": "bk-kafka", "after": cluster.domain_name}}
             if register and cluster.cluster_type != ClusterInfo.TYPE_VM:
                 if cluster.cluster_type == ClusterInfo.TYPE_KAFKA and cluster.gse_stream_to_id <= 0:
                     register_kafka_to_gse([cluster.cluster_id], bk_tenant_id=bk_tenant_id)

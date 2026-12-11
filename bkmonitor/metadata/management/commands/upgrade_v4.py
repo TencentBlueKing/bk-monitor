@@ -86,7 +86,7 @@ class Command(BaseCommand):
             child.add_argument("--output", help="保存本次 JSON 结果；建议每次使用新文件名")
             return child
 
-        check = step("check", "第一步：只读检查基础配置及 BKBase V4 查询接口")
+        check = step("check", "第一步：只读检查基础配置、BKBase V4 及 unify-query 连通性")
         check.add_argument("--storage-cluster-ids", nargs="+", type=int)
         check.add_argument("--data-ids", nargs="+", type=int)
         check.add_argument("--all", action="store_true", help="显式检查全部支持集群及数据源")

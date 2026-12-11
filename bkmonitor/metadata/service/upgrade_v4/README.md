@@ -4,7 +4,7 @@
 
 配套分步命令：`python manage.py upgrade_v4 <step>`，详见 [执行手册](RUNBOOK.md)。建链命令默认不查 status、不刷路由，分别通过 `--check-status`、`--route-refresh` 显式选择；原 Python 函数默认行为保持不变。
 
-前三步按顺序单独执行：`check`（基础配置及 BKBase 查询）→ `prepare-storage`（Kafka/ES 注册及默认 VM 检查）→ `inventory`（迁移前盘点）。存储准备默认有限等待就绪，支持 `--skip-status` 与独立 `storage-status`；不自动进入建链。
+前三步按顺序单独执行：`check`（基础配置、BKBase 查询及 unify-query 连通性）→ `prepare-storage`（Kafka/ES 注册及默认 VM 检查）→ `inventory`（迁移前盘点）。存储准备默认有限等待就绪，支持 `--skip-status` 与独立 `storage-status`；不自动进入建链。
 
 第四步按场景使用 `migrate --scenes ... --from-inventory ... --output ...`，全量须显式 `--all`，独立 `verify` 检查组件、Kafka，并通过 unify-query 验证目标输出及查询路由。两者均支持 DataID、业务、场景筛选；迁移默认 VM 可通过 `--vm-cluster-name` 覆盖。详见手册第六节。
 
@@ -26,7 +26,8 @@
 | 函数 | 行为 |
 |---|---|
 | `check_bkbase_api()` | 实际调用 Kafka/VM/ES 所需 namespace 查询接口，逐项报告失败 |
-| `prepare_storage()` | 自动发现引用的 Kafka/ES 并注册；默认 VM 仅检查；可选有限等待或只读重查 |
+| `check_unify_query_api()` | 通过 vector(1) 检查统一查询服务，失败影响第一步结果；不验证样本 |
+| `prepare_storage()` | 自动发现引用的 Kafka/ES 并注册；缺默认 VM 时选用已有 vm_default；修正 bk-kafka 短地址后重注册；可选有限等待或只读重查 |
 | `inventory()` | 按来源合并使用方的迁移前盘点；支持场景/DataID，明确日志跳过 |
 | `check_settings()` | 只读返回单租户、V4 开关和默认计算平台业务 |
 | `check_cluster_registration(cluster_ids=None)` | 从 BKBase 查询选中集群实际注册状态；Kafka 检查 `bkmonitor`、`bklog`，同 kind/namespace 只查询一次；不会读取或返回集群凭据 |

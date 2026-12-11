@@ -363,3 +363,22 @@ def test_sync_metrics_report_uses_target_data_ids(mocker, tmp_path):
     sync = mocker.patch.object(upgrade, "sync_metric_metadata", return_value={"success": True})
     assert invoke("sync-metrics", "--from-report", path)["success"]
     sync.assert_called_once_with([702], route_refresh="none", is_publish=True)
+
+
+def test_check_unify_query_failure_is_nonzero(mocker, tmp_path):
+    from core.drf_resource import api
+    from metadata.service.upgrade_v4 import prerequisites
+
+    mocker.patch.object(
+        upgrade, "check_settings", return_value={"single_tenant": True, "v4_enabled": True, "data_bk_biz_id": 2}
+    )
+    mocker.patch.object(upgrade, "check_bkbase_api", return_value={"success": True})
+    mocker.patch.object(upgrade, "check_unify_query_api", side_effect=prerequisites.check_unify_query_api)
+    mocker.patch.object(api.unify_query, "query_data_by_promql", side_effect=TimeoutError("unify-query timeout"))
+    path = tmp_path / "check.json"
+    with pytest.raises(CommandError):
+        invoke("check", "--output", str(path))
+    report = json.loads(path.read_text())
+    assert not report["success"] and not report["unify_query_api"]["success"]
+    assert report["unify_query_api"]["probe"] == "vector(1)"
+    assert report["unify_query_api"]["sample_query_verified"] is False

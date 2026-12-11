@@ -18,6 +18,7 @@ def cluster(cluster_id, kind, stream=1):
         cluster_name=f"test_{cluster_id}",
         cluster_type=kind,
         gse_stream_to_id=stream,
+        domain_name="synthetic-kafka",
         is_default_cluster=kind == models.ClusterInfo.TYPE_VM,
     )
 
@@ -76,7 +77,7 @@ def test_status_only_does_not_register(mocker):
 
 def test_missing_default_vm_is_failure(mocker):
     mocker.patch.object(prerequisites, "storage_scope", return_value=[])
-    assert not prerequisites.prepare_storage(check_status=False)["success"]
+    assert not prerequisites.prepare_storage(register=False, check_status=False)["success"]
 
 
 def test_pending_times_out_with_actionable_problem(mocker):

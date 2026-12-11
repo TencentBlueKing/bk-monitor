@@ -28,8 +28,8 @@ mkdir -p ./upgrade-reports
 
 | 步骤 | 行为 | status | 路由 |
 |---|---|---|---|
-| `check` | 第一步：基础配置及 BKBase V4 查询接口 | 实际调用 Kafka/VM/ES 所需 namespace 的查询接口 | 不刷新 |
-| `prepare-storage` | 第二步：注册使用中的 Kafka/ES，默认 VM 仅检查 | 默认有限等待，可 `--skip-status` | 不刷新 |
+| `check` | 第一步：基础配置、BKBase V4 及 unify-query 连通性 | 实际调用组件查询及 vector(1) 常量探测 | 不刷新 |
+| `prepare-storage` | 第二步：注册使用中的 Kafka/ES，缺默认 VM 时选用 vm_default | 默认有限等待，可 `--skip-status` | 不刷新 |
 | `storage-status` | 只读重查第二步的存储状态 | 默认有限等待，不重新注册 | 不刷新 |
 | `inventory` | 第三步：全量或局部迁移前盘点 | 不查远端就绪，不建链 | 不刷新 |
 | `register-kafka` | 选定 Kafka 注册到 GSE | 不额外检查 BKBase status | 不刷新 |
@@ -49,7 +49,7 @@ mkdir -p ./upgrade-reports
 python manage.py upgrade_v4 check --output ./upgrade-reports/01-check.json
 ```
 
-检查升级依赖方法签名（需完整部署 DataSource 与 task 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace；另通过 unify-query 常量查询检查统一查询服务可达性。常量查询不验证存储样本，报告保留 `sample_query_verified=false`，真实存储路由与样本由第四步 verify 验收。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
+检查升级依赖方法签名（需完整部署 DataSource 与 task 配套改动）、单租户模式、V4 开关、默认计算平台业务配置，并实际调用 BKBase V4 的 Kafka/VM/ES 查询接口，覆盖注册所需 namespace；另通过 unify-query 的 `vector(1)` 常量查询检查统一查询服务可达性，结果单列在 `unify_query_api`；超时、接口错误、响应错误状态或部分结果均使 check 失败并返回非零。常量查询不验证存储样本，报告保留 `sample_query_verified=false`，真实存储路由与样本由第四步 verify 验收。逐项输出成功或异常，失败返回非零；不注册任何资源。接口可查询不代表存储就绪，也不证明拥有写权限，写权限由第二步真实注册验证。
 
 保留高级用法 `check --all` 或 `--storage-cluster-ids` / `--data-ids`，额外读取已有注册和来源；注册存在性不代替第二步就绪判定。
 
@@ -59,9 +59,11 @@ python manage.py upgrade_v4 check --output ./upgrade-reports/01-check.json
 python manage.py upgrade_v4 prepare-storage --output ./upgrade-reports/02-storage.json
 ```
 
-无需手工列集群：从全部 DataSource 的 Kafka 引用和 ESStorage 的 ES 引用去重选取，不按 created_from 或停用状态排除引用。Kafka 只在缺少有效 GSE streamToId 时先注册 GSE，然后将 Kafka/ES 注册到 BKBase 所需 namespace。默认 VM 必须已由新环境初始化，本步骤只检查，不创建或重新注册 VM。
+无需手工列集群：从全部 DataSource 的 Kafka 引用和 ESStorage 的 ES 引用去重选取，不按 created_from 或停用状态排除引用。Kafka 只在缺少有效 GSE streamToId 时先注册 GSE，然后将 Kafka/ES 注册到 BKBase 所需 namespace。VM 必须已由新环境初始化：若没有默认 VM，则将同租户、VM 类型、名称为 `vm_default` 的已有集群设为默认；已有默认 VM 时不覆盖，也不任意选择其他 VM。找不到默认 VM 和 `vm_default` 时明确失败，不创建或重新注册 VM。
 
-同名注册可重复执行；不改变默认集群。一项失败继续其他集群，报告保留逐项结果；整体失败返回非零。可通过 `--storage-cluster-ids` 指定 Kafka/ES 局部重试，默认 VM 仍检查。
+对本批选中的 Kafka，若 `domain_name` 恰为 `bk-kafka`，自动修正为标准部署地址 `bk-kafka.blueking.svc.cluster.local`，保存后重新注册到 BKBase 所需 namespace；其他主机名不改。已标记注册成功的集群仍会重新 apply，因此地址修正后注册失败可原命令重跑恢复。默认 VM 和地址修正在逐项 `changes` 中记录。
+
+同名注册可重复执行；只在缺少默认 VM 时补默认标记。一项失败继续其他集群，报告保留逐项结果；整体失败返回非零。可通过 `--storage-cluster-ids` 指定 Kafka/ES 局部重试，默认 VM 仍检查。
 
 默认等待 60 秒，每 5 秒查询一次状态；参数可调：
 
@@ -78,7 +80,7 @@ python manage.py upgrade_v4 prepare-storage --skip-status
 python manage.py upgrade_v4 storage-status --wait-timeout 60 --poll-interval 5
 ```
 
-`--wait-timeout 0` 表示只查一次。`storage-status` 是只读命令，可反复执行。
+`--wait-timeout 0` 表示只查一次。`storage-status` 是只读命令，可反复执行，不补默认 VM、不修地址、不重新注册。
 
 只读盘点可在人工明确接受某个存储 Pending 时继续，但这不使该存储通过，也不授权开始依赖它的建链。本工具不自动跳过失败继续下一步骤。
 
@@ -384,7 +386,7 @@ python manage.py upgrade_v4 deploy-uptime --task-ids 11 \
 
 按显式要求先完成配置交接的来源，仍需保留以下数据验收缺口；“缺少样本”不等于“尚未切换”。常规流程的默认步骤和状态检查不因此自动跳过。
 
-当前升级模块 206 项测试通过；此前 438 项关联 metadata 回归是另一轮验证范围，不应相加或理解为最新完整回归。
+当前升级模块 215 项测试通过；此前 438 项关联 metadata 回归是另一轮验证范围，不应相加或理解为最新完整回归。
 
 隔离测试覆盖命令解析、可选状态检查、局部失败与重试、路由聚合、基础接口失败、存储重复注册、Pending 超时、场景筛选、未知基线和输出故障。测试使用从零构造的合成对象和外部接口替身，不替代真实环境验证。合入最新主干后，API 角色下使用独立命名的本地临时 MySQL 库，438 项 upgrade_v4 及受影响 metadata 测试通过（含 48 项真实 DB 集成用例），包含数据库筛选、注册重入、日志/事件链路、聚类、自定义格式和 ES/Doris 绑定回归。测试使用 --nomigrations 按模型建表并隔离无关的应用启动钩子；不代表完整数据库迁移或全仓测试通过。
 

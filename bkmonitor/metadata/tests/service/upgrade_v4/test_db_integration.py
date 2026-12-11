@@ -655,3 +655,96 @@ def test_sync_metric_metadata_empty_or_failed_discovery(records, mocker, failure
         assert result["results"][0]["metric_count"] == 0
         assert result["results"][0]["updated"] is False
     assert not models.TimeSeriesMetric.objects.filter(group_id=group.pk).exists()
+
+
+def test_prepare_storage_selects_vm_default_and_is_reentrant(records):
+    vm = records[1]
+    vm.cluster_name = "vm_default"
+    vm.is_default_cluster = False
+    vm.save(update_fields=["cluster_name", "is_default_cluster"])
+    first = prerequisites.prepare_storage(check_status=False)
+    second = prerequisites.prepare_storage(check_status=False)
+    vm.refresh_from_db()
+    assert vm.is_default_cluster
+    assert first["success"] and second["success"]
+    assert first["results"][0]["changes"] == {"is_default_cluster": {"before": False, "after": True}}
+    assert "changes" not in second["results"][0]
+    api.bkdata.apply_data_link.assert_not_called()
+
+
+def test_prepare_storage_preserves_existing_default_vm(records):
+    fallback = models.ClusterInfo.objects.create(
+        cluster_type=models.ClusterInfo.TYPE_VM,
+        cluster_name="vm_default",
+        domain_name="localhost",
+        port=80,
+        is_default_cluster=False,
+    )
+    assert prerequisites.prepare_storage(check_status=False)["success"]
+    fallback.refresh_from_db()
+    records[1].refresh_from_db()
+    assert not fallback.is_default_cluster and records[1].is_default_cluster
+
+
+def test_prepare_storage_does_not_choose_arbitrary_vm(records):
+    vm = records[1]
+    vm.is_default_cluster = False
+    vm.save(update_fields=["is_default_cluster"])
+    assert not prerequisites.prepare_storage(check_status=False)["success"]
+    vm.refresh_from_db()
+    assert not vm.is_default_cluster
+
+
+@pytest.mark.parametrize("host", ["bk-kafka", "synthetic-kafka", "bk-kafka.blueking.svc.cluster.local"])
+def test_prepare_storage_kafka_address_and_reregistration(records, host):
+    source, _ = records[0]()
+    kafka = models.ClusterInfo.objects.get(pk=source.mq_cluster_id)
+    kafka.domain_name = host
+    kafka.gse_stream_to_id = 7
+    kafka.registered_to_bkbase = True
+    kafka.save(update_fields=["domain_name", "gse_stream_to_id", "registered_to_bkbase"])
+    expected = "bk-kafka.blueking.svc.cluster.local" if host == "bk-kafka" else host
+    for _ in range(2):
+        assert prerequisites.prepare_storage([kafka.pk], check_status=False)["success"]
+    kafka.refresh_from_db()
+    assert kafka.domain_name == expected
+    calls = api.bkdata.apply_data_link.call_args_list
+    assert len(calls) == 4
+    for call in calls:
+        config = call.kwargs["config"][0]
+        assert config["spec"]["host"] == expected
+        assert config["metadata"]["name"] == kafka.cluster_name
+    assert prerequisites.ClusterConfig.objects.filter(name=kafka.cluster_name).count() == 2
+
+
+def test_storage_status_does_not_repair_configuration(records):
+    source, _ = records[0]()
+    kafka = models.ClusterInfo.objects.get(pk=source.mq_cluster_id)
+    kafka.domain_name = "bk-kafka"
+    kafka.save(update_fields=["domain_name"])
+    vm = records[1]
+    vm.cluster_name = "vm_default"
+    vm.is_default_cluster = False
+    vm.save(update_fields=["cluster_name", "is_default_cluster"])
+    result = prerequisites.prepare_storage([kafka.pk], register=False, check_status=False)
+    assert not result["success"]
+    kafka.refresh_from_db()
+    vm.refresh_from_db()
+    assert kafka.domain_name == "bk-kafka" and not vm.is_default_cluster
+    api.bkdata.apply_data_link.assert_not_called()
+
+
+def test_storage_registration_retry_after_address_saved(records, mocker):
+    source, _ = records[0]()
+    kafka = models.ClusterInfo.objects.get(pk=source.mq_cluster_id)
+    kafka.domain_name = "bk-kafka"
+    kafka.gse_stream_to_id = 7
+    kafka.save(update_fields=["domain_name", "gse_stream_to_id"])
+    remote = api.bkdata.apply_data_link
+    apply = remote.side_effect
+    remote.side_effect = RuntimeError("synthetic registration failure")
+    assert not prerequisites.prepare_storage([kafka.pk], check_status=False)["success"]
+    kafka.refresh_from_db()
+    assert kafka.domain_name == "bk-kafka.blueking.svc.cluster.local"
+    remote.side_effect = apply
+    assert prerequisites.prepare_storage([kafka.pk], check_status=False)["success"]
