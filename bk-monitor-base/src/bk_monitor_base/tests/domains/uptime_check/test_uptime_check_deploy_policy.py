@@ -49,6 +49,7 @@ def policies() -> Iterator[Mock]:
     fake.execute.side_effect = [f"wf-{index}" for index in range(1, 10)]
     fake.execution_state.return_value = ExecutionState(DeployState.SUCCESS)
     fake.failure_logs.return_value = []
+    fake.hosts_without_plugin.return_value = []
     with patch(f"{MODULE}.sub_config_policies", fake):
         yield fake
 
@@ -260,7 +261,7 @@ def test_refresh_task_status_by_policy(task, policies, v3_enabled, state, expect
 
     assert result == {task.pk: expected_status}
     assert _reload(task).status == expected_status
-    policies.execution_state.assert_called_with(DEFAULT_TENANT_ID, "wf-1", [101, 202])
+    policies.execution_state.assert_called_with(DEFAULT_TENANT_ID, "wf-1", [101, 202], plugin_name="bkmonitorbeat")
 
 
 def test_refresh_records_failure_logs_once(task, policies, v3_enabled):
@@ -368,7 +369,7 @@ def test_refresh_discards_result_when_new_round_starts_during_query(task, polici
     """轮询读到上一轮的工作流后、查询执行状态期间开始了新一轮声明：不采信这次查询结果。"""
     TaskManager(task=task).deploy()
 
-    def new_round_during_query(*args: Any) -> ExecutionState:
+    def new_round_during_query(*args: Any, **kwargs: Any) -> ExecutionState:
         UptimeCheckTaskDeployPolicy.objects.filter(uptimecheck_id=task.pk).update(last_workflow_id="")
         return ExecutionState(DeployState.SUCCESS)
 
@@ -506,3 +507,36 @@ def test_refresh_falls_back_to_v2_after_policy_never_created(
     assert sorted(call.kwargs["subscription_id"] for call in mock_check_single.call_args_list) == [9527, 9528]
     assert _reload(task).status == UptimeCheckTaskStatus.RUNNING.value
     policies.execution_state.assert_not_called()
+
+
+def test_deploy_blocked_when_node_lacks_v3_beat(task, policies, v3_enabled):
+    """节点在节点管理 V3 中没有 bkmonitorbeat 进程记录时不下发，报出缺失的节点，任务标记为启动失败。"""
+    policies.hosts_without_plugin.return_value = [202]
+
+    with pytest.raises(DeployTaskError, match=r"公共节点\(127\.0\.0\.2\)"):
+        TaskManager(task=task).deploy()
+
+    policies.hosts_without_plugin.assert_called_once_with(DEFAULT_TENANT_ID, "bkmonitorbeat", [101, 202])
+    policies.save.assert_not_called()
+    policies.execute.assert_not_called()
+    assert _reload(task).status == UptimeCheckTaskStatus.START_FAILED.value
+
+
+def test_refresh_records_reason_for_host_skipped_without_beat(task, policies, v3_enabled):
+    """状态汇总发现节点被跳过（缺少 bkmonitorbeat 进程记录）：启动失败，日志直接记录原因，不查操作日志。"""
+    TaskManager(task=task).deploy()
+    reason = "节点管理 V3 中没有 bkmonitorbeat 进程记录，未下发子配置"
+    policies.execution_state.return_value = ExecutionState(
+        DeployState.FAILED,
+        [
+            HostDeployState(101, DeployState.SUCCESS, "inst-101"),
+            HostDeployState(202, DeployState.FAILED, reason=reason),
+        ],
+    )
+
+    result = refresh_task_status(bk_tenant_id="default", bk_biz_id=2, task_ids=[task.pk])
+
+    assert result == {task.pk: UptimeCheckTaskStatus.START_FAILED.value}
+    logs = UptimeCheckTaskCollectorLog.objects.filter(task_id=task.pk, is_deleted=False)
+    assert [log.error_log for log in logs] == [f"公共节点: {reason}"]
+    policies.failure_logs.assert_not_called()

@@ -194,6 +194,12 @@ def operation(host_id: int, state: str, instance_id: str = "") -> dict[str, Any]
     }
 
 
+def processes(*host_ids: int) -> dict[str, Any]:
+    """节点管理 V3 中 bkmonitorbeat 的进程记录。"""
+    items = [{"bk_host_id": host_id, "plugin_name": "bkmonitorbeat"} for host_id in host_ids]
+    return {"total": len(items), "items": items}
+
+
 def parent(status: str, *children: str) -> dict[str, Any]:
     """部署策略执行的父任务。"""
     return {
@@ -266,10 +272,12 @@ def test_execution_state(case, parent_resp, child_resp, operations, expected, ex
             "list_deploy_policy_workflows": parent_resp,
             "list_plugin_workflows": {"total": len(child_resp or []), "items": child_resp or []},
             "list_plugin_workflow_operations": {"total": len(operations), "operations": operations},
+            # 主机都有 bkmonitorbeat 进程记录：没有操作的主机表示本次无需变更
+            "list_processes": processes(1, 2),
         }
     )
 
-    state = SubConfigPolicies(nodeman).execution_state(TENANT, "wf-parent", [1, 2])
+    state = SubConfigPolicies(nodeman).execution_state(TENANT, "wf-parent", [1, 2], plugin_name="bkmonitorbeat")
 
     assert state.state is expected, case
     assert {item.bk_host_id: item.state for item in state.hosts} == expected_hosts, case
@@ -293,8 +301,85 @@ def test_execution_state_keeps_failed_operation_instance():
             },
         }
     )
-    state = SubConfigPolicies(nodeman).execution_state(TENANT, "wf-parent", [1])
+    state = SubConfigPolicies(nodeman).execution_state(TENANT, "wf-parent", [1], plugin_name="bkmonitorbeat")
     assert state.hosts[0].oper_inst_id == "inst-1"
+
+
+@pytest.mark.parametrize(
+    "case,children,child_resp,operations,process_hosts,expected,expected_hosts,queried",
+    [
+        (
+            "单节点缺少 V3 bkmonitorbeat：节点管理跳过，没有子任务",
+            (),
+            [],
+            [],
+            (),
+            DeployState.FAILED,
+            {1: DeployState.FAILED},
+            [1],
+        ),
+        (
+            "多节点部分缺失：只有一台生成操作，另一台被跳过",
+            ("wf-1",),
+            [{"workflow_id": "wf-1", "status": "success", "bk_host_id": [1]}],
+            [operation(1, "success")],
+            (1,),
+            DeployState.FAILED,
+            {1: DeployState.SUCCESS, 2: DeployState.FAILED},
+            [2],
+        ),
+        (
+            "配置已就绪无需变更：没有子任务，主机都有进程记录",
+            (),
+            [],
+            [],
+            (1, 2),
+            DeployState.SUCCESS,
+            {},
+            [1, 2],
+        ),
+    ],
+)
+def test_execution_state_checks_plugin_process_of_idle_hosts(
+    case, children, child_resp, operations, process_hosts, expected, expected_hosts, queried
+):
+    """没有操作的主机要核对插件进程记录，区分“配置已就绪无需变更”和“节点未收到子配置”。"""
+    host_ids = [1] if case.startswith("单节点") else [1, 2]
+    nodeman = FakeNodeMan(
+        {
+            "list_deploy_policy_workflows": parent("success", *children),
+            "list_plugin_workflows": {"total": len(child_resp), "items": child_resp},
+            "list_plugin_workflow_operations": {"total": len(operations), "operations": operations},
+            "list_processes": processes(*process_hosts),
+        }
+    )
+
+    state = SubConfigPolicies(nodeman).execution_state(TENANT, "wf-parent", host_ids, plugin_name="bkmonitorbeat")
+
+    assert state.state is expected, case
+    assert {item.bk_host_id: item.state for item in state.hosts} == expected_hosts, case
+    failed = [item for item in state.hosts if item.state is DeployState.FAILED]
+    assert all("没有 bkmonitorbeat 进程记录" in item.reason for item in failed), case
+    # 只查没有操作的主机，条件与节点管理生成子配置时一致：主机 + 插件名，不限进程状态
+    assert [params["exact_include_conditions"] for params in nodeman.params("list_processes")] == [
+        {"bk_host_id": queried, "plugin_name": ["bkmonitorbeat"]}
+    ], case
+
+
+def test_execution_state_skips_process_query_when_every_host_has_operations():
+    """所有主机都有操作时不查进程记录。"""
+    nodeman = FakeNodeMan(
+        {
+            "list_deploy_policy_workflows": parent("success", "wf-1"),
+            "list_plugin_workflows": {"total": 1, "items": [{"workflow_id": "wf-1", "status": "success"}]},
+            "list_plugin_workflow_operations": {"total": 1, "operations": [operation(1, "success")]},
+        }
+    )
+
+    state = SubConfigPolicies(nodeman).execution_state(TENANT, "wf-parent", [1], plugin_name="bkmonitorbeat")
+
+    assert state.state is DeployState.SUCCESS
+    assert nodeman.params("list_processes") == []
 
 
 def test_failure_logs_prefers_error_level_of_failed_actions():

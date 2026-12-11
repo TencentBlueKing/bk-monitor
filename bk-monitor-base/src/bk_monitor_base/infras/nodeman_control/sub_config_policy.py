@@ -79,11 +79,13 @@ class HostDeployState:
         bk_host_id: 主机 ID。
         state: 收敛状态。
         oper_inst_id: 最近一次操作实例 ID，用于查询失败日志；无操作时为空。
+        reason: 没有操作可查日志时的失败原因，如主机缺少插件进程记录。
     """
 
     bk_host_id: int
     state: DeployState
     oper_inst_id: str = ""
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,7 +94,7 @@ class ExecutionState:
 
     Attributes:
         state: 汇总状态，任一主机失败即为失败。
-        hosts: 有执行记录的主机；不在其中的主机表示本次无需变更。
+        hosts: 有执行记录或缺少插件进程记录的主机；不在其中的主机已有插件进程且本次无需变更。
         message: 派发失败等无法归到主机的原因。
     """
 
@@ -317,16 +319,21 @@ class SubConfigPolicies:
         return result
 
     # ------------------------------------------------------------------ 状态
-    def execution_state(self, bk_tenant_id: str, workflow_id: str, bk_host_ids: Iterable[Any]) -> ExecutionState:
+    def execution_state(
+        self, bk_tenant_id: str, workflow_id: str, bk_host_ids: Iterable[Any], *, plugin_name: str
+    ) -> ExecutionState:
         """汇总一次执行在指定主机上的结果。
 
         父任务只表示派发；派发完成后按子插件任务里的操作判断主机结果。子任务可能与同机其他策略共用，
-        只统计调用方关心的主机。主机没有任何操作表示本次无需变更。
+        只统计调用方关心的主机。节点管理只在有插件进程记录的主机上生成子配置，其余主机直接跳过、
+        不下发工作流，所以没有任何操作的主机还要核对进程记录：有记录表示配置已就绪、本次无需变更；
+        没有记录表示主机没有收到子配置，按失败处理。
 
         Args:
             bk_tenant_id: 租户 ID。
             workflow_id: ``execute`` 返回的父 workflow_id。
             bk_host_ids: 本次下发的主机。
+            plugin_name: 承载子配置的插件，与声明中的 ``plugin_name`` 一致。
         """
         host_ids = set(_unique_host_ids(bk_host_ids))
         data = self.request(
@@ -351,12 +358,13 @@ class SubConfigPolicies:
             for child in _dicts(parent.get("children"))
             if child.get("type") == "plugin" and child.get("workflow_id")
         ]
-        if not child_ids or not host_ids:
+        if not host_ids:
             return ExecutionState(DeployState.SUCCESS)
 
-        child_status = self._plugin_workflow_status(bk_tenant_id, child_ids)
+        child_status = self._plugin_workflow_status(bk_tenant_id, child_ids) if child_ids else {}
         host_states: dict[int, DeployState] = {}
         host_oper_inst: dict[int, str] = {}
+        host_reasons: dict[int, str] = {}
         for child_id in child_ids:
             status, child_hosts = child_status.get(child_id, ("running", set()))
             operations = self._plugin_operations(bk_tenant_id, child_id, sorted(host_ids))
@@ -379,8 +387,19 @@ class SubConfigPolicies:
                 for host_id in (child_hosts & host_ids) - seen:
                     host_states[host_id] = _worse(host_states.get(host_id), DeployState.RUNNING)
 
+        idle_host_ids = host_ids - host_states.keys()
+        if idle_host_ids:
+            for host_id in self.hosts_without_plugin(bk_tenant_id, plugin_name, idle_host_ids):
+                host_states[host_id] = DeployState.FAILED
+                host_reasons[host_id] = f"节点管理 V3 中没有 {plugin_name} 进程记录，未下发子配置"
+
         hosts = [
-            HostDeployState(bk_host_id=host_id, state=state, oper_inst_id=host_oper_inst.get(host_id, ""))
+            HostDeployState(
+                bk_host_id=host_id,
+                state=state,
+                oper_inst_id=host_oper_inst.get(host_id, ""),
+                reason=host_reasons.get(host_id, ""),
+            )
             for host_id, state in sorted(host_states.items())
         ]
         if any(host.state is DeployState.FAILED for host in hosts):
@@ -388,6 +407,31 @@ class SubConfigPolicies:
         if any(host.state is DeployState.RUNNING for host in hosts):
             return ExecutionState(DeployState.RUNNING, hosts)
         return ExecutionState(DeployState.SUCCESS, hosts)
+
+    def hosts_without_plugin(self, bk_tenant_id: str, plugin_name: str, bk_host_ids: Iterable[Any]) -> list[int]:
+        """没有指定插件进程记录的主机。
+
+        与节点管理生成子配置时的判断一致：按主机和插件名查进程记录，不要求进程在运行。
+        """
+        host_ids = _unique_host_ids(bk_host_ids)
+        found: set[int] = set()
+        for batch in _chunks(host_ids):
+            offset = 0
+            while True:
+                data = self.request(
+                    "list_processes",
+                    bk_tenant_id,
+                    {
+                        "page": {"offset": offset, "limit": PAGE_SIZE},
+                        "exact_include_conditions": {"bk_host_id": batch, "plugin_name": [plugin_name]},
+                    },
+                )
+                items = _dicts(_dict(data).get("items"))
+                found.update(int(item["bk_host_id"]) for item in items if item.get("bk_host_id"))
+                offset += len(items)
+                if not items or offset >= int(_dict(data).get("total") or 0):
+                    break
+        return [host_id for host_id in host_ids if host_id not in found]
 
     def failure_logs(self, bk_tenant_id: str, oper_inst_id: str) -> list[str]:
         """提取操作实例中失败步骤的日志，优先错误级别，没有时保留失败步骤的全部日志。"""

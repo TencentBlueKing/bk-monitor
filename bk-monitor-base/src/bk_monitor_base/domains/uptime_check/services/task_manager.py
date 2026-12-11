@@ -667,7 +667,20 @@ class TaskManager:
             task_group_id=self._get_task_group_id(),
             use_custom_report=use_custom_report,
         )
-        self.deploy_policy.deploy(template_name, context, self._get_node_host_ids())
+        host_ids = self._get_node_host_ids()
+        self._check_beat_installed(host_ids)
+        self.deploy_policy.deploy(template_name, context, host_ids)
+
+    def _check_beat_installed(self, host_ids: list[int]) -> None:
+        """节点管理 V3 只给有 bkmonitorbeat 进程记录的主机生成子配置，缺失的节点不下发，直接报出。"""
+        missing = set(self.deploy_policy.hosts_without_beat(host_ids))
+        if not missing:
+            return
+        labels = {int(node.bk_host_id): f"{node.name}({node.ip})" for node in self.task.nodes.all() if node.bk_host_id}
+        raise DeployTaskError(
+            _("以下拨测节点未在节点管理 V3 中安装 bkmonitorbeat，无法下发：%s")
+            % ",".join(labels.get(host_id, str(host_id)) for host_id in sorted(missing))
+        )
 
     def _get_node_host_ids(self) -> list[int]:
         """拨测节点对应的主机ID；只有 IP + 云区域的节点先回填主机ID，仍查不到则不下发。"""

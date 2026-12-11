@@ -96,6 +96,13 @@ class InstallPlugin(NodeManV3Client):
     apigw_path: ClassVar[str] = "api/v3/plugin/install"
 
 
+class ListProcesses(NodeManV3Client):
+    """分页查询节点管理 V3 的插件进程记录。"""
+
+    action: ClassVar[str] = "list_processes"
+    apigw_path: ClassVar[str] = "api/v3/process/list"
+
+
 class ListV2CompatibleProcesses(NodeManV3Client):
     """查询未迁移 V3 的 bkmonitorbeat 进程状态，返回内容兼容 V2 插件检索。"""
 
@@ -166,6 +173,7 @@ list_network_areas = ListNetworkAreas()
 install_plugin = InstallPlugin()
 list_plugins = ListPlugins()
 list_plugin_releases = ListPluginReleases()
+list_processes = ListProcesses()
 list_v2_compatible_processes = ListV2CompatibleProcesses()
 create_deploy_policy = CreateDeployPolicy()
 update_deploy_policy = UpdateDeployPolicy()

@@ -188,7 +188,13 @@ class UptimeCheckDeployPolicy:
         record = self.binding()
         if not record or not record.last_workflow_id:
             return None
-        return self.policies.execution_state(self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids)
+        return self.policies.execution_state(
+            self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids, plugin_name=UPTIME_CHECK_BEAT_PLUGIN_NAME
+        )
+
+    def hosts_without_beat(self, bk_host_ids: list[int]) -> list[int]:
+        """没有节点管理 V3 bkmonitorbeat 进程记录的主机；节点管理不会给这些主机生成子配置。"""
+        return self.policies.hosts_without_plugin(self.bk_tenant_id, UPTIME_CHECK_BEAT_PLUGIN_NAME, bk_host_ids)
 
     def refresh_status(self) -> str | None:
         """按最近一次正向执行的结果刷新任务状态，失败时记录节点日志。
@@ -203,7 +209,9 @@ class UptimeCheckDeployPolicy:
         record = self.binding()
         if not record or record.ensure_absent or not record.last_workflow_id:
             return None
-        state = self.policies.execution_state(self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids)
+        state = self.policies.execution_state(
+            self.bk_tenant_id, record.last_workflow_id, record.bk_host_ids, plugin_name=UPTIME_CHECK_BEAT_PLUGIN_NAME
+        )
         failure_messages: list[str] = []
         if state.state in (DeployState.DISPATCHING, DeployState.RUNNING):
             status = UptimeCheckTaskStatus.STARTING.value
@@ -251,6 +259,10 @@ class UptimeCheckDeployPolicy:
             if host.state is not DeployState.FAILED:
                 continue
             node = node_names.get(host.bk_host_id) or str(host.bk_host_id)
+            if host.reason:
+                # 没有操作实例（如缺少 bkmonitorbeat 进程记录被跳过），直接记录原因
+                messages.append(f"{node}: {host.reason}")
+                continue
             try:
                 lines = self.policies.failure_logs(self.bk_tenant_id, host.oper_inst_id)
             except Exception as e:  # 日志查询失败不影响状态更新
