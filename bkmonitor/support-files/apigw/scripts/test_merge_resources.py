@@ -784,6 +784,7 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
     merge_resources_func(tmp_path / "resources")
     merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
     personal_token_exports = {"export_profile_pprof"}
+    external_user_personal_token_ops = {"user_as_code_import_config", "user_as_code_export_config"}
     enabled = set()
     hidden_files = ("operation_mcp.yaml", "ops_mcp.yaml", "openclaw_recovering_mcp.yaml")
     hidden_paths = {
@@ -801,10 +802,16 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
                     assert resource["isPublic"] is False
                 continue
             assert resource["isPublic"] is True
-            assert operation["tags"] == [merge_resources.PERSONAL_TOKEN_TAG]
             name = operation["operationId"]
             assert config["userVerifiedRequired"] is True
             assert config["appVerifiedRequired"] is False
+            if name in external_user_personal_token_ops:
+                assert path.startswith("/user/as_code/")
+                assert operation["tags"] == ["as_code"]
+                assert config["resourcePermissionRequired"] is True
+                enabled.add(name)
+                continue
+            assert operation["tags"] == [merge_resources.PERSONAL_TOKEN_TAG]
             operation_capabilities = set(capabilities.get(aliases.get(name, name), ()))
             assert not {"mutation", "task"}.intersection(operation_capabilities)
             if name in personal_token_exports:
@@ -825,6 +832,7 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
         "lookup_permissions",
         "lookup_metadata",
         *personal_token_exports,
+        *external_user_personal_token_ops,
     } <= enabled
     assert "execute_tool" not in enabled
 
@@ -1003,3 +1011,51 @@ def test_shared_read_backends_move_only_mcp_resources(tmp_path):
         auth = paths["/mcp/" + name + "/"]["get"]["x-bk-apigateway-resource"]["authConfig"]
         assert auth["userVerifiedRequired"] is True
         assert not auth.get("oauth2PersonalClientEnabled", False)
+
+
+def test_user_as_code_api_contract(tmp_path):
+    """AsCode 用户态接口与原应用态接口保持参数兼容，但网关路径与后端路径完全隔离。"""
+    import shutil
+
+    shutil.copytree(_RESOURCES_DIR, tmp_path / "resources")
+    merge_resources_func(tmp_path / "resources")
+    merged = yaml.safe_load((tmp_path / "resources.yaml").read_text())["paths"]
+
+    pairs = (
+        ("import_config", "as_code_import_config", "user_as_code_import_config"),
+        ("export_config", "as_code_export_config", "user_as_code_export_config"),
+    )
+    for action, app_op_id, user_op_id in pairs:
+        app_op = merged[f"/app/as_code/{action}/"]["post"]
+        user_op = merged[f"/user/as_code/{action}/"]["post"]
+        app_res = app_op["x-bk-apigateway-resource"]
+        user_res = user_op["x-bk-apigateway-resource"]
+
+        assert app_op["operationId"] == app_op_id
+        assert app_res["backend"]["path"] == f"/api/v4/as_code/{action}/"
+        assert app_res["authConfig"] == {
+            "appVerifiedRequired": True,
+            "userVerifiedRequired": False,
+            "resourcePermissionRequired": True,
+        }
+
+        assert user_op["operationId"] == user_op_id
+        assert user_op["tags"] == ["as_code"]
+        assert user_res["isPublic"] is True
+        assert user_res["allowApplyPermission"] is True
+        assert user_res["backend"]["method"] == "post"
+        assert user_res["backend"]["path"] == f"/api/v4/user_as_code/{action}/"
+        assert user_res["backend"]["path"] != app_res["backend"]["path"]
+        assert user_res["authConfig"] == {
+            "appVerifiedRequired": False,
+            "userVerifiedRequired": True,
+            "resourcePermissionRequired": True,
+            "oauth2PersonalClientEnabled": True,
+        }
+
+        app_schema = app_op["requestBody"]["content"]["application/json"]["schema"]
+        user_schema = user_op["requestBody"]["content"]["application/json"]["schema"]
+        assert set(user_schema["properties"]) == set(app_schema["properties"])
+        assert user_schema.get("required") == app_schema.get("required")
+        assert user_schema.get("anyOf") == app_schema.get("anyOf")
+        assert (_DOCS_DIR / f"{user_op_id}.md").exists()
