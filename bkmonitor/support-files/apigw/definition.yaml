@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.21
+  version: 0.0.22
   # 版本标题
-  title: "仪表盘 MCP 支持获取变量可选值"
+  title: "指标采集 MCP 支持腾讯云 ConfigMap 采集配置"
   # 版本描述
-  comment: "dashboard-query 新增 get_dashboard_variable_value，支持按变量定义和筛选条件查询实时可选值。"
+  comment: "metric-collector 补充腾讯云虚拟插件发现、ConfigMap 表单、配置回写字段与文件级错误明细。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:

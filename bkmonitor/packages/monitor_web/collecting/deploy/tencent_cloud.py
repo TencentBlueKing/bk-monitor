@@ -74,7 +74,9 @@ def validated_files(params):
         )
     for file, row in zip(plugin["configmaps"], result["files"]):
         if file_contains_credential(file, row["preview"], (plugin["access_key"], plugin["secret_key"])):
-            raise CollectConfigParamsError(msg="配置文件包含页面凭据")
+            raise CollectConfigParamsError(
+                msg="ConfigMap 文件内容含有凭据（access_key/secret_key），请从文件里移除，改由 params.plugin 传入"
+            )
     return result["files"]
 
 

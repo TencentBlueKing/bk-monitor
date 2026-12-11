@@ -2,7 +2,7 @@ paths:
   /mcp/list_metric_collector_plugins/:
     get:
       operationId: list_metric_collector_plugins
-      description: 'List metric collector plugins visible to a business (public plugins + business plugins) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件与本业务插件），作为发现入口。'
+      description: 'List metric collector plugins visible to a business (public plugins + business plugins, plus pinned Tencent Cloud virtual K8S plugin qcloud_exporter when TENCENT_CLOUD_METRIC_PLUGIN_CONFIG is configured) with pagination and filters. Use before get_metric_collector_plugin and create_metric_collector. 列出业务可见的指标采集插件列表（含公共插件、本业务插件；环境启用 TENCENT_CLOUD_METRIC_PLUGIN_CONFIG 时固定置顶注入腾讯云虚拟 K8S 插件 qcloud_exporter，bk_biz_id=0），作为发现入口。'
       tags:
       - metric_collector_mcp
       parameters:
@@ -364,7 +364,7 @@ paths:
   /mcp/create_metric_collector/:
     post:
       operationId: create_metric_collector
-      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json with get_metric_collector_plugin first. Does not support Log or SNMP_Trap. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取插件参数模板。'
+      description: 'Create and immediately deploy a metric collection configuration using an existing plugin; requires confirm=true. Read plugin config_json with get_metric_collector_plugin first. Does not support Log or SNMP_Trap. Never put access_key/secret_key inside the ConfigMap YAML — the backend rejects it. Pass them in params.plugin. 新建指标采集配置并立即下发（需 confirm=true），请先通过 get_metric_collector_plugin 获取插件参数模板。凭据不要写进 ConfigMap YAML（会被拒绝），请通过 params.plugin 传入。'
       tags:
       - metric_collector_mcp
       requestBody:
@@ -409,14 +409,14 @@ paths:
                 plugin_id:
                   type: string
                   maxLength: 64
-                  description: Plugin ID from list_metric_collector_plugins. 采集插件 ID。
+                  description: Plugin ID from list_metric_collector_plugins. For Tencent Cloud ConfigMap collection, use base ID qcloud_exporter (recommended for create; backend initializes business plugin automatically) or business plugin ID qcloud_exporter_{bk_biz_id}. 采集插件 ID；腾讯云采集新建使用基座 ID qcloud_exporter（底层自动初始化业务插件）或业务插件 ID qcloud_exporter_{bk_biz_id}。
                 target_object_type:
                   type: string
                   enum:
                   - HOST
                   - SERVICE
                   - CLUSTER
-                  description: Target object type. 采集对象类型。
+                  description: Target object type (must be CLUSTER for Tencent Cloud ConfigMap collection). 采集对象类型（腾讯云 ConfigMap 采集固定为 CLUSTER）。
                 target_node_type:
                   type: string
                   enum:
@@ -426,21 +426,21 @@ paths:
                   - SET_TEMPLATE
                   - CLUSTER
                   - DYNAMIC_GROUP
-                  description: Target selector node type. 采集目标类型。
+                  description: Target selector node type (must be CLUSTER for Tencent Cloud ConfigMap collection). 采集目标类型（腾讯云 ConfigMap 采集固定为 CLUSTER）。
                 target_nodes:
                   type: array
                   items:
                     type: object
                     additionalProperties: true
-                  description: Target nodes matching target_object_type and target_node_type (e.g. bk_host_id or bk_inst_id+bk_obj_id or bcs_cluster_id). 采集目标节点列表。
+                  description: Target nodes matching target_object_type and target_node_type (e.g. bk_host_id or bk_inst_id+bk_obj_id; bcs_cluster_id is only for BCS cluster collection). For Tencent Cloud ConfigMap collection, pass empty array [] (uses platform cluster; passing cluster IDs will be rejected). 采集目标节点列表（bcs_cluster_id 仅用于 BCS 集群采集；腾讯云固定使用平台集群，target_nodes 必须传空数组 []，传集群 ID 会被后端拒绝）。
                 params:
                   type: object
                   additionalProperties: true
-                  description: Collector and plugin parameters matching get_metric_collector_plugin config_json. 采集参数（含 collector 与 plugin 块）。
+                  description: 'Collector and plugin parameters matching get_metric_collector_plugin config_json. For Tencent Cloud ConfigMap collection: {collector: {period, timeout}, plugin: {config_mode: "configmap", access_key, secret_key, configmaps: [{uid, filename, content}]}}; config_mode="configmap" is required for base ID or first-time create, uid must be UUID, filename must end with .yaml/.yml (<=1 MiB per file, total configmaps JSON <=4.75 MiB to guarantee MCP read-back). Put plaintext access_key/secret_key in params.plugin (not in YAML; detail returns booleans indicating stored credentials, not toggles). Keep credential.region in ConfigMap YAML and remove/empty only credential.access_key, credential.secret_key, and credential.token (token is not supported). 采集参数（含 collector 与 plugin 块）。腾讯云 ConfigMap 结构为 {collector:{period,timeout}, plugin:{config_mode:"configmap", access_key, secret_key, configmaps:[{uid,filename,content}]}}：基座 ID/首次创建必填 config_mode="configmap"，uid 须为 UUID，文件须为 .yaml/.yml（单文件 <=1 MiB，多文件 JSON 总量 <=4.75 MiB 以保证可回读）；新建须在 params.plugin 传明文 access_key/secret_key（详情返回布尔值表示平台已存凭据而非开关）；YAML 中必须保留 credential.region，仅移除或留空 credential.access_key/secret_key/token（不支持 token）。'
                 label:
                   type: string
                   maxLength: 64
-                  description: Secondary category label (usually from plugin detail). 二级分类标签。
+                  description: Secondary category label from get_metric_collector_plugin (e.g. os by default for Tencent Cloud). 二级分类标签，取值复用 get_metric_collector_plugin 返回的 label（腾讯云默认 os）。
                 remote_collecting_host:
                   type: object
                   nullable: true
@@ -451,7 +451,7 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
-                  description: Optional Prometheus metric_relabel_configs rules. 可选指标 relabel 规则列表。
+                  description: Optional Prometheus metric_relabel_configs rules. Not supported in Tencent Cloud ConfigMap mode (will be rejected). 可选指标 relabel 规则列表；腾讯云 ConfigMap 模式不支持该字段（传入会被拒绝）。
                 confirm:
                   type: boolean
                   enum:
@@ -479,7 +479,7 @@ paths:
   /mcp/update_metric_collector/:
     post:
       operationId: update_metric_collector
-      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。'
+      description: 'Update an existing metric collection configuration and deploy changes; requires confirm=true. Read current configuration via get_metric_collector first. Cannot change collect_type or plugin_id. Never put access_key/secret_key inside the ConfigMap YAML — the backend rejects it. Pass them in params.plugin (or true to reuse stored credentials). 修改已有指标采集配置并下发变更（需 confirm=true），不可更改采集方式或插件 ID。凭据不要写进 ConfigMap YAML（会被拒绝），请通过 params.plugin 传入（或传 true 复用已存凭据）。'
       tags:
       - metric_collector_mcp
       requestBody:
@@ -552,11 +552,11 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
-                  description: Target nodes list. 采集目标节点列表。
+                  description: Target nodes list (must be [] for Tencent Cloud ConfigMap collection; bcs_cluster_id is only for BCS cluster collection). 采集目标节点列表（腾讯云 ConfigMap 采集必须传空数组 []）。
                 params:
                   type: object
                   additionalProperties: true
-                  description: Full collector and plugin params object. 完整采集参数对象。
+                  description: 'Full collector and plugin params object. For Tencent Cloud ConfigMap collection: collector only accepts period/timeout; pass access_key/secret_key as true (or omit) to reuse encrypted stored credentials, or pass new plaintext strings; keep credential.region in ConfigMap YAML and remove/empty only credential.access_key/secret_key/token (token not supported); total configmaps JSON <=4.75 MiB. 完整采集参数对象。腾讯云 ConfigMap 采集：collector 仅接受 period/timeout；access_key/secret_key 传 true 复用已加密存储凭据（详情返回布尔值仅表示已存凭据）；YAML 必须保留 credential.region，仅移除/留空 access_key/secret_key/token（不支持 token）；多文件 JSON 总量 <=4.75 MiB。'
                 label:
                   type: string
                   maxLength: 64
@@ -571,7 +571,7 @@ paths:
                 deployment_id:
                   type: integer
                   minimum: 1
-                  description: Optional current deployment_id for concurrency/version reference. 可选当前部署版本 ID。
+                  description: Optional current deployment_id for concurrency/version reference. Required for Tencent Cloud ConfigMap updates and must equal the current value from get_metric_collector; mismatch returns 3311014 (re-read and retry). 当前部署版本 ID；腾讯云 ConfigMap 编辑必填且须等于 get_metric_collector 返回值，不一致返回 3311014（版本已变化）需回读重试。
                 remote_collecting_host:
                   type: object
                   nullable: true
@@ -582,7 +582,7 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
-                  description: Optional Prometheus metric_relabel_configs rules. 可选指标 relabel 规则列表。
+                  description: Optional Prometheus metric_relabel_configs rules. Not supported in Tencent Cloud ConfigMap mode (will be rejected). 可选指标 relabel 规则列表；腾讯云 ConfigMap 模式不支持该字段（传入会被拒绝）。
                 confirm:
                   type: boolean
                   enum:
