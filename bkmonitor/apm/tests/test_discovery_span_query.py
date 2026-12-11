@@ -11,8 +11,9 @@ import requests
 
 from apm.constants import ApmCacheType
 from apm.core.discover.base import SpanFetchStats, TopoHandler, TracePageStats
+from apm.core.discover.root_endpoint import RootEndpointDiscover
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
-from apm.models import ApmTopoDiscoverRule
+from apm.models import ApmTopoDiscoverRule, RootEndpoint
 from core.errors.api import BKAPIError
 
 WINDOW_END_S = 1_796_028_006
@@ -545,13 +546,32 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
 
 
 @pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("retention,expected_days", [(3, 3), (None, 7)])
+@pytest.mark.parametrize(
+    "retention,now_offset_s,max_lookback_days,expected_days,expected_end_s",
+    [
+        (365, 45, 1, 1, WINDOW_END_S + 45 + 300),
+        (1, -10, 3, 1, WINDOW_END_S + 300),
+        (None, 0, 1, 1, WINDOW_END_S + 300),
+    ],
+)
 def test_list_span_by_trace_ids_paginates_by_offset_stops_on_short_page_and_restores_empty_attributes(
-    handler: TopoHandler, mocker, shared: bool, retention: Any, expected_days: int
+    handler: TopoHandler,
+    mocker,
+    shared: bool,
+    retention: Any,
+    now_offset_s: int,
+    max_lookback_days: int,
+    expected_days: int,
+    expected_end_s: int,
 ) -> None:
+    assert TopoHandler.SPAN_FETCH_MAX_LOOKBACK_DAYS == 1
+    assert TopoHandler.SPAN_FETCH_END_BUFFER_SECONDS == 300
     table_id = SHARED_TABLE if shared else EXCLUSIVE_TABLE
     handler.datasource = SimpleNamespace(result_table_id=table_id, retention=retention)
+    mocker.patch.object(handler, "SPAN_FETCH_MAX_LOOKBACK_DAYS", max_lookback_days)
     mocker.patch.object(handler, "SPAN_PAGE_SIZE", 2)
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.time.return_value = WINDOW_END_S + now_offset_s
     page1_rows = [
         make_flat_span("trace-a", "span-1", service_name="collector"),
         make_flat_span(
@@ -590,7 +610,7 @@ def test_list_span_by_trace_ids_paginates_by_offset_stops_on_short_page_and_rest
     assert query_raw.call_count == 2
     first_kwargs = query_raw.call_args_list[0].kwargs
     assert first_kwargs["start_time"] == str(WINDOW_END_S - expected_days * 86_400)
-    assert first_kwargs["end_time"] == str(WINDOW_END_S)
+    assert first_kwargs["end_time"] == str(expected_end_s)
     assert first_kwargs["limit"] == 2
     assert first_kwargs["_from"] == 0
     assert first_kwargs["order_by"] == ["-end_time", "span_id"]
@@ -605,6 +625,96 @@ def test_list_span_by_trace_ids_paginates_by_offset_stops_on_short_page_and_rest
         assert {"field_name": "app_name", "value": ["demo"], "op": "eq"} in field_list
     assert query_raw.call_args_list[1].kwargs["_from"] == 2
     assert query_raw.call_args_list[1].kwargs["limit"] == 2
+    assert query_raw.call_args_list[1].kwargs["end_time"] == str(expected_end_s)
+
+
+def test_discover_recovers_cross_window_parent_root_span_without_shifting_checkpoint(
+    handler: TopoHandler, discover_env: SimpleNamespace, mocker
+) -> None:
+    handler.datasource = SimpleNamespace(result_table_id=EXCLUSIVE_TABLE, retention=365)
+    clock = mocker.patch("apm.core.discover.base.time")
+    clock.monotonic.return_value = 40.0
+    clock.time.return_value = 10_040
+
+    created_roots: list[Any] = []
+    mocker.patch.object(
+        ApmTopoDiscoverRule,
+        "get_application_rule",
+        return_value=[
+            SimpleNamespace(
+                topo_kind="service",
+                category_id=ApmTopoDiscoverRule.APM_TOPO_CATEGORY_OTHER,
+                endpoint_key="span_name",
+                instance_key="",
+                predicate_key="",
+                type="category",
+                sort=0,
+            )
+        ],
+    )
+    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[RootEndpointDiscover])
+    mocker.patch.object(RootEndpointDiscover, "get_remain_data", return_value={})
+    mocker.patch.object(RootEndpointDiscover, "handle_cache_refresh_after_create")
+    mocker.patch.object(RootEndpointDiscover, "clear_if_overflow")
+    mocker.patch.object(RootEndpointDiscover, "clear_expired")
+    mocker.patch.object(
+        RootEndpoint.objects,
+        "bulk_create",
+        side_effect=lambda objs: created_roots.extend(objs),
+    )
+
+    # 子 Span 在轮次起点 t0=10000 前结束被 Stage 1 枚举；父/Root SERVER Span 在 t0 后 (10025s) 结束。
+    all_trace_rows: list[dict[str, Any]] = [
+        make_flat_span(
+            "trace-cross",
+            "span-root",
+            service_name="collector",
+            kind=2,
+            extra={
+                "parent_span_id": "",
+                "span_name": "GET /entry",
+                "start_time": 9_995_000_000,
+                "end_time": 10_025_000_000,
+                "elapsed_time": 30_000_000,
+            },
+        ),
+        make_flat_span(
+            "trace-cross",
+            "span-child",
+            service_name="query",
+            kind=2,
+            extra={
+                "parent_span_id": "span-root",
+                "span_name": "GET /internal",
+                "start_time": 9_996_000_000,
+                "end_time": 9_999_000_000,
+                "elapsed_time": 3_000_000,
+            },
+        ),
+    ]
+
+    def query_scroll(**kwargs: Any) -> dict[str, Any]:
+        assert kwargs["start_time"] == "9400"
+        assert kwargs["end_time"] == "10000"
+        return make_scroll_response([{"trace_id": "trace-cross"}], done=True)
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        # 365d 保留期被封顶为 1d（10000 - 86400 -> 夹紧为 1），右边界推进至 10040 + 300 = 10340。
+        assert kwargs["start_time"] == "1"
+        assert kwargs["end_time"] == "10340"
+        start_us = int(kwargs["start_time"]) * 1_000_000
+        end_us = int(kwargs["end_time"]) * 1_000_000
+        matched = [row for row in all_trace_rows if start_us <= row["end_time"] <= end_us]
+        return make_raw_response(matched)
+
+    mocker.patch(QUERY_RAW_SCROLL_TARGET, side_effect=query_scroll)
+    mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
+    cache = ApmCacheHandler()
+    check_key = cache.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, handler.bk_biz_id, handler.app_name)
+
+    assert handler.discover() is True
+    assert [(obj.service_name, obj.endpoint_name) for obj in created_roots] == [("collector", "GET /entry")]
+    assert discover_env.redis_client.get(check_key) == "10000"
 
 
 def test_list_span_by_trace_ids_sorts_by_end_time_desc_and_span_id_for_tie_stability(
@@ -702,10 +812,8 @@ def test_circuit_breaker_default_10000_max_spans_never_requests_offset_10000(han
         seen_offsets.append(offset)
         trace_ids = extract_trace_ids(kwargs)
         if "trace-giant" in trace_ids:
-            rows = [
-                make_flat_span("trace-giant" if idx < 1999 else "trace-normal", f"s-{offset + idx}")
-                for idx in range(2000)
-            ]
+            # 单条巨型 Trace 在前缀中已占满 10,000 条上限时直接确认跳过，无需重复单 ID 复验。
+            rows = [make_flat_span("trace-giant", f"s-{offset + idx}") for idx in range(2000)]
             return make_raw_response(rows)
         return make_raw_response([make_flat_span("trace-normal", "n-1")])
 
@@ -719,7 +827,7 @@ def test_circuit_breaker_default_10000_max_spans_never_requests_offset_10000(han
     assert fetch_stats == SpanFetchStats(requests=6, partial_batches=1, skipped_trace_ids=1)
 
 
-def test_circuit_breaker_max_spans_isolates_heavy_trace_and_recovers_normal(
+def test_circuit_breaker_max_spans_recovers_normal_first_then_verifies_and_skips_true_giant_trace(
     handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
 ) -> None:
     mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 10)
@@ -729,6 +837,8 @@ def test_circuit_breaker_max_spans_isolates_heavy_trace_and_recovers_normal(
         trace_ids = extract_trace_ids(kwargs)
         if kwargs["_from"] == 0:
             requested_batches.append(list(trace_ids))
+        if trace_ids == ["trace-giant"]:
+            return make_raw_response([make_flat_span("trace-giant", f"g-{i}") for i in range(10)])
         if "trace-giant" in trace_ids:
             rows = [make_flat_span("trace-giant", f"g-{i}") for i in range(8)] + [
                 make_flat_span("trace-a", "a-1"),
@@ -746,43 +856,46 @@ def test_circuit_breaker_max_spans_isolates_heavy_trace_and_recovers_normal(
         )
 
     assert [span["trace_id"] for span in spans] == ["trace-a", "trace-b"]
-    # 直接剔除高占比重 Trace，仅重查其余正常 ID，且短页 1 次结束无空尾页。
-    assert requested_batches == [["trace-a", "trace-giant", "trace-b"], ["trace-a", "trace-b"]]
-    assert fetch_stats == SpanFetchStats(requests=2, partial_batches=1, skipped_trace_ids=1)
-    (tripped_log,) = [
+    # 嫌疑重 Trace (< SPAN_BATCH_MAX_SPANS) 排在其余正常 ID 之后单独验证，单查仍超限时才确认跳过。
+    assert requested_batches == [["trace-a", "trace-giant", "trace-b"], ["trace-a", "trace-b"], ["trace-giant"]]
+    assert fetch_stats == SpanFetchStats(requests=3, partial_batches=1, skipped_trace_ids=1)
+    tripped_logs = [
         record.getMessage() for record in caplog.records if "event=span_batch_tripped" in record.getMessage()
     ]
-    assert "skipped_trace_count=1 remaining_trace_count=2" in tripped_log
+    assert len(tripped_logs) == 2
+    assert "skipped_trace_count=0 remaining_trace_count=2 retry_trace_count=1" in tripped_logs[0]
+    assert "skipped_trace_count=1 remaining_trace_count=0 retry_trace_count=0" in tripped_logs[1]
 
 
-def test_circuit_breaker_all_heavy_traces_skipped_directly(
+def test_circuit_breaker_suspect_medium_traces_retried_individually_and_recovered_without_partial(
     handler: TopoHandler, mocker, caplog: pytest.LogCaptureFixture
 ) -> None:
     mocker.patch.object(handler, "SPAN_BATCH_MAX_SPANS", 10)
+    trace_span_counts: dict[str, int] = {"trace-m1": 6, "trace-m2": 5, "trace-small": 2}
     requested_batches: list[list[str]] = []
 
     def query_raw(**kwargs: Any) -> dict[str, Any]:
         trace_ids = extract_trace_ids(kwargs)
         requested_batches.append(list(trace_ids))
-        rows = [make_flat_span("trace-g1", f"g1-{idx}") for idx in range(5)] + [
-            make_flat_span("trace-g2", f"g2-{idx}") for idx in range(5)
-        ]
-        return make_raw_response(rows)
+        all_rows = [make_flat_span(tid, f"{tid}-{idx}") for tid in trace_ids for idx in range(trace_span_counts[tid])]
+        return make_raw_response(all_rows[: kwargs["limit"]])
 
     mocker.patch(QUERY_RAW_TARGET, side_effect=query_raw)
 
     fetch_stats = SpanFetchStats()
     with caplog.at_level(logging.WARNING, logger="apm"):
-        spans = handler.list_span_by_trace_ids(["trace-g1", "trace-g2"], stats=fetch_stats, end_time=WINDOW_END_S)
+        spans = handler.list_span_by_trace_ids(
+            ["trace-m1", "trace-m2", "trace-small"], stats=fetch_stats, end_time=WINDOW_END_S
+        )
 
-    assert spans == []
-    assert requested_batches == [["trace-g1", "trace-g2"]]
-    assert fetch_stats == SpanFetchStats(requests=1, partial_batches=1, skipped_trace_ids=2)
+    # 首批前缀 10 条中 trace-m1(6) 与 trace-m2(4) 均 >= 20%，应先恢复 trace-small 再按原序单查完整恢复两条中等 Trace。
+    assert requested_batches == [["trace-m1", "trace-m2", "trace-small"], ["trace-small"], ["trace-m1"], ["trace-m2"]]
+    assert Counter(span["trace_id"] for span in spans) == trace_span_counts
+    assert fetch_stats == SpanFetchStats(requests=4, partial_batches=0, skipped_trace_ids=0)
     messages = [record.getMessage() for record in caplog.records]
     assert not any("event=span_batch_halved" in msg for msg in messages)
     (tripped_log,) = [msg for msg in messages if "event=span_batch_tripped" in msg]
-    assert "reason=max_spans" in tripped_log
-    assert "skipped_trace_count=2 remaining_trace_count=0" in tripped_log
+    assert "skipped_trace_count=0 remaining_trace_count=1 retry_trace_count=2" in tripped_log
 
 
 def test_round_deadline_stops_isolation_queue_and_enters_fallback(
@@ -791,6 +904,7 @@ def test_round_deadline_stops_isolation_queue_and_enters_fallback(
     elapsed = 0.0
     mono_clock = mocker.patch("apm.core.discover.base.time")
     mono_clock.monotonic.side_effect = lambda: elapsed
+    mono_clock.time.side_effect = lambda: 10_000 + int(elapsed)
 
     page_tids = [f"trace-{i:03d}" for i in range(100)]
     left_half = page_tids[:50]
@@ -815,7 +929,7 @@ def test_round_deadline_stops_isolation_queue_and_enters_fallback(
     def query_raw(**kwargs: Any) -> dict[str, Any]:
         nonlocal elapsed
         assert kwargs["start_time"] == "1"
-        assert kwargs["end_time"] == "10000"
+        assert kwargs["end_time"] == "10300"
         trace_ids = extract_trace_ids(kwargs)
         offset = kwargs["_from"]
         limit = kwargs["limit"]
@@ -947,6 +1061,7 @@ def test_discover_returns_false_when_enumeration_budget_exhausted_and_keeps_fall
     elapsed = 0.0
     mono_clock = mocker.patch("apm.core.discover.base.time")
     mono_clock.monotonic.side_effect = lambda: elapsed
+    mono_clock.time.side_effect = lambda: 10_000 + int(elapsed)
 
     enum_call = 0
 
@@ -985,6 +1100,7 @@ def test_last_slice_buffered_tail_batch_at_round_deadline_marks_budget_exhausted
     elapsed = 0.0
     mono_clock = mocker.patch("apm.core.discover.base.time")
     mono_clock.monotonic.side_effect = lambda: elapsed
+    mono_clock.time.side_effect = lambda: 10_000 + int(elapsed)
 
     first_batch_ids = [f"last-{i:03d}" for i in range(100)]
     scroll_calls = 0

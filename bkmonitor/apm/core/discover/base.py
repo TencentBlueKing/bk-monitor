@@ -390,6 +390,8 @@ class TopoHandler:
     PER_ROUND_TRACE_ID_MAX_SIZE = 100
     SPAN_PAGE_SIZE = 2000
     SPAN_BATCH_MAX_SPANS = 10000
+    SPAN_FETCH_MAX_LOOKBACK_DAYS = 1
+    SPAN_FETCH_END_BUFFER_SECONDS = 300
     HEAVY_TRACE_MIN_RATIO = 0.2
     FILTER_KIND = (
         SpanKind.SPAN_KIND_SERVER,
@@ -591,7 +593,7 @@ class TopoHandler:
         fetch_stats: SpanFetchStats,
         round_deadline: float | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        """通过 QueryBuilder 常规分页按保留期拉取单批 TraceID 的全部 Span，超限或预算耗尽时返回熔断原因。"""
+        """通过 QueryBuilder 常规分页按有界回看窗口拉取单批 TraceID 的全部 Span，超限或预算耗尽时返回熔断原因。"""
         query_builder: QueryConfigBuilder = (
             TraceQueryGuard.get_q([self._trace_target])
             .time_field(OtlpKey.END_TIME)
@@ -627,33 +629,45 @@ class TopoHandler:
         batch_spans: list[dict[str, Any]],
         pending_batches: deque[list[str]],
     ) -> int:
-        """处理单批熔断：识别重 Trace 后剔除并重查其余正常 ID（无剩余时直接结束），无重 Trace 时二分降批，返回跳过 ID 数。"""
-        heavy_trace_ids: set[str]
-        if len(batch_trace_ids) <= 1:
-            heavy_trace_ids = set(batch_trace_ids)
+        """处理单批熔断：单 ID 或已占满上限的重 Trace 直接跳过，其余高占比嫌疑 ID 拆单复验并优先重查正常 ID，无嫌疑重 Trace 时二分降批。"""
+        if not batch_trace_ids:
+            return 0
+
+        suspect_ids: list[str]
+        confirmed_skip: set[str]
+        if len(batch_trace_ids) == 1:
+            suspect_ids = list(batch_trace_ids)
+            confirmed_skip = set(batch_trace_ids)
         else:
             trace_counts: Counter[str] = Counter(
                 str(trace_id) for row in batch_spans if (trace_id := row.get(OtlpKey.TRACE_ID))
             )
             ratio_threshold: float = len(batch_spans) * self.HEAVY_TRACE_MIN_RATIO
-            heavy_trace_ids = {tid for tid in batch_trace_ids if trace_counts[tid] >= ratio_threshold}
+            suspect_ids = [tid for tid in batch_trace_ids if trace_counts[tid] >= ratio_threshold]
+            confirmed_skip = {tid for tid in suspect_ids if trace_counts[tid] >= self.SPAN_BATCH_MAX_SPANS}
 
-        if heavy_trace_ids:
-            remaining_trace_ids: list[str] = [tid for tid in batch_trace_ids if tid not in heavy_trace_ids]
+        if suspect_ids:
+            suspect_set: set[str] = set(suspect_ids)
+            retry_singles: list[str] = [tid for tid in suspect_ids if tid not in confirmed_skip]
+            remaining_trace_ids: list[str] = [tid for tid in batch_trace_ids if tid not in suspect_set]
             logger.warning(
                 "[trace_discovery] event=span_batch_tripped bk_biz_id=%s app_name=%s task_id=%s "
-                "reason=max_spans batch_trace_count=%s prefix_spans=%s skipped_trace_count=%s remaining_trace_count=%s",
+                "reason=max_spans batch_trace_count=%s prefix_spans=%s "
+                "skipped_trace_count=%s remaining_trace_count=%s retry_trace_count=%s",
                 self.bk_biz_id,
                 self.app_name,
                 self.task_id,
                 len(batch_trace_ids),
                 len(batch_spans),
-                len(heavy_trace_ids),
+                len(confirmed_skip),
                 len(remaining_trace_ids),
+                len(retry_singles),
             )
+            for tid in reversed(retry_singles):
+                pending_batches.appendleft([tid])
             if remaining_trace_ids:
                 pending_batches.appendleft(remaining_trace_ids)
-            return len(heavy_trace_ids)
+            return len(confirmed_skip)
 
         mid: int = len(batch_trace_ids) // 2
         logger.warning(
@@ -679,15 +693,17 @@ class TopoHandler:
         keep_columns: list[str] | None = None,
         round_deadline: float | None = None,
     ) -> list[dict[str, Any]]:
-        """整页合批常规分页回查 Span；超限时剔除重 Trace 并重查其余正常 ID（无重 Trace 时二分降批），受整轮预算约束。"""
+        """整页合批常规分页回查 Span；超限时拆离高占比嫌疑重 Trace（单查确认超限才跳过）或二分降批，受整轮预算约束。"""
         fetch_stats: SpanFetchStats = stats if stats is not None else SpanFetchStats()
         normalized_trace_ids: list[str] = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
         if not normalized_trace_ids:
             return []
 
-        resolved_end_time: int = end_time if end_time is not None else int(time.time())
-        retention_days: int = self._get_span_retention_days()
-        retention_start_time: int = resolved_end_time - retention_days * 86_400
+        now: int = int(time.time())
+        base_end_time: int = end_time if end_time is not None else now
+        lookback_days: int = min(self._get_span_retention_days(), self.SPAN_FETCH_MAX_LOOKBACK_DAYS)
+        retention_start_time: int = base_end_time - lookback_days * 86_400
+        fetch_end_time: int = max(base_end_time, now) + self.SPAN_FETCH_END_BUFFER_SECONDS
         resolved_keep_columns: list[str] = keep_columns if keep_columns is not None else self.get_span_keep_columns()
 
         recovered_spans: list[dict[str, Any]] = []
@@ -700,7 +716,7 @@ class TopoHandler:
                 batch_spans, trip_reason = self._fetch_span_batch(
                     batch_trace_ids,
                     retention_start_time=retention_start_time,
-                    end_time=resolved_end_time,
+                    end_time=fetch_end_time,
                     keep_columns=resolved_keep_columns,
                     fetch_stats=fetch_stats,
                     round_deadline=round_deadline,
