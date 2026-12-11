@@ -280,12 +280,11 @@ export function useTraceContext({
   });
 
   /**
-   * View 的开始时间（微秒），作为排序依据：优先取记录根级 start_time，
-   * 旧数据回退到 attributes 里的 view.started_at，均缺失时按 0 处理。
+   * View 的开始时间（微秒），作为排序依据：取记录根级 start_time，缺失时按 0 处理。
    */
   function getViewStartedAt(spanId: string) {
     const origin = recordMap.value.get(spanId)?.origin_data;
-    return toFiniteNumber(origin?.start_time) ?? toFiniteNumber(origin?.attributes?.['view.started_at']) ?? 0;
+    return toFiniteNumber(origin?.start_time) ?? 0;
   }
 
   /** 时间轴总耗时（毫秒）：优先取接口 duration，接口未返回时用起止时间差兜底 */
