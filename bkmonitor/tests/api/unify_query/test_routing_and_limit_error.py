@@ -67,6 +67,7 @@ def test_unify_query_api_routes_by_query_source_and_parses_limit_error(settings,
     assert transport.call_args.kwargs["url"] == "https://explore.example.test/query/ts/promql"
     assert isinstance(exc_info.value, BKAPIError)
     assert exc_info.value.code == 3301003
+    assert exc_info.value.status_code == 400
     assert "超出" in exc_info.value.message
 
     # 普通 400 错误仍抛普通 BKAPIError，不误判为 UnifyQueryLimitError

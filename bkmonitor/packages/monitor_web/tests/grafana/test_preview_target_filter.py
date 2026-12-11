@@ -221,5 +221,54 @@ def test_query_mode_enforces_target_instance_limit(preview_backend, settings):
         target_filter_type="query",
     )
 
-    with pytest.raises(UnifyQueryLimitError):
+    with pytest.raises(UnifyQueryLimitError) as exc_info:
         UnifyQueryRawResource().perform_request(params)
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"functions": [{"id": "topk", "params": [{"id": "k", "value": "5"}]}]},
+        {"expression": "sum(a)"},
+        {
+            "query_configs": [
+                {
+                    "data_source_label": "custom",
+                    "data_type_label": "event",
+                    "table": "test_event",
+                    "metrics": [{"field": "_index", "method": "COUNT", "alias": "a"}],
+                    "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+                    "interval": 60,
+                    "functions": [{"id": "top", "params": [{"id": "n", "value": "5"}]}],
+                }
+            ]
+        },
+        {
+            "query_configs": [
+                {
+                    "data_source_label": "custom",
+                    "data_type_label": "event",
+                    "table": "test_event",
+                    "metrics": [{"field": "_index", "method": "COUNT", "alias": "a"}],
+                    "group_by": ["bk_target_ip", "bk_target_cloud_id"],
+                    "interval": 60,
+                    "functions": [{"id": "topk", "params": [{"id": "k", "value": "5"}]}],
+                }
+            ]
+        },
+    ],
+)
+def test_auto_mode_keeps_pre_filter_for_ranking_and_aggregation(preview_backend, mocker, overrides):
+    # 存在排序（top/bottom/topk）或聚合表达式时，大分组不能降级到后置过滤，否则会算错排序/聚合。
+    mocker.patch("monitor_web.grafana.resources.unify_query.RankProcessor.process_params", side_effect=lambda p: p)
+    params = preview_params(
+        target=[{"bk_target_ip": f"192.0.2.{i}", "bk_target_cloud_id": 1} for i in range(1, 101)],
+        target_filter_type="auto",
+        **overrides,
+    )
+
+    UnifyQueryRawResource().perform_request(params)
+
+    assert "target" in params["query_configs"][0]["filter_dict"]
+    assert params["post_query_filter_dict"] == {}

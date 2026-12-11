@@ -819,8 +819,85 @@ class UnifyQueryRawResource(ApiAuthResource):
             query_config["metrics"][0]["field"] = "available"
             query_config["filter_dict"]["error_code"] = str(UPTIMECHECK_ERROR_CODE_MAP[field])
 
-    @staticmethod
-    def get_target_instance(params) -> bool:
+    # 跨序列排序、截断或聚合函数不能在后置过滤前执行，否则会算错排序/聚合或丢失目标曲线。
+    _POST_FILTER_UNSAFE_FUNCTIONS = frozenset(
+        {
+            "top",
+            "bottom",
+            "topk",
+            "bottomk",
+            "sort",
+            "sort_desc",
+            "histogram_quantile",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+            "stddev",
+            "stdvar",
+            "quantile",
+            "topk_avg",
+            "topk_max",
+            "topk_min",
+            "topk_last",
+        }
+    )
+
+    @classmethod
+    def _can_post_query_filter_target(cls, params: dict, target_instances: list[dict]) -> bool:
+        """
+        判断 auto 模式下将监控目标降级为后置过滤（post_query_filter_dict）是否保持查询语义等价：
+        - 启用 series_num（TopK 预查）时不可后置过滤；
+        - 存在表达式级函数、跨序列排序/截断/聚合函数（如 top/bottom/topk/bottomk/histogram_quantile）时不可后置过滤；
+        - 表达式包含跨序列聚合或非简单单查询别名（如 sum(a)、a + b）时不可后置过滤；
+        - 原始 PromQL 数据源或任一子查询缺少目标维度字段时不可后置过滤。
+        """
+        if params.get("series_num") is not None:
+            return False
+
+        if params.get("functions"):
+            return False
+
+        query_configs = params.get("query_configs") or []
+        if not query_configs:
+            return False
+
+        target_keys: set[str] = set()
+        for group in target_instances:
+            if isinstance(group, dict):
+                target_keys.update(group.keys())
+        if not target_keys:
+            return False
+
+        aliases: set[str] = set()
+        for qc in query_configs:
+            if qc.get("data_source_label") == DataSourceLabel.PROMETHEUS:
+                return False
+            if not target_keys.issubset(set(qc.get("group_by") or [])):
+                return False
+            for fn in qc.get("functions") or []:
+                fn_id = fn.get("id") if isinstance(fn, dict) else ""
+                if fn_id in cls._POST_FILTER_UNSAFE_FUNCTIONS:
+                    return False
+            alias = (qc.get("alias") or "").strip()
+            if alias:
+                aliases.add(alias)
+            for metric in qc.get("metrics") or []:
+                m_alias = (metric.get("alias") or "").strip()
+                if m_alias:
+                    aliases.add(m_alias)
+
+        expression = (params.get("expression") or "").strip()
+        if expression:
+            # 仅允许直接引用单个已声明别名（如 "a"），拦截 sum(a)、topk(10, a)、a + b 等跨序列/聚合表达式。
+            if len(query_configs) > 1 or (aliases and expression not in aliases) or not re.fullmatch(r"[A-Za-z_]\w*", expression):
+                return False
+
+        return True
+
+    @classmethod
+    def get_target_instance(cls, params) -> bool:
         """
         查询目标实例
         当返回为False时，代表存在目标但值为空
@@ -839,11 +916,7 @@ class UnifyQueryRawResource(ApiAuthResource):
             return target_instances is not None
 
         total_instances = count_target_instances(target_instances)
-        target_keys = set(target_instances[0].keys()) if isinstance(target_instances[0], dict) else set()
-        # 仅在未启用 series_num（TopK 预查）且所有子查询均保留目标维度时，auto 降级到后置过滤才语义等价。
-        can_post_filter = params.get("series_num") is None and all(
-            target_keys.issubset(set(qc.get("group_by") or [])) for qc in params["query_configs"]
-        )
+        can_post_filter = cls._can_post_query_filter_target(params, target_instances)
 
         # query 模式，或 auto 且（展开实例总数小于 100 或不具备后置过滤语义等价条件）时，在查询前过滤。
         if params["target_filter_type"] == "query" or (

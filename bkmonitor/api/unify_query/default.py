@@ -44,14 +44,6 @@ from core.errors.api import BKAPIError
 
 logger = logging.getLogger("bkmonitor")
 
-MAX_QUERY_LOG_CHARS = 16384
-
-
-def _truncate_query_log(payload: str, max_chars: int = MAX_QUERY_LOG_CHARS) -> str:
-    if len(payload) <= max_chars:
-        return payload
-    return f"{payload[:max_chars]}...(truncated, total={len(payload)} chars)"
-
 
 def get_unify_query_url(space_uid: str, query_source: str = ""):
     """
@@ -380,7 +372,10 @@ class QueryClusterMetricsDataResource(UnifyQueryAPIResource):
         instant = serializers.BooleanField(required=False)
 
         def validate(self, attrs):
-            logger.info(f"ClusterMetrics Query: {json.dumps(attrs)}")
+            payload = json.dumps(attrs)
+            if len(payload) > 16384:
+                payload = f"{payload[:16384]}...(truncated, total={len(payload)} chars)"
+            logger.info(f"ClusterMetrics Query: {payload}")
             return attrs
 
 
@@ -432,7 +427,11 @@ class QueryDataByPromqlResource(UnifyQueryAPIResource):
         output_list = serializers.ListField(child=serializers.DictField(), required=False)
 
         def validate(self, attrs):
-            logger.info(f"PROMQL_QUERY: {_truncate_query_log(json.dumps(attrs))}")
+            # 保持自包含，避免隔离 AST 加载 RequestSerializer 时依赖模块级辅助函数。
+            payload = json.dumps(attrs)
+            if len(payload) > 16384:
+                payload = f"{payload[:16384]}...(truncated, total={len(payload)} chars)"
+            logger.info(f"PROMQL_QUERY: {payload}")
             return attrs
 
 

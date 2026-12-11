@@ -12,6 +12,8 @@ specific language governing permissions and limitations under the License.
 API请求错误
 """
 
+import logging
+
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 
@@ -63,9 +65,11 @@ class DevopsNotDeployedError(BKAPIError):
 
 class UnifyQueryLimitError(BKAPIError):
     """
-    统一查询超出保护上限错误（兼容 BKAPIError 捕获，并提供面向用户的收敛引导）
+    统一查询超出保护上限错误（兼容 BKAPIError 捕获，HTTP 400 语义并提供面向用户的收敛引导）
     """
 
+    status_code = 400
+    level = logging.WARNING
     code = 3301003
     name = _lazy("查询超出限制")
     QUERY_LIMIT_EXCEEDED_CODE = "QUERY_LIMIT_EXCEEDED"
