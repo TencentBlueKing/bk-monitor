@@ -182,6 +182,9 @@ class NodeManV3Client:
     def list_processes(self, payload: dict[str, Any]) -> dict:
         return self._call(BKNodeV3Api.list_processes, "process/list", payload, write=False) or {}
 
+    def list_v2_processes(self, payload: dict[str, Any]) -> dict:
+        return self._call(BKNodeV3Api.list_v2_processes, "process/list_v2", payload, write=False) or {}
+
     def list_workflows(self, payload: dict[str, Any]) -> dict:
         return self._call(BKNodeV3Api.list_workflows, "plugin/workflow/list", payload, write=False) or {}
 

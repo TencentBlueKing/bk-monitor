@@ -84,6 +84,14 @@ class _BKNodeV3Api:
             before_request=get_bk_node_v3_request_before,
             use_superuser=True,
         )
+        self.list_v2_processes = DataAPI(
+            method="POST",
+            url=self._build_url("api/v3/process/list_v2"),
+            module=self.MODULE,
+            description="查询 V2 兼容插件进程列表",
+            before_request=get_bk_node_v3_request_before,
+            use_superuser=True,
+        )
         self.get_process_distribution_by_plugin_name = DataAPI(
             method="POST",
             url=self._build_url("api/v3/process/get_distribution_by_plugin_name"),
