@@ -568,7 +568,7 @@ export default ({ target, handleChartDataZoom, dynamicHeight }: TrandChartOption
 
     const style = getComputedStyle(element);
     const color = (token: string) => style.getPropertyValue(token).trim();
-    const axisLabel = { color: color('--td-text-color-secondary') };
+    const axisLabel = { color: color('--bk-text-caption') };
     const axisLine = { lineStyle: { color: color('--td-component-stroke') } };
     return {
       xAxis: [{ axisLabel, axisLine }],

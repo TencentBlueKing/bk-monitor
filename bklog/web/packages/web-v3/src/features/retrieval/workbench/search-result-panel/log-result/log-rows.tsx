@@ -159,8 +159,17 @@ export default defineComponent({
       row: null as ResultRow | null,
       rowIndex: -1,
       top: 0,
-      right: 12,
+      left: 0,
+      /** 空间不够时翻到光标下方，避免贴出视口 */
+      placement: 'above' as 'above' | 'below',
     });
+    const refHoverOperator = ref<HTMLElement | null>(null);
+    /** 左右钳制距视口边缘，与 `--bklog-space-8` 对齐 */
+    const hoverOperatorViewportInset = 8;
+    const hoverOperatorFallbackWidth = 160;
+    const hoverOperatorFallbackHeight = 32;
+    let hoverOperatorAnchor = { x: 0, rowTop: 0, rowBottom: 0 };
+    let hoverOperatorRowEl: HTMLElement | null = null;
 
     /**
      * 划词弹层的定位基准是选区矩形，这里实时读取而不是复用一次性快照，
@@ -2039,49 +2048,74 @@ type?: undefined; class?: undefined;
       clearHoverOperatorHideTimer();
     };
 
-    const deactivateHoverOperator = () => {
+    const isHoverOperatorRelated = (target: EventTarget | null) => {
+      const node = target as Node | null;
+      if (!node) {
+        return false;
+      }
+      if (refHoverOperator.value?.contains(node)) {
+        return true;
+      }
+      return Boolean(hoverOperatorRowEl?.contains(node));
+    };
+
+    const deactivateHoverOperator = (event?: { relatedTarget?: EventTarget | null }) => {
+      if (event && isHoverOperatorRelated(event.relatedTarget)) {
+        hoverOperatorState.interacting = false;
+        clearHoverOperatorHideTimer();
+        return;
+      }
       hoverOperatorState.interacting = false;
       scheduleHideHoverOperator();
     };
 
     /**
-     * 按行相对视口位置更新浮动操作栏坐标。
-     * 使用 fixed 浮层，避免被 .bklog-result-container overflow 裁切。
+     * 首次 hover 当前行时定位：水平对齐当时光标，下边缘贴齐该行顶边（fixed，避免被结果区 overflow 裁切）。
+     * 之后不再跟随鼠标，也不再改 top/left，避免移上去时抖动。贴顶空间不够时翻到行下方并贴齐行底。
      */
-    const updateHoverOperatorPosition = (rowEl: HTMLElement) => {
-      const rootEl = refRootElement.value;
-      if (!rootEl || !rowEl) {
-        return;
-      }
+    const updateHoverOperatorPosition = (anchor: { x: number; rowTop: number; rowBottom: number }) => {
+      const width = refHoverOperator.value?.offsetWidth || hoverOperatorFallbackWidth;
+      const height = refHoverOperator.value?.offsetHeight || hoverOperatorFallbackHeight;
+      const half = width / 2;
+      const minLeft = half + hoverOperatorViewportInset;
+      const maxLeft = Math.max(minLeft, window.innerWidth - half - hoverOperatorViewportInset);
+      const placeAbove = anchor.rowTop - height >= hoverOperatorViewportInset;
 
-      const rootRect = rootEl.getBoundingClientRect();
-      const rowRect = rowEl.getBoundingClientRect();
-      const rowPaddingTop = 4;
-      const rowPaddingRight = 12;
-
-      /**
-       * Keep the product motion translate(0, -32px) unchanged.
-       * Render the operator as a fixed overlay so it can move above the first row without being clipped by
-       * .bklog-result-container overflow hidden. Do not clamp the anchor downward: that would make the
-       * floating actions cover the row text and steal text click/selection interactions.
-       */
-      hoverOperatorState.top = rowRect.top + rowPaddingTop;
-      hoverOperatorState.right = Math.max(
-        rowPaddingRight,
-        window.innerWidth - Math.min(rootRect.right, window.innerWidth) + rowPaddingRight,
-      );
+      hoverOperatorAnchor = anchor;
+      hoverOperatorState.left = Math.min(maxLeft, Math.max(minLeft, anchor.x));
+      hoverOperatorState.top = placeAbove ? anchor.rowTop : anchor.rowBottom;
+      hoverOperatorState.placement = placeAbove ? 'above' : 'below';
     };
 
     const handleRowMouseenter = (event: MouseEvent, row: Record<string,any>|null, rowIndex: number) => {
+      const rowEl = event.currentTarget as HTMLElement | null;
+      if (!rowEl) {
+        return;
+      }
+      const keepAnchor = hoverOperatorState.visible && hoverOperatorState.rowIndex === rowIndex && hoverOperatorRowEl === rowEl;
       clearHoverOperatorHideTimer();
-      hoverOperatorState.interacting = false;
       hoverOperatorState.row = row;
       hoverOperatorState.rowIndex = rowIndex;
       hoverOperatorState.visible = !window?.__IS_MONITOR_TRACE__;
-      updateHoverOperatorPosition(event.currentTarget as HTMLElement);
+      hoverOperatorRowEl = rowEl;
+      if (keepAnchor) {
+        return;
+      }
+      hoverOperatorState.interacting = false;
+      const rowRect = rowEl.getBoundingClientRect();
+      updateHoverOperatorPosition({
+        x: event.clientX,
+        rowTop: rowRect.top,
+        rowBottom: rowRect.bottom,
+      });
+      nextTick(() => updateHoverOperatorPosition(hoverOperatorAnchor));
     };
 
-    const handleRowMouseleave = () => {
+    const handleRowMouseleave = (event?: MouseEvent) => {
+      if (event && isHoverOperatorRelated(event.relatedTarget)) {
+        activateHoverOperator();
+        return;
+      }
       scheduleHideHoverOperator();
     };
 
@@ -2092,13 +2126,15 @@ type?: undefined; class?: undefined;
 
       return (
         <div
+          ref={refHoverOperator}
           class={{
             'bklog-row-hover-operator': true,
             'is-show': hoverOperatorState.visible,
+            'is-below': hoverOperatorState.placement === 'below',
           }}
           style={{
             top: `${hoverOperatorState.top}px`,
-            right: `${hoverOperatorState.right}px`,
+            left: `${hoverOperatorState.left}px`,
           }}
           onFocusin={activateHoverOperator}
           onFocusout={deactivateHoverOperator}

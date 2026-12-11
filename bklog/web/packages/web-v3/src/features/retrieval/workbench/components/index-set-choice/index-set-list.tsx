@@ -191,6 +191,14 @@ export default defineComponent({
           return aHasNoData ? 1 : -1;
         }
 
+        if (isSingle) {
+          const aIsFavorite = Boolean(a.is_favorite);
+          const bIsFavorite = Boolean(b.is_favorite);
+          if (aIsFavorite !== bIsFavorite) {
+            return aIsFavorite ? -1 : 1;
+          }
+        }
+
         return 0;
       };
 

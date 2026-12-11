@@ -935,11 +935,11 @@ import { ServicesInstance } from '@/platform/services';
         display: none;
       }
 
-      :deep(.bk-table-row) {
+      :deep(.t-table__body > tr) {
         cursor: pointer;
       }
 
-      tr:last-child td {
+      :deep(.t-table__body > tr:last-child > td) {
         border-bottom: none;
       }
 
@@ -1134,15 +1134,7 @@ import { ServicesInstance } from '@/platform/services';
     }
   }
 
-  :deep(.bk-sideslider-wrapper) {
-    padding-bottom: 0;
-
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
+  .step-issued-wrapper {
     .header-refresh {
       margin-right: 8px;
     }
@@ -1184,7 +1176,7 @@ import { ServicesInstance } from '@/platform/services';
     }
   }
 
-  :deep(.bk-table-body .selected-row) {
+  .cluster-table :deep(.t-table__body > .selected-row) {
     /* stylelint-disable-next-line declaration-no-important */
     border: 1px var(--bklog-brand-primary) solid !important;
   }

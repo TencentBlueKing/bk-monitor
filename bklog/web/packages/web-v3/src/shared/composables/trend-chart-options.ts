@@ -191,7 +191,7 @@ export default {
       },
       axisLabel: {
         fontSize: 12,
-        color: '#979BA5',
+        color: '#7b8ba8',
         showMinLabel: false,
         showMaxLabel: false,
         align: 'center',
@@ -224,7 +224,7 @@ export default {
         show: false,
       },
       axisLabel: {
-        color: '#979BA5',
+        color: '#7b8ba8',
       },
       splitLine: {
         show: true,

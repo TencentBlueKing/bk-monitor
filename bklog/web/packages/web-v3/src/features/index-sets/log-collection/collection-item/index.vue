@@ -326,7 +326,7 @@
               <TPopup
                 attach="body"
                 placement="bottom-left"
-                :overlay-inner-style="{ padding: 0 }"
+                :overlay-inner-style="{ padding: 0, backgroundColor: 'var(--bklog-surface)' }"
                 :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [15, 0] } }] }"
               >
                 <i
@@ -1365,7 +1365,6 @@ import { ServicesInstance } from '@/platform/services';
       cursor: pointer;
 
       &:hover {
-        color: var(--bklog-brand-primary);
         background-color: #eaf3ff;
       }
     }
@@ -1384,6 +1383,10 @@ import { ServicesInstance } from '@/platform/services';
       &:hover {
         cursor: not-allowed;
       }
+    }
+
+    li:hover > a:not(.text-disabled) {
+      color: var(--bklog-brand-primary);
     }
   }
 

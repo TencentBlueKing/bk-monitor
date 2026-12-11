@@ -182,28 +182,28 @@ export default defineComponent({
     const containerWidth = ref(0);
     const isFooterInline = ref(false);
     let resizeObserver: ResizeObserver | null = null;
+    let observedWizardBox: HTMLElement | null = null;
     let isUnmounted = false;
     const WIZARD_FOOTER_GAP = 32;
     const WIZARD_FOOTER_HEIGHT = 48;
-    const observeWizardBox = () => {
-      const box = mainRef.value?.querySelector('.classify-main-box');
-      if (box && resizeObserver) {
-        resizeObserver.observe(box);
-      }
-    };
     const syncWizardFooter = () => {
       const root = mainRef.value;
       if (!root) {
         return;
       }
       const footer = root.querySelector('.classify-btns-fixed');
-      const box = root.querySelector('.classify-main-box');
+      const box = root.querySelector<HTMLElement>('.classify-main-box');
+      if (resizeObserver && box !== observedWizardBox) {
+        if (observedWizardBox) resizeObserver.unobserve(observedWizardBox);
+        if (box) resizeObserver.observe(box);
+        observedWizardBox = box;
+      }
       if (!footer || !box) {
         isFooterInline.value = false;
         return;
       }
       isFooterInline.value =
-        (box as HTMLElement).scrollHeight + WIZARD_FOOTER_GAP + WIZARD_FOOTER_HEIGHT <= root.clientHeight;
+        box.scrollHeight + WIZARD_FOOTER_GAP + WIZARD_FOOTER_HEIGHT <= root.clientHeight;
     };
     const pollingTimer = ref<number | null>(null);
     /** 当前步骤组件的 ref */
@@ -226,18 +226,15 @@ export default defineComponent({
       }
       if (mainRef.value) {
         resizeObserver = new ResizeObserver(entries => {
-          const entry = entries[0];
-          if (entry && entry.target === mainRef.value) {
+          const entry = entries.find(item => item.target === mainRef.value);
+          if (entry) {
             containerWidth.value = entry.contentRect.width;
           }
           syncWizardFooter();
         });
         resizeObserver.observe(mainRef.value);
       }
-      nextTick(() => {
-        observeWizardBox();
-        syncWizardFooter();
-      });
+      nextTick(syncWizardFooter);
       if (!isEdit.value && !isClone.value && !isMaskingRoute.value && step.value === 1) {
         const idlePreload = () => {
           if (!isUnmounted) {
@@ -254,10 +251,7 @@ export default defineComponent({
       }
     });
     watch(step, () => {
-      nextTick(() => {
-        observeWizardBox();
-        syncWizardFooter();
-      });
+      nextTick(syncWizardFooter);
     });
     /**
      * 清除轮询定时器
@@ -504,6 +498,7 @@ export default defineComponent({
           <Component
             {...stepStatusProps}
             ref={currentStepRef}
+            onVnodeMounted={syncWizardFooter}
             configData={dataConfig.value}
             scenarioId={typeKey.value}
             onCancel={handleCancel}

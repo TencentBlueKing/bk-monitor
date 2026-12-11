@@ -484,10 +484,11 @@
         display: block;
         align-self: flex-start;
         max-width: 100%;
+        margin-left: 0;
         padding: 0;
         border: 0;
         background: none;
-        font-family: inherit;
+        font-family: 'PingFang SC', 'Microsoft Yahei', sans-serif;
         font-size: var(--bklog-font-body);
         font-weight: 500;
         line-height: var(--bklog-line-height-body);
@@ -515,9 +516,9 @@
           margin-inline-end: var(--bklog-space-4);
           padding: var(--bklog-space-2) var(--bklog-space-4);
           border-radius: var(--bklog-radius-control);
-          background: var(--td-bg-color-component);
-          color: var(--td-text-color-secondary);
+          background: var(--bklog-surface-component);
           font-size: calc(var(--bklog-font-body) - var(--bklog-space-2));
+          color: #5b5d62;
         }
       }
 
