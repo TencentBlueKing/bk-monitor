@@ -40,7 +40,7 @@ LOG_V4_DATALINK_OPTION_VALUE = {
 def log_v4_datalink_records(mocker):
     """搭建日志 V4 链路所需的最小 records：RT、DS、option 配置以及 ES/Doris 存储/集群。
 
-    关键约束：``register_to_bkbase`` 走 BKDATA created_from 直接跳过，不需要外部 mock；
+    关键约束：已有 V4 DataId 登记，不重复注册；
     剩余 BKBase 远程写入由 ``DataLink.apply_data_link`` 的 patch 兜住。
     """
     bk_tenant_id = "system"
@@ -70,8 +70,16 @@ def log_v4_datalink_records(mocker):
         mq_config_id=1,
         etl_config="bk_log_text",
         is_custom_source=False,
-        # 让 register_to_bkbase 直接跳过：created_from == BKDATA 时不会发起远程注册。
+        # 配套创建 DataId 登记；归属字段本身不能证明 V4 已登记。
         created_from=DataIdCreatedFromSystem.BKDATA.value,
+    )
+    models.KafkaTopicInfo.objects.get_or_create(bk_data_id=ds.pk, defaults={"topic": "synthetic_topic", "partition": 1})
+    models.DataIdConfig.objects.create(
+        bk_tenant_id=bk_tenant_id,
+        namespace="bklog",
+        name=f"synthetic_did_{ds.pk}",
+        bk_biz_id=bk_biz_id,
+        bk_data_id=ds.pk,
     )
     models.DataSourceResultTable.objects.create(
         bk_tenant_id=bk_tenant_id,
@@ -246,7 +254,11 @@ def test_apply_log_keeps_previous_binding(log_v4_datalink_records, mocker, remov
 
 
 @pytest.mark.parametrize("defer_cleanup", [False, True])
-def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink_records, defer_cleanup):
+@pytest.mark.parametrize("finalize", [False, True])
+@pytest.mark.parametrize("attach_cluster", [None, {"namespace": "bklog", "name": "synthetic-cluster"}])
+def test_apply_log_datalink_passes_consumer_group_for_gse_source(
+    log_v4_datalink_records, defer_cleanup, finalize, attach_cluster
+):
     ctx = log_v4_datalink_records
     ds = ctx["ds"]
     ds.created_from = DataIdCreatedFromSystem.BKGSE.value
@@ -258,6 +270,7 @@ def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink
 
     group = f"{settings.TRANSFER_CONSUMER_GROUP_ID}0bkmonitor_510010"
     if defer_cleanup:
+        group = "synthetic-takeover-group"
         models.ResultTableOption.create_option(
             ctx["table_id"],
             models.ResultTableOption.OPTION_TRANSFER_TAKEOVER_GROUP,
@@ -267,15 +280,17 @@ def test_apply_log_datalink_passes_consumer_group_for_gse_source(log_v4_datalink
         )
 
     with (
-        patch.object(models.DataSource, "register_to_bkbase", return_value=None),
+        patch.object(models.DataSource, "register_to_bkbase", return_value=None) as register,
         patch.object(models.DataSource, "delete_consul_config") as delete,
         patch.object(DataLink, "apply_data_link", return_value=None) as mocked_apply,
         patch.object(DataLink, "sync_metadata"),
     ):
-        apply_log_datalink(bk_tenant_id=ctx["bk_tenant_id"], table_id=ctx["table_id"])
+        apply_log_datalink(ctx["bk_tenant_id"], ctx["table_id"], attach_cluster, finalize=finalize)
 
     assert mocked_apply.call_args.kwargs["consumer_group"] == group
-    if defer_cleanup:
+    assert mocked_apply.call_args.kwargs.get("attach_clustering_cluster") == attach_cluster
+    assert register.call_args.kwargs["update_created_from"] is finalize
+    if defer_cleanup or not finalize:
         delete.assert_not_called()
     else:
         delete.assert_called_once()
@@ -306,6 +321,14 @@ def event_group_v4_records():
         etl_config="bk_standard_v2_event",
         is_custom_source=False,
         created_from=DataIdCreatedFromSystem.BKDATA.value,
+    )
+    models.KafkaTopicInfo.objects.get_or_create(bk_data_id=ds.pk, defaults={"topic": "synthetic_topic", "partition": 1})
+    models.DataIdConfig.objects.create(
+        bk_tenant_id=bk_tenant_id,
+        namespace="bklog",
+        name=f"synthetic_did_{ds.pk}",
+        bk_biz_id=bk_biz_id,
+        bk_data_id=ds.pk,
     )
     models.DataSourceResultTable.objects.create(
         bk_tenant_id=bk_tenant_id,

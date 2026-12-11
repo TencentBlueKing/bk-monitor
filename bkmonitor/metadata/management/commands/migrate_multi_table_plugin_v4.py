@@ -238,7 +238,7 @@ class Command(DefaultPluginCommand):
             errors.extend(metric_errors)
         return errors
 
-    def collect_metric_info(self):
+    def collect_metric_info(self, *, table_ids=None):
         """白名单以插件配置为准，自动发现沿用旧 RT 的指标/维度定义。"""
         if self.migrate_whitelist_fields:
             # 白名单中的 active 不决定迁移范围；旧 RT 可能尚未包含这些指标。
@@ -252,7 +252,9 @@ class Command(DefaultPluginCommand):
         else:
             fields = list(
                 models.ResultTableField.objects.filter(
-                    bk_tenant_id=self.tenant, table_id__in=self.related_tables, is_disabled=False
+                    bk_tenant_id=self.tenant,
+                    table_id__in=self.related_tables if table_ids is None else table_ids,
+                    is_disabled=False,
                 ).values("table_id", "field_name", "tag", "field_type", "description", "unit", "alias_name")
             )
         dimensions = defaultdict(list)
