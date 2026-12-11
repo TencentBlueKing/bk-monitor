@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from apps.log_databus.management.commands import migrate_log_collectors_to_v4 as migration
 
@@ -34,7 +34,6 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
         self.start_patch(migration, "get_request_for_collector")
         self.start_patch(migration, "temporary_request").return_value = nullcontext()
         self.start_patch(migration.transaction, "atomic").return_value = nullcontext()
-        self.start_patch(migration.transaction, "set_rollback")
         self.start_patch(migration.TransferApi, "get_result_table").return_value = self.table
         clustering = self.start_patch(migration.ClusteringConfig, "objects").filter.return_value
         clustering.exclude.return_value = clustering
@@ -96,6 +95,65 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
         self.health.return_value = []
         with self.assertRaisesRegex(migration.MigrationBlocked, "无法确认当前 ES 物理索引"):
             migration.migrate_one(1, "system", 101, True, {})
+        handler.assert_not_called()
+        self.configs.filter.assert_not_called()
+        self.modify.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False, BK_APP_TENANT_ID="system")
+    def test_all_scope_includes_stopped_transfer_collectors(self):
+        queryset = self.configs.all.return_value
+        migration.get_scope("system", None, None)
+        queryset.filter.assert_called_once_with(etl_processor=migration.ETLProcessorChoices.TRANSFER.value)
+
+    def test_stopped_collector_prepares_v4_without_running_save_hooks(self):
+        self.collector.is_active = False
+        self.table["is_enable"] = False
+        options = {"enable_log_v4_data_link": True, "log_v4_data_link": {"clean_rules": [{"rule": 1}]}}
+        payload = {
+            **self.table,
+            "is_enable": True,
+            "default_storage_config": {"cluster_id": 301},
+            "option": options,
+        }
+        after_submit = Mock()
+
+        def build_payload():
+            migration.collector_tasks.modify_result_table_sync(payload)
+            after_submit()
+
+        handler = self.start_patch(migration.transfer, "TransferEtlHandler")
+        handler.return_value = SimpleNamespace(data=Mock(), patch_update=build_payload)
+
+        status, _ = migration.migrate_one(1, "system", 101, False, {})
+        self.assertEqual(status, "WOULD_PREPARE_V4")
+        self.configs.filter.assert_not_called()
+        self.modify.assert_not_called()
+
+        def save_stopped_result_table(params):
+            self.assertIs(params["is_enable"], False)
+            self.configs.filter.assert_not_called()
+            self.table["option"] = params["option"]
+
+        self.modify.side_effect = save_stopped_result_table
+        status, _ = migration.migrate_one(1, "system", 101, True, {})
+        self.assertEqual(status, "PREPARED_V4")
+        self.modify.assert_called_once_with({**payload, "is_enable": False})
+        self.configs.filter.return_value.update.assert_called_once_with(enable_v4=True)
+        self.health.assert_not_called()
+        after_submit.assert_not_called()
+
+        self.collector.enable_v4 = True
+        status, _ = migration.migrate_one(1, "system", 101, True, {})
+        self.assertEqual(status, "ALREADY_PREPARED_V4")
+        self.modify.assert_called_once()
+
+    def test_blocks_when_collector_and_result_table_stop_state_differ(self):
+        self.collector.is_active = False
+        handler = self.start_patch(migration.transfer, "TransferEtlHandler")
+
+        with self.assertRaisesRegex(migration.MigrationBlocked, "启停状态不一致"):
+            migration.migrate_one(1, "system", 101, True, {})
+
         handler.assert_not_called()
         self.configs.filter.assert_not_called()
         self.modify.assert_not_called()
