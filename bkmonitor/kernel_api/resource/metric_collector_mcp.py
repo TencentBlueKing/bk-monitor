@@ -448,18 +448,17 @@ class GetMetricCollectorResource(MetricCollectorMCPMixin, MCPResource):
         if config.collect_type == CollectConfigMeta.CollectType.K8S and is_qcloud_plugin(
             config.plugin_id, config.bk_biz_id
         ):
-            # 同时覆盖新版 ConfigMap 与 legacy 快照，裁剪超长 base64 logo 与 Helm template
-            info = result.get("plugin_info")
-            if isinstance(info, dict):
-                info.pop("logo", None)
-                info.pop("signature", None)
-                collector_json = info.get("collector_json")
-                if isinstance(collector_json, dict) and "template" in collector_json:
-                    # 重建 dict 避免原地 pop 污染模型字段引用
-                    info["collector_json"] = {k: v for k, v in collector_json.items() if k != "template"}
-
             plugin_params = (result.get("params") or {}).get("plugin") or {}
             if isinstance(plugin_params, dict) and plugin_params.get("config_mode") == "configmap":
+                # 仅裁剪 ConfigMap 投影；legacy 详情保持原样，不在本期范围内。
+                info = result.get("plugin_info")
+                if isinstance(info, dict):
+                    info.pop("logo", None)
+                    info.pop("signature", None)
+                    collector_json = info.get("collector_json")
+                    if isinstance(collector_json, dict) and "template" in collector_json:
+                        # 重建 dict 避免原地 pop 污染模型字段引用
+                        info["collector_json"] = {k: v for k, v in collector_json.items() if k != "template"}
                 for row in plugin_params.get("configmaps") or []:
                     if isinstance(row, dict):
                         row.pop("preview", None)

@@ -550,7 +550,7 @@ def test_create_qcloud_core_validation_and_ordinary_plugin(authenticated, mocker
         metric_collector_mcp.CreateMetricCollectorResource().request(**_payload(plugin_id="qcloud_exporter_999"))
 
 
-def test_get_collector_trims_qcloud_new_and_legacy_and_keeps_ordinary_plugins(authenticated, mocker, settings):
+def test_get_collector_trims_qcloud_configmap_and_keeps_ordinary_plugins(authenticated, mocker, settings):
     request, _ = authenticated
     request.mcp_permission_source = "legacy"
     settings.TENCENT_CLOUD_METRIC_PLUGIN_ID = "qcloud_exporter"
@@ -594,7 +594,7 @@ def test_get_collector_trims_qcloud_new_and_legacy_and_keeps_ordinary_plugins(au
     assert cm_detail["params"]["plugin"]["configmaps"][0]["content"] == "raw-content"
     assert cm_detail["params"]["collector"] == {"period": 60, "timeout": 50}
 
-    # 2) legacy 快照（无 config_mode）同样裁剪 logo/signature/template 且不污染源 dict
+    # 2) legacy 快照（无 config_mode）保持原样，不在本期裁剪
     source_collector_json = {"template": "very-large-helm-template", "keep": 1}
     mocker.patch.object(
         metric_collector_mcp.CollectConfigDetailResource,
@@ -606,7 +606,8 @@ def test_get_collector_trims_qcloud_new_and_legacy_and_keeps_ordinary_plugins(au
         },
     )
     legacy_detail = metric_collector_mcp.GetMetricCollectorResource().request(bk_biz_id="2", id=11)
-    assert legacy_detail["plugin_info"]["collector_json"] == {"keep": 1}
+    assert legacy_detail["plugin_info"]["collector_json"] == source_collector_json
+    assert legacy_detail["plugin_info"]["logo"] == "big-logo"
     assert source_collector_json["template"] == "very-large-helm-template"
 
     # 3) 普通插件含同名 configmaps 自定义参数原样保留
