@@ -23,6 +23,8 @@ from schema import SchemaError
 
 from bk_dataview import api as bk_dataview_api
 from bk_dataview.api import get_or_create_org, get_org_by_name
+from bk_dataview.models import BuiltinRole, Org, OrgUser, Preferences, Role, UserRole
+from bk_dataview.models import Permission as GrafanaPermissionModel
 from bkmonitor.action.serializers import (
     ActionConfigDetailSlz,
     BatchSaveAssignRulesSlz,
@@ -53,6 +55,7 @@ from bkmonitor.models import (
     StrategyModel,
     UserGroup,
 )
+from bkmonitor.strategy.convert import validate_strategy_convert
 from bkmonitor.strategy.new_strategy import Strategy
 from bkmonitor.utils.dict import nested_update
 from constants.action import ActionPluginType
@@ -310,7 +313,6 @@ def convert_rules(
     records = []
     for path, config, snippet, hash_str, old_strategy in pending:
         schema_error = parse_error = validate_error = obj = None
-        converted = False
         try:
             config = parser.check(config)
         except SchemaError as e:
@@ -340,8 +342,7 @@ def convert_rules(
                 try:
                     serializer.is_valid(raise_exception=True)
                     obj = Strategy(**config)
-                    obj.convert()
-                    converted = True
+                    validate_strategy_convert(obj)
                 except Exception as e:  # pylint: disable=broad-except
                     logger.exception(e)
                     obj = None
@@ -351,7 +352,6 @@ def convert_rules(
             {
                 "path": f"{path}",
                 "obj": obj,
-                "converted": converted,
                 "hash": hash_str,
                 "snippet": snippet,
                 "schema_error": schema_error,
@@ -547,23 +547,81 @@ def prepare_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> t
     }, {}
 
 
-def _apply_grafana_dashboards(plan: dict) -> dict[str, str]:
-    """执行已通过预检的 Grafana 目录创建与仪表盘导入，返回按完整路径聚合的错误。"""
+def _compensate_grafana_changes(journal: dict | None) -> None:
+    """补偿回滚已执行的 Grafana 仪表盘、目录及新建 bk_dataview 组织/角色/成员，避免部分失败留存脏数据。"""
+    if not journal:
+        return
+    org_id = journal.get("org_id")
+    if org_id is not None:
+        # 1. 按逆序恢复被覆盖的既有仪表盘或删除本批新建的仪表盘
+        for action in reversed(journal.get("dashboard_actions", [])):
+            kind = action[0]
+            try:
+                if kind == "restore_dashboard":
+                    _, _, prev_dashboard, prev_folder_id = action
+                    api.grafana.create_or_update_dashboard_by_uid(
+                        org_id=org_id,
+                        dashboard=prev_dashboard,
+                        overwrite=True,
+                        folderId=prev_folder_id,
+                    )
+                elif kind == "delete_dashboard":
+                    _, uid = action
+                    api.grafana.delete_dashboard_by_uid(org_id=org_id, uid=uid)
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("compensate grafana dashboard failed, org_id: %s, action: %s", org_id, kind)
+
+        # 2. 按逆序删除本批新建的目录
+        for folder_uid in reversed(journal.get("created_folder_uids", [])):
+            try:
+                api.grafana.delete_folder(org_id=org_id, uid=folder_uid)
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("compensate grafana folder failed, org_id: %s, folder_uid: %s", org_id, folder_uid)
+
+    # 3. 若本批首次新建了 Grafana 组织，在 bk_dataview 事务内清理全部关联角色、成员、偏好与组织记录并清缓存
+    created_org_id = journal.get("created_org_id")
+    if created_org_id is not None:
+        try:
+            with transaction.atomic(using=router.db_for_write(Org)):
+                role_ids = list(Role.objects.filter(org_id=created_org_id).values_list("id", flat=True))
+                if role_ids:
+                    GrafanaPermissionModel.objects.filter(role_id__in=role_ids).delete()
+                UserRole.objects.filter(org_id=created_org_id).delete()
+                OrgUser.objects.filter(org_id=created_org_id).delete()
+                BuiltinRole.objects.filter(org_id=created_org_id).delete()
+                Role.objects.filter(org_id=created_org_id).delete()
+                Preferences.objects.filter(org_id=created_org_id).delete()
+                Org.objects.filter(id=created_org_id).delete()
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("compensate bk_dataview org failed, org_id: %s", created_org_id)
+        bk_dataview_api._ORG_CACHE.pop(str(journal.get("bk_biz_id", "")), None)
+        bk_dataview_api._ORG_CACHE.pop(created_org_id, None)
+
+
+def _apply_grafana_dashboards(plan: dict) -> tuple[dict, dict[str, str]]:
+    """执行已通过预检的 Grafana 目录创建与仪表盘导入，记录补偿日志并在失败时立即补偿回滚。"""
     errors: dict[str, str] = {}
+    journal: dict = {
+        "bk_biz_id": plan["bk_biz_id"],
+        "org_id": plan["org_id"],
+        "created_org_id": None,
+        "created_folder_uids": [],
+        "dashboard_actions": [],
+    }
     org_id = plan["org_id"]
-    created_org = False
     if org_id is None:
         affected_paths = [item["full_path"] for item in plan["dashboards"]]
         try:
             org = get_or_create_org(plan["bk_biz_id"])
         except Exception as exc:  # pylint: disable=broad-except
             logger.exception("get or create grafana org failed, bk_biz_id: %s", plan["bk_biz_id"])
-            return dict.fromkeys(affected_paths, str(exc)) if affected_paths else {"grafana": str(exc)}
+            return journal, dict.fromkeys(affected_paths, str(exc)) if affected_paths else {"grafana": str(exc)}
         if not isinstance(org, dict) or not org.get("id"):
             msg = "get or create grafana org failed"
-            return dict.fromkeys(affected_paths, msg) if affected_paths else {"grafana": msg}
+            return journal, dict.fromkeys(affected_paths, msg) if affected_paths else {"grafana": msg}
         org_id = org["id"]
-        created_org = True
+        journal["org_id"] = org_id
+        journal["created_org_id"] = org_id
 
     folder_names_to_ids = dict(plan["folder_names_to_ids"])
 
@@ -581,7 +639,7 @@ def _apply_grafana_dashboards(plan: dict) -> dict[str, str]:
             except Exception as exc:  # pylint: disable=broad-except
                 logger.exception("create grafana folder failed, path: %s, folder: %s", full_path, folder)
                 errors[full_path] = f"create folder({folder}) failed: {exc}"
-                continue
+                break
             if (
                 not isinstance(result, dict)
                 or not result.get("result")
@@ -590,9 +648,30 @@ def _apply_grafana_dashboards(plan: dict) -> dict[str, str]:
             ):
                 message = result.get("message", "unknown error") if isinstance(result, dict) else str(result)
                 errors[full_path] = f"create folder({folder}) failed: {message}"
-                continue
+                break
             folder_id = result["data"]["id"]
             folder_names_to_ids[folder] = folder_id
+            folder_uid = result["data"].get("uid")
+            if isinstance(folder_uid, str) and folder_uid:
+                journal["created_folder_uids"].append(folder_uid)
+
+        # 覆盖导入已有仪表盘前记录快照，用于后续任一步失败时恢复原状
+        prev_snapshot = None
+        target_uid = item["dashboard"].get("uid")
+        if journal["created_org_id"] is None and isinstance(target_uid, str) and target_uid:
+            try:
+                prev_res = api.grafana.get_dashboard_by_uid(org_id=org_id, uid=target_uid)
+                if (
+                    isinstance(prev_res, dict)
+                    and prev_res.get("result")
+                    and isinstance(prev_res.get("data"), dict)
+                    and isinstance(prev_res["data"].get("dashboard"), dict)
+                ):
+                    prev_meta = prev_res["data"].get("meta")
+                    prev_folder_id = prev_meta.get("folderId", 0) if isinstance(prev_meta, dict) else 0
+                    prev_snapshot = (target_uid, prev_res["data"]["dashboard"], prev_folder_id)
+            except Exception:  # pylint: disable=broad-except
+                logger.warning("snapshot grafana dashboard before overwrite failed, uid: %s", target_uid)
 
         try:
             result = api.grafana.import_dashboard(
@@ -605,7 +684,7 @@ def _apply_grafana_dashboards(plan: dict) -> dict[str, str]:
         except Exception as exc:  # pylint: disable=broad-except
             logger.exception("import grafana dashboard failed, path: %s", full_path)
             errors[full_path] = str(exc)
-            continue
+            break
 
         if not isinstance(result, dict) or not result.get("result"):
             message = (
@@ -614,13 +693,23 @@ def _apply_grafana_dashboards(plan: dict) -> dict[str, str]:
                 else str(result)
             )
             errors[full_path] = str(message)
+            break
 
-    if errors and created_org:
-        # 外层事务即将回滚新建的 Grafana 组织记录，同步清理进程内组织缓存防止残留脏 ID。
-        bk_dataview_api._ORG_CACHE.pop(str(plan["bk_biz_id"]), None)
-        bk_dataview_api._ORG_CACHE.pop(org_id, None)
+        if prev_snapshot is not None:
+            journal["dashboard_actions"].append(("restore_dashboard", *prev_snapshot))
+        else:
+            res_data = result.get("data")
+            imported_uid = (res_data.get("uid") if isinstance(res_data, dict) else None) or (
+                target_uid if isinstance(target_uid, str) and target_uid else None
+            )
+            if isinstance(imported_uid, str) and imported_uid:
+                journal["dashboard_actions"].append(("delete_dashboard", imported_uid))
 
-    return errors
+    if errors:
+        _compensate_grafana_changes(journal)
+        return {}, errors
+
+    return journal, {}
 
 
 def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict[str, str]:
@@ -630,7 +719,8 @@ def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]) -> dict
     plan, errors = prepare_grafana_dashboards(bk_biz_id, dashboards)
     if errors or plan is None:
         return errors
-    return _apply_grafana_dashboards(plan)
+    _, apply_errors = _apply_grafana_dashboards(plan)
+    return apply_errors
 
 
 def convert_assign_groups(
@@ -1161,14 +1251,21 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
         rule_records = None
         assign_group_records = None
 
-    # 4. 全部业务配置通过校验后再做只读 Grafana 预检（不创建组织，不写入外部资源）
-    grafana_plan = None
+    # 4. 全部业务配置通过只读校验后再做 Grafana 预检与外部同步（位于 DB 事务外，避免长持行锁等待 HTTP）；
+    #    Grafana 同步本身携带补偿日志，若本阶段或后续 DB 事务失败均补偿清理 Grafana 与 bk_dataview 变更。
+    grafana_journal: dict | None = None
     if dashboards:
         grafana_plan, grafana_errors = prepare_grafana_dashboards(bk_biz_id, dashboards)
         if grafana_errors:
             return grafana_errors
+        if grafana_plan is not None:
+            grafana_journal, grafana_errors = _apply_grafana_dashboards(grafana_plan)
+            if grafana_errors:
+                return grafana_errors
 
-    # 5. 在统一原子事务内完成全部 DB 写入、全量清理及 Grafana 同步；任一步失败均回滚整批 DB 变更并取消异步回调。
+    # 5. 在统一原子事务内完成全部 DB 写入与全量清理（不含外部 Grafana HTTP）；
+    #    任一步失败均回滚整批 DB 变更并补偿 Grafana 变更；提交后如实回传 RecordingRule 异步投递错误。
+    post_commit_errors: dict[str, str] = {}
     try:
         with _atomic_import_databases(include_recording=recording_import is not None):
             for record in duty_records:
@@ -1240,9 +1337,18 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
                 if errors:
                     raise _ImportRollbackError(errors)
 
+            # 按既有分派组主键升序确定性加锁，避免并发批量导入产生 AB-BA 死锁
+            def _assign_lock_order(record: dict) -> tuple[int, int, str]:
+                obj = record.get("obj")
+                validated = getattr(obj, "validated_data", None) if isinstance(obj, BatchSaveAssignRulesSlz) else None
+                group_id = validated.get("assign_group_id") if isinstance(validated, dict) else None
+                if isinstance(group_id, int) and group_id > 0:
+                    return (0, group_id, record["path"])
+                return (1, 0, record["path"])
+
             saved_assign_group_ids = set()
             assign_save_errors: dict[str, str] = {}
-            for record in assign_group_records:
+            for record in sorted(assign_group_records, key=_assign_lock_order):
                 if not isinstance(record["obj"], BatchSaveAssignRulesSlz):
                     continue
                 try:
@@ -1257,10 +1363,10 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
             if assign_save_errors:
                 raise _ImportRollbackError(assign_save_errors)
 
+            # 有副作用的 Strategy.convert()（如 CMDB 拓扑结果表拆分）只在唯一写入事务内执行一次
             for record in rule_records:
                 try:
-                    if not record.get("converted"):
-                        record["obj"].convert()
+                    record["obj"].convert()
                     record["obj"].save()
                     StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
                         app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
@@ -1271,14 +1377,11 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
 
             if recording_import is not None:
                 space, records = recording_import
-                errors = recording_rule.import_recording_rules(space, app, records, incremental=incremental)
+                errors = recording_rule.import_recording_rules(
+                    space, app, records, incremental=incremental, enqueue_errors=post_commit_errors
+                )
                 if errors:
                     raise _ImportRollbackError(errors)
-
-            if grafana_plan is not None:
-                grafana_errors = _apply_grafana_dashboards(grafana_plan)
-                if grafana_errors:
-                    raise _ImportRollbackError(grafana_errors)
 
             # 删除多余策略
             if not incremental:
@@ -1335,4 +1438,11 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
                     path__in=list(action_configs.keys())
                 ).exclude(id__in=saved_action_ids).update(app="", snippet="", hash="", path="")
     except _ImportRollbackError as exc:
+        _compensate_grafana_changes(grafana_journal)
         return exc.errors
+    except Exception:
+        _compensate_grafana_changes(grafana_journal)
+        raise
+
+    if post_commit_errors:
+        return post_commit_errors

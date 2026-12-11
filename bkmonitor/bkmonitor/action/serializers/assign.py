@@ -344,7 +344,7 @@ class BatchAssignRulesSlz(serializers.Serializer):
         if bk_biz_id is not None:
             queryset = queryset.filter(bk_biz_id=bk_biz_id)
         if lock:
-            queryset = queryset.select_for_update()
+            queryset = queryset.order_by("id").select_for_update()
         existing_actions = dict(queryset.values_list("id", "actions")) if rule_ids else {}
         return [normalize_rule_actions(rule, existing_actions.get(rule.get("id"), ())) for rule in rules]
 
@@ -398,8 +398,9 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
         if requested_rule_ids:
             matched_rule_ids = set(
                 AlertAssignRule.objects.filter(
-                    assign_group_id=group.id, bk_biz_id=group.bk_biz_id, id__in=requested_rule_ids
+                    assign_group_id=group.id, bk_biz_id=group.bk_biz_id, id__in=sorted(requested_rule_ids)
                 )
+                .order_by("id")
                 .select_for_update()
                 .values_list("id", flat=True)
             )
@@ -454,8 +455,9 @@ class BatchSaveAssignRulesSlz(BatchAssignRulesSlz):
                 if requested_rule_ids:
                     matched_rule_ids = set(
                         AlertAssignRule.objects.filter(
-                            assign_group_id=group.id, bk_biz_id=group.bk_biz_id, id__in=requested_rule_ids
+                            assign_group_id=group.id, bk_biz_id=group.bk_biz_id, id__in=sorted(requested_rule_ids)
                         )
+                        .order_by("id")
                         .select_for_update()
                         .values_list("id", flat=True)
                     )

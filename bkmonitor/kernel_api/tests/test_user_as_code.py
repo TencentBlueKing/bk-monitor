@@ -665,6 +665,9 @@ def test_p1_assign_group_import_and_save_enforce_target_biz_isolation(authentica
         def all(self):
             return self
 
+        def order_by(self, *args):
+            return self
+
         def select_for_update(self):
             return self
 
@@ -700,6 +703,9 @@ def test_p1_assign_group_import_and_save_enforce_target_biz_isolation(authentica
             qs = FakeRuleQS(matched)
             qs.filter_calls = self.filter_calls
             return qs
+
+        def order_by(self, *args):
+            return self
 
         def select_for_update(self):
             return self
@@ -808,7 +814,7 @@ rules:
             [{"id": 990, "user_groups": [1], "conditions": [], "actions": [], "is_enabled": True}],
         )
     assert any(
-        call.get("assign_group_id") == 50 and call.get("bk_biz_id") == 2 and call.get("id__in") == {990}
+        call.get("assign_group_id") == 50 and call.get("bk_biz_id") == 2 and set(call.get("id__in") or ()) == {990}
         for call in biz2_rule_manager.filter_calls
     )
     assert other_biz_rule.bk_biz_id == 3
@@ -1427,6 +1433,9 @@ def test_p1_stale_explicit_assign_rule_id_rejected_without_deleting_existing_rul
             return StoreQS(self._backing, items)
 
         def only(self, *args):
+            return self
+
+        def order_by(self, *args):
             return self
 
         def select_for_update(self):
@@ -2399,8 +2408,20 @@ def real_sqlite_db(django_db_blocker):
     from django.db.backends.sqlite3.base import DatabaseWrapper
 
     from bk_dataview import api as bk_dataview_api
-    from bk_dataview.models import BuiltinRole, Org, OrgUser, Role, User
-    from bkmonitor.models import ActionConfig, ActionPlugin, DutyArrange, DutyRule, StrategyModel, UserGroup
+    from bk_dataview.models import BuiltinRole, Org, OrgUser, Preferences, Role, User, UserRole
+    from bk_dataview.models import Permission as GrafanaPermissionModel
+    from bkmonitor.models import (
+        ActionConfig,
+        ActionPlugin,
+        DutyArrange,
+        DutyPlan,
+        DutyRule,
+        DutyRuleRelation,
+        DutyRuleSnap,
+        MetricListCache,
+        StrategyModel,
+        UserGroup,
+    )
 
     db_alias = router.db_for_write(StrategyModel)
     metadata_alias = as_code_parse.recording_rule.metadata_config.DATABASE_CONNECTION_NAME
@@ -2439,16 +2460,20 @@ def real_sqlite_db(django_db_blocker):
                 for model in (
                     DutyRule,
                     DutyArrange,
+                    DutyRuleRelation,
+                    DutyRuleSnap,
+                    DutyPlan,
                     UserGroup,
                     ActionPlugin,
                     ActionConfig,
                     AlertAssignGroup,
                     AlertAssignRule,
+                    MetricListCache,
                     StrategyModel,
                 ):
                     editor.create_model(model)
             with sqlite_conns[grafana_alias].schema_editor() as editor:
-                for model in (Org, Role, BuiltinRole, User, OrgUser):
+                for model in (Org, Role, BuiltinRole, User, OrgUser, UserRole, Preferences, GrafanaPermissionModel):
                     editor.create_model(model)
             yield sqlite_conns[db_alias]
         finally:
@@ -2674,9 +2699,9 @@ rules:
 def test_p1_grafana_preflight_no_org_creation_and_apply_failure_rolls_back_all_db_writes(
     authenticated, real_sqlite_db, mocker
 ):
-    """P1-3: 业务校验失败时不创建 Grafana 组织；Grafana create_folder 抛异常按路径汇总并回滚整批 DB 写入与全量清理。"""
+    """P1-1/P1-3: 业务校验失败不建组织；Grafana 建目录/多仪表盘部分失败或后续 DB 回滚时，bk_dataview 与 Grafana 变更均补偿为零残留。"""
     from bk_dataview import api as bk_dataview_api
-    from bk_dataview.models import Org
+    from bk_dataview.models import BuiltinRole, Org, OrgUser, Preferences, Role, UserRole
     from bkmonitor.models import UserGroup
 
     mocker.patch.object(as_code_resources, "send_frontend_report_event")
@@ -2684,6 +2709,15 @@ def test_p1_grafana_preflight_no_org_creation_and_apply_failure_rolls_back_all_d
     mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
     mocker.patch.object(as_code_parse, "get_action_config_strategy_dict", return_value={})
     mocker.patch.object(as_code_parse, "get_action_config_rules", return_value={})
+
+    def assert_grafana_db_clean():
+        assert Org.objects.count() == 0
+        assert Role.objects.count() == 0
+        assert BuiltinRole.objects.count() == 0
+        assert OrgUser.objects.count() == 0
+        assert UserRole.objects.count() == 0
+        assert Preferences.objects.count() == 0
+        assert "2" not in bk_dataview_api._ORG_CACHE
 
     ops_group = UserGroup.objects.create(bk_biz_id=2, name="ops", app="as_code", path="ops.yaml", hash="h-ops")
     orig_assign = AlertAssignGroup.objects.create(
@@ -2723,9 +2757,9 @@ rules:
     assert res1["result"] is False
     assert "bad.yaml" in res1["errors"]
     create_org_spy.assert_not_called()
-    assert Org.objects.count() == 0
+    assert_grafana_db_clean()
 
-    # 2. 合法分派组先落库后 Grafana create_folder 抛异常：按路径汇总错误，真实事务回滚所有 DB 变更且不留脏组织缓存
+    # 2. Grafana create_folder 抛异常：按路径汇总错误，未触碰 Monitor DB，且补偿删除新建的 bk_dataview 组织/角色/成员
     mocker.patch.object(as_code_parse.api.grafana, "create_folder", side_effect=RuntimeError("grafana folder timeout"))
     valid_assign_yaml = """
 name: new-assign
@@ -2757,16 +2791,79 @@ rules:
     assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
     assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
     assert list(UserGroup.objects.values_list("name", flat=True)) == ["ops"]
-    assert "2" not in bk_dataview_api._ORG_CACHE
+    assert_grafana_db_clean()
+
+    # 3. 多仪表盘部分成功/失败：第一个目录与仪表盘成功后第二个失败，必须补偿删除仪表盘、目录及新建 bk_dataview 组织
+    mocker.patch.object(
+        as_code_parse.api.grafana,
+        "create_folder",
+        return_value={"result": True, "data": {"id": 7, "uid": "f-team"}},
+    )
+    import_side_effects = [
+        {"result": True, "data": {"uid": "d-first"}},
+        {"result": False, "message": "second dashboard failed"},
+    ]
+    mocker.patch.object(as_code_parse.api.grafana, "import_dashboard", side_effect=import_side_effects)
+    del_dash_spy = mocker.patch.object(
+        as_code_parse.api.grafana, "delete_dashboard_by_uid", return_value={"result": True}
+    )
+    del_folder_spy = mocker.patch.object(as_code_parse.api.grafana, "delete_folder", return_value={"result": True})
+
+    res3 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/new_group.yaml": valid_assign_yaml,
+            "grafana/team/first.json": json.dumps({"title": "First", "uid": "d-first"}),
+            "grafana/team/second.json": json.dumps({"title": "Second", "uid": "d-second"}),
+        },
+        incremental=False,
+    )
+    assert res3["result"] is False
+    assert res3["errors"] == {"grafana/team/second.json": "second dashboard failed"}
+    del_dash_spy.assert_called_once()
+    assert del_dash_spy.call_args.kwargs["uid"] == "d-first"
+    del_folder_spy.assert_called_once()
+    assert del_folder_spy.call_args.kwargs["uid"] == "f-team"
+    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
+    assert_grafana_db_clean()
+
+    # 4. Grafana 全部成功但随后 DB 事务保存分派组失败：DB 事务回滚，且同步触发 Grafana 与 bk_dataview 补偿清理
+    del_dash_spy.reset_mock()
+    del_folder_spy.reset_mock()
+    mocker.patch.object(
+        as_code_parse.api.grafana,
+        "import_dashboard",
+        return_value={"result": True, "data": {"uid": "d-only"}},
+    )
+    mocker.patch.object(BatchSaveAssignRulesSlz, "save", side_effect=ValidationError("db save race"))
+    res4 = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/new_group.yaml": valid_assign_yaml,
+            "grafana/team/only.json": json.dumps({"title": "Only", "uid": "d-only"}),
+        },
+        incremental=False,
+    )
+    assert res4["result"] is False
+    assert "new_group.yaml" in res4["errors"]
+    del_dash_spy.assert_called_once()
+    assert del_dash_spy.call_args.kwargs["uid"] == "d-only"
+    del_folder_spy.assert_called_once()
+    assert del_folder_spy.call_args.kwargs["uid"] == "f-team"
+    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
+    assert_grafana_db_clean()
 
 
 def test_p1_uptimecheck_convert_and_mid_batch_failures_roll_back_entire_atomic_batch(
     authenticated, real_sqlite_db, mocker
 ):
-    """P1-4: 拨测策略 Strategy.convert() 失败、后续分派组或 RecordingRule 写入失败时，整批 DB 写入原子回滚为零变更。"""
+    """P1-4 & 并发锁序: 真实拨测缺失 task_id 在只读转换预检即拦截；多组按主键升序加锁，中途失败整批 DB 原子回滚。"""
     from bkmonitor.models import UserGroup
 
     mocker.patch.object(as_code_resources, "send_frontend_report_event")
+    mocker.patch("bkmonitor.as_code.parse_yaml.bk_biz_id_to_bk_tenant_id", return_value="tenant-a")
     mocker.patch.object(as_code_parse, "_load_cmdb_target_mappings", return_value=({}, {}, {}, {}))
     mocker.patch.object(as_code_parse, "get_user_group_strategies", return_value={})
     mocker.patch.object(as_code_parse, "get_user_group_assign_rules", return_value={})
@@ -2801,7 +2898,7 @@ rules:
     actions: []
     enabled: true
 """
-    # 1. 拨测策略缺少 task_id 维度，在 convert_rules() 前置执行 Strategy.convert() 即拦截，不写入任何分派组
+    # 1. 合法 schema 的拨测策略缺少 task_id 维度，必须命中「监控维度请选择任务ID」（非 schema 假通过）
     bad_uptime_rule_yaml = """
 name: uptime-missing-task-id
 version: "1.0"
@@ -2817,8 +2914,9 @@ query:
 detect:
   algorithm:
     fatal:
-      - type: threshold
+      - type: Threshold
         config: ">= 1"
+  trigger: 1/5/2
 notice:
   user_groups:
     - ops
@@ -2834,14 +2932,44 @@ notice:
     )
     assert res1["result"] is False
     assert "uptime_bad.yaml" in res1["errors"]
+    assert "监控维度请选择任务ID" in res1["errors"]["uptime_bad.yaml"]
     assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
     assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
 
-    # 2. 多组分派组中第一组已真实落库、第二组在保存期失败：真实 transaction.atomic 回滚第一组写入
-    valid_assign_yaml_2 = valid_assign_yaml.replace("new-assign-1", "new-assign-2").replace(
-        "priority: 5", "priority: 6"
+    # 2. 多组既有分派组以逆序提交时，必须按 assign_group_id 升序确定性加锁保存（防并发 AB-BA 死锁）
+    second_existing = AlertAssignGroup.objects.create(
+        bk_biz_id=2, name="second-assign", priority=20, app="as_code", path="second.yaml", hash="h-sec"
     )
+    assert orig_assign.id < second_existing.id
+    save_order = []
     real_save = BatchSaveAssignRulesSlz.save
+
+    def record_save_order(validated_data):
+        save_order.append(validated_data.get("assign_group_id"))
+        return real_save(validated_data)
+
+    mocker.patch.object(BatchSaveAssignRulesSlz, "save", side_effect=record_save_order)
+    res_order = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "assign_group/second.yaml": valid_assign_yaml.replace("new-assign-1", "second-assign-updated").replace(
+                "priority: 5", "priority: 20"
+            ),
+            "assign_group/orig.yaml": valid_assign_yaml.replace("new-assign-1", "orig-assign-updated").replace(
+                "priority: 5", "priority: 10"
+            ),
+        },
+        incremental=True,
+    )
+    assert res_order["result"] is True
+    assert save_order == [orig_assign.id, second_existing.id]
+
+    # 3. 多组分派组中第一组已真实落库、第二组在保存期失败：真实 transaction.atomic 回滚第一组写入
+    valid_assign_yaml_1 = valid_assign_yaml.replace("priority: 5", "priority: 30")
+    valid_assign_yaml_2 = valid_assign_yaml.replace("new-assign-1", "new-assign-2").replace(
+        "priority: 5", "priority: 31"
+    )
 
     def fail_on_second_group(validated_data):
         if validated_data["name"] == "new-assign-2":
@@ -2853,38 +2981,186 @@ notice:
         bk_biz_id=2,
         app="as_code",
         configs={
-            "assign_group/g1.yaml": valid_assign_yaml,
+            "assign_group/g1.yaml": valid_assign_yaml_1,
             "assign_group/g2.yaml": valid_assign_yaml_2,
         },
         incremental=False,
     )
     assert res2["result"] is False
     assert "g2.yaml" in res2["errors"]
-    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
-    assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
+    assert sorted(AlertAssignGroup.objects.values_list("name", flat=True)) == [
+        "orig-assign-updated",
+        "second-assign-updated",
+    ]
 
-    # 3. 分派组已真实落库后 RecordingRule 导入失败：真实 transaction.atomic 回滚分派组与全量清理
-    mocker.patch.object(BatchSaveAssignRulesSlz, "save", side_effect=real_save)
+
+def test_p1_topo_agg_strategy_metadata_split_called_once_inside_atomic_transaction(
+    authenticated, real_sqlite_db, mocker, settings
+):
+    """P1-2: 存在待写上游时，CMDB 拓扑聚合策略预检不得触发 metadata 写接口，正式写入事务内仅触发一次且 in_atomic_block=True。"""
+    from django.db import connections, router
+
+    from bkmonitor.models import StrategyModel, UserGroup
+    from bkmonitor.strategy import convert as strategy_convert
+
+    settings.IS_ALLOW_ALL_CMDB_LEVEL = True
+    settings.IS_ACCESS_BK_DATA = False
+
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+    mocker.patch("bkmonitor.as_code.parse_yaml.bk_biz_id_to_bk_tenant_id", return_value="tenant-a")
     mocker.patch.object(
-        as_code_parse.recording_rule,
-        "prepare_import",
-        return_value=(SimpleNamespace(), [{"key": "recording_rule/r1.yaml.groups[0]"}], {}),
+        as_code_parse,
+        "_load_cmdb_target_mappings",
+        return_value=({"biz/set": {"bk_obj_id": "set", "bk_inst_id": 10}}, {}, {}, {}),
     )
-    mocker.patch.object(
-        as_code_parse.recording_rule,
-        "import_recording_rules",
-        return_value={"recording_rule/r1.yaml.groups[0]": "recording rule write failed"},
-    )
-    res3 = user_as_code.UserImportConfigResource().request(
+    split_calls = []
+    db_alias = router.db_for_write(StrategyModel)
+
+    def spy_metric_split(**kwargs):
+        split_calls.append({"kwargs": kwargs, "in_atomic_block": connections[db_alias].in_atomic_block})
+        return {"table_id": "custom.my_table_cmdb_level"}
+
+    mocker.patch.object(strategy_convert.api.metadata, "create_result_table_metric_split", side_effect=spy_metric_split)
+    mocker.patch.object(as_code_parse.Strategy, "save", autospec=True, side_effect=lambda self: setattr(self, "id", 77))
+
+    notice_yaml = """
+version: "1.0"
+name: ops-new
+channels:
+  - user
+users:
+  - alice
+alert:
+  "00:00--23:59":
+    remind:
+      notice_ways:
+        - name: mail
+    warning:
+      notice_ways:
+        - name: mail
+    fatal:
+      notice_ways:
+        - name: mail
+action:
+  "00:00--23:59":
+    execute:
+      notice_ways:
+        - name: mail
+    execute_success:
+      notice_ways:
+        - name: mail
+    execute_failed:
+      notice_ways:
+        - name: mail
+"""
+    topo_rule_yaml = """
+name: topo-agg-rule
+version: "1.0"
+query:
+  data_source: bk_monitor
+  data_type: time_series
+  query_configs:
+    - metric: custom.my_table.cpu
+      method: avg
+      interval: 60
+      group_by:
+        - service_name
+  target:
+    type: topo
+    nodes:
+      - biz/set
+detect:
+  algorithm:
+    fatal:
+      - type: Threshold
+        config: ">= 1"
+  trigger: 1/5/2
+notice:
+  user_groups:
+    - ops-new
+"""
+    bad_assign_yaml = """
+name: bad-assign
+priority: 5
+rules:
+  - id: 9999
+    user_groups:
+      - ops-new
+    conditions: []
+    actions: []
+    enabled: true
+"""
+    # 1. 同批存在待写通知组 + 拓扑聚合策略 + 非法分派组：预检拦截，create_result_table_metric_split 零调用
+    res_fail = user_as_code.UserImportConfigResource().request(
         bk_biz_id=2,
         app="as_code",
         configs={
-            "assign_group/g1.yaml": valid_assign_yaml,
-            "recording_rule/r1.yaml": "groups: []\n",
+            "notice/ops_new.yaml": notice_yaml,
+            "rule/topo.yaml": topo_rule_yaml,
+            "assign_group/bad.yaml": bad_assign_yaml,
         },
-        incremental=False,
+        incremental=True,
     )
-    assert res3["result"] is False
-    assert res3["errors"] == {"recording_rule/r1.yaml.groups[0]": "recording rule write failed"}
-    assert list(AlertAssignGroup.objects.values_list("name", flat=True)) == ["orig-assign"]
-    assert list(AlertAssignRule.objects.values_list("id", flat=True)) == [orig_rule.id]
+    assert res_fail["result"] is False
+    assert "bad.yaml" in res_fail["errors"]
+    assert split_calls == []
+    assert UserGroup.objects.count() == 0
+
+    # 2. 同批合法导入（含待写通知组 + 拓扑聚合策略）：create_result_table_metric_split 仅调用一次且在原子事务内
+    res_ok = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={
+            "notice/ops_new.yaml": notice_yaml,
+            "rule/topo.yaml": topo_rule_yaml,
+        },
+        incremental=True,
+    )
+    assert res_ok["result"] is True
+    assert len(split_calls) == 1
+    assert split_calls[0]["in_atomic_block"] is True
+
+
+def test_p1_recording_rule_post_commit_enqueue_failure_reported_without_mocking_import(
+    authenticated, real_sqlite_db, mocker
+):
+    """P1-3: 不 mock import_recording_rules，真实走完事务提交后 on_commit 投递失败时必须回报「已保存、投递失败」。"""
+    mocker.patch.object(as_code_resources, "send_frontend_report_event")
+    mocker.patch.object(
+        as_code_parse.recording_rule,
+        "prepare_import",
+        return_value=(
+            SimpleNamespace(bk_tenant_id="tenant-a", space_type_id="bkcc", space_id="2"),
+            [
+                {
+                    "key": "recording_rule/cpu.json.groups[0]",
+                    "path": "cpu.json",
+                    "declaration": {"name": "cpu"},
+                    "rule": None,
+                }
+            ],
+            {},
+        ),
+    )
+    mocker.patch.object(
+        as_code_parse.recording_rule,
+        "save_declaration",
+        return_value=(SimpleNamespace(pk=808), True),
+    )
+    mocker.patch.object(
+        as_code_parse.recording_rule.api.metadata,
+        "sync_as_code_recording_rules",
+        side_effect=RuntimeError("broker unavailable"),
+    )
+
+    result = user_as_code.UserImportConfigResource().request(
+        bk_biz_id=2,
+        app="as_code",
+        configs={"recording_rule/cpu.json": json.dumps({"groups": []})},
+        incremental=True,
+    )
+
+    assert result["result"] is False
+    assert "recording_rule" in result["errors"]
+    assert "已保存" in result["errors"]["recording_rule"]
+    assert "broker unavailable" in result["errors"]["recording_rule"]
