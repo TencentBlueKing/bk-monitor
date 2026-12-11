@@ -1,5 +1,6 @@
 """Tests for in-process read-only observability tools, strict user IAM, and Hermes host-tools-only isolation."""
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -420,7 +421,7 @@ def test_diagnosis_checks_current_user_before_reading_alert(monkeypatch, patched
         for tool in tool_presentation.build_generative_ui_tools(collector)
         if tool.name == "publish_alert_diagnosis"
     )
-    result = json.loads(handler(alert_id="123"))
+    result = json.loads(asyncio.run(handler(alert_id="123")))
     if allowed:
         assert result["error"] == "not_found"
         loader.assert_called_once_with(alert_id="123", bk_biz_id=127, components=["report"], username="alice")
