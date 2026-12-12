@@ -81,7 +81,7 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not username:
         raise ValueError("缺少登录用户身份")
     try:
-        session = interface.retrieve_owned_chat_session(session_code, username=username)
+        session = interface.retrieve_owned_chat_session(session_code, username=username, access_only=True)
     except NotFound as error:
         raise ValueError("会话不可用") from error
     # 遍历到最后一页确认当前轮次。只为短问保留相邻问答，另记近期短问题，避免长期会话累积大段工具结果。

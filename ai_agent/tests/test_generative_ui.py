@@ -1133,7 +1133,7 @@ def test_contextual_diagnosis_uses_model_and_reuses_verified_session(settings, m
             complete("session", "bob")
         with pytest.raises(RuntimeError, match="model selected"):
             complete("session", "alice")
-        interface.retrieve_owned_chat_session.assert_called_once_with("session", username="alice")
+        interface.retrieve_owned_chat_session.assert_called_once_with("session", username="alice", access_only=True)
         assert factory.call_args.kwargs["is_temporary"] is True
     finally:
         run.close()

@@ -132,6 +132,7 @@ def test_prompt_suggestions_check_ownership_before_access(monkeypatch, settings)
     from ai_whale.resources import resources
 
     settings.AI_AGENT_BACKEND = "hermes"
+    settings.AI_AGENT_STREAM_PROTOCOL = "agui"
     monkeypatch.setattr(resources, "get_request_username", lambda: "sample-user")
     require_owner = Mock(side_effect=NotFound())
     generate = Mock()
@@ -141,5 +142,5 @@ def test_prompt_suggestions_check_ownership_before_access(monkeypatch, settings)
     with pytest.raises(NotFound):
         resources.CreatePromptSuggestionsResource().perform_request({"session_code": "sample-session"})
 
-    require_owner.assert_called_once_with("sample-session", username="sample-user")
+    require_owner.assert_called_once_with("sample-session", username="sample-user", access_only=True)
     generate.assert_not_called()
