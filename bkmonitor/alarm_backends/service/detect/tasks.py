@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -13,6 +12,7 @@ import logging
 
 from alarm_backends.core.cache import key
 from alarm_backends.service.detect.process import DetectProcess
+from alarm_backends.service.detect.timestamp_batch import access_enabled as single_timestamp_enabled
 from alarm_backends.service.scheduler.app import app
 from api.unify_query.query_user import backend_query_batch
 from core.errors.alarm_backends import LockError
@@ -31,15 +31,20 @@ def run_detect(strategy_id, inline_trigger_enabled=None):
         processor = DetectProcess(strategy_id, inline_trigger_enabled=inline_trigger_enabled)
         processor.process()
     except LockError:
-        logger.info("Failed to acquire lock. on strategy({})".format(strategy_id))
+        logger.info(f"Failed to acquire lock. on strategy({strategy_id})")
         client.delay("lpush", data_signal_key, strategy_id, delay=20)
     except Exception as e:
         exc = e
-        logger.exception("Process strategy({strategy_id}) exception, " "{msg}".format(strategy_id=strategy_id, msg=e))
+        logger.exception(f"Process strategy({strategy_id}) exception, {e}")
     else:
         # 当前策略待检测数据过多
         if processor.is_busy:
-            run_detect.apply_async(args=(strategy_id,))
+            task = (
+                run_detect_with_sdk
+                if single_timestamp_enabled(processor.strategy.items) and processor.strategy.use_api_sdk
+                else run_detect
+            )
+            task.apply_async(args=(strategy_id,))
             logger.info(f"detect processor is busy with strategy({strategy_id})")
 
     metrics.DETECT_PROCESS_COUNT.labels(

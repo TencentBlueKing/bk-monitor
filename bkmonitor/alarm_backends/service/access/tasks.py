@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+from contextlib import ExitStack
 
 from alarm_backends.core.cache import key
 from alarm_backends.core.lock.service_lock import service_lock
@@ -56,14 +57,23 @@ def run_access_data(strategy_group_key, interval=60):
         - 令牌桶限流：控制任务执行频率，避免过度消耗资源
         - 快速任务优化：500ms 内的请求不计令牌消耗
     """
+    from alarm_backends.service.access.data import batch_state
+
     processor = None
     # 获取服务锁：确保同一策略组在同一时间只有一个任务在执行
-    with service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=strategy_group_key):
+    with (
+        service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=strategy_group_key),
+        ExitStack() as stack,
+    ):
         # 令牌桶限流：控制任务执行频率，避免过度消耗资源
         task_tb = TokenBucket(strategy_group_key, interval)
         if task_tb.acquire():
             # 执行数据处理：调用 AccessDataProcess.process() 执行完整的数据处理流程
+            check = None
+            if batch_state.tracking_required(strategy_group_key):
+                check = stack.enter_context(batch_state.track_producer(strategy_group_key))
             processor = AccessDataProcess(strategy_group_key)
+            processor.check_batch_lease = check
             processor.process()
 
             # 快速任务优化：500ms 内的请求不计令牌消耗
@@ -106,8 +116,17 @@ def run_access_batch_data(strategy_group_key: str, sub_task_id: str):
     任务队列：
         celery_service_batch - 批量数据处理任务队列
     """
-    processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
-    return processor.process()
+    from alarm_backends.service.access.data import batch_state
+
+    if not batch_state.tracking_required(strategy_group_key):
+        processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
+        return processor.process()
+    with batch_state.track_producer(strategy_group_key, sub_task_id) as check:
+        if check is None:
+            return  # Already claimed. Do not reload stale strategy state on redelivery.
+        processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
+        processor.check_batch_lease = check
+        return processor.process()
 
 
 @app.task(ignore_result=True, queue="celery_service")

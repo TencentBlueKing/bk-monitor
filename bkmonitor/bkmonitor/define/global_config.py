@@ -525,6 +525,29 @@ ADVANCED_OPTIONS = OrderedDict(
             slz.IntegerField(label="access数据批量处理触发阈值(0为不触发)", default=0),
         ),
         ("ACCESS_DATA_BATCH_PROCESS_SIZE", slz.IntegerField(label="access数据批量处理单次处理量", default=50000)),
+        (
+            "DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS",
+            slz.ListField(
+                label="单时间点检测策略白名单（切换前排空旧任务）",
+                default=[],
+                child=slz.IntegerField(min_value=1),
+                max_length=8,
+            ),
+        ),
+        ("DETECT_BATCH_MAX_POINTS", slz.IntegerField(label="单时间点批次最大点数", default=50000, min_value=1)),
+        ("DETECT_BATCH_MAX_BYTES", slz.IntegerField(label="单时间点批次最大字节数", default=16777216, min_value=1)),
+        (
+            "DETECT_BATCH_QUEUE_MAX_POINTS",
+            slz.IntegerField(label="单策略检测批次队列最大点数", default=500000, min_value=1),
+        ),
+        (
+            "DETECT_BATCH_QUEUE_MAX_BYTES",
+            slz.IntegerField(label="单策略检测批次队列最大字节数", default=134217728, min_value=1),
+        ),
+        (
+            "DETECT_BATCH_QUEUE_MAX_MESSAGES",
+            slz.IntegerField(label="单策略检测批次队列最大消息数", default=60, min_value=1),
+        ),
         ("BASE64_ENCODE_TRIGGER_CHARS", slz.ListField(label="需要base64编码的特殊字符", default=[])),
         ("AIDEV_KNOWLEDGE_BASE_IDS", slz.ListField(label="aidev的知识库ID", default=[])),
         ("AIDEV_AGENT_AI_GENERATING_KEYWORD", slz.CharField(label="AIAgent内容生成关键字", default="生成中")),

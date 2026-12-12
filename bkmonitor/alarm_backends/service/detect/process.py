@@ -20,7 +20,7 @@ from alarm_backends.core.i18n import i18n
 from alarm_backends.core.lock.service_lock import service_lock
 from alarm_backends.core.processor.base import BaseAbnormalPushProcessor
 from alarm_backends.core.storage.redis_cluster import get_node_by_strategy_id
-from alarm_backends.service.detect import DataPoint
+from alarm_backends.service.detect import DataPoint, timestamp_batch
 from core.prometheus import metrics
 
 logger = logging.getLogger("detect")
@@ -62,6 +62,25 @@ class DetectProcess(BaseAbnormalPushProcessor):
         data_channel = key.DATA_LIST_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
         client = key.DATA_LIST_KEY.client
 
+        if timestamp_batch.item_enabled(item):
+            timestamp_batch.access_enabled([item])
+            payload = client.lindex(data_channel, -1)
+            if payload is None:
+                return
+            records = timestamp_batch.decode(payload)
+            self.inputs[item.id] = [DataPoint(record, item) for record in records]
+            capacity_key = key.DATA_BATCH_CAPACITY_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
+            self.is_busy = bool(timestamp_batch.remove(client, data_channel, capacity_key, payload, records))
+            metrics.DETECT_PROCESS_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="pull").inc(len(records))
+            logger.info(
+                "[detect] strategy(%s) item(%s) timestamp(%s) records(%s)",
+                self.strategy_id,
+                item.id,
+                records[0]["time"],
+                len(records),
+            )
+            return
+
         total_points = client.llen(data_channel)
         assert settings.SQL_MAX_LIMIT > 0, "SQL_MAX_LIMIT should bigger than zero"
         offset = min([total_points, settings.SQL_MAX_LIMIT])
@@ -83,6 +102,8 @@ class DetectProcess(BaseAbnormalPushProcessor):
         unexpected_record_count = 0
         last_unexpected_record = None
         if records:
+            if any(timestamp_batch.is_packed(r) for r in (records[0], records[-1])):
+                raise ValueError("Drain timestamp messages before disabling single-timestamp mode")
             client.ltrim(data_channel, 0, -offset - 1)
             # 队列左进右出，lrange 取出时需要做一次倒序才能保证先进先出
             for record in reversed(records):
@@ -208,6 +229,10 @@ class DetectProcess(BaseAbnormalPushProcessor):
 
     def process(self):
         with service_lock(key.SERVICE_LOCK_DETECT, strategy_id=self.strategy_id):
+            if timestamp_batch.enabled(self.strategy_id):
+                # A task may have been constructed before cache publication while waiting for this lock.
+                self.strategy = Strategy(self.strategy_id)
+                timestamp_batch.access_enabled(self.strategy.items)
             start_at = time.time()
             logger.info(f"[detect][latency] strategy({self.strategy_id}) processing start")
             self.strategy.gen_strategy_snapshot()
