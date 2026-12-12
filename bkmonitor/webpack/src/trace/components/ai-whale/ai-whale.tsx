@@ -42,7 +42,6 @@ import {
   type AlertConclusionData,
   type ChatDraft,
   type DetailEvent,
-  type PromptEvent,
   appendDiagnosisReference,
   createDefaultServices,
   createFormatTime,
@@ -60,7 +59,6 @@ import {
   ChatContainer,
   EditIcon,
   MessageRender,
-  MessageStatus,
   RebuildIcon,
 } from '@blueking/chat-x';
 import { Message as BkMessage, Input, Loading, Popover } from 'bkui-vue';
@@ -93,6 +91,7 @@ import {
   RestoreSizeIcon,
   SidebarModeIcon,
 } from './icons';
+import { createLogPreview } from './log-records-preview';
 import Nimbus from './nimbus';
 import SessionHistory from './session-history';
 import { fillSelectedText, getSelectionShortcuts, toChatShortcut } from './shortcuts';
@@ -229,7 +228,7 @@ export default defineComponent({
     const hide = () => {
       visible.value = false;
       // 跨业务诊断结束，恢复页面业务的划词配置；同业务收起时仍保留会话。
-      if (chat.restoreHost() && isEntryEnabled.value) chat.session.init();
+      if (chat.restoreHost() && isEntryEnabled.value) void chat.session.warmup();
     };
 
     const undock = (token: symbol) => {
@@ -252,10 +251,10 @@ export default defineComponent({
       releaseStaleDock();
       if (!visible.value) chat.restoreHost();
       visible.value = true;
-      chat.session.init();
+      void chat.session.init();
     };
 
-    /** 只在用户选择侧边栏模式后由告警详情调用 */
+    /** 告警详情挂载占位节点后调用 */
     const dockWindow = (options: AiWhaleDockOptions): AiWhaleDockHandle => {
       const token = Symbol('ai-whale-dock');
       const previousVisible = dock.value ? dock.value.previousVisible : visible.value;
@@ -345,20 +344,19 @@ export default defineComponent({
       if (target) sendShortcut(fillSelectedText(target, text));
     };
 
-    // 历史消息里的 Markdown 追问链接需要把卡片引用随问题发送给后端。
-    const handleCardFollowup = (event: MouseEvent) => {
+    // 历史 Markdown 的追问锚点不是 Trace 路由。新追问只走「你可能想问」。
+    const handleLegacyFollowup = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
       const link = event.target.closest<HTMLAnchorElement>('a[href]');
-      if (link?.origin !== location.origin || link.pathname !== location.pathname || link.search !== location.search)
+      if (
+        !link?.hash.startsWith('#whale-followup=') ||
+        link.origin !== location.origin ||
+        link.pathname !== location.pathname ||
+        link.search !== location.search
+      )
         return;
-      const match = /^#whale-followup=([a-f0-9]{32}\.[0-9]{1,2})$/.exec(link.hash);
-      if (!match) return;
       event.preventDefault();
       event.stopPropagation();
-      if (chat.session.loading.value || chat.session.messageStatus.value !== MessageStatus.Complete) return;
-      chat.session.sendCardFollowup(
-        `${link.textContent?.trim() || t('追问')}\n\n[卡片上下文](#whale-context=${match[1]})`
-      );
     };
 
     const generativeUi = createWhaleCardsGenerativeUi({
@@ -374,10 +372,6 @@ export default defineComponent({
           return;
         }
         if (interaction.type === 'error') BkMessage({ message: interaction.message, theme: 'error' });
-      },
-      onPrompt: (event: PromptEvent) => {
-        if (!chat.session.loading.value && chat.session.messageStatus.value === MessageStatus.Complete)
-          chat.session.sendCardFollowup(event.text);
       },
       services: cardServices,
     });
@@ -405,6 +399,8 @@ export default defineComponent({
       );
     };
     generativeUi.registry['alert.conclusion'] = displayConclusion;
+
+    generativeUi.registry['alert.log_records'] = createLogPreview(generativeUi.registry['alert.log_records']);
 
     const handleSelectSession = (sessionCode: string) => {
       historyVisible.value = false;
@@ -441,6 +437,7 @@ export default defineComponent({
         };
       }
       moreMenuRef.value?.hide();
+      void chat.session.loadHistory();
       historyVisible.value = true;
     };
 
@@ -566,7 +563,7 @@ export default defineComponent({
     const setEntryEnabled = (enabled: boolean) => {
       isEntryEnabled.value = enabled;
       if (enabled) {
-        chat.session.init();
+        void chat.session.warmup();
         return;
       }
       selectionVisible.value = false;
@@ -582,12 +579,12 @@ export default defineComponent({
       visible.value = false;
       chat.reset();
       // 划词弹窗依赖智能体配置，清空后重新拉取
-      if (isEntryEnabled.value) chat.session.init();
+      if (isEntryEnabled.value) void chat.session.warmup();
     };
 
     onMounted(() => {
       // 划词弹窗是否可用取决于智能体配置
-      if (isEntryEnabled.value) chat.session.init();
+      if (isEntryEnabled.value) void chat.session.warmup();
     });
 
     const exposed: AiWhaleExposed = {
@@ -619,7 +616,7 @@ export default defineComponent({
       frame,
       generativeUi,
       handleAsideResize,
-      handleCardFollowup,
+      handleLegacyFollowup,
       handleNewChat,
       handleSelectSession,
       handleSelectionShortcut,
@@ -914,11 +911,6 @@ export default defineComponent({
     );
 
     const editorSelector = '.ai-chat-input-container .ai-slash-input[contenteditable="true"]';
-    const fillSuggestion = (question: string, editor?: HTMLElement | null) => {
-      if (!chat.canFillSuggestion.value) return;
-      chat.inputValue.value = question;
-      if (editor) nextTick(() => editor.focus());
-    };
     const handleSuggestionTab = (event: KeyboardEvent) => {
       const question = chat.suggestions.value[0];
       if (
@@ -937,38 +929,37 @@ export default defineComponent({
         return;
       event.preventDefault();
       event.stopPropagation();
-      fillSuggestion(question);
+      chat.inputValue.value = question;
     };
+    // 在编辑器处理 Tab 前接收按键。Vue 支持 Capture 后缀，JSX 的 HTMLAttributes 只列出冒泡事件。
+    const messageEvents = { onClickCapture: this.handleLegacyFollowup, onKeydownCapture: handleSuggestionTab };
     const renderMessage = (slotProps: MessageSlotProps) => {
       const last = chat.messages.value.at(-1);
       const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
-      if (!isLast || !chat.canFillSuggestion.value || !chat.suggestions.value.length) {
-        return <MessageRender {...slotProps} />;
-      }
+      const showSuggestions = isLast && chat.canFillSuggestion.value && chat.suggestions.value.length > 0;
       return (
-        <div>
+        <>
           <MessageRender {...slotProps} />
-          <fieldset class='ai-whale-suggestions'>
-            <legend>{this.t('你可能想问')}</legend>
-            <div class='ai-whale-suggestions__options'>
-              {chat.suggestions.value.map((question, index) => (
-                <button
-                  key={question}
-                  aria-keyshortcuts={index === 0 ? 'Tab' : undefined}
-                  aria-label={question}
-                  type='button'
-                  onClick={event => {
-                    const body = (event.currentTarget as HTMLElement).closest('.ai-whale-window__body');
-                    fillSuggestion(question, body?.querySelector<HTMLElement>(editorSelector));
-                  }}
-                >
-                  {question}
-                  {index === 0 && <kbd>Tab</kbd>}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-        </div>
+          {showSuggestions && (
+            <fieldset class='ai-whale-suggestions'>
+              <legend>{this.t('你可能想问')}</legend>
+              <div class='ai-whale-suggestions__options'>
+                {chat.suggestions.value.map((question, index) => (
+                  <button
+                    key={question}
+                    aria-keyshortcuts={index === 0 ? 'Tab' : undefined}
+                    aria-label={question}
+                    type='button'
+                    onClick={() => chat.sendSuggestion(question)}
+                  >
+                    {question}
+                    {index === 0 && <kbd>Tab</kbd>}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          )}
+        </>
       );
     };
 
@@ -992,8 +983,7 @@ export default defineComponent({
             {renderHeader()}
             <div
               class='ai-whale-window__body'
-              onClickCapture={this.handleCardFollowup}
-              onKeydownCapture={handleSuggestionTab}
+              {...messageEvents}
             >
               <ChatContainer
                 v-slots={{ message: renderMessage }}

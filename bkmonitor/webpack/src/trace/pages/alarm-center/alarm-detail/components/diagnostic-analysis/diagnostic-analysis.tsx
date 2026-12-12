@@ -38,7 +38,7 @@ import './diagnostic-analysis.scss';
 /** 小鲸选择侧边栏模式时在告警详情右侧的占位区域，全局唯一的 AI 小鲸停靠到这里 */
 export default defineComponent({
   name: 'DiagnosticAnalysis',
-  emits: ['close'],
+  emits: ['close', 'docked'],
   setup(_, { emit }) {
     const { t } = useI18n();
     const { alarmId, bizId } = storeToRefs(useAlarmCenterDetailStore());
@@ -54,7 +54,11 @@ export default defineComponent({
     const dock = async () => {
       const whale = await getAiWhale().catch(() => null);
       const el = placeholderRef.value;
-      if (disposed || !el || !whale) return;
+      if (disposed) return;
+      if (!el || !whale) {
+        emit('close');
+        return;
+      }
       // 详情关闭时告警信息会先被清空
       if (!alarmId.value) {
         undock();
@@ -62,6 +66,7 @@ export default defineComponent({
       }
       // 切换告警时直接重新停靠，避免浮窗闪现
       dockHandle = whale.dock({ el, alarmId: alarmId.value, bizId: bizId.value, onClose: () => emit('close') });
+      emit('docked');
     };
 
     watch([alarmId, bizId], dock);

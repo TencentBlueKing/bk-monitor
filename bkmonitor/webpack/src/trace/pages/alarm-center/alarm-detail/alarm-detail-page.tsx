@@ -28,8 +28,8 @@ import { defineComponent, onMounted, onUnmounted, provide, shallowReactive, watc
 import * as authMap from 'monitor-pc/pages/event-center/authority-map';
 import { storeToRefs } from 'pinia';
 
-import { AlarmType } from '../typings';
 import DetailCommon from '../common-detail/common-detail';
+import { AlarmType } from '../typings';
 import DiagnosticAnalysis from './components/diagnostic-analysis/diagnostic-analysis';
 import { useAiWhaleSidebar } from './components/diagnostic-analysis/use-ai-whale-sidebar';
 import EventDetailHead from './components/event-detail-head';
@@ -94,8 +94,8 @@ export default defineComponent({
     return (
       <div class='alarm-center-detail-page'>
         <EventDetailHead
-          showAiDiagnosis={this.aiWhaleSidebar.entryEnabled.value}
           isFullscreen={true}
+          showAiDiagnosis={this.aiWhaleSidebar.entryEnabled.value}
           showBlankBtn={false}
           showFullScreenBtn={false}
           showStepBtn={false}
@@ -103,7 +103,12 @@ export default defineComponent({
         />
         <div class='alarm-center-detail-page-content'>
           <DetailCommon />
-          {this.aiWhaleSidebar.docked.value && <DiagnosticAnalysis onClose={this.aiWhaleSidebar.closeSidebar} />}
+          {this.aiWhaleSidebar.docked.value && (
+            <DiagnosticAnalysis
+              onClose={this.aiWhaleSidebar.closeSidebar}
+              onDocked={this.aiWhaleSidebar.onDocked}
+            />
+          )}
         </div>
       </div>
     );

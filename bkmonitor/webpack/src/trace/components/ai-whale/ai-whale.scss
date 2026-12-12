@@ -829,3 +829,54 @@
     font-size: 12px;
   }
 }
+
+.ai-whale-window .whale-log-preview {
+  min-width: 0;
+  padding: 12px;
+  color: #313238;
+  background: #f5f7fa;
+  border: 1px solid #eaebf0;
+  border-radius: 8px;
+
+  .log-records-card {
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+
+  .log-records-section:last-child {
+    max-height: min(55vh, 520px);
+    overflow-y: auto;
+  }
+
+  .ai-whale-chart.is-empty,
+  .log-records-card-legend:empty,
+  &.no-pattern .log-records-card-title,
+  &.no-pattern .log-records-section:has(> .log-records-code-block) {
+    display: none;
+  }
+
+  .log-records-code-block {
+    max-height: 160px;
+    overflow: auto;
+    font-size: 13px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  > button {
+    min-height: 30px;
+    padding: 0 4px;
+    margin-top: 6px;
+    font-size: 14px;
+    color: #1761c9;
+    cursor: pointer;
+    background: none;
+    border: 0;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+}

@@ -37,9 +37,10 @@ function setup(t, initialBiz = 12) {
   const ref = vue.shallowRef;
   const sdk = {
     MessageRole: { Assistant: 'assistant', User: 'user', Interrupt: 'interrupt' },
-    MessageStatus: { Error: 'error', Pending: 'pending', Streaming: 'streaming' },
+    MessageStatus: { Complete: 'complete', Error: 'error', Pending: 'pending', Streaming: 'streaming' },
     resolveRequestValue: value => typeof value === 'function' ? value() : value,
-    useChatHelper({ interceptors }) {
+    AGUIProtocol: class { constructor(callbacks) { Object.assign(this, callbacks); } },
+    useChatHelper({ interceptors, protocol }) {
       function request(url, data, method = 'GET') {
         const config = interceptors.request({ url, method, data });
         const bizId = config.params.bk_biz_id;
@@ -58,7 +59,7 @@ function setup(t, initialBiz = 12) {
         return rows;
       };
       const session = {
-        current: ref(null), list: ref([]), page: ref(0), hasMore: ref(false), isLoadingMore: ref(false),
+        current: ref(null), list: ref([]), page: ref(0), hasMore: ref(false), isLoadingMore: ref(false), isListLoading: ref(false),
         async getSessions() {
           session.list.value = await readPage(1);
         },
@@ -79,17 +80,25 @@ function setup(t, initialBiz = 12) {
         },
         async createSession(item) {
           request('session/', item, 'POST');
+          await state.beforeCreate?.();
           session.current.value = item;
           session.list.value = [item, ...session.list.value];
           state.history.unshift(item);
         },
         async chooseSession(sessionCode) {
+          agent.abortChat();
           session.current.value = session.list.value.find(item => item.sessionCode === sessionCode);
         },
         reset() { session.current.value = null; session.list.value = []; },
       };
       const message = {
         list: ref([]), isListLoading: ref(false), isDeleteLoading: ref(false),
+        plusMessage(row) { message.list.value.push(row); },
+        async createAndPlusMessage(row) {
+          request('session_content/', { role: row.role, session_code: row.sessionCode }, 'POST');
+          await state.beforeSave?.();
+          message.plusMessage({ ...row, id: 'saved' });
+        },
         async getMessages(sessionCode) {
           request('session_content/', { session_code: sessionCode });
           message.list.value = [{ role: 'assistant', sessionCode }];
@@ -98,16 +107,27 @@ function setup(t, initialBiz = 12) {
       };
       const agent = {
         info: ref(null), isChatting: ref(false),
-        async getAgentInfo() { request('agent/info/'); },
+        async getAgentInfo() { request('agent/info/'); await state.beforeConfig?.(); },
         async chat(content, sessionCode, _a, _b, property) {
           request('session_content/', { role: 'user', session_code: sessionCode }, 'POST');
           const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
           state.chats.push({ bizId, sessionCode, content, property });
         },
-        abortChat() { agent.isChatting.value = false; },
-        async stopChat() { agent.isChatting.value = false; },
+        async streamRequest({ sessionCode }) {
+          const { content, property } = message.list.value.at(-1);
+          const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
+          state.chats.push({ bizId, sessionCode, content, property });
+          if (state.startStream) return state.startStream(helper);
+          protocol.onDone?.();
+        },
+        abortChat() { agent.isChatting.value = false; agent.aborted = true; },
+        async stopChat() { agent.isChatting.value = false; agent.stopped = true; protocol.onDone?.(); },
       };
-      const helper = { agent, message, session, onError() {} };
+      const http = { fetchClient: { post: async (url, data) => {
+        request(url, data, 'POST');
+        return { suggestions: ['备用追问'] };
+      } } };
+      const helper = { agent, http, message, protocol, session, onError() {} };
       state.helpers.push(helper);
       return helper;
     },
@@ -121,8 +141,12 @@ function setup(t, initialBiz = 12) {
       random: length => (++nonce).toString(16).padStart(length, '0'),
     },
     'monitor-pc/components/ai-whale/types': { AI_BLUEKING_SHORTCUTS: [] },
-    'vue-i18n': { useI18n: () => ({ t: value => value }) },
-    './shortcuts': {},
+    'vue-i18n': { useI18n: () => ({ t: (value, params) => value.replace('{alarmId}', params?.alarmId) }) },
+    './shortcuts': {
+      withPageDefaults: shortcut => shortcut,
+      toChatShortcut: shortcut => shortcut,
+      isTemporarySessionShortcut: shortcut => shortcut.temporary,
+    },
   };
   const client = load('chat-client', deps);
   const { useAiWhaleChat } = load('use-ai-whale-chat', { ...deps, './chat-client': client });
@@ -165,19 +189,20 @@ test('同一目标生成期间暂存诊断草稿，手工发送后仍有告警�
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
 });
 
-test('卡片追问沿用原会话且不注入停靠告警，同业务换告警会新开会话', async t => {
+test('追问建议随告警会话切换失效', async t => {
   const { chat, state } = setup(t);
   const first = { alarmId: 'alert-a', bizId: 12 };
   await chat.ask('诊断 A', first);
   chat.setDockContext(first);
-  await chat.session.sendCardFollowup('查看这张卡片');
+  chat.session.suggestions.value = ['查看详情'];
+  await chat.session.sendSuggestion('查看详情');
   assert.equal(state.chats.length, 2);
   assert.equal(state.chats[1].bizId, 12);
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
-  assert.equal(state.chats[1].property?.extra?.context, undefined);
+  assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'alert-a', bk_biz_id: '12' });
 
   chat.setDockContext({ alarmId: 'alert-b', bizId: 12 });
-  await chat.session.sendCardFollowup('不存在的上一张卡片');
+  await chat.session.sendSuggestion('查看详情');
   assert.equal(state.chats.length, 2);
   await chat.session.send('诊断 B');
   assert.notEqual(state.chats[2].sessionCode, state.chats[0].sessionCode);
@@ -246,7 +271,8 @@ test('历史列表隐藏明确属于其他业务的会话，旧版历史在手�
   assert.equal(chat.session.currentSessionCode.value, '');
   await chat.session.switchSession(legacy);
   assert.equal(chat.session.currentSessionCode.value, legacy);
-  await chat.session.sendCardFollowup('追问回放时通过鉴权的卡片');
+  chat.session.suggestions.value = ['继续查看'];
+  await chat.session.sendSuggestion('继续查看');
   assert.equal(state.chats[0].sessionCode, legacy);
   assert.equal(state.chats[0].bizId, 12);
 });
@@ -273,6 +299,59 @@ function seedHistory(state, client, bizIds) {
   state.history.push(...rows);
   return rows;
 }
+
+test('未展开只读配置，首次诊断不等待配置也不恢复旧会话，展开历史不切走当前诊断', async t => {
+  const { chat, state, client } = setup(t);
+  const [old] = seedHistory(state, client, [12]);
+  const config = deferred();
+  state.beforeConfig = () => config.promise;
+  const warm = chat.session.warmup();
+  assert.deepEqual(state.calls.map(call => call.url), ['agent/info/']);
+  const target = { alarmId: '42', bizId: 12 };
+  chat.setDockContext(target);
+  const diagnosis = chat.ask('诊断', target);
+  await settleWindow();
+  assert.deepEqual(state.calls.map(call => call.url), ['agent/info/', 'session/', 'session_content/', 'chat_completion/']);
+  assert.equal(state.calls[1].data.sessionName, '分析告警 42');
+  const current = state.chats[0].sessionCode;
+  assert.notEqual(current, old.sessionCode);
+  config.resolve();
+  await Promise.all([warm, diagnosis, chat.session.loadHistory(), chat.session.loadHistory()]);
+  assert.deepEqual(state.pages, [1]);
+  assert.equal(chat.session.currentSessionCode.value, current);
+  assert.deepEqual(chat.session.sessions.value.map(row => row.sessionCode), [current, old.sessionCode]);
+  await chat.session.switchSession(old.sessionCode);
+  assert.equal(chat.session.currentSessionCode.value, old.sessionCode);
+});
+
+test('已主动选择的会话继续诊断，切换告警不会把消息写进旧会话', async t => {
+  const { chat, state, client } = setup(t);
+  const [recent, selected] = seedHistory(state, client, [12, 12]);
+  await chat.session.init();
+  assert.equal(chat.session.currentSessionCode.value, recent.sessionCode);
+  await chat.session.switchSession(selected.sessionCode);
+  await chat.ask('诊断', { alarmId: '42', bizId: 12 });
+  assert.equal(state.chats[0].sessionCode, selected.sessionCode);
+  await chat.ask('诊断', { alarmId: '43', bizId: 12 });
+  assert.notEqual(state.chats[1].sessionCode, selected.sessionCode);
+  assert.deepEqual(state.pages, [1]);
+});
+
+test('创建会话期间停止诊断，晚到的创建响应不能再触发消息和补全', async t => {
+  const { chat, state } = setup(t);
+  const started = deferred();
+  const release = deferred();
+  state.beforeCreate = () => { started.resolve(); return release.promise; };
+  const target = { alarmId: '42', bizId: 12 };
+  const diagnosis = chat.ask('诊断', target);
+  await started.promise;
+  await chat.session.stop();
+  release.resolve();
+  await diagnosis;
+  assert.deepEqual(state.calls.map(call => call.url), ['agent/info/', 'session/']);
+  await chat.ask('重新诊断', target);
+  assert.deepEqual(state.chats.map(row => row.content), ['重新诊断']);
+});
 
 test('自动恢复跨页查找，找到本业务会话后不再翻页', async t => {
   const { chat, state, client } = setup(t);
@@ -350,6 +429,7 @@ function setupWindow(t) {
     '@blueking/ai-whale-cards': { createDefaultServices: () => ({}), createFormatTime() {} },
     '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi: () => ({ registry: { 'alert.conclusion': {} } }) },
     'monitor-common/utils/timezone': { getTimezone() {} },
+    './log-records-preview': { createLogPreview: component => component },
     './use-window-frame': { useWindowFrame: () => ({ follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false) }) },
     './use-ai-whale-chat': { useAiWhaleChat: () => ({
       ...chat,
@@ -360,12 +440,16 @@ function setupWindow(t) {
     }) },
   };
   const mod = {};
-  new Function('exports', 'require', 'document', windowComponent)(mod, id => deps[id] || {}, { body: {} });
+  class Element {}
+  const location = new URL('https://example.org/app/?space=demo#/detail');
+  new Function('exports', 'require', 'document', 'Element', 'location', windowComponent)(
+    mod, id => deps[id] || {}, { body: {} }, Element, location
+  );
   let handle;
   const scope = vue.effectScope();
   t.after(() => scope.stop());
   const view = scope.run(() => mod.default.setup({}, { emit() {}, expose(api) { handle = api; } }));
-  return { chat, view, handle, state, biz, shortcuts };
+  return { chat, view, handle, state, biz, shortcuts, Element, location };
 }
 
 const settleWindow = () => new Promise(resolve => setImmediate(resolve));
@@ -494,4 +578,356 @@ test('结论卡按服务名展示故障实体，保留原始引用和交互参�
   assert.deepEqual(output.fields[1].value, { content: 'pod-a', interaction: action });
   assert.equal(output.fields[2].value, fields[2].value);
   assert.equal(element.props.data.fields[0].value, '${APMService:service-a} / ${Strategy:42}');
+});
+
+test('聊天组件第三个参数不参与会话定位，普通输入仍能发送', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('普通问题', undefined, {});
+  assert.equal(state.chats[0].content, '普通问题');
+});
+
+test('点击建议直接在当前会话发送一次，保留告警上下文', async t => {
+  const { chat, state } = setup(t);
+  chat.setDockContext({ alarmId: 'example', bizId: 12 });
+  await chat.session.send('查看详情');
+  const session = chat.session;
+  const code = session.currentSessionCode.value;
+  session.suggestions.value = ['下一步'];
+  await Promise.all([session.sendSuggestion('下一步'), session.sendSuggestion('下一步')]);
+  assert.equal(state.chats.length, 2);
+  assert.equal(state.chats[1].content, '下一步');
+  assert.equal(state.chats[1].sessionCode, code);
+  assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'example', bk_biz_id: '12' });
+  assert.equal(session.inputValue.value, '');
+});
+
+test('已有草稿或过期的追问按钮不会提交消息', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('开始');
+  chat.session.suggestions.value = ['新问题'];
+  await chat.session.sendSuggestion('旧问题');
+  chat.session.inputValue.value = '我的草稿';
+  await chat.session.sendSuggestion('新问题');
+  assert.equal(state.chats.length, 1);
+  assert.equal(chat.session.inputValue.value, '我的草稿');
+});
+
+test('日志明细首屏只挂载三个样本，展开保留总数、交互、模式和原始数据', () => {
+  const source = fs.readFileSync(path.join(dir, 'log-records-preview.tsx'), 'utf8');
+  const output = ts.transpileModule(source, {
+    fileName: 'log-records-preview.tsx',
+    compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: 'create', module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = {};
+  const { createI18n } = require(require.resolve('vue-i18n', { paths: [path.resolve(__dirname, '../src/trace')] }));
+  const enUS = load('../../../monitor-pc/lang/trace', {}).default;
+  const zhCN = Object.fromEntries(Object.keys(enUS).map(key => [key, key]));
+  const i18n = createI18n({ legacy: false, locale: 'zhCN', messages: { zhCN, enUS } });
+  new Function('exports', 'require', 'create', output)(mod, id => id === 'vue' ? vue : {
+    useI18n: () => i18n.global,
+  }, vue.h);
+  const preview = mod.createLogPreview({ name: 'LogRecordsCard' });
+  const samples = Array.from({ length: 5 }, (_, i) => [{ text: String(i) }]);
+  const result = { matchCount: 36, pattern: [{ text: '*' }], samples, series: [] };
+  const element = { props: { data: { result }, blockId: 'sample' } };
+  const render = preview.setup({ element }, { attrs: { disabled: true }, slots: {} });
+  const initial = render();
+  assert.match(initial.props.class, /no-pattern/);
+  assert.equal(initial.children[0].children, '共匹配到 36 条日志');
+  assert.equal(initial.children[2].children, '展开其余 2 条样本');
+  i18n.global.locale.value = 'enUS';
+  assert.equal(render().children[0].children, 'Matched 36 logs');
+  assert.equal(render().children[2].children, 'Show the remaining 2 samples');
+  assert.equal(initial.children[1].props.element.props.data.result.samples.length, 3);
+  assert.equal(initial.children[1].props.disabled, true);
+  assert.equal(initial.children[1].props.element.props.blockId, 'sample');
+  assert.equal(samples.length, 5);
+  initial.children[2].props.onClick();
+  const expanded = render();
+  assert.equal(expanded.children[2].props['aria-expanded'], true);
+  assert.equal(expanded.children[2].children, 'Collapse samples');
+  assert.deepEqual(expanded.children[1].props.element.props.data.result, result);
+  expanded.children[2].props.onClick();
+  result.pattern = { tokens: [{ text: 'timeout' }] };
+  assert.doesNotMatch(render().props.class, /no-pattern/);
+  assert.equal(render().children[1].props.element.props.data.result.samples.length, 3);
+});
+
+for (const mode of ['current', 'empty', 'other-session', 'other-message', 'reconnected', 'legacy']) {
+  test('即时追问仅复用本轮成功返回的建议 ' + mode, async t => {
+    const { chat, state } = setup(t);
+    await chat.ask('诊断', { alarmId: '42', bizId: 12 });
+    const { agent, protocol, message } = state.helpers.at(-1);
+    const threadId = chat.session.currentSessionCode.value;
+    agent.isChatting.value = true;
+    await vue.nextTick();
+    message.list.value = [{ role: 'assistant', messageId: 'answer', status: 'complete' }];
+    if (mode !== 'legacy') protocol.onMessage({
+      type: 'CUSTOM', name: 'monitor.report_suggestions', value: {
+        threadId: mode === 'other-session' ? 'other' : threadId,
+        messageId: mode === 'other-message' ? 'other' : 'answer',
+        questions: mode === 'empty' ? [] : ['即时追问', null, '', '长'.repeat(61)],
+      },
+    });
+    if (mode === 'reconnected') protocol.onStart();
+    protocol.onMessage({ type: 'RUN_FINISHED', threadId, outcome: { type: 'success' } });
+    agent.isChatting.value = false;
+    await settleWindow();
+    if (mode === 'empty') {
+      assert.deepEqual(chat.session.suggestions.value, []);
+      assert.equal(state.calls.some(call => call.url === 'prompt_suggestion/'), false);
+      return;
+    }
+    assert.deepEqual(chat.session.suggestions.value, [mode === 'current' ? '即时追问' : '备用追问']);
+    assert.equal(state.calls.filter(call => call.url === 'prompt_suggestion/').length, mode === 'current' ? 0 : 1);
+    await chat.session.sendSuggestion(chat.session.suggestions.value[0]);
+    assert.equal(state.chats.length, 2);
+    assert.equal(state.chats[1].sessionCode, threadId);
+    assert.deepEqual(chat.session.suggestions.value, []);
+  });
+}
+
+test('引用也是草稿，推荐问题不抢发，手动发送保留引用', async t => {
+  const { chat, state } = setup(t);
+  const { session } = chat;
+  await session.send('开始');
+  session.suggestions.value = ['下一步'];
+  session.cite.value = '选中段落';
+  assert.equal(session.canFillSuggestion.value, false);
+  await session.sendSuggestion('下一步');
+  assert.equal(state.chats.length, 1);
+  await session.send('手动补充');
+  assert.equal(state.chats[1].property.extra.cite, '选中段落');
+  assert.equal(session.cite.value, '');
+});
+
+test('发送失败不覆盖等待时新选中的引用', async t => {
+  const { chat, state } = setup(t);
+  const { session } = chat;
+  await session.send('开始');
+  session.suggestions.value = ['下一步'];
+  state.helpers.at(-1).agent.chat = async () => { throw Error('failed'); };
+  const pending = session.sendSuggestion('下一步');
+  session.cite.value = '新引用';
+  await pending;
+  assert.equal(session.cite.value, '新引用');
+  assert.equal(session.inputValue.value, '');
+});
+
+test('编辑历史追问只保留原来绑定的卡片，清空正文不删除消息', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('开始');
+  const { message } = state.helpers.at(-1);
+  const marker = '\n\n[卡片上下文](#whale-context=' + 'a'.repeat(32) + '.0)';
+  const user = { id: 1, role: 'user', content: '追问' + marker, property: { turn_id: 'old' } };
+  message.list.value = [user, { id: 2, role: 'assistant' }];
+  message.deleteMessages = async removed => {
+    assert.deepEqual(removed.map(row => row.id), [1, 2]);
+    message.list.value = message.list.value.filter(row => !removed.includes(row));
+  };
+  const visible = chat.session.displayMessages.value[0];
+  await chat.session.editMessage(visible, '  ');
+  assert.equal(message.list.value.length, 2);
+  await chat.session.editMessage(visible, '补充' + marker.replace('.0)', '.1)'));
+  assert.equal(state.chats.length, 2);
+  assert.equal(state.chats[1].content, '补充' + marker);
+  assert.equal(state.chats[1].property.turn_id, undefined);
+});
+
+test('编辑期间切换会话，不删除新会话消息也不重发', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('开始');
+  const { message, session } = state.helpers.at(-1);
+  const row = { role: 'user', content: '开始', id: 1 };
+  message.list.value = [row];
+  let deletes = 0;
+  message.deleteMessages = async () => { deletes++; };
+  const pending = chat.session.editMessage(row, '改写');
+  session.current.value = { sessionCode: 'other' };
+  await pending;
+  assert.equal(deletes, 0);
+  assert.equal(state.chats.length, 1);
+});
+
+test('历史追问不改写当前路由，不误拦普通链接或其他页面的锚点', t => {
+  const { view, state, Element, location } = setupWindow(t);
+  const hash = '#whale-followup=' + 'b'.repeat(32) + '.1';
+  for (const [href, blocked] of [
+    [hash, true],
+    ['#whale-followup=old', true],
+    ['#/detail', false],
+    ['/other/' + hash, false],
+    ['?space=other' + hash, false],
+    ['https://example.net/app/' + hash, false],
+  ]) {
+    const target = new Element();
+    target.closest = selector => selector === 'a[href]' ? new URL(href, location) : null;
+    const event = new Event('click', { cancelable: true });
+    Object.defineProperty(event, 'target', { value: target });
+    view.handleLegacyFollowup(event);
+    assert.equal(event.defaultPrevented, blocked, href);
+    assert.equal(event.cancelBubble, blocked, href);
+  }
+  assert.equal(state.chats.length, 0);
+});
+
+for (const action of ['停止', '切换会话', '新建会话', '切换业务']) {
+  test('编辑删除旧轮次期间' + action + '，新提问已保存在原会话，且不会串会话', async t => {
+    const { chat, state, client, biz } = setup(t);
+    const [source, other] = seedHistory(state, client, [12, 12]);
+    await chat.session.init();
+    const { message } = state.helpers[0];
+    const user = { role: 'user', id: '1', content: '原问题' };
+    message.list.value = [user, { role: 'assistant', id: '2' }, { role: 'user', id: '3' }, { role: 'assistant', id: '4' }];
+    const release = deferred();
+    let deleted;
+    message.deleteMessages = async rows => {
+      deleted = rows.map(row => row.id);
+      message.list.value = message.list.value.filter(row => !rows.includes(row));
+      await release.promise;
+    };
+    const edit = chat.session.editMessage(user, '改写');
+    await settleWindow();
+    assert.deepEqual(deleted, ['1', '2', '3', '4']);
+    const saved = message.list.value[0];
+    assert.equal(saved?.id, 'saved');
+    let change;
+    if (action === '停止') await chat.session.stop();
+    if (action === '新建会话') change = chat.session.newChat();
+    if (action === '切换会话') change = chat.session.switchSession(other.sessionCode);
+    if (action === '切换业务') {
+      biz.value = 13;
+      chat.reset();
+    }
+    release.resolve();
+    await Promise.all([edit, change]);
+    assert.equal(saved?.content, '改写');
+    assert.equal(saved.sessionCode, source.sessionCode);
+    assert.equal(state.calls.filter(c => c.url === 'session_content/' && c.data.role === 'user').length, 1);
+    assert.deepEqual(state.chats.map(c => c.sessionCode), action === '切换业务' ? [] : [source.sessionCode]);
+    if (action === '切换会话') assert.deepEqual(chat.session.messages.value, [{ role: 'assistant', sessionCode: other.sessionCode }]);
+    if (action === '切换业务' || action === '新建会话') assert.deepEqual(chat.session.messages.value, []);
+  });
+}
+
+for (const action of ['保存失败', '提前停止']) {
+  test('编辑' + action + '时保留原始轮次', async t => {
+    const { chat, state, client } = setup(t);
+    seedHistory(state, client, [12]);
+    await chat.session.init();
+    const { message } = state.helpers[0];
+    const rows = [{ role: 'user', id: '1' }, { role: 'assistant', id: '2' }];
+    message.list.value = rows.slice();
+    let deletes = 0;
+    message.deleteMessages = async () => { deletes++; };
+    state.beforeSave = async () => { throw Error('failed'); };
+    const edit = chat.session.editMessage(rows[0], '改写');
+    if (action === '提前停止') await chat.session.stop();
+    await edit;
+    assert.equal(deletes, 0);
+    assert.deepEqual(message.list.value, rows);
+    assert.equal(state.chats.length, 0);
+  });
+}
+
+test('删除旧轮次失败时保留原文与已保存的改写，不用混合历史请求补全', async t => {
+  const { chat, state, client } = setup(t);
+  seedHistory(state, client, [12]);
+  await chat.session.init();
+  const { message } = state.helpers[0];
+  const user = { role: 'user', id: '1', content: '原文' };
+  message.list.value = [user, { role: 'assistant', id: '2', content: '原回复' }];
+  message.deleteMessages = async () => { throw Error('failed'); };
+  await chat.session.editMessage(user, '改写');
+  assert.deepEqual(message.list.value.slice(0, 3).map(row => row.content), ['原文', '原回复', '改写']);
+  assert.equal(message.list.value.at(-1).status, 'error');
+  assert.equal(state.chats.length, 0);
+});
+
+async function beginPendingEdit(t, reject = false) {
+  const { chat, state, client } = setup(t);
+  const [source, other] = seedHistory(state, client, [12, 12]);
+  await chat.session.init();
+  const main = state.helpers[0];
+  const user = { id: '1', role: 'user', content: '原文' };
+  main.message.list.value = [user, { id: '2', role: 'assistant' }];
+  const release = deferred();
+  main.message.deleteMessages = async rows => {
+    main.message.list.value = main.message.list.value.filter(row => !rows.includes(row));
+    await release.promise;
+  };
+  let stream;
+  state.startStream = helper => {
+    stream = helper;
+    stream.agent.aborted = false;
+    if (reject) throw Error('stream failed');
+    stream.agent.isChatting.value = true;
+  };
+  const edit = chat.session.editMessage(user, '改写');
+  await settleWindow();
+  return { chat, state, source, other, main, edit, release, stream: () => stream };
+}
+
+for (const action of ['切换', '新建', '临时指令']) {
+  test('编辑重发期间' + action + '不会中断原回答，迟到的消息和收尾只属于原会话', async t => {
+    const { chat, state, other, main, edit, release, stream } = await beginPendingEdit(t);
+    const move = action === '切换' ? chat.session.switchSession(other.sessionCode) :
+      action === '新建' ? chat.session.newChat() :
+      chat.session.openShortcut({ temporary: true, components: [{}] });
+    await settleWindow();
+    release.resolve();
+    await Promise.all([edit, move]);
+    const old = stream();
+    assert.equal(old.agent.aborted, false);
+    assert.equal(old.agent.stopped, undefined);
+    const pending = { role: 'assistant', content: '新会话', status: 'pending' };
+    main.message.list.value = [pending];
+    const requests = state.calls.length;
+    old.message.plusMessage({ role: 'assistant', content: '旧会话回答', status: 'complete' });
+    old.agent.isChatting.value = false;
+    old.protocol.onDone?.();
+    await settleWindow();
+    assert.deepEqual(chat.session.messages.value, [pending]);
+    assert.equal(pending.status, 'pending');
+    assert.equal(state.calls.length, requests);
+    assert.deepEqual(chat.session.suggestions.value, []);
+  });
+}
+
+test('编辑流启动失败时封口，允许用户继续提问', async t => {
+  const { chat, state, edit, release } = await beginPendingEdit(t, true);
+  release.resolve();
+  await edit;
+  await settleWindow();
+  assert.equal(chat.session.messages.value.at(-1).status, 'error');
+  await chat.session.send('继续');
+  assert.equal(state.chats.at(-1).content, '继续');
+});
+
+test('切回仍在重发的会话能看到进行中的回答，停止仅作用于该流', async t => {
+  const { chat, main, source, other, edit, release, stream } = await beginPendingEdit(t);
+  release.resolve();
+  await edit;
+  await chat.session.switchSession(other.sessionCode);
+  stream().message.plusMessage({ role: 'assistant', status: 'streaming', content: '部分回答' });
+  await chat.session.switchSession(source.sessionCode);
+  assert.equal(chat.session.messages.value.at(-1).content, '部分回答');
+  assert.equal(chat.session.messageStatus.value, 'streaming');
+  await chat.session.stop();
+  assert.equal(stream().agent.stopped, true);
+  assert.equal(main.agent.stopped, undefined);
+  assert.equal(chat.session.messageStatus.value, 'complete');
+});
+
+test('编辑流重连时会话失效且 SDK 未回调结束，清除生成态并允许继续发送', async t => {
+  const { chat, state, edit, release, stream } = await beginPendingEdit(t);
+  release.resolve();
+  await edit;
+  stream().session.current.value = null;
+  stream().agent.isChatting.value = false;
+  await settleWindow();
+  assert.equal(chat.session.messageStatus.value, 'complete');
+  assert.equal(chat.session.messages.value.at(-1).status, 'error');
+  await chat.session.send('继续');
+  assert.equal(state.chats.at(-1).content, '继续');
 });

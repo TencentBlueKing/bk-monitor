@@ -6,13 +6,14 @@ const ts = require('typescript');
 
 function load(file, mocks, window, document) {
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, experimentalDecorators: true },
+    fileName: file,
+    compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: 'create', module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, experimentalDecorators: true },
   }).outputText;
   const exports = {};
-  new Function('exports', 'require', 'window', 'document', code)(exports, id => {
+  new Function('exports', 'require', 'window', 'document', 'create', code)(exports, id => {
     assert.ok(id in mocks, id);
     return mocks[id];
-  }, window, document);
+  }, window, document, mocks.vue?.h);
   return exports;
 }
 
@@ -200,4 +201,68 @@ test('缺少宿主句柄的微前端不会退回独立挂载', async () => {
   const { states } = watchEntry(handle);
   assert.equal(await handle.getAiWhale(), null);
   assert.deepEqual(states, [false]);
+});
+
+test('详情诊断等待占位组件停靠，关闭还原浮窗，加载中关闭不发送', async () => {
+  const vue = require(require.resolve('vue', { paths: [path.resolve(__dirname, '../src/trace')] }));
+  const dir = 'trace/pages/alarm-center/alarm-detail/components/diagnostic-analysis/';
+  const renderer = vue.createRenderer({
+    createElement: () => ({}), createComment: () => ({}), insert() {}, remove() {}, patchProp() {},
+    setElementText() {}, parentNode: () => null, nextSibling: () => null,
+  });
+  for (const mode of ['wide', 'narrow', 'cancel', 'failed']) {
+    const actions = [];
+    let visible = false;
+    const handle = {
+      registerSidebar: () => ({ unregister() {} }),
+      dock() {
+        actions.push('dock');
+        const previous = visible;
+        return { undock() { visible = previous; } };
+      },
+      diagnoseAlert() { actions.push('diagnose'); visible = true; },
+    };
+    let resolveWhale;
+    const pending = new Promise(resolve => { resolveWhale = resolve; });
+    const store = { alarmId: vue.ref('sample'), bizId: vue.ref(7) };
+    const deps = {
+      vue,
+      pinia: { storeToRefs: value => value },
+      'vue-i18n': { useI18n: () => ({ t: key => key }) },
+      './diagnostic-analysis.scss': {},
+      '@/components/ai-whale/handle': {
+        getAiWhale: async () => handle,
+        getExistingAiWhale: () => Promise.resolve(handle),
+        subscribeAiWhaleEntryEnabled(notify) { notify(true); },
+      },
+      '@/store/modules/alarm-center-detail': { useAlarmCenterDetailStore: () => store },
+    };
+    const { useAiWhaleSidebar } = load(dir + 'use-ai-whale-sidebar.ts', deps, {
+      matchMedia: () => ({ matches: mode !== 'narrow' }),
+    });
+    const Panel = load(dir + 'diagnostic-analysis.tsx', {
+      ...deps, '@/components/ai-whale/handle': { getAiWhale: () => pending },
+    }).default;
+    let sidebar;
+    const app = renderer.createApp({
+      setup() {
+        sidebar = useAiWhaleSidebar(true);
+        return () => sidebar.docked.value && vue.h(Panel, {
+          onClose: sidebar.closeSidebar, onDocked: sidebar.onDocked,
+        });
+      },
+    });
+    app.mount({});
+    await flush();
+    const diagnosis = sidebar.diagnose();
+    await flush();
+    assert.deepEqual(actions, mode === 'narrow' ? ['diagnose'] : []);
+    if (mode === 'cancel') app.unmount();
+    resolveWhale(mode === 'failed' ? null : handle);
+    await diagnosis;
+    if (mode === 'cancel' || mode === 'failed') assert.deepEqual(actions, []);
+    if (mode === 'wide') assert.deepEqual(actions, ['dock', 'diagnose']);
+    if (mode !== 'cancel') app.unmount();
+    assert.equal(visible, mode === 'narrow');
+  }
 });
