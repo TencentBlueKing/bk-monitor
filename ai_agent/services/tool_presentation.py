@@ -1,6 +1,7 @@
 """Human-readable tool presentation, redaction, 6 controlled Generative UI tools, and System Prompt."""
 
 from copy import deepcopy
+from datetime import datetime, timezone
 from functools import wraps
 import json
 import re
@@ -20,6 +21,7 @@ from ai_agent.services.alert_diagnosis_cards import (
     normalize_event_records_data,
     normalize_log_records_data,
     normalize_metric_series_data,
+    summarize_metric_series,
 )
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_PUBLICATION_MARKER,
@@ -150,6 +152,84 @@ def _trim_large_strings(value, *, max_str_len: int):
     return value
 
 
+def _add_metric_time_ranges(data):
+    """将目录给出的秒级分段转成 execute_tool 可直接复用的时间，避免模型手算时间戳。"""
+    alert = data.get("alert")
+    window = alert.get("analysis_window") if isinstance(alert, dict) else None
+    segments = window.get("segments") if isinstance(window, dict) else None
+    if not isinstance(segments, list):
+        return
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        start, end = segment.get("start_time"), segment.get("end_time")
+        if type(start) is not int or type(end) is not int or not 0 < end - start <= 86400:
+            continue
+        try:
+            segment["time_range"] = {
+                "start": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                "end": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+            }
+        except (ValueError, OSError, OverflowError):
+            continue
+
+
+def _compact_metric_result(payload, limit):
+    """在通用截断前保留时序证据和完整表达式。只处理模型副本，不改卡片引用。"""
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    if payload.get("tool_name") == "execute_range_query" and isinstance(data.get("series"), list):
+        series = data["series"]
+        summaries = summarize_metric_series(series)
+        payload["data"] = {
+            **{k: data[k] for k in ("unit", "is_partial", "truncated") if k in data},
+            "series_count": len(series),
+            "series_summary": summaries,
+            "point_format": "[数值, 毫秒时间戳]，last_valid 为最后一个有效点，缺测不补零。",
+        }
+        payload["truncated"] = True
+        payload["truncation_hint"] = "每条曲线独立统计，不要按摘要重建曲线。"
+        # 只省略整条摘要，不裁剪标签后再把不同曲线误认为同一条。
+        while summaries and _compact_json_len(payload) > limit:
+            del summaries[len(summaries) // 2 :]
+            payload["truncation_hint"] = "曲线摘要超限，不能推断全局峰值。以 series_count 判断是否返回曲线。"
+    elif payload.get("tool_name") == "find_metrics" and data.get("mode") == "diagnostic":
+        payload["truncated"] = True
+        payload["truncation_hint"] = "候选未实查。保留策略表达式和候选模板，未显示的候选不能视为不存在。"
+        for key in ("related_tables", "query_meta", "budgets"):
+            data.pop(key, None)
+        fields = (
+            "metric_id",
+            "scope",
+            "entity_ref",
+            "applied_labels",
+            "missing_labels",
+            "unapplied_alert_labels",
+            "verification_status",
+            "templates",
+        )
+        for key in ("trigger_metrics", "keyword_matches", "table_metrics", "alert_object_metrics"):
+            group = data.get(key)
+            if isinstance(group, dict) and isinstance(group.get("items"), list):
+                group["items"] = [
+                    {k: item[k] for k in fields if k in item} for item in group["items"] if isinstance(item, dict)
+                ]
+        if data.get("branch") == "alert_only" and _compact_json_len(payload) > limit:
+            data.pop("alert_object_metrics", None)
+    else:
+        return None
+    if _compact_json_len(payload) <= limit:
+        return payload
+    return {
+        "truncated": True,
+        "status": payload.get("status"),
+        "tool_name": payload["tool_name"],
+        **({"result_ref": payload["result_ref"]} if payload.get("result_ref") else {}),
+        "truncation_hint": "指标结果超过上限，无法完整展示。请缩小时间或候选范围，不能据此判断无数据。",
+    }
+
+
 def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref: str = ""):
     """Structured bounded truncation preserving valid JSON + total/returned metadata for LLM reasoning."""
     max_chars = int(
@@ -187,10 +267,16 @@ def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref:
         return result
 
     payload = deepcopy(result)
+    data = payload.get("data")
+    if payload.get("tool_name") == "find_metrics" and isinstance(data, dict) and data.get("mode") == "diagnostic":
+        _add_metric_time_ranges(data)
     if result_ref:
         payload["result_ref"] = result_ref
     if _compact_json_len(payload) <= max_chars:
         return payload
+
+    if compact := _compact_metric_result(payload, max_chars):
+        return compact
 
     container, list_key = _pick_primary_list_container(payload)
     if container is not None and list_key is not None:
@@ -313,10 +399,13 @@ def build_runtime_system_prompt(
             '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`，'
             "带顶层 `time_range`；只有明确要求趋势或分类统计时才传 `show_aggs:true`。\n"
             '- 告警指标趋势：先用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
+            "核对实体绑定、策略条件和时间分段，复用 analysis_window.segments 中的 time_range。"
             "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
-            "空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
+            "series_summary 是按曲线统计的摘要，发卡用原 result_ref。空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
             "- 告警日志：优先用 `get_alert_log_relations`（alert_id）定位索引，已知索引可直接用 `search_logs`"
-            "（index_set_id、query_string、limit、顶层 time_range）。按用户要求核对服务和级别字段。"
+            "（index_set_id、query_string、limit、顶层 time_range）。索引集精确过滤先核对字段，再传"
+            ' conditions={"field_list":[{"field_name":"<字段>","op":"eq","value":["<值>"]}],"condition_list":[]}。'
+            "多个条件用 and 连接。row_keyword 仅过滤返回样本，不改变上游 total。"
             "仅关键词命中时明确说是关键词匹配，不当作精确级别统计。\n"
             "- `authorization_unavailable` 表示鉴权服务不可用，本轮停止重试该工具并说明原因。\n"
             '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；可用顶层 `row_keyword` 按名称筛选。\n'

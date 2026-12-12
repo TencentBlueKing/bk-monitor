@@ -592,6 +592,10 @@ def compute_spec_digest(
 
 def format_generative_ui_fence(spec: dict) -> str:
     validate_ui_spec(spec)
+    return _encode_validated_fence(spec)
+
+
+def _encode_validated_fence(spec: dict) -> str:
     encoded = json.dumps(spec, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return f"```{GENERATIVE_UI_FENCE}\n{encoded}\n```"
 
@@ -863,7 +867,12 @@ class GenerativeUIPublicationStore:
         }
 
     @classmethod
-    def stage(
+    def stage(cls, *, spec: dict, **kwargs) -> dict:
+        validate_ui_spec(spec)
+        return cls._stage_validated(spec=spec, **kwargs)
+
+    @classmethod
+    def _stage_validated(
         cls,
         *,
         session_code: str,
@@ -881,7 +890,6 @@ class GenerativeUIPublicationStore:
         require_biz_id: bool = True,
         query_context: dict | None = None,
     ) -> dict:
-        validate_ui_spec(spec)
         canonical = resolve_canonical_card_type(card_type) if card_type != "common.text" else "common.text"
         biz_id = normalize_bk_biz_id(bk_biz_id)
         if require_biz_id and biz_id is None:
@@ -1257,7 +1265,9 @@ class TurnPublicationCollector:
                 return dict(existing)
             if len(self._items) >= self.max_cards:
                 raise ValueError(f"本轮最多发布 {self.max_cards} 张卡片，请合并展示或在下一轮继续")
-            ref = GenerativeUIPublicationStore.stage(
+            # build_card_spec 已校验这份独立副本。编码与存储之间不再重复做整张卡的协议校验。
+            fence = _encode_validated_fence(spec)
+            ref = GenerativeUIPublicationStore._stage_validated(
                 session_code=self.session_code,
                 username=self.username,
                 spec=spec,
@@ -1273,7 +1283,7 @@ class TurnPublicationCollector:
                 require_biz_id=require_biz_id,
                 query_context=query_context,
             )
-            self._items.append((ref, format_generative_ui_fence(spec)))
+            self._items.append((ref, fence))
             self._by_digest[digest] = ref
             return dict(ref)
 

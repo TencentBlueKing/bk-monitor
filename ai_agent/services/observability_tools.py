@@ -851,7 +851,15 @@ class InlineObservabilitySession:
         final_data = bounded.get("data")
         if tool_name == "search_logs" and isinstance(final_data, dict) and isinstance(final_data.get("list"), list):
             rows = final_data["list"]
+            conditions = values.get("conditions")
+            filters = conditions.get("field_list") if isinstance(conditions, dict) else None
             facts = {
+                "structured_filter_fields": [
+                    rule["field_name"]
+                    for rule in (filters if isinstance(filters, list) else [])
+                    if isinstance(rule, dict) and isinstance(rule.get("field_name"), str)
+                ],
+                "total_scope": "上游查询命中数，不包含 row_keyword 对当前页样本的二次过滤。",
                 "returned_rows": len(rows),
                 "reported_total": final_data.get("total"),
                 "independent_event_count": "unknown",

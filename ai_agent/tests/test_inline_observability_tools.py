@@ -675,3 +675,71 @@ def test_log_column_projection_preserves_full_evidence_and_total():
     assert projected == {"data": {"list": [{"body": "retry"}], "total": 7}}
     assert obs._project_log_columns(source, {}) is source
     assert source["data"]["list"][0]["__index"] == "sample"
+
+
+def test_diagnostic_query_retains_bound_template_and_roundtrips_alert_window(monkeypatch, patched_env):
+    start = 1700000000
+    segments = [{"start_time": start, "end_time": start + 300}, {"start_time": start, "end_time": start + 90000}]
+    template = {"promql": 'sum(sample{node="one"})', "recommended_step": "1m"}
+    candidate = {"metric_id": "sample", "scope": "entity", "entity_ref": "chosen", "templates": [template]}
+    raw = {
+        "mode": "diagnostic",
+        "branch": "alert_only",
+        "alert": {"analysis_window": {"segments": segments}},
+        "trigger_metrics": {"items": [candidate]},
+        "alert_object_metrics": {"items": [{"dimensions": ["dimension"] * 1000}]},
+        "probe_status": "not_probed",
+    }
+    view = tool_presentation.bound_tool_result_for_model({"tool_name": "find_metrics", "data": raw}, limit=1200)
+    assert view["truncated"] and view["data"]["probe_status"] == "not_probed"
+    assert view["data"]["trigger_metrics"]["items"] == [candidate]
+    first, invalid = view["data"]["alert"]["analysis_window"]["segments"]
+    assert "time_range" not in segments[0] and "time_range" not in invalid
+    metric = _sample_readonly_tool(name="execute_range_query", category="metrics")
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([metric]))
+    auth_check = Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"})
+    monkeypatch.setattr(obs, "session_permission_state", auth_check)
+    dispatch = Mock(return_value={"series": []})
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    result = session.call(
+        "execute_tool",
+        {
+            "tool_name": metric.name,
+            "time_range": first["time_range"],
+            "tool_args": {"promql": template["promql"], "step": "1m"},
+        },
+    )
+    params = dispatch.call_args.args[1]
+    assert auth_check.call_count == dispatch.call_count == 1
+    assert params["start_time"] == start and params["end_time"] == start + 300
+    assert params["promql"] == template["promql"] and result["data"] == {"series": []}
+
+
+def test_search_logs_reports_only_upstream_filters_and_preserves_page_scope(monkeypatch, patched_env):
+    tool = _sample_readonly_tool(name="search_logs", category="log")
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(
+        obs,
+        "session_permission_state",
+        lambda *a, **kw: {"state": "granted", "authorization_source": "native", "matched_action_id": "read"},
+    )
+    dispatch = Mock(return_value={"list": [{"body": "one"}, {"body": "two"}], "total": 12})
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    args = {
+        "tool_name": "search_logs",
+        "row_keyword": "one",
+        "tool_args": {"index_set_id": 3, "query_string": "error"},
+        "time_range": {"lookback": 10, "unit": "minutes"},
+    }
+    keyword = session.call("execute_tool", args)
+    assert keyword["host_evidence"]["structured_filter_fields"] == []
+    assert keyword["host_evidence"]["reported_total"] == 12 and keyword["host_filter"]["matched_rows"] == 1
+    args["tool_args"]["conditions"] = {
+        "field_list": [{"field_name": "level", "op": "eq", "value": ["error"]}],
+        "condition_list": [],
+    }
+    result = session.call("execute_tool", args)
+    assert result["host_evidence"]["structured_filter_fields"] == ["level"]
+    assert dispatch.call_args.args[1]["conditions"] == args["tool_args"]["conditions"]

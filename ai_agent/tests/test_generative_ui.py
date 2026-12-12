@@ -777,3 +777,66 @@ def test_log_record_card_limits_verified_samples_without_replacing_total(setting
     assert receipt["sample_count"] == 2 and receipt["match_count"] == 90
     fence = collector.fences[0]
     assert "sample-1" in fence and "WARN" in fence and "sample-2" not in fence and "__doc_id" not in fence
+
+
+def test_range_query_summary_preserves_card_points_and_instance_identity(settings, monkeypatch):
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="range", username="alice", bk_biz_id=7)
+    start = 1700000000
+    points = [[i % 100, (start + 60 * i) * 1000] for i in range(1440)]
+    series = [
+        {"alias": "_result_", "target": label, "dimensions": {"node": label, "zone": "a"}, "datapoints": values}
+        for label, values in (("first", points), ("second", [[-2, start + 60], [0, start], [None, start + 120]]))
+    ]
+    raw = {"series": series}
+    ref = collector.evidence_store.record("execute_range_query", raw)
+    view = bound_tool_result_for_model({"tool_name": "execute_range_query", "data": raw}, result_ref=ref, limit=24000)
+    assert view["truncated"] and view["data"]["series_count"] == 2
+    first, second = view["data"]["series_summary"]
+    assert first["valid_count"] == 1440 and first["max"] == [99, (start + 99 * 60) * 1000]
+    assert second["last_valid"] == [-2, (start + 60) * 1000]
+    assert second["max"] == [0, start * 1000] and second["missing_count"] == 1
+    assert collector.evidence_store.get(ref)["data"]["series"][0]["datapoints"] == points
+    card, _ = normalize_metric_series_data(title="test", series=series)
+    assert card["result"]["dimensions"] == [{"key": "zone", "alias": "zone", "value": "a"}]
+    assert [s["alias"] for s in card["result"]["series"]] == ["first", "second"]
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_metric_series_card")
+    receipt = json.loads(asyncio.run(tool.handler(result_ref=view["result_ref"])))
+    assert receipt["point_count"] == 1442 and receipt["missing_count"] == 1
+
+
+def test_large_metric_results_distinguish_missing_invalid_and_empty():
+    series = [{"datapoints": [[None, 1700000000]] * 100}, {"datapoints": [[1, "invalid"]]}]
+    view = bound_tool_result_for_model({"tool_name": "execute_range_query", "data": {"series": series}}, limit=800)
+    missing, invalid = view["data"]["series_summary"]
+    assert missing["valid_count"] == 0 and missing["missing_count"] == 100 and "max" not in missing
+    assert invalid["invalid"] and "max" not in invalid
+    empty = {"tool_name": "execute_range_query", "data": {"series": []}}
+    assert bound_tool_result_for_model(empty, limit=800) == empty
+    many = bound_tool_result_for_model({"tool_name": "execute_range_query", "data": {"series": series * 20}}, limit=800)
+    assert 0 < len(many["data"]["series_summary"]) < many["data"]["series_count"] == 40
+    assert len(json.dumps(many, separators=(",", ":"), ensure_ascii=False)) <= 800
+
+
+def test_publish_validates_once_and_public_entrypoints_still_reject_invalid_specs(monkeypatch):
+    calls = []
+
+    def checked(spec):
+        calls.append(spec)
+        validate_ui_spec(spec)
+
+    monkeypatch.setattr(generative_ui, "validate_ui_spec", checked)
+    collector = TurnPublicationCollector(session_code="valid", username="alice", bk_biz_id=7)
+    collector.publish("metric_series", _metric_data())
+    assert len(calls) == 1 and len(collector.fences) == 1
+    spec = calls[0]
+    spec["elements"]["card"]["props"]["data"] = {}
+    with pytest.raises(ValueError):
+        GenerativeUIPublicationStore.stage(
+            spec=spec, card_type="metric_series", session_code="valid", username="alice", bk_biz_id=7
+        )
+    with pytest.raises(ValueError):
+        generative_ui.format_generative_ui_fence(spec)
+    with pytest.raises(ValueError):
+        collector.publish("metric_series", {})
+    assert len(collector.fences) == 1

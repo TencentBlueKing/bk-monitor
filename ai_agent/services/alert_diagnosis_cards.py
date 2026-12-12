@@ -144,6 +144,30 @@ def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple
     return segments, missing_count
 
 
+def summarize_metric_series(series: list) -> list[dict]:
+    """复用卡片的采样点口径。每条曲线独立统计，保留缺测，避免把末尾空值当成零。"""
+    summaries = []
+    for index, item in enumerate(series):
+        if not isinstance(item, dict):
+            summaries.append({"index": index, "invalid": True})
+            continue
+        summary = {k: item[k] for k in ("key", "target", "alias", "unit", "dimensions") if k in item}
+        summary["index"] = index
+        summaries.append(summary)
+        try:
+            segments, missing = _normalize_datapoints_segments(item.get("datapoints"), field_path="datapoints")
+        except (OverflowError, OSError, ValueError):
+            summary["invalid"] = True
+            continue
+        points = [point for segment in segments for point in segment]
+        summary.update(valid_count=len(points), missing_count=missing)
+        if points:
+            summary["min"] = min(points, key=lambda point: point[0])
+            summary["max"] = max(points, key=lambda point: point[0])
+            summary["last_valid"] = max(points, key=lambda point: point[1])
+    return summaries
+
+
 def normalize_alert_conclusion_data(
     *,
     assessment: str,
@@ -224,19 +248,22 @@ def normalize_metric_series_data(
                 }
             )
 
+    # 曲线各自的实例不能作为全图过滤条件，只提取所有曲线相同的维度。
+    if not norm_dims and all(isinstance(row, dict) and isinstance(row.get("dimensions"), dict) for row in series):
+        for key, value in series[0]["dimensions"].items():
+            if str(key).strip() and all(key in row["dimensions"] and row["dimensions"][key] == value for row in series):
+                norm_dims.append({"key": str(key).strip(), "alias": str(key).strip(), "value": str(value)})
+
     norm_series: list[dict[str, Any]] = []
     total_missing = 0
     total_points = 0
     for idx, item in enumerate(series):
         if not isinstance(item, dict):
             raise CardNormalizationError(f"series[{idx}]", "曲线项必须是对象")
-        base_key = str(item.get("key") or item.get("target") or item.get("alias") or f"series_{idx + 1}").strip()
-        base_alias = str(item.get("alias") or item.get("target") or base_key).strip()
-        # Harvest series-level dimensions into result.dimensions if top-level dimensions are empty.
-        if not norm_dims and isinstance(item.get("dimensions"), dict):
-            for k, v in item["dimensions"].items():
-                if str(k).strip():
-                    norm_dims.append({"key": str(k).strip(), "alias": str(k).strip(), "value": str(v)})
+        # Grafana 范围查询的 _result_ 是占位别名，分组标签在 target 中。
+        alias = item.get("alias") if item.get("alias") != "_result_" else None
+        base_key = str(item.get("key") or item.get("target") or alias or f"series_{idx + 1}").strip()
+        base_alias = str(alias or item.get("target") or base_key).strip()
         segments, missing = _normalize_datapoints_segments(
             item.get("datapoints"), field_path=f"series[{idx}].datapoints"
         )
