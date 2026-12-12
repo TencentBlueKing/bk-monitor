@@ -47,6 +47,20 @@ test('a late content mount retains the deep link until it can actually select th
   assert.equal(h.route.query.activeTab, undefined);
 });
 
+test('AlarmDetail opens the full incident alert list even when topology loads later', async t => {
+  const response = deferred();
+  const h = createHarness({ query: { activeTab: 'AlarmDetail' }, results: response.promise });
+  t.after(h.unmount);
+  await flush();
+  response.resolve(panels(true));
+  await flush();
+  assert.equal(h.vm.refContent.active, 'FailureView');
+  assert.equal(h.vm.refContent.activeTab, 'AlarmDetail');
+  assert.equal(h.vm.refContent.alertIdsObject?.ids, undefined);
+  assert.equal(h.vm.refContent.isViewNewestAlarm, false);
+  assert.deepEqual(h.route.query, { from: 'now-7d', to: 'now', fromPage: 'alarm-center' });
+});
+
 for (const tab of ['FailureTopo', 'FailureView']) {
   test(`an explicit ${tab} wins over a later panel response`, async t => {
     const response = deferred();
