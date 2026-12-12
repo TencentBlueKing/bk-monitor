@@ -805,6 +805,10 @@ def test_trend_requires_exact_intent_and_reproducible_chart(settings):
         "outside",
         "conflict",
         "gap",
+        "compare",
+        "compare_missing",
+        "compare_groups",
+        "compare_denied",
         "get_alert_info",
         "execute_range_query",
     ],
@@ -837,6 +841,8 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
     checks = []
 
+    denied = "execute_range_query" if case == "compare_denied" else case
+
     def permission(tool, request, biz, *args, **kwargs):
         assert request.user.username == "alice" and biz == 7
         if tool.name == "execute_range_query":
@@ -844,7 +850,7 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
             assert args[0]["step"] == "60s"
         checks.append(tool.name)
         return {
-            "state": "missing" if tool.name == case else "granted",
+            "state": "missing" if tool.name == denied else "granted",
             "authorization_source": "native",
             "matched_action_id": "read",
         }
@@ -867,6 +873,11 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
         series[0]["datapoints"].append([8, 1700000040])
     elif case == "gap":
         series[0]["datapoints"].append([None, 1700000090])
+    if case in ("aligned", "compare", "compare_groups"):
+        series[0]["thresholds"] = [{"yAxis": 5}]
+        series[0]["unit"] = "Time||ms"
+    if case == "compare_groups":
+        series.append({"target": "other", "datapoints": [[12, 1700000040]], "thresholds": [{"yAxis": 5}]})
     alert = _trend_alert()
     alert["description"] = "x" * 30000
     alert["latest_time"] = 1700000040
@@ -874,7 +885,8 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     graph = Mock(return_value={"series": series, "is_partial": case == "partial", "truncated": case == "truncated"})
     monkeypatch.setattr(obs, "_read_alert_graph", graph)
     monkeypatch.setattr(obs, "dispatch_tool", dispatch)
-    rows = [{"role": "user", "content": "查看告警 42 的指标趋势", "property": {"turn_id": "trend"}}]
+    question = "告警 42 的峰值和触发阈值相差多少？" if case.startswith("compare") else "查看告警 42 的指标趋势"
+    rows = [{"role": "user", "content": question, "property": {"turn_id": "trend"}}]
     interface = Mock()
     interface.iter_chat_session_contents.return_value = rows
     interface.api_client.api = _fake_api(rows)
@@ -898,17 +910,31 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
         [] if case == "get_alert_info" else ["get_alert_info"]
     )
     answer = rows[-1]["content"]
-    if case in checks:
+    if denied in checks:
         graph.assert_not_called()
         assert "权限" in answer
         assert not rows[-1]["property"].get("extra")
         return
     graph.assert_called_once_with(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000160)
+    if case.startswith("compare"):
+        assert "generative_ui" not in answer and not rows[-1]["property"].get("extra")
+        if case == "compare_groups":
+            assert "分组" in answer and "高出" not in answer
+        elif case == "compare_missing":
+            assert "无法计算差值" in answer and "高出" not in answer
+        else:
+            assert "静态阈值为 5，峰值高出 4" in answer
+            assert frames[-2]["name"] == "monitor.report_suggestions"
+            assert question not in frames[-2]["value"]["questions"]
+        return
     if case in ("empty", "missing", "partial", "truncated", "outside", "conflict"):
         assert "无法确认峰值" in answer and not rows[-1]["property"].get("extra")
         return
     assert frames[-2]["name"] == "monitor.report_suggestions"
     assert frames[-2]["value"]["questions"][0] == "查看告警 42 的时间线"
+    assert all("触发阈值" not in q for q in frames[-2]["value"]["questions"])
+    assert ("静态阈值为 5，峰值高出 4" in answer) == (case == "aligned")
+    assert ("单位 ms" in answer) == (case == "aligned")
     assert "2 个有效采样点" in answer
     assert "峰值为 9（2023-11-15 06:14:00）" in answer and "最后一个有效值为 0（2023-11-15 06:15:00）" in answer
     assert "对应的采样值为 9" in answer
@@ -917,6 +943,7 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
         assert "排除" in answer and len(series[0]["datapoints"]) == 5
         block = next(f["delta"] for f in frames if "```generative_ui" in f.get("delta", ""))
         card = json.loads(block.split("```generative_ui")[1].split("```")[0])["elements"]["card"]
+        assert "单位 ms" in card["props"]["data"]["result"]["title"]
         assert card["props"]["data"]["result"]["series"][0]["datapoints"] == [[9, 1700000040000], [0, 1700000100000]]
     assert len(rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]) == 1
 
@@ -1109,3 +1136,41 @@ def test_alert_graph_reads_only_current_series(monkeypatch):
     reader.assert_called_once_with(
         id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000100, expression="a", include_trace=False
     )
+
+
+def test_threshold_comparison_uses_only_the_single_graph_line_and_current_window():
+    from ai_agent.services.alert_metric_query import threshold_alert_id, threshold_comparison
+
+    assert threshold_alert_id("告警 42 的峰值和触发阈值相差多少？") == "42"
+    assert threshold_alert_id("告警 42 的峰值和触发阈值相差多少？并和昨日比较") is None
+    assert threshold_alert_id("告警 42 的峰值和触发阈值相差多少？告警 43 呢") is None
+    points = [[0.3, 0], [0.2, 60000], [None, 120000], [0.3, 180000], [0.2, 300000], [0.1, 360000], [0, 420000]]
+    row = {"thresholds": [{"yAxis": 0.1}], "datapoints": points}
+    answer = threshold_comparison(row, 0.3, 60)
+    assert "峰值高出 0.2" in answer
+    assert "4 个高于阈值（分 3 段），1 个等于阈值，1 个低于阈值" in answer
+    assert "分钟" not in answer and "触发" not in answer
+    for invalid in (
+        None,
+        [],
+        [{}],
+        [{"yAxis": 0}, {"yAxis": 1}],
+        [{"yAxis": True}],
+        [{"yAxis": "3"}],
+        [{"yAxis": float("inf")}],
+    ):
+        assert threshold_comparison({**row, "thresholds": invalid}, 0.3, 60) is None
+    for peak, expected in ((-2, "峰值比阈值低 2"), (0, "峰值与阈值相等"), (2, "峰值高出 2")):
+        row = {"thresholds": [{"yAxis": 0}], "datapoints": [[peak, 0]]}
+        assert expected in threshold_comparison(row, peak, 60)
+
+
+def test_graph_unit_preserves_scale_and_ignores_untrusted_units():
+    from ai_agent.services.alert_metric_query import graph_unit, threshold_comparison
+
+    row = {"unit": "percent", "thresholds": [{"yAxis": 2}], "datapoints": [[3, 1000]]}
+    assert graph_unit(row) == "%"
+    assert "高出 1 个百分点" in threshold_comparison(row, 3, 60)
+    assert graph_unit({"unit": "percentunit"}) == "比值"
+    for raw in ("none", "unknown", "[link](example)", "missing||invalid", "a||b||c", None):
+        assert not graph_unit({"unit": raw})

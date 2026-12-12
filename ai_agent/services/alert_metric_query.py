@@ -1,16 +1,25 @@
 """从已授权的告警详情还原单指标查询，不执行上游返回的代码或任意表达式。"""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
+import math
 import re
 
 _NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
 _DEFAULT_TABLE = re.compile(r"[a-zA-Z0-9_]+\.__default__")
 _TREND = re.compile(r"查看告警 ([0-9]{1,32}) 的指标趋势")
+_THRESHOLD = re.compile(r"告警 ([0-9]{1,32}) 的峰值和触发阈值相差多少[？?]?")
 
 
 def trend_alert_id(question):
     if isinstance(question, str) and (match := _TREND.fullmatch(question.strip())):
+        return match[1]
+    return None
+
+
+def threshold_alert_id(question):
+    if isinstance(question, str) and (match := _THRESHOLD.fullmatch(question.strip())):
         return match[1]
     return None
 
@@ -151,3 +160,57 @@ def alert_metric_query(alert, *, alert_id, bk_biz_id):
         "tool_args": {"promql": promql, "step": f"{interval}s"},
         "time_range": window,
     }
+
+
+def graph_unit(series):
+    """沿用原图单位，不自动缩放采样值，也不把自定义字符串当作 Markdown 输出。"""
+    raw = series.get("unit")
+    if not isinstance(raw, str) or not raw:
+        return ""
+    from core.errors.metric_meta import MetricUnitCategoryNotExist, MetricUnitIdInvalid
+    from core.unit import load_unit
+
+    try:
+        unit = load_unit(raw)
+    except (MetricUnitCategoryNotExist, MetricUnitIdInvalid):
+        return ""
+    if unit.gid == "percentunit":
+        return "比值"
+    if unit.gid == "none" or not re.fullmatch(r"[a-zA-Z0-9°µ%/²³]{1,20}", unit.suffix):
+        return ""
+    return unit.suffix
+
+
+def threshold_comparison(series, peak, interval):
+    """仅使用本次原图同一曲线的静态阈值线。原图已统一单位，但未提供触发方向和持续周期。"""
+    line = _one(series.get("thresholds")).get("yAxis")
+    if type(line) not in (int, float) or (type(line) is float and not math.isfinite(line)):
+        return None
+    diff = Decimal(str(peak)) - Decimal(str(line))
+    if diff == 0:
+        relation = "与阈值相等"
+    else:
+        relation = f"高出 {diff}" if diff > 0 else f"比阈值低 {abs(diff)}"
+        if graph_unit(series) == "%":
+            relation += " 个百分点"
+    text = f"原图静态阈值为 {line}，峰值{relation}。"
+
+    # 缺测、跳过一个周期或与阈值相等都会截断高于/低于阈值的一段。只计样本，不推算时长。
+    counts = {"高于": 0, "等于": 0, "低于": 0}
+    runs = dict.fromkeys(counts, 0)
+    previous, last_stamp = None, None
+    for value, stamp in series["datapoints"]:
+        if value is None:
+            previous = None
+            continue
+        kind = "高于" if value > line else "低于" if value < line else "等于"
+        counts[kind] += 1
+        if previous != kind or stamp - last_stamp != interval * 1000:
+            runs[kind] += 1
+        previous, last_stamp = kind, stamp
+    parts = []
+    for kind, count in counts.items():
+        if count:
+            segments = f"（分 {runs[kind]} 段）" if runs[kind] > 1 else ""
+            parts.append(f"{count} 个{kind}阈值{segments}")
+    return text + "有效采样中，" + "，".join(parts) + "。"

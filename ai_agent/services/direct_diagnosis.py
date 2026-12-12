@@ -11,7 +11,7 @@ from uuid import uuid4
 from asgiref.sync import async_to_sync
 
 from ai_agent.services.agui import public_tool_call
-from ai_agent.services.alert_metric_query import trend_alert_id
+from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
 from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
@@ -53,6 +53,10 @@ def direct_questions(question, answer, refs, recent_questions=()):
         if "metric_series" not in cards:
             return None
         view = "trend"
+    elif alert_id := threshold_alert_id(question):
+        if not answer.startswith(f"告警 {alert_id} 的有效采样峰值为"):
+            return None
+        view = "threshold"
     elif alert_id := timeline_alert_id(question):
         if not answer.startswith(f"告警 {alert_id} "):
             return None
@@ -65,10 +69,13 @@ def direct_questions(question, answer, refs, recent_questions=()):
     trend = f"查看{target} 的指标趋势"
     logs = f"{target} 期间有哪些异常日志？"
     affected = f"{target} 影响了哪些实例？"
+    changes = f"{target} 发生前后有哪些变更？"
     if view == "trend":
-        candidates = [timeline, f"{target} 的峰值和触发阈值相差多少？", logs, affected]
+        candidates = [timeline, logs, affected, changes]
+    elif view == "threshold":
+        candidates = [trend, timeline, logs, affected, changes]
     elif view == "timeline":
-        candidates = [trend, logs, affected, f"{target} 发生前后有哪些变更？"]
+        candidates = [trend, logs, affected, changes]
     else:
         candidates = [timeline, _evidence_question(cards, target), trend, logs, affected]
     return [item for item in candidates if item not in recent_questions][:3]
@@ -207,6 +214,7 @@ def prepare_trend(alert_id, tools, collector):
         "publish": publish,
         "query": {"tool_name": "alert_graph_query", "tool_args": {"id": alert_id}},
         "store": collector.evidence_store,
+        "interval": entry["data"]["graph_panel"]["targets"][0]["data"]["query_configs"][0]["interval"],
         "start": entry["data"]["begin_time"],
         "end": entry["data"]["end_time"],
         "latest": entry["data"].get("latest_time"),
@@ -216,8 +224,9 @@ def prepare_trend(alert_id, tools, collector):
 def trend_events(plan, question, span):
     from ai_agent.services.alert_diagnosis_cards import alert_window_series, summarize_metric_series
 
+    comparison_id = threshold_alert_id(question)
     if span is not None:
-        span.set_attribute("bk.turn.route", "direct_alert_trend")
+        span.set_attribute("bk.turn.route", "direct_alert_threshold" if comparison_id else "direct_alert_trend")
     if "error" in plan:
         yield from _finish(question, _reply(plan, "report"), span, True)
         return
@@ -255,6 +264,29 @@ def trend_events(plan, question, span):
     if any(s.get("invalid") for s in summaries) or not any(s.get("valid_count") for s in summaries):
         yield from _finish(question, "告警时段缺少可用的指标采样点，无法确认峰值。", span)
         return
+    comparison = None
+    unit = ""
+    if len(summaries) == 1:
+        unit = graph_unit(projected[0])
+        peak = summaries[0]["max"]
+        comparison = threshold_comparison(projected[0], peak[0], plan["interval"])
+    unit_label = f"（单位 {unit}）" if unit else ""
+    notes = ""
+    if any(row["missing_count"] for row in summaries):
+        notes += "曲线有缺测，未按零补齐。"
+    if excluded:
+        notes += "已排除告警时段外的采样点。"
+    # 兼容历史会话中的阈值追问。重新查证，但不再发布相同的图。
+    if comparison_id:
+        if len(summaries) != 1:
+            yield from _finish(question, "原图含多条曲线，请指定需要对比的分组。", span)
+            return
+        answer = (
+            f"告警 {comparison_id} 的有效采样峰值为 {peak[0]}{unit_label}，采样时间为北京时间 {_sample_time(peak)}。"
+        )
+        answer += comparison or "原图没有唯一可用的静态阈值，无法计算差值。请核对告警策略。"
+        yield from _finish(question, answer + notes, span)
+        return
     if projected != series:
         # 保留原始证据。另存经时间过滤和去重的同源曲线，禁止图表再读未筛选的点。
         ref = plan["store"].record(
@@ -263,7 +295,7 @@ def trend_events(plan, question, span):
             arguments=entry["arguments"],
             time_window=entry["time_window"],
         )
-    args = {"result_ref": ref, "title": "告警时段指标趋势"}
+    args = {"result_ref": ref, "title": f"告警时段指标趋势{unit_label}"}
     publish = plan["publish"]
     call = SimpleNamespace(id=uuid4().hex, name=publish.name, arguments=args)
     yield {"event": "think", "tool_call": public_tool_call(call, "start")}
@@ -278,7 +310,7 @@ def trend_events(plan, question, span):
     answer = "已按告警原图查询，各分组的曲线见下方。"
     if len(summaries) == 1:
         row = summaries[0]
-        peak, last = row["max"], row["last_valid"]
+        last = row["last_valid"]
         latest = plan["latest"]
         event_point = next(
             (
@@ -289,16 +321,14 @@ def trend_events(plan, question, span):
             None,
         )
         answer = (
-            f"按告警原图查询，{row['valid_count']} 个有效采样点的峰值为 {peak[0]}（{_sample_time(peak)}），"
+            f"按告警原图查询{unit_label}，{row['valid_count']} 个有效采样点的峰值为 {peak[0]}（{_sample_time(peak)}），"
             f"最后一个有效值为 {last[0]}（{_sample_time(last)}），均为北京时间。"
         )
         if event_point and event_point[1] != last[1]:
             answer += f"最近一次告警事件（{_sample_time(event_point)}）对应的采样值为 {event_point[0]}。"
-    if any(row["missing_count"] for row in summaries):
-        answer += "曲线有缺测，未按零补齐。"
-    if excluded:
-        answer += "已排除告警时段外的采样点。"
-    yield from _finish(question, answer, span)
+        if comparison:
+            answer += "\n\n" + comparison
+    yield from _finish(question, answer + notes, span)
 
 
 def _sample_time(point):
