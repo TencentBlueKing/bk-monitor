@@ -344,6 +344,21 @@ export default defineComponent({
       if (target) sendShortcut(fillSelectedText(target, text));
     };
 
+    // 历史 Markdown 的追问锚点不是 Trace 路由。新追问只走「你可能想问」。
+    const handleLegacyFollowup = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>('a[href]');
+      if (
+        !link?.hash.startsWith('#whale-followup=') ||
+        link.origin !== location.origin ||
+        link.pathname !== location.pathname ||
+        link.search !== location.search
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
     const generativeUi = createWhaleCardsGenerativeUi({
       onAddToChat: (event: AddToChatEvent) => {
         chat.session.inputValue.value = appendDiagnosisReference(
@@ -601,6 +616,7 @@ export default defineComponent({
       frame,
       generativeUi,
       handleAsideResize,
+      handleLegacyFollowup,
       handleNewChat,
       handleSelectSession,
       handleSelectionShortcut,
@@ -916,7 +932,7 @@ export default defineComponent({
       chat.inputValue.value = question;
     };
     // 在编辑器处理 Tab 前接收按键。Vue 支持 Capture 后缀，JSX 的 HTMLAttributes 只列出冒泡事件。
-    const suggestionKeys = { onKeydownCapture: handleSuggestionTab };
+    const messageEvents = { onClickCapture: this.handleLegacyFollowup, onKeydownCapture: handleSuggestionTab };
     const renderMessage = (slotProps: MessageSlotProps) => {
       const last = chat.messages.value.at(-1);
       const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
@@ -967,7 +983,7 @@ export default defineComponent({
             {renderHeader()}
             <div
               class='ai-whale-window__body'
-              {...suggestionKeys}
+              {...messageEvents}
             >
               <ChatContainer
                 v-slots={{ message: renderMessage }}

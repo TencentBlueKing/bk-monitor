@@ -379,29 +379,32 @@ const createChatSession = (
     }
   };
 
-  /** 保存用户消息并开始生成回答；prepare 返回本次使用的会话 */
-  const dispatch = async (content: string, property: MessageProperty, prepare: () => Promise<null | string>) => {
+  const runSend = async (send: () => Promise<boolean>) => {
     if (!active || bizId === null || sending.value) return false;
     clearSuggestions();
     sending.value = true;
     cancelRequested = false;
     try {
       await init();
-      const sessionCode = await prepare();
-      if (!active || cancelRequested || !sessionCode) {
-        sending.value = false;
-        return false;
-      }
-      await agent.chat(content, sessionCode, undefined, undefined, property);
+      if (!active || cancelRequested || !(await send())) return false;
     } catch {
-      sending.value = false;
-      markUnanswered();
+      if (active) markUnanswered();
       return false;
+    } finally {
+      sending.value = false;
     }
-    sending.value = false;
     if (cancelRequested) await stop();
     return true;
   };
+
+  /** 保存用户消息并开始生成回答；prepare 返回本次使用的会话 */
+  const dispatch = (content: string, property: MessageProperty, prepare: () => Promise<null | string>) =>
+    runSend(async () => {
+      const sessionCode = await prepare();
+      if (!active || cancelRequested || !sessionCode) return false;
+      await agent.chat(content, sessionCode, undefined, undefined, property);
+      return true;
+    });
 
   /** 输入框发送 */
   const sendInput = async (content: unknown, docSchema?: TagSchema, followupSession?: string) => {
@@ -501,7 +504,7 @@ const createChatSession = (
       return;
     }
     // 一次性分析在空白的临时会话里进行
-    if (isTemporarySessionShortcut(target)) resetView();
+    if (isTemporarySessionShortcut(target)) await enqueue(resetView);
     activeShortcut = target;
     selectedShortcut.value = chatShortcut;
   };
@@ -536,18 +539,36 @@ const createChatSession = (
     return undefined;
   };
 
-  /** 删除该提问及之后的消息后重新发送 */
+  /** 先保存改写后的提问，再按旧轮次 ID 删除，避免停止或切换会话时丢失提问。 */
   const resend = async (target: IUserMessage, content: IUserMessage['content'], property?: MessageProperty) => {
     if (isGenerating.value || typeof content !== 'string') return;
     const index = message.list.value.indexOf(target);
     const sessionCode = currentSessionCode.value;
     if (index < 0 || !sessionCode || loading.value || message.isDeleteLoading.value) return;
-    const isCurrent = () => active && !cancelRequested && !loading.value && sessionCode === currentSessionCode.value;
-    await dispatch(content, property, async () => {
-      if (!isCurrent() || message.isDeleteLoading.value || message.list.value[index] !== target) return null;
-      await message.deleteMessages(message.list.value.slice(index));
-      return isCurrent() ? sessionCode : null;
-    });
+    const isCurrent = () => active && sessionCode === currentSessionCode.value;
+    await runSend(() =>
+      enqueue(async () => {
+        if (!isCurrent() || cancelRequested || loading.value || message.isDeleteLoading.value) return false;
+        if (message.list.value[index] !== target) return false;
+
+        // 与会话切换串行。只删除保存前的快照，补全直接使用这次保存的消息，不能再调用 chat 重复写入。
+        const removed = message.list.value.slice(index);
+        await message.createAndPlusMessage({
+          content,
+          property,
+          role: MessageRole.User,
+          sessionCode,
+          status: MessageStatus.Complete,
+        });
+        if (!isCurrent()) return false;
+        await message.deleteMessages(removed);
+        if (!isCurrent()) return false;
+        // 已提交的编辑必须启动一次补全，不能让删除期间的停止请求截断重发。
+        cancelRequested = false;
+        void agent.streamRequest({ sessionCode });
+        return true;
+      })
+    );
   };
 
   const deleteTurn = async (target: IUserMessage) => {
@@ -636,7 +657,7 @@ const createChatSession = (
     selectedShortcut.value = null;
     persistentSessionCode = '';
     clearDraft();
-    resetView();
+    await enqueue(resetView);
   };
 
   const switchSession = async (sessionCode: string) => {

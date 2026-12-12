@@ -92,6 +92,12 @@ function setup(t, initialBiz = 12) {
       };
       const message = {
         list: ref([]), isListLoading: ref(false), isDeleteLoading: ref(false),
+        plusMessage(row) { message.list.value.push(row); },
+        async createAndPlusMessage(row) {
+          request('session_content/', { role: row.role, session_code: row.sessionCode }, 'POST');
+          await state.beforeSave?.();
+          message.plusMessage({ ...row, id: 'saved' });
+        },
         async getMessages(sessionCode) {
           request('session_content/', { session_code: sessionCode });
           message.list.value = [{ role: 'assistant', sessionCode }];
@@ -103,6 +109,11 @@ function setup(t, initialBiz = 12) {
         async getAgentInfo() { request('agent/info/'); await state.beforeConfig?.(); },
         async chat(content, sessionCode, _a, _b, property) {
           request('session_content/', { role: 'user', session_code: sessionCode }, 'POST');
+          const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
+          state.chats.push({ bizId, sessionCode, content, property });
+        },
+        streamRequest({ sessionCode }) {
+          const { content, property } = message.list.value.at(-1);
           const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
           state.chats.push({ bizId, sessionCode, content, property });
         },
@@ -422,12 +433,16 @@ function setupWindow(t) {
     }) },
   };
   const mod = {};
-  new Function('exports', 'require', 'document', windowComponent)(mod, id => deps[id] || {}, { body: {} });
+  class Element {}
+  const location = new URL('https://example.org/app/?space=demo#/detail');
+  new Function('exports', 'require', 'document', 'Element', 'location', windowComponent)(
+    mod, id => deps[id] || {}, { body: {} }, Element, location
+  );
   let handle;
   const scope = vue.effectScope();
   t.after(() => scope.stop());
   const view = scope.run(() => mod.default.setup({}, { emit() {}, expose(api) { handle = api; } }));
-  return { chat, view, handle, state, biz, shortcuts };
+  return { chat, view, handle, state, biz, shortcuts, Element, location };
 }
 
 const settleWindow = () => new Promise(resolve => setImmediate(resolve));
@@ -700,8 +715,8 @@ test('编辑历史追问只保留原来绑定的卡片，清空正文不删除�
   const user = { id: 1, role: 'user', content: '追问' + marker, property: { turn_id: 'old' } };
   message.list.value = [user, { id: 2, role: 'assistant' }];
   message.deleteMessages = async removed => {
-    assert.deepEqual(removed, message.list.value);
-    message.list.value = [];
+    assert.deepEqual(removed.map(row => row.id), [1, 2]);
+    message.list.value = message.list.value.filter(row => !removed.includes(row));
   };
   const visible = chat.session.displayMessages.value[0];
   await chat.session.editMessage(visible, '  ');
@@ -725,4 +740,99 @@ test('编辑期间切换会话，不删除新会话消息也不重发', async t 
   await pending;
   assert.equal(deletes, 0);
   assert.equal(state.chats.length, 1);
+});
+
+test('历史追问不改写当前路由，不误拦普通链接或其他页面的锚点', t => {
+  const { view, state, Element, location } = setupWindow(t);
+  const hash = '#whale-followup=' + 'b'.repeat(32) + '.1';
+  for (const [href, blocked] of [
+    [hash, true],
+    ['#whale-followup=old', true],
+    ['#/detail', false],
+    ['/other/' + hash, false],
+    ['?space=other' + hash, false],
+    ['https://example.net/app/' + hash, false],
+  ]) {
+    const target = new Element();
+    target.closest = selector => selector === 'a[href]' ? new URL(href, location) : null;
+    const event = new Event('click', { cancelable: true });
+    Object.defineProperty(event, 'target', { value: target });
+    view.handleLegacyFollowup(event);
+    assert.equal(event.defaultPrevented, blocked, href);
+    assert.equal(event.cancelBubble, blocked, href);
+  }
+  assert.equal(state.chats.length, 0);
+});
+
+for (const action of ['停止', '切换会话', '新建会话', '切换业务']) {
+  test('编辑删除旧轮次期间' + action + '，新提问已保存在原会话，且不会串会话', async t => {
+    const { chat, state, client, biz } = setup(t);
+    const [source, other] = seedHistory(state, client, [12, 12]);
+    await chat.session.init();
+    const { message } = state.helpers[0];
+    const user = { role: 'user', id: '1', content: '原问题' };
+    message.list.value = [user, { role: 'assistant', id: '2' }, { role: 'user', id: '3' }, { role: 'assistant', id: '4' }];
+    const release = deferred();
+    let deleted;
+    message.deleteMessages = async rows => {
+      deleted = rows.map(row => row.id);
+      message.list.value = message.list.value.filter(row => !rows.includes(row));
+      await release.promise;
+    };
+    const edit = chat.session.editMessage(user, '改写');
+    await settleWindow();
+    assert.deepEqual(deleted, ['1', '2', '3', '4']);
+    const saved = message.list.value[0];
+    assert.equal(saved?.id, 'saved');
+    let change;
+    if (action === '停止') await chat.session.stop();
+    if (action === '新建会话') change = chat.session.newChat();
+    if (action === '切换会话') change = chat.session.switchSession(other.sessionCode);
+    if (action === '切换业务') {
+      biz.value = 13;
+      chat.reset();
+    }
+    release.resolve();
+    await Promise.all([edit, change]);
+    assert.equal(saved?.content, '改写');
+    assert.equal(saved.sessionCode, source.sessionCode);
+    assert.equal(state.calls.filter(c => c.url === 'session_content/' && c.data.role === 'user').length, 1);
+    assert.deepEqual(state.chats.map(c => c.sessionCode), action === '切换业务' ? [] : [source.sessionCode]);
+    if (action === '切换会话') assert.deepEqual(chat.session.messages.value, [{ role: 'assistant', sessionCode: other.sessionCode }]);
+    if (action === '切换业务' || action === '新建会话') assert.deepEqual(chat.session.messages.value, []);
+  });
+}
+
+for (const action of ['保存失败', '提前停止']) {
+  test('编辑' + action + '时保留原始轮次', async t => {
+    const { chat, state, client } = setup(t);
+    seedHistory(state, client, [12]);
+    await chat.session.init();
+    const { message } = state.helpers[0];
+    const rows = [{ role: 'user', id: '1' }, { role: 'assistant', id: '2' }];
+    message.list.value = rows.slice();
+    let deletes = 0;
+    message.deleteMessages = async () => { deletes++; };
+    state.beforeSave = async () => { throw Error('failed'); };
+    const edit = chat.session.editMessage(rows[0], '改写');
+    if (action === '提前停止') await chat.session.stop();
+    await edit;
+    assert.equal(deletes, 0);
+    assert.deepEqual(message.list.value, rows);
+    assert.equal(state.chats.length, 0);
+  });
+}
+
+test('删除旧轮次失败时保留原文与已保存的改写，不用混合历史请求补全', async t => {
+  const { chat, state, client } = setup(t);
+  seedHistory(state, client, [12]);
+  await chat.session.init();
+  const { message } = state.helpers[0];
+  const user = { role: 'user', id: '1', content: '原文' };
+  message.list.value = [user, { role: 'assistant', id: '2', content: '原回复' }];
+  message.deleteMessages = async () => { throw Error('failed'); };
+  await chat.session.editMessage(user, '改写');
+  assert.deepEqual(message.list.value.slice(0, 3).map(row => row.content), ['原文', '原回复', '改写']);
+  assert.equal(message.list.value.at(-1).status, 'error');
+  assert.equal(state.chats.length, 0);
 });
