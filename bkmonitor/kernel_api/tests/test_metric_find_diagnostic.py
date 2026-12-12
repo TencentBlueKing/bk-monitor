@@ -923,3 +923,189 @@ def test_diagnostic_rejects_alert_from_other_tenant(settings, mocker):
     mocker.patch.object(resource_find, "ensure_alert_belongs_to_biz", return_value=alert)
     with pytest.raises(PermissionDenied):
         resource_find.FindMetricsResource().request(mode="diagnostic", bk_biz_id=2, alert_id="sample")
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_apm_service_alert_isolates_app_tables_and_blocks_cross_app_leakage(mocker):
+    """APM 服务告警仅绑定当前应用的结果表，禁止在 alert_only 与 keyword_search 中串入同业务其他 APM 应用表。"""
+    _patch_catalog_runtime(mocker)
+    mocker.patch.object(resource_find, "Permission").return_value.is_allowed.return_value = True
+
+    # 字母序靠前的其他应用表、目标应用表、以及易发生前缀冲突的 demo_v2 应用表
+    for table_id in (
+        "2_bkapm_metric_alpha.__default__",
+        "2_bkapm_metric_demo.__default__",
+        "2_bkapm_metric_demo_v2.__default__",
+    ):
+        for field in ("bk_apm_count", "bk_apm_duration_bucket", "bk_apm_duration_sum", "bk_apm_total"):
+            dims = ("service_name", "app_name", "le") if field.endswith("_bucket") else ("service_name", "app_name")
+            _seed_metric(
+                bk_biz_id=2,
+                data_source_label="custom",
+                result_table_id=table_id,
+                metric_field=field,
+                dimensions=dims,
+            )
+
+    from apm_web.models import Application
+
+    mock_qs = mocker.MagicMock()
+    mock_qs.filter.return_value.values.return_value.__getitem__.return_value = [
+        {
+            "app_name": "demo",
+            "trace_result_table_id": "2_bkapm.trace_demo",
+            "metric_result_table_id": "2_bkapm_metric_demo.__default__",
+        }
+    ]
+    mocker.patch.object(Application.objects, "filter", return_value=mock_qs)
+
+    apm_alert = _synthetic_alert(
+        target_type="APM-SERVICE",
+        target="demo:order-api",
+        dimensions=[
+            {"key": "app_name", "value": "demo"},
+            {"key": "tags.service_name", "value": "order-api"},
+        ],
+        event_metrics=["custom.2_bkapm_metric_demo.__default__.bk_apm_count"],
+    )
+    mocker.patch.object(resource_find, "ensure_alert_belongs_to_biz", return_value=apm_alert)
+
+    # 1. Path 1 (alert_only)：alert_object_metrics 只能来自 2_bkapm_metric_demo.__default__
+    res = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, alert_id="apm-iso-1", mode="diagnostic", candidate_limit=10
+    )
+    assert res["branch"] == "alert_only"
+    aom_items = res["alert_object_metrics"]["items"]
+    assert aom_items
+    assert {item["result_table_id"] for item in aom_items} == {"2_bkapm_metric_demo.__default__"}
+    assert "bk_apm_count" not in {item["metric_field"] for item in aom_items}
+    assert {"bk_apm_duration_bucket", "bk_apm_duration_sum", "bk_apm_total"}.issubset(
+        {item["metric_field"] for item in aom_items}
+    )
+    for item in aom_items:
+        assert item["scope"] == "entity"
+        _assert_valid_promql(item["templates"][0]["promql"])
+
+    # 2. Path 2 (alert_id + keyword)：其他应用表（含前缀冲突 demo_v2）绝不能标记为 entity 或生成实体模板
+    res_kw = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, alert_id="apm-iso-1", keyword="duration sum", mode="diagnostic", candidate_limit=10
+    )
+    kw_by_table = {item["result_table_id"]: item for item in res_kw["keyword_matches"]["items"]}
+    assert kw_by_table["2_bkapm_metric_demo.__default__"]["scope"] == "entity"
+    assert kw_by_table["2_bkapm_metric_demo.__default__"]["templates"]
+    for other_table in ("2_bkapm_metric_alpha.__default__", "2_bkapm_metric_demo_v2.__default__"):
+        assert kw_by_table[other_table]["scope"] != "entity"
+        assert kw_by_table[other_table]["templates"] == []
+
+    # 3. 无权威关联表时，APM 内置扫描不得退化为跨全业务扫其他 APM 应用表
+    mock_empty_qs = mocker.MagicMock()
+    mock_empty_qs.filter.return_value.values.return_value.__getitem__.return_value = []
+    mocker.patch.object(Application.objects, "filter", return_value=mock_empty_qs)
+    apm_alert_no_table = _synthetic_alert(
+        target_type="APM-SERVICE",
+        target="unknown_app:order-api",
+        dimensions=[
+            {"key": "app_name", "value": "unknown_app"},
+            {"key": "tags.service_name", "value": "order-api"},
+        ],
+        event_metrics=[],
+    )
+    mocker.patch.object(resource_find, "ensure_alert_belongs_to_biz", return_value=apm_alert_no_table)
+    res_no_table = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, alert_id="apm-iso-2", mode="diagnostic", candidate_limit=10
+    )
+    assert res_no_table["alert_object_metrics"]["items"] == []
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_catalog_scope_prioritizes_top10_and_gauge_sum_inference(mocker):
+    """无实体过滤的目录检索默认优先 topk(10, ...) 防大基数；瞬时 *_lag_sum 识别为 gauge 而非 counter。"""
+    _patch_catalog_runtime(mocker)
+
+    _seed_metric(
+        bk_biz_id=2,
+        data_source_label="bk_monitor",
+        result_table_id="",
+        metric_field="kube_pod_container_resource_requests_memory_bytes",
+        dimensions=("pod", "namespace"),
+        default_dimensions=("pod",),
+    )
+    _seed_metric(
+        bk_biz_id=2,
+        data_source_label="bk_monitor",
+        result_table_id="",
+        metric_field="container_cpu_usage_seconds_total",
+        dimensions=("pod", "namespace"),
+        default_dimensions=("pod",),
+    )
+    _seed_metric(
+        bk_biz_id=2,
+        data_source_label="custom",
+        result_table_id="2_svc.__default__",
+        metric_field="http_request_duration_bucket",
+        dimensions=("service_name", "le"),
+        default_dimensions=("service_name",),
+    )
+    _seed_metric(
+        bk_biz_id=2,
+        data_source_label="bk_monitor",
+        result_table_id="exporter_kafka.__default__",
+        metric_field="kafka_consumergroup_lag_sum",
+        dimensions=("bk_target_ip", "topic"),
+        default_dimensions=("bk_target_ip",),
+    )
+    _seed_metric(
+        bk_biz_id=2,
+        data_source_label="custom",
+        result_table_id="2_svc.__default__",
+        metric_field="http_request_duration_sum",
+        dimensions=("service_name",),
+        default_dimensions=("service_name",),
+    )
+
+    # 1. Gauge (无实体)：默认首条为 top10，全量包含 top10/avg/max
+    res_gauge = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, keyword="requests memory", mode="diagnostic", include_all_templates=True
+    )
+    g_item = res_gauge["keyword_matches"]["items"][0]
+    assert [t["name"] for t in g_item["templates"]] == ["top10", "avg", "max"]
+    assert g_item["templates"][0]["promql"].startswith("topk(10, avg by (pod)")
+    _assert_valid_promql(g_item["templates"][0]["promql"])
+
+    # 2. Counter (无实体)：默认首条为 top10 rate，全量包含 top10/rate/increase
+    res_cnt = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, keyword="container cpu usage", mode="diagnostic", include_all_templates=True
+    )
+    c_item = res_cnt["keyword_matches"]["items"][0]
+    assert [t["name"] for t in c_item["templates"]] == ["top10", "rate", "increase"]
+    assert c_item["templates"][0]["promql"].startswith("topk(10, sum by (pod) (rate(")
+    _assert_valid_promql(c_item["templates"][0]["promql"])
+
+    # 3. Histogram (无实体)：默认首条为 top10 P99，全量包含 top10/p99/p95
+    res_hist = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, keyword="http request duration bucket", mode="diagnostic", include_all_templates=True
+    )
+    h_item = res_hist["keyword_matches"]["items"][0]
+    assert [t["name"] for t in h_item["templates"]] == ["top10", "p99", "p95"]
+    assert h_item["templates"][0]["promql"].startswith("topk(10, histogram_quantile(0.99,")
+    _assert_valid_promql(h_item["templates"][0]["promql"])
+
+    # 4. 瞬时聚合 *_lag_sum 推断为 gauge（不生成 rate()），耗时 *_duration_sum 保持 counter
+    res_lag = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, keyword="kafka lag sum", mode="diagnostic", include_all_templates=True
+    )
+    lag_item = res_lag["keyword_matches"]["items"][0]
+    assert lag_item["metric_field"] == "kafka_consumergroup_lag_sum"
+    assert lag_item["metric_type"] == "gauge"
+    assert lag_item["metric_type_source"] == "gauge_sum_rule"
+    assert "rate(" not in lag_item["templates"][0]["promql"]
+    _assert_valid_promql(lag_item["templates"][0]["promql"])
+
+    res_dur_sum = resource_find.FindMetricsResource().request(
+        bk_biz_id=2, keyword="http request duration sum", mode="diagnostic"
+    )
+    dur_item = res_dur_sum["keyword_matches"]["items"][0]
+    assert dur_item["metric_field"] == "http_request_duration_sum"
+    assert dur_item["metric_type"] == "counter"
+    assert "rate(" in dur_item["templates"][0]["promql"]
+    _assert_valid_promql(dur_item["templates"][0]["promql"])

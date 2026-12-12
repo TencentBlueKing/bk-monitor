@@ -23,6 +23,7 @@ from kernel_api.resource.log_search import GetIndexSetListResource
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.resource.metric_find_diagnostic import (
     DEFAULT_CANDIDATE_LIMIT,
+    GAUGE_SUM_SUFFIXES,
     MAX_CANDIDATE_LIMIT,
     ensure_alert_access_strict,
     execute_diagnostic_find_metrics,
@@ -64,9 +65,11 @@ def infer_metric_type(metric: dict) -> str:
     ):
         # 采集器内置的主机、拨测指标上报的是周期值。
         return "gauge"
-    field = metric["metric_field"]
+    field = metric["metric_field"].lower()
     if field.endswith("_bucket"):
         return "histogram"
+    if field.endswith(GAUGE_SUM_SUFFIXES):
+        return "gauge"
     if field.endswith(("_total", "_count", "_sum")):
         return "counter"
     return "gauge"

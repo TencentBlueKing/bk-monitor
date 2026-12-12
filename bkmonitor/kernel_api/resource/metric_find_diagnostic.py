@@ -251,6 +251,29 @@ MATCH_OP_STR = {
     "MatchOp.NotRe": "!~",
 }
 
+APM_METRIC_TABLE_APP_RE = re.compile(r"bkapm_metric_([^.]+)")
+
+# 瞬时状态聚合总和指标（如队列积压总和、容量/使用量总和）虽以 _sum 结尾，语义为 Gauge 而非单调 Counter。
+GAUGE_SUM_SUFFIXES: tuple[str, ...] = (
+    "_lag_sum",
+    "_backlog_sum",
+    "_pending_sum",
+    "_queue_sum",
+    "_queue_size_sum",
+    "_depth_sum",
+    "_usage_sum",
+    "_used_sum",
+    "_free_sum",
+    "_available_sum",
+    "_capacity_sum",
+    "_utilization_sum",
+)
+
+
+def _extract_apm_table_app_name(table_id: str) -> str | None:
+    match = APM_METRIC_TABLE_APP_RE.search(table_id or "")
+    return match.group(1) if match else None
+
 
 def escape_label_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
@@ -268,11 +291,14 @@ def infer_metric_type_with_source(metric: dict[str, Any]) -> tuple[str, str]:
     source = metric.get("data_source_label") or ""
     table = metric.get("result_table_id") or ""
     field = metric.get("metric_field") or ""
+    field_lower = field.lower()
     if source == "bk_monitor" and table.startswith(("system.", "uptimecheck.")):
         return "gauge", "builtin_datasource_rule"
-    if field.endswith("_bucket"):
+    if field_lower.endswith("_bucket"):
         return "histogram", "suffix_inference"
-    if field.endswith(("_total", "_count", "_sum")):
+    if field_lower.endswith(GAUGE_SUM_SUFFIXES):
+        return "gauge", "gauge_sum_rule"
+    if field_lower.endswith(("_total", "_count", "_sum")):
         return "counter", "suffix_inference"
     return "gauge", "default_unconfirmed"
 
@@ -1367,6 +1393,7 @@ def bind_entity_to_metric(
     shared_dimensions: dict[str, str] | None = None,
     has_alert: bool = False,
     entity_resolution_status: str = "not_applicable",
+    allowed_tables: set[str] | None = None,
 ) -> dict[str, Any]:
     """核验指标目录维度是否支持完整、不可放宽的实体身份；绝不静默丢弃必需身份过滤。"""
     dims = [d["id"] for d in (metric.get("dimensions") or []) if isinstance(d, dict) and d.get("id")]
@@ -1524,7 +1551,7 @@ def bind_entity_to_metric(
             missing.append("service|service_name")
 
     elif etype == "apm_service":
-        # APM 指标表本身按应用隔离；需要 service_name 维度，且表归属该应用或指标含 app_name 维度。
+        # APM 指标表本身按应用隔离；既要校验 service_name 维度，也要防止跨应用串表绑定。
         if "service_name" in dim_set:
             applied["service_name"] = id_labels["service_name"]
             identity_group_by.append("service_name")
@@ -1532,10 +1559,20 @@ def bind_entity_to_metric(
             missing.append("service_name")
 
         app_name = id_labels["app_name"]
-        if "app_name" in dim_set:
+        rt = metric.get("result_table_id") or ""
+        table_app = _extract_apm_table_app_name(rt)
+        in_allowed_tables = allowed_tables is not None and rt in allowed_tables
+
+        # 若已解析出当前 APM 应用的权威结果表集合，但该指标不在其中，则禁止跨应用绑定；
+        # 若表名本身归属其他 APM 应用（bkapm_metric_<other>），同样禁止绑定。
+        if allowed_tables is not None and rt and not in_allowed_tables:
+            missing.append("app_name")
+        elif table_app is not None and table_app != app_name and not in_allowed_tables:
+            missing.append("app_name")
+        elif "app_name" in dim_set:
             applied["app_name"] = app_name
             identity_group_by.append("app_name")
-        elif f"bkapm_metric_{app_name}" not in (metric.get("result_table_id") or ""):
+        elif not in_allowed_tables and table_app != app_name:
             missing.append("app_name")
 
     if missing:
@@ -1614,7 +1651,24 @@ def build_diagnostic_templates(
         return f"{op} by ({', '.join(labels)}) ({expr})" if labels else f"{op}({expr})"
 
     all_templates: list[dict[str, Any]] = []
+    # 无实体过滤且按维度分组时（scope=catalog），优先输出 topk(10, ...) 防止全业务大基数曲线撑爆调用方上下文。
+    prefer_top10 = not entity_bound and bool(group_by)
+
     if metric_type == "histogram":
+        if prefer_top10:
+            p99_expr = f"histogram_quantile(0.99, {agg('sum', f'rate({selector}[{rate_window}])', ['le', *group_by])})"
+            all_templates.append(
+                {
+                    "name": "top10",
+                    "description": "P99 分位值最高的 10 个",
+                    "promql": f"topk(10, {p99_expr})",
+                    "scope": scope,
+                    "entity_scoped": False,
+                    "recommended_step": step,
+                    "rate_window": rate_window,
+                    "verification_selector": selector,
+                }
+            )
         for quantile in (99, 95):
             all_templates.append(
                 {
@@ -1632,11 +1686,25 @@ def build_diagnostic_templates(
                 }
             )
     elif metric_type == "counter":
+        rate_expr = agg("sum", f"rate({selector}[{rate_window}])")
+        if prefer_top10:
+            all_templates.append(
+                {
+                    "name": "top10",
+                    "description": "每秒速率最高的 10 个",
+                    "promql": f"topk(10, {rate_expr})",
+                    "scope": scope,
+                    "entity_scoped": False,
+                    "recommended_step": step,
+                    "rate_window": rate_window,
+                    "verification_selector": selector,
+                }
+            )
         all_templates.append(
             {
                 "name": "rate",
                 "description": "每秒速率",
-                "promql": agg("sum", f"rate({selector}[{rate_window}])"),
+                "promql": rate_expr,
                 "scope": scope,
                 "entity_scoped": entity_bound,
                 "recommended_step": step,
@@ -1657,6 +1725,19 @@ def build_diagnostic_templates(
             }
         )
     else:
+        if prefer_top10:
+            all_templates.append(
+                {
+                    "name": "top10",
+                    "description": "最高的 10 个",
+                    "promql": f"topk(10, {agg('avg', selector)})",
+                    "scope": scope,
+                    "entity_scoped": False,
+                    "recommended_step": step,
+                    "rate_window": None,
+                    "verification_selector": selector,
+                }
+            )
         all_templates.append(
             {
                 "name": "avg",
@@ -1689,19 +1770,6 @@ def build_diagnostic_templates(
                     "promql": selector,
                     "scope": scope,
                     "entity_scoped": True,
-                    "recommended_step": step,
-                    "rate_window": None,
-                    "verification_selector": selector,
-                }
-            )
-        elif group_by:
-            all_templates.append(
-                {
-                    "name": "top10",
-                    "description": "最高的 10 个",
-                    "promql": f"topk(10, {agg('avg', selector)})",
-                    "scope": scope,
-                    "entity_scoped": False,
                     "recommended_step": step,
                     "rate_window": None,
                     "verification_selector": selector,
@@ -1827,6 +1895,8 @@ def _fetch_alert_object_candidates(
     base_qs = _base_time_series_queryset(bk_biz_id, data_source_label)
     seen_metric_ids = set(trigger_metric_ids)
     candidates: list[dict[str, Any]] = []
+    verified_tables = [t["table_id"] for t in related_tables if t.get("catalog_exists")][:MAX_RELATED_TABLES_SCAN]
+    apm_allowed_tables = set(verified_tables) if etype == "apm_service" and verified_tables else None
 
     # 1. 内置实体诊断指标目录（Cost Tier 2）
     builtin_specs = BUILTIN_ENTITY_METRICS.get(etype) or []
@@ -1843,10 +1913,13 @@ def _fetch_alert_object_candidates(
             builtin_q_list.append(Q(metric_field=mf))
             builtin_field_category[mf] = spec["category"]
 
-    if builtin_q_list:
-        builtin_qs = base_qs.filter(reduce(lambda a, b: a | b, builtin_q_list)).order_by("-use_frequency", "id")[
-            :MAX_CATALOG_SCAN
-        ]
+    # APM 指标表按应用严格隔离：内置指标仅在当前应用的权威关联表内检索，无关联表时禁止扫同业务其他 APM 应用表。
+    skip_unscoped_apm_builtin = etype == "apm_service" and not verified_tables
+    if builtin_q_list and not skip_unscoped_apm_builtin:
+        builtin_base_qs = base_qs.filter(result_table_id__in=verified_tables) if etype == "apm_service" else base_qs
+        builtin_qs = builtin_base_qs.filter(reduce(lambda a, b: a | b, builtin_q_list)).order_by(
+            "-use_frequency", "id"
+        )[:MAX_CATALOG_SCAN]
         builtin_items = _fetch_metric_items(bk_biz_id, builtin_qs)
         for item in builtin_items:
             mid = item.get("metric_id") or ""
@@ -1859,6 +1932,7 @@ def _fetch_alert_object_candidates(
                 shared_dimensions=shared_dimensions,
                 has_alert=True,
                 entity_resolution_status="resolved",
+                allowed_tables=apm_allowed_tables,
             )
             if not binding["entity_bound"]:
                 continue
@@ -1881,7 +1955,6 @@ def _fetch_alert_object_candidates(
             )
 
     # 2. 关联结果表中的其他非触发指标（Cost Tier 1：区分业务/自定义表与内置系统指标）
-    verified_tables = [t["table_id"] for t in related_tables if t.get("catalog_exists")][:MAX_RELATED_TABLES_SCAN]
     if verified_tables:
         rt_qs = base_qs.filter(result_table_id__in=verified_tables).order_by("-use_frequency", "id")[:MAX_CATALOG_SCAN]
         rt_items = _fetch_metric_items(bk_biz_id, rt_qs)
@@ -1896,6 +1969,7 @@ def _fetch_alert_object_candidates(
                 shared_dimensions=shared_dimensions,
                 has_alert=True,
                 entity_resolution_status="resolved",
+                allowed_tables=apm_allowed_tables,
             )
             if not binding["entity_bound"]:
                 continue
@@ -2094,6 +2168,7 @@ def _search_keyword_candidates(
     step: str,
     rate_window: str,
     include_all_templates: bool,
+    allowed_tables: set[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """多词跨字段受控召回：SQL 只在短/索引字段上做有界预筛，绝不对 description 无条件全表扫描。"""
     base_qs = _base_time_series_queryset(bk_biz_id, data_source_label)
@@ -2139,6 +2214,7 @@ def _search_keyword_candidates(
             shared_dimensions=shared_dimensions,
             has_alert=has_alert,
             entity_resolution_status=entity_resolution_status,
+            allowed_tables=allowed_tables,
         )
         candidate = _format_candidate(
             item,
@@ -2226,6 +2302,7 @@ def _search_table_candidates(
     step: str,
     rate_window: str,
     include_all_templates: bool,
+    allowed_tables: set[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """严格表内过滤：仅列当前空间可见表的真实指标字段，跨空间/未知表不返回任何结构。"""
     # 先核验该表在当前租户与业务空间是否可见（不带 keyword，但遵守 data_source_label）
@@ -2268,6 +2345,7 @@ def _search_table_candidates(
             shared_dimensions=shared_dimensions,
             has_alert=has_alert,
             entity_resolution_status=entity_resolution_status,
+            allowed_tables=allowed_tables,
         )
         candidate = _format_candidate(
             item,
@@ -2433,6 +2511,12 @@ def execute_diagnostic_find_metrics(
             "probe_window": window_plan["probe_window"],
         }
 
+        apm_trigger_allowed_tables = (
+            {t["table_id"] for t in related_tables if t.get("catalog_exists")}
+            if selected_entity and selected_entity.get("entity_type") == "apm_service" and related_tables
+            else None
+        )
+
         # 触发指标在 alert_only 路径始终解析；有触发指标时也便于定位根因起点。
         if branch == "alert_only":
             trigger_items, trigger_total = _fetch_trigger_metrics(
@@ -2450,6 +2534,7 @@ def execute_diagnostic_find_metrics(
                     shared_dimensions=shared_dimensions,
                     has_alert=True,
                     entity_resolution_status=entity_resolution["status"],
+                    allowed_tables=apm_trigger_allowed_tables,
                 )
                 formatted_triggers.append(
                     _format_candidate(
@@ -2486,6 +2571,12 @@ def execute_diagnostic_find_metrics(
                 include_all_templates=include_all_templates,
             )
 
+    apm_allowed_tables = (
+        {t["table_id"] for t in related_tables if t.get("catalog_exists")}
+        if selected_entity and selected_entity.get("entity_type") == "apm_service" and related_tables
+        else None
+    )
+
     if branch == "keyword_search":
         keyword_group, synonyms_used = _search_keyword_candidates(
             bk_biz_id,
@@ -2502,6 +2593,7 @@ def execute_diagnostic_find_metrics(
             step=default_step,
             rate_window=default_rate_window,
             include_all_templates=include_all_templates,
+            allowed_tables=apm_allowed_tables,
         )
     elif branch == "table_filter":
         table_group, synonyms_used = _search_table_candidates(
@@ -2520,6 +2612,7 @@ def execute_diagnostic_find_metrics(
             step=default_step,
             rate_window=default_rate_window,
             include_all_templates=include_all_templates,
+            allowed_tables=apm_allowed_tables,
         )
 
     # 顶层状态判定
