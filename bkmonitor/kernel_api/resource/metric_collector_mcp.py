@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
+from django.conf import settings
 from django.db.models import Count, Q
 from rest_framework import serializers
 
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.time_tools import utc2biz_str
-from kernel_api.resource.mcp_response import MCPResource
+from kernel_api.resource.mcp_response import MCPResource, check_json_size, get_max_response_bytes
 from kernel_api.unified_mcp.permissions import _principal
 from monitor_web.collecting.resources.backend import (
     BatchRetryConfigResource,
@@ -24,6 +26,8 @@ from monitor_web.collecting.resources.backend import (
     ToggleCollectConfigStatusResource,
 )
 from monitor_web.collecting.resources.status import CollectTargetStatusResource
+from monitor_web.collecting.resources.tencent_cloud import validate_configmap_params
+from monitor_web.collecting.tencent_cloud import is_qcloud_plugin, new_form_definition
 from monitor_web.models.collecting import CollectConfigMeta, DeploymentConfigVersion
 from monitor_web.models.plugin import CollectorPluginMeta, PluginVersionHistory
 from monitor_web.plugin.constant import PluginType
@@ -70,6 +74,94 @@ def _get_visible_plugin(*, bk_tenant_id: str, bk_biz_id: int, plugin_id: str) ->
     if plugin is None:
         raise serializers.ValidationError({"plugin_id": f"采集插件 {plugin_id} 不存在或当前业务无权使用"})
     return plugin
+
+
+def _qcloud_plugin_entry(*, bk_tenant_id: str, bk_biz_id: int) -> dict[str, Any] | None:
+    """腾讯云采集是虚拟插件，仅在环境配置后作为发现入口注入。"""
+    config = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
+    if not config:
+        return None
+    plugin_id = settings.TENCENT_CLOUD_METRIC_PLUGIN_ID
+    # 若租户内存在同名非 K8S 普通插件，由 DB 查询正常返回，避免列表出现重复 plugin_id
+    if (
+        CollectorPluginMeta.objects.filter(bk_tenant_id=bk_tenant_id, plugin_id=plugin_id)
+        .exclude(plugin_type=PluginType.K8S)
+        .exists()
+    ):
+        return None
+    now_time = utc2biz_str(datetime.now())
+    return {
+        "plugin_id": plugin_id,
+        "plugin_display_name": str(config.get("plugin_display_name") or plugin_id),
+        "plugin_type": PluginType.K8S,
+        "bk_biz_id": 0,
+        "label": config.get("label", "os"),
+        "tag": config.get("tag", ""),
+        "status": "normal",
+        "config_version": 1,
+        "info_version": 1,
+        "is_support_remote": False,
+        "related_conf_count": CollectConfigMeta.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            bk_biz_id=bk_biz_id,
+            plugin_id__in=[plugin_id, f"{plugin_id}_{bk_biz_id}"],
+        ).count(),
+        "update_user": "system",
+        "update_time": now_time,
+    }
+
+
+def _qcloud_virtual_detail(plugin_id: str, *, bk_biz_id: int = 0) -> dict[str, Any]:
+    """腾讯云插件在首次创建前没有 DB 行，按插件配置构造只读详情。"""
+    config = settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG
+    now_time = utc2biz_str(datetime.now())
+    return {
+        "plugin_id": plugin_id,
+        "plugin_display_name": str(config.get("plugin_display_name") or plugin_id),
+        "plugin_type": PluginType.K8S,
+        "tag": config.get("tag", ""),
+        "label": config.get("label", "os"),
+        "bk_biz_id": 0 if plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID else bk_biz_id,
+        "status": "normal",
+        "stage": PluginVersionHistory.Stage.RELEASE,
+        "config_version": 1,
+        "info_version": 1,
+        "metric_json": [],
+        "enable_field_blacklist": True,
+        "is_support_remote": False,
+        "is_official": True,
+        "is_safety": True,
+        "is_split_measurement": True,
+        "os_type_list": [],
+        "edit_allowed": False,
+        "delete_allowed": False,
+        "export_allowed": False,
+        "related_conf_count": 0,
+        "create_user": "system",
+        "create_time": now_time,
+        "update_user": "system",
+        "update_time": now_time,
+    }
+
+
+def _validate_qcloud_configmap_params(params: dict[str, Any]) -> None:
+    """复用 ConfigMap 参数序列化器，把字段级错误带回 MCP 调用方。"""
+    try:
+        validate_configmap_params(params)
+    except serializers.ValidationError as exc:
+        raise serializers.ValidationError({"params": exc.detail}) from None
+
+
+def _validate_qcloud_configmaps_size(configmaps: Any) -> None:
+    """入口粗筛：文件列表本身超过 MCP 响应上限时直接拒绝。"""
+    max_bytes = get_max_response_bytes()
+    try:
+        check_json_size(configmaps or [], max_bytes)
+    except serializers.ValidationError:
+        raise serializers.ValidationError(
+            {"params": {"configmaps": f"文件列表超过 MCP 回读上限（{max_bytes} 字节），请减小文件体积或拆分采集配置"}},
+            code="result_too_large",
+        ) from None
 
 
 def _normalize_order(order: str) -> str:
@@ -125,6 +217,27 @@ class ListMetricCollectorPluginsResource(MetricCollectorMCPMixin, MCPResource):
         bk_biz_id = validated_request_data["bk_biz_id"]
         user = self._current_user(bk_biz_id)
         bk_tenant_id = user.tenant_id
+        page = validated_request_data["page"]
+        page_size = validated_request_data["page_size"]
+        search_key = validated_request_data["search_key"].strip()
+        labels = [label.strip() for label in validated_request_data["labels"].split(",") if label.strip()]
+
+        virtual = _qcloud_plugin_entry(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id)
+        if virtual is not None:
+            keep = (
+                (
+                    not validated_request_data.get("plugin_type")
+                    or validated_request_data["plugin_type"] == virtual["plugin_type"]
+                )
+                and (not labels or virtual["label"] in labels)
+                and validated_request_data["status"] == PluginVersionHistory.Stage.RELEASE
+                and (
+                    not search_key
+                    or search_key.lower() in virtual["plugin_id"].lower()
+                    or search_key.lower() in virtual["plugin_display_name"].lower()
+                )
+            )
+            virtual = virtual if keep else None
 
         plugins = CollectorPluginMeta.objects.filter(
             bk_tenant_id=bk_tenant_id,
@@ -133,50 +246,53 @@ class ListMetricCollectorPluginsResource(MetricCollectorMCPMixin, MCPResource):
 
         if validated_request_data.get("plugin_type"):
             plugins = plugins.filter(plugin_type=validated_request_data["plugin_type"])
-        labels = [label.strip() for label in validated_request_data["labels"].split(",") if label.strip()]
         if labels:
             plugins = plugins.filter(label__in=labels)
 
         plugin_ids = list(plugins.values_list("plugin_id", flat=True))
-        if not plugin_ids:
+        if not plugin_ids and virtual is None:
             return {
                 "count": 0,
-                "page": validated_request_data["page"],
-                "page_size": validated_request_data["page_size"],
+                "page": page,
+                "page_size": page_size,
                 "results": [],
             }
 
-        versions = (
-            PluginVersionHistory.objects.filter(
-                bk_tenant_id=bk_tenant_id,
-                plugin_id__in=plugin_ids,
-                stage=validated_request_data["status"],
+        ordered_versions: list[PluginVersionHistory] = []
+        if plugin_ids:
+            versions = (
+                PluginVersionHistory.objects.filter(
+                    bk_tenant_id=bk_tenant_id,
+                    plugin_id__in=plugin_ids,
+                    stage=validated_request_data["status"],
+                )
+                .select_related("config", "info")
+                .defer("info__metric_json", "info__description_md")
             )
-            .select_related("config", "info")
-            .defer("info__metric_json", "info__description_md")
-        )
-        search_key = validated_request_data["search_key"].strip()
-        if search_key:
-            matched_meta_ids = list(
-                plugins.filter(
-                    Q(plugin_id__icontains=search_key)
-                    | Q(create_user__icontains=search_key)
-                    | Q(update_user__icontains=search_key)
-                ).values_list("plugin_id", flat=True)
-            )
-            versions = versions.filter(
-                Q(plugin_id__in=matched_meta_ids) | Q(info__plugin_display_name__icontains=search_key)
-            )
+            if search_key:
+                matched_meta_ids = list(
+                    plugins.filter(
+                        Q(plugin_id__icontains=search_key)
+                        | Q(create_user__icontains=search_key)
+                        | Q(update_user__icontains=search_key)
+                    ).values_list("plugin_id", flat=True)
+                )
+                versions = versions.filter(
+                    Q(plugin_id__in=matched_meta_ids) | Q(info__plugin_display_name__icontains=search_key)
+                )
 
-        latest_versions: dict[str, PluginVersionHistory] = {}
-        for version in versions.order_by("plugin_id", "config_version", "info_version", "id"):
-            latest_versions[version.plugin_id] = version
+            latest_versions: dict[str, PluginVersionHistory] = {}
+            for version in versions.order_by("plugin_id", "config_version", "info_version", "id"):
+                latest_versions[version.plugin_id] = version
 
-        ordered_versions = sorted(latest_versions.values(), key=lambda item: item.update_time, reverse=True)
+            ordered_versions = sorted(latest_versions.values(), key=lambda item: item.update_time, reverse=True)
+
         total = len(ordered_versions)
-        page = validated_request_data["page"]
-        page_size = validated_request_data["page_size"]
-        page_versions = ordered_versions[(page - 1) * page_size : page * page_size]
+        head = [virtual] if virtual else []
+        offset = (page - 1) * page_size
+        page_head = head[offset:]
+        start = max(offset - len(head), 0)
+        page_versions = ordered_versions[start : start + page_size - len(page_head)]
 
         page_plugin_ids = [version.plugin_id for version in page_versions]
         plugin_map = {
@@ -197,7 +313,7 @@ class ListMetricCollectorPluginsResource(MetricCollectorMCPMixin, MCPResource):
             .annotate(count=Count("plugin_id"))
         }
 
-        results = []
+        results = [*page_head]
         for version in page_versions:
             plugin = plugin_map.get(version.plugin_id)
             if plugin is None:
@@ -219,7 +335,7 @@ class ListMetricCollectorPluginsResource(MetricCollectorMCPMixin, MCPResource):
                     "update_time": utc2biz_str(version.update_time),
                 }
             )
-        return {"count": total, "page": page, "page_size": page_size, "results": results}
+        return {"count": len(head) + total, "page": page, "page_size": page_size, "results": results}
 
 
 class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
@@ -230,10 +346,29 @@ class GetMetricCollectorPluginResource(MetricCollectorMCPMixin, MCPResource):
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         bk_biz_id = validated_request_data["bk_biz_id"]
         user = self._current_user(bk_biz_id)
+        plugin_id = validated_request_data["plugin_id"]
+
+        if is_qcloud_plugin(plugin_id, bk_biz_id):
+            existing = CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id).first()
+            if existing is None or existing.plugin_type == PluginType.K8S:
+                if existing is not None and existing.bk_biz_id not in (0, bk_biz_id):
+                    raise serializers.ValidationError({"plugin_id": f"采集插件 {plugin_id} 不存在或当前业务无权使用"})
+                if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
+                    raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+                detail = (
+                    existing.get_plugin_detail()
+                    if existing is not None
+                    else _qcloud_virtual_detail(plugin_id, bk_biz_id=bk_biz_id)
+                )
+                detail.pop("logo", None)
+                detail.pop("signature", None)
+                new_form_definition(detail)
+                return detail
+
         plugin = _get_visible_plugin(
             bk_tenant_id=user.tenant_id,
             bk_biz_id=bk_biz_id,
-            plugin_id=validated_request_data["plugin_id"],
+            plugin_id=plugin_id,
         )
         plugin.refresh_metric_json()
         return plugin.get_plugin_detail()
@@ -327,12 +462,40 @@ class GetMetricCollectorResource(MetricCollectorMCPMixin, MCPResource):
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         bk_biz_id = validated_request_data["bk_biz_id"]
         user = self._current_user(bk_biz_id)
-        _get_owned_collect_config(
+        config = _get_owned_collect_config(
             bk_tenant_id=user.tenant_id,
             bk_biz_id=bk_biz_id,
             config_id=validated_request_data["id"],
         )
-        return CollectConfigDetailResource().request(**validated_request_data)
+        return self.get_detail(config, validated_request_data)
+
+    @staticmethod
+    def get_detail(config: CollectConfigMeta, validated_request_data: dict[str, Any]) -> dict[str, Any]:
+        result = CollectConfigDetailResource().request(**validated_request_data)
+        result["plugin_id"] = config.plugin_id
+
+        if config.collect_type == CollectConfigMeta.CollectType.K8S and is_qcloud_plugin(
+            config.plugin_id, config.bk_biz_id
+        ):
+            plugin_params = (result.get("params") or {}).get("plugin") or {}
+            if isinstance(plugin_params, dict) and plugin_params.get("config_mode") == "configmap":
+                # 仅裁剪 ConfigMap 投影；legacy 详情保持原样，不在本期范围内。
+                info = result.get("plugin_info")
+                if isinstance(info, dict):
+                    info.pop("logo", None)
+                    info.pop("signature", None)
+                    collector_json = info.get("collector_json")
+                    if isinstance(collector_json, dict) and "template" in collector_json:
+                        # 重建 dict 避免原地 pop 污染模型字段引用
+                        info["collector_json"] = {k: v for k, v in collector_json.items() if k != "template"}
+                for row in plugin_params.get("configmaps") or []:
+                    if isinstance(row, dict):
+                        row.pop("preview", None)
+                collector = (result.get("params") or {}).get("collector")
+                if isinstance(collector, dict):
+                    # 写入口仅接受 period/timeout，其余内部字段由底层从历史快照保留
+                    result["params"]["collector"] = {k: v for k, v in collector.items() if k in ("period", "timeout")}
+        return result
 
 
 class GetMetricCollectorStatusResource(MetricCollectorMCPMixin, MCPResource):
@@ -392,18 +555,54 @@ class CreateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
     def perform_request(self, validated_request_data: dict[str, Any]) -> Any:
         bk_biz_id = validated_request_data["bk_biz_id"]
         user = self._current_user(bk_biz_id)
-        plugin = _get_visible_plugin(
-            bk_tenant_id=user.tenant_id,
-            bk_biz_id=bk_biz_id,
-            plugin_id=validated_request_data["plugin_id"],
+        plugin_id = validated_request_data["plugin_id"]
+        collect_type = validated_request_data["collect_type"]
+        plugin_params = validated_request_data["params"].get("plugin")
+        is_configmap = isinstance(plugin_params, dict) and plugin_params.get("config_mode") == "configmap"
+        is_qcloud = is_qcloud_plugin(plugin_id, bk_biz_id)
+        has_non_k8s_same_name = (
+            CollectorPluginMeta.objects.filter(bk_tenant_id=user.tenant_id, plugin_id=plugin_id)
+            .exclude(plugin_type=PluginType.K8S)
+            .exists()
+            if is_qcloud
+            else False
         )
-        if plugin.plugin_type != validated_request_data["collect_type"]:
+
+        expected_bk_biz_id = None
+        if (
+            is_qcloud
+            and not has_non_k8s_same_name
+            and collect_type == CollectConfigMeta.CollectType.K8S
+            and is_configmap
+        ):
+            if not settings.TENCENT_CLOUD_METRIC_PLUGIN_CONFIG:
+                raise serializers.ValidationError({"plugin_id": "当前环境未启用腾讯云指标采集插件"})
+            _validate_qcloud_configmap_params(validated_request_data["params"])
+            _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
+            expected_bk_biz_id = bk_biz_id
+        elif is_qcloud and not has_non_k8s_same_name and plugin_id == settings.TENCENT_CLOUD_METRIC_PLUGIN_ID:
+            if collect_type != CollectConfigMeta.CollectType.K8S:
+                raise serializers.ValidationError({"collect_type": "腾讯云指标采集必须使用 K8S 采集方式"})
             raise serializers.ValidationError(
-                {"collect_type": f"插件 {plugin.plugin_id} 类型为 {plugin.plugin_type}，与 collect_type 不一致"}
+                {"params": "腾讯云指标采集新建必须提交 params.plugin.config_mode=configmap 及 configmaps 文件列表"}
             )
+        else:
+            plugin = _get_visible_plugin(
+                bk_tenant_id=user.tenant_id,
+                bk_biz_id=bk_biz_id,
+                plugin_id=plugin_id,
+            )
+            if plugin.plugin_type != collect_type:
+                raise serializers.ValidationError(
+                    {"collect_type": f"插件 {plugin.plugin_id} 类型为 {plugin.plugin_type}，与 collect_type 不一致"}
+                )
+
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
-        return SaveCollectConfigResource().request(**payload)
+        return SaveCollectConfigResource(
+            expected_plugin_type=PluginType.K8S if expected_bk_biz_id is not None else None,
+            expected_bk_biz_id=expected_bk_biz_id,
+        ).request(**payload)
 
 
 class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
@@ -440,6 +639,15 @@ class UpdateMetricCollectorResource(MetricCollectorEditMCPMixin, MCPResource):
             raise serializers.ValidationError({"collect_type": "更新已有采集配置时不允许变更 collect_type"})
         if existing.plugin_id != validated_request_data["plugin_id"]:
             raise serializers.ValidationError({"plugin_id": "更新已有采集配置时不允许变更 plugin_id"})
+        plugin_params = (validated_request_data.get("params") or {}).get("plugin") or {}
+        if (
+            existing.collect_type == CollectConfigMeta.CollectType.K8S
+            and is_qcloud_plugin(existing.plugin_id, existing.bk_biz_id)
+            and isinstance(plugin_params, dict)
+            and plugin_params.get("config_mode") == "configmap"
+        ):
+            _validate_qcloud_configmap_params(validated_request_data["params"])
+            _validate_qcloud_configmaps_size(plugin_params.get("configmaps"))
         payload = dict(validated_request_data)
         payload.pop("confirm", None)
         return SaveCollectConfigResource().request(**payload)
