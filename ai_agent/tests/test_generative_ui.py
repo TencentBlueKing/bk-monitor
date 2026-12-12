@@ -391,6 +391,13 @@ def test_stream_events_binds_and_emits_on_clean_commit_and_whitelists_tool_args(
     run = ChatRun("s-ok", "alice")
     collector = TurnPublicationCollector(session_code="s-ok", username="alice", bk_biz_id=2, turn_id="t-ok")
     collector.publish("metric_series", _metric_data())
+    alerts, _ = normalize_alert_list_data(
+        alerts=[
+            {"id": str(i), "title": f"Example {i}", "severity": "warning", "status": "abnormal", "begin_time": 1}
+            for i in range(1, 6)
+        ]
+    )
+    collector.publish("alert_list", alerts)
 
     chunks = [
         'data: {"event": "text", "content": "请看趋势："}\n\n',
@@ -411,7 +418,9 @@ def test_stream_events_binds_and_emits_on_clean_commit_and_whitelists_tool_args(
     replayed = hydrate_history_records(store, session_code="s-ok", username="alice", bk_biz_id=2)
     assert "```generative_ui" in replayed[0]["content"]
     assert replayed[0]["content"] == content_deltas
-    assert "#whale-followup=" in content_deltas
+    assert "Example 5" in content_deltas
+    assert "#whale-followup=" not in content_deltas
+    assert "分析这条告警" not in content_deltas
 
 
 def test_six_tools_idempotency_max_cards_evidence_ref_and_diagnosis_projection(settings, monkeypatch):
@@ -635,11 +644,19 @@ def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards
     assert not_found["status"] == "no_precomputed_analysis"
 
 
-def test_bounded_tool_truncation_and_chunked_card_streaming(settings):
+@pytest.mark.parametrize("delay", [None, 0.02])
+def test_bounded_tool_truncation_and_chunked_card_streaming(settings, monkeypatch, delay):
+    from unittest.mock import Mock
+
+    from ai_agent.services import agui
+
+    sleep = Mock()
+    monkeypatch.setattr(agui.time, "sleep", sleep)
     cache.clear()
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
-    settings.AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = 0.0
+    if delay is not None:
+        settings.AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = delay
 
     # 1. Structured JSON truncation preserves valid JSON + original_count + result_ref
     big_alerts = [{"id": str(i), "title": f"alert-title-{i}" * 4} for i in range(120)]
@@ -684,3 +701,455 @@ def test_bounded_tool_truncation_and_chunked_card_streaming(settings):
         ev for ev in events if ev["type"] == "TEXT_MESSAGE_CONTENT" and "```generative_ui" in str(ev.get("delta", ""))
     ]
     assert len(card_events) == 2
+    assert "metric_series" in card_events[0]["delta"] and "alert_list" in card_events[1]["delta"]
+    if delay is None:
+        sleep.assert_not_called()
+    else:
+        sleep.assert_called_once_with(delay)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"schema_version": "1.0"},
+        {"subject": None},
+        {"subject": {"type": "alert", "alert_id": "43"}},
+        {"subject": {"type": "incident", "alert_id": "42"}},
+    ],
+)
+def test_unconfirmed_analysis_subject_never_becomes_a_card(extra):
+    raw = {**extra, "status": "succeeded", "analysis": {"alert_summary": {"alert_cause_reason": "sample"}}}
+    result = project_alert_analysis_result(raw, components=["report"], alert_id="42")
+    assert result["status"] == "alert_analysis_subject_mismatch"
+    assert "cards" not in result
+
+
+@pytest.mark.parametrize("status", ["running", "not_found", "missing_task", "mismatch", "failed", "denied"])
+def test_direct_report_only_offers_timeline_from_verified_document(settings, monkeypatch, status):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from ai_agent.services import observability_tools
+    from ai_agent.services.direct_diagnosis import diagnosis_events, report_suggestions
+    from ai_agent.services.tool_presentation import build_generative_ui_tools
+    from kernel_api.unified_mcp import permissions, registry
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED = False
+    alert_id = "17000000001"
+    question = f"分析告警{alert_id}"
+    user = SimpleNamespace(username="alice", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    monkeypatch.setattr(permissions, "session_permission_state", lambda *a, **kw: {"authorized": True})
+    doc = SimpleNamespace(
+        id=alert_id,
+        bk_tenant_id="tenant",
+        event=SimpleNamespace(bk_biz_id=7),
+        status="RECOVERED",
+        begin_time=1700000000,
+        end_time=1700000060,
+    )
+    read = Mock(return_value=[doc])
+    monkeypatch.setitem(sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=read)))
+    fetch = Mock(
+        return_value={
+            "status": "succeeded" if status == "mismatch" else status,
+            "subject": {"type": "alert", "alert_id": "43" if status == "mismatch" else alert_id},
+            "is_mock": False,
+        }
+    )
+    if status == "missing_task":
+        response = Response()
+        response.status_code = 404
+        response._content = json.dumps({"code": "not_found", "message": "当前告警没有分析任务，请先发起分析"}).encode()
+        fetch.side_effect = HTTPError(response=response)
+    elif status == "denied":
+        from rest_framework.exceptions import PermissionDenied
+
+        fetch.side_effect = PermissionDenied()
+    api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=fetch))
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=api))
+    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7)
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
+    args = {"alert_id": alert_id, "components": ["report"]}
+    events = list(diagnosis_events(tool, args, question, None))
+    done = events[-1]
+    public_result = events[1]["tool_call"]
+    read.assert_called_once()
+    assert read.call_args.kwargs["ids"] == [alert_id]
+    assert "event.bk_biz_id" in read.call_args.kwargs["fields"] and "extra_info" not in read.call_args.kwargs["fields"]
+    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice")
+    assert not collector.refs
+    answer = done["content"]
+    questions = report_suggestions({"question": question, "answer": answer}, {})
+    if status in ("running", "not_found", "missing_task"):
+        assert not public_result["is_error"] and "alert_summary" not in public_result["result"]
+        assert done["direct_answer"] and "持续 1 分 0 秒" in answer and "告警恢复" in answer
+        assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "还没有独立分析任务"}[status] in answer
+        assert questions and all(alert_id in q and "时间线" not in q for q in questions)
+    else:
+        assert public_result["is_error"] and "时间线" not in public_result["result"]
+        assert not done["direct_answer"] and "时间线" not in answer and questions is None
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+@pytest.mark.parametrize("question", ["帮我分析告警ID为42的告警事件", "请分析告警 id：42。"])
+def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, monkeypatch, authorized, question):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from ai_agent.services import agui_api, hermes_executor, observability_tools, tool_presentation
+    from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_suggestions
+    from kernel_api.unified_mcp import permissions, registry
+
+    if authorized:
+        from opentelemetry import trace
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        settings.AI_AGENT_OTEL_ENABLED = True
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider(shutdown_on_exit=False)
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = SimpleNamespace(username="alice", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    permission = Mock(return_value={"authorized": authorized})
+    monkeypatch.setattr(permissions, "session_permission_state", permission)
+    result = project_alert_analysis_result(
+        {
+            "status": "succeeded",
+            "analysis": {"alert_summary": {"alert_cause_reason": "合成异常"}, "handling_suggestions": "检查依赖"},
+        },
+        components=["report"],
+        alert_id="42",
+    )
+    assert result["status"] == "ready"
+    lookup = Mock(return_value=result)
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lookup)
+    context = [{"__key": "alert_id", "__value": "42"}, {"__key": "bk_biz_id", "__value": "7"}]
+    rows = [{"role": "user", "content": question, "property": {"turn_id": "turn", "extra": {"context": context}}}]
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code="session",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    assert [item["role"] for item in rows] == ["user", "assistant", "tool", "assistant"]
+    assert permission.call_count == 1
+    assert not ChatRun.is_active("session", "alice")
+    if not authorized:
+        lookup.assert_not_called()
+        assert not any(frame["type"] == "CUSTOM" for frame in frames)
+        assert "无权" in rows[-1]["content"]
+        assert not rows[-1]["property"].get("extra")
+        return
+    (turn,) = [span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent")]
+    provider.shutdown()
+    first_text = turn.attributes["bk.turn.time_to_first_text_seconds"]
+    assert 0 <= turn.attributes["bk.alert_analysis.registry_seconds"] <= first_text
+    assert 0 <= turn.attributes["bk.alert_analysis.permission_seconds"] <= first_text
+    lookup.assert_called_once_with(
+        alert_id="42", bk_biz_id=7, components=["report"], username="alice", tenant_id="tenant"
+    )
+    assert rows[-1]["content"] == REPORT_REPLY
+    assert "合成异常" in "".join(item.get("delta", "") for item in frames)
+    questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])
+    assert len(questions) == 3
+    assert frames[-3]["type"] == "TEXT_MESSAGE_END"
+    assert frames[-2]["type"] == "CUSTOM" and frames[-2]["name"] == "monitor.report_suggestions"
+    assert frames[-2]["value"] == {"threadId": "session", "messageId": frames[-3]["messageId"], "questions": questions}
+
+
+def test_log_record_card_limits_verified_samples_without_replacing_total(settings, monkeypatch):
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="s", username="alice", bk_biz_id=7)
+    ref = collector.evidence_store.record(
+        "search_logs",
+        {"total": 90, "list": [{"body": f"sample-{i}", "__doc_id": "internal", "level": "WARN"} for i in range(15)]},
+    )
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_log_records_card")
+    assert "sample_count" in tool.parameters["properties"]
+    for invalid in (0, -1, True, 51, "2"):
+        assert (
+            json.loads(asyncio.run(tool.handler(result_ref=ref, sample_count=invalid)))["error"] == "validation_error"
+        )
+    receipt = json.loads(asyncio.run(tool.handler(result_ref=ref, sample_count=2, match_count=1)))
+    assert receipt["sample_count"] == 2 and receipt["match_count"] == 90
+    fence = collector.fences[0]
+    assert "sample-1" in fence and "WARN" in fence and "sample-2" not in fence and "__doc_id" not in fence
+
+
+def test_range_query_summary_preserves_card_points_and_instance_identity(settings, monkeypatch):
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="range", username="alice", bk_biz_id=7)
+    start = 1700000000
+    points = [[i % 100, (start + 60 * i) * 1000] for i in range(1440)]
+    series = [
+        {"alias": "_result_", "target": label, "dimensions": {"node": label, "zone": "a"}, "datapoints": values}
+        for label, values in (("first", points), ("second", [[-2, start + 60], [0, start], [None, start + 120]]))
+    ]
+    raw = {"series": series}
+    ref = collector.evidence_store.record("execute_range_query", raw)
+    view = bound_tool_result_for_model({"tool_name": "execute_range_query", "data": raw}, result_ref=ref, limit=24000)
+    assert view["truncated"] and view["data"]["series_count"] == 2
+    first, second = view["data"]["series_summary"]
+    assert first["valid_count"] == 1440 and first["max"] == [99, (start + 99 * 60) * 1000]
+    assert second["last_valid"] == [-2, (start + 60) * 1000]
+    assert second["max"] == [0, start * 1000] and second["missing_count"] == 1
+    assert collector.evidence_store.get(ref)["data"]["series"][0]["datapoints"] == points
+    card, _ = normalize_metric_series_data(title="test", series=series)
+    assert card["result"]["dimensions"] == [{"key": "zone", "alias": "zone", "value": "a"}]
+    assert [s["alias"] for s in card["result"]["series"]] == ["first", "second"]
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_metric_series_card")
+    receipt = json.loads(asyncio.run(tool.handler(result_ref=view["result_ref"])))
+    assert receipt["point_count"] == 1442 and receipt["missing_count"] == 1
+
+
+def test_large_metric_results_distinguish_missing_invalid_and_empty():
+    series = [{"datapoints": [[None, 1700000000]] * 100}, {"datapoints": [[1, "invalid"]]}]
+    view = bound_tool_result_for_model({"tool_name": "execute_range_query", "data": {"series": series}}, limit=800)
+    missing, invalid = view["data"]["series_summary"]
+    assert missing["valid_count"] == 0 and missing["missing_count"] == 100 and "max" not in missing
+    assert invalid["invalid"] and "max" not in invalid
+    empty = {"tool_name": "execute_range_query", "data": {"series": []}}
+    assert bound_tool_result_for_model(empty, limit=800) == empty
+    many = bound_tool_result_for_model({"tool_name": "execute_range_query", "data": {"series": series * 20}}, limit=800)
+    assert 0 < len(many["data"]["series_summary"]) < many["data"]["series_count"] == 40
+    assert len(json.dumps(many, separators=(",", ":"), ensure_ascii=False)) <= 800
+
+
+def test_publish_validates_once_and_public_entrypoints_still_reject_invalid_specs(monkeypatch):
+    calls = []
+
+    def checked(spec):
+        calls.append(spec)
+        validate_ui_spec(spec)
+
+    monkeypatch.setattr(generative_ui, "validate_ui_spec", checked)
+    collector = TurnPublicationCollector(session_code="valid", username="alice", bk_biz_id=7)
+    collector.publish("metric_series", _metric_data())
+    assert len(calls) == 1 and len(collector.fences) == 1
+    spec = calls[0]
+    spec["elements"]["card"]["props"]["data"] = {}
+    with pytest.raises(ValueError):
+        GenerativeUIPublicationStore.stage(
+            spec=spec, card_type="metric_series", session_code="valid", username="alice", bk_biz_id=7
+        )
+    with pytest.raises(ValueError):
+        generative_ui.format_generative_ui_fence(spec)
+    with pytest.raises(ValueError):
+        collector.publish("metric_series", {})
+    assert len(collector.fences) == 1
+
+
+def test_metric_validator_matches_full_draft_for_point_lists_and_shared_rules():
+    from copy import deepcopy
+
+    from jsonschema import Draft202012Validator
+
+    _, schema = generative_ui._load_contracts()
+    original = Draft202012Validator(schema)
+    validators, _ = generative_ui._compiled_validators()
+    valid = build_card_spec("metric_series", _metric_data(), prefix="alert")
+    for points in (
+        [[0, 1], [-3.5, 2]],
+        [[1, 2]] * 200,
+        [[False, 1]],
+        [[0, "1"]],
+        [[None, 2]],
+        [[1, 2], ["bad", 3]],
+        [[1, 2, {"__proto__": 1}]],
+        [[1, 2, {"onText": 42}]],
+    ):
+        spec = deepcopy(valid)
+        spec["elements"]["card"]["props"]["data"]["result"]["series"][0]["datapoints"] = points
+        expected = original.is_valid(spec)
+        assert all(validator.is_valid(spec) for validator in validators) == expected
+        if expected:
+            validate_ui_spec(spec)
+        else:
+            with pytest.raises(ValueError):
+                validate_ui_spec(spec)
+
+    # 数字数组的快速校验不能绕过规格的有限数、长度、额外约束及 JSON 节点预算。
+    for points in ([[float("inf"), 1]], [[1, 2]] * 6000):
+        data = _metric_data()
+        data["result"]["series"][0]["datapoints"] = points
+        with pytest.raises(ValueError):
+            build_card_spec("metric_series", data)
+    stricter = {"type": "array", "items": {**generative_ui._POINT_SCHEMA, "maxItems": 1}}
+    assert not generative_ui._SpecValidator(stricter).is_valid([[0, 1]])
+
+
+def test_only_fixed_alert_intervals_count_skipped_samples():
+    from ai_agent.services.alert_diagnosis_cards import extract_observability_from_evidence
+
+    entry = {
+        "ref_id": "sample",
+        "tool_name": "alert_graph_query",
+        "data": {"interval": 60, "series": [{"datapoints": [[1, 1700000040], [0, 1700000220]]}]},
+    }
+    data, meta = extract_observability_from_evidence("metric_series", entry)
+    assert meta["missing_count"] == 2 and meta["point_count"] == 2
+    assert len(data["result"]["series"]) == 2
+    entry["tool_name"] = "execute_range_query"
+    data, meta = extract_observability_from_evidence("metric_series", entry)
+    assert meta["missing_count"] == 0 and len(data["result"]["series"]) == 1
+
+
+def test_alert_series_keeps_equal_timestamps_across_groups_and_rejects_ambiguous_points():
+    from ai_agent.services.alert_diagnosis_cards import alert_window_series, summarize_metric_series
+
+    start = 1700000000
+    rows = [
+        {"datapoints": [[-1, start + 60], [-1, start], [None, start + 120]]},
+        {"datapoints": [{"value": 0, "timestamp": start * 1000}, [2, start + 180]]},
+    ]
+    series, excluded = alert_window_series(rows, start, start + 180)
+    assert excluded == 1
+    first, second = summarize_metric_series(series)
+    assert first["max"] == [-1, start * 1000] and first["last_valid"] == [-1, (start + 60) * 1000]
+    assert first["missing_count"] == 1 and second["max"] == [0, start * 1000]
+    with pytest.raises(CardNormalizationError):
+        alert_window_series([{"datapoints": [[0, start], [None, start * 1000]]}], start, start + 180)
+
+
+def test_batch_publication_validates_every_card_before_writing(monkeypatch):
+    from unittest.mock import Mock
+
+    write = Mock()
+    monkeypatch.setattr(GenerativeUIPublicationStore, "_stage_records", write)
+    collector = TurnPublicationCollector(session_code="s", username="alice", bk_biz_id=7, max_cards=2)
+    cards = [{"card_type": "common.text", "data": {"content": str(n)}} for n in range(3)]
+    with pytest.raises(ValueError):
+        collector.publish_many([cards[0], {"card_type": "metric_series", "data": {}}])
+    with pytest.raises(ValueError):
+        collector.publish_many(cards)
+    write.assert_not_called()
+    assert not collector.refs and not collector.fences
+
+
+def test_batch_publication_deduplicates_and_binds_only_matching_turn(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: None)
+    scope = {"session_code": "batch", "username": "alice", "bk_biz_id": -7}
+    collector = TurnPublicationCollector(**scope, turn_id="turn")
+    cards = [{"card_type": "common.text", "data": {"content": str(n)}} for n in range(2)]
+    store = GenerativeUIPublicationStore
+    batch = Mock(wraps=cache.set_many)
+    monkeypatch.setattr(cache, "set_many", batch)
+    refs = collector.publish_many([*cards, cards[0]], source_alert_id="42")
+    assert refs[0] == refs[2] and len(collector.refs) == len(collector.fences) == 2
+    assert batch.call_count == 1
+    ids = [ref["publication_id"] for ref in collector.refs]
+    for wrong in ({"turn_id": "other"}, {"username": "bob"}, {"bk_biz_id": 7}, {"session_code": "other"}):
+        with pytest.raises(generative_ui.PublicationStorageError):
+            store.bind_publications(ids, **{**scope, "turn_id": "turn", **wrong}, assistant_message_id="wrong")
+    assert all(store.get_authorized(key, **scope) is None for key in ids)
+    collector.bind(assistant_message_id="answer")
+    collector.bind(assistant_message_id="second")
+    assert batch.call_count == 2
+    for index, key in enumerate(ids):
+        row = store.get_authorized(key, **scope)
+        assert row["sequence"] == index and row["assistant_message_id"] == "answer"
+    assert store.latest_bound_alert_ids(**scope) == {"42"}
+
+
+def test_batch_publication_database_required_before_cache(monkeypatch, settings):
+    from unittest.mock import Mock
+
+    settings.AI_WHALE_GENERATIVE_UI_REQUIRE_DB = True
+    model = Mock()
+    model.objects.bulk_create.side_effect = RuntimeError("unavailable")
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: model)
+    batch = Mock()
+    monkeypatch.setattr(cache, "set_many", batch)
+    collector = TurnPublicationCollector(session_code="s", username="alice", bk_biz_id=7)
+    with pytest.raises(generative_ui.PublicationStorageError):
+        collector.publish_many([{"card_type": "common.text", "data": {"content": str(n)}} for n in range(2)])
+    model.objects.bulk_create.assert_called_once()
+    batch.assert_not_called()
+    assert not collector.refs
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"extra": {"cite": "对比这一段"}},
+        {"extra": {"command": "compare"}},
+        {"extra": {"rendered_content": "补充条件"}},
+        {"docSchema": [[{"type": "tag"}]]},
+        {"doc_schema": [[{"type": "tag"}]]},
+    ],
+)
+def test_contextual_diagnosis_uses_model_and_reuses_verified_session(settings, monkeypatch, metadata):
+    from unittest.mock import Mock
+
+    from aidev_agent.services import agent
+
+    from ai_agent.core.custom_config_manager import CustomConfigManager
+    from ai_agent.services import agui_api, hermes_executor, observability_tools
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: None)
+    monkeypatch.setattr(CustomConfigManager, "for_request", Mock())
+    factory = Mock(side_effect=RuntimeError("model selected"))
+    monkeypatch.setattr(agent, "AgentInstanceFactory", factory)
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {"data": {"is_temporary": True}}
+    interface.iter_chat_session_contents.return_value = [
+        {"role": "user", "content": "帮我分析告警ID为42的告警事件", "property": {"turn_id": "turn", **metadata}}
+    ]
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    try:
+
+        def complete(code, username):
+            return hermes_executor.create_chat_completion(
+                interface,
+                session_code=code,
+                execute_kwargs={"stream": True},
+                agent_code="agent",
+                username=username,
+                temperature=0,
+                switch_agent_by_scene=False,
+                agui_history=history,
+                agui_run=run,
+                bk_biz_id=7,
+            )
+
+        with pytest.raises(ValueError, match="会话与用户历史不一致"):
+            complete("other", "alice")
+        with pytest.raises(ValueError, match="会话与用户历史不一致"):
+            complete("session", "bob")
+        with pytest.raises(RuntimeError, match="model selected"):
+            complete("session", "alice")
+        interface.retrieve_owned_chat_session.assert_called_once_with("session", username="alice", access_only=True)
+        assert factory.call_args.kwargs["is_temporary"] is True
+    finally:
+        run.close()

@@ -252,7 +252,7 @@ def test_history_preparation_binds_the_saved_user_message(storage):
     )
     history, run = prepare_history(interface, "session-a", "alice", "user-1")
     assert history.turn_id == "turn-1"
-    interface.retrieve_owned_chat_session.assert_called_once_with("session-a", username="alice")
+    interface.retrieve_owned_chat_session.assert_called_once_with("session-a", username="alice", access_only=True)
     interface.iter_chat_session_contents.assert_called_once_with("session-a", username="alice")
     run.close()
     with pytest.raises(ValueError):
