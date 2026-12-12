@@ -717,6 +717,17 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_suggestions
     from kernel_api.unified_mcp import permissions, registry
 
+    if authorized:
+        from opentelemetry import trace
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+        settings.AI_AGENT_OTEL_ENABLED = True
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider(shutdown_on_exit=False)
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     _install_fake_hermes(monkeypatch)
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
@@ -769,6 +780,11 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
         assert "无权" in rows[-1]["content"]
         assert not rows[-1]["property"].get("extra")
         return
+    (turn,) = [span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent")]
+    provider.shutdown()
+    first_text = turn.attributes["bk.turn.time_to_first_text_seconds"]
+    assert 0 <= turn.attributes["bk.alert_analysis.registry_seconds"] <= first_text
+    assert 0 <= turn.attributes["bk.alert_analysis.permission_seconds"] <= first_text
     lookup.assert_called_once_with(alert_id="42", bk_biz_id=7, components=["report"], username="alice")
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)

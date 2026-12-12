@@ -302,7 +302,11 @@ class HermesChatExecutor:
 
     def _direct_stream(self, direct_events):
         with self._turn_span(direct=True) as span:
+            started = time.monotonic()
             for event in direct_events(self.agui_history.user_input, span):
+                if started is not None and span is not None and event.get("event") == "text" and event.get("content"):
+                    span.set_attribute("bk.turn.time_to_first_text_seconds", time.monotonic() - started)
+                    started = None
                 yield _sse(**event)
         yield "data: [DONE]\n\n"
 

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from functools import wraps
 import json
 import re
+import time
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
@@ -576,6 +577,7 @@ def _publication_tool_handler(handler):
 def build_generative_ui_tools(collector: TurnPublicationCollector):
     """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
     from hermes_core import HermesTool
+    from opentelemetry import trace
 
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import AuthorizationUnavailable, session_permission_state
@@ -612,8 +614,15 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         try:
             with inprocess_request_scope(user_ctx, biz_id) as request:
                 # Check alert-read permission before reading storage. The loader binds the alert to this business.
+                span = trace.get_current_span()
+                started = time.monotonic()
                 tool = get_tool_registry().get("get_alert_info")
-                state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                ready = time.monotonic()
+                span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
+                try:
+                    state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                finally:
+                    span.set_attribute("bk.alert_analysis.permission_seconds", time.monotonic() - ready)
                 if not state["authorized"]:
                     extra = {"action_id": state.get("action_id") or tool.iam_action}
                     if state.get("apply_url"):
