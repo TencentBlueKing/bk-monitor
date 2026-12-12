@@ -80,7 +80,7 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not username:
         raise ValueError("缺少登录用户身份")
     try:
-        interface.retrieve_owned_chat_session(session_code, username=username)
+        session = interface.retrieve_owned_chat_session(session_code, username=username)
     except NotFound as error:
         raise ValueError("会话不可用") from error
     # 遍历到最后一页确认当前轮次。只保留最新用户消息和近期短问题，避免长期会话累积大段工具结果。
@@ -99,6 +99,16 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
+    if isinstance(session, dict) and isinstance(session.get("data"), dict):
+        history.is_temporary = bool(session["data"].get("is_temporary", False))
+    # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。
+    extra = prop.get("extra") or {}
+    history.has_input_context = bool(
+        prop.get("docSchema")
+        or prop.get("doc_schema")
+        or not isinstance(extra, dict)
+        or any(extra.get(key) for key in ("cite", "command", "shortcut", "rendered_content", "renderedContent"))
+    )
     history.user_input = user.get("content") or ""
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)

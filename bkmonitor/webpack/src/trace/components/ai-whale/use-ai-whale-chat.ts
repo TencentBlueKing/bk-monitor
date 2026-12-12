@@ -64,6 +64,7 @@ type MessageProperty = IUserMessage['property'];
 const LIKE_RATE = 5;
 const UNLIKE_RATE = 0;
 const PROMPT_SUGGESTION_URL = 'prompt_suggestion/';
+const CARD_CONTEXT_SUFFIX = /\n\n\[卡片上下文\]\(#whale-context=[a-f0-9]{32}\.\d{1,2}\)\s*$/;
 const noop = () => undefined;
 
 const hasTag = (docSchema?: TagSchema) => Boolean(docSchema?.some(line => line.some(node => node.type === 'tag')));
@@ -166,7 +167,7 @@ const createChatSession = (
   const displayMessages = computed(() =>
     messages.value.map(item => {
       if (item.role !== MessageRole.User || typeof item.content !== 'string') return item;
-      const content = item.content.replace(/\n\n\[卡片上下文\]\(#whale-context=[a-f0-9]{32}\.\d{1,2}\)\s*$/, '');
+      const content = item.content.replace(CARD_CONTEXT_SUFFIX, '');
       return content === item.content ? item : { ...item, content };
     })
   );
@@ -254,6 +255,7 @@ const createChatSession = (
       !message.isDeleteLoading.value &&
       !isGenerating.value &&
       !selectedShortcut.value &&
+      !cite.value &&
       isEmptyDraft(inputValue.value)
   );
 
@@ -422,7 +424,13 @@ const createChatSession = (
         ? Promise.resolve(followupSession === currentSessionCode.value && !loading.value ? followupSession : null)
         : ensureSession(false)
     );
-    if (!sent && active && !inputValue.value && (!followupSession || followupSession === currentSessionCode.value)) {
+    if (
+      !sent &&
+      active &&
+      !inputValue.value &&
+      !cite.value &&
+      (!followupSession || followupSession === currentSessionCode.value)
+    ) {
       draftContext = pendingContext;
       inputValue.value = followupSession ? content : draft;
       cite.value = quoted;
@@ -533,10 +541,12 @@ const createChatSession = (
     if (isGenerating.value || typeof content !== 'string') return;
     const index = message.list.value.indexOf(target);
     const sessionCode = currentSessionCode.value;
-    if (index < 0 || !sessionCode) return;
+    if (index < 0 || !sessionCode || loading.value || message.isDeleteLoading.value) return;
+    const isCurrent = () => active && !cancelRequested && !loading.value && sessionCode === currentSessionCode.value;
     await dispatch(content, property, async () => {
+      if (!isCurrent() || message.isDeleteLoading.value || message.list.value[index] !== target) return null;
       await message.deleteMessages(message.list.value.slice(index));
-      return sessionCode;
+      return isCurrent() ? sessionCode : null;
     });
   };
 
@@ -593,8 +603,12 @@ const createChatSession = (
 
   const editMessage = async (target: Message, content: unknown, docSchema?: TagSchema) => {
     const user = message.list.value[indexOfMessage(target)];
-    if (user?.role !== MessageRole.User) return;
-    await resend(user, content as string, {
+    if (user?.role !== MessageRole.User || typeof content !== 'string') return;
+    // 编辑框只展示正文。历史卡片追问仍绑定原来的选区，由后端重新校验。
+    const suffix = typeof user.content === 'string' ? user.content.match(CARD_CONTEXT_SUFFIX)?.[0] : undefined;
+    const text = content.replace(CARD_CONTEXT_SUFFIX, '').trimEnd();
+    if (!text) return;
+    await resend(user, text + (suffix || ''), {
       ...toResendProperty(user.property),
       docSchema: hasTag(docSchema) ? docSchema : undefined,
     });

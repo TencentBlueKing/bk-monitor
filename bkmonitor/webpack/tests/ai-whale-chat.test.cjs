@@ -659,3 +659,65 @@ for (const mode of ['current', 'other-session', 'other-message', 'reconnected', 
     assert.deepEqual(chat.session.suggestions.value, []);
   });
 }
+
+test('引用也是草稿，推荐问题不抢发，手动发送保留引用', async t => {
+  const { chat, state } = setup(t);
+  const { session } = chat;
+  await session.send('开始');
+  session.suggestions.value = ['下一步'];
+  session.cite.value = '选中段落';
+  assert.equal(session.canFillSuggestion.value, false);
+  await session.sendSuggestion('下一步');
+  assert.equal(state.chats.length, 1);
+  await session.send('手动补充');
+  assert.equal(state.chats[1].property.extra.cite, '选中段落');
+  assert.equal(session.cite.value, '');
+});
+
+test('发送失败不覆盖等待时新选中的引用', async t => {
+  const { chat, state } = setup(t);
+  const { session } = chat;
+  await session.send('开始');
+  session.suggestions.value = ['下一步'];
+  state.helpers.at(-1).agent.chat = async () => { throw Error('failed'); };
+  const pending = session.sendSuggestion('下一步');
+  session.cite.value = '新引用';
+  await pending;
+  assert.equal(session.cite.value, '新引用');
+  assert.equal(session.inputValue.value, '');
+});
+
+test('编辑历史追问只保留原来绑定的卡片，清空正文不删除消息', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('开始');
+  const { message } = state.helpers.at(-1);
+  const marker = '\n\n[卡片上下文](#whale-context=' + 'a'.repeat(32) + '.0)';
+  const user = { id: 1, role: 'user', content: '追问' + marker, property: { turn_id: 'old' } };
+  message.list.value = [user, { id: 2, role: 'assistant' }];
+  message.deleteMessages = async removed => {
+    assert.deepEqual(removed, message.list.value);
+    message.list.value = [];
+  };
+  const visible = chat.session.displayMessages.value[0];
+  await chat.session.editMessage(visible, '  ');
+  assert.equal(message.list.value.length, 2);
+  await chat.session.editMessage(visible, '补充' + marker.replace('.0)', '.1)'));
+  assert.equal(state.chats.length, 2);
+  assert.equal(state.chats[1].content, '补充' + marker);
+  assert.equal(state.chats[1].property.turn_id, undefined);
+});
+
+test('编辑期间切换会话，不删除新会话消息也不重发', async t => {
+  const { chat, state } = setup(t);
+  await chat.session.send('开始');
+  const { message, session } = state.helpers.at(-1);
+  const row = { role: 'user', content: '开始', id: 1 };
+  message.list.value = [row];
+  let deletes = 0;
+  message.deleteMessages = async () => { deletes++; };
+  const pending = chat.session.editMessage(row, '改写');
+  session.current.value = { sessionCode: 'other' };
+  await pending;
+  assert.equal(deletes, 0);
+  assert.equal(state.chats.length, 1);
+});

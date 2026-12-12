@@ -223,8 +223,6 @@ class CreateChatSessionContentResource(Resource):
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter, extract_command_func=extract_command_from_request)
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
-        property_data = validated_request_data.get("property", {})
-
         role = validated_request_data.get("role")
         if role == "hidden-role":  # TODO: 避免前端二次插入,临时逻辑
             logger.info(
@@ -233,11 +231,6 @@ class CreateChatSessionContentResource(Resource):
             )
             return True
 
-        logger.info(
-            "CreateChatSessionContentResource: try to create content with session_code->[%s],property->[%s]",
-            session_code,
-            property_data,
-        )
         username = get_request_username()
         aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         return agui_api.response_data(

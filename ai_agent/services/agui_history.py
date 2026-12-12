@@ -50,6 +50,8 @@ class AguiSessionHistory:
         self.pending_publications: list[dict] = []
         self.last_assistant_message_id = ""
         self.followup_context = None
+        self.has_input_context = False
+        self.is_temporary: bool | None = None
         self.user_input = ""
         self.recent_questions = frozenset()
         self.agent_trace_id = ""

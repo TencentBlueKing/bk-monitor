@@ -740,7 +740,8 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     lookup = Mock(return_value=result)
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lookup)
     question = "帮我分析告警ID为42的告警事件"
-    rows = [{"role": "user", "content": question, "property": {"turn_id": "turn"}}]
+    context = [{"__key": "alert_id", "__value": "42"}, {"__key": "bk_biz_id", "__value": "7"}]
+    rows = [{"role": "user", "content": question, "property": {"turn_id": "turn", "extra": {"context": context}}}]
     interface = Mock()
     interface.iter_chat_session_contents.return_value = rows
     interface.api_client.api = _fake_api(rows)
@@ -973,3 +974,62 @@ def test_batch_publication_database_required_before_cache(monkeypatch, settings)
     model.objects.bulk_create.assert_called_once()
     batch.assert_not_called()
     assert not collector.refs
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"extra": {"cite": "对比这一段"}},
+        {"extra": {"command": "compare"}},
+        {"extra": {"rendered_content": "补充条件"}},
+        {"docSchema": [[{"type": "tag"}]]},
+        {"doc_schema": [[{"type": "tag"}]]},
+    ],
+)
+def test_contextual_diagnosis_uses_model_and_reuses_verified_session(settings, monkeypatch, metadata):
+    from unittest.mock import Mock
+
+    from aidev_agent.services import agent
+
+    from ai_agent.core.custom_config_manager import CustomConfigManager
+    from ai_agent.services import agui_api, hermes_executor, observability_tools
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: None)
+    monkeypatch.setattr(CustomConfigManager, "for_request", Mock())
+    factory = Mock(side_effect=RuntimeError("model selected"))
+    monkeypatch.setattr(agent, "AgentInstanceFactory", factory)
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {"data": {"is_temporary": True}}
+    interface.iter_chat_session_contents.return_value = [
+        {"role": "user", "content": "帮我分析告警ID为42的告警事件", "property": {"turn_id": "turn", **metadata}}
+    ]
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    try:
+
+        def complete(code, username):
+            return hermes_executor.create_chat_completion(
+                interface,
+                session_code=code,
+                execute_kwargs={"stream": True},
+                agent_code="agent",
+                username=username,
+                temperature=0,
+                switch_agent_by_scene=False,
+                agui_history=history,
+                agui_run=run,
+                bk_biz_id=7,
+            )
+
+        with pytest.raises(ValueError, match="会话与用户历史不一致"):
+            complete("other", "alice")
+        with pytest.raises(ValueError, match="会话与用户历史不一致"):
+            complete("session", "bob")
+        with pytest.raises(RuntimeError, match="model selected"):
+            complete("session", "alice")
+        interface.retrieve_owned_chat_session.assert_called_once_with("session", username="alice")
+        assert factory.call_args.kwargs["is_temporary"] is True
+    finally:
+        run.close()

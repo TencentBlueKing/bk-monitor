@@ -429,6 +429,8 @@ def create_chat_completion(
 
     require_runtime()
 
+    if agui_history is not None and (agui_history.session_code != session_code or agui_history.username != username):
+        raise ValueError("会话与用户历史不一致")
     collector = None
     genui_tools = []
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
@@ -444,7 +446,12 @@ def create_chat_completion(
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
-    if collector is not None and not switch_agent_by_scene and not agui_history.followup_context:
+    if (
+        collector is not None
+        and not switch_agent_by_scene
+        and not agui_history.followup_context
+        and not agui_history.has_input_context
+    ):
         from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
         from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
         from ai_agent.services.alert_timeline import timeline_alert_id
@@ -492,14 +499,18 @@ def create_chat_completion(
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)
-        session = interface.retrieve_owned_chat_session(session_code, username=username)
+        # 同一请求的 prepare_history 已验证会话归属，只复用临时会话标志。
+        is_temporary = agui_history.is_temporary if agui_history is not None else None
+        if is_temporary is None:
+            session = interface.retrieve_owned_chat_session(session_code, username=username)
+            is_temporary = bool((session.get("data") or {}).get("is_temporary", False))
         factory = AgentInstanceFactory(
             agent_code=agent_code,
             session_code=session_code,
             resource_manager=interface.api_client,
             config_manager_class=config_manager,
             switch_agent_by_scene=switch_agent_by_scene,
-            is_temporary=bool((session.get("data") or {}).get("is_temporary", False)),
+            is_temporary=is_temporary,
         )
         prepared = factory._build_from_session()
         factory.handle_agent_switch(prepared["session_context_data"], prepared["agent_code"], prepared["switch_agent"])
