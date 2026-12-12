@@ -7,11 +7,12 @@ from unittest.mock import Mock
 import pytest
 
 from ai_agent.services import agui_api, hermes_executor, observability_tools as obs
-from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id
+from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
 from ai_agent.tests.test_inline_observability_tools import _fake_request
 
 _READS = ["get_alert_info", "get_alert_log_relations", "get_index_set_fields", "search_logs"]
+_MATCH = "告警 42 的错误日志能和 Trace 对上吗？"
 _QUESTION = "告警 42 期间有哪些异常日志？"
 
 
@@ -105,16 +106,98 @@ def test_scoped_log_question_and_binding():
 def test_distinct_samples_without_claiming_completeness():
     scope = AlertLogScope.from_alert(_alert(), "42", 7)
     rows = [_row()] * 5 + [{**_row(), "trace_id": "A" * 32}, {**_row(), "trace_id": "b" * 32, "body": "second"}]
-    answer, samples = scope.summarize({"total": len(rows), "list": rows, "done": False})
-    assert "2 个不同的 Trace ID" in answer and "上游未确认查询完成" in answer
-    assert len(samples) == 2 and "second" in samples[1]
+    summary = scope.summarize({"total": len(rows), "list": rows, "done": False})
+    assert "2 个不同的 Trace ID" in summary.answer and "上游未确认查询完成" in summary.answer
+    assert len(summary.samples) == 2 and "second" in summary.samples[1]
     with pytest.raises(LogScopeError):
         scope.summarize({"total": 0, "list": []})
 
 
+def _traces():
+    return {
+        "query_config": {
+            "app_name": "demo",
+            "start_time": 1699999990000,
+            "end_time": 1700000070000,
+            "where": [{"key": "resource.service.name", "operator": "equal", "value": ["sample"]}],
+        },
+        "list": [{"app_name": "demo", "trace_id": "A" * 32, "error": True, "min_start_time": 1700000000000000}],
+    }
+
+
+def test_trace_match_counts_ids_separately_from_logs():
+    assert trace_log_alert_id(_MATCH) == "42"
+    assert trace_log_alert_id(_MATCH + "并分析根因") is None
+    scope = AlertLogScope.from_alert(_alert(), "42", 7)
+    rows = [_row(), _row(), {**_row(), "trace_id": "0" * 32}, {**_row(), "trace_id": "b" * 32}]
+    logs = scope.summarize({"list": rows, "total": 8}, trace_only=True)
+    data = _traces()
+    trace = data["list"][0]
+    data["list"].extend(
+        [
+            dict(trace),
+            {**trace, "trace_id": "b" * 32, "min_start_time": 1700000060000},
+            {**trace, "trace_id": "c" * 32, "min_start_time": 1699999999999999},
+            {**trace, "trace_id": "d" * 32, "min_start_time": 1700000000001, "error": False},
+        ]
+    )
+    answer = scope.match_traces(logs, data)
+    assert "1 个相同" in answer and "对应 2 条" in answer and "1 条缺少" in answer
+    assert "抽取了 4 条链路，2 条" in answer and "部分告警时段" not in answer
+    assert "b" * 32 not in answer and "a" * 32 in answer and "根因" in answer
+    data = _traces()
+    data["query_config"]["end_time"] -= 20000
+    data["list"][0].update(trace_id="f" * 32)
+    answer = scope.match_traces(logs, data)
+    assert "没有找到相同" in answer and "只覆盖部分" in answer and "不能排除" in answer
+    assert "没有返回关联" in scope.match_traces(logs, {"list": []})
+
+
+def test_trace_match_rejects_ambiguous_scope():
+    scope = AlertLogScope.from_alert(_alert(), "42", 7)
+    logs = scope.summarize({"list": [_row()], "total": 1})
+    for change in (
+        {"app_name": "other"},
+        {"start_time": 1700000060000},
+        {"where": []},
+        {"where": [{"key": "resource.service.name", "operator": "equal", "value": ["sample", "alt"]}]},
+    ):
+        data = _traces()
+        data["query_config"].update(change)
+        with pytest.raises(LogScopeError):
+            scope.match_traces(logs, data)
+    for change in (
+        {"app_name": "other"},
+        {"trace_id": None},
+        {"error": False},
+        {"min_start_time": 0},
+        {"min_start_time": 1700000090000},
+    ):
+        data = _traces()
+        data["list"].append({**data["list"][0], **change})
+        with pytest.raises(LogScopeError):
+            scope.match_traces(logs, data)
+
+
 @pytest.mark.parametrize(
     "case",
-    [*_READS, "ok", "empty", "incomplete", "partial_alert", "multiple", "unusable", "outside", "partial", "truncated"],
+    [
+        *_READS,
+        "match",
+        "match_denied",
+        "match_missing",
+        "match_partial",
+        "no_trace",
+        "ok",
+        "empty",
+        "incomplete",
+        "partial_alert",
+        "multiple",
+        "unusable",
+        "outside",
+        "partial",
+        "truncated",
+    ],
 )
 def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, case):
     _install_fake_hermes(monkeypatch)
@@ -128,12 +211,15 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
     monkeypatch.setattr(obs, "capture_user_context", lambda **kwargs: user)
     monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
     checks, reads = [], []
+    matching = case.startswith("match")
 
     def permit(tool, request, biz, values, **kwargs):
         assert request.user.username == "alice" and biz == 7 and str(values["bk_biz_id"]) == "7"
         checks.append(tool.name)
         return {
-            "state": "missing" if tool.name == case else "granted",
+            "state": "missing"
+            if tool.name == case or (case == "match_denied" and tool.name == "get_alert_traces")
+            else "granted",
             "authorization_source": "native",
             "matched_action_id": "read",
         }
@@ -146,6 +232,9 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
         if name == "get_alert_log_relations":
             assert values["alert_id"] == "42"
             return [_index()] * (2 if case == "multiple" else 1)
+        if name == "get_alert_traces":
+            assert values["alert_id"] == "42" and int(values["limit"]) == 20
+            return {**_traces(), "is_partial": case == "match_partial"}
         assert values["index_set_id"] == 3
         if name == "get_index_set_fields":
             fields = _fields()
@@ -164,6 +253,13 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
         if case in ("empty", "incomplete"):
             return {"total": 0, "list": [], "done": case == "empty"}
         rows = [_row(), _row(), {**_row(), "body": "other failure", "trace_id": "b" * 32, "severity_text": "FATAL"}]
+        assert ("body" in values["keep_columns"]) != matching
+        if matching:
+            for row in rows:
+                row.pop("body")
+        if case in ("match_missing", "no_trace"):
+            for row in rows:
+                row.pop("trace_id")
         if case == "outside":
             rows[-1]["dtEventTimeStamp"] = "2023-11-14T22:14:21Z"
         return {
@@ -176,7 +272,7 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
 
     monkeypatch.setattr(obs, "session_permission_state", permit)
     monkeypatch.setattr(obs, "dispatch_tool", read)
-    rows = [{"role": "user", "content": _QUESTION, "property": {"turn_id": "logs"}}]
+    rows = [{"role": "user", "content": _MATCH if matching else _QUESTION, "property": {"turn_id": "logs"}}]
     interface = Mock()
     interface.iter_chat_session_contents.return_value = rows
     interface.api_client.api = _fake_api(rows)
@@ -197,6 +293,20 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
     assert frames[-1]["type"] == "RUN_FINISHED"
     answer = rows[-1]["content"]
     cards = [f["delta"] for f in frames if "```generative_ui" in f.get("delta", "")]
+    if matching:
+        assert not cards and "sample failure" not in answer
+        assert checks == _READS + ([] if case == "match_missing" else ["get_alert_traces"])
+        assert reads == (_READS if case == "match_denied" else checks)
+        if case == "match":
+            assert "1 个相同" in answer and "对应 2 条" in answer and "1 条链路标记为错误" in answer
+            assert frames[-2]["name"] == "monitor.report_suggestions" and _MATCH not in frames[-2]["value"]["questions"]
+        else:
+            expected = {"match_missing": "没有带有效", "match_denied": "权限", "match_partial": "不完整"}
+            assert expected[case] in answer and "a" * 32 not in answer
+        return
+    if case == "no_trace":
+        assert cards and _MATCH not in frames[-2]["value"]["questions"]
+        return
     if case in _READS:
         stop = _READS.index(case)
         assert reads == _READS[:stop] and checks == _READS[: stop + 1] and "权限" in answer

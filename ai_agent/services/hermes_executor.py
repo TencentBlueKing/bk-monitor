@@ -445,7 +445,7 @@ def create_chat_completion(
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
     if collector is not None and not switch_agent_by_scene and not agui_history.followup_context:
-        from ai_agent.services.alert_log_query import log_alert_id
+        from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
         from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
         from ai_agent.services.alert_timeline import timeline_alert_id
         from ai_agent.services.direct_diagnosis import (
@@ -461,7 +461,7 @@ def create_chat_completion(
         question = agui_history.user_input
         arguments = diagnosis_arguments(question)
         timeline_id = timeline_alert_id(question)
-        log_id = log_alert_id(question)
+        log_id = log_alert_id(question) or trace_log_alert_id(question)
         trend_id = trend_alert_id(question) or threshold_alert_id(question)
         if arguments:
             direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)

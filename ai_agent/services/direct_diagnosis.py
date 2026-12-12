@@ -11,7 +11,7 @@ from uuid import uuid4
 from asgiref.sync import async_to_sync
 
 from ai_agent.services.agui import public_tool_call
-from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id
+from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
 from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
@@ -50,6 +50,10 @@ def direct_questions(question, answer, refs, recent_questions=()):
         if not cards or answer != expected:
             return None
         alert_id = args["alert_id"]
+    elif alert_id := trace_log_alert_id(question):
+        if not answer.startswith(f"告警 {alert_id} 的日志与 Trace"):
+            return None
+        view = "trace_match"
     elif alert_id := log_alert_id(question):
         if not answer.startswith(f"告警 {alert_id} 期间（北京时间"):
             return None
@@ -75,9 +79,9 @@ def direct_questions(question, answer, refs, recent_questions=()):
     logs = f"{target} 期间有哪些异常日志？"
     affected = f"{target} 影响了哪些实例？"
     changes = f"{target} 发生前后有哪些变更？"
-    if view == "logs":
+    if view in ("logs", "trace_match"):
         candidates = [timeline, trend, affected, changes]
-        if "log_records" in cards:
+        if view == "logs" and "log_records" in cards and "个不同的 Trace ID" in answer:
             candidates.insert(0, f"{target} 的错误日志能和 Trace 对上吗？")
     elif view == "trend":
         candidates = [timeline, logs, affected, changes]
@@ -241,6 +245,10 @@ def prepare_logs(alert_id, tools, collector):
 def _log_read(plan, query):
     result = yield from _read(plan["execute"], query)
     if result.get("isError"):
+        if query["tool_name"] == "get_alert_traces":
+            if result.get("error") == "permission_denied":
+                raise LogScopeError("当前用户没有查看告警关联 Trace 的权限，请核对告警权限。")
+            raise LogScopeError("无法读取告警关联 Trace，请稍后重试。")
         raise LogScopeError(
             {
                 "permission_denied": "当前用户没有查看告警关联日志的权限，请核对告警和索引集权限。",
@@ -257,13 +265,14 @@ def _log_read(plan, query):
         or isinstance(data, dict)
         and (data.get("truncated") or data.get("is_partial"))
     ):
-        raise LogScopeError("关联日志查询结果不完整，请核对索引和时间范围。")
+        raise LogScopeError("关联查询结果不完整，请核对告警和时间范围。")
     return entry
 
 
 def log_events(plan, question, span):
+    match_traces = trace_log_alert_id(question) is not None
     if span is not None:
-        span.set_attribute("bk.turn.route", "direct_alert_logs")
+        span.set_attribute("bk.turn.route", "direct_alert_log_traces" if match_traces else "direct_alert_logs")
     if "error" in plan:
         yield from _finish(question, _reply(plan, "report"), span, True)
         return
@@ -276,22 +285,32 @@ def log_events(plan, question, span):
         fields = yield from _log_read(
             plan, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}}
         )
-        entry = yield from _log_read(plan, scope.query(index_id, fields["data"]))
-        answer, samples = scope.summarize(entry["data"])
+        entry = yield from _log_read(plan, scope.query(index_id, fields["data"], trace_only=match_traces))
+        summary = scope.summarize(entry["data"], trace_only=match_traces)
+        if match_traces:
+            if summary.trace_counts:
+                traces = yield from _log_read(
+                    plan, {"tool_name": "get_alert_traces", "tool_args": {"alert_id": scope.alert_id, "limit": "20"}}
+                )
+                answer = scope.match_traces(summary, traces["data"])
+            else:
+                answer = f"告警 {scope.alert_id} 的日志与 Trace 暂时无法核对，本次没有带有效 Trace ID 的错误日志样本。"
+            yield from _finish(question, answer, span)
+            return
     except LogScopeError as error:
         yield from _finish(question, str(error), span, True)
         return
-    if samples:
+    if summary.samples:
         ref = plan["store"].record(
             entry["tool_name"],
-            {"total": entry["data"]["total"], "samples": samples},
+            {"total": entry["data"]["total"], "samples": summary.samples},
             arguments=entry["arguments"],
             time_window=entry["time_window"],
         )
         if not (yield from _publish(plan["publish"], ref, "告警时段异常日志")):
             yield from _finish(question, "已查到日志，但样本保存失败，请稍后重试。", span, True)
             return
-    yield from _finish(question, answer, span)
+    yield from _finish(question, summary.answer, span)
 
 
 def prepare_trend(alert_id, tools, collector):

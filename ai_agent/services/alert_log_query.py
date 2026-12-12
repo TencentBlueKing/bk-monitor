@@ -1,10 +1,12 @@
 """只在能同时限定告警时间、关联索引、服务和级别时直接查询 APM 日志。"""
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
 
 _QUESTION = re.compile(r"告警 ([0-9]{1,32}) 期间有哪些异常日志[？?]?")
+_TRACE_QUESTION = re.compile(r"告警 ([0-9]{1,32}) 的错误日志能和 Trace 对上吗[？?]?")
 _LOCAL = timezone(timedelta(hours=8))
 _TIME = "dtEventTimeStamp"
 _SERVICE = "resource.service.name"
@@ -24,10 +26,31 @@ def log_alert_id(question):
     return None
 
 
+def trace_log_alert_id(question):
+    if isinstance(question, str) and (match := _TRACE_QUESTION.fullmatch(question.strip())):
+        return match[1]
+    return None
+
+
+def _trace_id(value):
+    if isinstance(value, str) and _TRACE.fullmatch(value) and value != "0" * 32:
+        return value.lower()
+    return None
+
+
+@dataclass(frozen=True)
+class LogSummary:
+    answer: str
+    samples: list[str]
+    trace_counts: Counter[str]
+    size: int
+
+
 @dataclass(frozen=True)
 class AlertLogScope:
     alert_id: str
     biz_id: int
+    app: str
     service: str
     start: datetime
     end: datetime
@@ -58,7 +81,12 @@ class AlertLogScope:
         if names != [service]:
             return None
         return cls(
-            alert_id, int(biz_id), service, datetime.fromtimestamp(start, _LOCAL), datetime.fromtimestamp(end, _LOCAL)
+            alert_id,
+            int(biz_id),
+            app,
+            service,
+            datetime.fromtimestamp(start, _LOCAL),
+            datetime.fromtimestamp(end, _LOCAL),
         )
 
     def index_id(self, relations):
@@ -81,21 +109,25 @@ class AlertLogScope:
             raise LogScopeError("无法核实关联索引的归属或筛选条件，请在告警详情中核对关联日志。")
         return index_id
 
-    def query(self, index_id, metadata):
+    def query(self, index_id, metadata, *, trace_only=False):
         fields = metadata.get("fields") if isinstance(metadata, dict) else None
         if not isinstance(fields, list) or metadata.get("time_field") != _TIME:
             raise LogScopeError("未取得关联索引的时间字段，请核对日志索引配置。")
         schema = {f["field_name"]: f for f in fields if isinstance(f, dict) and isinstance(f.get("field_name"), str)}
         if (
             schema.get(_TIME, {}).get("field_type") != "date"
-            or "body" not in schema
+            or (not trace_only and "body" not in schema)
             or any(
                 schema.get(k, {}).get("field_type") != "keyword" or schema[k].get("is_analyzed")
                 for k in (_SERVICE, _LEVEL)
             )
         ):
             raise LogScopeError("关联索引无法按服务名和日志级别精确筛选，请指定日志字段和过滤条件。")
-        columns = [_TIME, _SERVICE, _LEVEL, "body"]
+        if trace_only and "trace_id" not in schema:
+            raise LogScopeError("关联日志没有 Trace ID 字段，无法按标识核对。")
+        columns = [_TIME, _SERVICE, _LEVEL]
+        if not trace_only:
+            columns.append("body")
         if "trace_id" in schema:
             columns.append("trace_id")
         return {
@@ -117,7 +149,7 @@ class AlertLogScope:
             },
         }
 
-    def summarize(self, data):
+    def summarize(self, data, *, trace_only=False) -> LogSummary:
         from ai_agent.services.tool_presentation import sanitize_value
 
         rows, total = data.get("list"), data.get("total")
@@ -130,10 +162,10 @@ class AlertLogScope:
         if not rows:
             if total or data.get("done") is not True:
                 raise LogScopeError("日志查询没有返回可核实的样本，暂时无法确认是否存在异常日志。")
-            return prefix + "本次未命中，不能排除其他级别或来源的异常。", []
+            return LogSummary(prefix + "本次未命中，不能排除其他级别或来源的异常。", [], Counter(), 0)
 
         # 独立验证返回的每条记录。字段缺失、越界或条件未生效时，不把宽泛查询的 total 用于发卡。
-        traces = set()
+        traces = Counter()
         samples = []
         counts = dict.fromkeys(_LEVELS, 0)
         for row in rows:
@@ -147,14 +179,18 @@ class AlertLogScope:
             except (KeyError, AttributeError, ValueError, TypeError, OverflowError):
                 raise LogScopeError("日志时间缺失或超出告警时段，已停止展示。请核对时间字段。") from None
             counts[row[_LEVEL]] += 1
+            trace = row.get("trace_id")
+            key = _trace_id(trace)
+            if key:
+                traces[key] += 1
+            if trace_only:
+                continue
             body = row.get("body")
             if not isinstance(body, str) or not body.strip():
                 raise LogScopeError("未取得有效的日志正文，请核对索引的正文字段。")
-            trace = row.get("trace_id")
-            if isinstance(trace, str) and _TRACE.fullmatch(trace) and trace != "0" * 32:
-                if trace.lower() in traces:
+            if key:
+                if traces[key] > 1:
                     continue
-                traces.add(trace.lower())
                 body = body.removeprefix(f"{trace} | ")
             else:
                 trace = ""
@@ -171,4 +207,70 @@ class AlertLogScope:
             answer += "上游未确认查询完成，仅统计已返回的样本。"
         elif total > len(rows):
             answer += "仅统计已返回的样本。"
-        return answer + "日志命中数不等于独立故障数，时间重合也不能证明因果关系。", samples
+        answer += "日志命中数不等于独立故障数，时间重合也不能证明因果关系。"
+        return LogSummary(answer, samples, traces, len(rows))
+
+    def match_traces(self, logs: LogSummary, data: dict) -> str:
+        """只对照告警详情页的 Trace 抽样，不从日志正文猜测 ID。"""
+        rows, config = data.get("list"), data.get("query_config")
+        prefix = f"告警 {self.alert_id} 的日志与 Trace"
+        if rows == []:
+            return prefix + " 暂时无法核对，告警没有返回关联 Trace 样本。"
+        if not isinstance(rows, list) or not isinstance(config, dict):
+            raise LogScopeError("未取得完整的关联 Trace 样本，请核对告警详情。")
+        filters = config.get("where")
+        if not isinstance(filters, list) or not all(isinstance(item, dict) for item in filters):
+            raise LogScopeError("无法核实关联 Trace 的查询条件，请核对告警详情。")
+        services = [item for item in filters if item.get("key") == _SERVICE]
+        if (
+            config.get("app_name") != self.app
+            or len(services) != 1
+            or services[0].get("operator") != "equal"
+            or services[0].get("value") != [self.service]
+        ):
+            raise LogScopeError("关联 Trace 的应用或服务与告警不一致，已停止核对。")
+
+        # 告警详情页会扩展查询时间，并限制采样窗口。配置为毫秒，链路开始时间可能为微秒。
+        start, end = int(self.start.timestamp()) * 1000, int(self.end.timestamp()) * 1000
+        low, high = config.get("start_time"), config.get("end_time")
+        if type(low) is not int or type(high) is not int or not 0 < low < high or high <= start or low >= end:
+            raise LogScopeError("关联 Trace 的时间范围与告警不符，已停止核对。")
+        records = {}
+        for row in rows:
+            if not isinstance(row, dict) or row.get("app_name") != self.app or type(row.get("error")) is not bool:
+                raise LogScopeError("关联 Trace 的应用或错误状态无法核实，已停止核对。")
+            key, stamp = _trace_id(row.get("trace_id")), row.get("min_start_time")
+            if not key or type(stamp) is not int or stamp <= 0:
+                raise LogScopeError("关联 Trace 缺少有效的标识或开始时间，已停止核对。")
+            stamp_us = stamp * 1000 if stamp < 10**14 else stamp
+            if not low * 1000 <= stamp_us < high * 1000:
+                raise LogScopeError("关联 Trace 开始时间超出查询范围，已停止核对。")
+            record = (stamp_us, row["error"])
+            if key in records and records[key] != record:
+                raise LogScopeError("同一 Trace 的时间或状态存在冲突，已停止核对。")
+            records[key] = record
+
+        eligible = {key: error for key, (stamp, error) in records.items() if start * 1000 <= stamp < end * 1000}
+        matched = [key for key, _ in logs.trace_counts.most_common() if key in eligible]
+        hits = sum(logs.trace_counts[key] for key in matched)
+        errors = sum(eligible[key] for key in matched)
+        answer = (
+            f"{prefix} 样本有 {len(matched)} 个相同的 Trace ID，对应 {hits} 条错误日志，"
+            f"其中 {errors} 条链路标记为错误。"
+            if matched
+            else f"{prefix} 样本中没有找到相同的 Trace ID。"
+        )
+        valid = logs.trace_counts.total()
+        answer += (
+            f"\n\n按服务 `{self.service}` 核对了 {logs.size} 条 ERROR、FATAL 日志样本，"
+            f"{valid} 条带有效 ID（去重后 {len(logs.trace_counts)} 个），{logs.size - valid} 条缺少有效 ID。"
+            f"关联接口抽取了 {len(records)} 条链路，{len(eligible)} 条在告警时段内开始。"
+        )
+        if low > start or high < end:
+            answer += "关联查询只覆盖部分告警时段。"
+        if matched:
+            answer += "\n\n匹配示例（按日志条数排序）" + "".join(
+                f"\n- `{key}` · {logs.trace_counts[key]} 条日志 · {'链路报错' if eligible[key] else '链路未标记错误'}"
+                for key in matched[:3]
+            )
+        return answer + "\n\n仅核对本次返回的样本。未匹配不能排除关联，同一链路也不能证明日志是告警根因。"
