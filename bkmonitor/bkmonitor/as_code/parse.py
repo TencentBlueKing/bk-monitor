@@ -38,6 +38,8 @@ from bkmonitor.as_code.parse_yaml import (
     DutyRuleParser,
     NoticeGroupConfigParser,
     StrategyConfigParser,
+    is_reusable_target,
+    is_target_compatible_with_scenario,
 )
 from bkmonitor.models import (
     ActionConfig,
@@ -45,6 +47,7 @@ from bkmonitor.models import (
     AlertAssignGroup,
     AlertAssignRule,
     DutyRule,
+    ItemModel,
     QueryConfigModel,
     StrategyModel,
     UserGroup,
@@ -290,6 +293,21 @@ def convert_rules(
         ):
             old_query_types[row["strategy_id"]].add((row["data_source_label"], row["data_type_label"]))
 
+    # YAML 未声明 target 时用旧策略目标兜底，避免 AsCode 同步覆盖 UI 修改。
+    # 仅单监控项策略可确定复用值；默认全部([[]])无复用意义，不纳入兜底。
+    old_targets: dict[int, list] = {}
+    if old_strategy_ids:
+        item_targets: dict[int, list] = defaultdict(list)
+        for strategy_id, target in ItemModel.objects.filter(strategy_id__in=old_strategy_ids).values_list(
+            "strategy_id", "target"
+        ):
+            item_targets[strategy_id].append(target)
+        old_targets = {
+            strategy_id: targets[0]
+            for strategy_id, targets in item_targets.items()
+            if len(targets) == 1 and is_reusable_target(targets[0])
+        }
+
     topo_nodes, service_templates, set_templates, dynamic_groups = _load_cmdb_target_mappings(bk_biz_id)
     parser = StrategyConfigParser(
         bk_biz_id=bk_biz_id,
@@ -304,8 +322,16 @@ def convert_rules(
     records = []
     for path, config, snippet, hash_str, old_strategy in pending:
         schema_error = parse_error = validate_error = obj = None
+        target_managed_by_yaml = False
+        target_fallback_allowed = False
         try:
             config = parser.check(config)
+            # 导出默认全部产生的 auto 快照：普通同步不接管 target，交由旧目标兜底；
+            # 覆盖导入（overwrite=True）保留显式空 target，用于还原“默认全部”。
+            target_config = config["query"].get("target") or {}
+            if target_config.get("mode") == "auto" and not target_config.get("nodes") and not overwrite:
+                config["query"].pop("target", None)
+            target_managed_by_yaml = "target" in config["query"]
         except SchemaError as e:
             schema_error = e
 
@@ -314,13 +340,19 @@ def convert_rules(
                 old_strategy = name_strategies.get(config["name"].lower(), old_strategy)
 
             fallback_scenario = None
+            fallback_target = None
             if old_strategy:
                 new_query_type = (config["query"]["data_source"], config["query"]["data_type"])
                 if new_query_type in old_query_types.get(old_strategy.id, set()):
                     fallback_scenario = getattr(old_strategy, "scenario", None)
+                    # 覆盖导入视为以 YAML 为完整定义，未声明 target 即默认全部；
+                    # 普通同步（overwrite=False）才保留 UI 上修改过的目标。
+                    if not overwrite:
+                        target_fallback_allowed = True
+                        fallback_target = old_targets.get(old_strategy.id)
 
             try:
-                config = parser.parse(config, fallback_scenario=fallback_scenario)
+                config = parser.parse(config, fallback_scenario=fallback_scenario, fallback_target=fallback_target)
             except Exception as e:
                 logger.exception(e)
                 parse_error = e
@@ -342,6 +374,8 @@ def convert_rules(
                 "obj": obj,
                 "hash": hash_str,
                 "snippet": snippet,
+                "target_managed_by_yaml": target_managed_by_yaml,
+                "target_fallback_allowed": target_fallback_allowed,
                 "schema_error": schema_error,
                 "parse_error": parse_error,
                 "validate_error": validate_error,
@@ -349,6 +383,49 @@ def convert_rules(
         )
 
     return records
+
+
+def apply_latest_target(strategy: Strategy) -> None:
+    """
+    YAML 未声明 target 时，保存前重新读取最新 DB 目标。
+
+    convert_rules 读取旧目标后还会经历 CMDB 解析与校验，期间用户可能已在页面修改或清空目标；
+    保存前以最新 DB 值为准，避免把已提交的用户操作覆盖回旧值。
+    """
+    if not strategy.id or not strategy.items:
+        return
+
+    targets = list(ItemModel.objects.filter(strategy_id=strategy.id).values_list("target", flat=True))
+    if len(targets) != 1:
+        return
+
+    latest_target = targets[0]
+    if is_target_compatible_with_scenario(latest_target, strategy.scenario):
+        strategy.items[0].target = latest_target
+        return
+
+    if is_reusable_target(latest_target):
+        logger.warning(
+            "[as_code] latest target incompatible with scenario, reset to default all: "
+            "bk_biz_id=%s, strategy_id=%s, scenario=%s",
+            strategy.bk_biz_id,
+            strategy.id,
+            strategy.scenario,
+        )
+    strategy.items[0].target = [[]]
+
+
+def save_rule_records(rule_records: list[dict], bk_biz_id: int, app: str) -> None:
+    """保存策略；YAML 未托管目标且允许兜底时，以保存前最新的 DB 目标为准。"""
+    for record in rule_records:
+        # 避免覆盖 convert_rules 读取旧目标之后、保存之前新提交的 UI 修改
+        if record.get("target_managed_by_yaml") is False and record.get("target_fallback_allowed"):
+            apply_latest_target(record["obj"])
+        record["obj"].convert()
+        record["obj"].save()
+        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
+            app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
+        )
 
 
 def sync_grafana_dashboards(bk_biz_id: int, dashboards: dict[str, dict]):
@@ -728,12 +805,7 @@ def import_code_config(bk_biz_id: int, app: str, configs: dict[str, str], overwr
     if errors:
         return errors
 
-    for record in rule_records:
-        record["obj"].convert()
-        record["obj"].save()
-        StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id=record["obj"].id).update(
-            app=app, snippet=record["snippet"], hash=record["hash"], path=record["path"]
-        )
+    save_rule_records(rule_records, bk_biz_id, app)
 
     assign_group_records = convert_assign_groups(
         bk_biz_id=bk_biz_id,
