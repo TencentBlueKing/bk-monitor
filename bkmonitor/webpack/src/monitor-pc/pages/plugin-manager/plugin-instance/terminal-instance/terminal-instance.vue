@@ -55,7 +55,7 @@
   </div>
 </template>
 <script>
-import SafeLog from '@/components/safe-log/safe-log';
+import SafeLog from '../../../../components/safe-log/safe-log';
 
 export default {
   name: 'TerminalInstance',

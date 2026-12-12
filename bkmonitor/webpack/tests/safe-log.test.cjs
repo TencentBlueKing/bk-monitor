@@ -10,6 +10,7 @@ const { compileTemplate, parseComponent } = require('vue/compiler-sfc');
 
 const root = path.join(__dirname, '../src/monitor-pc');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const safeLogFile = 'components/safe-log/safe-log.tsx';
 const jobUrl = 'https://job.example.test';
 const formPath = 'pages/uptime-check/uptime-check-task/uptime-check-form/';
 
@@ -35,13 +36,20 @@ function load(file, dependencies = {}) {
       }).code
     : result.outputText;
   const exports = {};
-  const dependency = id => dependencies[id] ?? (sfc ? {} : require(id));
+  const dependency = id => {
+    // PC 和 FTA 的 @ 指向不同目录，只有从 SFC 解析到真实文件时才复用已编译的 SafeLog。
+    if (sfc && path.resolve(root, path.dirname(file), `${id}.tsx`) === path.join(root, safeLogFile)) {
+      return safeLogModule;
+    }
+    return dependencies[id] ?? (sfc ? {} : require(id));
+  };
   new Function('exports', 'require', 'window', code)(exports, dependency, { bk_job_url: jobUrl });
   return exports;
 }
 
 const utils = load('components/safe-log/utils.ts');
-const SafeLog = load('components/safe-log/safe-log.tsx', { './utils': utils }).default;
+const safeLogModule = load(safeLogFile, { './utils': utils });
+const SafeLog = safeLogModule.default;
 const render = text => new SafeLog({ propsData: { text } })._render();
 
 function compilePage(file) {
@@ -132,7 +140,7 @@ test('采集部署和主机详情的日志侧栏通过 SafeLog 展示接口原�
   const detail = '  <b>日志</b>\n第二行';
   for (const file of ['config-deploy/config-deploy.vue', 'collector-host-detail/collector-host-status.vue']) {
     const path = `pages/collector-config/${file}`;
-    const { components } = load(path, { '../../../components/safe-log/safe-log': { default: SafeLog } }).default;
+    const { components } = load(path).default;
     const page = new Vue({
       ...compilePage(path),
       components,
@@ -148,7 +156,8 @@ test('采集部署和主机详情的日志侧栏通过 SafeLog 展示接口原�
 
 test('插件调试终端的非动画分支将原始日志传给 SafeLog，保留状态样式', () => {
   const file = 'pages/plugin-manager/plugin-instance/terminal-instance/terminal-instance.vue';
-  const terminal = load(file, { '@/components/safe-log/safe-log': { default: SafeLog } }).default;
+  const terminal = load(file).default;
+  assert.ok(terminal.components.SafeLog, 'PC 和 FTA 共用的终端应从自身目录解析 SafeLog');
   const Terminal = Vue.extend({ ...terminal, ...compilePage(file) });
   const text = '日志\n<svg>原文</svg>';
   const page = new Terminal({ propsData: { animation: false, consoles: [{ text, status: 2 }] } });
