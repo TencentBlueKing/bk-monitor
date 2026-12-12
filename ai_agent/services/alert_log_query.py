@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
 
-_QUESTION = re.compile(r"告警 ([0-9]{1,32}) 期间有哪些异常日志[？?]?")
-_TRACE_QUESTION = re.compile(r"告警 ([0-9]{1,32}) 的错误日志能和 Trace 对上吗[？?]?")
+from ai_agent.services.alert_questions import alert_question_key
+
+_QUESTION = re.compile(r"告警([0-9]{1,32})期间有哪些异常日志")
+_TRACE_QUESTION = re.compile(r"告警([0-9]{1,32})的错误日志能和trace对上吗")
 _LOCAL = timezone(timedelta(hours=8))
 _TIME = "dtEventTimeStamp"
 _SERVICE = "resource.service.name"
@@ -21,13 +23,13 @@ class LogScopeError(ValueError):
 
 
 def log_alert_id(question):
-    if isinstance(question, str) and (match := _QUESTION.fullmatch(question.strip())):
+    if match := _QUESTION.fullmatch(alert_question_key(question)):
         return match[1]
     return None
 
 
 def trace_log_alert_id(question):
-    if isinstance(question, str) and (match := _TRACE_QUESTION.fullmatch(question.strip())):
+    if match := _TRACE_QUESTION.fullmatch(alert_question_key(question)):
         return match[1]
     return None
 

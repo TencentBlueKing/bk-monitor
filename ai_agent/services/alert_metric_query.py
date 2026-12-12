@@ -6,20 +6,22 @@ import json
 import math
 import re
 
+from ai_agent.services.alert_questions import alert_question_key
+
 _NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
 _DEFAULT_TABLE = re.compile(r"[a-zA-Z0-9_]+\.__default__")
-_TREND = re.compile(r"查看告警 ([0-9]{1,32}) 的指标趋势")
-_THRESHOLD = re.compile(r"告警 ([0-9]{1,32}) 的峰值和触发阈值相差多少[？?]?")
+_TREND = re.compile(r"查看告警([0-9]{1,32})的指标趋势")
+_THRESHOLD = re.compile(r"告警([0-9]{1,32})的峰值和触发阈值相差多少")
 
 
 def trend_alert_id(question):
-    if isinstance(question, str) and (match := _TREND.fullmatch(question.strip())):
+    if match := _TREND.fullmatch(alert_question_key(question)):
         return match[1]
     return None
 
 
 def threshold_alert_id(question):
-    if isinstance(question, str) and (match := _THRESHOLD.fullmatch(question.strip())):
+    if match := _THRESHOLD.fullmatch(alert_question_key(question)):
         return match[1]
     return None
 

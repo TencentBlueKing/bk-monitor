@@ -14,23 +14,23 @@ from ai_agent.services.agui import public_tool_call
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
+from ai_agent.services.alert_questions import alert_question_key
 from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
-_REPORT = re.compile(r"帮我分析(?:一下)?告警ID为([0-9]{1,32})的告警事件[。？]?")
-_PANEL = re.compile(r"查看告警 ([0-9]{1,32}) 的 (Trace|日志|异常维度|事件) 分析")
-_PANELS = {"Trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
+_REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告警事件)?")
+_PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
+_PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
 PANEL_REPLY = "以下是这条告警已有的分析明细。"
 REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
 
 
 def diagnosis_arguments(question):
-    if not isinstance(question, str):
-        return None
-    if match := _REPORT.fullmatch(question.strip()):
+    key = alert_question_key(question)
+    if match := _REPORT.fullmatch(key):
         return {"alert_id": match[1], "components": ["report"]}
-    if match := _PANEL.fullmatch(question.strip()):
+    if match := _PANEL.fullmatch(key):
         return {"alert_id": match[1], "components": [_PANELS[match[2]]]}
     return None
 
@@ -98,7 +98,8 @@ def direct_questions(question, answer, refs, recent_questions=()):
         candidates = [trend, logs, affected, changes]
     else:
         candidates = [timeline, _evidence_question(cards, target), trend, logs, affected]
-    return [item for item in candidates if item not in recent_questions][:3]
+    recent = {alert_question_key(item) for item in recent_questions}
+    return [item for item in candidates if alert_question_key(item) not in recent][:3]
 
 
 def _evidence_question(cards, target):

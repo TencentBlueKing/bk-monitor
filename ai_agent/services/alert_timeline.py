@@ -3,13 +3,15 @@
 from datetime import datetime, timedelta, timezone
 import re
 
-_QUESTION = re.compile(r"查看告警 ([0-9]{1,32}) 的时间线")
+from ai_agent.services.alert_questions import alert_question_key
+
+_QUESTION = re.compile(r"查看告警([0-9]{1,32})的时间线")
 _LOCAL = timezone(timedelta(hours=8))
 _STATUS = {"ABNORMAL": "未恢复", "RECOVERING": "恢复中", "RECOVERED": "已恢复", "CLOSED": "已失效"}
 
 
 def timeline_alert_id(question):
-    if isinstance(question, str) and (match := _QUESTION.fullmatch(question.strip())):
+    if match := _QUESTION.fullmatch(alert_question_key(question)):
         return match[1]
     return None
 

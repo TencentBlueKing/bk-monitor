@@ -709,7 +709,8 @@ def test_bounded_tool_truncation_and_chunked_card_streaming(settings, monkeypatc
 
 
 @pytest.mark.parametrize("authorized", [True, False])
-def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, monkeypatch, authorized):
+@pytest.mark.parametrize("question", ["帮我分析告警ID为42的告警事件", "请分析告警 id：42。"])
+def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, monkeypatch, authorized, question):
     from contextlib import nullcontext
     from unittest.mock import Mock
 
@@ -750,7 +751,6 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     assert result["status"] == "ready"
     lookup = Mock(return_value=result)
     monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lookup)
-    question = "帮我分析告警ID为42的告警事件"
     context = [{"__key": "alert_id", "__value": "42"}, {"__key": "bk_biz_id", "__value": "7"}]
     rows = [{"role": "user", "content": question, "property": {"turn_id": "turn", "extra": {"context": context}}}]
     interface = Mock()

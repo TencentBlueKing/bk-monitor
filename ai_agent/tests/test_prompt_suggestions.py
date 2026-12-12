@@ -117,3 +117,37 @@ def test_direct_followups_fit_client_limit_and_address_current_alert():
         questions = direct_questions(question, answer, [{"card_type": card} for card in cards])
         assert len(set(questions)) == 3
         assert all(q != question and alert_id in q and len(q) <= 60 for q in questions)
+
+
+def test_typed_alert_questions_preserve_ids_and_skip_equivalent_suggestions():
+    from ai_agent.services.alert_instances import instance_alert_id
+    from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
+    from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
+    from ai_agent.services.alert_timeline import timeline_alert_id
+    from ai_agent.services.direct_diagnosis import REPORT_REPLY, diagnosis_arguments, direct_questions
+
+    question = "请分析告警 id：0042。"
+    assert diagnosis_arguments(question) == {"alert_id": "0042", "components": ["report"]}
+    assert diagnosis_arguments("查看告警0042的TRACE分析") == {"alert_id": "0042", "components": ["trace"]}
+    invalid_ids = ("00 42", "00\n42", "00和42", "0" * 33)
+    for invalid in invalid_ids:
+        assert diagnosis_arguments(question.replace("0042", invalid)) is None
+    for parse, text in (
+        (timeline_alert_id, "请查看告警0042的时间线。"),
+        (trend_alert_id, "查看告警 ID 为 0042 的指标趋势"),
+        (threshold_alert_id, "告警0042的峰值和触发阈值相差多少?"),
+        (instance_alert_id, "请问告警0042影响了哪些实例？"),
+        (log_alert_id, "告警0042期间有哪些异常日志"),
+        (trace_log_alert_id, "告警0042的错误日志能和trace对上吗？"),
+    ):
+        assert parse(text) == "0042"
+        assert parse("不要" + text) is None
+        assert parse(text + "并对比昨天") is None
+        for invalid in invalid_ids:
+            assert parse(text.replace("0042", invalid)) is None
+
+    suggestions = direct_questions(
+        question, REPORT_REPLY, [{"card_type": "alert_trace"}], ["查看告警0042的时间线?", "查看告警42的指标趋势"]
+    )
+    assert "查看告警 0042 的时间线" not in suggestions
+    assert "查看告警 0042 的指标趋势" in suggestions

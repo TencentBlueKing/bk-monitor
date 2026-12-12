@@ -6,8 +6,9 @@ import re
 
 from ai_agent.services.alert_log_query import AlertLogScope
 from ai_agent.services.alert_metric_query import alert_metric_query
+from ai_agent.services.alert_questions import alert_question_key
 
-_QUESTION = re.compile(r"告警 ([0-9]{1,32}) 影响了哪些实例[？?]?")
+_QUESTION = re.compile(r"告警([0-9]{1,32})影响了哪些实例")
 _INSTANCE = "resource.bk.instance.id"
 _POD = "resource.k8s.pod.name"
 _SERVICE = "resource.service.name"
@@ -16,7 +17,7 @@ _FIELDS = ("trace_id", "span_id", "start_time", "kind", "status.code", _SERVICE,
 
 
 def instance_alert_id(question):
-    if isinstance(question, str) and (match := _QUESTION.fullmatch(question.strip())):
+    if match := _QUESTION.fullmatch(alert_question_key(question)):
         return match[1]
     return None
 
