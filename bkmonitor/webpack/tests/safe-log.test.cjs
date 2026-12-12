@@ -37,13 +37,13 @@ function load(file, dependencies = {}) {
     : result.outputText;
   const exports = {};
   const dependency = id => {
-    // PC 和 FTA 的 @ 指向不同目录，只有从 SFC 解析到真实文件时才复用已编译的 SafeLog。
-    if (sfc && path.resolve(root, path.dirname(file), `${id}.tsx`) === path.join(root, safeLogFile)) {
+    // PC 和 FTA 的 @ 指向不同目录，只有相对导入解析到真实文件时才复用已编译的 SafeLog。
+    if (path.resolve(root, path.dirname(file), `${id}.tsx`) === path.join(root, safeLogFile)) {
       return safeLogModule;
     }
     return dependencies[id] ?? (sfc ? {} : require(id));
   };
-  new Function('exports', 'require', 'window', code)(exports, dependency, { bk_job_url: jobUrl });
+  new Function('exports', 'require', 'window', code)(exports, dependency, { bk_job_url: jobUrl, i18n: { t: s => s } });
   return exports;
 }
 
@@ -154,6 +154,33 @@ test('采集部署和主机详情的日志侧栏通过 SafeLog 展示接口原�
   }
 });
 
+test('采集状态详情加载日志后将原文交给 SafeLog，不向 pre 写入 HTML', async () => {
+  const base = 'pages/collector-config/';
+  const detail = '  <b>执行失败</b>\n第二行';
+  const Page = load(`${base}collector-detail/collector-status-details.tsx`, {
+    'monitor-api/modules/collecting': { getCollectLogDetail: async () => ({ log_detail: detail }) },
+    '../collector-host-detail/utils': load(`${base}collector-host-detail/utils.ts`),
+    './detail-request': load(`${base}collector-detail/detail-request.ts`),
+    'monitor-common/utils/utils.js': {},
+    '../../../components/empty-status/empty-status': { default: 'empty-status' },
+    '../../../components/expand-wrapper/expand-wrapper': {},
+    './components/alert-histogram': {},
+    './components/detail-load-error': {},
+    './components/detail-skeleton': {},
+    './collector-status-details.scss': {},
+  }).default;
+  const page = new Page({
+    parent: new Vue({ provide: { authority: {}, authorityMap: {}, handleShowAuthorityDetail() {} } }),
+    propsData: { data: { config_info: { id: 1 }, contents: [] } },
+    methods: { $t: s => s },
+  });
+  await page.handleGetMoreDetail({ instance_id: 'node-1', instance_name: '节点', task_id: 2 });
+  const pre = findNode(page._render(), node => node.tag === 'pre');
+  assert.equal(pre.data.domProps, undefined);
+  assert.equal(pre.children[0].componentOptions.Ctor, SafeLog);
+  assert.equal(pre.children[0].componentOptions.propsData.text, detail);
+});
+
 test('插件调试终端的非动画分支将原始日志传给 SafeLog，保留状态样式', () => {
   const file = 'pages/plugin-manager/plugin-instance/terminal-instance/terminal-instance.vue';
   const terminal = load(file).default;
@@ -176,7 +203,26 @@ test('拨测失败日志按行显示，消息回退与日志都通过 textConten
   const Page = Vue.extend({ ...done, ...options, methods: { ...done.methods, $t: s => s } });
   const message = '<b>错误</b>';
   for (const [res, expected] of [
-    [{ error_log: [message, '第二行'] }, `${message}\n第二行`],
+    [{ error_log: [message, '', '第三行'] }, `${message}\n\n第三行`],
+    [
+      { error_log: ['  开始', { err: message }, { message: '连接超时', code: 'TIMEOUT', config: { url: 'hidden' } }] },
+      `  开始\n${message}\n[TIMEOUT] 连接超时`,
+    ],
+    [
+      { error_log: [JSON.stringify({ message, code: 0, headers: {} }), JSON.stringify('第一行\n  第二行')] },
+      `[0] ${message}\n第一行\n  第二行`,
+    ],
+    [{ error_log: ['{未闭合', { message: ' ', err: '请求失败' }] }, '{未闭合\n请求失败'],
+    [
+      {
+        error_log: [
+          { message, err: message },
+          { message: '部署失败', err: '节点离线' },
+        ],
+      },
+      `${message}\n部署失败 节点离线`,
+    ],
+    [{ error_log: [null, {}, { message: {}, config: {} }, '  '], message }, message],
     [{ error_log: [], message }, message],
   ]) {
     const errorMsg = form.methods.handleErrorMessage(res);
