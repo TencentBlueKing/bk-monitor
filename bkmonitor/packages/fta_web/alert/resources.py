@@ -1450,6 +1450,7 @@ class AlertGraphQueryResource(ApiAuthResource):
                 attrs["where"] = clean_where_conditions(attrs.get("where", []))
                 return attrs
 
+        include_trace = serializers.BooleanField(label="查询关联 Trace", default=True)
         id = serializers.IntegerField(label="事件ID")
         bk_biz_id = serializers.IntegerField(label="业务ID")
         query_configs = serializers.ListField(label="查询配置列表", default=[], child=QueryConfigSerializer())
@@ -1528,6 +1529,7 @@ class AlertGraphQueryResource(ApiAuthResource):
                 return {"series": [], "metrics": [], "trace_series": []}
             filters.update(promql_filter)
 
+        include_trace = params.pop("include_trace", True)
         logger.info("alert graph query params %s", dict(params))
         result = resource.grafana.graph_unify_query(params)
 
@@ -1536,7 +1538,8 @@ class AlertGraphQueryResource(ApiAuthResource):
 
         result["trace_series"] = []
         if (
-            query_config
+            include_trace
+            and query_config
             and (query_config["data_source_label"], query_config["data_type_label"]) in UnifyQueryDataSources
         ):
             # 数据源是蓝鲸监控和自定义上报的时序数据才支持trace信息查找

@@ -858,3 +858,59 @@ def test_publish_validates_once_and_public_entrypoints_still_reject_invalid_spec
     with pytest.raises(ValueError):
         collector.publish("metric_series", {})
     assert len(collector.fences) == 1
+
+
+def test_metric_validator_matches_full_draft_for_point_lists_and_shared_rules():
+    from copy import deepcopy
+
+    from jsonschema import Draft202012Validator
+
+    _, schema = generative_ui._load_contracts()
+    original = Draft202012Validator(schema)
+    validators, _ = generative_ui._compiled_validators()
+    valid = build_card_spec("metric_series", _metric_data(), prefix="alert")
+    for points in (
+        [[0, 1], [-3.5, 2]],
+        [[1, 2]] * 200,
+        [[False, 1]],
+        [[0, "1"]],
+        [[None, 2]],
+        [[1, 2], ["bad", 3]],
+        [[1, 2, {"__proto__": 1}]],
+        [[1, 2, {"onText": 42}]],
+    ):
+        spec = deepcopy(valid)
+        spec["elements"]["card"]["props"]["data"]["result"]["series"][0]["datapoints"] = points
+        expected = original.is_valid(spec)
+        assert all(validator.is_valid(spec) for validator in validators) == expected
+        if expected:
+            validate_ui_spec(spec)
+        else:
+            with pytest.raises(ValueError):
+                validate_ui_spec(spec)
+
+    # 数字数组的快速校验不能绕过规格的有限数、长度、额外约束及 JSON 节点预算。
+    for points in ([[float("inf"), 1]], [[1, 2]] * 6000):
+        data = _metric_data()
+        data["result"]["series"][0]["datapoints"] = points
+        with pytest.raises(ValueError):
+            build_card_spec("metric_series", data)
+    stricter = {"type": "array", "items": {**generative_ui._POINT_SCHEMA, "maxItems": 1}}
+    assert not generative_ui._SpecValidator(stricter).is_valid([[0, 1]])
+
+
+def test_alert_series_keeps_equal_timestamps_across_groups_and_rejects_ambiguous_points():
+    from ai_agent.services.alert_diagnosis_cards import alert_window_series, summarize_metric_series
+
+    start = 1700000000
+    rows = [
+        {"datapoints": [[-1, start + 60], [-1, start], [None, start + 120]]},
+        {"datapoints": [{"value": 0, "timestamp": start * 1000}, [2, start + 180]]},
+    ]
+    series, excluded = alert_window_series(rows, start, start + 180)
+    assert excluded == 1
+    first, second = summarize_metric_series(series)
+    assert first["max"] == [-1, start * 1000] and first["last_valid"] == [-1, (start + 60) * 1000]
+    assert first["missing_count"] == 1 and second["max"] == [0, start * 1000]
+    with pytest.raises(CardNormalizationError):
+        alert_window_series([{"datapoints": [[0, start], [None, start * 1000]]}], start, start + 180)

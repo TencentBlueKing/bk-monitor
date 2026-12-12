@@ -444,7 +444,6 @@ def create_chat_completion(
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
-    inline_obs_tools = None
     if collector is not None and not switch_agent_by_scene and not agui_history.followup_context:
         from ai_agent.services.alert_metric_query import trend_alert_id
         from ai_agent.services.alert_timeline import timeline_alert_id
@@ -470,14 +469,14 @@ def create_chat_completion(
             and collector.bk_biz_id not in (None, 0, -1)
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
         ):
-            inline_obs_tools = build_inline_observability_tools(
-                bk_biz_id=bk_biz_id, evidence_store=collector.evidence_store
+            direct_tools = build_inline_observability_tools(
+                bk_biz_id=bk_biz_id, evidence_store=collector.evidence_store, direct_alert_id=trend_id or timeline_id
             )
             if timeline_id:
-                direct_tool = next((tool for tool in inline_obs_tools if tool.name == "execute_tool"), None)
+                direct_tool = next((tool for tool in direct_tools if tool.name == "execute_tool"), None)
                 if direct_tool:
                     direct_events = partial(timeline_events, direct_tool, timeline_id, collector)
-            elif trend := prepare_trend(trend_id, [*inline_obs_tools, *genui_tools], collector):
+            elif trend := prepare_trend(trend_id, [*direct_tools, *genui_tools], collector):
                 direct_events = partial(trend_events, trend)
 
     if direct_events:
@@ -502,17 +501,14 @@ def create_chat_completion(
             else TurnEvidenceStore(session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         )
         followup = getattr(agui_history, "followup_context", None)
-        if (
-            inline_obs_tools is None
-            and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
-            and bk_biz_id is not None
-        ):
+        # 复杂原图回到模型时仍需完整的工具上下文。
+        inline_obs_tools = []
+        if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
             inline_obs_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
                 evidence_store=evidence_store,
                 followup_context=followup,
             )
-        inline_obs_tools = inline_obs_tools or []
         extra_tools = [*inline_obs_tools, *genui_tools]
         extra_system_prompt = build_runtime_system_prompt(
             bk_biz_id=bk_biz_id,

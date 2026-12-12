@@ -1,5 +1,6 @@
 """只对完整匹配的诊断请求直接执行已挂载的只读工具，其他请求保留模型推理。"""
 
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
@@ -199,14 +200,21 @@ def prepare_trend(alert_id, tools, collector):
     entry = collector.evidence_store.get(info.get("result_ref"))
     if not entry or entry["tool_name"] != "get_alert_info":
         return None
-    query = alert_metric_query(entry["data"], alert_id=alert_id, bk_biz_id=collector.bk_biz_id)
-    if not query:
+    if not alert_metric_query(entry["data"], alert_id=alert_id, bk_biz_id=collector.bk_biz_id):
         return None
-    return {"execute": execute, "publish": publish, "query": query, "store": collector.evidence_store}
+    return {
+        "execute": execute,
+        "publish": publish,
+        "query": {"tool_name": "alert_graph_query", "tool_args": {"id": alert_id}},
+        "store": collector.evidence_store,
+        "start": entry["data"]["begin_time"],
+        "end": entry["data"]["end_time"],
+        "latest": entry["data"].get("latest_time"),
+    }
 
 
 def trend_events(plan, question, span):
-    from ai_agent.services.alert_diagnosis_cards import summarize_metric_series
+    from ai_agent.services.alert_diagnosis_cards import alert_window_series, summarize_metric_series
 
     if span is not None:
         span.set_attribute("bk.turn.route", "direct_alert_trend")
@@ -224,7 +232,7 @@ def trend_events(plan, question, span):
         yield from _finish(question, answer, span, True)
         return
     entry = plan["store"].get(ref)
-    data = entry["data"] if entry and entry["tool_name"] == "execute_range_query" else None
+    data = entry["data"] if entry and entry["tool_name"] == "alert_graph_query" else None
     if (
         result.get("status") != "success"
         or result.get("host_truncation")
@@ -238,10 +246,23 @@ def trend_events(plan, question, span):
     if not isinstance(series, list) or not series:
         yield from _finish(question, "告警时段按原图条件未查到曲线，无法确认峰值。", span)
         return
-    summaries = summarize_metric_series(series)
+    try:
+        projected, excluded = alert_window_series(series, plan["start"], plan["end"])
+    except (ValueError, OverflowError, OSError):
+        yield from _finish(question, "指标采样时间或数据有冲突，无法确认峰值。请核对原图。", span, True)
+        return
+    summaries = summarize_metric_series(projected)
     if any(s.get("invalid") for s in summaries) or not any(s.get("valid_count") for s in summaries):
         yield from _finish(question, "告警时段缺少可用的指标采样点，无法确认峰值。", span)
         return
+    if projected != series:
+        # 保留原始证据。另存经时间过滤和去重的同源曲线，禁止图表再读未筛选的点。
+        ref = plan["store"].record(
+            entry["tool_name"],
+            {"series": projected, "unit": data.get("unit", ""), "dimensions": data.get("dimensions")},
+            arguments=entry["arguments"],
+            time_window=entry["time_window"],
+        )
     args = {"result_ref": ref, "title": "告警时段指标趋势"}
     publish = plan["publish"]
     call = SimpleNamespace(id=uuid4().hex, name=publish.name, arguments=args)
@@ -254,8 +275,31 @@ def trend_events(plan, question, span):
     if not receipt.get(GENERATIVE_UI_PUBLICATION_MARKER):
         yield from _finish(question, "已查到指标，但趋势图保存失败，请稍后重试。", span, True)
         return
-    answer = "已按告警原图的条件和聚合方式查询，分组曲线见下方。"
+    answer = "已按告警原图查询，各分组的曲线见下方。"
     if len(summaries) == 1:
         row = summaries[0]
-        answer = f"按告警原图查询，{row['valid_count']} 个有效采样点的峰值为 {row['max'][0]}，最后一个有效值为 {row['last_valid'][0]}。"
+        peak, last = row["max"], row["last_valid"]
+        latest = plan["latest"]
+        event_point = next(
+            (
+                point
+                for point in projected[0]["datapoints"]
+                if type(latest) is int and point[1] == latest * 1000 and point[0] is not None
+            ),
+            None,
+        )
+        answer = (
+            f"按告警原图查询，{row['valid_count']} 个有效采样点的峰值为 {peak[0]}（{_sample_time(peak)}），"
+            f"最后一个有效值为 {last[0]}（{_sample_time(last)}），均为北京时间。"
+        )
+        if event_point and event_point[1] != last[1]:
+            answer += f"最近一次告警事件（{_sample_time(event_point)}）对应的采样值为 {event_point[0]}。"
+    if any(row["missing_count"] for row in summaries):
+        answer += "曲线有缺测，未按零补齐。"
+    if excluded:
+        answer += "已排除告警时段外的采样点。"
     yield from _finish(question, answer, span)
+
+
+def _sample_time(point):
+    return datetime.fromtimestamp(point[1] / 1000, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")

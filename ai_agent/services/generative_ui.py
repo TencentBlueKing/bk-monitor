@@ -338,9 +338,26 @@ if Draft202012Validator is not None and _jsonschema_validators is not None:
         if isinstance(value, str) and utf16_length(value) < limit:
             yield JsonSchemaError(f"字符串少于 {limit} 个 UTF-16 码元")
 
+    _POINT_SCHEMA = {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}]}
+
+    def _numeric_pairs(value):
+        return type(value) is list and all(
+            type(point) is list
+            and len(point) == 2
+            and type(point[0]) in (int, float)
+            and type(point[1]) in (int, float)
+            for point in value
+        )
+
+    def _check_items(validator, items, value, schema):
+        # 仅加速当前契约中的纯数字二元组。其他形状、额外约束和错误路径仍交给原校验器。
+        if items == _POINT_SCHEMA and _numeric_pairs(value):
+            return
+        yield from Draft202012Validator.VALIDATORS["items"](validator, items, value, schema)
+
     _SpecValidator = _jsonschema_validators.extend(
         Draft202012Validator,
-        {"maxLength": _check_max_length, "minLength": _check_min_length},
+        {"maxLength": _check_max_length, "minLength": _check_min_length, "items": _check_items},
     )
 else:  # pragma: no cover
     _SpecValidator = None
@@ -357,6 +374,27 @@ def component_catalog() -> dict:
     return _load_contracts()[0]["components"]
 
 
+def _literal_validator(schema, registry):
+    # 通用协议的 literal 递归允许数字和 literal 数组，故纯数字二元组数组也满足该分支。
+    # 仅匹配当前子协议中的这一个 items 对象，不按引用名称匹配其他作用域的同名定义。
+    literal = schema.get("$defs", {}).get("literal", {})
+    if not isinstance(literal, dict):
+        return Draft202012Validator(schema, registry=registry)
+    branches = literal.get("anyOf", [])
+    array = {"type": "array", "items": {"$ref": "#/$defs/literal"}}
+    if set(literal) != {"anyOf"} or {"type": "number"} not in branches or array not in branches:
+        return Draft202012Validator(schema, registry=registry)
+    array_items = branches[branches.index(array)]["items"]
+
+    def check_literal_items(validator, items, value, parent):
+        if items is array_items and _numeric_pairs(value):
+            return
+        yield from Draft202012Validator.VALIDATORS["items"](validator, items, value, parent)
+
+    validator_cls = _jsonschema_validators.extend(Draft202012Validator, {"items": check_literal_items})
+    return validator_cls(schema, registry=registry)
+
+
 @lru_cache(maxsize=1)
 def _compiled_validators():
     if _SpecValidator is None:
@@ -367,13 +405,24 @@ def _compiled_validators():
 
     # 契约内含带 $id 的子资源。预先索引一次，避免校验每张卡片时反复遍历整个契约。
     registry = Registry().with_resource("", DRAFT202012.create_resource(schema)).crawl()
-    root_validator = _SpecValidator(schema, registry=registry)
+    # 显式编译独立声明 Draft 2020-12 的通用子协议。其他结构仍由原校验器完整处理。
+    shared = schema.get("allOf", [])
+    if (
+        len(shared) == 1
+        and isinstance(shared[0], dict)
+        and shared[0].get("$id") == "urn:chat-x:generative-ui:spec"
+        and shared[0].get("$schema") == Draft202012Validator.META_SCHEMA["$id"]
+    ):
+        root = {k: v for k, v in schema.items() if k != "allOf"}
+        root_validators = (_SpecValidator(root, registry=registry), _literal_validator(shared[0], registry))
+    else:
+        root_validators = (_SpecValidator(schema, registry=registry),)
     comp_validators = {
         name: _SpecValidator(meta["props"])
         for name, meta in (catalog.get("components") or {}).items()
         if isinstance(meta, dict) and isinstance(meta.get("props"), dict)
     }
-    return root_validator, comp_validators
+    return root_validators, comp_validators
 
 
 def _format_schema_error(error: Exception) -> str:
@@ -430,8 +479,8 @@ def check_spec_budget_and_keys(value, *, check_data_keys: bool = False) -> None:
 def validate_ui_spec(spec: dict) -> None:
     if not isinstance(spec, dict):
         raise ValueError("spec 必须是对象")
-    root_validator, comp_validators = _compiled_validators()
-    if root_validator is None:
+    root_validators, comp_validators = _compiled_validators()
+    if root_validators is None:
         raise ValueError("缺少 jsonschema 校验器，拒绝输出未校验的 generative_ui spec")
 
     check_spec_budget_and_keys(spec, check_data_keys=False)
@@ -496,7 +545,8 @@ def validate_ui_spec(spec: dict) -> None:
 
     if not has_common_text:
         try:
-            root_validator.validate(canonical_spec)
+            for validator in root_validators:
+                validator.validate(canonical_spec)
         except JsonSchemaError as error:
             raise ValueError(_format_schema_error(error)) from error
     else:

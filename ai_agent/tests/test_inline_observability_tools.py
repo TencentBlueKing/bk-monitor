@@ -765,7 +765,8 @@ def _trend_alert():
     }
 
 
-def test_trend_requires_exact_intent_and_reproducible_chart():
+def test_trend_requires_exact_intent_and_reproducible_chart(settings):
+    settings.USE_TZ = True
     from ai_agent.services.alert_metric_query import alert_metric_query, trend_alert_id
 
     assert trend_alert_id("查看告警 42 的指标趋势") == "42"
@@ -773,10 +774,13 @@ def test_trend_requires_exact_intent_and_reproducible_chart():
     alert = _trend_alert()
     assert alert_metric_query(alert, alert_id="43", bk_biz_id=7) is None
     assert alert_metric_query(alert, alert_id="42", bk_biz_id=8) is None
+    for key in ("truncated", "is_partial", "hide_graph"):
+        assert alert_metric_query({**alert, key: True}, alert_id="42", bk_biz_id=7) is None
     for update in (
         {"functions": ["rate"]},
         {"bk_biz_id": 8},
         {"group_by": ["zone"]},
+        {"where": [{"key": "node", "method": "eq", "value": ["__BKMONITOR_ALL__"]}]},
         {"interval": 0},
         {"offset": 60},
         {"where": [{"key": "node", "method": "eq", "condition": "or", "value": ["a"]}]},
@@ -790,9 +794,23 @@ def test_trend_requires_exact_intent_and_reproducible_chart():
 
 
 @pytest.mark.parametrize(
-    "case", ["success", "empty", "missing", "partial", "truncated", "get_alert_info", "execute_range_query"]
+    "case",
+    [
+        "success",
+        "empty",
+        "missing",
+        "partial",
+        "truncated",
+        "aligned",
+        "outside",
+        "conflict",
+        "gap",
+        "get_alert_info",
+        "execute_range_query",
+    ],
 )
 def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkeypatch, case):
+    settings.USE_TZ = True
     from ai_agent.services import agui_api, hermes_executor
     from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
     from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
@@ -821,6 +839,9 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
 
     def permission(tool, request, biz, *args, **kwargs):
         assert request.user.username == "alice" and biz == 7
+        if tool.name == "execute_range_query":
+            assert args[0]["promql"] == 'sum by (node) (custom:units:__default__:load{node="sample"})'
+            assert args[0]["step"] == "60s"
         checks.append(tool.name)
         return {
             "state": "missing" if tool.name == case else "granted",
@@ -829,14 +850,29 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
         }
 
     monkeypatch.setattr(obs, "session_permission_state", permission)
-    series = [] if case == "empty" else [{"target": "series", "datapoints": [[9, 1700000000], [0, 1700000060]]}]
+    series = [] if case == "empty" else [{"target": "series", "datapoints": [[9, 1700000040], [0, 1700000100]]}]
     if case == "missing":
-        series[0]["datapoints"] = [[None, 1700000000]]
+        series[0]["datapoints"] = [[None, 1700000040]]
+    elif case == "aligned":
+        series[0]["datapoints"] = [
+            [99, 1699999980000],
+            [0, 1700000100],
+            [9, 1700000040],
+            [9, 1700000040000],
+            [87, 1700000120],
+        ]
+    elif case == "outside":
+        series[0]["datapoints"] = [[99, 1699999980], [87, 1700000120]]
+    elif case == "conflict":
+        series[0]["datapoints"].append([8, 1700000040])
+    elif case == "gap":
+        series[0]["datapoints"].append([None, 1700000090])
     alert = _trend_alert()
     alert["description"] = "x" * 30000
-    dispatch = Mock(
-        side_effect=[alert, {"series": series, "is_partial": case == "partial", "truncated": case == "truncated"}]
-    )
+    alert["latest_time"] = 1700000040
+    dispatch = Mock(return_value=alert)
+    graph = Mock(return_value={"series": series, "is_partial": case == "partial", "truncated": case == "truncated"})
+    monkeypatch.setattr(obs, "_read_alert_graph", graph)
     monkeypatch.setattr(obs, "dispatch_tool", dispatch)
     rows = [{"role": "user", "content": "查看告警 42 的指标趋势", "property": {"turn_id": "trend"}}]
     interface = Mock()
@@ -858,21 +894,30 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
     assert frames[-1]["type"] == "RUN_FINISHED"
     assert checks == (["get_alert_info"] if case == "get_alert_info" else ["get_alert_info", "execute_range_query"])
-    assert [call.args[0] for call in dispatch.call_args_list] == [name for name in checks if name != case]
+    assert [call.args[0] for call in dispatch.call_args_list] == (
+        [] if case == "get_alert_info" else ["get_alert_info"]
+    )
     answer = rows[-1]["content"]
     if case in checks:
+        graph.assert_not_called()
         assert "权限" in answer
         assert not rows[-1]["property"].get("extra")
         return
-    args = dispatch.call_args.args[1]
-    assert args["promql"] == 'sum by (node) (custom:units:__default__:load{node="sample"})'
-    assert args["step"] == "60s" and args["start_time"] == 1700000000 and args["end_time"] == 1700000120
-    if case in ("empty", "missing", "partial", "truncated"):
+    graph.assert_called_once_with(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000160)
+    if case in ("empty", "missing", "partial", "truncated", "outside", "conflict"):
         assert "无法确认峰值" in answer and not rows[-1]["property"].get("extra")
         return
     assert frames[-2]["name"] == "monitor.report_suggestions"
     assert frames[-2]["value"]["questions"][0] == "查看告警 42 的时间线"
-    assert "峰值为 9" in answer and "最后一个有效值为 0" in answer
+    assert "2 个有效采样点" in answer
+    assert "峰值为 9（2023-11-15 06:14:00）" in answer and "最后一个有效值为 0（2023-11-15 06:15:00）" in answer
+    assert "对应的采样值为 9" in answer
+    assert ("曲线有缺测" in answer) == (case == "gap")
+    if case == "aligned":
+        assert "排除" in answer and len(series[0]["datapoints"]) == 5
+        block = next(f["delta"] for f in frames if "```generative_ui" in f.get("delta", ""))
+        card = json.loads(block.split("```generative_ui")[1].split("```")[0])["elements"]["card"]
+        assert card["props"]["data"]["result"]["series"][0]["datapoints"] == [[9, 1700000040000], [0, 1700000100000]]
     assert len(rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]) == 1
 
 
@@ -1004,3 +1049,63 @@ def test_timeline_separates_events_from_recovery_and_merges_equal_times():
     assert "告警恢复" not in show(status="ABNORMAL") and "持续" not in show(status="ABNORMAL")
     assert "恢复中" in show(status="ABNORMAL", extra_info={"is_recovering": True})
     assert show(status="UNKNOWN") is None and show(begin_time=None) is None
+
+
+@pytest.mark.parametrize("duration", [1, 59, 60, 61, 120, 121, 86400])
+def test_alert_original_chart_includes_last_in_window_sample(settings, duration):
+    from ai_agent.services.alert_metric_query import alert_metric_query
+
+    settings.USE_TZ = True
+    alert = _trend_alert()
+    start = 1700000040
+    alert.update(begin_time=start, end_time=start + duration)
+    query = alert_metric_query(alert, alert_id="42", bk_biz_id=7)
+    window = query["time_range"]
+    bounds = [int(datetime.fromisoformat(window[key]).timestamp()) for key in ("start", "end")]
+    assert bounds[0] == start and bounds[1] - start <= 86400
+    # 与范围查询处理器一致，向下对齐后以结束时间为开区间。
+    samples = range(bounds[0] // 60 * 60, bounds[1] // 60 * 60, 60)
+    assert list(samples) == list(range(start, start + duration, 60))
+
+
+def test_graph_query_is_bound_to_host_selected_and_authorized_alert(monkeypatch, settings):
+    settings.USE_TZ = True
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    user = obs.capture_user_context(request=_fake_request())
+    tool = _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}})
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(
+        obs,
+        "session_permission_state",
+        Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"}),
+    )
+    monkeypatch.setattr(obs, "dispatch_tool", Mock(return_value=_trend_alert()))
+    graph = Mock()
+    monkeypatch.setattr(obs, "_read_alert_graph", graph)
+    detail = {"tool_name": "get_alert_info", "tool_args": {"id": "42"}}
+    query = {"tool_name": "alert_graph_query", "tool_args": {"id": "42"}}
+    for selected in ("", "42", "43"):
+        session = obs.InlineObservabilitySession(user_ctx=user, bk_biz_id=7, direct_alert_id=selected)
+        with pytest.raises(obs.InlineObservabilityError, match="告警详情"):
+            session.call("execute_tool", query)
+        session.call("execute_tool", detail)
+        for args in ({"id": "43"}, {"id": "42", "bk_biz_id": 8}, {"id": "42", "expression": "b"}):
+            with pytest.raises(obs.InlineObservabilityError, match="告警详情"):
+                session.call("execute_tool", {**query, "tool_args": args})
+        if selected != "42":
+            with pytest.raises(obs.InlineObservabilityError, match="告警详情"):
+                session.call("execute_tool", query)
+    graph.assert_not_called()
+
+
+def test_alert_graph_reads_only_current_series(monkeypatch):
+    current = {"time_offset": "current", "datapoints": [[3, 1700000040000]]}
+    comparison = {"time_offset": "1d", "datapoints": [[7, 1700000040000]]}
+    reader = Mock(return_value={"series": [current, comparison], "trace_series": [comparison]})
+    resource = SimpleNamespace(alert_v2=SimpleNamespace(alert_graph_query=SimpleNamespace(request=reader)))
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(resource=resource))
+    result = obs._read_alert_graph(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000100)
+    assert result["series"] == [current] and "trace_series" not in result
+    reader.assert_called_once_with(
+        id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000100, expression="a", include_trace=False
+    )

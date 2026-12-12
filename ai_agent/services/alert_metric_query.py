@@ -31,6 +31,9 @@ def alert_metric_query(alert, *, alert_id, bk_biz_id):
         return None
     if (
         not isinstance(alert, dict)
+        or alert.get("hide_graph")
+        or alert.get("truncated")
+        or alert.get("is_partial")
         or str(alert.get("id")) != str(alert_id)
         or str(alert.get("bk_biz_id")) != str(bk_biz_id)
     ):
@@ -114,7 +117,9 @@ def alert_metric_query(alert, *, alert_id, bk_biz_id):
             or not isinstance(values, list)
             or len(values) != 1
             or not isinstance(values[0], str)
-            or not values[0]
+            or not values[0].strip()
+            # Grafana 会移除带全选占位符的过滤条件，不能把扩大范围后的曲线当作告警原图。
+            or "__BKMONITOR_ALL__" in values[0]
             or "*" in values[0]
             or len(values[0]) > 512
         ):
@@ -126,7 +131,15 @@ def alert_metric_query(alert, *, alert_id, bk_biz_id):
     name = f"custom:{table.replace('.', ':')}:{field}"
     grouping = f" by ({', '.join(groups)})" if groups else ""
     promql = f"{method.lower()}{grouping} ({name}{{{selector}}})"
+    from bkmonitor.utils.time_tools import time_interval_align
+
     try:
+        # 上游按周期向下取整，且结束边界不含在结果内。将两端对齐到不早于原时间的
+        # 首个采样时刻，使返回点恰好落在 [begin_time, end_time)，不漏掉最后一个未满周期的点。
+        start = time_interval_align(start + interval - 1, interval)
+        end = time_interval_align(end + interval - 1, interval)
+        if not 0 < end - start <= 86400:
+            return None
         window = {
             "start": datetime.fromtimestamp(start, timezone.utc).isoformat(),
             "end": datetime.fromtimestamp(end, timezone.utc).isoformat(),

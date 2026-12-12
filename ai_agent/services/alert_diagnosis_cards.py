@@ -111,6 +111,41 @@ def _normalize_tokens(value: Any, *, field_path: str, max_chars: int = 2000) -> 
     raise CardNormalizationError(field_path, "必须是字符串或 token 数组")
 
 
+def _metric_point(point, path):
+    if isinstance(point, list | tuple) and len(point) == 2:
+        val, ts = point
+    elif isinstance(point, dict):
+        val = point.get("value")
+        ts = point.get("time") if point.get("time") is not None else point.get("timestamp")
+    else:
+        raise CardNormalizationError(path, "采样点必须是 [值, 时间戳] 或 {value, time}")
+    ts_ms = _to_timestamp_ms(ts, field_path=f"{path}[1]")
+    if isinstance(val, bool) or not isinstance(val, int | float) or not math.isfinite(val):
+        val = None
+    return val, ts_ms
+
+
+def alert_window_series(series, start, end):
+    """原图按周期向下对齐。按采样时间取告警区间 [start, end)，图表和文字共用同一投影。"""
+    projected = []
+    excluded = 0
+    for index, row in enumerate(series):
+        path = f"series[{index}].datapoints"
+        if not isinstance(row, dict) or not isinstance(row.get("datapoints"), list):
+            raise CardNormalizationError(path, "无效的指标曲线")
+        by_time = {}
+        for point in row["datapoints"]:
+            value, stamp = _metric_point(point, path)
+            if not start * 1000 <= stamp < end * 1000:
+                excluded += 1
+                continue
+            if stamp in by_time and by_time[stamp] != value:
+                raise CardNormalizationError(path, "同一曲线的同一采样时间存在冲突")
+            by_time[stamp] = value
+        projected.append({**row, "datapoints": [[by_time[stamp], stamp] for stamp in sorted(by_time)]})
+    return projected, excluded
+
+
 def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple[list[list[list[float | int]]], int]:
     """Normalize datapoints into contiguous finite [value, ts_ms] segments without connecting across null gaps."""
     if not isinstance(raw_points, list):
@@ -120,18 +155,8 @@ def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple
     missing_count = 0
 
     for idx, point in enumerate(raw_points):
-        val = None
-        ts = None
-        if isinstance(point, list | tuple) and len(point) == 2:
-            val, ts = point[0], point[1]
-        elif isinstance(point, dict):
-            val = point.get("value")
-            ts = point.get("time") if point.get("time") is not None else point.get("timestamp")
-        else:
-            raise CardNormalizationError(f"{field_path}[{idx}]", "采样点必须是 [值, 时间戳] 或 {value, time}")
-
-        ts_ms = _to_timestamp_ms(ts, field_path=f"{field_path}[{idx}][1]")
-        if val is None or isinstance(val, bool) or not isinstance(val, int | float) or not math.isfinite(val):
+        val, ts_ms = _metric_point(point, f"{field_path}[{idx}]")
+        if val is None:
             missing_count += 1
             if current:
                 segments.append(current)

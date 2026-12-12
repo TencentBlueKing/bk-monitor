@@ -407,7 +407,8 @@ def build_runtime_system_prompt(
             '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`，'
             "带顶层 `time_range`；只有明确要求趋势或分类统计时才传 `show_aggs:true`。\n"
             "- 告警指标趋势：先用 get_alert_info，优先将 host_evidence.alert_metric_query 原样传给 execute_tool，"
-            "它按告警图的原始聚合与条件生成。监控自定义时序表不能当作 BkBase 表改用 SQL。"
+            "它按原始聚合与条件生成 PromQL。PromQL 的计算时刻与告警原图的采样时间可能不同，"
+            "不要把查询点当成告警事件值或当前值。监控自定义时序表不能当作 BkBase 表改用 SQL。"
             '没有原图查询时再用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
             "核对实体绑定、策略条件和时间分段，复用 analysis_window.segments 中的 time_range。"
             "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
