@@ -9,10 +9,8 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
-import re
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from requests.exceptions import RequestException
 from rest_framework.exceptions import NotFound
 from aidev_agent.services.chat import ExecuteKwargs
 from aidev_agent.api.bk_aidev import BKAidevApi
@@ -125,51 +123,13 @@ class AIDevInterface:
             **({"headers": {"X-BKAIDEV-USER": username}} if username else {}),
         )
 
-    @staticmethod
-    def _conflicting_owner(row, username):
-        return any(row.get(field) not in (None, "", username) for field in ("created_by", "username", "bk_username"))
-
-    def _find_session_on_page(self, session_code, username, page):
-        # 与历史归属检查共用未按协议过滤的用户列表，避免漏掉旧版会话。
-        page_size = 100
-        listing = self.list_chat_sessions(username, page=page, page_size=page_size, filter_protocol=False)
-        data = listing.get("data") if isinstance(listing, dict) and listing.get("result", True) is True else None
-        records = data.get("results") if isinstance(data, dict) else data
-        if not isinstance(records, list):
-            return None, False
-        matches = [row for row in records if isinstance(row, dict) and row.get("session_code") == session_code]
-        if matches:
-            if len(matches) != 1 or self._conflicting_owner(matches[0], username):
-                raise NotFound("会话不存在或无权访问")
-            return matches[0], False
-        count = data.get("count") if isinstance(data, dict) else None
-        return None, bool(records and isinstance(count, int) and page * page_size < count)
-
-    def retrieve_owned_chat_session(self, session_code, *, username, access_only=False):
-        """仅校验归属时可返回会话摘要。读取详情和管理操作仍使用详情接口。"""
+    def retrieve_owned_chat_session(self, session_code, *, username):
+        """Return a session only when its owner can be verified."""
         if not username:
             raise NotFound("会话不存在或无权访问")
-        page, match, more = 0, None, True
-        if access_only and re.fullmatch(r"monitor--?[0-9]+-[a-f0-9]{32}", session_code):
-            # 平台按应用、租户、空间和当前用户过滤，列表只包含非临时会话。
-            # 每次重新查，不能只凭会话编号或上次请求的鉴权结果放行。
-            page = 1
-            try:
-                match, more = self._find_session_on_page(session_code, username, page)
-            except RequestException:
-                # 列表探测失败时不重试，只接受详情中明确匹配的归属。
-                match, more = None, False
-            if (
-                match
-                and match.get("protocol_version") == "v2"
-                and match.get("created_by") == username
-                and match.get("is_temporary", False) is False
-            ):
-                return {"data": match}
-
         response = self.retrieve_chat_session(session_code, username=username)
         session = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
-        if not isinstance(session, dict) or (access_only and self._conflicting_owner(session, username)):
+        if not isinstance(session, dict):
             raise NotFound("会话不存在或无权访问")
         owner = session.get("username") or session.get("bk_username")
         if owner:
@@ -177,12 +137,23 @@ class AIDevInterface:
                 return response
             raise NotFound("会话不存在或无权访问")
 
-        # 旧协议没有明确的归属字段，按用户列表确认。已查过的第一页无需重复读取。
-        while more:
+        # Older session responses may omit the owner. Search the user's sessions
+        # without the UI protocol filter, which can hide legacy sessions.
+        page, page_size = 1, 100
+        while True:
+            listing = self.list_chat_sessions(username, page=page, page_size=page_size, filter_protocol=False)
+            data = listing.get("data") if isinstance(listing, dict) and listing.get("result") is not False else None
+            records = data.get("results") if isinstance(data, dict) else data
+            if not isinstance(records, list):
+                break
+            if any(isinstance(record, dict) and record.get("session_code") == session_code for record in records):
+                return response
+            if not records or not isinstance(data, dict):
+                break
+            count = data.get("count")
+            if not isinstance(count, int) or page * page_size >= count:
+                break
             page += 1
-            match, more = self._find_session_on_page(session_code, username, page)
-        if match:
-            return response
         raise NotFound("会话不存在或无权访问")
 
     def list_chat_sessions(self, username, page=None, page_size=None, *, filter_protocol=True):

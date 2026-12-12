@@ -383,7 +383,6 @@ class InlineObservabilitySession:
         bk_biz_id: Any,
         time_anchor: datetime | None = None,
         followup_context: dict | None = None,
-        direct_alert_id: str = "",
     ):
         self.user_ctx = user_ctx
         self.biz_id_int = _parse_strict_biz_id(bk_biz_id)
@@ -391,9 +390,6 @@ class InlineObservabilitySession:
         self.time_anchor = time_anchor
         self.followup_context = followup_context or {}
         self._lock = threading.RLock()
-        self._unavailable_tools: dict[str, str] = {}
-        self._direct_alert_id = direct_alert_id
-        self._authorized_graph = None
 
     def _now(self) -> datetime:
         return self.time_anchor or datetime.now(timezone.utc)
@@ -679,16 +675,6 @@ class InlineObservabilitySession:
         }
 
     def execute_tool(self, args: dict[str, Any]) -> dict[str, Any]:
-        # 只有标准趋势追问的宿主能绑定原图。沿用指标范围查询的目录、参数、时间及权限检查，
-        # 但以告警详情页的图表服务读取样本，避免 PromQL 计算时刻与原图桶起点错位。
-        graph = args.get("tool_name") == "alert_graph_query"
-        if graph:
-            if not self._authorized_graph or args != {
-                "tool_name": "alert_graph_query",
-                "tool_args": {"id": self._direct_alert_id},
-            }:
-                raise InlineObservabilityError("invalid_alert_graph", "请先核对本轮告警详情。")
-            args = self._authorized_graph
         tool_name = str(args.get("tool_name") or "").strip()
         raw_tool_args = args.get("tool_args")
         if not isinstance(raw_tool_args, dict):
@@ -696,8 +682,6 @@ class InlineObservabilitySession:
 
         registry = get_tool_registry()
         tool = self._get_readonly_tool(tool_name)
-        if tool_name in self._unavailable_tools:
-            raise AuthorizationUnavailable(code=self._unavailable_tools[tool_name])
         values = deepcopy(raw_tool_args)
 
         if INTERNAL_FIELDS.intersection(values):
@@ -832,21 +816,8 @@ class InlineObservabilitySession:
             scoped_request.mcp_permission_action = state["matched_action_id"]
             if tool.native_permission:
                 scoped_request.native_mcp_tool = tool.name
-            if graph:
-                data = _read_alert_graph(
-                    alert_id=self._direct_alert_id,
-                    bk_biz_id=self.biz_id_int,
-                    start_time=int(values["start_time"]),
-                    end_time=int(values["end_time"]),
-                )
-                tool_name = "alert_graph_query"
-            else:
-                data = dispatch_tool(tool_name, dict(values))
+            data = dispatch_tool(tool_name, dict(values))
 
-        if tool_name == "search_spans" and self._direct_alert_id:
-            from ai_agent.services.alert_instances import project_spans
-
-            data = project_spans(data)
         if tool_name == "get_trace_detail" and isinstance(data, dict):
             if trace_summary := _trace_detail_summary(data):
                 trace_summary["app_name"] = values.get("app_name", "")
@@ -875,25 +846,9 @@ class InlineObservabilitySession:
 
         facts: dict[str, Any] = {}
         final_data = bounded.get("data")
-        if tool_name == "get_alert_info" and bounded["status"] == "success" and not bounded.get("host_truncation"):
-            from ai_agent.services.alert_metric_query import alert_metric_query
-
-            query = alert_metric_query(final_data, alert_id=values.get("id"), bk_biz_id=self.biz_id)
-            if query:
-                if self._direct_alert_id and self._direct_alert_id == str(values.get("id")):
-                    self._authorized_graph = query
-                facts["alert_metric_query"] = query
         if tool_name == "search_logs" and isinstance(final_data, dict) and isinstance(final_data.get("list"), list):
             rows = final_data["list"]
-            conditions = values.get("conditions")
-            filters = conditions.get("field_list") if isinstance(conditions, dict) else None
             facts = {
-                "structured_filter_fields": [
-                    rule["field_name"]
-                    for rule in (filters if isinstance(filters, list) else [])
-                    if isinstance(rule, dict) and isinstance(rule.get("field_name"), str)
-                ],
-                "total_scope": "上游查询命中数，不包含 row_keyword 对当前页样本的二次过滤。",
                 "returned_rows": len(rows),
                 "reported_total": final_data.get("total"),
                 "independent_event_count": "unknown",
@@ -935,29 +890,7 @@ class InlineObservabilitySession:
                 hint=f"{field_path}: {err.message}"[:240],
             ) from None
         with self._lock:
-            try:
-                return getattr(self, name)(params)
-            except AuthorizationUnavailable as error:
-                # 仅在本轮阻止同一工具重复访问失败的鉴权服务，不跨用户或跨会话缓存。
-                if name == "execute_tool":
-                    self._unavailable_tools[params["tool_name"].strip()] = error.get_codes()
-                raise
-
-
-def _read_alert_graph(*, alert_id, bk_biz_id, start_time, end_time):
-    """不接收客户端查询配置。由告警服务从原策略重建，去掉对照曲线和无关的 Trace。"""
-    from core.drf_resource import resource
-
-    result = resource.alert_v2.alert_graph_query.request(
-        id=alert_id, bk_biz_id=bk_biz_id, start_time=start_time, end_time=end_time, expression="a", include_trace=False
-    )
-    if not isinstance(result, dict) or not isinstance(result.get("series"), list):
-        raise InlineObservabilityError("invalid_alert_graph", "未取得有效告警原图。")
-    return {
-        "series": [row for row in result["series"] if row.get("time_offset", "current") == "current"],
-        "is_partial": result.get("is_partial", False),
-        "truncated": result.get("truncated", False),
-    }
+            return getattr(self, name)(params)
 
 
 def dispatch_tool(tool_name: str, tool_args: dict[str, Any]):
@@ -990,18 +923,11 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "hint": "当前用户无权访问目标业务或资源。请告知用户并停止读取该对象，不要重试。",
         }
     if isinstance(error, AuthorizationUnavailable):
-        if error.get_codes() == "bkbase_metadata_unavailable":
-            return {
-                "error": "bkbase_metadata_unavailable",
-                "isError": True,
-                "tool_name": tool_name,
-                "message": "无法从 BkBase 核实结果表归属，未执行 SQL。请核对表来源，本轮不要重试 SQL。监控时序请按告警图查询。",
-            }
         return {
             "error": "authorization_unavailable",
             "isError": True,
             "tool_name": tool_name,
-            "message": "权限服务暂时不可用，已按安全策略拒绝访问。本轮请停止重试该工具，说明缺少的证据。",
+            "message": "权限服务暂时不可用，已按安全策略拒绝访问，请稍后重试。",
         }
     if isinstance(error, InlineObservabilityError):
         payload = {
@@ -1036,19 +962,6 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
     }
 
 
-def _project_log_columns(result, tool_args):
-    """在完整证据登记后再裁剪模型上下文，避免内部索引列占满样本预算。"""
-    columns = tool_args.get("keep_columns")
-    data = result.get("data")
-    if not isinstance(columns, list) or not columns or not isinstance(data, dict):
-        return result
-    rows = data.get("list")
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        return result
-    projected = [{key: val for key, val in row.items() if key in columns} or row for row in rows]
-    return {**result, "data": {**data, "list": projected}}
-
-
 def build_inline_observability_tools(
     *,
     bk_biz_id: Any,
@@ -1056,7 +969,6 @@ def build_inline_observability_tools(
     request: Any = None,
     time_anchor: datetime | None = None,
     followup_context: dict | None = None,
-    direct_alert_id: str = "",
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
@@ -1071,11 +983,7 @@ def build_inline_observability_tools(
         return []
     try:
         session = InlineObservabilitySession(
-            user_ctx=user_ctx,
-            bk_biz_id=bk_biz_id,
-            time_anchor=time_anchor,
-            followup_context=followup_context,
-            direct_alert_id=direct_alert_id,
+            user_ctx=user_ctx, bk_biz_id=bk_biz_id, time_anchor=time_anchor, followup_context=followup_context
         )
     except InlineObservabilityError as error:
         logger.info("build_inline_observability_tools: invalid bk_biz_id (%s); skipping inline tools", error.code)
@@ -1093,8 +1001,7 @@ def build_inline_observability_tools(
                     try:
                         return session.call(name, arguments)
                     except Exception as error:  # pylint: disable=broad-except
-                        target = arguments.get("tool_name") if name == "execute_tool" else None
-                        return _format_inline_error(error, target if isinstance(target, str) and target else name)
+                        return _format_inline_error(error, name)
 
                 tracer = trace.get_tracer("bkmonitor.ai_whale")
                 with tracer.start_as_current_span(
@@ -1135,15 +1042,6 @@ def build_inline_observability_tools(
                         time_window=(res.get("host_query") or {}).get("time_window"),
                         is_error=False,
                     )
-                    # 直接查询只消费本轮证据，跳过给模型用的深拷贝、序列化和长序列摘要。
-                    if direct_alert_id and ref_id:
-                        return {
-                            "result_ref": ref_id,
-                            "status": res.get("status"),
-                            "host_truncation": res.get("host_truncation"),
-                        }
-                    if ref_id and underlying_name == "search_logs":
-                        res = _project_log_columns(res, arguments.get("tool_args") or {})
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error

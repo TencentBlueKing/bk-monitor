@@ -26,7 +26,6 @@ from kernel_api.resource.metric_find_diagnostic import (
     MAX_CANDIDATE_LIMIT,
     ensure_alert_access_strict,
     execute_diagnostic_find_metrics,
-    fetch_metric_items,
 )
 from monitor_web.strategies.resources.v2 import GetMetricListV2Resource
 
@@ -274,7 +273,7 @@ class FindMetricsResource(Resource):
         metrics = selector.data_type_filter(metrics, query)
         metrics = selector.data_source_filter(metrics, query)
         metrics, total = selector.page_filter(metrics, query)
-        return fetch_metric_items(bk_biz_id, metrics), total
+        return selector.get_metric_list(bk_biz_id, metrics), total
 
 
 class KeywordPageSerializer(serializers.Serializer):

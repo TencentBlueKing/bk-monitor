@@ -60,9 +60,8 @@ def test_followup_restores_bound_selection_and_checks_scope_and_fresh_iam(monkey
         query_context={"time_window": {"start": "2030-01-01T01:00:00Z", "end": "2030-01-01T01:05:00Z"}},
     )
     token = ref["publication_id"] + ".0"
-    assert "#whale-followup=" not in collector.fences[0]
-    assert "promptAction" not in collector.fences[0]
-    assert "addToChatPrompt" not in collector.fences[0]
+    assert f"#whale-followup={token}" in collector.fences[0]
+    assert f"#whale-context={token}" in collector.fences[0]
     scope = {"session_code": "test-session", "username": "test-user", "bk_biz_id": 3}
     with pytest.raises(PermissionDenied):
         resolve_followup(token, **scope)

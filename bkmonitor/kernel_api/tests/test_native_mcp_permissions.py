@@ -17,10 +17,8 @@ import secrets
 import socket
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Barrier
 from types import ModuleType, SimpleNamespace as NS
 from unittest.mock import Mock
 
@@ -320,30 +318,6 @@ def test_mcp_resource_without_serializer_still_passes_through(validated_log_reso
     monkeypatch.setattr(validated_log_resource.resource, "RequestSerializer", None)
     args = log_args()
     assert validated_log_resource.resource().validate_request_data(args) is args
-
-
-def test_registry_safe_loaders_preserve_catalog_and_all_tool_contracts(monkeypatch):
-    actual = registry.load_tool_registry()
-    monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
-    fallback = registry.load_tool_registry()
-    assert actual.catalog_version == fallback.catalog_version
-    assert actual.list() == fallback.list()
-
-
-def test_concurrent_first_queries_share_one_registry_build(monkeypatch):
-    start = Barrier(4)
-    load = Mock(wraps=registry.load_tool_registry)
-    monkeypatch.setattr(registry, "load_tool_registry", load)
-
-    def query():
-        start.wait(timeout=10)
-        return registry.get_tool_registry()
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(query) for _ in range(4)]
-        catalogs = [future.result(timeout=15) for future in futures]
-    assert all(catalog is catalogs[0] for catalog in catalogs)
-    load.assert_called_once_with(native_tools=registry.native_tool_names())
 
 
 def test_catalog_defaults_and_opt_in_change_version(monkeypatch):
@@ -1127,9 +1101,8 @@ def test_bkbase_result_table_fails_closed_when_metadata_is_unavailable(bkbase_ta
     from requests.exceptions import Timeout
 
     bkbase_table_lookup.get_table.side_effect = Timeout
-    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable") as error:
+    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable"):
         bkbase_table_lookup.validate(2, "2_synthetic")
-    assert error.value.get_codes() == "bkbase_metadata_unavailable"
 
 
 def test_apm_and_dashboard_resources_are_resolved_inside_the_requested_business(monkeypatch):

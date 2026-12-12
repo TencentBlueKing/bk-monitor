@@ -1,14 +1,11 @@
 """Session and message contracts used by the AG-UI HTTP endpoints."""
 
-from collections import deque
-
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
-from ai_agent.services.alert_questions import record_recent_question, short_question_template
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
 
@@ -81,25 +78,11 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not username:
         raise ValueError("缺少登录用户身份")
     try:
-        session = interface.retrieve_owned_chat_session(session_code, username=username, access_only=True)
+        interface.retrieve_owned_chat_session(session_code, username=username)
     except NotFound as error:
         raise ValueError("会话不可用") from error
-    # 遍历到最后一页确认当前轮次。只为短问保留相邻问答，另记近期短问题，避免长期会话累积大段工具结果。
-    user = last = previous = None
-    recent_questions = deque(maxlen=32)
-    for record in interface.iter_chat_session_contents(session_code, username=username):
-        record_recent_question(recent_questions, record)
-        if record.get("role") == "user":
-            previous = None
-            if (
-                user
-                and last
-                and last.get("role") in ("assistant", "ai")
-                and short_question_template(record.get("content"))
-            ):
-                previous = (user, last)
-            user = record
-        last = record
+    records = list(interface.iter_chat_session_contents(session_code, username=username))
+    user = next((item for item in reversed(records) if item.get("role") == "user"), None)
     prop = (user or {}).get("property") or {}
     current_id = (prop.get("builtin_property") or {}).get("message_id") or (user or {}).get("message_id")
     if message_id and str(message_id) not in {str(current_id or ""), str((user or {}).get("id") or "")}:
@@ -107,22 +90,7 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
-    if isinstance(session, dict) and isinstance(session.get("data"), dict):
-        history.is_temporary = bool(session["data"].get("is_temporary", False))
-    # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。
-    extra = prop.get("extra") or {}
-    history.has_input_context = bool(
-        prop.get("docSchema")
-        or prop.get("doc_schema")
-        or not isinstance(extra, dict)
-        or any(extra.get(key) for key in ("cite", "command", "shortcut", "rendered_content", "renderedContent"))
-    )
-    history.user_input = user.get("content") or ""
-    if last is user and not history.has_input_context:
-        history.previous_exchange = previous
-        history.alert_context = extra.get("context")
-    history.recent_questions = frozenset(recent_questions)
-    _, ref = split_followup_input(history.user_input)
+    _, ref = split_followup_input((user or {}).get("content"))
     if ref:
         history.followup_context = resolve_followup(
             ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id

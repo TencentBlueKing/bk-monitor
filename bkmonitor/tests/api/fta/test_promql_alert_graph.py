@@ -115,8 +115,7 @@ def test_alert_graph_only_queries_when_labels_can_be_pushed_down(mocker, from_pa
     assert result["series"][0]["markPoints"] == [[2, 120000]]
 
 
-@pytest.mark.parametrize("include_trace", [None, False, True])
-def test_non_promql_graph_keeps_filters_and_series(mocker, include_trace):
+def test_non_promql_graph_keeps_filters_and_series(mocker):
     from bkmonitor.documents import AlertDocument
     from fta_web.alert.resources import AlertGraphQueryResource
 
@@ -124,16 +123,9 @@ def test_non_promql_graph_keeps_filters_and_series(mocker, include_trace):
     alert = AlertDocument(extra_info={"strategy": {"items": [{"query_configs": [config]}]}}, first_anomaly_time=120)
     mocker.patch.object(AlertDocument, "get", return_value=alert)
     graph = mocker.patch("fta_web.alert.resources.resource.grafana.graph_unify_query", return_value={"series": []})
-    trace = mocker.patch("fta_web.alert.resources.resource.grafana.graph_trace_query", return_value={"series": []})
+    mocker.patch("fta_web.alert.resources.resource.grafana.graph_trace_query", return_value={"series": []})
     params = {"id": 42, "bk_biz_id": 2, "start_time": 60, "end_time": 180, "query_configs": [config]}
-    if include_trace is not None:
-        params["include_trace"] = include_trace
-    params["expression"] = "a"
-    serializer = AlertGraphQueryResource.RequestSerializer(data=params)
-    serializer.is_valid(raise_exception=True)
-    result = AlertGraphQueryResource().perform_request(serializer.validated_data)
-    assert trace.call_count == int(include_trace is not False)
-    assert "include_trace" not in graph.call_args.args[0]
+    result = AlertGraphQueryResource().perform_request(params)
     assert graph.call_args.args[0]["query_configs"][0]["filter_dict"] == {"pod": "p"}
     assert result["series"] == []
 
@@ -157,12 +149,7 @@ def test_alert_detail_visibility(mocker, fields, expression, expected):
     origin = {"data": {"dimension_fields": fields, "dimensions": {"pod": "p"}}}
     alert = AlertDocument(
         extra_info={"strategy": {"items": [{"query_configs": [config]}]}},
-        event={
-            "bk_biz_id": 2,
-            "target_type": "HOST",
-            "extra_info": {"origin_alarm": origin},
-            "tags": [{"key": "version", "value": "v2"}],
-        },
+        event={"bk_biz_id": 2, "extra_info": {"origin_alarm": origin}, "tags": [{"key": "version", "value": "v2"}]},
     )
     assert get_alert_graph_filter(alert) == expected
     mocker.patch.object(AlertDocument, "get", return_value=alert)

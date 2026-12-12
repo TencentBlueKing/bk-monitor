@@ -6,33 +6,12 @@
 flowchart LR
     Request[当前用户请求] --> Platform[AIDEV 配置与会话]
     Platform --> Tools[按请求装配授权工具]
-    Tools -->|标准告警诊断| Direct[直接查询独立分析]
-    Tools -->|其他问题| Hermes[Hermes SDK]
-    Direct --> SSE
-    Direct --> Trace
+    Tools --> Hermes[Hermes SDK]
     Hermes --> SSE[流式响应]
     SSE --> Caller[现有前端更新已创建的 AI 消息]
     Caller --> Platform
     Hermes --> Trace[宿主 OpenTelemetry Provider]
 ```
-
-AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}的告警事件」或「帮我分析一下告警ID为{数字ID}的告警事件」的请求直接调用已挂载的 `publish_alert_diagnosis`。详情面板追问也可按完整模板直接读取。每次都复核当前用户、空间权限和告警归属，沿用会话写入和卡片绑定流程。场景切换、选区上下文及带额外要求的问题走模型。标准诊断的 Trace 带有 `bk.turn.route=direct_diagnosis`，不会产生模型 Token。
-
-「查看告警 {数字ID} 的指标趋势」会先读取已授权的告警详情。仅对已结束、可还原原图的单指标自定义时序，按 `execute_range_query` 的权限与查询范围校验后，通过告警详情页的 `alert_graph_query` 读取原图，跳过不展示的关联 Trace。查询配置由服务端按已授权的告警 ID 重建，不接收客户端的表达式或筛选条件。只保留当前曲线在告警开始（含）到结束（不含）之间的采样点，按时间去重，分别标注峰值、最后有效点和最近一次告警事件对应的采样值。该路径标记为 `direct_alert_trend`。复杂表达式走常规分析，缺测值不补零，无有效点、数据冲突或响应被截断时不推断峰值。监控时序表不转为 BkBase SQL 查询。
-
-当原图只有一条当前曲线且带有唯一静态阈值线时，趋势回答直接给出峰值与阈值的差，以及采样点相对阈值的分布。仅按原图采样周期统计连续点，缺测和时间跳跃会分段。采样点数量不代表触发次数或持续时长。历史追问「告警 {数字ID} 的峰值和触发阈值相差多少？」会重新校验并读取数据，不重复发图，Trace 标记为 `direct_alert_threshold`。
-
-「查看告警 {数字ID} 的时间线」使用本轮授权的 `get_alert_info`，校验业务和告警 ID，按北京时间分别列出异常、创建、最近一次事件和结束时间。只按已恢复状态解释恢复时间，已失效、未恢复、缺少结束时间均不推断恢复。Trace 标记为 `direct_alert_timeline`。
-
-完整报告的追问优先展示时间线、与已有证据相关的核查问题和指标趋势。追问都带当前告警 ID，避免在多告警会话里引用其他告警。成功保存单项分析、趋势图、时间线后也随消息返回追问。
-
-「告警 {数字ID} 期间有哪些异常日志？」查询已结束且跨度不超过 24 小时的 APM 服务告警，Trace 标记为 `direct_alert_logs`。本轮分别校验告警详情、关联索引、字段和日志查询权限。服务名须与告警维度一致，只对同业务下唯一、无附加条件的普通关联索引应用服务名和 ERROR、FATAL 精确过滤。逐条核对最多 100 条样本的服务、级别和时间（含开始，不含结束）。同一 Trace 最多展示一条，最多展示 5 条。上游未确认完成时，只说明已返回的样本情况，不据此断言没有异常。
-
-「告警 {数字ID} 的错误日志能和 Trace 对上吗？」仅在上轮日志样本含有效 Trace ID 时推荐。每次按本轮授权重查错误日志，只请求时间、服务、级别和 Trace ID，再通过 `get_alert_traces` 一次读取告警关联样本。校验应用、服务及查询时间后，只核对在告警时段内开始的链路，分别统计匹配 ID 数、对应日志条数和标记错误的链路数。关联样本非全量，未匹配不能排除关联。Trace 标记为 `direct_alert_log_traces`。
-
-日志卡片按查询结果保留命中总数，`sample_count` 默认取 5 条，允许 1–50 条。界面先展示 3 条样本，其余按需展开。仅查询关键词时应说明匹配范围，不能据此推断精确的服务或日志级别计数。
-
-同一份诊断报告的卡片先逐张校验、去重，再批量登记。平台确认保存回答后，按会话、用户、业务和轮次统一绑定，顺序以登记时为准。数据库部分匹配时整组回滚。在强制持久化模式下，数据库登记或绑定失败会中止展示。已完成数据库绑定但缓存仍是待绑定状态时，历史回放会重新读取数据库。
 
 ## 引用与执行
 
@@ -128,11 +107,7 @@ monitor:
 | `AI_AGENT_HERMES_LLM_API_KEY/BASE_URL/MODEL/PROVIDER` | 配齐后走指定 OpenAI 兼容端点；密钥及地址通过 Secret 注入 |
 | `AI_AGENT_HERMES_ACCESS_TOKEN` | 未配置直连密钥时，沿用 AIDEV 模型网关及应用认证，可选补充网关 access token |
 | `AI_AGENT_OTEL_ENABLED` | `false`；启用时复用监控已经初始化的 TracerProvider 与 exporter |
-| `AI_AGENT_OTEL_CAPTURE_CONTENT` | `false`，正文采集总开关 |
-| `BKAI_OTEL_HERMES_CAPTURE_MESSAGES` | 可单独设为 `true`，在 Agent 和模型 Span 记录 `gen_ai.input.messages`、`gen_ai.output.messages`。模型输入可能包含历史对话和工具返回的上下文 |
-| `BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH` | 消息内容长度上限，可设为 `8192`。SDK 会脱敏并对超长内容生成截断摘要 |
-
-只排查输入输出时，保持总开关关闭，单独启用消息采集。配置对生效后产生的新 Trace 有效。
+| `AI_AGENT_OTEL_CAPTURE_CONTENT` | `false`；是否采集消息及工具内容，按环境要求选择 |
 
 不在适配层新建第二个 Provider 或复制其他应用的上报 Token。Trace 沿用宿主 HTTP/Celery 上下文，SDK 与观测插件产生 Agent、模型和工具 Span；会话内容仍通过原有平台接口保存。
 

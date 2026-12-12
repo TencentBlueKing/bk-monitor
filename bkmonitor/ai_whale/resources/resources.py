@@ -223,6 +223,8 @@ class CreateChatSessionContentResource(Resource):
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter, extract_command_func=extract_command_from_request)
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
+        property_data = validated_request_data.get("property", {})
+
         role = validated_request_data.get("role")
         if role == "hidden-role":  # TODO: 避免前端二次插入,临时逻辑
             logger.info(
@@ -231,8 +233,13 @@ class CreateChatSessionContentResource(Resource):
             )
             return True
 
+        logger.info(
+            "CreateChatSessionContentResource: try to create content with session_code->[%s],property->[%s]",
+            session_code,
+            property_data,
+        )
         username = get_request_username()
-        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         return agui_api.response_data(
             aidev_interface.create_chat_session_content(params=validated_request_data, username=username)
         )
@@ -268,7 +275,7 @@ class GetChatSessionContentsResource(Resource):
         username = get_request_username()
         bk_biz_id = _request_bk_biz_id(validated_request_data)
         logger.info("GetChatSessionContentResource: try to get content with session_code->[%s]", session_code)
-        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         if agui_api.enabled():
             records = list(aidev_interface.iter_chat_session_contents(session_code, username=username))
             return agui_api.frontend_history(
@@ -291,7 +298,7 @@ class CreatePromptSuggestionsResource(Resource):
 
         username = get_request_username()
         session_code = validated_request_data["session_code"]
-        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        aidev_interface.retrieve_owned_chat_session(session_code, username=username)
         if getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
             return {"suggestions": []}
         return {

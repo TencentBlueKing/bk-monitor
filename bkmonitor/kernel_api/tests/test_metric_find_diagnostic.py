@@ -923,27 +923,3 @@ def test_diagnostic_rejects_alert_from_other_tenant(settings, mocker):
     mocker.patch.object(resource_find, "ensure_alert_belongs_to_biz", return_value=alert)
     with pytest.raises(PermissionDenied):
         resource_find.FindMetricsResource().request(mode="diagnostic", bk_biz_id=2, alert_id="sample")
-
-
-def test_metric_fetch_restores_only_unlabelled_default_measurement(mocker):
-    metric = {
-        "result_table_id": "demo.__default__",
-        "data_source_label": "custom",
-        "metric_field": "load",
-        "promql_metric": "custom:demo:load",
-    }
-    variants = [
-        {**metric, "data_label": "stable"},
-        {**metric, "result_table_id": "demo.other"},
-        {**metric, "promql_metric": "custom:alias:load"},
-        {**metric, "data_source_label": "bk_monitor"},
-    ]
-    mocker.patch.object(diag.GetMetricListV2Resource, "get_metric_list", return_value=[metric, *variants])
-    names = [item["promql_metric"] for item in diag.fetch_metric_items(7, [])]
-    assert names == [
-        "custom:demo:__default__:load",
-        "custom:demo:load",
-        "custom:demo:load",
-        "custom:alias:load",
-        "custom:demo:load",
-    ]

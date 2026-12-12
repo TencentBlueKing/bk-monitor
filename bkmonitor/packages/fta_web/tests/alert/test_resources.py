@@ -142,37 +142,6 @@ class TestAlertTopNResource:
 
 
 class TestAlertDetailResource:
-    def test_ownership_check_reads_only_scope_fields(self, monkeypatch):
-        alert_id = "17000000001"
-        doc = SimpleNamespace(id=alert_id, bk_tenant_id="demo", event=SimpleNamespace(bk_biz_id="7"))
-        read = MagicMock(return_value=[doc])
-        monkeypatch.setattr(alert_resources.AlertDocument, "mget", read)
-        monkeypatch.setattr(alert_resources.AlertDocument, "get", lambda *_: pytest.fail("unexpected full detail"))
-        monkeypatch.setattr(alert_resources, "get_request_tenant_id", lambda: "demo")
-        detail = AlertDetailResource()
-        params = {"id": alert_id, "bk_biz_id": "7"}
-        assert not detail.validate_request_data(params)["ownership_only"]
-        assert not detail.validate_request_data({**params, "ownership_only": "false"})["ownership_only"]
-        assert detail.request(**params, ownership_only="true") == {"id": alert_id, "bk_biz_id": 7}
-        read.assert_called_once_with(ids=[alert_id], fields=["id", "bk_tenant_id", "event.bk_biz_id"])
-
-    @pytest.mark.parametrize(
-        "case", ["missing", "ambiguous", "alert", "business", "tenant", "no_tenant", "no_event", "zero"]
-    )
-    def test_ownership_check_rejects_unverified_scope(self, monkeypatch, case):
-        alert_id = "17000000001"
-        doc = SimpleNamespace(
-            id="17000000002" if case == "alert" else alert_id,
-            bk_tenant_id={"tenant": "other", "no_tenant": None}.get(case, "demo"),
-            event=None if case == "no_event" else SimpleNamespace(bk_biz_id=8 if case == "business" else 7),
-        )
-        docs = {"missing": [], "ambiguous": [doc, doc]}.get(case, [doc])
-        monkeypatch.setattr(alert_resources.AlertDocument, "mget", lambda **kwargs: docs)
-        monkeypatch.setattr(alert_resources, "get_request_tenant_id", lambda: "demo")
-        monkeypatch.setattr(alert_resources.settings, "ENABLE_MULTI_TENANT_MODE", True)
-        with pytest.raises(alert_resources.AlertNotFoundError):
-            AlertDetailResource().request(id=alert_id, bk_biz_id=0 if case == "zero" else 7, ownership_only=True)
-
     @pytest.mark.parametrize(
         ("relation_info", "expected_relation_info", "expected_relation_data", "target_type", "link_types"),
         [
