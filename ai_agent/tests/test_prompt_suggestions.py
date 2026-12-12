@@ -91,11 +91,29 @@ def test_direct_questions_require_exact_intent_and_suggest_only_available_panels
     exchange = {"question": question, "answer": REPORT_REPLY}
     questions = report_suggestions(exchange, record)
     assert len(questions) == 3
-    assert diagnosis_arguments(questions[0]) == {"alert_id": "42", "components": ["trace"]}
+    assert diagnosis_arguments("查看告警 42 的 Trace 分析") == {"alert_id": "42", "components": ["trace"]}
+    assert questions[0] == "查看告警 42 的时间线"
+    assert questions[2] == "查看告警 42 的指标趋势"
     assert not any("日志" in item for item in questions)
     assert "Span" in questions[1]
     record["property"]["extra"][GENERATIVE_UI_EXTRA_KEY].append({"card_type": "alert_log"})
     questions = report_suggestions(exchange, record)
     assert "trace_id" in questions[1]
-    assert sum(diagnosis_arguments(q) is not None for q in questions) == 1
+    assert all("42" in q and diagnosis_arguments(q) is None for q in questions)
+    assert report_suggestions({**exchange, "answer": "测试数据"}, record) is None
     assert report_suggestions(exchange, {}) is None
+
+
+def test_direct_followups_fit_client_limit_and_address_current_alert():
+    from ai_agent.services.direct_diagnosis import direct_questions, PANEL_REPLY, REPORT_REPLY
+
+    alert_id = "9" * 32
+    for question, answer, cards in (
+        (f"帮我分析告警ID为{alert_id}的告警事件", REPORT_REPLY, ["alert_trace", "alert_log"]),
+        (f"查看告警 {alert_id} 的 异常维度 分析", PANEL_REPLY, ["alert_dimension"]),
+        (f"查看告警 {alert_id} 的指标趋势", "趋势", ["metric_series"]),
+        (f"查看告警 {alert_id} 的时间线", f"告警 {alert_id} 已恢复", []),
+    ):
+        questions = direct_questions(question, answer, [{"card_type": card} for card in cards])
+        assert len(set(questions)) == 3
+        assert all(q != question and alert_id in q and len(q) <= 60 for q in questions)

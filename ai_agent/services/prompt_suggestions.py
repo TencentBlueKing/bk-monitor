@@ -105,7 +105,13 @@ def suggest_for_session(interface, *, session_code, username, agent_code):
             return []
         from ai_agent.services.direct_diagnosis import report_suggestions
 
-        if questions := report_suggestions(exchange, records[-1]):
+        recent_questions = {
+            row["content"].strip()
+            for row in records
+            if row.get("role") == "user" and isinstance(row.get("content"), str) and len(row["content"]) <= 60
+        }
+        questions = report_suggestions(exchange, records[-1], recent_questions)
+        if questions is not None:
             return questions
         fingerprint = hashlib.sha256(
             json.dumps([username, session_code, agent_code, exchange], ensure_ascii=False).encode()

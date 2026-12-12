@@ -870,6 +870,8 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     if case in ("empty", "missing", "partial", "truncated"):
         assert "无法确认峰值" in answer and not rows[-1]["property"].get("extra")
         return
+    assert frames[-2]["name"] == "monitor.report_suggestions"
+    assert frames[-2]["value"]["questions"][0] == "查看告警 42 的时间线"
     assert "峰值为 9" in answer and "最后一个有效值为 0" in answer
     assert len(rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]) == 1
 
@@ -887,3 +889,118 @@ def test_metadata_unavailable_stops_sql_and_preserves_reason(monkeypatch):
         assert result["error"] == "bkbase_metadata_unavailable" and "未执行 SQL" in result["message"]
         assert "private details" not in str(result)
     assert auth_check.call_count == 1
+
+
+@pytest.mark.parametrize("case", ["success", "after_trend", "denied", "wrong_id", "wrong_biz", "partial", "truncated"])
+def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypatch, case):
+    from ai_agent.services import agui_api, hermes_executor, prompt_suggestions
+    from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = obs.capture_user_context(request=_fake_request())
+    monkeypatch.setattr(obs, "capture_user_context", lambda **kwargs: user)
+    tool = _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}})
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
+    permission = Mock(
+        return_value={
+            "state": "missing" if case == "denied" else "granted",
+            "authorization_source": "native",
+            "matched_action_id": "read",
+        }
+    )
+    monkeypatch.setattr(obs, "session_permission_state", permission)
+    dispatch = Mock(
+        return_value={
+            "id": "43" if case == "wrong_id" else "42",
+            "bk_biz_id": 8 if case == "wrong_biz" else 7,
+            "status": "RECOVERED",
+            "begin_time": 1700000000,
+            "end_time": 1700000120,
+            "is_partial": case == "partial",
+            "truncated": case == "truncated",
+            "private": "never-copy",
+        }
+    )
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    previous = "42" if case == "after_trend" else "43"
+    rows = [
+        {"role": "user", "content": f"查看告警 {previous} 的指标趋势", "property": {"turn_id": "prior"}},
+        {"role": "assistant", "content": "旧回答"},
+        {"role": "user", "content": "查看告警 42 的时间线", "property": {"turn_id": "timeline"}},
+    ]
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code="session",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    assert not dispatch.called
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    assert "never-copy" not in str(frames) + str(rows)
+    assert permission.call_count == 1
+    assert permission.call_args.args[1].user.username == "alice" and permission.call_args.args[2] == 7
+    if case == "denied":
+        dispatch.assert_not_called()
+        assert "无权" in rows[-1]["content"]
+    else:
+        assert dispatch.call_count == 1
+        assert dispatch.call_args.args[0] == "get_alert_info" and dispatch.call_args.args[1]["id"] == "42"
+    if case not in ("success", "after_trend"):
+        assert "已恢复" not in rows[-1]["content"] and not any(f["type"] == "CUSTOM" for f in frames)
+        return
+    assert "持续 2 分 0 秒" in rows[-1]["content"]
+    assert frames[-2]["name"] == "monitor.report_suggestions"
+    monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
+    questions = prompt_suggestions.suggest_for_session(
+        interface, session_code="session", username="alice", agent_code="agent"
+    )
+    assert questions == frames[-2]["value"]["questions"]
+    assert len(questions) == 3
+    assert ("查看告警 42 的指标趋势" in questions) == (case != "after_trend")
+
+
+def test_timeline_separates_events_from_recovery_and_merges_equal_times():
+    from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
+
+    assert timeline_alert_id("查看告警 42 的时间线并对比昨日") is None
+    assert timeline_alert_id("不要查看告警 42 的时间线") is None
+    data = {
+        "id": "42",
+        "bk_biz_id": 7,
+        "status": "RECOVERED",
+        "first_anomaly_time": 1700000000,
+        "begin_time": 1700000000,
+        "create_time": 1700000020,
+        "latest_time": 1700000040,
+        "end_time": 1700000120,
+    }
+
+    def show(**changes):
+        return alert_timeline({**data, **changes}, alert_id="42", bk_biz_id=7)
+
+    result = show()
+    assert result.count("06:13:20") == 1 and "首次异常、告警开始" in result
+    assert "06:13:40　创建告警" in result and "06:14:00　最近一次事件" in result
+    assert "06:15:20　告警恢复" in result
+    for end in (None, 0, True, 1700000000000, 1699999999):
+        assert "无法确认结束时间" in show(end_time=end) and "告警恢复" not in show(end_time=end)
+    assert "告警失效" in show(status="CLOSED") and "恢复" not in show(status="CLOSED")
+    assert "告警恢复" not in show(status="ABNORMAL") and "持续" not in show(status="ABNORMAL")
+    assert "恢复中" in show(status="ABNORMAL", extra_info={"is_recovering": True})
+    assert show(status="UNKNOWN") is None and show(begin_time=None) is None

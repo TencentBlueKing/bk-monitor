@@ -51,6 +51,7 @@ class AguiSessionHistory:
         self.last_assistant_message_id = ""
         self.followup_context = None
         self.user_input = ""
+        self.recent_questions = frozenset()
         self.agent_trace_id = ""
 
     def set_agent_trace_id(self, trace_id):

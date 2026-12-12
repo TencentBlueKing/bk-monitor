@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import contextvars
+from functools import partial
 import hashlib
 import json
 import logging
@@ -299,13 +300,9 @@ class HermesChatExecutor:
         with self._turn_span() as span:
             yield from self._stream(agent, prompt, history, message, span)
 
-    def _direct_stream(self, tool, arguments, trend=None):
-        from ai_agent.services.direct_diagnosis import diagnosis_events, trend_events
-
+    def _direct_stream(self, direct_events):
         with self._turn_span(direct=True) as span:
-            question = self.agui_history.user_input
-            events = trend_events(trend, question, span) if trend else diagnosis_events(tool, arguments, question, span)
-            for event in events:
+            for event in direct_events(self.agui_history.user_input, span):
                 yield _sse(**event)
         yield "data: [DONE]\n\n"
 
@@ -446,18 +443,28 @@ def create_chat_completion(
         genui_tools = [*build_generative_ui_tools(collector), *build_component_tools(collector)]
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
-    direct_tool = None
-    arguments = trend = None
+    direct_events = None
     inline_obs_tools = None
     if collector is not None and not switch_agent_by_scene and not agui_history.followup_context:
         from ai_agent.services.alert_metric_query import trend_alert_id
-        from ai_agent.services.direct_diagnosis import diagnosis_arguments, prepare_trend
+        from ai_agent.services.alert_timeline import timeline_alert_id
+        from ai_agent.services.direct_diagnosis import (
+            diagnosis_arguments,
+            diagnosis_events,
+            prepare_trend,
+            timeline_events,
+            trend_events,
+        )
 
-        arguments = diagnosis_arguments(agui_history.user_input)
+        question = agui_history.user_input
+        arguments = diagnosis_arguments(question)
+        timeline_id = timeline_alert_id(question)
+        trend_id = trend_alert_id(question)
         if arguments:
             direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
-
-        elif (alert_id := trend_alert_id(agui_history.user_input)) and (
+            if direct_tool:
+                direct_events = partial(diagnosis_events, direct_tool, arguments)
+        elif (timeline_id or trend_id) and (
             user_context
             and user_context.username == username
             and collector.bk_biz_id not in (None, 0, -1)
@@ -466,9 +473,14 @@ def create_chat_completion(
             inline_obs_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id, evidence_store=collector.evidence_store
             )
-            trend = prepare_trend(alert_id, [*inline_obs_tools, *genui_tools], collector)
+            if timeline_id:
+                direct_tool = next((tool for tool in inline_obs_tools if tool.name == "execute_tool"), None)
+                if direct_tool:
+                    direct_events = partial(timeline_events, direct_tool, timeline_id, collector)
+            elif trend := prepare_trend(trend_id, [*inline_obs_tools, *genui_tools], collector):
+                direct_events = partial(trend_events, trend)
 
-    if direct_tool is not None or trend:
+    if direct_events:
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)
@@ -541,10 +553,8 @@ def create_chat_completion(
     executor.on_error = tracker.on_streaming_error
     executor.agui_history = agui_history
     try:
-        if direct_tool is not None or trend:
-            stream = iterate_in_context(
-                executor._direct_stream(direct_tool, arguments, trend), contextvars.copy_context()
-            )
+        if direct_events:
+            stream = iterate_in_context(executor._direct_stream(direct_events), contextvars.copy_context())
         else:
             stream = executor.execute_stream()
         if agui_history is not None:

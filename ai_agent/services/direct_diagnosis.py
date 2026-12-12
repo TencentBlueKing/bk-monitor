@@ -10,12 +10,15 @@ from uuid import uuid4
 from asgiref.sync import async_to_sync
 
 from ai_agent.services.agui import public_tool_call
+from ai_agent.services.alert_metric_query import trend_alert_id
+from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
 _REPORT = re.compile(r"帮我分析(?:一下)?告警ID为([0-9]{1,32})的告警事件[。？]?")
 _PANEL = re.compile(r"查看告警 ([0-9]{1,32}) 的 (Trace|日志|异常维度|事件) 分析")
 _PANELS = {"Trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
+PANEL_REPLY = "以下是这条告警已有的分析明细。"
 REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
 
 
@@ -29,39 +32,57 @@ def diagnosis_arguments(question):
     return None
 
 
-def report_suggestions(exchange, last_record):
-    """仅对真实、成功且已落库的整份报告推荐已展示的面板。"""
-    args = diagnosis_arguments(exchange["question"])
-    if not args or args["components"] != ["report"] or exchange["answer"] != REPORT_REPLY:
-        return None
+def report_suggestions(exchange, last_record, recent_questions=()):
     extra = (last_record.get("property") or {}).get("extra") or {}
-    refs = extra.get(GENERATIVE_UI_EXTRA_KEY) or []
-    return report_questions(args["alert_id"], refs)
-
-
-def report_questions(alert_id, refs):
-    """实时回复和历史会话共用同一组基于已保存卡片的追问。"""
-    cards = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
-    if not cards:
-        return None
-    # 留一个快速查看入口，其余问题引导查证或对比，避免三个按钮都只重复已有卡片。
-    questions = []
-    for label, name in _PANELS.items():
-        if f"alert_{name}" in cards:
-            questions.append(f"查看告警 {alert_id} 的 {label} 分析")
-            break
-    if {"alert_trace", "alert_log"} <= cards:
-        questions.append("报错日志和异常 Trace 能通过 trace_id 对应上吗？")
-    elif "alert_trace" in cards:
-        questions.append("哪一段调用最先报错？有对应的 Span 证据吗？")
-    elif "alert_log" in cards:
-        questions.append("哪些错误日志只在告警时段出现？")
-    elif "alert_dimension" in cards:
-        questions.append("异常集中在哪些实例？其他实例同期表现如何？")
-    questions.extend(
-        [f"查看告警 {alert_id} 的指标趋势", "这条告警的触发和状态变化时间线是怎样的？", "如何验证这条告警的原因？"]
+    return direct_questions(
+        exchange["question"], exchange["answer"], extra.get(GENERATIVE_UI_EXTRA_KEY) or [], recent_questions
     )
-    return questions[:3]
+
+
+def direct_questions(question, answer, refs, recent_questions=()):
+    """实时与历史回复使用相同的告警 ID。不要向用户重复推荐刚看的内容。"""
+    cards = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
+    if args := diagnosis_arguments(question):
+        view = args["components"][0]
+        expected = REPORT_REPLY if view == "report" else PANEL_REPLY
+        if not cards or answer != expected:
+            return None
+        alert_id = args["alert_id"]
+    elif alert_id := trend_alert_id(question):
+        if "metric_series" not in cards:
+            return None
+        view = "trend"
+    elif alert_id := timeline_alert_id(question):
+        if not answer.startswith(f"告警 {alert_id} "):
+            return None
+        view = "timeline"
+    else:
+        return None
+
+    target = f"告警 {alert_id}"
+    timeline = f"查看{target} 的时间线"
+    trend = f"查看{target} 的指标趋势"
+    logs = f"{target} 期间有哪些异常日志？"
+    affected = f"{target} 影响了哪些实例？"
+    if view == "trend":
+        candidates = [timeline, f"{target} 的峰值和触发阈值相差多少？", logs, affected]
+    elif view == "timeline":
+        candidates = [trend, logs, affected, f"{target} 发生前后有哪些变更？"]
+    else:
+        candidates = [timeline, _evidence_question(cards, target), trend, logs, affected]
+    return [item for item in candidates if item not in recent_questions][:3]
+
+
+def _evidence_question(cards, target):
+    if {"alert_trace", "alert_log"} <= cards:
+        return f"{target} 的日志能按 trace_id 关联吗？"
+    if "alert_trace" in cards:
+        return f"{target} 哪个 Span 最先报错？有何证据？"
+    if "alert_log" in cards:
+        return f"哪些错误日志只在{target} 期间出现？"
+    if "alert_dimension" in cards:
+        return f"{target} 集中在哪些实例？其他实例同期表现如何？"
+    return f"如何验证{target} 的原因？"
 
 
 def _reply(receipt, component):
@@ -70,7 +91,7 @@ def _reply(receipt, component):
             return "下方是测试数据，不能作为真实告警的诊断依据。"
         if component == "report":
             return REPORT_REPLY
-        return "以下是这条告警已有的分析明细。"
+        return PANEL_REPLY
     return {
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",
         "authorization_unavailable": "权限服务暂时不可用，请稍后重试。",
@@ -80,6 +101,7 @@ def _reply(receipt, component):
         "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
         "unexpected_mock_result": "分析服务返回了测试数据或无效来源，已停止展示，请检查数据源配置。",
         "alert_analysis_timeout": "读取独立分析超时，请稍后重试，或先查看告警详情。",
+        "timeout": "读取告警详情超时，请稍后重试。",
         "alert_lookup_failed": "暂时无法读取告警详情，请稍后重试。",
         "alert_analysis_failed": "这条告警的独立分析失败，可继续查询原始观测数据。",
     }.get(receipt.get("error"), "暂时无法读取告警分析，请稍后重试。")
@@ -114,16 +136,50 @@ def diagnosis_events(tool, arguments, question, span):
         raise RuntimeError("告警分析卡片登记失败")
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     answer = _reply(receipt, arguments["components"][0])
-    report_alert_id = arguments["alert_id"] if answer == REPORT_REPLY else None
-    yield from _finish(question, answer, span, receipt.get("isError"), report_alert_id=report_alert_id)
+    yield from _finish(question, answer, span, receipt.get("isError"))
 
 
-def _finish(question, answer, span, failed=False, *, report_alert_id=None):
+def _finish(question, answer, span, failed=False):
     _record_messages(span, question, answer)
     if span is not None:
         span.set_attribute("bk.turn.outcome", "error" if failed else "complete")
     yield {"event": "text", "content": answer, "cover": False}
-    yield {"event": "done", "content": answer, "cover": False, "report_alert_id": report_alert_id}
+    yield {"event": "done", "content": answer, "cover": False, "direct_answer": not failed}
+
+
+def _read(execute, query):
+    call = SimpleNamespace(
+        id=uuid4().hex,
+        name="execute_tool",
+        arguments={k: query[k] for k in ("tool_name", "time_range") if k in query},
+    )
+    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
+    started = time.monotonic()
+    result = execute.handler(**query)
+    call.elapsed_ms = round((time.monotonic() - started) * 1000)
+    # 工具历史仅保存查询状态，不写入原始点列、表达式和维度值。
+    call.result = {k: result[k] for k in ("status", "result_ref", "error", "isError") if k in result}
+    yield {"event": "think", "tool_call": public_tool_call(call, "end")}
+    return result
+
+
+def timeline_events(execute, alert_id, collector, question, span):
+    if span is not None:
+        span.set_attribute("bk.turn.route", "direct_alert_timeline")
+    result = yield from _read(execute, {"tool_name": "get_alert_info", "tool_args": {"id": alert_id}})
+    if result.get("isError"):
+        yield from _finish(question, _reply(result, "report"), span, True)
+        return
+    entry = collector.evidence_store.get(result.get("result_ref"))
+    answer = None
+    if (
+        result.get("status") == "success"
+        and not result.get("host_truncation")
+        and entry
+        and entry["tool_name"] == "get_alert_info"
+    ):
+        answer = alert_timeline(entry["data"], alert_id=alert_id, bk_biz_id=collector.bk_biz_id)
+    yield from _finish(question, answer or "未取得完整的告警时间线，请核对告警详情。", span, not answer)
 
 
 def prepare_trend(alert_id, tools, collector):
@@ -158,19 +214,8 @@ def trend_events(plan, question, span):
         yield from _finish(question, _reply(plan, "report"), span, True)
         return
     query = plan["query"]
-    call = SimpleNamespace(
-        id=uuid4().hex,
-        name="execute_tool",
-        arguments={"tool_name": query["tool_name"], "time_range": query["time_range"]},
-    )
-    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
-    started = time.monotonic()
-    result = plan["execute"].handler(**query)
-    call.elapsed_ms = round((time.monotonic() - started) * 1000)
+    result = yield from _read(plan["execute"], query)
     ref = result.get("result_ref")
-    # 工具历史仅保存查询状态，不写入原始点列、表达式和维度值。
-    call.result = {k: result[k] for k in ("status", "result_ref", "error", "isError") if k in result}
-    yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     if result.get("isError"):
         answer = {
             "permission_denied": "当前用户没有查看该指标的权限。",

@@ -1,5 +1,7 @@
 """Session and message contracts used by the AG-UI HTTP endpoints."""
 
+from collections import deque
+
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
@@ -81,8 +83,15 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         interface.retrieve_owned_chat_session(session_code, username=username)
     except NotFound as error:
         raise ValueError("会话不可用") from error
-    records = list(interface.iter_chat_session_contents(session_code, username=username))
-    user = next((item for item in reversed(records) if item.get("role") == "user"), None)
+    # 遍历到最后一页确认当前轮次。只保留最新用户消息和近期短问题，避免长期会话累积大段工具结果。
+    user = None
+    recent_questions = deque(maxlen=32)
+    for record in interface.iter_chat_session_contents(session_code, username=username):
+        is_user = record.get("role") == "user"
+        if is_user:
+            user = record
+        content = record.get("content") if is_user else None
+        recent_questions.append(content.strip() if isinstance(content, str) and len(content) <= 60 else "")
     prop = (user or {}).get("property") or {}
     current_id = (prop.get("builtin_property") or {}).get("message_id") or (user or {}).get("message_id")
     if message_id and str(message_id) not in {str(current_id or ""), str((user or {}).get("id") or "")}:
@@ -91,6 +100,7 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
     history.user_input = user.get("content") or ""
+    history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
     if ref:
         history.followup_context = resolve_followup(
