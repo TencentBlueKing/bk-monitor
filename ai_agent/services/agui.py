@@ -91,15 +91,16 @@ class ChatRun:
 
 def _card_chunk_delay() -> float:
     try:
-        return max(0.0, min(0.5, float(getattr(settings, "AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", 0.04))))
+        return max(0.0, min(0.5, float(getattr(settings, "AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY", 0.0))))
     except (TypeError, ValueError):
-        return 0.04
+        return 0.0
 
 
 def _events(session_code, chunks, history, run, on_error, *, generative_ui_collector=None):
     message_id = uuid4().hex
     text_started = False
     completed = False
+    report_alert_id = None
     failed = False
     closing = False
     seen_calls, seen_results = set(), set()
@@ -153,6 +154,7 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             if kind == "done":
                 for frame in flush_filtered_text() or ():
                     yield frame
+                report_alert_id = payload.get("report_alert_id")
                 completed = True
                 continue  # Its full text has already been emitted as deltas.
             call = payload.get("tool_call")
@@ -266,6 +268,18 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             logger.error("AG-UI error reporting failed, error_type=%s", type(error).__name__)
         yield encode_event(error_event)
     else:
+        # 只复用宿主确认落库、绑定完成的整份报告。旧版客户端忽略此扩展事件。
+        if report_alert_id and generative_ui_collector is not None:
+            from ai_agent.services.direct_diagnosis import report_questions
+
+            if questions := report_questions(report_alert_id, generative_ui_collector.refs):
+                yield encode_event(
+                    {
+                        "type": "CUSTOM",
+                        "name": "monitor.report_suggestions",
+                        "value": {"threadId": session_code, "messageId": message_id, "questions": questions},
+                    }
+                )
         yield encode_event(
             {"type": "RUN_FINISHED", "threadId": session_code, "runId": run.run_id, "outcome": {"type": "success"}}
         )

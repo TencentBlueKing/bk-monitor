@@ -644,11 +644,19 @@ def test_project_bkfara_standalone_alert_analysis_result_validates_all_013_cards
     assert not_found["status"] == "no_precomputed_analysis"
 
 
-def test_bounded_tool_truncation_and_chunked_card_streaming(settings):
+@pytest.mark.parametrize("delay", [None, 0.02])
+def test_bounded_tool_truncation_and_chunked_card_streaming(settings, monkeypatch, delay):
+    from unittest.mock import Mock
+
+    from ai_agent.services import agui
+
+    sleep = Mock()
+    monkeypatch.setattr(agui.time, "sleep", sleep)
     cache.clear()
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
-    settings.AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = 0.0
+    if delay is not None:
+        settings.AI_WHALE_GENERATIVE_UI_STREAM_CHUNK_DELAY = delay
 
     # 1. Structured JSON truncation preserves valid JSON + original_count + result_ref
     big_alerts = [{"id": str(i), "title": f"alert-title-{i}" * 4} for i in range(120)]
@@ -693,6 +701,11 @@ def test_bounded_tool_truncation_and_chunked_card_streaming(settings):
         ev for ev in events if ev["type"] == "TEXT_MESSAGE_CONTENT" and "```generative_ui" in str(ev.get("delta", ""))
     ]
     assert len(card_events) == 2
+    assert "metric_series" in card_events[0]["delta"] and "alert_list" in card_events[1]["delta"]
+    if delay is None:
+        sleep.assert_not_called()
+    else:
+        sleep.assert_called_once_with(delay)
 
 
 @pytest.mark.parametrize("authorized", [True, False])
@@ -751,13 +764,18 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     assert not ChatRun.is_active("session", "alice")
     if not authorized:
         lookup.assert_not_called()
+        assert not any(frame["type"] == "CUSTOM" for frame in frames)
         assert "无权" in rows[-1]["content"]
         assert not rows[-1]["property"].get("extra")
         return
     lookup.assert_called_once_with(alert_id="42", bk_biz_id=7, components=["report"], username="alice")
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
-    assert len(report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])) == 3
+    questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])
+    assert len(questions) == 3
+    assert frames[-3]["type"] == "TEXT_MESSAGE_END"
+    assert frames[-2]["type"] == "CUSTOM" and frames[-2]["name"] == "monitor.report_suggestions"
+    assert frames[-2]["value"] == {"threadId": "session", "messageId": frames[-3]["messageId"], "questions": questions}
 
 
 def test_log_record_card_limits_verified_samples_without_replacing_total(settings, monkeypatch):

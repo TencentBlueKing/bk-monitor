@@ -228,7 +228,7 @@ export default defineComponent({
     const hide = () => {
       visible.value = false;
       // 跨业务诊断结束，恢复页面业务的划词配置；同业务收起时仍保留会话。
-      if (chat.restoreHost() && isEntryEnabled.value) chat.session.init();
+      if (chat.restoreHost() && isEntryEnabled.value) void chat.session.warmup();
     };
 
     const undock = (token: symbol) => {
@@ -251,7 +251,7 @@ export default defineComponent({
       releaseStaleDock();
       if (!visible.value) chat.restoreHost();
       visible.value = true;
-      chat.session.init();
+      void chat.session.init();
     };
 
     /** 告警详情挂载占位节点后调用 */
@@ -422,6 +422,7 @@ export default defineComponent({
         };
       }
       moreMenuRef.value?.hide();
+      void chat.session.loadHistory();
       historyVisible.value = true;
     };
 
@@ -547,7 +548,7 @@ export default defineComponent({
     const setEntryEnabled = (enabled: boolean) => {
       isEntryEnabled.value = enabled;
       if (enabled) {
-        chat.session.init();
+        void chat.session.warmup();
         return;
       }
       selectionVisible.value = false;
@@ -563,12 +564,12 @@ export default defineComponent({
       visible.value = false;
       chat.reset();
       // 划词弹窗依赖智能体配置，清空后重新拉取
-      if (isEntryEnabled.value) chat.session.init();
+      if (isEntryEnabled.value) void chat.session.warmup();
     };
 
     onMounted(() => {
       // 划词弹窗是否可用取决于智能体配置
-      if (isEntryEnabled.value) chat.session.init();
+      if (isEntryEnabled.value) void chat.session.warmup();
     });
 
     const exposed: AiWhaleExposed = {
@@ -914,6 +915,8 @@ export default defineComponent({
       event.stopPropagation();
       chat.inputValue.value = question;
     };
+    // 在编辑器处理 Tab 前接收按键。Vue 支持 Capture 后缀，JSX 的 HTMLAttributes 只列出冒泡事件。
+    const suggestionKeys = { onKeydownCapture: handleSuggestionTab };
     const renderMessage = (slotProps: MessageSlotProps) => {
       const last = chat.messages.value.at(-1);
       const isLast = last === slotProps.message || (last?.messageId && last.messageId === slotProps.message.messageId);
@@ -964,7 +967,7 @@ export default defineComponent({
             {renderHeader()}
             <div
               class='ai-whale-window__body'
-              onKeydownCapture={handleSuggestionTab}
+              {...suggestionKeys}
             >
               <ChatContainer
                 v-slots={{ message: renderMessage }}

@@ -23,17 +23,30 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type IRequestConfig, type IResponse, resolveRequestValue, useChatHelper } from '@blueking/chat-helper';
+import {
+  type IRequestConfig,
+  type IResponse,
+  AGUIProtocol,
+  resolveRequestValue,
+  useChatHelper,
+} from '@blueking/chat-helper';
 import { getCookie, random } from 'monitor-common/utils/utils';
 
 export type AiWhaleChatHelper = ReturnType<typeof useChatHelper>;
 
 export interface AiWhaleRequestContext {
   /** 当前请求归属的业务 ID */
-  getBizId: () => number | null;
-  isActive?: () => boolean;
+  getBizId: () => null | number;
   /** 当前页面路由名，后端用它区分提问来源 */
   getRouteName?: () => string;
+  isActive?: () => boolean;
+  onSuggestions?: (report: ReportSuggestions) => void;
+}
+
+export interface ReportSuggestions {
+  messageId: string;
+  questions: string[];
+  threadId: string;
 }
 
 type Payload = Record<string, any>;
@@ -55,7 +68,7 @@ const isRecord = (value: unknown): value is Payload =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /** 监控的非 CMDB 空间使用负数 ID；0、-1 不代表可用于小鲸的具体业务。 */
-export const normalizeBizId = (value: unknown): number | null => {
+export const normalizeBizId = (value: unknown): null | number => {
   if (typeof value !== 'number' && !(typeof value === 'string' && /^-?[0-9]+$/.test(value.trim()))) return null;
   const id = Number(value);
   return Number.isSafeInteger(id) && id !== 0 && id !== -1 ? id : null;
@@ -175,7 +188,35 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
     return data === body.data ? response : { ...response, data: { ...body, data } };
   };
 
+  // 只接受宿主事件，不能从模型正文解析追问。中断或断线重连时丢弃未确认的建议。
+  let pending: ReportSuggestions | undefined;
+  const protocol = new AGUIProtocol({
+    onStart: () => {
+      pending = undefined;
+    },
+    onMessage: event => {
+      if (event.type === 'CUSTOM' && String(event.name) === 'monitor.report_suggestions') {
+        const value: unknown = event.value;
+        if (
+          isRecord(value) &&
+          typeof value.threadId === 'string' &&
+          typeof value.messageId === 'string' &&
+          Array.isArray(value.questions)
+        ) {
+          pending = { threadId: value.threadId, messageId: value.messageId, questions: value.questions };
+        }
+      } else if (event.type === 'RUN_FINISHED') {
+        if (event.threadId === pending?.threadId && event.outcome?.type === 'success') {
+          context.onSuggestions?.(pending);
+        }
+        pending = undefined;
+      } else if (event.type === 'RUN_STARTED' || event.type === 'RUN_ERROR') {
+        pending = undefined;
+      }
+    },
+  });
   return useChatHelper({
+    protocol,
     requestData: { urlPrefix: getAiWhaleUrlPrefix() },
     interceptors: { request: handleRequest, response: handleResponse },
   });

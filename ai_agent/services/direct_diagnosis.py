@@ -36,10 +36,14 @@ def report_suggestions(exchange, last_record):
         return None
     extra = (last_record.get("property") or {}).get("extra") or {}
     refs = extra.get(GENERATIVE_UI_EXTRA_KEY) or []
+    return report_questions(args["alert_id"], refs)
+
+
+def report_questions(alert_id, refs):
+    """实时回复和历史会话共用同一组基于已保存卡片的追问。"""
     cards = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
     if not cards:
         return None
-    alert_id = args["alert_id"]
     # 留一个快速查看入口，其余问题引导查证或对比，避免三个按钮都只重复已有卡片。
     questions = []
     for label, name in _PANELS.items():
@@ -110,15 +114,16 @@ def diagnosis_events(tool, arguments, question, span):
         raise RuntimeError("告警分析卡片登记失败")
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     answer = _reply(receipt, arguments["components"][0])
-    yield from _finish(question, answer, span, receipt.get("isError"))
+    report_alert_id = arguments["alert_id"] if answer == REPORT_REPLY else None
+    yield from _finish(question, answer, span, receipt.get("isError"), report_alert_id=report_alert_id)
 
 
-def _finish(question, answer, span, failed=False):
+def _finish(question, answer, span, failed=False, *, report_alert_id=None):
     _record_messages(span, question, answer)
     if span is not None:
         span.set_attribute("bk.turn.outcome", "error" if failed else "complete")
     yield {"event": "text", "content": answer, "cover": False}
-    yield {"event": "done", "content": answer, "cover": False}
+    yield {"event": "done", "content": answer, "cover": False, "report_alert_id": report_alert_id}
 
 
 def prepare_trend(alert_id, tools, collector):

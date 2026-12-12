@@ -565,6 +565,7 @@ export default {
   '共匹配到 {count} 条日志': 'Matched {count} logs',
   '展开其余 {count} 条样本': 'Show the remaining {count} samples',
   收起样本: 'Collapse samples',
+  '分析告警 {alarmId}': 'Analyze alert {alarmId}',
   '帮我分析告警ID为{alarmId}的告警事件': 'Analyze the alert with ID {alarmId}',
   '以下结论基于告警自身的观测数据：': 'Based on observations for this alert:',
   新增会话: 'New chat',

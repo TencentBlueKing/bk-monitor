@@ -10,7 +10,7 @@ const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
 });
 const client = {};
 const deps = {
-  '@blueking/chat-helper': { resolveRequestValue: value => value, useChatHelper: options => options },
+  '@blueking/chat-helper': { AGUIProtocol: class {}, resolveRequestValue: value => value, useChatHelper: options => options },
   'monitor-common/utils/utils': { getCookie: () => '', random: size => 'f'.repeat(size) },
 };
 new Function('require', 'exports', 'window', outputText)(id => deps[id], client, {});
