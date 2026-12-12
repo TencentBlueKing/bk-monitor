@@ -74,6 +74,8 @@ def _alarmd_v2_shadow_enabled() -> bool:
 
 
 class BaseAccessDataProcess(base.BaseAccessProcess):
+    check_batch_lease = None
+
     def __init__(self, *args, sub_task_id: str = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.add_filter(RangeFilter())
@@ -84,7 +86,6 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
 
         self.sub_task_id = sub_task_id
         self.batch_count = 1
-        self.batch_parent_token = None
         self.process_counts = {}
 
     def post_handle(self):
@@ -244,6 +245,8 @@ class BaseAccessDataProcess(base.BaseAccessProcess):
                 pipeline.lpush(output_key, *[json.dumps(record.data) for record in chunk_records])
                 _offset += 10000
             pipeline.expire(output_key, ttl)
+            if self.check_batch_lease:
+                self.check_batch_lease()
             pipeline.execute()
         metrics.ACCESS_PROCESS_PUSH_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG, type="data").inc(record_count)
 
@@ -679,12 +682,6 @@ class AccessDataProcess(BaseAccessDataProcess):
         self.batch_timestamp = int(time.time())
         from alarm_backends.service.access.data import batch_state
 
-        parent_task_id = f"{self.batch_timestamp}.1"
-        self.batch_parent_token = None
-        if batch_state.tracking_required(self.strategy_group_key, self.items):
-            batch_state.register(self.strategy_group_key, parent_task_id)
-            self.batch_parent_token = batch_state.claim(self.strategy_group_key, parent_task_id)
-
         client = key.ACCESS_BATCH_DATA_KEY.client
         alarmd_v2_context = None
         if self.alarmd_v2_execution_id:
@@ -747,10 +744,13 @@ class AccessDataProcess(BaseAccessDataProcess):
                         "is_partial": query_is_partial,
                     }
                 compress_batch_points = base64.b64encode(gzip.compress(json.dumps(batch_payload).encode("utf-8")))
-                # Register before either Redis publication or broker dispatch; ambiguous failures stay pending.
-                if self.batch_parent_token:
-                    batch_state.register(self.strategy_group_key, sub_task_id)
+                if self.check_batch_lease:
+                    self.check_batch_lease()
                 client.set(data_key, compress_batch_points, ex=key.ACCESS_BATCH_DATA_KEY.ttl)
+                if self.check_batch_lease:
+                    # The parent lease covers payload storage. Only broker work needs a queued marker.
+                    self.check_batch_lease()
+                    batch_state.register(self.strategy_group_key, sub_task_id)
 
                 # 发起异步任务：将批量数据写入 Redis 后，发起异步处理任务
                 # 任务队列：celery_service_batch（批量数据处理任务队列）
@@ -1273,6 +1273,8 @@ class AccessDataProcess(BaseAccessDataProcess):
                 f"cleaned duplicate cache for {len(discarded_times)} discarded time points"
             )
 
+        if self.check_batch_lease:
+            self.check_batch_lease()
         # 刷新去重缓存，将保留的数据写入 Redis
         if dup_obj and not single_timestamp:
             dup_obj.refresh_cache()
@@ -1316,6 +1318,8 @@ class AccessDataProcess(BaseAccessDataProcess):
         if self.sub_task_id is None:
             # 主任务 需要额外做一些事情
             # 更新checkpoint
+            if self.check_batch_lease:
+                self.check_batch_lease()
             last_checkpoint = self._update_checkpoint(last_time_point)
             logger.info(
                 f"strategy_group_key({self.strategy_group_key}), process records({len(self.record_list)}), last_checkpoint({arrow.get(last_checkpoint).strftime(constants.STD_LOG_DT_FORMAT)})"
@@ -1336,14 +1340,6 @@ class AccessDataProcess(BaseAccessDataProcess):
 
         exc = super().process()
 
-        self.processing_exception = exc
-        if getattr(self, "batch_parent_token", None):
-            from alarm_backends.service.access.data import batch_state
-
-            batch_state.finish(
-                self.strategy_group_key, f"{self.batch_timestamp}.1", self.batch_parent_token, success=not exc
-            )
-
         client = key.ACCESS_BATCH_DATA_RESULT_KEY.client
         result_key = key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(
             strategy_group_key=self.strategy_group_key, timestamp=self.batch_timestamp
@@ -1362,7 +1358,8 @@ class AccessDataProcess(BaseAccessDataProcess):
                 status=metrics.StatusEnum.from_exc(exc),
                 exception=exc,
             ).inc()
-            return
+            # Tracked children must report caught failures to the waiting parent.
+            return exc if self.check_batch_lease else None
 
         # 等待分批任务结果
         batch_results = [
@@ -1594,7 +1591,8 @@ class AccessBatchDataProcess(AccessDataProcess):
         )
         cache_key.strategy_id = self.items[0].strategy.id
         data = client.get(cache_key)
-        self.batch_payload_loaded = bool(data)
+        if self.check_batch_lease and not data:
+            raise ValueError("Legacy access batch payload missing or expired")
         if data:
             # 解压数据：base64 解码 → gzip 解压 → JSON 解析
             batch_payload = json.loads(gzip.decompress(base64.b64decode(data)).decode("utf-8"))
@@ -1611,6 +1609,8 @@ class AccessBatchDataProcess(AccessDataProcess):
         else:
             points = []
         # 删除缓存数据（避免数据残留）
+        if self.check_batch_lease:
+            self.check_batch_lease()
         client.delete(cache_key)
         # 去重处理：使用 reversed(points) 从新到旧遍历，优先处理最新数据
         self.filter_duplicates(points)

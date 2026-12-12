@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+from contextlib import ExitStack
 
 from alarm_backends.core.cache import key
 from alarm_backends.core.lock.service_lock import service_lock
@@ -62,13 +63,17 @@ def run_access_data(strategy_group_key, interval=60):
     # 获取服务锁：确保同一策略组在同一时间只有一个任务在执行
     with (
         service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=strategy_group_key),
-        batch_state.track_producer(strategy_group_key) as producer_outcome,
+        ExitStack() as stack,
     ):
         # 令牌桶限流：控制任务执行频率，避免过度消耗资源
         task_tb = TokenBucket(strategy_group_key, interval)
         if task_tb.acquire():
             # 执行数据处理：调用 AccessDataProcess.process() 执行完整的数据处理流程
+            check = None
+            if batch_state.tracking_required(strategy_group_key):
+                check = stack.enter_context(batch_state.track_producer(strategy_group_key))
             processor = AccessDataProcess(strategy_group_key)
+            processor.check_batch_lease = check
             processor.process()
 
             # 快速任务优化：500ms 内的请求不计令牌消耗
@@ -78,8 +83,6 @@ def run_access_data(strategy_group_key, interval=60):
                 # 释放令牌：根据拉取耗时释放令牌
                 # 令牌数量 = max([int(processor.pull_duration), 1])
                 task_tb.release(max([int(processor.pull_duration), 1]))
-
-        producer_outcome["success"] = processor is None or not getattr(processor, "processing_exception", None)
 
     if processor is not None:
         processor.run_inline_trigger()
@@ -118,17 +121,12 @@ def run_access_batch_data(strategy_group_key: str, sub_task_id: str):
     if not batch_state.tracking_required(strategy_group_key):
         processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
         return processor.process()
-    token = batch_state.claim(strategy_group_key, sub_task_id)
-    if token is None:
-        return  # A completed redelivery must not reload stale group state or write legacy points.
-    success = False
-    try:
+    with batch_state.track_producer(strategy_group_key, sub_task_id) as check:
+        if check is None:
+            return  # Already claimed. Do not reload stale strategy state on redelivery.
         processor = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=sub_task_id)
-        result = processor.process()
-        success = getattr(processor, "batch_payload_loaded", False) is True and not processor.processing_exception
-        return result
-    finally:
-        batch_state.finish(strategy_group_key, sub_task_id, token, success)
+        processor.check_batch_lease = check
+        return processor.process()
 
 
 @app.task(ignore_result=True, queue="celery_service")

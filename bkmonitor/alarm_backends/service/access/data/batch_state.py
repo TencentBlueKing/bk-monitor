@@ -8,49 +8,60 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-"""Track legacy fan-out until every queued delivery and active producer has finished.
-
-The index deliberately has no TTL: expiry/crash is not proof of a drained producer.
-An existing group's absent index is unknown. Operators must quiesce old producers,
-drain broker deliveries and data, then initialize it to TRACKED before enabling a
-format handoff. Runtime registration never grants that initial drain proof.
-"""
-
 from contextlib import contextmanager
 from uuid import uuid4
 
 from django.conf import settings
 
 from alarm_backends.core.cache import key
-from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, _routed_client
+from alarm_backends.core.lock.service_lock import renewing_redis_lock, service_lock
+from alarm_backends.service.detect.timestamp_batch import GROUP_PREFIX, _routed_client, require_access_lock
 
-TRACKED = "tracked"
-UNVERIFIED = "unverified"
+LEASE_SECONDS = 180
 
 REGISTER = """
 if redis.call('EXISTS', KEYS[1]) == 0 then
     redis.call('SADD', KEYS[1], 'unverified')
 end
-redis.call('SADD', KEYS[1], 'tracked', ARGV[1])
-return 1
+return redis.call('SADD', KEYS[1], ARGV[1])
 """
 
-CLAIM = """
-if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then
-    if redis.call('SISMEMBER', KEYS[1], 'tracked') == 1
-       and redis.call('SISMEMBER', KEYS[1], 'unverified') == 0 then
-        return 0
-    end
-    redis.call('SADD', KEYS[1], 'tracked', 'unverified', ARGV[1])
+# Only deliveries waiting in the broker have queued markers. A started attempt
+# owns a renewable lease, including during the query and before the first split.
+START = """
+if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
+if redis.call('EXISTS', KEYS[1]) == 0 then
+    redis.call('SADD', KEYS[1], 'unverified')
 end
-redis.call('SADD', KEYS[1], ARGV[2])
+if ARGV[1] ~= '' and redis.call('SREM', KEYS[1], ARGV[1]) == 0
+    and redis.call('SISMEMBER', KEYS[1], 'unverified') == 0
+    and redis.call('SISMEMBER', KEYS[1], 'tracked') == 1
+    and redis.call('SISMEMBER', KEYS[1], ARGV[2]) == 0 then
+    return 0
+end
+redis.call('SADD', KEYS[1], 'tracked', ARGV[2])
 return 1
 """
 
-FINISH = """
-redis.call('SREM', KEYS[1], ARGV[2])
-if ARGV[3] == '1' then redis.call('SREM', KEYS[1], ARGV[1]) end
-return 1
+# Never infer a successful initial drain from a normal producer exit. Only
+# reap this version's leased attempts, never unleased or queued deliveries.
+DRAIN = """
+local ready = false
+local unknown = false
+for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+    if member == 'tracked' then ready = true
+    elseif member == 'unverified' then unknown = true
+    elseif string.sub(member, 1, 11) == 'running:v2:' and
+           redis.call('EXISTS', KEYS[1] .. ':' .. member) == 0 then
+        redis.call('SREM', KEYS[1], member)
+    else return 0 end
+end
+if ARGV[1] == 'confirm' then
+    redis.call('SADD', KEYS[1], 'tracked')
+    redis.call('SREM', KEYS[1], 'unverified')
+    return 1
+end
+return ready and not unknown and 1 or 0
 """
 
 
@@ -61,19 +72,46 @@ def _index(group):
     )
 
 
-def tracking_required(group, items=None):
+def tracking_required(group):
     if not settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS or group.startswith(GROUP_PREFIX):
         return False
     client, name = _index(group)
     if client.exists(name):
         return True
-    if items is not None:
-        ids = {str(item.strategy.id) for item in items}
-    else:
-        from alarm_backends.core.cache.strategy import StrategyCacheManager
+    from alarm_backends.core.cache.strategy import StrategyCacheManager
 
-        ids = set(StrategyCacheManager.get_strategy_group_detail(group))
+    ids = set(StrategyCacheManager.get_strategy_group_detail(group))
     return bool(ids & {str(sid) for sid in settings.DETECT_SINGLE_TIMESTAMP_STRATEGY_IDS})
+
+
+@contextmanager
+def track_producer(group, task_id=None):
+    """Yield a lease check, or None for a previously claimed child delivery."""
+    client, name = _index(group)
+    member = f"running:v2:{uuid4().hex}"
+    lock = client.lock(f"{name}:{member}", timeout=LEASE_SECONDS, thread_local=False)
+    with renewing_redis_lock(lock, LEASE_SECONDS) as check:
+        if check is None:
+            raise RuntimeError("Cannot acquire legacy access attempt lease")
+        queued = f"queued:{task_id}" if task_id is not None else ""
+        started = client.eval(START, 2, name, lock.name, queued, member)
+        if started < 0:
+            raise RuntimeError("Legacy access attempt lease expired before registration")
+        if not started:
+            yield None
+            return
+
+        def verify():
+            check()
+            if not lock.owned():
+                raise RuntimeError("Lost legacy access attempt lease")
+
+        try:
+            yield verify
+        finally:
+            # The original tasks do not retry terminal errors. An unsuccessful
+            # attempt is still finished and cannot publish additional points.
+            client.srem(name, member)
 
 
 def register(group, task_id):
@@ -81,34 +119,21 @@ def register(group, task_id):
     client.eval(REGISTER, 1, name, f"queued:{task_id}")
 
 
-def claim(group, task_id):
-    client, name = _index(group)
-    token = f"running:{task_id}:{uuid4().hex}"
-    return token if client.eval(CLAIM, 1, name, f"queued:{task_id}", token) else None
-
-
-def finish(group, task_id, token, success):
-    client, name = _index(group)
-    client.eval(FINISH, 1, name, f"queued:{task_id}", token, int(success))
-
-
-@contextmanager
-def track_producer(group):
-    outcome = {"success": False}
-    if not tracking_required(group):
-        yield outcome
-        return
-    task_id = f"access:{uuid4().hex}"
-    register(group, task_id)
-    token = claim(group, task_id)
-    try:
-        yield outcome
-    finally:
-        finish(group, task_id, token, outcome["success"])
-
-
 def require_drained(group):
     client, name = _index(group)
-    members = {m.decode() if isinstance(m, bytes) else m for m in client.smembers(name)}
-    if members != {TRACKED}:
+    if not client.eval(DRAIN, 1, name, "check"):
         raise ValueError("Legacy access batches are pending or their initial drain is unverified; defer isolation")
+
+
+def confirm_drained(group):
+    """Caller has separately verified pre-upgrade broker deliveries and stopped scheduling."""
+    from alarm_backends.core.cache.strategy import StrategyCacheManager
+
+    with service_lock(key.SERVICE_LOCK_ACCESS, strategy_group_key=group) as lock:
+        members = StrategyCacheManager.get_strategy_group_detail(group)
+        if group.startswith(GROUP_PREFIX) or not any(str(sid).isdigit() for sid in members):
+            raise ValueError("Expected an existing legacy source group")
+        client, name = _index(group)
+        require_access_lock(lock)
+        if not client.eval(DRAIN, 1, name, "confirm"):
+            raise ValueError("Source group still has pending access producers")
