@@ -86,6 +86,7 @@ function setup(t, initialBiz = 12) {
           state.history.unshift(item);
         },
         async chooseSession(sessionCode) {
+          agent.abortChat();
           session.current.value = session.list.value.find(item => item.sessionCode === sessionCode);
         },
         reset() { session.current.value = null; session.list.value = []; },
@@ -112,13 +113,15 @@ function setup(t, initialBiz = 12) {
           const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
           state.chats.push({ bizId, sessionCode, content, property });
         },
-        streamRequest({ sessionCode }) {
+        async streamRequest({ sessionCode }) {
           const { content, property } = message.list.value.at(-1);
           const bizId = request('chat_completion/', { session_code: sessionCode }, 'POST');
           state.chats.push({ bizId, sessionCode, content, property });
+          if (state.startStream) return state.startStream(helper);
+          protocol.onDone?.();
         },
-        abortChat() { agent.isChatting.value = false; },
-        async stopChat() { agent.isChatting.value = false; },
+        abortChat() { agent.isChatting.value = false; agent.aborted = true; },
+        async stopChat() { agent.isChatting.value = false; agent.stopped = true; protocol.onDone?.(); },
       };
       const http = { fetchClient: { post: async (url, data) => {
         request(url, data, 'POST');
@@ -139,7 +142,11 @@ function setup(t, initialBiz = 12) {
     },
     'monitor-pc/components/ai-whale/types': { AI_BLUEKING_SHORTCUTS: [] },
     'vue-i18n': { useI18n: () => ({ t: (value, params) => value.replace('{alarmId}', params?.alarmId) }) },
-    './shortcuts': {},
+    './shortcuts': {
+      withPageDefaults: shortcut => shortcut,
+      toChatShortcut: shortcut => shortcut,
+      isTemporarySessionShortcut: shortcut => shortcut.temporary,
+    },
   };
   const client = load('chat-client', deps);
   const { useAiWhaleChat } = load('use-ai-whale-chat', { ...deps, './chat-client': client });
@@ -835,4 +842,92 @@ test('删除旧轮次失败时保留原文与已保存的改写，不用混合�
   assert.deepEqual(message.list.value.slice(0, 3).map(row => row.content), ['原文', '原回复', '改写']);
   assert.equal(message.list.value.at(-1).status, 'error');
   assert.equal(state.chats.length, 0);
+});
+
+async function beginPendingEdit(t, reject = false) {
+  const { chat, state, client } = setup(t);
+  const [source, other] = seedHistory(state, client, [12, 12]);
+  await chat.session.init();
+  const main = state.helpers[0];
+  const user = { id: '1', role: 'user', content: '原文' };
+  main.message.list.value = [user, { id: '2', role: 'assistant' }];
+  const release = deferred();
+  main.message.deleteMessages = async rows => {
+    main.message.list.value = main.message.list.value.filter(row => !rows.includes(row));
+    await release.promise;
+  };
+  let stream;
+  state.startStream = helper => {
+    stream = helper;
+    stream.agent.aborted = false;
+    if (reject) throw Error('stream failed');
+    stream.agent.isChatting.value = true;
+  };
+  const edit = chat.session.editMessage(user, '改写');
+  await settleWindow();
+  return { chat, state, source, other, main, edit, release, stream: () => stream };
+}
+
+for (const action of ['切换', '新建', '临时指令']) {
+  test('编辑重发期间' + action + '不会中断原回答，迟到的消息和收尾只属于原会话', async t => {
+    const { chat, state, other, main, edit, release, stream } = await beginPendingEdit(t);
+    const move = action === '切换' ? chat.session.switchSession(other.sessionCode) :
+      action === '新建' ? chat.session.newChat() :
+      chat.session.openShortcut({ temporary: true, components: [{}] });
+    await settleWindow();
+    release.resolve();
+    await Promise.all([edit, move]);
+    const old = stream();
+    assert.equal(old.agent.aborted, false);
+    assert.equal(old.agent.stopped, undefined);
+    const pending = { role: 'assistant', content: '新会话', status: 'pending' };
+    main.message.list.value = [pending];
+    const requests = state.calls.length;
+    old.message.plusMessage({ role: 'assistant', content: '旧会话回答', status: 'complete' });
+    old.agent.isChatting.value = false;
+    old.protocol.onDone?.();
+    await settleWindow();
+    assert.deepEqual(chat.session.messages.value, [pending]);
+    assert.equal(pending.status, 'pending');
+    assert.equal(state.calls.length, requests);
+    assert.deepEqual(chat.session.suggestions.value, []);
+  });
+}
+
+test('编辑流启动失败时封口，允许用户继续提问', async t => {
+  const { chat, state, edit, release } = await beginPendingEdit(t, true);
+  release.resolve();
+  await edit;
+  await settleWindow();
+  assert.equal(chat.session.messages.value.at(-1).status, 'error');
+  await chat.session.send('继续');
+  assert.equal(state.chats.at(-1).content, '继续');
+});
+
+test('切回仍在重发的会话能看到进行中的回答，停止仅作用于该流', async t => {
+  const { chat, main, source, other, edit, release, stream } = await beginPendingEdit(t);
+  release.resolve();
+  await edit;
+  await chat.session.switchSession(other.sessionCode);
+  stream().message.plusMessage({ role: 'assistant', status: 'streaming', content: '部分回答' });
+  await chat.session.switchSession(source.sessionCode);
+  assert.equal(chat.session.messages.value.at(-1).content, '部分回答');
+  assert.equal(chat.session.messageStatus.value, 'streaming');
+  await chat.session.stop();
+  assert.equal(stream().agent.stopped, true);
+  assert.equal(main.agent.stopped, undefined);
+  assert.equal(chat.session.messageStatus.value, 'complete');
+});
+
+test('编辑流重连时会话失效且 SDK 未回调结束，清除生成态并允许继续发送', async t => {
+  const { chat, state, edit, release, stream } = await beginPendingEdit(t);
+  release.resolve();
+  await edit;
+  stream().session.current.value = null;
+  stream().agent.isChatting.value = false;
+  await settleWindow();
+  assert.equal(chat.session.messageStatus.value, 'complete');
+  assert.equal(chat.session.messages.value.at(-1).status, 'error');
+  await chat.session.send('继续');
+  assert.equal(state.chats.at(-1).content, '继续');
 });

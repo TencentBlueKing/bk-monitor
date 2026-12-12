@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, effectScope, onScopeDispose, shallowRef, watch } from 'vue';
+import { computed, effectScope, onScopeDispose, shallowReactive, shallowRef, watch } from 'vue';
 
 import { type IUserMessage, MessageRole, MessageStatus } from '@blueking/chat-helper';
 import { type Message, type Shortcut, type TagSchema, MessageStatus as ChatStatus } from '@blueking/chat-x';
@@ -31,6 +31,7 @@ import { type AIBluekingShortcut, AI_BLUEKING_SHORTCUTS } from 'monitor-pc/compo
 import { useI18n } from 'vue-i18n';
 
 import {
+  type AiWhaleChatHelper,
   type ReportSuggestions,
   createAiWhaleChatHelper,
   createSessionCode,
@@ -96,13 +97,18 @@ const createChatSession = (
   let draftContext: AiWhaleAlertContext | null = null;
   const alertContext = shallowRef<AiWhaleAlertContext | null>(null);
   let reportSuggestions: ReportSuggestions | undefined;
+  const editStreams = shallowReactive(new Map<string, AiWhaleChatHelper>());
+  const requestContext = {
+    getBizId: () => bizId,
+    getRouteName: options.getRouteName,
+    isActive: () => active,
+    pendingMessageIds: new Map<string, string>(),
+  };
   const helper = createAiWhaleChatHelper({
+    ...requestContext,
     onSuggestions: report => {
       if (active) reportSuggestions = report;
     },
-    getBizId: () => bizId,
-    isActive: () => active,
-    getRouteName: options.getRouteName,
   });
   const { agent, message, session } = helper;
   // 流式接口的错误会作为消息出现在对话里，不再额外提示
@@ -125,6 +131,8 @@ const createChatSession = (
     active = false;
     clearSuggestions();
     agent.abortChat();
+    for (const stream of editStreams.values()) stream.agent.abortChat();
+    editStreams.clear();
   });
 
   const inputValue = shallowRef<string | TagSchema>('');
@@ -162,7 +170,9 @@ const createChatSession = (
     return result;
   };
 
-  const messages = computed(() => message.list.value as unknown as Message[]);
+  const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
+  const currentEdit = computed(() => editStreams.get(currentSessionCode.value));
+  const messages = computed(() => (currentEdit.value ?? helper).message.list.value as unknown as Message[]);
   // 仅投影展示文本；原始消息仍用于鉴权追问、重发与历史持久化。
   const displayMessages = computed(() =>
     messages.value.map(item => {
@@ -171,7 +181,6 @@ const createChatSession = (
       return content === item.content ? item : { ...item, content };
     })
   );
-  const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
   watch(currentSessionCode, clearSuggestions, { flush: 'sync' });
 
   const validSuggestions = (items: string[]) =>
@@ -242,10 +251,11 @@ const createChatSession = (
   };
 
   const isLastUserMessage = () => message.list.value.at(-1)?.role === MessageRole.User;
-  const isGenerating = computed(() => sending.value || agent.isChatting.value || isLastUserMessage());
+  const isStreaming = computed(() => Boolean(currentEdit.value) || agent.isChatting.value);
+  const isGenerating = computed(() => sending.value || isStreaming.value || isLastUserMessage());
   const messageStatus = computed(() => {
     if (stopping.value) return ChatStatus.StopLoading;
-    if (agent.isChatting.value) return ChatStatus.Streaming;
+    if (isStreaming.value) return ChatStatus.Streaming;
     return sending.value ? ChatStatus.Pending : ChatStatus.Complete;
   });
   const loading = computed(() => switching.value || message.isListLoading.value);
@@ -271,7 +281,7 @@ const createChatSession = (
 
   /** 本轮没有拿到任何回复时补一条提示，否则界面会一直处于等待状态 */
   const markUnanswered = () => {
-    if (agent.isChatting.value || !isLastUserMessage()) return;
+    if (isStreaming.value || !isLastUserMessage()) return;
     message.plusMessage({
       content: t('暂未收到回复，可重新发送'),
       role: MessageRole.Assistant,
@@ -282,6 +292,7 @@ const createChatSession = (
 
   const openSession = async (sessionCode: string) => {
     await session.chooseSession(sessionCode, { loadMessages: false });
+    if (editStreams.has(sessionCode)) return;
     await message.getMessages(sessionCode);
     markUnanswered();
     if (!sending.value) void loadSuggestions(sessionCode);
@@ -370,12 +381,12 @@ const createChatSession = (
     if (!sessionCode || stopping.value) return;
     stopping.value = true;
     try {
-      await agent.stopChat(sessionCode);
+      await (currentEdit.value?.agent ?? agent).stopChat(sessionCode);
     } catch {
       // 错误已由全局处理器提示，界面上本轮已经封口
     } finally {
       stopping.value = false;
-      markUnanswered();
+      if (active && sessionCode === currentSessionCode.value) markUnanswered();
     }
   };
 
@@ -475,7 +486,7 @@ const createChatSession = (
 
   const sendShortcut = async (shortcut: AIBluekingShortcut, values?: ShortcutValues) => {
     await init();
-    if (isGenerating.value) await stop();
+    if (isGenerating.value && !(currentEdit.value && isTemporarySessionShortcut(shortcut))) await stop();
     const { content, property } = buildShortcutMessage(shortcut, values);
     await dispatch(content, property, () => ensureSession(isTemporarySessionShortcut(shortcut)));
   };
@@ -496,8 +507,8 @@ const createChatSession = (
   /** 打开指令表单；没有可填项的指令直接发送 */
   const openShortcut = async (shortcut: AIBluekingShortcut) => {
     await init();
-    if (isGenerating.value) await stop();
     const target = withPageDefaults(shortcut);
+    if (isGenerating.value && !(currentEdit.value && isTemporarySessionShortcut(target))) await stop();
     const chatShortcut = toChatShortcut(target);
     if (!chatShortcut.components?.length) {
       await sendShortcut(target);
@@ -539,6 +550,38 @@ const createChatSession = (
     return undefined;
   };
 
+  // SDK 切换会话时会中断同一 helper 的请求，流式事件也会直接写入它的消息列表。
+  // 编辑已保存，使用独立的 helper 接收后续事件，允许用户立即离开或切回。
+  const startEditStream = (sessionCode: string) => {
+    const finish = () => {
+      if (editStreams.get(sessionCode) !== stream) return;
+      editStreams.delete(sessionCode);
+      if (!active || currentSessionCode.value !== sessionCode) return;
+      message.list.value = stream.message.list.value;
+      finishTurn(sessionCode);
+    };
+    const stream = createAiWhaleChatHelper({
+      ...requestContext,
+      onStreamEnd: finish,
+      onSuggestions: report => {
+        if (active && currentEdit.value === stream) reportSuggestions = report;
+      },
+    });
+    stream.session.current.value = session.current.value;
+    stream.message.list.value = [...message.list.value];
+    editStreams.set(sessionCode, stream);
+    // 重连刷新不到原会话时 SDK 会静默退出，没有协议结束事件。移除流时一并解除监听。
+    watch(
+      () => editStreams.get(sessionCode) === stream && stream.session.current.value?.sessionCode === sessionCode,
+      finish,
+      { once: true }
+    );
+    // streamRequest 只等待发起请求，真正的流结束由协议回调通知。
+    void Promise.resolve()
+      .then(() => stream.agent.streamRequest({ sessionCode }))
+      .catch(finish);
+  };
+
   /** 先保存改写后的提问，再按旧轮次 ID 删除，避免停止或切换会话时丢失提问。 */
   const resend = async (target: IUserMessage, content: IUserMessage['content'], property?: MessageProperty) => {
     if (isGenerating.value || typeof content !== 'string') return;
@@ -565,7 +608,7 @@ const createChatSession = (
         if (!isCurrent()) return false;
         // 已提交的编辑必须启动一次补全，不能让删除期间的停止请求截断重发。
         cancelRequested = false;
-        void agent.streamRequest({ sessionCode });
+        startEditStream(sessionCode);
         return true;
       })
     );
@@ -652,7 +695,7 @@ const createChatSession = (
 
   const newChat = async () => {
     await init();
-    if (isGenerating.value) await stop();
+    if (isGenerating.value && !currentEdit.value) await stop();
     activeShortcut = null;
     selectedShortcut.value = null;
     persistentSessionCode = '';
@@ -690,6 +733,8 @@ const createChatSession = (
       }
       if (persistentSessionCode === sessionCode) persistentSessionCode = '';
       await session.deleteSession(sessionCode);
+      editStreams.get(sessionCode)?.agent.abortChat();
+      editStreams.delete(sessionCode);
       if (!active || !isCurrent) return;
       let next = latestOwned();
       if (!next && session.hasMore.value) {
@@ -716,23 +761,28 @@ const createChatSession = (
     if (active) await refreshHistory().catch(noop);
   };
 
+  const finishTurn = (sessionCode: string) => {
+    if (!active || !sessionCode || sessionCode !== currentSessionCode.value || !message.list.value.length) return;
+    // 连接中断且没有收到结束事件时，消息会停在生成中
+    for (const item of message.list.value) {
+      const unfinished = item.status === MessageStatus.Streaming || item.status === MessageStatus.Pending;
+      if (unfinished && item.role !== MessageRole.Interrupt) item.status = MessageStatus.Error;
+    }
+    markUnanswered();
+    // 删除、反馈都需要平台消息记录 ID
+    if (message.list.value.some(item => item.role === MessageRole.User && !item.id)) {
+      message.syncMessageIds(sessionCode)?.catch(noop);
+    }
+    if (pendingRename.delete(sessionCode)) autoRename(sessionCode);
+    if (!cancelRequested && !switching.value) void loadSuggestions(sessionCode);
+  };
+
+  let streamingSession = '';
   watch(
     () => agent.isChatting.value,
     (chatting, wasChatting) => {
-      const sessionCode = currentSessionCode.value;
-      if (chatting || !wasChatting || !sessionCode || !message.list.value.length) return;
-      // 连接中断且没有收到结束事件时，消息会停在生成中
-      for (const item of message.list.value) {
-        const unfinished = item.status === MessageStatus.Streaming || item.status === MessageStatus.Pending;
-        if (unfinished && item.role !== MessageRole.Interrupt) item.status = MessageStatus.Error;
-      }
-      markUnanswered();
-      // 删除、反馈都需要平台消息记录 ID
-      if (message.list.value.some(item => item.role === MessageRole.User && !item.id)) {
-        message.syncMessageIds(sessionCode)?.catch(noop);
-      }
-      if (pendingRename.delete(sessionCode)) autoRename(sessionCode);
-      if (!cancelRequested && !switching.value) void loadSuggestions(sessionCode);
+      if (chatting) streamingSession = currentSessionCode.value;
+      else if (wasChatting && !currentEdit.value) finishTurn(streamingSession);
     }
   );
 

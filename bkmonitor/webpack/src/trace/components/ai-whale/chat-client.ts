@@ -35,11 +35,13 @@ import { getCookie, random } from 'monitor-common/utils/utils';
 export type AiWhaleChatHelper = ReturnType<typeof useChatHelper>;
 
 export interface AiWhaleRequestContext {
+  pendingMessageIds?: Map<string, string>;
   /** 当前请求归属的业务 ID */
   getBizId: () => null | number;
   /** 当前页面路由名，后端用它区分提问来源 */
   getRouteName?: () => string;
   isActive?: () => boolean;
+  onStreamEnd?: () => void;
   onSuggestions?: (report: ReportSuggestions) => void;
 }
 
@@ -144,7 +146,7 @@ const normalizeResponseData = (body: Payload, config: IRequestConfig) => {
 
 export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhaleChatHelper => {
   /** 各会话本轮已保存的用户消息 ID，发起对话时带给后端 */
-  const pendingMessageIds = new Map<string, string>();
+  const pendingMessageIds = context.pendingMessageIds ?? new Map<string, string>();
 
   const handleRequest = (config: IRequestConfig): IRequestConfig => {
     const bizId = normalizeBizId(context.getBizId());
@@ -191,6 +193,8 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
   // 只接受宿主事件，不能从模型正文解析追问。中断或断线重连时丢弃未确认的建议。
   let pending: ReportSuggestions | undefined;
   const protocol = new AGUIProtocol({
+    onDone: context.onStreamEnd,
+    onError: context.onStreamEnd,
     onStart: () => {
       pending = undefined;
     },
