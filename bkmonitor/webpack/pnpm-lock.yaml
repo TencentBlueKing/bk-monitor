@@ -207,6 +207,10 @@ overrides:
 importers:
 
   .:
+    dependencies:
+      '@blueking/rum-web':
+        specifier: 0.1.11
+        version: 0.1.11(supports-color@5.5.0)
     devDependencies:
       '@babel/plugin-proposal-class-properties':
         specifier: ^7.18.6
@@ -1903,6 +1907,14 @@ packages:
 
   '@blueking/platform-config@1.0.5':
     resolution: {integrity: sha512-z88WCgnPJ1V5XzFMcftEEwDVz3Cvfn7VWv+mRlfh+LfBBDJyUrwX4uhkMYr06kP+35NPIky8ZdETFb2VWDoMyg==}
+
+  '@blueking/rum-web@0.1.11':
+    resolution: {integrity: sha512-nMuleAwtIjP7jDucOL/izqPgvs1rAJDuMtbdfsQByVCGRKwpKgbWaO4mBhLCcYIl2156I0bSNy1dDWyaxzs9eA==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
 
   '@blueking/rum-web@0.1.9':
     resolution: {integrity: sha512-Ps+pTSSdUGQ/W8brUDf4U2S8MjHrzkW8ghq1CCjy6X/FAhgOtuRoKq57Xb97Pk0Ivj9M2ZJEdytrL3r7VcsVuA==}
@@ -11144,6 +11156,20 @@ snapshots:
     dependencies:
       xss: 1.0.15
 
+  '@blueking/rum-web@0.1.11(supports-color@5.5.0)':
+    dependencies:
+      '@opentelemetry/api': 1.9.1
+      '@opentelemetry/context-zone': 2.7.1(@opentelemetry/api@1.9.1)
+      '@opentelemetry/core': 2.7.1(@opentelemetry/api@1.9.1)
+      '@opentelemetry/exporter-trace-otlp-http': 0.217.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/instrumentation': 0.217.0(@opentelemetry/api@1.9.1)(supports-color@5.5.0)
+      '@opentelemetry/resources': 2.7.1(@opentelemetry/api@1.9.1)
+      '@opentelemetry/sdk-trace-base': 2.7.1(@opentelemetry/api@1.9.1)
+      '@opentelemetry/sdk-trace-web': 2.7.1(@opentelemetry/api@1.9.1)
+      '@opentelemetry/semantic-conventions': 1.41.1
+    transitivePeerDependencies:
+      - supports-color
+
   '@blueking/rum-web@0.1.9(supports-color@8.1.1)':
     dependencies:
       '@opentelemetry/api': 1.9.1
@@ -12121,6 +12147,15 @@ snapshots:
       '@opentelemetry/otlp-transformer': 0.217.0(@opentelemetry/api@1.9.1)
       '@opentelemetry/resources': 2.7.1(@opentelemetry/api@1.9.1)
       '@opentelemetry/sdk-trace-base': 2.7.1(@opentelemetry/api@1.9.1)
+
+  '@opentelemetry/instrumentation@0.217.0(@opentelemetry/api@1.9.1)(supports-color@5.5.0)':
+    dependencies:
+      '@opentelemetry/api': 1.9.1
+      '@opentelemetry/api-logs': 0.217.0
+      import-in-the-middle: 3.0.1
+      require-in-the-middle: 8.0.1(supports-color@5.5.0)
+    transitivePeerDependencies:
+      - supports-color
 
   '@opentelemetry/instrumentation@0.217.0(@opentelemetry/api@1.9.1)(supports-color@8.1.1)':
     dependencies:
@@ -18109,6 +18144,13 @@ snapshots:
   repeat-string@1.6.1: {}
 
   require-from-string@2.0.2: {}
+
+  require-in-the-middle@8.0.1(supports-color@5.5.0):
+    dependencies:
+      debug: 4.4.3(supports-color@5.5.0)
+      module-details-from-path: 1.0.4
+    transitivePeerDependencies:
+      - supports-color
 
   require-in-the-middle@8.0.1(supports-color@8.1.1):
     dependencies:
