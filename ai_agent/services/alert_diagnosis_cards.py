@@ -321,11 +321,24 @@ def normalize_alert_list_data(*, alerts: list[dict], reference_ids: list[str] | 
     return data, {"alert_count": len(norm_alerts)}
 
 
+def _log_sample(row):
+    # 优先呈现可用于定位的字段，避免索引元信息挤掉正文。保留已有 token 的高亮。
+    if not isinstance(row, dict) or "tokens" in row:
+        return row
+    message = next((row.get(k) for k in ("body", "log", "message") if row.get(k)), None)
+    if not isinstance(message, str):
+        return row
+    fields = ("dtEventTimeStamp", "timestamp", "resource.service.name", "service_name", "severity_text", "level")
+    header = " · ".join(str(row[k]) for k in fields if row.get(k))
+    return f"{header}\n{message}" if header else message
+
+
 def normalize_log_records_data(
     *,
     match_count: Any,
     pattern: Any,
     samples: list[Any],
+    sample_count: int = 5,
     series: list[dict] | None = None,
     reference_ids: list[str] | None = None,
 ) -> tuple[dict, dict]:
@@ -338,7 +351,12 @@ def normalize_log_records_data(
         raise CardNormalizationError("samples", "samples 必须是日志样本数组")
 
     norm_pattern = _normalize_tokens(pattern if pattern is not None else "*", field_path="pattern")
-    norm_samples = [_normalize_tokens(sample, field_path=f"samples[{idx}]") for idx, sample in enumerate(samples[:50])]
+    if type(sample_count) is not int or not 1 <= sample_count <= 50:
+        raise CardNormalizationError("sample_count", "展示样本数必须为 1 到 50 的整数")
+    norm_samples = [
+        _normalize_tokens(_log_sample(sample), field_path=f"samples[{idx}]")
+        for idx, sample in enumerate(samples[:sample_count])
+    ]
 
     norm_series: list[dict[str, Any]] = []
     for idx, item in enumerate(series or []):
@@ -419,7 +437,9 @@ def normalize_event_records_data(
     return data, {"total": data["result"]["total"], "shown_count": len(norm_items)}
 
 
-def extract_observability_from_evidence(card_type: str, evidence_entry: dict, *, title: str = "", series_keys=None):
+def extract_observability_from_evidence(
+    card_type: str, evidence_entry: dict, *, title: str = "", series_keys=None, sample_count: int = 5
+):
     """Extract normalized card inputs from a verified TurnEvidenceStore entry."""
     raw = evidence_entry.get("data")
     if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
@@ -474,6 +494,7 @@ def extract_observability_from_evidence(card_type: str, evidence_entry: dict, *,
             match_count=match_count,
             pattern=payload.get("pattern") or "*",
             samples=samples,
+            sample_count=sample_count,
             series=payload.get("series") if isinstance(payload.get("series"), list) else [],
             reference_ids=[evidence_entry["ref_id"]],
         )

@@ -362,7 +362,12 @@ def _compiled_validators():
     if _SpecValidator is None:
         return None, {}
     catalog, schema = _load_contracts()
-    root_validator = _SpecValidator(schema)
+    from referencing import Registry
+    from referencing.jsonschema import DRAFT202012
+
+    # 契约内含带 $id 的子资源。预先索引一次，避免校验每张卡片时反复遍历整个契约。
+    registry = Registry().with_resource("", DRAFT202012.create_resource(schema)).crawl()
+    root_validator = _SpecValidator(schema, registry=registry)
     comp_validators = {
         name: _SpecValidator(meta["props"])
         for name, meta in (catalog.get("components") or {}).items()

@@ -6,12 +6,19 @@
 flowchart LR
     Request[当前用户请求] --> Platform[AIDEV 配置与会话]
     Platform --> Tools[按请求装配授权工具]
-    Tools --> Hermes[Hermes SDK]
+    Tools -->|标准告警诊断| Direct[直接查询独立分析]
+    Tools -->|其他问题| Hermes[Hermes SDK]
+    Direct --> SSE
+    Direct --> Trace
     Hermes --> SSE[流式响应]
     SSE --> Caller[现有前端更新已创建的 AI 消息]
     Caller --> Platform
     Hermes --> Trace[宿主 OpenTelemetry Provider]
 ```
+
+AG-UI 会话启用卡片时，完整匹配「帮我分析告警ID为{数字ID}的告警事件」或「帮我分析一下告警ID为{数字ID}的告警事件」的请求直接调用已挂载的 `publish_alert_diagnosis`。详情面板追问也可按完整模板直接读取。每次都复核当前用户、空间权限和告警归属，沿用会话写入和卡片绑定流程。场景切换、选区上下文及带额外要求的问题走模型。直接查询的 Trace 带有 `bk.turn.route=direct_diagnosis`，不会产生模型 Token。
+
+日志卡片按查询结果保留命中总数，`sample_count` 默认取 5 条，允许 1–50 条。界面先展示 3 条样本，其余按需展开。仅查询关键词时应说明匹配范围，不能据此推断精确的服务或日志级别计数。
 
 ## 引用与执行
 

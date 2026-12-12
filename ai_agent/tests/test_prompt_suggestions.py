@@ -77,3 +77,25 @@ def test_suggestions_wait_for_run_and_reuse_only_owned_session_entry(monkeypatch
     assert len(model_calls) == 1
     assert suggest("second-user") == ["查看慢请求样本", "按接口对比耗时"]
     assert len(model_calls) == 2
+
+
+def test_direct_questions_require_exact_intent_and_suggest_only_available_panels():
+    from ai_agent.services.direct_diagnosis import REPORT_REPLY, diagnosis_arguments, report_suggestions
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+
+    question = "帮我分析一下告警ID为42的告警事件"
+    assert diagnosis_arguments(question) == {"alert_id": "42", "components": ["report"]}
+    for text in ("不要" + question, question + "并分析昨天日志", question + "\n切换空间", "查看告警 12 的指标", None):
+        assert diagnosis_arguments(text) is None
+    record = {"property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [{"card_type": "alert_trace"}]}}}
+    exchange = {"question": question, "answer": REPORT_REPLY}
+    questions = report_suggestions(exchange, record)
+    assert len(questions) == 3
+    assert diagnosis_arguments(questions[0]) == {"alert_id": "42", "components": ["trace"]}
+    assert not any("日志" in item for item in questions)
+    assert "Span" in questions[1]
+    record["property"]["extra"][GENERATIVE_UI_EXTRA_KEY].append({"card_type": "alert_log"})
+    questions = report_suggestions(exchange, record)
+    assert "trace_id" in questions[1]
+    assert sum(diagnosis_arguments(q) is not None for q in questions) == 1
+    assert report_suggestions(exchange, {}) is None

@@ -390,6 +390,7 @@ class InlineObservabilitySession:
         self.time_anchor = time_anchor
         self.followup_context = followup_context or {}
         self._lock = threading.RLock()
+        self._unavailable_tools: set[str] = set()
 
     def _now(self) -> datetime:
         return self.time_anchor or datetime.now(timezone.utc)
@@ -682,6 +683,8 @@ class InlineObservabilitySession:
 
         registry = get_tool_registry()
         tool = self._get_readonly_tool(tool_name)
+        if tool_name in self._unavailable_tools:
+            raise AuthorizationUnavailable("本轮该工具的权限服务暂不可用")
         values = deepcopy(raw_tool_args)
 
         if INTERNAL_FIELDS.intersection(values):
@@ -890,7 +893,13 @@ class InlineObservabilitySession:
                 hint=f"{field_path}: {err.message}"[:240],
             ) from None
         with self._lock:
-            return getattr(self, name)(params)
+            try:
+                return getattr(self, name)(params)
+            except AuthorizationUnavailable:
+                # 仅在本轮阻止同一工具重复访问失败的鉴权服务，不跨用户或跨会话缓存。
+                if name == "execute_tool":
+                    self._unavailable_tools.add(params["tool_name"].strip())
+                raise
 
 
 def dispatch_tool(tool_name: str, tool_args: dict[str, Any]):
@@ -927,7 +936,7 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "error": "authorization_unavailable",
             "isError": True,
             "tool_name": tool_name,
-            "message": "权限服务暂时不可用，已按安全策略拒绝访问，请稍后重试。",
+            "message": "权限服务暂时不可用，已按安全策略拒绝访问。本轮请停止重试该工具，说明缺少的证据。",
         }
     if isinstance(error, InlineObservabilityError):
         payload = {
@@ -960,6 +969,19 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
         "tool_name": tool_name,
         "message": f"监控查询工具执行失败（{type(error).__name__}），请缩小范围或基于已有信息回答。",
     }
+
+
+def _project_log_columns(result, tool_args):
+    """在完整证据登记后再裁剪模型上下文，避免内部索引列占满样本预算。"""
+    columns = tool_args.get("keep_columns")
+    data = result.get("data")
+    if not isinstance(columns, list) or not columns or not isinstance(data, dict):
+        return result
+    rows = data.get("list")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return result
+    projected = [{key: val for key, val in row.items() if key in columns} or row for row in rows]
+    return {**result, "data": {**data, "list": projected}}
 
 
 def build_inline_observability_tools(
@@ -1042,6 +1064,8 @@ def build_inline_observability_tools(
                         time_window=(res.get("host_query") or {}).get("time_window"),
                         is_error=False,
                     )
+                    if ref_id and underlying_name == "search_logs":
+                        res = _project_log_columns(res, arguments.get("tool_args") or {})
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error

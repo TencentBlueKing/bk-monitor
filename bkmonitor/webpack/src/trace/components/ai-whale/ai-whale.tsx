@@ -91,6 +91,7 @@ import {
   RestoreSizeIcon,
   SidebarModeIcon,
 } from './icons';
+import { createLogPreview } from './log-records-preview';
 import Nimbus from './nimbus';
 import SessionHistory from './session-history';
 import { fillSelectedText, getSelectionShortcuts, toChatShortcut } from './shortcuts';
@@ -253,7 +254,7 @@ export default defineComponent({
       chat.session.init();
     };
 
-    /** 只在用户选择侧边栏模式后由告警详情调用 */
+    /** 告警详情挂载占位节点后调用 */
     const dockWindow = (options: AiWhaleDockOptions): AiWhaleDockHandle => {
       const token = Symbol('ai-whale-dock');
       const previousVisible = dock.value ? dock.value.previousVisible : visible.value;
@@ -383,6 +384,8 @@ export default defineComponent({
       );
     };
     generativeUi.registry['alert.conclusion'] = displayConclusion;
+
+    generativeUi.registry['alert.log_records'] = createLogPreview(generativeUi.registry['alert.log_records']);
 
     const handleSelectSession = (sessionCode: string) => {
       historyVisible.value = false;

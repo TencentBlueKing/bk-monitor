@@ -312,6 +312,13 @@ def build_runtime_system_prompt(
             '- 查告警详情且已有明确 ID：`tool_name="get_alert_info"`，`tool_args={"id":"<告警ID>"}`，无需先查列表。\n'
             '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`，'
             "带顶层 `time_range`；只有明确要求趋势或分类统计时才传 `show_aggs:true`。\n"
+            '- 告警指标趋势：先用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
+            "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
+            "空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
+            "- 告警日志：优先用 `get_alert_log_relations`（alert_id）定位索引，已知索引可直接用 `search_logs`"
+            "（index_set_id、query_string、limit、顶层 time_range）。按用户要求核对服务和级别字段。"
+            "仅关键词命中时明确说是关键词匹配，不当作精确级别统计。\n"
+            "- `authorization_unavailable` 表示鉴权服务不可用，本轮停止重试该工具并说明原因。\n"
             '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；可用顶层 `row_keyword` 按名称筛选。\n'
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
             '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。\n'
@@ -674,6 +681,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         match_count=None,
         pattern=None,
         samples: list | None = None,
+        sample_count: int = 5,
         series: list[dict] | None = None,
     ) -> str:
         try:
@@ -681,13 +689,16 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 entry = collector.evidence_store.get(result_ref)
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
-                data, meta = extract_observability_from_evidence("log_records", entry, title=title)
+                data, meta = extract_observability_from_evidence(
+                    "log_records", entry, title=title, sample_count=sample_count
+                )
             else:
                 safe_samples = sanitize_value(samples or [])
                 data, meta = normalize_log_records_data(
                     match_count=match_count,
                     pattern=sanitize_value(pattern),
                     samples=safe_samples,
+                    sample_count=sample_count,
                     series=series or [],
                 )
             ref = collector.publish("log_records", data, title=title or "日志明细")
@@ -876,6 +887,13 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     "result_ref": {"type": "string", "description": "本轮成功查询工具返回的引用 ID"},
                     "title": {"type": "string", "description": "可选摘要标题"},
                     "match_count": {"type": "number", "description": "查询窗口内的真实日志命中总数"},
+                    "sample_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "default": 5,
+                        "description": "展示样本数，不改变查询命中总数",
+                    },
                     "pattern": {"description": "日志聚类模式字符串或 token 数组"},
                     "samples": {"type": "array", "description": "脱敏后的代表性日志样本列表"},
                     "series": {"type": "array", "description": "可选日志分桶趋势数组"},

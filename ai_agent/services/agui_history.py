@@ -50,6 +50,7 @@ class AguiSessionHistory:
         self.pending_publications: list[dict] = []
         self.last_assistant_message_id = ""
         self.followup_context = None
+        self.user_input = ""
         self.agent_trace_id = ""
 
     def set_agent_trace_id(self, trace_id):

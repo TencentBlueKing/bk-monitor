@@ -693,3 +693,87 @@ def test_bounded_tool_truncation_and_chunked_card_streaming(settings):
         ev for ev in events if ev["type"] == "TEXT_MESSAGE_CONTENT" and "```generative_ui" in str(ev.get("delta", ""))
     ]
     assert len(card_events) == 2
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, monkeypatch, authorized):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from ai_agent.services import agui_api, hermes_executor, observability_tools, tool_presentation
+    from ai_agent.services.direct_diagnosis import REPORT_REPLY, report_suggestions
+    from kernel_api.unified_mcp import permissions, registry
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = SimpleNamespace(username="alice", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    permission = Mock(return_value={"authorized": authorized})
+    monkeypatch.setattr(permissions, "session_permission_state", permission)
+    result = project_alert_analysis_result(
+        {
+            "status": "succeeded",
+            "analysis": {"alert_summary": {"alert_cause_reason": "合成异常"}, "handling_suggestions": "检查依赖"},
+        },
+        components=["report"],
+        alert_id="42",
+    )
+    assert result["status"] == "ready"
+    lookup = Mock(return_value=result)
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lookup)
+    question = "帮我分析告警ID为42的告警事件"
+    rows = [{"role": "user", "content": question, "property": {"turn_id": "turn"}}]
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code="session",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    assert [item["role"] for item in rows] == ["user", "assistant", "tool", "assistant"]
+    assert permission.call_count == 1
+    assert not ChatRun.is_active("session", "alice")
+    if not authorized:
+        lookup.assert_not_called()
+        assert "无权" in rows[-1]["content"]
+        assert not rows[-1]["property"].get("extra")
+        return
+    lookup.assert_called_once_with(alert_id="42", bk_biz_id=7, components=["report"], username="alice")
+    assert rows[-1]["content"] == REPORT_REPLY
+    assert "合成异常" in "".join(item.get("delta", "") for item in frames)
+    assert len(report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])) == 3
+
+
+def test_log_record_card_limits_verified_samples_without_replacing_total(settings, monkeypatch):
+    _install_fake_hermes(monkeypatch)
+    collector = TurnPublicationCollector(session_code="s", username="alice", bk_biz_id=7)
+    ref = collector.evidence_store.record(
+        "search_logs",
+        {"total": 90, "list": [{"body": f"sample-{i}", "__doc_id": "internal", "level": "WARN"} for i in range(15)]},
+    )
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_log_records_card")
+    assert "sample_count" in tool.parameters["properties"]
+    for invalid in (0, -1, True, 51, "2"):
+        assert (
+            json.loads(asyncio.run(tool.handler(result_ref=ref, sample_count=invalid)))["error"] == "validation_error"
+        )
+    receipt = json.loads(asyncio.run(tool.handler(result_ref=ref, sample_count=2, match_count=1)))
+    assert receipt["sample_count"] == 2 and receipt["match_count"] == 90
+    fence = collector.fences[0]
+    assert "sample-1" in fence and "WARN" in fence and "sample-2" not in fence and "__doc_id" not in fence

@@ -201,3 +201,33 @@ test('缺少宿主句柄的微前端不会退回独立挂载', async () => {
   assert.equal(await handle.getAiWhale(), null);
   assert.deepEqual(states, [false]);
 });
+
+test('详情诊断宽屏自动内嵌，窄屏保留浮窗，窗口切换不会额外提问', async () => {
+  const vue = require(require.resolve('vue', { paths: [path.resolve(__dirname, '../src/trace')] }));
+  for (const wide of [true, false]) {
+    const sent = [];
+    const handle = {
+      registerSidebar: () => ({ unregister() {} }),
+      diagnoseAlert: input => sent.push(input),
+    };
+    const { useAiWhaleSidebar } = load('trace/pages/alarm-center/alarm-detail/components/diagnostic-analysis/use-ai-whale-sidebar.ts', {
+      vue: { ...vue, onBeforeUnmount() {} },
+      pinia: { storeToRefs: store => store },
+      '@/components/ai-whale/handle': {
+        getAiWhale: async () => handle,
+        getExistingAiWhale: () => Promise.resolve(handle),
+        subscribeAiWhaleEntryEnabled: notify => notify(true),
+      },
+      '@/store/modules/alarm-center-detail': {
+        useAlarmCenterDetailStore: () => ({ alarmId: vue.ref('sample'), bizId: vue.ref(7) }),
+      },
+    }, { matchMedia: () => ({ matches: wide }) });
+    const scope = vue.effectScope();
+    const sidebar = scope.run(() => useAiWhaleSidebar(true));
+    await sidebar.diagnose();
+    assert.equal(sidebar.docked.value, wide);
+    sidebar.closeSidebar();
+    assert.deepEqual(sent, [{ alarmId: 'sample', bizId: 7 }]);
+    scope.stop();
+  }
+});

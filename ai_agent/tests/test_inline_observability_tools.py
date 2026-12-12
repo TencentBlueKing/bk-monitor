@@ -648,3 +648,30 @@ def test_legacy_result_without_mock_marker_keeps_status_and_cards(monkeypatch, s
         assert [card["card_type"] for card in result["cards"]] == ["alert_conclusion"]
     else:
         assert not result.get("cards")
+
+
+def test_unavailable_authorization_stops_retries_in_this_turn_only(monkeypatch, patched_env):
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(1)
+        raise obs.AuthorizationUnavailable()
+
+    monkeypatch.setattr(obs, "session_permission_state", unavailable)
+    args = {"tool_name": "list_alerts", "tool_args": {}, "time_range": {"lookback": 5, "unit": "minutes"}}
+    for expected in (1, 2):
+        session = obs.InlineObservabilitySession(
+            user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7
+        )
+        for _ in range(2):
+            with pytest.raises(obs.AuthorizationUnavailable):
+                session.call("execute_tool", args)
+        assert len(calls) == expected
+
+
+def test_log_column_projection_preserves_full_evidence_and_total():
+    source = {"data": {"list": [{"body": "retry", "__index": "sample"}], "total": 7}}
+    projected = obs._project_log_columns(source, {"keep_columns": ["body"]})
+    assert projected == {"data": {"list": [{"body": "retry"}], "total": 7}}
+    assert obs._project_log_columns(source, {}) is source
+    assert source["data"]["list"][0]["__index"] == "sample"

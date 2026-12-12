@@ -90,7 +90,8 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     if not prop.get("turn_id"):
         raise ValueError("会话缺少当前用户轮次，请先保存用户消息")
     history = AguiSessionHistory(interface.api_client.api, session_code, username=username, turn_id=prop["turn_id"])
-    _, ref = split_followup_input((user or {}).get("content"))
+    history.user_input = user.get("content") or ""
+    _, ref = split_followup_input(history.user_input)
     if ref:
         history.followup_context = resolve_followup(
             ref, session_code=session_code, username=username, bk_biz_id=bk_biz_id

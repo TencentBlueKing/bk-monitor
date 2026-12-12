@@ -103,6 +103,10 @@ def suggest_for_session(interface, *, session_code, username, agent_code):
         exchange = completed_exchange(records)
         if not exchange:
             return []
+        from ai_agent.services.direct_diagnosis import report_suggestions
+
+        if questions := report_suggestions(exchange, records[-1]):
+            return questions
         fingerprint = hashlib.sha256(
             json.dumps([username, session_code, agent_code, exchange], ensure_ascii=False).encode()
         ).hexdigest()

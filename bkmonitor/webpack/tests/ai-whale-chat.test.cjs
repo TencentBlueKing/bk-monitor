@@ -352,6 +352,7 @@ function setupWindow(t) {
     '@blueking/ai-whale-cards': { createDefaultServices: () => ({}), createFormatTime() {} },
     '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi: () => ({ registry: { 'alert.conclusion': {} } }) },
     'monitor-common/utils/timezone': { getTimezone() {} },
+    './log-records-preview': { createLogPreview: component => component },
     './use-window-frame': { useWindowFrame: () => ({ follow() {}, stopFollow() {}, fullScreen: vue.shallowRef(false) }) },
     './use-ai-whale-chat': { useAiWhaleChat: () => ({
       ...chat,
@@ -522,4 +523,35 @@ test('已有草稿或过期的追问按钮不会提交消息', async t => {
   await chat.session.sendSuggestion('新问题');
   assert.equal(state.chats.length, 1);
   assert.equal(chat.session.inputValue.value, '我的草稿');
+});
+
+test('日志明细首屏只挂载三个样本，展开保留总数、交互、模式和原始数据', () => {
+  const source = fs.readFileSync(path.join(dir, 'log-records-preview.tsx'), 'utf8');
+  const output = ts.transpileModule(source, {
+    fileName: 'log-records-preview.tsx',
+    compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: 'create', module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = {};
+  new Function('exports', 'require', 'create', output)(mod, id => id === 'vue' ? vue : {
+    useI18n: () => ({ t: key => key }),
+  }, vue.h);
+  const preview = mod.createLogPreview({ name: 'LogRecordsCard' });
+  const samples = Array.from({ length: 5 }, (_, i) => [{ text: String(i) }]);
+  const result = { matchCount: 36, pattern: [{ text: '*' }], samples, series: [] };
+  const element = { props: { data: { result }, blockId: 'sample' } };
+  const render = preview.setup({ element }, { attrs: { disabled: true }, slots: {} });
+  const initial = render();
+  assert.match(initial.props.class, /no-pattern/);
+  assert.equal(initial.children[1].props.element.props.data.result.samples.length, 3);
+  assert.equal(initial.children[1].props.disabled, true);
+  assert.equal(initial.children[1].props.element.props.blockId, 'sample');
+  assert.equal(samples.length, 5);
+  initial.children[2].props.onClick();
+  const expanded = render();
+  assert.equal(expanded.children[2].props['aria-expanded'], true);
+  assert.deepEqual(expanded.children[1].props.element.props.data.result, result);
+  expanded.children[2].props.onClick();
+  result.pattern = { tokens: [{ text: 'timeout' }] };
+  assert.doesNotMatch(render().props.class, /no-pattern/);
+  assert.equal(render().children[1].props.element.props.data.result.samples.length, 3);
 });
