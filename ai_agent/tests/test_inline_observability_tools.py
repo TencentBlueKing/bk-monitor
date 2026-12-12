@@ -437,7 +437,9 @@ def test_diagnosis_checks_current_user_before_reading_alert(monkeypatch, patched
     result = json.loads(asyncio.run(handler(alert_id="123")))
     if allowed:
         assert result["error"] == "not_found"
-        loader.assert_called_once_with(alert_id="123", bk_biz_id=127, components=["report"], username="alice")
+        loader.assert_called_once_with(
+            alert_id="123", bk_biz_id=127, components=["report"], username="alice", tenant_id="default"
+        )
     else:
         assert result["error"] == "permission_denied"
         loader.assert_not_called()
@@ -463,9 +465,9 @@ def test_run_sync_with_timeout_isolates_hanging_calls():
 def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(monkeypatch):
     monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", True, raising=False)
 
-    get_mock = Mock(side_effect=AssertionError("AlertDocument.get should not be called for short alert IDs"))
+    get_mock = Mock(side_effect=AssertionError("AlertDocument.mget should not be called for short alert IDs"))
     docs = types.ModuleType("bkmonitor.documents")
-    docs.AlertDocument = SimpleNamespace(get=get_mock)
+    docs.AlertDocument = SimpleNamespace(mget=get_mock)
     docs.IncidentDocument = SimpleNamespace()
     resources = types.ModuleType("monitor_web.incident.resources")
     resources.IncidentBaseResource = SimpleNamespace()
@@ -483,7 +485,9 @@ def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(mo
         },
     )
 
-    res = load_and_project_alert_diagnosis(alert_id="123", bk_biz_id=2, components=["report"], username="alice")
+    res = load_and_project_alert_diagnosis(
+        tenant_id="default", alert_id="123", bk_biz_id=2, components=["report"], username="alice"
+    )
     assert res["status"] == "ready"
     assert res["is_mock"] is True
     get_mock.assert_not_called()
@@ -498,11 +502,45 @@ def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_
     assert "permission_denied" in prompt
 
 
+@pytest.mark.parametrize("bad_field", ["id", "tenant", "missing_tenant", "missing_biz", "empty", "ambiguous", "error"])
+def test_alert_lookup_rejects_unverified_documents(monkeypatch, bad_field):
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", True, raising=False)
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    doc = SimpleNamespace(
+        id="17000000002" if bad_field == "id" else "17000000001",
+        bk_tenant_id={"tenant": "other", "missing_tenant": None}.get(bad_field, "demo"),
+        event=SimpleNamespace(bk_biz_id=None if bad_field == "missing_biz" else 7),
+    )
+    read = Mock(return_value={"empty": [], "ambiguous": [doc, doc]}.get(bad_field, [doc]))
+    if bad_field == "error":
+        read.side_effect = RuntimeError
+    monkeypatch.setitem(sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=read)))
+    fetch = Mock()
+    monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", fetch)
+
+    result = load_and_project_alert_diagnosis(
+        tenant_id="demo", alert_id="17000000001", bk_biz_id=7, components=["report"], username="alice"
+    )
+    assert result["status"] == {
+        "empty": "not_found",
+        "ambiguous": "alert_lookup_failed",
+        "error": "alert_lookup_failed",
+    }.get(bad_field, "permission_denied")
+    assert "alert_summary" not in result
+    fetch.assert_not_called()
+
+
 def test_ready_standalone_analysis_does_not_read_or_authorize_linked_incident(monkeypatch):
     status = "ready"
     docs = types.ModuleType("bkmonitor.documents")
     docs.AlertDocument = SimpleNamespace(
-        get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
+        mget=Mock(
+            return_value=[
+                SimpleNamespace(
+                    id="17000000001", bk_tenant_id="default", event=SimpleNamespace(bk_biz_id=127), incident_id=81
+                )
+            ]
+        )
     )
     docs.IncidentDocument = SimpleNamespace(get=Mock(side_effect=AssertionError("unexpected incident read")))
     resources = types.ModuleType("monitor_web.incident.resources")
@@ -514,7 +552,7 @@ def test_ready_standalone_analysis_does_not_read_or_authorize_linked_incident(mo
     fetch = Mock(return_value={"status": status, "is_mock": False, "source_type": "alert_analysis"})
     monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", fetch)
     result = load_and_project_alert_diagnosis(
-        alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
+        tenant_id="default", alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
     )
     assert result["status"] == status
     fetch.assert_called_once_with(alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice")
@@ -558,7 +596,13 @@ _UNREADY_ANALYSIS_STATUSES = [
 def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monkeypatch, status):
     docs = types.ModuleType("bkmonitor.documents")
     docs.AlertDocument = SimpleNamespace(
-        get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
+        mget=Mock(
+            return_value=[
+                SimpleNamespace(
+                    id="17000000001", bk_tenant_id="default", event=SimpleNamespace(bk_biz_id=127), incident_id=81
+                )
+            ]
+        )
     )
     docs.IncidentDocument = Mock()
     monkeypatch.setitem(sys.modules, docs.__name__, docs)
@@ -566,12 +610,15 @@ def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monk
     monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", standalone)
 
     args = {"alert_id": "17000000001", "bk_biz_id": 127, "components": ["report"], "username": "alice"}
-    result = load_and_project_alert_diagnosis(**args)
+    result = load_and_project_alert_diagnosis(tenant_id="default", **args)
     assert result["status"] == status
     assert ("alert_summary" in result) == (status != "permission_denied")
     standalone.assert_called_once_with(**args)
     docs.IncidentDocument.get.assert_not_called()
-    assert load_and_project_alert_diagnosis(**{**args, "bk_biz_id": 128})["status"] == "permission_denied"
+    assert (
+        load_and_project_alert_diagnosis(tenant_id="default", **{**args, "bk_biz_id": 128})["status"]
+        == "permission_denied"
+    )
     assert standalone.call_count == 1
 
 

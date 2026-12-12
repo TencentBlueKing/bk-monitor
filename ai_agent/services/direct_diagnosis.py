@@ -23,6 +23,12 @@ _REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告�
 _PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
 _PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
 PANEL_REPLY = "以下是这条告警已有的分析明细。"
+_TIMELINE_INTRO = "以下是监控记录的时间线。\n\n"
+_TIMELINE_NOTES = {
+    "analysis_task_missing": "这条告警还没有独立分析任务。",
+    "no_precomputed_analysis": "暂时没有可展示的独立分析结论。",
+    "running": "这条告警仍在分析中。",
+}
 REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
 
 
@@ -48,9 +54,15 @@ def direct_questions(question, answer, refs, recent_questions=()):
     if args := diagnosis_arguments(question):
         view = args["components"][0]
         expected = REPORT_REPLY if view == "report" else PANEL_REPLY
-        if not cards or answer != expected:
-            return None
         alert_id = args["alert_id"]
+        if (
+            view == "report"
+            and not cards
+            and any(answer.startswith(f"{note}{_TIMELINE_INTRO}告警 {alert_id} ") for note in _TIMELINE_NOTES.values())
+        ):
+            view = "timeline"
+        elif not cards or answer != expected:
+            return None
     elif alert_id := instance_alert_id(question):
         if not answer.startswith(f"告警 {alert_id} 的服务 "):
             return None
@@ -128,6 +140,7 @@ def _reply(receipt, component):
         "not_found": "未找到这条告警，请核对告警 ID。",
         "analysis_task_missing": "这条告警还没有独立分析任务，可先查询告警详情。",
         "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
+        "alert_analysis_subject_mismatch": "无法确认分析结果属于这条告警，已停止展示。请核对告警 ID 后重试。",
         "unexpected_mock_result": "分析服务返回了测试数据或无效来源，已停止展示，请检查数据源配置。",
         "alert_analysis_timeout": "读取独立分析超时，请稍后重试，或先查看告警详情。",
         "timeout": "读取告警详情超时，请稍后重试。",
@@ -163,9 +176,22 @@ def diagnosis_events(tool, arguments, question, span):
     # A failed multi-card write may have staged only part of the report. Never commit that turn.
     if receipt.get("error") in {"storage_error", "validation_error"}:
         raise RuntimeError("告警分析卡片登记失败")
+    component = arguments["components"][0]
+    summary = receipt.get("alert_summary") or {}
+    note = _TIMELINE_NOTES.get(receipt.get("error"))
+    timeline = summary.get("timeline") if summary.get("alert_id") == arguments["alert_id"] else None
+    if component == "report" and note and timeline:
+        # The user sees the timeline in the reply. Keep the tool summary free of duplicate data and model instructions.
+        call.result = {"status": receipt["error"], "message": note}
+        if span is not None:
+            span.set_attribute("bk.turn.route", "direct_alert_report_timeline")
+        answer = f"{note}{_TIMELINE_INTRO}{timeline}"
+        failed = False
+    else:
+        answer = _reply(receipt, component)
+        failed = receipt.get("isError")
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
-    answer = _reply(receipt, arguments["components"][0])
-    yield from _finish(question, answer, span, receipt.get("isError"))
+    yield from _finish(question, answer, span, failed)
 
 
 def _finish(question, answer, span, failed=False):

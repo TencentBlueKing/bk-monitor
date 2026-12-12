@@ -3,19 +3,23 @@
 import logging
 import math
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from opentelemetry import trace
 from rest_framework.exceptions import PermissionDenied
 
+from ai_agent.services.alert_timeline import alert_timeline
 from ai_agent.services.generative_ui import normalize_bk_biz_id
 
 logger = logging.getLogger("ai_whale")
 
 ALERT_DIAGNOSIS_COMPONENTS = ("report", "conclusion", "dimension", "trace", "log", "event")
 _REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
+_ALERT_TIMES = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time")
 _ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
 
 _SEVERITY_MAP = {
@@ -846,6 +850,14 @@ def project_alert_analysis_result(
     alert_id: str,
 ) -> dict:
     """Pure projection from BkFara get_alert_analysis_result (schema_version=1.0) into 0.1.3 alert.* cards."""
+    # Older unversioned results may lack a subject. Never relabel a different alert as the requested one.
+    if isinstance(raw_result, dict) and ("subject" in raw_result or "schema_version" in raw_result):
+        subject = raw_result.get("subject")
+        if not isinstance(subject, dict) or subject.get("type") != "alert" or str(subject.get("alert_id")) != alert_id:
+            return {
+                "status": "alert_analysis_subject_mismatch",
+                "hint": "无法确认分析结果属于这条告警，已停止展示。请核对告警 ID 后重试。",
+            }
     status = str(raw_result.get("status") or "").lower() if isinstance(raw_result, dict) else ""
     if status in ("pending", "running"):
         return {
@@ -1138,8 +1150,6 @@ def _fetch_standalone_alert_analysis(
     *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
 ) -> dict:
     """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
-    from opentelemetry import trace
-
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
     params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
     if username:
@@ -1157,7 +1167,11 @@ def _fetch_standalone_alert_analysis(
         try:
             from core.drf_resource import api
 
-            raw = api.bk_incident.get_alert_analysis_result(**params)
+            started = time.monotonic()
+            try:
+                raw = api.bk_incident.get_alert_analysis_result(**params)
+            finally:
+                span.set_attribute("bk.alert_analysis.upstream_seconds", time.monotonic() - started)
         except Exception as error:
             result = _standalone_analysis_failure(error)
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
@@ -1189,7 +1203,7 @@ def _fetch_standalone_alert_analysis(
 
 
 def load_and_project_alert_diagnosis(
-    *, alert_id: str, bk_biz_id: Any, components: list[str], username: str = ""
+    *, alert_id: str, bk_biz_id: Any, components: list[str], tenant_id: str, username: str = ""
 ) -> dict:
     """Read the authorized alert and project its standalone analysis into cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -1202,7 +1216,6 @@ def load_and_project_alert_diagnosis(
 
     try:
         from bkmonitor.documents import AlertDocument
-        from core.errors.alert import AlertNotFoundError
     except Exception as error:
         logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
         return _analysis_upstream_error()
@@ -1210,14 +1223,30 @@ def load_and_project_alert_diagnosis(
     alert_doc = None
     # Production ES alert IDs encode a 10-digit Unix timestamp prefix (>= 10**10); short numeric IDs
     # (e.g. mock IDs) would compute a 1970-01 index range and fail across hundreds of monthly indices.
-    if int(clean_alert_id) >= 10**10:
+    if len(clean_alert_id) > 10 and not clean_alert_id.startswith("0"):
+        # mget filters _source and keeps the latest copy during daily reindexing.
+        started = time.monotonic()
         try:
-            alert_doc = AlertDocument.get(int(clean_alert_id))
-        except AlertNotFoundError:
-            pass
+            docs = AlertDocument.mget(
+                ids=[clean_alert_id],
+                fields=[
+                    "id",
+                    "bk_tenant_id",
+                    "event.bk_biz_id",
+                    "alert_name",
+                    "severity",
+                    "status",
+                    "extra_info.is_recovering",
+                    *_ALERT_TIMES,
+                ],
+            )
+            if docs:
+                (alert_doc,) = docs
         except Exception as error:
             logger.warning("Alert document lookup failed: %s", type(error).__name__)
             return {"status": "alert_lookup_failed", "hint": "暂时无法读取告警详情，请稍后重试。"}
+        finally:
+            trace.get_current_span().set_attribute("bk.alert_analysis.document_seconds", time.monotonic() - started)
     if not alert_doc:
         if mock_enabled:
             standalone = _fetch_standalone_alert_analysis(
@@ -1229,7 +1258,13 @@ def load_and_project_alert_diagnosis(
 
     event = getattr(alert_doc, "event", None)
     alert_biz = normalize_bk_biz_id(getattr(event, "bk_biz_id", None))
-    if alert_biz is None or alert_biz != req_biz:
+    alert_tenant = getattr(alert_doc, "bk_tenant_id", None)
+    if (
+        str(getattr(alert_doc, "id", "")) != clean_alert_id
+        or alert_biz != req_biz
+        or (alert_tenant and alert_tenant != tenant_id)
+        or (getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not alert_tenant)
+    ):
         return {"status": "permission_denied", "hint": "当前业务空间无权查看该告警的诊断信息。"}
 
     alert_summary = {
@@ -1248,6 +1283,22 @@ def load_and_project_alert_diagnosis(
     standalone = _fetch_standalone_alert_analysis(
         alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
     )
-    if standalone["status"] != "permission_denied":
-        standalone["alert_summary"] = alert_summary
+    if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
+        return standalone
+
+    # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
+    if (
+        not mock_enabled
+        and components == ["report"]
+        and standalone["status"] in {"no_precomputed_analysis", "analysis_task_missing", "running"}
+    ):
+        data = {
+            "id": clean_alert_id,
+            "bk_biz_id": alert_biz,
+            "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
+            **{key: getattr(alert_doc, key, None) for key in _ALERT_TIMES},
+        }
+        if timeline := alert_timeline(data, alert_id=clean_alert_id, bk_biz_id=req_biz):
+            alert_summary["timeline"] = timeline
+    standalone["alert_summary"] = alert_summary
     return standalone

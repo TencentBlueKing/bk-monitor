@@ -708,6 +708,92 @@ def test_bounded_tool_truncation_and_chunked_card_streaming(settings, monkeypatc
         sleep.assert_called_once_with(delay)
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"schema_version": "1.0"},
+        {"subject": None},
+        {"subject": {"type": "alert", "alert_id": "43"}},
+        {"subject": {"type": "incident", "alert_id": "42"}},
+    ],
+)
+def test_unconfirmed_analysis_subject_never_becomes_a_card(extra):
+    raw = {**extra, "status": "succeeded", "analysis": {"alert_summary": {"alert_cause_reason": "sample"}}}
+    result = project_alert_analysis_result(raw, components=["report"], alert_id="42")
+    assert result["status"] == "alert_analysis_subject_mismatch"
+    assert "cards" not in result
+
+
+@pytest.mark.parametrize("status", ["running", "not_found", "missing_task", "mismatch", "failed", "denied"])
+def test_direct_report_only_offers_timeline_from_verified_document(settings, monkeypatch, status):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from ai_agent.services import observability_tools
+    from ai_agent.services.direct_diagnosis import diagnosis_events, report_suggestions
+    from ai_agent.services.tool_presentation import build_generative_ui_tools
+    from kernel_api.unified_mcp import permissions, registry
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED = False
+    alert_id = "17000000001"
+    question = f"分析告警{alert_id}"
+    user = SimpleNamespace(username="alice", tenant_id="tenant")
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda ctx, biz: nullcontext(user))
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    monkeypatch.setattr(permissions, "session_permission_state", lambda *a, **kw: {"authorized": True})
+    doc = SimpleNamespace(
+        id=alert_id,
+        bk_tenant_id="tenant",
+        event=SimpleNamespace(bk_biz_id=7),
+        status="RECOVERED",
+        begin_time=1700000000,
+        end_time=1700000060,
+    )
+    read = Mock(return_value=[doc])
+    monkeypatch.setitem(sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=read)))
+    fetch = Mock(
+        return_value={
+            "status": "succeeded" if status == "mismatch" else status,
+            "subject": {"type": "alert", "alert_id": "43" if status == "mismatch" else alert_id},
+            "is_mock": False,
+        }
+    )
+    if status == "missing_task":
+        response = Response()
+        response.status_code = 404
+        response._content = json.dumps({"code": "not_found", "message": "当前告警没有分析任务，请先发起分析"}).encode()
+        fetch.side_effect = HTTPError(response=response)
+    elif status == "denied":
+        from rest_framework.exceptions import PermissionDenied
+
+        fetch.side_effect = PermissionDenied()
+    api = SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=fetch))
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(api=api))
+    collector = TurnPublicationCollector(session_code="sample", username="alice", bk_biz_id=7)
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
+    args = {"alert_id": alert_id, "components": ["report"]}
+    events = list(diagnosis_events(tool, args, question, None))
+    done = events[-1]
+    public_result = events[1]["tool_call"]
+    read.assert_called_once()
+    assert read.call_args.kwargs["ids"] == [alert_id]
+    assert "event.bk_biz_id" in read.call_args.kwargs["fields"] and "extra_info" not in read.call_args.kwargs["fields"]
+    fetch.assert_called_once_with(alert_id=alert_id, bk_biz_id=7, bk_username="alice")
+    assert not collector.refs
+    answer = done["content"]
+    questions = report_suggestions({"question": question, "answer": answer}, {})
+    if status in ("running", "not_found", "missing_task"):
+        assert not public_result["is_error"] and "alert_summary" not in public_result["result"]
+        assert done["direct_answer"] and "持续 1 分 0 秒" in answer and "告警恢复" in answer
+        assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "还没有独立分析任务"}[status] in answer
+        assert questions and all(alert_id in q and "时间线" not in q for q in questions)
+    else:
+        assert public_result["is_error"] and "时间线" not in public_result["result"]
+        assert not done["direct_answer"] and "时间线" not in answer and questions is None
+
+
 @pytest.mark.parametrize("authorized", [True, False])
 @pytest.mark.parametrize("question", ["帮我分析告警ID为42的告警事件", "请分析告警 id：42。"])
 def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, monkeypatch, authorized, question):
@@ -785,7 +871,9 @@ def test_direct_diagnosis_stream_uses_mounted_tool_and_persists_once(settings, m
     first_text = turn.attributes["bk.turn.time_to_first_text_seconds"]
     assert 0 <= turn.attributes["bk.alert_analysis.registry_seconds"] <= first_text
     assert 0 <= turn.attributes["bk.alert_analysis.permission_seconds"] <= first_text
-    lookup.assert_called_once_with(alert_id="42", bk_biz_id=7, components=["report"], username="alice")
+    lookup.assert_called_once_with(
+        alert_id="42", bk_biz_id=7, components=["report"], username="alice", tenant_id="tenant"
+    )
     assert rows[-1]["content"] == REPORT_REPLY
     assert "合成异常" in "".join(item.get("delta", "") for item in frames)
     questions = report_suggestions({"question": question, "answer": REPORT_REPLY}, rows[-1])

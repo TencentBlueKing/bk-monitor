@@ -633,6 +633,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     bk_biz_id=biz_id,
                     components=selected,
                     username=user_ctx.username,
+                    tenant_id=user_ctx.tenant_id,
                 )
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
