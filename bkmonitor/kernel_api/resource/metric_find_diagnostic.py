@@ -1775,8 +1775,17 @@ def _group_envelope(
     }
 
 
-def _fetch_metric_items(bk_biz_id: int, queryset) -> list[dict[str, Any]]:
-    return GetMetricListV2Resource.get_metric_list(bk_biz_id, queryset)
+def fetch_metric_items(bk_biz_id: int, queryset) -> list[dict[str, Any]]:
+    """可读名称可能省略默认 measurement。仅在表名和字段精确对应时恢复完整的自定义时序名。"""
+    items = GetMetricListV2Resource.get_metric_list(bk_biz_id, queryset)
+    for item in items:
+        if item.get("data_source_label") != "custom" or item.get("data_label"):
+            continue
+        table, field = item.get("result_table_id") or "", item.get("metric_field")
+        db, _, measurement = table.partition(".")
+        if db and measurement == "__default__" and field and item.get("promql_metric") == f"custom:{db}:{field}":
+            item["promql_metric"] = f"custom:{db}:{measurement}:{field}"
+    return items
 
 
 def _fetch_trigger_metrics(
@@ -1801,7 +1810,7 @@ def _fetch_trigger_metrics(
     qs = selector.data_type_filter(qs, query)
     qs = selector.data_source_filter(qs, query)
     total = qs.count()
-    items = _fetch_metric_items(bk_biz_id, qs[:limit])
+    items = fetch_metric_items(bk_biz_id, qs[:limit])
     return items, total
 
 
@@ -1847,7 +1856,7 @@ def _fetch_alert_object_candidates(
         builtin_qs = base_qs.filter(reduce(lambda a, b: a | b, builtin_q_list)).order_by("-use_frequency", "id")[
             :MAX_CATALOG_SCAN
         ]
-        builtin_items = _fetch_metric_items(bk_biz_id, builtin_qs)
+        builtin_items = fetch_metric_items(bk_biz_id, builtin_qs)
         for item in builtin_items:
             mid = item.get("metric_id") or ""
             if mid in seen_metric_ids:
@@ -1884,7 +1893,7 @@ def _fetch_alert_object_candidates(
     verified_tables = [t["table_id"] for t in related_tables if t.get("catalog_exists")][:MAX_RELATED_TABLES_SCAN]
     if verified_tables:
         rt_qs = base_qs.filter(result_table_id__in=verified_tables).order_by("-use_frequency", "id")[:MAX_CATALOG_SCAN]
-        rt_items = _fetch_metric_items(bk_biz_id, rt_qs)
+        rt_items = fetch_metric_items(bk_biz_id, rt_qs)
         for item in rt_items:
             mid = item.get("metric_id") or ""
             if mid in seen_metric_ids:
@@ -2123,7 +2132,7 @@ def _search_keyword_candidates(
     if scan_truncated:
         rows = rows[:MAX_CATALOG_SCAN]
 
-    metric_items = _fetch_metric_items(bk_biz_id, rows) if rows else []
+    metric_items = fetch_metric_items(bk_biz_id, rows) if rows else []
 
     scored: list[tuple[tuple, dict[str, Any]]] = []
     synonyms_used_map: dict[tuple[str, str], dict[str, str]] = {}
@@ -2247,7 +2256,7 @@ def _search_table_candidates(
         envelope.update({"table_id": table_id, "table_status": table_status})
         return envelope, []
 
-    metric_items = _fetch_metric_items(bk_biz_id, rows)
+    metric_items = fetch_metric_items(bk_biz_id, rows)
     scored: list[tuple[tuple, dict[str, Any]]] = []
     synonyms_used_map: dict[tuple[str, str], dict[str, str]] = {}
 
