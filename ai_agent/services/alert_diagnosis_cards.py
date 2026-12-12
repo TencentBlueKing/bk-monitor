@@ -9,7 +9,6 @@ from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from opentelemetry import trace
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.alert_timeline import alert_timeline
@@ -1150,6 +1149,8 @@ def _fetch_standalone_alert_analysis(
     *, alert_id: str, bk_biz_id: int, components: list[str], username: str = ""
 ) -> dict:
     """Query BkFara's standalone get_alert_analysis_result API via api.bk_incident."""
+    from opentelemetry import trace
+
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
     params: dict[str, Any] = {"bk_biz_id": bk_biz_id, "alert_id": alert_id}
     if username:
@@ -1215,6 +1216,8 @@ def load_and_project_alert_diagnosis(
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
 
     try:
+        from opentelemetry import trace
+
         from bkmonitor.documents import AlertDocument
     except Exception as error:
         logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
