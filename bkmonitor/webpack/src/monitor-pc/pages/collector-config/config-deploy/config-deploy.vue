@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-v-html -->
 <!--
 * Tencent is pleased to support the open source community by making
 * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -290,7 +289,7 @@
             </span>
           </div>
           <bk-button
-            v-if="isRunning && item.table.some((row) => row.status === 'FAILED')"
+            v-if="isRunning && item.table.some(row => row.status === 'FAILED')"
             text
             class="row-retry-btn"
             theme="primary"
@@ -312,11 +311,7 @@
         v-bkloading="{ isLoading: side.loading }"
         class="side-detail"
       >
-        <!-- eslint-disable-next-line vue/no-v-html -->
-        <pre
-          class="side-detail-code"
-          v-html="transformJobUrl(side.detail)"
-        />
+        <pre class="side-detail-code"><safe-log :text="side.detail" /></pre>
       </div>
     </bk-sideslider>
   </div>
@@ -333,12 +328,13 @@ import {
 import { copyText } from 'monitor-common/utils/utils.js';
 
 import RightPanel from '../../../components/ip-select/right-panel';
-import { transformJobUrl } from '../../../utils/index';
+import SafeLog from '../../../components/safe-log/safe-log';
 
 export default {
   name: 'ConfigDeploy',
   components: {
     RightPanel,
+    SafeLog,
   },
   props: {
     allData: {
@@ -352,7 +348,6 @@ export default {
   },
   data() {
     return {
-      transformJobUrl,
       disBatch: false,
       header: {
         status: 'ALL',
@@ -701,7 +696,6 @@ export default {
 };
 </script>
 <style lang="scss" scoped>
-
 /* stylelint-disable-next-line scss/at-mixin-pattern */
 @mixin pointStatus() {
   .point {
@@ -871,7 +865,7 @@ export default {
 
     :deep(.title-desc) {
       flex: 1;
-    } 
+    }
 
     .row-retry-btn {
       margin: 0 24px 0 auto;

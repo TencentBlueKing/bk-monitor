@@ -741,7 +741,7 @@ export default {
     /** 校验请求数据格式 */
     validateRequestContent(requestContent, hasReturn = false) {
       let isFailed = false;
-      if (!!requestContent && this.requestFormat === 'hex') {
+      if (requestContent && this.requestFormat === 'hex') {
         isFailed = Boolean(requestContent.length % 2) || !/^[a-fA-F0-9]+$/.test(requestContent.trim());
       } else {
         this.requiredOptions.requestContent = false;
@@ -882,13 +882,10 @@ export default {
       });
     },
     handleErrorMessage(res) {
-      let errorMsg = '';
-      if (res.error_log?.length) {
-        errorMsg = res.error_log.reduce((pre, item) => (pre += `${item}<br/>`), '');
-      } else {
-        errorMsg = res.message || '';
+      if (Array.isArray(res.error_log) && res.error_log.length) {
+        return res.error_log.join('\n');
       }
-      return errorMsg;
+      return res.message || '';
     },
     showErrorPage(msg) {
       this.pollingObj.show = false;
