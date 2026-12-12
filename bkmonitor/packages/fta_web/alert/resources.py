@@ -644,6 +644,33 @@ class AlertDetailResource(Resource):
     class RequestSerializer(serializers.Serializer):
         id = AlertIDField(required=True, label="告警ID")
         bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
+        ownership_only = serializers.BooleanField(label="仅核验告警归属", required=False, default=False)
+
+    @staticmethod
+    def _get_ownership(alert_id: str, bk_biz_id: int) -> dict:
+        """只返回已核实的归属，避免为只读检查组装图表、日志和拓扑。"""
+        if (
+            not bk_biz_id
+            or not alert_id.isascii()
+            or not alert_id.isdigit()
+            or len(alert_id) <= 10
+            or alert_id.startswith("0")
+        ):
+            raise AlertNotFoundError({"alert_id": alert_id})
+        docs = AlertDocument.mget(ids=[alert_id], fields=["id", "bk_tenant_id", "event.bk_biz_id"])
+        if len(docs) != 1:
+            raise AlertNotFoundError({"alert_id": alert_id})
+        alert = docs[0]
+        tenant_id = getattr(alert, "bk_tenant_id", None)
+        actual_biz_id = getattr(getattr(alert, "event", None), "bk_biz_id", None)
+        if (
+            str(alert.id) != alert_id
+            or str(actual_biz_id) != str(bk_biz_id)
+            or (tenant_id and tenant_id != get_request_tenant_id())
+            or (settings.ENABLE_MULTI_TENANT_MODE and not tenant_id)
+        ):
+            raise AlertNotFoundError({"alert_id": alert_id})
+        return {"id": str(alert.id), "bk_biz_id": int(actual_biz_id)}
 
     @classmethod
     def get_relation_info(cls, alert: AlertDocument, length_limit=True):
@@ -654,6 +681,9 @@ class AlertDetailResource(Resource):
 
     def perform_request(self, validated_request_data):
         alert_id = validated_request_data["id"]
+
+        if validated_request_data.get("ownership_only"):
+            return self._get_ownership(alert_id, validated_request_data["bk_biz_id"])
 
         alert = AlertDocument.get(alert_id)
 
