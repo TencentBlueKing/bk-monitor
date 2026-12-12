@@ -55,7 +55,7 @@ def report_suggestions(exchange, last_record):
     elif "alert_dimension" in cards:
         questions.append("异常集中在哪些实例？其他实例同期表现如何？")
     questions.extend(
-        ["这条告警的触发和状态变化时间线是怎样的？", "能查一下告警时段的指标趋势吗？", "如何验证这条告警的原因？"]
+        [f"查看告警 {alert_id} 的指标趋势", "这条告警的触发和状态变化时间线是怎样的？", "如何验证这条告警的原因？"]
     )
     return questions[:3]
 
@@ -110,8 +110,102 @@ def diagnosis_events(tool, arguments, question, span):
         raise RuntimeError("告警分析卡片登记失败")
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     answer = _reply(receipt, arguments["components"][0])
+    yield from _finish(question, answer, span, receipt.get("isError"))
+
+
+def _finish(question, answer, span, failed=False):
     _record_messages(span, question, answer)
     if span is not None:
-        span.set_attribute("bk.turn.outcome", "error" if receipt.get("isError") else "complete")
+        span.set_attribute("bk.turn.outcome", "error" if failed else "complete")
     yield {"event": "text", "content": answer, "cover": False}
     yield {"event": "done", "content": answer, "cover": False}
+
+
+def prepare_trend(alert_id, tools, collector):
+    """用真实详情确定能否还原告警主曲线，复杂告警交回原模型流程。"""
+    from ai_agent.services.alert_metric_query import alert_metric_query
+
+    mounted = {tool.name: tool for tool in tools}
+    execute, publish = mounted.get("execute_tool"), mounted.get("publish_metric_series_card")
+    if not execute or not publish:
+        return None
+    info = execute.handler(tool_name="get_alert_info", tool_args={"id": alert_id})
+    if info.get("isError"):
+        return {"error": info.get("error")}
+    if info.get("status") != "success" or info.get("host_truncation"):
+        return None
+    # 不用可能被模型上下文长度限制截断的表达式。
+    entry = collector.evidence_store.get(info.get("result_ref"))
+    if not entry or entry["tool_name"] != "get_alert_info":
+        return None
+    query = alert_metric_query(entry["data"], alert_id=alert_id, bk_biz_id=collector.bk_biz_id)
+    if not query:
+        return None
+    return {"execute": execute, "publish": publish, "query": query, "store": collector.evidence_store}
+
+
+def trend_events(plan, question, span):
+    from ai_agent.services.alert_diagnosis_cards import summarize_metric_series
+
+    if span is not None:
+        span.set_attribute("bk.turn.route", "direct_alert_trend")
+    if "error" in plan:
+        yield from _finish(question, _reply(plan, "report"), span, True)
+        return
+    query = plan["query"]
+    call = SimpleNamespace(
+        id=uuid4().hex,
+        name="execute_tool",
+        arguments={"tool_name": query["tool_name"], "time_range": query["time_range"]},
+    )
+    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
+    started = time.monotonic()
+    result = plan["execute"].handler(**query)
+    call.elapsed_ms = round((time.monotonic() - started) * 1000)
+    ref = result.get("result_ref")
+    # 工具历史仅保存查询状态，不写入原始点列、表达式和维度值。
+    call.result = {k: result[k] for k in ("status", "result_ref", "error", "isError") if k in result}
+    yield {"event": "think", "tool_call": public_tool_call(call, "end")}
+    if result.get("isError"):
+        answer = {
+            "permission_denied": "当前用户没有查看该指标的权限。",
+            "authorization_unavailable": "暂时无法核实指标查看权限，请稍后重试。",
+        }.get(result.get("error"), "暂时无法查询告警原图，请稍后重试。")
+        yield from _finish(question, answer, span, True)
+        return
+    entry = plan["store"].get(ref)
+    data = entry["data"] if entry and entry["tool_name"] == "execute_range_query" else None
+    if (
+        result.get("status") != "success"
+        or result.get("host_truncation")
+        or not isinstance(data, dict)
+        or data.get("truncated")
+        or data.get("is_partial")
+    ):
+        yield from _finish(question, "未取得完整的指标查询结果，暂时无法确认峰值。", span, True)
+        return
+    series = data.get("series")
+    if not isinstance(series, list) or not series:
+        yield from _finish(question, "告警时段按原图条件未查到曲线，无法确认峰值。", span)
+        return
+    summaries = summarize_metric_series(series)
+    if any(s.get("invalid") for s in summaries) or not any(s.get("valid_count") for s in summaries):
+        yield from _finish(question, "告警时段缺少可用的指标采样点，无法确认峰值。", span)
+        return
+    args = {"result_ref": ref, "title": "告警时段指标趋势"}
+    publish = plan["publish"]
+    call = SimpleNamespace(id=uuid4().hex, name=publish.name, arguments=args)
+    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
+    started = time.monotonic()
+    call.result = async_to_sync(publish.handler)(**args)
+    call.elapsed_ms = round((time.monotonic() - started) * 1000)
+    receipt = json.loads(call.result)
+    yield {"event": "think", "tool_call": public_tool_call(call, "end")}
+    if not receipt.get(GENERATIVE_UI_PUBLICATION_MARKER):
+        yield from _finish(question, "已查到指标，但趋势图保存失败，请稍后重试。", span, True)
+        return
+    answer = "已按告警原图的条件和聚合方式查询，分组曲线见下方。"
+    if len(summaries) == 1:
+        row = summaries[0]
+        answer = f"按告警原图查询，{row['valid_count']} 个有效采样点的峰值为 {row['max'][0]}，最后一个有效值为 {row['last_valid'][0]}。"
+    yield from _finish(question, answer, span)

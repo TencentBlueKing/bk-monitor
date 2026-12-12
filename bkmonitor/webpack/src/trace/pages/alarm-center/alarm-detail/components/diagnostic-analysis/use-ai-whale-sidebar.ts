@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type MaybeRefOrGetter, nextTick, onBeforeUnmount, shallowRef, toValue, watch } from 'vue';
+import { type MaybeRefOrGetter, onBeforeUnmount, shallowRef, toValue, watch } from 'vue';
 
 import { storeToRefs } from 'pinia';
 
@@ -48,7 +48,14 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
   let registration: AiWhaleSidebarHandle | null = null;
   let version = 0;
 
+  let resolveDock: ((ready: boolean) => void) | undefined;
+  const finishDock = (ready: boolean) => {
+    resolveDock?.(ready);
+    resolveDock = undefined;
+  };
+
   const unregister = () => {
+    finishDock(false);
     version += 1;
     registration?.unregister();
     registration = null;
@@ -78,17 +85,23 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
     const current = version;
     const whale = await getAiWhale();
     if (!whale || current !== version || !entryEnabled.value || !toValue(enabled)) return;
+    if (resolveDock) return;
     if (!docked.value && window.matchMedia('(min-width: 1200px)').matches) {
+      // 等实际停靠后再发起诊断，让小鲸记录诊断前的浮窗可见状态。
+      const ready = new Promise<boolean>(resolve => {
+        resolveDock = resolve;
+      });
       docked.value = true;
-      // 先挂载占位区域，避免短暂打开浮窗，也避免关闭详情后恢复原本未打开的浮窗。
-      await nextTick();
-      if (current !== version || !docked.value) return;
+      if (!(await ready) || current !== version || !docked.value) return;
     }
     whale.diagnoseAlert({ alarmId: alarmId.value, bizId: bizId.value });
     if (!registration) register();
   };
 
+  const onDocked = () => finishDock(true);
+
   const closeSidebar = () => {
+    finishDock(false);
     docked.value = false;
   };
 
@@ -98,5 +111,5 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
     unregister();
   });
 
-  return { closeSidebar, diagnose, docked, entryEnabled };
+  return { closeSidebar, diagnose, docked, entryEnabled, onDocked };
 };

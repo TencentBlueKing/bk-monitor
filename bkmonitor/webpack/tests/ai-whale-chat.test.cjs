@@ -532,8 +532,12 @@ test('日志明细首屏只挂载三个样本，展开保留总数、交互、�
     compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: 'create', module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const mod = {};
+  const { createI18n } = require(require.resolve('vue-i18n', { paths: [path.resolve(__dirname, '../src/trace')] }));
+  const enUS = load('../../../monitor-pc/lang/trace', {}).default;
+  const zhCN = Object.fromEntries(Object.keys(enUS).map(key => [key, key]));
+  const i18n = createI18n({ legacy: false, locale: 'zhCN', messages: { zhCN, enUS } });
   new Function('exports', 'require', 'create', output)(mod, id => id === 'vue' ? vue : {
-    useI18n: () => ({ t: key => key }),
+    useI18n: () => i18n.global,
   }, vue.h);
   const preview = mod.createLogPreview({ name: 'LogRecordsCard' });
   const samples = Array.from({ length: 5 }, (_, i) => [{ text: String(i) }]);
@@ -542,6 +546,11 @@ test('日志明细首屏只挂载三个样本，展开保留总数、交互、�
   const render = preview.setup({ element }, { attrs: { disabled: true }, slots: {} });
   const initial = render();
   assert.match(initial.props.class, /no-pattern/);
+  assert.equal(initial.children[0].children, '共匹配到 36 条日志');
+  assert.equal(initial.children[2].children, '展开其余 2 条样本');
+  i18n.global.locale.value = 'enUS';
+  assert.equal(render().children[0].children, 'Matched 36 logs');
+  assert.equal(render().children[2].children, 'Show the remaining 2 samples');
   assert.equal(initial.children[1].props.element.props.data.result.samples.length, 3);
   assert.equal(initial.children[1].props.disabled, true);
   assert.equal(initial.children[1].props.element.props.blockId, 'sample');
@@ -549,6 +558,7 @@ test('日志明细首屏只挂载三个样本，展开保留总数、交互、�
   initial.children[2].props.onClick();
   const expanded = render();
   assert.equal(expanded.children[2].props['aria-expanded'], true);
+  assert.equal(expanded.children[2].children, 'Collapse samples');
   assert.deepEqual(expanded.children[1].props.element.props.data.result, result);
   expanded.children[2].props.onClick();
   result.pattern = { tokens: [{ text: 'timeout' }] };

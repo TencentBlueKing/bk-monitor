@@ -299,11 +299,13 @@ class HermesChatExecutor:
         with self._turn_span() as span:
             yield from self._stream(agent, prompt, history, message, span)
 
-    def _direct_stream(self, tool, arguments):
-        from ai_agent.services.direct_diagnosis import diagnosis_events
+    def _direct_stream(self, tool, arguments, trend=None):
+        from ai_agent.services.direct_diagnosis import diagnosis_events, trend_events
 
         with self._turn_span(direct=True) as span:
-            for event in diagnosis_events(tool, arguments, self.agui_history.user_input, span):
+            question = self.agui_history.user_input
+            events = trend_events(trend, question, span) if trend else diagnosis_events(tool, arguments, question, span)
+            for event in events:
                 yield _sse(**event)
         yield "data: [DONE]\n\n"
 
@@ -425,7 +427,7 @@ def create_chat_completion(
     from ai_agent.services.component_tools import build_component_tools
     from ai_agent.services.generative_ui import TurnEvidenceStore, TurnPublicationCollector, generative_ui_enabled
     from ai_agent.services.metrics_reporter import EnhancedStreamingResponseWrapper, StreamingMetricsTracker
-    from ai_agent.services.observability_tools import capture_user_context
+    from ai_agent.services.observability_tools import build_inline_observability_tools, capture_user_context
     from ai_agent.services.tool_presentation import build_generative_ui_tools, build_runtime_system_prompt
 
     require_runtime()
@@ -445,14 +447,28 @@ def create_chat_completion(
 
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_tool = None
+    arguments = trend = None
+    inline_obs_tools = None
     if collector is not None and not switch_agent_by_scene and not agui_history.followup_context:
-        from ai_agent.services.direct_diagnosis import diagnosis_arguments
+        from ai_agent.services.alert_metric_query import trend_alert_id
+        from ai_agent.services.direct_diagnosis import diagnosis_arguments, prepare_trend
 
         arguments = diagnosis_arguments(agui_history.user_input)
         if arguments:
             direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
 
-    if direct_tool is not None:
+        elif (alert_id := trend_alert_id(agui_history.user_input)) and (
+            user_context
+            and user_context.username == username
+            and collector.bk_biz_id not in (None, 0, -1)
+            and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
+        ):
+            inline_obs_tools = build_inline_observability_tools(
+                bk_biz_id=bk_biz_id, evidence_store=collector.evidence_store
+            )
+            trend = prepare_trend(alert_id, [*inline_obs_tools, *genui_tools], collector)
+
+    if direct_tool is not None or trend:
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)
@@ -473,16 +489,18 @@ def create_chat_completion(
             if collector is not None
             else TurnEvidenceStore(session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         )
-        inline_obs_tools = []
         followup = getattr(agui_history, "followup_context", None)
-        if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
-            from ai_agent.services.observability_tools import build_inline_observability_tools
-
+        if (
+            inline_obs_tools is None
+            and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
+            and bk_biz_id is not None
+        ):
             inline_obs_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
                 evidence_store=evidence_store,
                 followup_context=followup,
             )
+        inline_obs_tools = inline_obs_tools or []
         extra_tools = [*inline_obs_tools, *genui_tools]
         extra_system_prompt = build_runtime_system_prompt(
             bk_biz_id=bk_biz_id,
@@ -523,8 +541,10 @@ def create_chat_completion(
     executor.on_error = tracker.on_streaming_error
     executor.agui_history = agui_history
     try:
-        if direct_tool is not None:
-            stream = iterate_in_context(executor._direct_stream(direct_tool, arguments), contextvars.copy_context())
+        if direct_tool is not None or trend:
+            stream = iterate_in_context(
+                executor._direct_stream(direct_tool, arguments, trend), contextvars.copy_context()
+            )
         else:
             stream = executor.execute_stream()
         if agui_history is not None:

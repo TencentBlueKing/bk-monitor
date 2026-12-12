@@ -194,6 +194,13 @@ def _compact_metric_result(payload, limit):
         while summaries and _compact_json_len(payload) > limit:
             del summaries[len(summaries) // 2 :]
             payload["truncation_hint"] = "曲线摘要超限，不能推断全局峰值。以 series_count 判断是否返回曲线。"
+    elif payload.get("tool_name") == "get_alert_info" and (payload.get("host_evidence") or {}).get(
+        "alert_metric_query"
+    ):
+        # 原图表达式只能整体保留或省略，避免通用字符串截断后发出错误查询。
+        payload["data"] = {k: data[k] for k in ("id", "bk_biz_id", "begin_time", "end_time", "alert_name") if k in data}
+        payload["truncated"] = True
+        payload["truncation_hint"] = "告警详情已折叠，原图查询条件保留完整。"
     elif payload.get("tool_name") == "find_metrics" and data.get("mode") == "diagnostic":
         payload["truncated"] = True
         payload["truncation_hint"] = "候选未实查。保留策略表达式和候选模板，未显示的候选不能视为不存在。"
@@ -225,6 +232,7 @@ def _compact_metric_result(payload, limit):
         "truncated": True,
         "status": payload.get("status"),
         "tool_name": payload["tool_name"],
+        **({"host_truncation": payload["host_truncation"]} if payload.get("host_truncation") else {}),
         **({"result_ref": payload["result_ref"]} if payload.get("result_ref") else {}),
         "truncation_hint": "指标结果超过上限，无法完整展示。请缩小时间或候选范围，不能据此判断无数据。",
     }
@@ -398,7 +406,9 @@ def build_runtime_system_prompt(
             '- 查告警详情且已有明确 ID：`tool_name="get_alert_info"`，`tool_args={"id":"<告警ID>"}`，无需先查列表。\n'
             '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`，'
             "带顶层 `time_range`；只有明确要求趋势或分类统计时才传 `show_aggs:true`。\n"
-            '- 告警指标趋势：先用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
+            "- 告警指标趋势：先用 get_alert_info，优先将 host_evidence.alert_metric_query 原样传给 execute_tool，"
+            "它按告警图的原始聚合与条件生成。监控自定义时序表不能当作 BkBase 表改用 SQL。"
+            '没有原图查询时再用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
             "核对实体绑定、策略条件和时间分段，复用 analysis_window.segments 中的 time_range。"
             "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
             "series_summary 是按曲线统计的摘要，发卡用原 result_ref。空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"

@@ -1101,8 +1101,9 @@ def test_bkbase_result_table_fails_closed_when_metadata_is_unavailable(bkbase_ta
     from requests.exceptions import Timeout
 
     bkbase_table_lookup.get_table.side_effect = Timeout
-    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable"):
+    with pytest.raises(auth.AuthorizationUnavailable, match="metadata is unavailable") as error:
         bkbase_table_lookup.validate(2, "2_synthetic")
+    assert error.value.get_codes() == "bkbase_metadata_unavailable"
 
 
 def test_apm_and_dashboard_resources_are_resolved_inside_the_requested_business(monkeypatch):

@@ -743,3 +743,147 @@ def test_search_logs_reports_only_upstream_filters_and_preserves_page_scope(monk
     result = session.call("execute_tool", args)
     assert result["host_evidence"]["structured_filter_fields"] == ["level"]
     assert dispatch.call_args.args[1]["conditions"] == args["tool_args"]["conditions"]
+
+
+def _trend_alert():
+    config = {
+        "bk_biz_id": 7,
+        "data_source_label": "custom",
+        "data_type_label": "time_series",
+        "table": "units.__default__",
+        "metrics": [{"alias": "a", "field": "load", "method": "SUM"}],
+        "group_by": ["node"],
+        "where": [{"key": "node", "method": "eq", "value": ["sample"]}],
+        "interval": 60,
+    }
+    return {
+        "id": "42",
+        "bk_biz_id": 7,
+        "begin_time": 1700000000,
+        "end_time": 1700000120,
+        "graph_panel": {"type": "graph", "targets": [{"data": {"expression": "a", "query_configs": [config]}}]},
+    }
+
+
+def test_trend_requires_exact_intent_and_reproducible_chart():
+    from ai_agent.services.alert_metric_query import alert_metric_query, trend_alert_id
+
+    assert trend_alert_id("查看告警 42 的指标趋势") == "42"
+    assert trend_alert_id("查看告警 42 的指标趋势并对比昨日") is None
+    alert = _trend_alert()
+    assert alert_metric_query(alert, alert_id="43", bk_biz_id=7) is None
+    assert alert_metric_query(alert, alert_id="42", bk_biz_id=8) is None
+    for update in (
+        {"functions": ["rate"]},
+        {"bk_biz_id": 8},
+        {"group_by": ["zone"]},
+        {"interval": 0},
+        {"offset": 60},
+        {"where": [{"key": "node", "method": "eq", "condition": "or", "value": ["a"]}]},
+    ):
+        alert = _trend_alert()
+        alert["graph_panel"]["targets"][0]["data"]["query_configs"][0].update(update)
+        assert alert_metric_query(alert, alert_id="42", bk_biz_id=7) is None
+    alert = _trend_alert()
+    alert["end_time"] += 86400
+    assert alert_metric_query(alert, alert_id="42", bk_biz_id=7) is None
+
+
+@pytest.mark.parametrize(
+    "case", ["success", "empty", "missing", "partial", "truncated", "get_alert_info", "execute_range_query"]
+)
+def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkeypatch, case):
+    from ai_agent.services import agui_api, hermes_executor
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+    from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = obs.capture_user_context(request=_fake_request())
+    monkeypatch.setattr(obs, "capture_user_context", lambda **kwargs: user)
+    registry = _FakeRegistry(
+        [
+            _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}}),
+            _sample_readonly_tool(
+                "execute_range_query",
+                category="metrics",
+                extra_props={"promql": {"type": "string"}, "step": {"type": "string"}},
+            ),
+        ]
+    )
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: registry)
+    monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
+    checks = []
+
+    def permission(tool, request, biz, *args, **kwargs):
+        assert request.user.username == "alice" and biz == 7
+        checks.append(tool.name)
+        return {
+            "state": "missing" if tool.name == case else "granted",
+            "authorization_source": "native",
+            "matched_action_id": "read",
+        }
+
+    monkeypatch.setattr(obs, "session_permission_state", permission)
+    series = [] if case == "empty" else [{"target": "series", "datapoints": [[9, 1700000000], [0, 1700000060]]}]
+    if case == "missing":
+        series[0]["datapoints"] = [[None, 1700000000]]
+    alert = _trend_alert()
+    alert["description"] = "x" * 30000
+    dispatch = Mock(
+        side_effect=[alert, {"series": series, "is_partial": case == "partial", "truncated": case == "truncated"}]
+    )
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    rows = [{"role": "user", "content": "查看告警 42 的指标趋势", "property": {"turn_id": "trend"}}]
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code="session",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    assert checks == (["get_alert_info"] if case == "get_alert_info" else ["get_alert_info", "execute_range_query"])
+    assert [call.args[0] for call in dispatch.call_args_list] == [name for name in checks if name != case]
+    answer = rows[-1]["content"]
+    if case in checks:
+        assert "权限" in answer
+        assert not rows[-1]["property"].get("extra")
+        return
+    args = dispatch.call_args.args[1]
+    assert args["promql"] == 'sum by (node) (custom:units:__default__:load{node="sample"})'
+    assert args["step"] == "60s" and args["start_time"] == 1700000000 and args["end_time"] == 1700000120
+    if case in ("empty", "missing", "partial", "truncated"):
+        assert "无法确认峰值" in answer and not rows[-1]["property"].get("extra")
+        return
+    assert "峰值为 9" in answer and "最后一个有效值为 0" in answer
+    assert len(rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]) == 1
+
+
+def test_metadata_unavailable_stops_sql_and_preserves_reason(monkeypatch):
+    tool = _sample_readonly_tool("execute_sql_query", category="metrics", with_time_range=False)
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    auth_check = Mock(side_effect=obs.AuthorizationUnavailable("private details", code="bkbase_metadata_unavailable"))
+    monkeypatch.setattr(obs, "session_permission_state", auth_check)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    for _ in range(2):
+        with pytest.raises(obs.AuthorizationUnavailable) as error:
+            session.call("execute_tool", {"tool_name": tool.name, "tool_args": {}})
+        result = obs._format_inline_error(error.value, tool.name)
+        assert result["error"] == "bkbase_metadata_unavailable" and "未执行 SQL" in result["message"]
+        assert "private details" not in str(result)
+    assert auth_check.call_count == 1

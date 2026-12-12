@@ -390,7 +390,7 @@ class InlineObservabilitySession:
         self.time_anchor = time_anchor
         self.followup_context = followup_context or {}
         self._lock = threading.RLock()
-        self._unavailable_tools: set[str] = set()
+        self._unavailable_tools: dict[str, str] = {}
 
     def _now(self) -> datetime:
         return self.time_anchor or datetime.now(timezone.utc)
@@ -684,7 +684,7 @@ class InlineObservabilitySession:
         registry = get_tool_registry()
         tool = self._get_readonly_tool(tool_name)
         if tool_name in self._unavailable_tools:
-            raise AuthorizationUnavailable("本轮该工具的权限服务暂不可用")
+            raise AuthorizationUnavailable(code=self._unavailable_tools[tool_name])
         values = deepcopy(raw_tool_args)
 
         if INTERNAL_FIELDS.intersection(values):
@@ -849,6 +849,12 @@ class InlineObservabilitySession:
 
         facts: dict[str, Any] = {}
         final_data = bounded.get("data")
+        if tool_name == "get_alert_info" and bounded["status"] == "success" and not bounded.get("host_truncation"):
+            from ai_agent.services.alert_metric_query import alert_metric_query
+
+            query = alert_metric_query(final_data, alert_id=values.get("id"), bk_biz_id=self.biz_id)
+            if query:
+                facts["alert_metric_query"] = query
         if tool_name == "search_logs" and isinstance(final_data, dict) and isinstance(final_data.get("list"), list):
             rows = final_data["list"]
             conditions = values.get("conditions")
@@ -903,10 +909,10 @@ class InlineObservabilitySession:
         with self._lock:
             try:
                 return getattr(self, name)(params)
-            except AuthorizationUnavailable:
+            except AuthorizationUnavailable as error:
                 # 仅在本轮阻止同一工具重复访问失败的鉴权服务，不跨用户或跨会话缓存。
                 if name == "execute_tool":
-                    self._unavailable_tools.add(params["tool_name"].strip())
+                    self._unavailable_tools[params["tool_name"].strip()] = error.get_codes()
                 raise
 
 
@@ -940,6 +946,13 @@ def _format_inline_error(error: Exception, tool_name: str) -> dict[str, Any]:
             "hint": "当前用户无权访问目标业务或资源。请告知用户并停止读取该对象，不要重试。",
         }
     if isinstance(error, AuthorizationUnavailable):
+        if error.get_codes() == "bkbase_metadata_unavailable":
+            return {
+                "error": "bkbase_metadata_unavailable",
+                "isError": True,
+                "tool_name": tool_name,
+                "message": "无法从 BkBase 核实结果表归属，未执行 SQL。请核对表来源，本轮不要重试 SQL。监控时序请按告警图查询。",
+            }
         return {
             "error": "authorization_unavailable",
             "isError": True,
@@ -1031,7 +1044,8 @@ def build_inline_observability_tools(
                     try:
                         return session.call(name, arguments)
                     except Exception as error:  # pylint: disable=broad-except
-                        return _format_inline_error(error, name)
+                        target = arguments.get("tool_name") if name == "execute_tool" else None
+                        return _format_inline_error(error, target if isinstance(target, str) and target else name)
 
                 tracer = trace.get_tracer("bkmonitor.ai_whale")
                 with tracer.start_as_current_span(
