@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+from contextlib import nullcontext
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
@@ -13,7 +14,7 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import close_old_connections
+from django.db import close_old_connections, router, transaction
 
 try:
     from jsonschema import Draft202012Validator
@@ -919,10 +920,12 @@ class GenerativeUIPublicationStore:
     @classmethod
     def stage(cls, *, spec: dict, **kwargs) -> dict:
         validate_ui_spec(spec)
-        return cls._stage_validated(spec=spec, **kwargs)
+        record = cls._prepare_record(spec=spec, **kwargs)
+        cls._stage_records([record])
+        return cls._ref(record)
 
     @classmethod
-    def _stage_validated(
+    def _prepare_record(
         cls,
         *,
         session_code: str,
@@ -951,7 +954,7 @@ class GenerativeUIPublicationStore:
         default_title = CARD_COMPONENT_MAP.get(canonical, {}).get("title") or component_catalog().get(
             canonical, {}
         ).get("description", "说明")
-        record = {
+        return {
             "publication_id": publication_id,
             "tenant_id": str(tenant_id or ""),
             "session_code": str(session_code),
@@ -973,33 +976,56 @@ class GenerativeUIPublicationStore:
             "spec": spec,
         }
 
+    @staticmethod
+    def _ref(record):
+        return {
+            key: record[key]
+            for key in (
+                "publication_id",
+                "card_type",
+                "component",
+                "title",
+                "block_id",
+                "content_digest",
+                "source_alert_id",
+            )
+        }
+
+    @classmethod
+    def _cache_records(cls, entries):
+        try:
+            if len(entries) == 1:
+                key, value = next(iter(entries.items()))
+                if cache.set(key, value, timeout=cls._ttl()) is False:
+                    raise PublicationStorageError("卡片缓存写入失败")
+            elif cache.set_many(entries, timeout=cls._ttl()):
+                raise PublicationStorageError("部分卡片缓存写入失败")
+        except Exception as error:
+            logger.warning("GenerativeUIPublication cache write failed, error_type=%s", type(error).__name__)
+            return False
+        return True
+
+    @classmethod
+    def _stage_records(cls, records):
+        if not records:
+            return
         model = _get_publication_model()
+        saved = False
         if model is not None:
             try:
                 _safe_close_old_connections()
-                model.objects.create(**record)
+                if len(records) == 1:
+                    model.objects.create(**records[0])
+                else:
+                    model.objects.bulk_create([model(**row) for row in records])
+                saved = True
             except Exception as error:
-                if _require_db_storage():
-                    raise PublicationStorageError("卡片持久化存储不可用，请稍后重试") from error
-                logger.warning(
-                    "GenerativeUIPublication DB write skipped (falling back to cache), error_type=%s",
-                    type(error).__name__,
-                )
-
-        try:
-            cache.set(cls._cache_key(publication_id), record, timeout=cls._ttl())
-        except Exception as error:
-            logger.warning("GenerativeUIPublication cache write failed, error_type=%s", type(error).__name__)
-
-        return {
-            "publication_id": publication_id,
-            "card_type": canonical,
-            "component": component,
-            "title": record["title"],
-            "block_id": record["block_id"],
-            "content_digest": digest,
-            "source_alert_id": record["source_alert_id"],
-        }
+                logger.warning("GenerativeUIPublication DB write failed, error_type=%s", type(error).__name__)
+        if not saved and _require_db_storage():
+            raise PublicationStorageError("卡片持久化存储不可用，请稍后重试")
+        cached = cls._cache_records({cls._cache_key(row["publication_id"]): row for row in records})
+        if not cached and not saved:
+            raise PublicationStorageError("卡片存储不可用，请稍后重试")
 
     @classmethod
     def save(cls, **kwargs) -> dict:
@@ -1031,50 +1057,59 @@ class GenerativeUIPublicationStore:
             return
         biz_id = normalize_bk_biz_id(bk_biz_id)
         model = _get_publication_model()
+        scope = {
+            "session_code": str(session_code),
+            "username": str(username),
+            "bk_biz_id": biz_id,
+            "turn_id": str(turn_id or ""),
+            "status": "staged",
+        }
+        updates = {"status": "bound", "assistant_message_id": str(assistant_message_id or "")}
+        bound = False
         if model is not None:
             try:
                 _safe_close_old_connections()
-                for seq, pub_id in enumerate(publication_ids):
-                    model.objects.filter(
-                        pk=pub_id,
-                        session_code=str(session_code),
-                        username=str(username),
-                    ).update(
-                        status="bound",
-                        turn_id=str(turn_id or ""),
-                        assistant_message_id=str(assistant_message_id or ""),
-                        sequence=seq,
-                    )
+                # 顺序在登记时已经确定。同一轮的卡片要么一起绑定，要么保留待绑定状态。
+                db = router.db_for_write(model)
+                pending = model.objects.using(db).filter(pk__in=publication_ids, **scope)
+                with transaction.atomic(using=db) if len(publication_ids) > 1 else nullcontext():
+                    count = pending.update(**updates)
+                    if count and count != len(publication_ids):
+                        raise PublicationStorageError("卡片绑定数量不一致")
+                bound = bool(count)
+            except PublicationStorageError:
+                raise
             except Exception as error:
                 logger.warning("GenerativeUIPublication DB bind failed, error_type=%s", type(error).__name__)
+        if not bound and _require_db_storage():
+            raise PublicationStorageError("卡片持久化绑定失败，请稍后重试")
 
-        bound_alert_ids: list[str] = []
-        for seq, pub_id in enumerate(publication_ids):
-            try:
-                cached = cache.get(cls._cache_key(str(pub_id)))
-                if isinstance(cached, dict):
-                    cached = {
-                        **cached,
-                        "status": "bound",
-                        "turn_id": str(turn_id or cached.get("turn_id") or ""),
-                        "assistant_message_id": str(assistant_message_id or ""),
-                        "sequence": seq,
-                    }
-                    cache.set(cls._cache_key(str(pub_id)), cached, timeout=cls._ttl())
-                    if cached.get("source_alert_id"):
-                        bound_alert_ids.append(str(cached["source_alert_id"]))
-            except Exception as error:
-                logger.warning("GenerativeUIPublication cache bind failed, error_type=%s", type(error).__name__)
-
-        if biz_id is not None and bound_alert_ids:
-            try:
-                cache.set(
-                    cls._latest_turn_key(str(username), str(session_code), biz_id),
-                    {"turn_id": str(turn_id or ""), "alert_ids": list(dict.fromkeys(bound_alert_ids))},
-                    timeout=cls._ttl(),
-                )
-            except Exception:
-                pass
+        keys = [cls._cache_key(str(pub_id)) for pub_id in publication_ids]
+        try:
+            staged = cache.get_many(keys)
+        except Exception as error:
+            logger.warning("GenerativeUIPublication cache read failed, error_type=%s", type(error).__name__)
+            staged = {}
+        entries = {}
+        alert_ids = []
+        for key, pub_id in zip(keys, publication_ids, strict=True):
+            row = staged.get(key)
+            if not isinstance(row, dict) or row.get("publication_id") != pub_id:
+                continue
+            if any(row.get(field) != value for field, value in scope.items()):
+                continue
+            entries[key] = {**row, **updates}
+            if row.get("source_alert_id"):
+                alert_ids.append(row["source_alert_id"])
+        if len(entries) != len(keys) and not bound:
+            raise PublicationStorageError("未取得本轮完整的待绑定卡片")
+        if biz_id is not None and alert_ids and len(entries) == len(keys):
+            entries[cls._latest_turn_key(str(username), str(session_code), biz_id)] = {
+                "turn_id": str(turn_id or ""),
+                "alert_ids": list(dict.fromkeys(alert_ids)),
+            }
+        if entries and not cls._cache_records(entries) and not bound:
+            raise PublicationStorageError("卡片缓存绑定失败")
 
     @classmethod
     def _load_record(cls, publication_id: str) -> dict | None:
@@ -1082,10 +1117,11 @@ class GenerativeUIPublicationStore:
             return None
         try:
             record = cache.get(cls._cache_key(str(publication_id)))
-            if isinstance(record, dict):
+            # 绑定已落库但刷新缓存失败时，不能用过期的待绑定状态遮住完整历史。
+            if isinstance(record, dict) and record.get("status") == "bound":
                 return record
         except Exception:
-            record = None
+            pass
 
         model = _get_publication_model()
         if model is None:
@@ -1302,40 +1338,66 @@ class TurnPublicationCollector:
         require_biz_id: bool = True,
         query_context: dict | None = None,
     ) -> dict:
+        return self.publish_many(
+            [
+                {
+                    "card_type": card_type,
+                    "data": data,
+                    "props": props,
+                    "block_id": block_id,
+                    "title": title,
+                    "fallback_text": fallback_text,
+                }
+            ],
+            source_alert_id=source_alert_id,
+            query_context=query_context,
+            require_biz_id=require_biz_id,
+        )[0]
+
+    def publish_many(self, cards, *, source_alert_id="", query_context=None, require_biz_id=True):
+        """先校验整组卡片，再一起登记。不让无效的后续卡片留下半份报告。"""
         if require_biz_id and self.bk_biz_id is None:
             raise ValueError("当前会话缺少有效的业务空间标识 (bk_biz_id)，无法发布业务卡片")
-        effective_block_id = block_id or f"{card_type}-{uuid4().hex[:8]}"
-        spec = build_card_spec(card_type, data, props=props, block_id=effective_block_id, prefix=self.prefix)
-        canonical = resolve_canonical_card_type(card_type) if card_type != "common.text" else "common.text"
-        digest = compute_spec_digest(canonical, spec, source_alert_id=source_alert_id, query_context=query_context)
-
         with self._lock:
-            existing = self._by_digest.get(digest)
-            if existing is not None:
-                return dict(existing)
-            if len(self._items) >= self.max_cards:
-                raise ValueError(f"本轮最多发布 {self.max_cards} 张卡片，请合并展示或在下一轮继续")
-            # build_card_spec 已校验这份独立副本。编码与存储之间不再重复做整张卡的协议校验。
-            fence = _encode_validated_fence(spec)
-            ref = GenerativeUIPublicationStore._stage_validated(
-                session_code=self.session_code,
-                username=self.username,
-                spec=spec,
-                card_type=canonical,
-                bk_biz_id=self.bk_biz_id,
-                title=title,
-                turn_id=self.turn_id,
-                source_alert_id=source_alert_id,
-                block_id=effective_block_id,
-                sequence=len(self._items),
-                fallback_text=fallback_text,
-                tenant_id=self.tenant_id,
-                require_biz_id=require_biz_id,
-                query_context=query_context,
-            )
-            self._items.append((ref, fence))
-            self._by_digest[digest] = ref
-            return dict(ref)
+            if self._bound:
+                raise PublicationStorageError("本轮卡片已绑定")
+            refs, records, items = [], [], []
+            by_digest = self._by_digest.copy()
+            for card in cards:
+                card_type = card["card_type"]
+                block_id = card.get("block_id") or f"{card_type}-{uuid4().hex[:8]}"
+                spec = build_card_spec(
+                    card_type, card.get("data"), props=card.get("props"), block_id=block_id, prefix=self.prefix
+                )
+                record = GenerativeUIPublicationStore._prepare_record(
+                    session_code=self.session_code,
+                    username=self.username,
+                    spec=spec,
+                    card_type=card_type,
+                    bk_biz_id=self.bk_biz_id,
+                    title=card.get("title") or "",
+                    turn_id=self.turn_id,
+                    source_alert_id=source_alert_id,
+                    block_id=block_id,
+                    sequence=len(self._items) + len(items),
+                    fallback_text=card.get("fallback_text") or "",
+                    tenant_id=self.tenant_id,
+                    require_biz_id=require_biz_id,
+                    query_context=query_context,
+                )
+                digest = record["content_digest"]
+                if digest not in by_digest:
+                    if record["sequence"] >= self.max_cards:
+                        raise ValueError(f"本轮最多发布 {self.max_cards} 张卡片，请合并展示或在下一轮继续")
+                    ref = GenerativeUIPublicationStore._ref(record)
+                    by_digest[digest] = ref
+                    records.append(record)
+                    items.append((ref, _encode_validated_fence(spec)))
+                refs.append(dict(by_digest[digest]))
+            GenerativeUIPublicationStore._stage_records(records)
+            self._items.extend(items)
+            self._by_digest = by_digest
+            return refs
 
     def bind(self, *, assistant_message_id: str) -> None:
         with self._lock:

@@ -914,3 +914,62 @@ def test_alert_series_keeps_equal_timestamps_across_groups_and_rejects_ambiguous
     assert first["missing_count"] == 1 and second["max"] == [0, start * 1000]
     with pytest.raises(CardNormalizationError):
         alert_window_series([{"datapoints": [[0, start], [None, start * 1000]]}], start, start + 180)
+
+
+def test_batch_publication_validates_every_card_before_writing(monkeypatch):
+    from unittest.mock import Mock
+
+    write = Mock()
+    monkeypatch.setattr(GenerativeUIPublicationStore, "_stage_records", write)
+    collector = TurnPublicationCollector(session_code="s", username="alice", bk_biz_id=7, max_cards=2)
+    cards = [{"card_type": "common.text", "data": {"content": str(n)}} for n in range(3)]
+    with pytest.raises(ValueError):
+        collector.publish_many([cards[0], {"card_type": "metric_series", "data": {}}])
+    with pytest.raises(ValueError):
+        collector.publish_many(cards)
+    write.assert_not_called()
+    assert not collector.refs and not collector.fences
+
+
+def test_batch_publication_deduplicates_and_binds_only_matching_turn(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: None)
+    scope = {"session_code": "batch", "username": "alice", "bk_biz_id": -7}
+    collector = TurnPublicationCollector(**scope, turn_id="turn")
+    cards = [{"card_type": "common.text", "data": {"content": str(n)}} for n in range(2)]
+    store = GenerativeUIPublicationStore
+    batch = Mock(wraps=cache.set_many)
+    monkeypatch.setattr(cache, "set_many", batch)
+    refs = collector.publish_many([*cards, cards[0]], source_alert_id="42")
+    assert refs[0] == refs[2] and len(collector.refs) == len(collector.fences) == 2
+    assert batch.call_count == 1
+    ids = [ref["publication_id"] for ref in collector.refs]
+    for wrong in ({"turn_id": "other"}, {"username": "bob"}, {"bk_biz_id": 7}, {"session_code": "other"}):
+        with pytest.raises(generative_ui.PublicationStorageError):
+            store.bind_publications(ids, **{**scope, "turn_id": "turn", **wrong}, assistant_message_id="wrong")
+    assert all(store.get_authorized(key, **scope) is None for key in ids)
+    collector.bind(assistant_message_id="answer")
+    collector.bind(assistant_message_id="second")
+    assert batch.call_count == 2
+    for index, key in enumerate(ids):
+        row = store.get_authorized(key, **scope)
+        assert row["sequence"] == index and row["assistant_message_id"] == "answer"
+    assert store.latest_bound_alert_ids(**scope) == {"42"}
+
+
+def test_batch_publication_database_required_before_cache(monkeypatch, settings):
+    from unittest.mock import Mock
+
+    settings.AI_WHALE_GENERATIVE_UI_REQUIRE_DB = True
+    model = Mock()
+    model.objects.bulk_create.side_effect = RuntimeError("unavailable")
+    monkeypatch.setattr(generative_ui, "_get_publication_model", lambda: model)
+    batch = Mock()
+    monkeypatch.setattr(cache, "set_many", batch)
+    collector = TurnPublicationCollector(session_code="s", username="alice", bk_biz_id=7)
+    with pytest.raises(generative_ui.PublicationStorageError):
+        collector.publish_many([{"card_type": "common.text", "data": {"content": str(n)}} for n in range(2)])
+    model.objects.bulk_create.assert_called_once()
+    batch.assert_not_called()
+    assert not collector.refs

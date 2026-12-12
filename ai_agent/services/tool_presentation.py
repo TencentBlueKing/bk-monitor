@@ -644,23 +644,25 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 str(status or "no_precomputed_analysis"), str(result.get("hint") or "暂无可展示的告警诊断"), extra=extra
             )
 
-        staged_refs = []
         alert_summary = result.get("alert_summary") or {}
         window = {
             key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
         }
         followup_context = {"alert_window": window} if window else {}
         try:
-            for card in result["cards"]:
-                ref = collector.publish(
-                    card["card_type"],
-                    card["data"],
-                    block_id=f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
-                    title=card.get("title") or "",
-                    source_alert_id=resolved_alert_id,
-                    query_context=followup_context,
-                )
-                staged_refs.append(ref)
+            staged_refs = collector.publish_many(
+                [
+                    {
+                        "card_type": card["card_type"],
+                        "data": card["data"],
+                        "title": card.get("title") or "",
+                        "block_id": f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
+                    }
+                    for card in result["cards"]
+                ],
+                source_alert_id=resolved_alert_id,
+                query_context=followup_context,
+            )
         except PublicationStorageError as error:
             return _err("storage_error", str(error))
         except ValueError as error:
