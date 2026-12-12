@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from bkapi_client_core.exceptions import HTTPResponseError, JSONResponseError, ReadTimeout
 from django.conf import settings
 from rest_framework.exceptions import NotFound
 
@@ -99,6 +100,50 @@ def test_recent_session_access_reads_current_owner_once_per_request():
     assert interface.retrieve_owned_chat_session(code, username="alice")["data"]["tools"] == []
 
 
+@pytest.mark.parametrize("error", [ReadTimeout, HTTPResponseError, JSONResponseError])
+def test_optional_list_failure_uses_explicit_detail_owner(error):
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    code = "monitor-7-" + "d" * 32
+    api.list_chat_session.side_effect = error()
+    detail = {"result": True, "data": {"bk_username": "alice"}}
+    api.retrieve_chat_session.return_value = detail
+
+    assert interface.retrieve_owned_chat_session(code, username="alice", access_only=True) == detail
+    api.list_chat_session.assert_called_once()
+    api.retrieve_chat_session.assert_called_once_with(
+        path_params={"session_code": code}, headers={"X-BKAIDEV-USER": "alice"}
+    )
+
+
+@pytest.mark.parametrize(
+    "session", [{}, {"created_by": "alice"}, {"username": "bob"}, {"username": "alice", "created_by": "bob"}]
+)
+def test_optional_list_timeout_rejects_unverified_detail_without_retry(session):
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.list_chat_session.side_effect = ReadTimeout()
+    api.retrieve_chat_session.return_value = {"result": True, "data": session}
+
+    with pytest.raises(NotFound):
+        interface.retrieve_owned_chat_session("monitor-7-" + "e" * 32, username="alice", access_only=True)
+    api.list_chat_session.assert_called_once()
+    api.retrieve_chat_session.assert_called_once()
+
+
+def test_list_probe_does_not_hide_unexpected_errors():
+    interface = AIDevInterface.__new__(AIDevInterface)
+    interface.api_client = Mock()
+    api = interface.api_client.api
+    api.list_chat_session.side_effect = RuntimeError()
+
+    with pytest.raises(RuntimeError):
+        interface.retrieve_owned_chat_session("monitor-7-" + "f" * 32, username="alice", access_only=True)
+    api.retrieve_chat_session.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "case", ["missing", "failed", "other_user", "conflict", "duplicate", "invalid", "stale", "malformed"]
 )
@@ -124,6 +169,8 @@ def test_unconfirmed_access_cannot_read_messages(case):
     api.retrieve_chat_session.return_value = {"data": {"created_by": "bob" if case == "stale" else "alice"}}
     with pytest.raises(ValueError, match="会话不可用"):
         prepare_history(interface, code, "alice")
+    if case in {"other_user", "conflict", "duplicate"}:
+        api.retrieve_chat_session.assert_not_called()
     api.get_chat_session_contents.assert_not_called()
 
 

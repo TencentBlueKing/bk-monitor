@@ -12,6 +12,7 @@ import logging
 import re
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from requests.exceptions import RequestException
 from rest_framework.exceptions import NotFound
 from aidev_agent.services.chat import ExecuteKwargs
 from aidev_agent.api.bk_aidev import BKAidevApi
@@ -153,7 +154,11 @@ class AIDevInterface:
             # 平台按应用、租户、空间和当前用户过滤，列表只包含非临时会话。
             # 每次重新查，不能只凭会话编号或上次请求的鉴权结果放行。
             page = 1
-            match, more = self._find_session_on_page(session_code, username, page)
+            try:
+                match, more = self._find_session_on_page(session_code, username, page)
+            except RequestException:
+                # 列表探测失败时不重试，只接受详情中明确匹配的归属。
+                match, more = None, False
             if (
                 match
                 and match.get("protocol_version") == "v2"
