@@ -1,4 +1,3 @@
-<!-- eslint-disable vue/no-v-html -->
 <!--
 * Tencent is pleased to support the open source community by making
 * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -39,7 +38,6 @@
       class="code-span"
       :style="{ animationDelay: `${getDelayTime(index,key)}s` }"
     >{{code}}</span></div></code></pre>
-    <!-- eslint-disable-next-line vue/no-v-html -->
     <pre
       v-else
       ref="instancePre"
@@ -49,8 +47,7 @@
       ref="consoleCode"
       :key="index"
       :class="'status-' + item.status"
-      v-html="item.text"
-    /></code></pre>
+    ><safe-log :text="item.text" /></div></code></pre>
     <div
       :class="['bk-icon full-screen-icon', isFull ? 'icon-un-full-screen' : 'icon-full-screen']"
       @click="toggleFullSreen"
@@ -58,8 +55,11 @@
   </div>
 </template>
 <script>
+import SafeLog from '@/components/safe-log/safe-log';
+
 export default {
   name: 'TerminalInstance',
+  components: { SafeLog },
   props: {
     animation: {
       type: Boolean,
@@ -177,25 +177,25 @@ $statusColors: #c4c4c4 #b5bd68 #cd0000;
 .terminal-instance {
   display: flex;
   flex: 1;
+  max-width: calc(100vw - 477px);
   height: 100%;
   max-height: 100%;
-  max-width: calc(100vw - 477px);
   font-size: 12px;
 
   &-pre {
-    flex: 1;
-    background: #313238;
-    color: #dcdee5;
-    white-space: pre;
-    overflow-x: auto;
-    border-radius: 0;
-    border: 0;
     display: block;
+    flex: 1;
     padding: 9.5px;
     margin: 0;
+    overflow-x: auto;
     line-height: 1.42857143;
+    color: #dcdee5;
     word-break: break-all;
-    word-wrap: break-word;
+    overflow-wrap: break-word;
+    white-space: pre;
+    background: #313238;
+    border: 0;
+    border-radius: 0;
 
     @for $i from 1 through length($statusColors) {
       .status-#{$i} {
@@ -240,9 +240,9 @@ $statusColors: #c4c4c4 #b5bd68 #cd0000;
     }
 
     &::-webkit-scrollbar-thumb {
-      border-radius: 20px;
       background: #aeaeae;
-      box-shadow: inset 0 0 6px rgba(204, 204, 204, 0.3);
+      border-radius: 20px;
+      box-shadow: inset 0 0 6px rgb(204 204 204 / 30%);
     }
   }
 
