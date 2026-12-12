@@ -14,7 +14,7 @@ from ai_agent.services.agui import public_tool_call
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
-from ai_agent.services.alert_questions import alert_question_key
+from ai_agent.services.alert_questions import alert_question_key, suggestion_question
 from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
@@ -51,6 +51,7 @@ def report_suggestions(exchange, last_record, recent_questions=()):
 def direct_questions(question, answer, refs, recent_questions=()):
     """实时与历史回复使用相同的告警 ID。不要向用户重复推荐刚看的内容。"""
     cards = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
+    question = suggestion_question(question, answer)
     if args := diagnosis_arguments(question):
         view = args["components"][0]
         expected = REPORT_REPLY if view == "report" else PANEL_REPLY
@@ -342,8 +343,7 @@ def _log_read(plan, query):
     return entry
 
 
-def log_events(plan, question, span):
-    match_traces = trace_log_alert_id(question) is not None
+def log_events(plan, question, span, *, match_traces):
     if span is not None:
         span.set_attribute("bk.turn.route", "direct_alert_log_traces" if match_traces else "direct_alert_logs")
     if "error" in plan:
@@ -406,10 +406,9 @@ def prepare_trend(alert_id, tools, collector):
     }
 
 
-def trend_events(plan, question, span):
+def trend_events(plan, question, span, *, comparison_id):
     from ai_agent.services.alert_diagnosis_cards import alert_window_series, summarize_metric_series
 
-    comparison_id = threshold_alert_id(question)
     if span is not None:
         span.set_attribute("bk.turn.route", "direct_alert_threshold" if comparison_id else "direct_alert_trend")
     if "error" in plan:
@@ -504,7 +503,8 @@ def trend_events(plan, question, span):
             answer += f"最近一次告警事件（{_sample_time(event_point)}）对应的采样值为 {event_point[0]}。"
         if comparison:
             answer += "\n\n" + comparison
-    yield from _finish(question, answer + notes, span)
+    alert_id = query["tool_args"]["id"]
+    yield from _finish(question, f"告警 {alert_id} · {answer}{notes}", span)
 
 
 def _sample_time(point):

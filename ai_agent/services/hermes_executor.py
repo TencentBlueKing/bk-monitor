@@ -456,6 +456,7 @@ def create_chat_completion(
         and not agui_history.followup_context
         and not agui_history.has_input_context
     ):
+        from ai_agent.services.alert_followup import resolve_short_question
         from ai_agent.services.alert_instances import instance_alert_id
         from ai_agent.services.alert_log_query import log_alert_id, trace_log_alert_id
         from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
@@ -472,11 +473,13 @@ def create_chat_completion(
             trend_events,
         )
 
-        question = agui_history.user_input
+        question = resolve_short_question(agui_history, collector) or agui_history.user_input
         arguments = diagnosis_arguments(question)
         timeline_id = timeline_alert_id(question)
-        log_id = log_alert_id(question) or trace_log_alert_id(question)
-        trend_id = trend_alert_id(question) or threshold_alert_id(question)
+        trace_match_id = trace_log_alert_id(question)
+        comparison_id = threshold_alert_id(question)
+        log_id = log_alert_id(question) or trace_match_id
+        trend_id = trend_alert_id(question) or comparison_id
         instance_query_id = instance_alert_id(question)
         direct_id = timeline_id or trend_id or log_id or instance_query_id
         if arguments:
@@ -503,11 +506,12 @@ def create_chat_completion(
                     direct_events = partial(instance_events, instances)
             elif log_id:
                 if logs := prepare_logs(log_id, [*direct_tools, *genui_tools], collector):
-                    direct_events = partial(log_events, logs)
+                    direct_events = partial(log_events, logs, match_traces=bool(trace_match_id))
             elif trend := prepare_trend(trend_id, [*direct_tools, *genui_tools], collector):
-                direct_events = partial(trend_events, trend)
+                direct_events = partial(trend_events, trend, comparison_id=comparison_id)
 
     if direct_events:
+        agui_history.direct_alert_id = arguments["alert_id"] if arguments else direct_id
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)

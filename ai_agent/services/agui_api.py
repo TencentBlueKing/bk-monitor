@@ -8,6 +8,7 @@ from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import ChatRun
 from ai_agent.services.agui_history import AguiSessionHistory
+from ai_agent.services.alert_questions import record_recent_question, short_question_template
 from ai_agent.services.card_followup import resolve_followup, split_followup_input
 from ai_agent.services.generative_ui import hydrate_history_records
 
@@ -83,15 +84,22 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         session = interface.retrieve_owned_chat_session(session_code, username=username)
     except NotFound as error:
         raise ValueError("会话不可用") from error
-    # 遍历到最后一页确认当前轮次。只保留最新用户消息和近期短问题，避免长期会话累积大段工具结果。
-    user = None
+    # 遍历到最后一页确认当前轮次。只为短问保留相邻问答，另记近期短问题，避免长期会话累积大段工具结果。
+    user = last = previous = None
     recent_questions = deque(maxlen=32)
     for record in interface.iter_chat_session_contents(session_code, username=username):
-        if record.get("role") != "user":
-            continue
-        user = record
-        content = record.get("content")
-        recent_questions.append(content.strip() if isinstance(content, str) and len(content) <= 60 else "")
+        record_recent_question(recent_questions, record)
+        if record.get("role") == "user":
+            previous = None
+            if (
+                user
+                and last
+                and last.get("role") in ("assistant", "ai")
+                and short_question_template(record.get("content"))
+            ):
+                previous = (user, last)
+            user = record
+        last = record
     prop = (user or {}).get("property") or {}
     current_id = (prop.get("builtin_property") or {}).get("message_id") or (user or {}).get("message_id")
     if message_id and str(message_id) not in {str(current_id or ""), str((user or {}).get("id") or "")}:
@@ -110,6 +118,9 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
         or any(extra.get(key) for key in ("cite", "command", "shortcut", "rendered_content", "renderedContent"))
     )
     history.user_input = user.get("content") or ""
+    if last is user and not history.has_input_context:
+        history.previous_exchange = previous
+        history.alert_context = extra.get("context")
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
     if ref:

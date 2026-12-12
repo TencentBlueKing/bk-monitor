@@ -270,12 +270,14 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
     else:
         # 只在文字落库、卡片绑定完成后发送本轮追问。旧版客户端忽略此扩展事件。
         if direct_answer and generative_ui_collector is not None:
+            from ai_agent.services.alert_followup import remember_alert
             from ai_agent.services.direct_diagnosis import direct_questions
 
             questions = direct_questions(
                 history.user_input, direct_answer, generative_ui_collector.refs, history.recent_questions
             )
             if questions is not None:
+                remember_alert(history, generative_ui_collector, direct_answer)
                 yield encode_event(
                     {
                         "type": "CUSTOM",

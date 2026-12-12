@@ -10,6 +10,7 @@ from threading import BoundedSemaphore
 from django.conf import settings
 from django.core.cache import cache
 
+from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import split_followup_input
 from ai_agent.services.hermes_executor import build_model_config, resolve_hermes_provider_name, run_sync_with_timeout
 
@@ -106,8 +107,7 @@ def suggest_for_session(interface, *, session_code, username, agent_code):
         for row in interface.iter_chat_session_contents(session_code, username=username):
             if row.get("role") == "user":
                 records.clear()
-                content = row.get("content")
-                recent_questions.append(content.strip() if isinstance(content, str) and len(content) <= 60 else "")
+            record_recent_question(recent_questions, row)
             if row.get("role") in ("user", "assistant", "ai") and (
                 not row.get("tool_calls") or row.get("status") not in _COMPLETE
             ):

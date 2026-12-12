@@ -53,6 +53,9 @@ class AguiSessionHistory:
         self.has_input_context = False
         self.is_temporary: bool | None = None
         self.user_input = ""
+        self.previous_exchange = None
+        self.alert_context = None
+        self.direct_alert_id = None
         self.recent_questions = frozenset()
         self.agent_trace_id = ""
 
