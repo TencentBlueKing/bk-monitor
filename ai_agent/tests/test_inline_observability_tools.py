@@ -852,6 +852,7 @@ def test_trend_requires_exact_intent_and_reproducible_chart(settings):
         "outside",
         "conflict",
         "gap",
+        "compressed_gap",
         "compare",
         "compare_missing",
         "compare_groups",
@@ -894,7 +895,7 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
         assert request.user.username == "alice" and biz == 7
         if tool.name == "execute_range_query":
             assert args[0]["promql"] == 'sum by (node) (custom:units:__default__:load{node="sample"})'
-            assert args[0]["step"] == "60s"
+            assert args[0]["step"] == ("10s" if case == "compressed_gap" else "60s")
         checks.append(tool.name)
         return {
             "state": "missing" if tool.name == denied else "granted",
@@ -926,6 +927,10 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     if case == "compare_groups":
         series.append({"target": "other", "datapoints": [[12, 1700000040]], "thresholds": [{"yAxis": 5}]})
     alert = _trend_alert()
+    if case == "compressed_gap":
+        alert.update(begin_time=1700000040, end_time=1700000110)
+        alert["graph_panel"]["targets"][0]["data"]["query_configs"][0]["interval"] = 10
+        series[0]["datapoints"].insert(1, [None, 1700000090])
     alert["description"] = "x" * 30000
     alert["latest_time"] = 1700000040
     dispatch = Mock(return_value=alert)
@@ -962,7 +967,8 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
         assert "权限" in answer
         assert not rows[-1]["property"].get("extra")
         return
-    graph.assert_called_once_with(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000160)
+    expected_end = 1700000110 if case == "compressed_gap" else 1700000160
+    graph.assert_called_once_with(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=expected_end)
     if case.startswith("compare"):
         assert "generative_ui" not in answer and not rows[-1]["property"].get("extra")
         if case == "compare_groups":
@@ -985,13 +991,18 @@ def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkey
     assert "2 个有效采样点" in answer
     assert "峰值为 9（2023-11-15 06:14:00）" in answer and "最后一个有效值为 0（2023-11-15 06:15:00）" in answer
     assert "对应的采样值为 9" in answer
-    assert ("曲线有缺测" in answer) == (case == "gap")
-    if case == "aligned":
-        assert "排除" in answer and len(series[0]["datapoints"]) == 5
+    assert ("曲线有缺测" in answer) == (case in ("gap", "compressed_gap"))
+    if case in ("aligned", "compressed_gap"):
         block = next(f["delta"] for f in frames if "```generative_ui" in f.get("delta", ""))
         card = json.loads(block.split("```generative_ui")[1].split("```")[0])["elements"]["card"]
-        assert "单位 ms" in card["props"]["data"]["result"]["title"]
-        assert card["props"]["data"]["result"]["series"][0]["datapoints"] == [[9, 1700000040000], [0, 1700000100000]]
+        result = card["props"]["data"]["result"]
+        if case == "compressed_gap":
+            assert "缺测（5 个点）" in answer and "含 5 个缺测点" in result["title"]
+            assert [row["datapoints"] for row in result["series"]] == [[[9, 1700000040000]], [[0, 1700000100000]]]
+        else:
+            assert "排除" in answer and len(series[0]["datapoints"]) == 5
+            assert "单位 ms" in result["title"]
+            assert result["series"][0]["datapoints"] == [[9, 1700000040000], [0, 1700000100000]]
     assert len(rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]) == 1
 
 

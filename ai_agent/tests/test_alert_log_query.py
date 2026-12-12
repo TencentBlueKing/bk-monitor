@@ -144,6 +144,8 @@ def test_trace_match_counts_ids_separately_from_logs():
     answer = scope.match_traces(logs, data)
     assert "1 个相同" in answer and "对应 2 条" in answer and "1 条缺少" in answer
     assert "抽取了 4 条链路，2 条" in answer and "部分告警时段" not in answer
+    assert "另有 1 个相同的 Trace ID 涉及 1 条日志" in answer and "未计入" in answer
+    assert "上游未确认日志查询完成" in answer
     assert "b" * 32 not in answer and "a" * 32 in answer and "根因" in answer
     data = _traces()
     data["query_config"]["end_time"] -= 20000
@@ -151,6 +153,19 @@ def test_trace_match_counts_ids_separately_from_logs():
     answer = scope.match_traces(logs, data)
     assert "没有找到相同" in answer and "只覆盖部分" in answer and "不能排除" in answer
     assert "没有返回关联" in scope.match_traces(logs, {"list": []})
+
+
+@pytest.mark.parametrize("stamp", [1699999999999999, 1700000060000])
+def test_trace_ids_outside_alert_start_window_are_not_reported_as_absent(stamp):
+    scope = AlertLogScope.from_alert(_alert(), "42", 7)
+    logs = scope.summarize({"list": [_row(), _row()], "total": 2, "done": True}, trace_only=True)
+    data = _traces()
+    data["list"][0]["min_start_time"] = stamp
+    data["list"].append(dict(data["list"][0]))
+    answer = scope.match_traces(logs, data)
+    assert "1 个相同的 Trace ID 涉及 2 条日志" in answer and "未计入时段内匹配" in answer
+    assert "没有找到相同" not in answer and "a" * 32 not in answer
+    assert "匹配示例" not in answer and "未确认日志查询完成" not in answer
 
 
 def test_trace_match_rejects_ambiguous_scope():

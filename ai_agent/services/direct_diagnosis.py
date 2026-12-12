@@ -368,6 +368,8 @@ def log_events(plan, question, span, *, match_traces):
                 answer = scope.match_traces(summary, traces["data"])
             else:
                 answer = f"告警 {scope.alert_id} 的日志与 Trace 暂时无法核对，本次没有带有效 Trace ID 的错误日志样本。"
+                if not summary.query_complete:
+                    answer += "上游未确认日志查询完成。"
             yield from _finish(question, answer, span)
             return
     except LogScopeError as error:
@@ -444,7 +446,7 @@ def trend_events(plan, question, span, *, comparison_id):
     except (ValueError, OverflowError, OSError):
         yield from _finish(question, "指标采样时间或数据有冲突，无法确认峰值。请核对原图。", span, True)
         return
-    summaries = summarize_metric_series(projected)
+    summaries = summarize_metric_series(projected, interval=plan["interval"])
     if any(s.get("invalid") for s in summaries) or not any(s.get("valid_count") for s in summaries):
         yield from _finish(question, "告警时段缺少可用的指标采样点，无法确认峰值。", span)
         return
@@ -456,8 +458,9 @@ def trend_events(plan, question, span, *, comparison_id):
         comparison = threshold_comparison(projected[0], peak[0], plan["interval"])
     unit_label = f"（单位 {unit}）" if unit else ""
     notes = ""
-    if any(row["missing_count"] for row in summaries):
-        notes += "曲线有缺测，未按零补齐。"
+    missing = sum(row["missing_count"] for row in summaries)
+    if missing:
+        notes += f"曲线有缺测（{missing} 个点），未按零补齐。"
     if excluded:
         notes += "已排除告警时段外的采样点。"
     # 兼容历史会话中的阈值追问。重新查证，但不再发布相同的图。
@@ -471,11 +474,16 @@ def trend_events(plan, question, span, *, comparison_id):
         answer += comparison or "原图没有唯一可用的静态阈值，无法计算差值。请核对告警策略。"
         yield from _finish(question, answer + notes, span)
         return
-    if projected != series:
-        # 保留原始证据。另存经时间过滤和去重的同源曲线，禁止图表再读未筛选的点。
+    if projected != series or missing:
+        # 保留原始证据。图表与回答共用过滤后的采样和原图周期。
         ref = plan["store"].record(
             entry["tool_name"],
-            {"series": projected, "unit": data.get("unit", ""), "dimensions": data.get("dimensions")},
+            {
+                "series": projected,
+                "unit": data.get("unit", ""),
+                "dimensions": data.get("dimensions"),
+                "interval": plan["interval"],
+            },
             arguments=entry["arguments"],
             time_window=entry["time_window"],
         )

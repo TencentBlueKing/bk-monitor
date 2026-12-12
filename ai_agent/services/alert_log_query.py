@@ -46,6 +46,7 @@ class LogSummary:
     samples: list[str]
     trace_counts: Counter[str]
     size: int
+    query_complete: bool
 
 
 @dataclass(frozen=True)
@@ -164,7 +165,7 @@ class AlertLogScope:
         if not rows:
             if total or data.get("done") is not True:
                 raise LogScopeError("日志查询没有返回可核实的样本，暂时无法确认是否存在异常日志。")
-            return LogSummary(prefix + "本次未命中，不能排除其他级别或来源的异常。", [], Counter(), 0)
+            return LogSummary(prefix + "本次未命中，不能排除其他级别或来源的异常。", [], Counter(), 0, True)
 
         # 独立验证返回的每条记录。字段缺失、越界或条件未生效时，不把宽泛查询的 total 用于发卡。
         traces = Counter()
@@ -205,12 +206,13 @@ class AlertLogScope:
         answer = f"{prefix}\n\n上游报告命中 {total} 条，本次核对 {len(rows)} 条样本，其中 {levels}。"
         if traces:
             answer += f"样本中有 {len(traces)} 个不同的 Trace ID，同一 Trace 只展示一条。"
-        if data.get("done") is not True:
+        query_complete = data.get("done") is True
+        if not query_complete:
             answer += "上游未确认查询完成，仅统计已返回的样本。"
         elif total > len(rows):
             answer += "仅统计已返回的样本。"
         answer += "日志命中数不等于独立故障数，时间重合也不能证明因果关系。"
-        return LogSummary(answer, samples, traces, len(rows))
+        return LogSummary(answer, samples, traces, len(rows), query_complete)
 
     def match_traces(self, logs: LogSummary, data: dict) -> str:
         """只对照告警详情页的 Trace 抽样，不从日志正文猜测 ID。"""
@@ -256,18 +258,31 @@ class AlertLogScope:
         matched = [key for key, _ in logs.trace_counts.most_common() if key in eligible]
         hits = sum(logs.trace_counts[key] for key in matched)
         errors = sum(eligible[key] for key in matched)
-        answer = (
-            f"{prefix} 样本有 {len(matched)} 个相同的 Trace ID，对应 {hits} 条错误日志，"
-            f"其中 {errors} 条链路标记为错误。"
-            if matched
-            else f"{prefix} 样本中没有找到相同的 Trace ID。"
-        )
+        # 关联查询的窗口可能更宽。区分标识确实不同与相同标识因开始时间被排除。
+        outside = (logs.trace_counts.keys() & records.keys()) - eligible.keys()
+        answer = f"{prefix} 样本"
+        if matched:
+            answer += (
+                f"在告警时段内有 {len(matched)} 个相同的 Trace ID，对应 {hits} 条错误日志，"
+                f"其中 {errors} 条链路标记为错误。"
+            )
+        elif not outside:
+            answer += "中没有找到相同的 Trace ID。"
+        if outside:
+            excluded = sum(logs.trace_counts[key] for key in outside)
+            answer += "另有" if matched else "有"
+            answer += (
+                f" {len(outside)} 个相同的 Trace ID 涉及 {excluded} 条日志，"
+                "对应链路在告警时段外开始，未计入时段内匹配。"
+            )
         valid = logs.trace_counts.total()
         answer += (
             f"\n\n按服务 `{self.service}` 核对了 {logs.size} 条 ERROR、FATAL 日志样本，"
             f"{valid} 条带有效 ID（去重后 {len(logs.trace_counts)} 个），{logs.size - valid} 条缺少有效 ID。"
             f"关联接口抽取了 {len(records)} 条链路，{len(eligible)} 条在告警时段内开始。"
         )
+        if not logs.query_complete:
+            answer += "上游未确认日志查询完成。"
         if low > start or high < end:
             answer += "关联查询只覆盖部分告警时段。"
         if matched:

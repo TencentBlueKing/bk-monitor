@@ -149,22 +149,34 @@ def alert_window_series(series, start, end):
     return projected, excluded
 
 
-def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple[list[list[list[float | int]]], int]:
+def _normalize_datapoints_segments(
+    raw_points: Any, *, field_path: str, interval: int | None = None
+) -> tuple[list[list[list[float | int]]], int]:
     """Normalize datapoints into contiguous finite [value, ts_ms] segments without connecting across null gaps."""
     if not isinstance(raw_points, list):
         raise CardNormalizationError(field_path, "datapoints 必须是二维数组 [[数值, 时间戳], ...]")
     segments: list[list[list[float | int]]] = []
     current: list[list[float | int]] = []
     missing_count = 0
-
+    previous = None
+    step_ms = interval * 1000 if type(interval) is int and interval > 0 else None
     for idx, point in enumerate(raw_points):
         val, ts_ms = _metric_point(point, f"{field_path}[{idx}]")
-        if val is None:
-            missing_count += 1
+        # 告警原图会将连续缺测压缩为一个空点。只统计已知周期、相邻时间戳间的完整空档。
+        # 记录上一个时间戳（含空点），避免重复计数，也不在首尾外推。
+        skipped = 0
+        if step_ms and previous is not None and ts_ms - previous > step_ms:
+            periods, remainder = divmod(ts_ms - previous, step_ms)
+            if not remainder:
+                skipped = periods - 1
+        previous = ts_ms
+        if val is None or skipped:
+            missing_count += skipped + int(val is None)
             if current:
                 segments.append(current)
                 current = []
-            continue
+            if val is None:
+                continue
         current.append([float(val) if isinstance(val, float) else int(val), ts_ms])
 
     if current:
@@ -172,7 +184,7 @@ def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple
     return segments, missing_count
 
 
-def summarize_metric_series(series: list) -> list[dict]:
+def summarize_metric_series(series: list, *, interval: int | None = None) -> list[dict]:
     """复用卡片的采样点口径。每条曲线独立统计，保留缺测，避免把末尾空值当成零。"""
     summaries = []
     for index, item in enumerate(series):
@@ -183,7 +195,9 @@ def summarize_metric_series(series: list) -> list[dict]:
         summary["index"] = index
         summaries.append(summary)
         try:
-            segments, missing = _normalize_datapoints_segments(item.get("datapoints"), field_path="datapoints")
+            segments, missing = _normalize_datapoints_segments(
+                item.get("datapoints"), field_path="datapoints", interval=interval
+            )
         except (OverflowError, OSError, ValueError):
             summary["invalid"] = True
             continue
@@ -241,6 +255,7 @@ def normalize_metric_series_data(
     unit: str = "",
     dimensions: Any = None,
     window_label: str = "",
+    interval: int | None = None,
     reference_ids: list[str] | None = None,
 ) -> tuple[dict, dict]:
     """Build 0.1.3-valid alert.metric_series data; preserves null gaps by segmenting instead of faking zeros."""
@@ -293,7 +308,7 @@ def normalize_metric_series_data(
         base_key = str(item.get("key") or item.get("target") or alias or f"series_{idx + 1}").strip()
         base_alias = str(alias or item.get("target") or base_key).strip()
         segments, missing = _normalize_datapoints_segments(
-            item.get("datapoints"), field_path=f"series[{idx}].datapoints"
+            item.get("datapoints"), field_path=f"series[{idx}].datapoints", interval=interval
         )
         total_missing += missing
         if not segments:
@@ -529,6 +544,7 @@ def extract_observability_from_evidence(
             unit=str(payload.get("unit") or ""),
             dimensions=payload.get("dimensions"),
             series=series,
+            interval=payload.get("interval") if evidence_entry.get("tool_name") == "alert_graph_query" else None,
             reference_ids=[evidence_entry["ref_id"]],
         )
 

@@ -1004,6 +1004,22 @@ def test_metric_validator_matches_full_draft_for_point_lists_and_shared_rules():
     assert not generative_ui._SpecValidator(stricter).is_valid([[0, 1]])
 
 
+def test_only_fixed_alert_intervals_count_skipped_samples():
+    from ai_agent.services.alert_diagnosis_cards import extract_observability_from_evidence
+
+    entry = {
+        "ref_id": "sample",
+        "tool_name": "alert_graph_query",
+        "data": {"interval": 60, "series": [{"datapoints": [[1, 1700000040], [0, 1700000220]]}]},
+    }
+    data, meta = extract_observability_from_evidence("metric_series", entry)
+    assert meta["missing_count"] == 2 and meta["point_count"] == 2
+    assert len(data["result"]["series"]) == 2
+    entry["tool_name"] = "execute_range_query"
+    data, meta = extract_observability_from_evidence("metric_series", entry)
+    assert meta["missing_count"] == 0 and len(data["result"]["series"]) == 1
+
+
 def test_alert_series_keeps_equal_timestamps_across_groups_and_rejects_ambiguous_points():
     from ai_agent.services.alert_diagnosis_cards import alert_window_series, summarize_metric_series
 
