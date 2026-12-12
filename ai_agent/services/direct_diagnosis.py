@@ -11,6 +11,7 @@ from uuid import uuid4
 from asgiref.sync import async_to_sync
 
 from ai_agent.services.agui import public_tool_call
+from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
 from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
@@ -50,6 +51,10 @@ def direct_questions(question, answer, refs, recent_questions=()):
         if not cards or answer != expected:
             return None
         alert_id = args["alert_id"]
+    elif alert_id := instance_alert_id(question):
+        if not answer.startswith(f"告警 {alert_id} 的服务 "):
+            return None
+        view = "instances"
     elif alert_id := trace_log_alert_id(question):
         if not answer.startswith(f"告警 {alert_id} 的日志与 Trace"):
             return None
@@ -79,7 +84,9 @@ def direct_questions(question, answer, refs, recent_questions=()):
     logs = f"{target} 期间有哪些异常日志？"
     affected = f"{target} 影响了哪些实例？"
     changes = f"{target} 发生前后有哪些变更？"
-    if view in ("logs", "trace_match"):
+    if view == "instances":
+        candidates = [timeline, trend, logs, changes]
+    elif view in ("logs", "trace_match"):
         candidates = [timeline, trend, affected, changes]
         if view == "logs" and "log_records" in cards and "个不同的 Trace ID" in answer:
             candidates.insert(0, f"{target} 的错误日志能和 Trace 对上吗？")
@@ -203,10 +210,10 @@ def timeline_events(execute, alert_id, collector, question, span):
     yield from _finish(question, answer or "未取得完整的告警时间线，请核对告警详情。", span, not answer)
 
 
-def _prepare_observation(alert_id, tools, collector, publisher):
+def _prepare_observation(alert_id, tools, collector, publisher=None):
     mounted = {tool.name: tool for tool in tools}
     execute, publish = mounted.get("execute_tool"), mounted.get(publisher)
-    if not execute or not publish:
+    if not execute or (publisher and not publish):
         return None
     info = execute.handler(tool_name="get_alert_info", tool_args={"id": alert_id})
     if info.get("isError"):
@@ -229,6 +236,45 @@ def _publish(publish, ref, title):
     receipt = json.loads(call.result)
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     return receipt.get(GENERATIVE_UI_PUBLICATION_MARKER)
+
+
+def prepare_instances(alert_id, tools, collector):
+    plan = _prepare_observation(alert_id, tools, collector)
+    if not plan or "error" in plan:
+        return plan
+    try:
+        query = InstanceQuery.from_alert(plan.pop("alert"), alert_id, collector.bk_biz_id)
+    except LogScopeError:
+        return {"error": "alert_lookup_failed"}
+    return {**plan, "instances": query} if query else None
+
+
+def instance_events(plan, question, span):
+    if span is not None:
+        span.set_attribute("bk.turn.route", "direct_alert_instances")
+    if "error" in plan:
+        yield from _finish(question, _reply(plan, "report"), span, True)
+        return
+    query = plan["instances"]
+    result = yield from _read(plan["execute"], query.query())
+    if result.get("isError"):
+        message = {
+            "permission_denied": "当前用户没有查询该应用 Span 的权限，请核对应用权限。",
+            "authorization_unavailable": "暂时无法核实应用权限，请稍后重试。",
+            "timeout": "查询告警时段的错误 Span 超时，请稍后重试。",
+        }.get(result.get("error"), "暂时无法读取错误 Span，请稍后重试。")
+        yield from _finish(question, message, span, True)
+        return
+    entry = plan["store"].get(result.get("result_ref"))
+    answer = None
+    if (
+        result.get("status") == "success"
+        and not result.get("host_truncation")
+        and entry
+        and entry["tool_name"] == "search_spans"
+    ):
+        answer = query.summarize(entry["data"])
+    yield from _finish(question, answer or "未能核实错误 Span 的范围，请核对告警时段和服务。", span, not answer)
 
 
 def prepare_logs(alert_id, tools, collector):

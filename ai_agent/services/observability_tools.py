@@ -843,6 +843,10 @@ class InlineObservabilitySession:
             else:
                 data = dispatch_tool(tool_name, dict(values))
 
+        if tool_name == "search_spans" and self._direct_alert_id:
+            from ai_agent.services.alert_instances import project_spans
+
+            data = project_spans(data)
         if tool_name == "get_trace_detail" and isinstance(data, dict):
             if trace_summary := _trace_detail_summary(data):
                 trace_summary["app_name"] = values.get("app_name", "")

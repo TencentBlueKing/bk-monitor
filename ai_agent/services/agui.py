@@ -272,9 +272,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         if direct_answer and generative_ui_collector is not None:
             from ai_agent.services.direct_diagnosis import direct_questions
 
-            if questions := direct_questions(
+            questions = direct_questions(
                 history.user_input, direct_answer, generative_ui_collector.refs, history.recent_questions
-            ):
+            )
+            if questions is not None:
                 yield encode_event(
                     {
                         "type": "CUSTOM",

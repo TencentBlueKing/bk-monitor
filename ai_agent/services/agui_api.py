@@ -87,10 +87,10 @@ def prepare_history(interface, session_code, username, message_id=None, *, bk_bi
     user = None
     recent_questions = deque(maxlen=32)
     for record in interface.iter_chat_session_contents(session_code, username=username):
-        is_user = record.get("role") == "user"
-        if is_user:
-            user = record
-        content = record.get("content") if is_user else None
+        if record.get("role") != "user":
+            continue
+        user = record
+        content = record.get("content")
         recent_questions.append(content.strip() if isinstance(content, str) and len(content) <= 60 else "")
     prop = (user or {}).get("property") or {}
     current_id = (prop.get("builtin_property") or {}).get("message_id") or (user or {}).get("message_id")

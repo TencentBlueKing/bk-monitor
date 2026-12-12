@@ -191,7 +191,7 @@ const createChatSession = (
     clearSuggestions();
     if (report?.threadId === sessionCode && report.messageId && report.messageId === last.messageId) {
       suggestions.value = validSuggestions(report.questions);
-      if (suggestions.value.length) return;
+      if (!report.questions.length || suggestions.value.length) return;
     }
     const request = new AbortController();
     suggestionRequest = request;

@@ -631,7 +631,7 @@ test('日志明细首屏只挂载三个样本，展开保留总数、交互、�
   assert.equal(render().children[1].props.element.props.data.result.samples.length, 3);
 });
 
-for (const mode of ['current', 'other-session', 'other-message', 'reconnected', 'legacy']) {
+for (const mode of ['current', 'empty', 'other-session', 'other-message', 'reconnected', 'legacy']) {
   test('即时追问仅复用本轮成功返回的建议 ' + mode, async t => {
     const { chat, state } = setup(t);
     await chat.ask('诊断', { alarmId: '42', bizId: 12 });
@@ -644,13 +644,18 @@ for (const mode of ['current', 'other-session', 'other-message', 'reconnected', 
       type: 'CUSTOM', name: 'monitor.report_suggestions', value: {
         threadId: mode === 'other-session' ? 'other' : threadId,
         messageId: mode === 'other-message' ? 'other' : 'answer',
-        questions: ['即时追问', null, '', '长'.repeat(61)],
+        questions: mode === 'empty' ? [] : ['即时追问', null, '', '长'.repeat(61)],
       },
     });
     if (mode === 'reconnected') protocol.onStart();
     protocol.onMessage({ type: 'RUN_FINISHED', threadId, outcome: { type: 'success' } });
     agent.isChatting.value = false;
     await settleWindow();
+    if (mode === 'empty') {
+      assert.deepEqual(chat.session.suggestions.value, []);
+      assert.equal(state.calls.some(call => call.url === 'prompt_suggestion/'), false);
+      return;
+    }
     assert.deepEqual(chat.session.suggestions.value, [mode === 'current' ? '即时追问' : '备用追问']);
     assert.equal(state.calls.filter(call => call.url === 'prompt_suggestion/').length, mode === 'current' ? 0 : 1);
     await chat.session.sendSuggestion(chat.session.suggestions.value[0]);
