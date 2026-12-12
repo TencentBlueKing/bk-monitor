@@ -445,11 +445,14 @@ def create_chat_completion(
     # prepare_history 已校验归属、轮次及最新用户消息。仅普通会话的固定问法可跳过模型装配。
     direct_events = None
     if collector is not None and not switch_agent_by_scene and not agui_history.followup_context:
+        from ai_agent.services.alert_log_query import log_alert_id
         from ai_agent.services.alert_metric_query import threshold_alert_id, trend_alert_id
         from ai_agent.services.alert_timeline import timeline_alert_id
         from ai_agent.services.direct_diagnosis import (
             diagnosis_arguments,
             diagnosis_events,
+            log_events,
+            prepare_logs,
             prepare_trend,
             timeline_events,
             trend_events,
@@ -458,24 +461,30 @@ def create_chat_completion(
         question = agui_history.user_input
         arguments = diagnosis_arguments(question)
         timeline_id = timeline_alert_id(question)
+        log_id = log_alert_id(question)
         trend_id = trend_alert_id(question) or threshold_alert_id(question)
         if arguments:
             direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
             if direct_tool:
                 direct_events = partial(diagnosis_events, direct_tool, arguments)
-        elif (timeline_id or trend_id) and (
+        elif (timeline_id or trend_id or log_id) and (
             user_context
             and user_context.username == username
             and collector.bk_biz_id not in (None, 0, -1)
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
         ):
             direct_tools = build_inline_observability_tools(
-                bk_biz_id=bk_biz_id, evidence_store=collector.evidence_store, direct_alert_id=trend_id or timeline_id
+                bk_biz_id=bk_biz_id,
+                evidence_store=collector.evidence_store,
+                direct_alert_id=trend_id or timeline_id or log_id,
             )
             if timeline_id:
                 direct_tool = next((tool for tool in direct_tools if tool.name == "execute_tool"), None)
                 if direct_tool:
                     direct_events = partial(timeline_events, direct_tool, timeline_id, collector)
+            elif log_id:
+                if logs := prepare_logs(log_id, [*direct_tools, *genui_tools], collector):
+                    direct_events = partial(log_events, logs)
             elif trend := prepare_trend(trend_id, [*direct_tools, *genui_tools], collector):
                 direct_events = partial(trend_events, trend)
 

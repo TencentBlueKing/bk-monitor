@@ -11,6 +11,7 @@ from uuid import uuid4
 from asgiref.sync import async_to_sync
 
 from ai_agent.services.agui import public_tool_call
+from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
 from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
@@ -49,6 +50,10 @@ def direct_questions(question, answer, refs, recent_questions=()):
         if not cards or answer != expected:
             return None
         alert_id = args["alert_id"]
+    elif alert_id := log_alert_id(question):
+        if not answer.startswith(f"告警 {alert_id} 期间（北京时间"):
+            return None
+        view = "logs"
     elif alert_id := trend_alert_id(question):
         if "metric_series" not in cards:
             return None
@@ -70,7 +75,11 @@ def direct_questions(question, answer, refs, recent_questions=()):
     logs = f"{target} 期间有哪些异常日志？"
     affected = f"{target} 影响了哪些实例？"
     changes = f"{target} 发生前后有哪些变更？"
-    if view == "trend":
+    if view == "logs":
+        candidates = [timeline, trend, affected, changes]
+        if "log_records" in cards:
+            candidates.insert(0, f"{target} 的错误日志能和 Trace 对上吗？")
+    elif view == "trend":
         candidates = [timeline, logs, affected, changes]
     elif view == "threshold":
         candidates = [trend, timeline, logs, affected, changes]
@@ -190,34 +199,118 @@ def timeline_events(execute, alert_id, collector, question, span):
     yield from _finish(question, answer or "未取得完整的告警时间线，请核对告警详情。", span, not answer)
 
 
-def prepare_trend(alert_id, tools, collector):
-    """用真实详情确定能否还原告警主曲线，复杂告警交回原模型流程。"""
-    from ai_agent.services.alert_metric_query import alert_metric_query
-
+def _prepare_observation(alert_id, tools, collector, publisher):
     mounted = {tool.name: tool for tool in tools}
-    execute, publish = mounted.get("execute_tool"), mounted.get("publish_metric_series_card")
+    execute, publish = mounted.get("execute_tool"), mounted.get(publisher)
     if not execute or not publish:
         return None
     info = execute.handler(tool_name="get_alert_info", tool_args={"id": alert_id})
     if info.get("isError"):
         return {"error": info.get("error")}
     if info.get("status") != "success" or info.get("host_truncation"):
-        return None
-    # 不用可能被模型上下文长度限制截断的表达式。
+        return {"error": "alert_lookup_failed"}
     entry = collector.evidence_store.get(info.get("result_ref"))
     if not entry or entry["tool_name"] != "get_alert_info":
-        return None
-    if not alert_metric_query(entry["data"], alert_id=alert_id, bk_biz_id=collector.bk_biz_id):
+        return {"error": "alert_lookup_failed"}
+    return {"execute": execute, "publish": publish, "store": collector.evidence_store, "alert": entry["data"]}
+
+
+def _publish(publish, ref, title):
+    args = {"result_ref": ref, "title": title}
+    call = SimpleNamespace(id=uuid4().hex, name=publish.name, arguments=args)
+    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
+    started = time.monotonic()
+    call.result = async_to_sync(publish.handler)(**args)
+    call.elapsed_ms = round((time.monotonic() - started) * 1000)
+    receipt = json.loads(call.result)
+    yield {"event": "think", "tool_call": public_tool_call(call, "end")}
+    return receipt.get(GENERATIVE_UI_PUBLICATION_MARKER)
+
+
+def prepare_logs(alert_id, tools, collector):
+    plan = _prepare_observation(alert_id, tools, collector, "publish_log_records_card")
+    if not plan or "error" in plan:
+        return plan
+    try:
+        scope = AlertLogScope.from_alert(plan.pop("alert"), alert_id, collector.bk_biz_id)
+    except LogScopeError:
+        return {"error": "alert_lookup_failed"}
+    return {**plan, "scope": scope} if scope else None
+
+
+def _log_read(plan, query):
+    result = yield from _read(plan["execute"], query)
+    if result.get("isError"):
+        raise LogScopeError(
+            {
+                "permission_denied": "当前用户没有查看告警关联日志的权限，请核对告警和索引集权限。",
+                "authorization_unavailable": "暂时无法核实关联日志权限，请稍后重试。",
+                "timeout": "查询告警关联日志超时，请稍后重试。",
+            }.get(result.get("error"), "暂时无法查询告警关联日志，请稍后重试。")
+        )
+    entry = plan["store"].get(result.get("result_ref"))
+    data = entry["data"] if entry and entry["tool_name"] == query["tool_name"] else None
+    if (
+        result.get("status") != "success"
+        or result.get("host_truncation")
+        or not isinstance(data, list if query["tool_name"] == "get_alert_log_relations" else dict)
+        or isinstance(data, dict)
+        and (data.get("truncated") or data.get("is_partial"))
+    ):
+        raise LogScopeError("关联日志查询结果不完整，请核对索引和时间范围。")
+    return entry
+
+
+def log_events(plan, question, span):
+    if span is not None:
+        span.set_attribute("bk.turn.route", "direct_alert_logs")
+    if "error" in plan:
+        yield from _finish(question, _reply(plan, "report"), span, True)
+        return
+    scope = plan["scope"]
+    try:
+        relations = yield from _log_read(
+            plan, {"tool_name": "get_alert_log_relations", "tool_args": {"alert_id": scope.alert_id}}
+        )
+        index_id = scope.index_id(relations["data"])
+        fields = yield from _log_read(
+            plan, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}}
+        )
+        entry = yield from _log_read(plan, scope.query(index_id, fields["data"]))
+        answer, samples = scope.summarize(entry["data"])
+    except LogScopeError as error:
+        yield from _finish(question, str(error), span, True)
+        return
+    if samples:
+        ref = plan["store"].record(
+            entry["tool_name"],
+            {"total": entry["data"]["total"], "samples": samples},
+            arguments=entry["arguments"],
+            time_window=entry["time_window"],
+        )
+        if not (yield from _publish(plan["publish"], ref, "告警时段异常日志")):
+            yield from _finish(question, "已查到日志，但样本保存失败，请稍后重试。", span, True)
+            return
+    yield from _finish(question, answer, span)
+
+
+def prepare_trend(alert_id, tools, collector):
+    """用真实详情确定能否还原告警主曲线，复杂告警交回原模型流程。"""
+    from ai_agent.services.alert_metric_query import alert_metric_query
+
+    plan = _prepare_observation(alert_id, tools, collector, "publish_metric_series_card")
+    if not plan or "error" in plan:
+        return plan
+    alert = plan.pop("alert")
+    if not alert_metric_query(alert, alert_id=alert_id, bk_biz_id=collector.bk_biz_id):
         return None
     return {
-        "execute": execute,
-        "publish": publish,
+        **plan,
         "query": {"tool_name": "alert_graph_query", "tool_args": {"id": alert_id}},
-        "store": collector.evidence_store,
-        "interval": entry["data"]["graph_panel"]["targets"][0]["data"]["query_configs"][0]["interval"],
-        "start": entry["data"]["begin_time"],
-        "end": entry["data"]["end_time"],
-        "latest": entry["data"].get("latest_time"),
+        "interval": alert["graph_panel"]["targets"][0]["data"]["query_configs"][0]["interval"],
+        "start": alert["begin_time"],
+        "end": alert["end_time"],
+        "latest": alert.get("latest_time"),
     }
 
 
@@ -295,16 +388,7 @@ def trend_events(plan, question, span):
             arguments=entry["arguments"],
             time_window=entry["time_window"],
         )
-    args = {"result_ref": ref, "title": f"告警时段指标趋势{unit_label}"}
-    publish = plan["publish"]
-    call = SimpleNamespace(id=uuid4().hex, name=publish.name, arguments=args)
-    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
-    started = time.monotonic()
-    call.result = async_to_sync(publish.handler)(**args)
-    call.elapsed_ms = round((time.monotonic() - started) * 1000)
-    receipt = json.loads(call.result)
-    yield {"event": "think", "tool_call": public_tool_call(call, "end")}
-    if not receipt.get(GENERATIVE_UI_PUBLICATION_MARKER):
+    if not (yield from _publish(plan["publish"], ref, f"告警时段指标趋势{unit_label}")):
         yield from _finish(question, "已查到指标，但趋势图保存失败，请稍后重试。", span, True)
         return
     answer = "已按告警原图查询，各分组的曲线见下方。"

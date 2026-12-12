@@ -417,7 +417,10 @@ def build_runtime_system_prompt(
             "（index_set_id、query_string、limit、顶层 time_range）。索引集精确过滤先核对字段，再传"
             ' conditions={"field_list":[{"field_name":"<字段>","op":"eq","value":["<值>"]}],"condition_list":[]}。'
             "多个条件用 and 连接。row_keyword 仅过滤返回样本，不改变上游 total。"
-            "仅关键词命中时明确说是关键词匹配，不当作精确级别统计。\n"
+            "仅关键词命中时明确说是关键词匹配，不当作精确级别统计。"
+            "问告警期间日志时按详情 begin_time 到 end_time 查询，不沿用关联发现或趋势图的扩展时间。"
+            "关联索引可能由多个服务共享，核对告警目标和服务字段。未能限定服务时明确说明，"
+            "不要把其他服务或恢复后的日志归为该告警错误。\n"
             "- `authorization_unavailable` 表示鉴权服务不可用，本轮停止重试该工具并说明原因。\n"
             '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；可用顶层 `row_keyword` 按名称筛选。\n'
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
