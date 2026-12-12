@@ -2021,6 +2021,10 @@ SPECIAL_RT_ROUTE_ALIAS_RESULT_TABLE_LIST = []
 
 # 启用新版ES索引轮转的ES集群名单
 ENABLE_V2_ROTATION_ES_CLUSTER_IDS = []
+# 启用ES索引轮转批量只读判断旁路对账的ES集群ID列表（仅记录分歧，仍走原流程；支持 "*" 全量）
+ES_INDEX_ROTATION_BATCH_SHADOW_CLUSTER_IDS = []
+# 启用ES索引轮转批量只读判断跳过的ES集群ID列表（清空即切回原流程；支持 "*" 全量）
+ES_INDEX_ROTATION_BATCH_SKIP_CLUSTER_IDS = []
 # ES索引轮转间隔等待数值
 ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS = 3
 # ES索引轮转步长
