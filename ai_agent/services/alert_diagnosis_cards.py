@@ -18,7 +18,7 @@ logger = logging.getLogger("ai_whale")
 
 ALERT_DIAGNOSIS_COMPONENTS = ("report", "conclusion", "dimension", "trace", "log", "event")
 _REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
-_ALERT_TIMES = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time")
+_TIMELINE_FIELDS = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time", "duration")
 _ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
 
 _SEVERITY_MAP = {
@@ -571,6 +571,10 @@ def extract_observability_from_evidence(
         )
 
     if card_type == "event_records":
+        if evidence_entry.get("tool_name") == "search_event_log" and payload.get("total") is None:
+            raise CardNormalizationError(
+                "result_ref", "未返回事件总数，无法生成卡片。请用文字列出当前页样本，不要重试。"
+            )
         items = payload.get("items") if isinstance(payload.get("items"), list) else payload.get("events")
         total = payload.get("total")
         if total is None or not isinstance(items, list) or not items:
@@ -1256,7 +1260,7 @@ def load_and_project_alert_diagnosis(
                     "severity",
                     "status",
                     "extra_info.is_recovering",
-                    *_ALERT_TIMES,
+                    *_TIMELINE_FIELDS,
                 ],
             )
             if docs:
@@ -1309,13 +1313,20 @@ def load_and_project_alert_diagnosis(
     if (
         not mock_enabled
         and components == ["report"]
-        and standalone["status"] in {"no_precomputed_analysis", "analysis_task_missing", "running"}
+        and (
+            standalone["status"]
+            in {"no_precomputed_analysis", "analysis_task_missing", "running", "alert_analysis_timeout"}
+            or (
+                standalone["status"] == "alert_analysis_upstream_error"
+                and standalone.get("upstream_http_status") in {500, 502, 503, 504}
+            )
+        )
     ):
         data = {
             "id": clean_alert_id,
             "bk_biz_id": alert_biz,
             "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
-            **{key: getattr(alert_doc, key, None) for key in _ALERT_TIMES},
+            **{key: getattr(alert_doc, key, None) for key in _TIMELINE_FIELDS},
         }
         if timeline := alert_timeline(data, alert_id=clean_alert_id, bk_biz_id=req_biz):
             alert_summary["timeline"] = timeline

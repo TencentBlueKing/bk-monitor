@@ -337,3 +337,39 @@ def test_chat_helper_message_fields_use_platform_builtin_property():
 def test_invalid_message_contract_is_rejected(data):
     serializer = serializers_module().SessionContentSerializer(data={"session_code": "session-a", **data})
     assert not serializer.is_valid()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("事件卡片已展示。", "事件卡片未能展示。"),
+        ("已为你展示事件卡片。", "卡片未能展示。"),
+        ("只查到了样本。", "只查到了样本。"),
+        ("请查看下方事件卡片。", "卡片未能展示。"),
+    ],
+)
+def test_failed_publication_corrects_split_claim_before_stream_and_history(storage, prefix, expected):
+    failed = {**tool("end", is_error=True), "name": "publish_event_records_card"}
+    stream, _, _, _ = setup(
+        storage,
+        [
+            frame("think", tool_call=failed),
+            frame("text", content=prefix[:4]),
+            frame("text", content=prefix[4:] + "仅列出本页样本。"),
+            frame("done"),
+        ],
+    )
+    answer = "".join(item["delta"] for item in events(stream) if item["type"] == "TEXT_MESSAGE_CONTENT")
+    assert answer == expected + "仅列出本页样本。"
+    assert storage.records[-1]["content"] == answer
+
+
+def test_publication_retry_resumes_normal_stream(storage):
+    chunks = [
+        frame("think", tool_call={**tool("end", is_error=True), "name": "publish_component"}),
+        frame("think", tool_call={**tool("end"), "id": "retry", "name": "publish_component"}),
+        frame("text", content="事件卡片已展示。"),
+        frame("done"),
+    ]
+    stream, _, _, _ = setup(storage, chunks)
+    assert any(item.get("delta") == "事件卡片已展示。" for item in events(stream))

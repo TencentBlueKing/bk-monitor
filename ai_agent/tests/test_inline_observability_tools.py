@@ -1051,6 +1051,7 @@ def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypat
             "status": "RECOVERED",
             "begin_time": 1700000000,
             "end_time": 1700000120,
+            "duration": "1m 20s",
             "is_partial": case == "partial",
             "truncated": case == "truncated",
             "private": "never-copy",
@@ -1094,7 +1095,8 @@ def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypat
     if case not in ("success", "after_trend"):
         assert "已恢复" not in rows[-1]["content"] and not any(f["type"] == "CUSTOM" for f in frames)
         return
-    assert "持续 2 分 0 秒" in rows[-1]["content"]
+    assert "告警持续时间 1m 20s" in rows[-1]["content"]
+    assert "06:15:20　告警恢复" in rows[-1]["content"]
     assert frames[-2]["name"] == "monitor.report_suggestions"
     monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
     questions = prompt_suggestions.suggest_for_session(
@@ -1125,6 +1127,16 @@ def test_timeline_separates_events_from_recovery_and_merges_equal_times():
         return alert_timeline({**data, **changes}, alert_id="42", bk_biz_id=7)
 
     result = show()
+    assert "持续时间" not in result and "从告警开始到恢复用时 2m" in result
+    # 详情接口已格式化，文档提供秒数。两者都采用记录值，包括最短时长和关联策略。
+    for duration in (60, "1m"):
+        assert show(duration=duration) == show(duration="1m")
+        assert "告警持续时间 1m" in show(duration=duration)
+        assert "到恢复用时" not in show(duration=duration)
+    assert "告警持续时间 1h 2m" in show(duration=3723, status="ABNORMAL")
+    assert "告警持续时间 3m" in show(duration="3m", status="CLOSED")
+    for invalid in (None, False, -1, 1700000000000, "3m\nextra", "unknown", [], {}):
+        assert show(duration=invalid) == result
     assert result.count("06:13:20") == 1 and "首次异常、告警开始" in result
     assert "06:13:40　创建告警" in result and "06:14:00　最近一次事件" in result
     assert "06:15:20　告警恢复" in result
@@ -1232,3 +1244,61 @@ def test_graph_unit_preserves_scale_and_ignores_untrusted_units():
     assert graph_unit({"unit": "percentunit"}) == "比值"
     for raw in ("none", "unknown", "[link](example)", "missing||invalid", "a||b||c", None):
         assert not graph_unit({"unit": raw})
+
+
+def test_large_trace_retains_root_error_and_slowest_child_at_both_limits():
+    from ai_agent.services.tool_presentation import bound_tool_result_for_model
+
+    rows = [
+        {
+            "span_id": "root",
+            "parent_span_id": "",
+            "resource": {"service.name": "sample"},
+            "start_time": 12345,
+            "attributes": {"large": "x" * (obs.MAX_RESPONSE_BYTES + 1)},
+        },
+        {"span_id": "child", "parent_span_id": "root", "elapsed_time": 40, "status": {"code": 2}},
+        {"span_id": "orphan", "parent_span_id": "absent", "resource": []},
+    ]
+    summary = obs._trace_detail_summary({"trace_data": rows})
+    assert summary["root_samples"] == [{"spanId": "root", "serviceName": "sample", "start_time": 12345}]
+    assert summary["error_samples"][0]["spanId"] == "child"
+    assert summary["slowest_children"][0]["duration_us"] == 40
+    result = {"tool_name": "get_trace_detail", "data": {"trace_data": rows, "trace_summary": summary}}
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=2)
+    for view in (
+        session._apply_row_keyword_and_cap(result, None),
+        bound_tool_result_for_model(result, limit=1024, result_ref="ev-1"),
+    ):
+        assert view["data"] == {"trace_summary": summary}
+        assert view["truncated"]
+    assert len(result["data"]["trace_data"]) == 3
+
+
+def test_dashboard_filter_operates_on_readable_items_instead_of_folders():
+    data = [
+        {
+            "title": "group",
+            "dashboards": [
+                {"title": "visible", "uid": "one", "has_permission": True, "tags": ["x" * 10000]},
+                {"title": "hidden", "has_permission": False},
+                {"title": "unknown"},
+            ],
+        },
+        {"dashboards": []},
+    ]
+    assert obs._dashboard_rows(data) == [{"title": "visible", "folder": "group", "uid": "one"}]
+
+
+def test_event_samples_do_not_claim_total_or_publish_unverified_counts():
+    from ai_agent.services.alert_diagnosis_cards import CardNormalizationError, extract_observability_from_evidence
+
+    data = {
+        "list": [{"time": {"value": 123}, "event_name": {"alias": "sample"}, "origin_data": {"x": 1}}],
+        "query_config": {"limit": 100},
+    }
+    view = obs._event_samples(data)
+    assert view["list"] == [{"time": 123, "event_name": "sample"}]
+    assert view["sample_count"] == 1 and view["total"] is None
+    with pytest.raises(CardNormalizationError, match="未返回事件总数"):
+        extract_observability_from_evidence("event_records", {"tool_name": "search_event_log", "data": data})

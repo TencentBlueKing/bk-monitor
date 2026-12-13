@@ -65,7 +65,7 @@ def test_short_questions_recheck_permissions_and_keep_raw_input(settings, monkey
 
     assert "未恢复" in ask("查看告警 42 的时间线")
     alert.update(status="RECOVERED", end_time=1700000120)
-    assert "持续 2 分" in ask("什么时候恢复的？")
+    assert "从告警开始到恢复用时 2m" in ask("什么时候恢复的？")
     rows[-1].update(rows[-1]["property"].pop("builtin_property"))
     permission.return_value["state"] = "missing"
     assert "无权" in ask("这条告警持续了多久？")

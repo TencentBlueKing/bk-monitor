@@ -49,12 +49,24 @@ def alert_timeline(data, *, alert_id, bk_biz_id):
     ):
         if stamp := seconds(key):
             events.setdefault(stamp, []).append(label)
+    from bkmonitor.utils.time_tools import hms_string
+
     header = f"告警 {alert_id} {_STATUS[status]}（北京时间）"
+    # 告警文档保存秒数，详情接口返回 hms_string。普通告警的持续时间止于最近一次事件，
+    # 关联告警另有计算规则，不能统一用恢复时间减去开始时间。
+    duration = data.get("duration")
+    if type(duration) is int and 0 <= duration < 10**11:
+        duration = hms_string(duration)
+    if not isinstance(duration, str) or not re.fullmatch(r"[0-9]{1,7}[dhms](?: [0-9]{1,2}[hms])?", duration):
+        duration = None
+    if duration:
+        header += f"，告警持续时间 {duration}"
     if status in ("RECOVERED", "CLOSED"):
         if end and end >= start:
             events.setdefault(end, []).append("告警恢复" if status == "RECOVERED" else "告警失效")
-            minutes, seconds_left = divmod(end - start, 60)
-            header += f"，持续 {minutes} 分 {seconds_left} 秒"
+            if not duration:
+                action = "恢复" if status == "RECOVERED" else "失效"
+                header += f"，从告警开始到{action}用时 {hms_string(end - start)}"
         else:
             header += "，无法确认结束时间"
     lines = [header + "。", ""]
