@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -10,12 +11,14 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
+from ai_agent.services.alert_timeline import alert_timeline
 from ai_agent.services.generative_ui import normalize_bk_biz_id
 
 logger = logging.getLogger("ai_whale")
 
 ALERT_DIAGNOSIS_COMPONENTS = ("report", "conclusion", "dimension", "trace", "log", "event")
 _REPORT_ORDER = ("conclusion", "dimension", "trace", "log", "event")
+_ALERT_TIMES = ("begin_time", "end_time", "first_anomaly_time", "create_time", "latest_time")
 _ALERT_ID_RE = re.compile(r"^[0-9]{1,32}$")
 
 _SEVERITY_MAP = {
@@ -111,37 +114,100 @@ def _normalize_tokens(value: Any, *, field_path: str, max_chars: int = 2000) -> 
     raise CardNormalizationError(field_path, "必须是字符串或 token 数组")
 
 
-def _normalize_datapoints_segments(raw_points: Any, *, field_path: str) -> tuple[list[list[list[float | int]]], int]:
+def _metric_point(point, path):
+    if isinstance(point, list | tuple) and len(point) == 2:
+        val, ts = point
+    elif isinstance(point, dict):
+        val = point.get("value")
+        ts = point.get("time") if point.get("time") is not None else point.get("timestamp")
+    else:
+        raise CardNormalizationError(path, "采样点必须是 [值, 时间戳] 或 {value, time}")
+    ts_ms = _to_timestamp_ms(ts, field_path=f"{path}[1]")
+    if isinstance(val, bool) or not isinstance(val, int | float) or not math.isfinite(val):
+        val = None
+    return val, ts_ms
+
+
+def alert_window_series(series, start, end):
+    """原图按周期向下对齐。按采样时间取告警区间 [start, end)，图表和文字共用同一投影。"""
+    projected = []
+    excluded = 0
+    for index, row in enumerate(series):
+        path = f"series[{index}].datapoints"
+        if not isinstance(row, dict) or not isinstance(row.get("datapoints"), list):
+            raise CardNormalizationError(path, "无效的指标曲线")
+        by_time = {}
+        for point in row["datapoints"]:
+            value, stamp = _metric_point(point, path)
+            if not start * 1000 <= stamp < end * 1000:
+                excluded += 1
+                continue
+            if stamp in by_time and by_time[stamp] != value:
+                raise CardNormalizationError(path, "同一曲线的同一采样时间存在冲突")
+            by_time[stamp] = value
+        projected.append({**row, "datapoints": [[by_time[stamp], stamp] for stamp in sorted(by_time)]})
+    return projected, excluded
+
+
+def _normalize_datapoints_segments(
+    raw_points: Any, *, field_path: str, interval: int | None = None
+) -> tuple[list[list[list[float | int]]], int]:
     """Normalize datapoints into contiguous finite [value, ts_ms] segments without connecting across null gaps."""
     if not isinstance(raw_points, list):
         raise CardNormalizationError(field_path, "datapoints 必须是二维数组 [[数值, 时间戳], ...]")
     segments: list[list[list[float | int]]] = []
     current: list[list[float | int]] = []
     missing_count = 0
-
+    previous = None
+    step_ms = interval * 1000 if type(interval) is int and interval > 0 else None
     for idx, point in enumerate(raw_points):
-        val = None
-        ts = None
-        if isinstance(point, list | tuple) and len(point) == 2:
-            val, ts = point[0], point[1]
-        elif isinstance(point, dict):
-            val = point.get("value")
-            ts = point.get("time") if point.get("time") is not None else point.get("timestamp")
-        else:
-            raise CardNormalizationError(f"{field_path}[{idx}]", "采样点必须是 [值, 时间戳] 或 {value, time}")
-
-        ts_ms = _to_timestamp_ms(ts, field_path=f"{field_path}[{idx}][1]")
-        if val is None or isinstance(val, bool) or not isinstance(val, int | float) or not math.isfinite(val):
-            missing_count += 1
+        val, ts_ms = _metric_point(point, f"{field_path}[{idx}]")
+        # 告警原图会将连续缺测压缩为一个空点。只统计已知周期、相邻时间戳间的完整空档。
+        # 记录上一个时间戳（含空点），避免重复计数，也不在首尾外推。
+        skipped = 0
+        if step_ms and previous is not None and ts_ms - previous > step_ms:
+            periods, remainder = divmod(ts_ms - previous, step_ms)
+            if not remainder:
+                skipped = periods - 1
+        previous = ts_ms
+        if val is None or skipped:
+            missing_count += skipped + int(val is None)
             if current:
                 segments.append(current)
                 current = []
-            continue
+            if val is None:
+                continue
         current.append([float(val) if isinstance(val, float) else int(val), ts_ms])
 
     if current:
         segments.append(current)
     return segments, missing_count
+
+
+def summarize_metric_series(series: list, *, interval: int | None = None) -> list[dict]:
+    """复用卡片的采样点口径。每条曲线独立统计，保留缺测，避免把末尾空值当成零。"""
+    summaries = []
+    for index, item in enumerate(series):
+        if not isinstance(item, dict):
+            summaries.append({"index": index, "invalid": True})
+            continue
+        summary = {k: item[k] for k in ("key", "target", "alias", "unit", "dimensions") if k in item}
+        summary["index"] = index
+        summaries.append(summary)
+        try:
+            segments, missing = _normalize_datapoints_segments(
+                item.get("datapoints"), field_path="datapoints", interval=interval
+            )
+        except (OverflowError, OSError, ValueError):
+            summary["invalid"] = True
+            continue
+        points = [point for segment in segments for point in segment]
+        summary.update(valid_count=len(points), missing_count=missing)
+        if points:
+            summary["min"] = min(points, key=lambda point: point[0])
+            summary["max"] = max(points, key=lambda point: point[0])
+            summary["last_valid"] = max(points, key=lambda point: point[1])
+    return summaries
 
 
 def normalize_alert_conclusion_data(
@@ -189,6 +255,7 @@ def normalize_metric_series_data(
     unit: str = "",
     dimensions: Any = None,
     window_label: str = "",
+    interval: int | None = None,
     reference_ids: list[str] | None = None,
 ) -> tuple[dict, dict]:
     """Build 0.1.3-valid alert.metric_series data; preserves null gaps by segmenting instead of faking zeros."""
@@ -224,21 +291,24 @@ def normalize_metric_series_data(
                 }
             )
 
+    # 曲线各自的实例不能作为全图过滤条件，只提取所有曲线相同的维度。
+    if not norm_dims and all(isinstance(row, dict) and isinstance(row.get("dimensions"), dict) for row in series):
+        for key, value in series[0]["dimensions"].items():
+            if str(key).strip() and all(key in row["dimensions"] and row["dimensions"][key] == value for row in series):
+                norm_dims.append({"key": str(key).strip(), "alias": str(key).strip(), "value": str(value)})
+
     norm_series: list[dict[str, Any]] = []
     total_missing = 0
     total_points = 0
     for idx, item in enumerate(series):
         if not isinstance(item, dict):
             raise CardNormalizationError(f"series[{idx}]", "曲线项必须是对象")
-        base_key = str(item.get("key") or item.get("target") or item.get("alias") or f"series_{idx + 1}").strip()
-        base_alias = str(item.get("alias") or item.get("target") or base_key).strip()
-        # Harvest series-level dimensions into result.dimensions if top-level dimensions are empty.
-        if not norm_dims and isinstance(item.get("dimensions"), dict):
-            for k, v in item["dimensions"].items():
-                if str(k).strip():
-                    norm_dims.append({"key": str(k).strip(), "alias": str(k).strip(), "value": str(v)})
+        # Grafana 范围查询的 _result_ 是占位别名，分组标签在 target 中。
+        alias = item.get("alias") if item.get("alias") != "_result_" else None
+        base_key = str(item.get("key") or item.get("target") or alias or f"series_{idx + 1}").strip()
+        base_alias = str(alias or item.get("target") or base_key).strip()
         segments, missing = _normalize_datapoints_segments(
-            item.get("datapoints"), field_path=f"series[{idx}].datapoints"
+            item.get("datapoints"), field_path=f"series[{idx}].datapoints", interval=interval
         )
         total_missing += missing
         if not segments:
@@ -321,11 +391,24 @@ def normalize_alert_list_data(*, alerts: list[dict], reference_ids: list[str] | 
     return data, {"alert_count": len(norm_alerts)}
 
 
+def _log_sample(row):
+    # 优先呈现可用于定位的字段，避免索引元信息挤掉正文。保留已有 token 的高亮。
+    if not isinstance(row, dict) or "tokens" in row:
+        return row
+    message = next((row.get(k) for k in ("body", "log", "message") if row.get(k)), None)
+    if not isinstance(message, str):
+        return row
+    fields = ("dtEventTimeStamp", "timestamp", "resource.service.name", "service_name", "severity_text", "level")
+    header = " · ".join(str(row[k]) for k in fields if row.get(k))
+    return f"{header}\n{message}" if header else message
+
+
 def normalize_log_records_data(
     *,
     match_count: Any,
     pattern: Any,
     samples: list[Any],
+    sample_count: int = 5,
     series: list[dict] | None = None,
     reference_ids: list[str] | None = None,
 ) -> tuple[dict, dict]:
@@ -338,7 +421,12 @@ def normalize_log_records_data(
         raise CardNormalizationError("samples", "samples 必须是日志样本数组")
 
     norm_pattern = _normalize_tokens(pattern if pattern is not None else "*", field_path="pattern")
-    norm_samples = [_normalize_tokens(sample, field_path=f"samples[{idx}]") for idx, sample in enumerate(samples[:50])]
+    if type(sample_count) is not int or not 1 <= sample_count <= 50:
+        raise CardNormalizationError("sample_count", "展示样本数必须为 1 到 50 的整数")
+    norm_samples = [
+        _normalize_tokens(_log_sample(sample), field_path=f"samples[{idx}]")
+        for idx, sample in enumerate(samples[:sample_count])
+    ]
 
     norm_series: list[dict[str, Any]] = []
     for idx, item in enumerate(series or []):
@@ -419,7 +507,9 @@ def normalize_event_records_data(
     return data, {"total": data["result"]["total"], "shown_count": len(norm_items)}
 
 
-def extract_observability_from_evidence(card_type: str, evidence_entry: dict, *, title: str = "", series_keys=None):
+def extract_observability_from_evidence(
+    card_type: str, evidence_entry: dict, *, title: str = "", series_keys=None, sample_count: int = 5
+):
     """Extract normalized card inputs from a verified TurnEvidenceStore entry."""
     raw = evidence_entry.get("data")
     if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
@@ -454,6 +544,7 @@ def extract_observability_from_evidence(card_type: str, evidence_entry: dict, *,
             unit=str(payload.get("unit") or ""),
             dimensions=payload.get("dimensions"),
             series=series,
+            interval=payload.get("interval") if evidence_entry.get("tool_name") == "alert_graph_query" else None,
             reference_ids=[evidence_entry["ref_id"]],
         )
 
@@ -474,6 +565,7 @@ def extract_observability_from_evidence(card_type: str, evidence_entry: dict, *,
             match_count=match_count,
             pattern=payload.get("pattern") or "*",
             samples=samples,
+            sample_count=sample_count,
             series=payload.get("series") if isinstance(payload.get("series"), list) else [],
             reference_ids=[evidence_entry["ref_id"]],
         )
@@ -773,6 +865,14 @@ def project_alert_analysis_result(
     alert_id: str,
 ) -> dict:
     """Pure projection from BkFara get_alert_analysis_result (schema_version=1.0) into 0.1.3 alert.* cards."""
+    # Older unversioned results may lack a subject. Never relabel a different alert as the requested one.
+    if isinstance(raw_result, dict) and ("subject" in raw_result or "schema_version" in raw_result):
+        subject = raw_result.get("subject")
+        if not isinstance(subject, dict) or subject.get("type") != "alert" or str(subject.get("alert_id")) != alert_id:
+            return {
+                "status": "alert_analysis_subject_mismatch",
+                "hint": "无法确认分析结果属于这条告警，已停止展示。请核对告警 ID 后重试。",
+            }
     status = str(raw_result.get("status") or "").lower() if isinstance(raw_result, dict) else ""
     if status in ("pending", "running"):
         return {
@@ -1084,7 +1184,11 @@ def _fetch_standalone_alert_analysis(
         try:
             from core.drf_resource import api
 
-            raw = api.bk_incident.get_alert_analysis_result(**params)
+            started = time.monotonic()
+            try:
+                raw = api.bk_incident.get_alert_analysis_result(**params)
+            finally:
+                span.set_attribute("bk.alert_analysis.upstream_seconds", time.monotonic() - started)
         except Exception as error:
             result = _standalone_analysis_failure(error)
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
@@ -1116,7 +1220,7 @@ def _fetch_standalone_alert_analysis(
 
 
 def load_and_project_alert_diagnosis(
-    *, alert_id: str, bk_biz_id: Any, components: list[str], username: str = ""
+    *, alert_id: str, bk_biz_id: Any, components: list[str], tenant_id: str, username: str = ""
 ) -> dict:
     """Read the authorized alert and project its standalone analysis into cards."""
     req_biz = normalize_bk_biz_id(bk_biz_id)
@@ -1128,8 +1232,9 @@ def load_and_project_alert_diagnosis(
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
 
     try:
+        from opentelemetry import trace
+
         from bkmonitor.documents import AlertDocument
-        from core.errors.alert import AlertNotFoundError
     except Exception as error:
         logger.warning("Alert diagnosis dependencies unavailable: %s", type(error).__name__)
         return _analysis_upstream_error()
@@ -1137,14 +1242,30 @@ def load_and_project_alert_diagnosis(
     alert_doc = None
     # Production ES alert IDs encode a 10-digit Unix timestamp prefix (>= 10**10); short numeric IDs
     # (e.g. mock IDs) would compute a 1970-01 index range and fail across hundreds of monthly indices.
-    if int(clean_alert_id) >= 10**10:
+    if len(clean_alert_id) > 10 and not clean_alert_id.startswith("0"):
+        # mget filters _source and keeps the latest copy during daily reindexing.
+        started = time.monotonic()
         try:
-            alert_doc = AlertDocument.get(int(clean_alert_id))
-        except AlertNotFoundError:
-            pass
+            docs = AlertDocument.mget(
+                ids=[clean_alert_id],
+                fields=[
+                    "id",
+                    "bk_tenant_id",
+                    "event.bk_biz_id",
+                    "alert_name",
+                    "severity",
+                    "status",
+                    "extra_info.is_recovering",
+                    *_ALERT_TIMES,
+                ],
+            )
+            if docs:
+                (alert_doc,) = docs
         except Exception as error:
             logger.warning("Alert document lookup failed: %s", type(error).__name__)
             return {"status": "alert_lookup_failed", "hint": "暂时无法读取告警详情，请稍后重试。"}
+        finally:
+            trace.get_current_span().set_attribute("bk.alert_analysis.document_seconds", time.monotonic() - started)
     if not alert_doc:
         if mock_enabled:
             standalone = _fetch_standalone_alert_analysis(
@@ -1156,7 +1277,13 @@ def load_and_project_alert_diagnosis(
 
     event = getattr(alert_doc, "event", None)
     alert_biz = normalize_bk_biz_id(getattr(event, "bk_biz_id", None))
-    if alert_biz is None or alert_biz != req_biz:
+    alert_tenant = getattr(alert_doc, "bk_tenant_id", None)
+    if (
+        str(getattr(alert_doc, "id", "")) != clean_alert_id
+        or alert_biz != req_biz
+        or (alert_tenant and alert_tenant != tenant_id)
+        or (getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not alert_tenant)
+    ):
         return {"status": "permission_denied", "hint": "当前业务空间无权查看该告警的诊断信息。"}
 
     alert_summary = {
@@ -1175,6 +1302,22 @@ def load_and_project_alert_diagnosis(
     standalone = _fetch_standalone_alert_analysis(
         alert_id=clean_alert_id, bk_biz_id=req_biz, components=components, username=username
     )
-    if standalone["status"] != "permission_denied":
-        standalone["alert_summary"] = alert_summary
+    if standalone["status"] in {"permission_denied", "alert_analysis_subject_mismatch"}:
+        return standalone
+
+    # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
+    if (
+        not mock_enabled
+        and components == ["report"]
+        and standalone["status"] in {"no_precomputed_analysis", "analysis_task_missing", "running"}
+    ):
+        data = {
+            "id": clean_alert_id,
+            "bk_biz_id": alert_biz,
+            "status": getattr(alert_doc, "status_detail", alert_summary["status"]),
+            **{key: getattr(alert_doc, key, None) for key in _ALERT_TIMES},
+        }
+        if timeline := alert_timeline(data, alert_id=clean_alert_id, bk_biz_id=req_biz):
+            alert_summary["timeline"] = timeline
+    standalone["alert_summary"] = alert_summary
     return standalone

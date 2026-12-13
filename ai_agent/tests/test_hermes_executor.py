@@ -463,3 +463,20 @@ def test_direct_provider_reasoning_effort_temperature_and_telemetry(monkeypatch)
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "", raising=False)
     hermes_executor.build_telemetry(SimpleNamespace(agent_name="Whale"), "agent-a", "alice")
     assert captured["telemetry_kwargs"]["provider_name"] == "bkaidev"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_direct_diagnosis_respects_message_capture(monkeypatch, enabled):
+    from ai_agent.services.direct_diagnosis import _record_messages
+
+    pytest.importorskip("bkai_otel_hermes")
+    monkeypatch.setenv("BKAI_OTEL_HERMES_CAPTURE_MESSAGES", str(enabled).lower())
+    monkeypatch.setenv("BKAI_OTEL_HERMES_MAX_CONTENT_LENGTH", "1024")
+    span = Mock()
+    _record_messages(span, "查看告警 42 的 Trace 分析", "已读取分析")
+    attrs = dict(call.args for call in span.set_attribute.call_args_list)
+    if enabled:
+        assert json.loads(attrs["gen_ai.input.messages"])[0]["role"] == "user"
+        assert json.loads(attrs["gen_ai.output.messages"])[0]["parts"][0]["content"] == "已读取分析"
+    else:
+        assert attrs == {}

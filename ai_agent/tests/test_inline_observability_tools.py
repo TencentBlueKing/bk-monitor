@@ -437,7 +437,9 @@ def test_diagnosis_checks_current_user_before_reading_alert(monkeypatch, patched
     result = json.loads(asyncio.run(handler(alert_id="123")))
     if allowed:
         assert result["error"] == "not_found"
-        loader.assert_called_once_with(alert_id="123", bk_biz_id=127, components=["report"], username="alice")
+        loader.assert_called_once_with(
+            alert_id="123", bk_biz_id=127, components=["report"], username="alice", tenant_id="default"
+        )
     else:
         assert result["error"] == "permission_denied"
         loader.assert_not_called()
@@ -463,9 +465,9 @@ def test_run_sync_with_timeout_isolates_hanging_calls():
 def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(monkeypatch):
     monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", True, raising=False)
 
-    get_mock = Mock(side_effect=AssertionError("AlertDocument.get should not be called for short alert IDs"))
+    get_mock = Mock(side_effect=AssertionError("AlertDocument.mget should not be called for short alert IDs"))
     docs = types.ModuleType("bkmonitor.documents")
-    docs.AlertDocument = SimpleNamespace(get=get_mock)
+    docs.AlertDocument = SimpleNamespace(mget=get_mock)
     docs.IncidentDocument = SimpleNamespace()
     resources = types.ModuleType("monitor_web.incident.resources")
     resources.IncidentBaseResource = SimpleNamespace()
@@ -483,7 +485,9 @@ def test_short_alert_id_skips_es_lookup_and_uses_standalone_when_mock_enabled(mo
         },
     )
 
-    res = load_and_project_alert_diagnosis(alert_id="123", bk_biz_id=2, components=["report"], username="alice")
+    res = load_and_project_alert_diagnosis(
+        tenant_id="default", alert_id="123", bk_biz_id=2, components=["report"], username="alice"
+    )
     assert res["status"] == "ready"
     assert res["is_mock"] is True
     get_mock.assert_not_called()
@@ -498,11 +502,45 @@ def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_
     assert "permission_denied" in prompt
 
 
+@pytest.mark.parametrize("bad_field", ["id", "tenant", "missing_tenant", "missing_biz", "empty", "ambiguous", "error"])
+def test_alert_lookup_rejects_unverified_documents(monkeypatch, bad_field):
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", True, raising=False)
+    monkeypatch.setattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False, raising=False)
+    doc = SimpleNamespace(
+        id="17000000002" if bad_field == "id" else "17000000001",
+        bk_tenant_id={"tenant": "other", "missing_tenant": None}.get(bad_field, "demo"),
+        event=SimpleNamespace(bk_biz_id=None if bad_field == "missing_biz" else 7),
+    )
+    read = Mock(return_value={"empty": [], "ambiguous": [doc, doc]}.get(bad_field, [doc]))
+    if bad_field == "error":
+        read.side_effect = RuntimeError
+    monkeypatch.setitem(sys.modules, "bkmonitor.documents", SimpleNamespace(AlertDocument=SimpleNamespace(mget=read)))
+    fetch = Mock()
+    monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", fetch)
+
+    result = load_and_project_alert_diagnosis(
+        tenant_id="demo", alert_id="17000000001", bk_biz_id=7, components=["report"], username="alice"
+    )
+    assert result["status"] == {
+        "empty": "not_found",
+        "ambiguous": "alert_lookup_failed",
+        "error": "alert_lookup_failed",
+    }.get(bad_field, "permission_denied")
+    assert "alert_summary" not in result
+    fetch.assert_not_called()
+
+
 def test_ready_standalone_analysis_does_not_read_or_authorize_linked_incident(monkeypatch):
     status = "ready"
     docs = types.ModuleType("bkmonitor.documents")
     docs.AlertDocument = SimpleNamespace(
-        get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
+        mget=Mock(
+            return_value=[
+                SimpleNamespace(
+                    id="17000000001", bk_tenant_id="default", event=SimpleNamespace(bk_biz_id=127), incident_id=81
+                )
+            ]
+        )
     )
     docs.IncidentDocument = SimpleNamespace(get=Mock(side_effect=AssertionError("unexpected incident read")))
     resources = types.ModuleType("monitor_web.incident.resources")
@@ -514,7 +552,7 @@ def test_ready_standalone_analysis_does_not_read_or_authorize_linked_incident(mo
     fetch = Mock(return_value={"status": status, "is_mock": False, "source_type": "alert_analysis"})
     monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", fetch)
     result = load_and_project_alert_diagnosis(
-        alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
+        tenant_id="default", alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice"
     )
     assert result["status"] == status
     fetch.assert_called_once_with(alert_id="17000000001", bk_biz_id=127, components=["report"], username="alice")
@@ -558,7 +596,13 @@ _UNREADY_ANALYSIS_STATUSES = [
 def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monkeypatch, status):
     docs = types.ModuleType("bkmonitor.documents")
     docs.AlertDocument = SimpleNamespace(
-        get=Mock(return_value=SimpleNamespace(event=SimpleNamespace(bk_biz_id=127), incident_id=81))
+        mget=Mock(
+            return_value=[
+                SimpleNamespace(
+                    id="17000000001", bk_tenant_id="default", event=SimpleNamespace(bk_biz_id=127), incident_id=81
+                )
+            ]
+        )
     )
     docs.IncidentDocument = Mock()
     monkeypatch.setitem(sys.modules, docs.__name__, docs)
@@ -566,12 +610,15 @@ def test_alert_diagnosis_uses_only_standalone_result_even_for_linked_alerts(monk
     monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", standalone)
 
     args = {"alert_id": "17000000001", "bk_biz_id": 127, "components": ["report"], "username": "alice"}
-    result = load_and_project_alert_diagnosis(**args)
+    result = load_and_project_alert_diagnosis(tenant_id="default", **args)
     assert result["status"] == status
     assert ("alert_summary" in result) == (status != "permission_denied")
     standalone.assert_called_once_with(**args)
     docs.IncidentDocument.get.assert_not_called()
-    assert load_and_project_alert_diagnosis(**{**args, "bk_biz_id": 128})["status"] == "permission_denied"
+    assert (
+        load_and_project_alert_diagnosis(tenant_id="default", **{**args, "bk_biz_id": 128})["status"]
+        == "permission_denied"
+    )
     assert standalone.call_count == 1
 
 
@@ -648,3 +695,540 @@ def test_legacy_result_without_mock_marker_keeps_status_and_cards(monkeypatch, s
         assert [card["card_type"] for card in result["cards"]] == ["alert_conclusion"]
     else:
         assert not result.get("cards")
+
+
+def test_unavailable_authorization_stops_retries_in_this_turn_only(monkeypatch, patched_env):
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(1)
+        raise obs.AuthorizationUnavailable()
+
+    monkeypatch.setattr(obs, "session_permission_state", unavailable)
+    args = {"tool_name": "list_alerts", "tool_args": {}, "time_range": {"lookback": 5, "unit": "minutes"}}
+    for expected in (1, 2):
+        session = obs.InlineObservabilitySession(
+            user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7
+        )
+        for _ in range(2):
+            with pytest.raises(obs.AuthorizationUnavailable):
+                session.call("execute_tool", args)
+        assert len(calls) == expected
+
+
+def test_log_column_projection_preserves_full_evidence_and_total():
+    source = {"data": {"list": [{"body": "retry", "__index": "sample"}], "total": 7}}
+    projected = obs._project_log_columns(source, {"keep_columns": ["body"]})
+    assert projected == {"data": {"list": [{"body": "retry"}], "total": 7}}
+    assert obs._project_log_columns(source, {}) is source
+    assert source["data"]["list"][0]["__index"] == "sample"
+
+
+def test_diagnostic_query_retains_bound_template_and_roundtrips_alert_window(monkeypatch, patched_env):
+    start = 1700000000
+    segments = [{"start_time": start, "end_time": start + 300}, {"start_time": start, "end_time": start + 90000}]
+    template = {"promql": 'sum(sample{node="one"})', "recommended_step": "1m"}
+    candidate = {"metric_id": "sample", "scope": "entity", "entity_ref": "chosen", "templates": [template]}
+    raw = {
+        "mode": "diagnostic",
+        "branch": "alert_only",
+        "alert": {"analysis_window": {"segments": segments}},
+        "trigger_metrics": {"items": [candidate]},
+        "alert_object_metrics": {"items": [{"dimensions": ["dimension"] * 1000}]},
+        "probe_status": "not_probed",
+    }
+    view = tool_presentation.bound_tool_result_for_model({"tool_name": "find_metrics", "data": raw}, limit=1200)
+    assert view["truncated"] and view["data"]["probe_status"] == "not_probed"
+    assert view["data"]["trigger_metrics"]["items"] == [candidate]
+    first, invalid = view["data"]["alert"]["analysis_window"]["segments"]
+    assert "time_range" not in segments[0] and "time_range" not in invalid
+    metric = _sample_readonly_tool(name="execute_range_query", category="metrics")
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([metric]))
+    auth_check = Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"})
+    monkeypatch.setattr(obs, "session_permission_state", auth_check)
+    dispatch = Mock(return_value={"series": []})
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    result = session.call(
+        "execute_tool",
+        {
+            "tool_name": metric.name,
+            "time_range": first["time_range"],
+            "tool_args": {"promql": template["promql"], "step": "1m"},
+        },
+    )
+    params = dispatch.call_args.args[1]
+    assert auth_check.call_count == dispatch.call_count == 1
+    assert params["start_time"] == start and params["end_time"] == start + 300
+    assert params["promql"] == template["promql"] and result["data"] == {"series": []}
+
+
+def test_search_logs_reports_only_upstream_filters_and_preserves_page_scope(monkeypatch, patched_env):
+    tool = _sample_readonly_tool(name="search_logs", category="log")
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(
+        obs,
+        "session_permission_state",
+        lambda *a, **kw: {"state": "granted", "authorization_source": "native", "matched_action_id": "read"},
+    )
+    dispatch = Mock(return_value={"list": [{"body": "one"}, {"body": "two"}], "total": 12})
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    args = {
+        "tool_name": "search_logs",
+        "row_keyword": "one",
+        "tool_args": {"index_set_id": 3, "query_string": "error"},
+        "time_range": {"lookback": 10, "unit": "minutes"},
+    }
+    keyword = session.call("execute_tool", args)
+    assert keyword["host_evidence"]["structured_filter_fields"] == []
+    assert keyword["host_evidence"]["reported_total"] == 12 and keyword["host_filter"]["matched_rows"] == 1
+    args["tool_args"]["conditions"] = {
+        "field_list": [{"field_name": "level", "op": "eq", "value": ["error"]}],
+        "condition_list": [],
+    }
+    result = session.call("execute_tool", args)
+    assert result["host_evidence"]["structured_filter_fields"] == ["level"]
+    assert dispatch.call_args.args[1]["conditions"] == args["tool_args"]["conditions"]
+
+
+def _trend_alert():
+    config = {
+        "bk_biz_id": 7,
+        "data_source_label": "custom",
+        "data_type_label": "time_series",
+        "table": "units.__default__",
+        "metrics": [{"alias": "a", "field": "load", "method": "SUM"}],
+        "group_by": ["node"],
+        "where": [{"key": "node", "method": "eq", "value": ["sample"]}],
+        "interval": 60,
+    }
+    return {
+        "id": "42",
+        "bk_biz_id": 7,
+        "begin_time": 1700000000,
+        "end_time": 1700000120,
+        "graph_panel": {"type": "graph", "targets": [{"data": {"expression": "a", "query_configs": [config]}}]},
+    }
+
+
+def test_trend_requires_exact_intent_and_reproducible_chart(settings):
+    settings.USE_TZ = True
+    from ai_agent.services.alert_metric_query import alert_metric_query, trend_alert_id
+
+    assert trend_alert_id("查看告警 42 的指标趋势") == "42"
+    assert trend_alert_id("查看告警 42 的指标趋势并对比昨日") is None
+    alert = _trend_alert()
+    assert alert_metric_query(alert, alert_id="43", bk_biz_id=7) is None
+    assert alert_metric_query(alert, alert_id="42", bk_biz_id=8) is None
+    for key in ("truncated", "is_partial", "hide_graph"):
+        assert alert_metric_query({**alert, key: True}, alert_id="42", bk_biz_id=7) is None
+    for update in (
+        {"functions": ["rate"]},
+        {"bk_biz_id": 8},
+        {"group_by": ["zone"]},
+        {"where": [{"key": "node", "method": "eq", "value": ["__BKMONITOR_ALL__"]}]},
+        {"interval": 0},
+        {"offset": 60},
+        {"where": [{"key": "node", "method": "eq", "condition": "or", "value": ["a"]}]},
+    ):
+        alert = _trend_alert()
+        alert["graph_panel"]["targets"][0]["data"]["query_configs"][0].update(update)
+        assert alert_metric_query(alert, alert_id="42", bk_biz_id=7) is None
+    alert = _trend_alert()
+    alert["end_time"] += 86400
+    assert alert_metric_query(alert, alert_id="42", bk_biz_id=7) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "empty",
+        "missing",
+        "partial",
+        "truncated",
+        "aligned",
+        "outside",
+        "conflict",
+        "gap",
+        "compressed_gap",
+        "compare",
+        "compare_missing",
+        "compare_groups",
+        "compare_denied",
+        "get_alert_info",
+        "execute_range_query",
+    ],
+)
+def test_trend_stream_reauthorizes_each_read_and_publishes_once(settings, monkeypatch, case):
+    settings.USE_TZ = True
+    from ai_agent.services import agui_api, hermes_executor
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+    from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = obs.capture_user_context(request=_fake_request())
+    monkeypatch.setattr(obs, "capture_user_context", lambda **kwargs: user)
+    registry = _FakeRegistry(
+        [
+            _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}}),
+            _sample_readonly_tool(
+                "execute_range_query",
+                category="metrics",
+                extra_props={"promql": {"type": "string"}, "step": {"type": "string"}},
+            ),
+        ]
+    )
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: registry)
+    monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
+    checks = []
+
+    denied = "execute_range_query" if case == "compare_denied" else case
+
+    def permission(tool, request, biz, *args, **kwargs):
+        assert request.user.username == "alice" and biz == 7
+        if tool.name == "execute_range_query":
+            assert args[0]["promql"] == 'sum by (node) (custom:units:__default__:load{node="sample"})'
+            assert args[0]["step"] == ("10s" if case == "compressed_gap" else "60s")
+        checks.append(tool.name)
+        return {
+            "state": "missing" if tool.name == denied else "granted",
+            "authorization_source": "native",
+            "matched_action_id": "read",
+        }
+
+    monkeypatch.setattr(obs, "session_permission_state", permission)
+    series = [] if case == "empty" else [{"target": "series", "datapoints": [[9, 1700000040], [0, 1700000100]]}]
+    if case == "missing":
+        series[0]["datapoints"] = [[None, 1700000040]]
+    elif case == "aligned":
+        series[0]["datapoints"] = [
+            [99, 1699999980000],
+            [0, 1700000100],
+            [9, 1700000040],
+            [9, 1700000040000],
+            [87, 1700000120],
+        ]
+    elif case == "outside":
+        series[0]["datapoints"] = [[99, 1699999980], [87, 1700000120]]
+    elif case == "conflict":
+        series[0]["datapoints"].append([8, 1700000040])
+    elif case == "gap":
+        series[0]["datapoints"].append([None, 1700000090])
+    if case in ("aligned", "compare", "compare_groups"):
+        series[0]["thresholds"] = [{"yAxis": 5}]
+        series[0]["unit"] = "Time||ms"
+    if case == "compare_groups":
+        series.append({"target": "other", "datapoints": [[12, 1700000040]], "thresholds": [{"yAxis": 5}]})
+    alert = _trend_alert()
+    if case == "compressed_gap":
+        alert.update(begin_time=1700000040, end_time=1700000110)
+        alert["graph_panel"]["targets"][0]["data"]["query_configs"][0]["interval"] = 10
+        series[0]["datapoints"].insert(1, [None, 1700000090])
+    alert["description"] = "x" * 30000
+    alert["latest_time"] = 1700000040
+    dispatch = Mock(return_value=alert)
+    graph = Mock(return_value={"series": series, "is_partial": case == "partial", "truncated": case == "truncated"})
+    monkeypatch.setattr(obs, "_read_alert_graph", graph)
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    question = "告警 42 的峰值和触发阈值相差多少？" if case.startswith("compare") else "查看告警 42 的指标趋势"
+    rows = [{"role": "user", "content": question, "property": {"turn_id": "trend"}}]
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code="session",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    assert checks == (["get_alert_info"] if case == "get_alert_info" else ["get_alert_info", "execute_range_query"])
+    assert [call.args[0] for call in dispatch.call_args_list] == (
+        [] if case == "get_alert_info" else ["get_alert_info"]
+    )
+    answer = rows[-1]["content"]
+    if denied in checks:
+        graph.assert_not_called()
+        assert "权限" in answer
+        assert not rows[-1]["property"].get("extra")
+        return
+    expected_end = 1700000110 if case == "compressed_gap" else 1700000160
+    graph.assert_called_once_with(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=expected_end)
+    if case.startswith("compare"):
+        assert "generative_ui" not in answer and not rows[-1]["property"].get("extra")
+        if case == "compare_groups":
+            assert "分组" in answer and "高出" not in answer
+        elif case == "compare_missing":
+            assert "无法计算差值" in answer and "高出" not in answer
+        else:
+            assert "静态阈值为 5，峰值高出 4" in answer
+            assert frames[-2]["name"] == "monitor.report_suggestions"
+            assert question not in frames[-2]["value"]["questions"]
+        return
+    if case in ("empty", "missing", "partial", "truncated", "outside", "conflict"):
+        assert "无法确认峰值" in answer and not rows[-1]["property"].get("extra")
+        return
+    assert frames[-2]["name"] == "monitor.report_suggestions"
+    assert frames[-2]["value"]["questions"][0] == "查看告警 42 的时间线"
+    assert all("触发阈值" not in q for q in frames[-2]["value"]["questions"])
+    assert ("静态阈值为 5，峰值高出 4" in answer) == (case == "aligned")
+    assert ("单位 ms" in answer) == (case == "aligned")
+    assert "2 个有效采样点" in answer
+    assert "峰值为 9（2023-11-15 06:14:00）" in answer and "最后一个有效值为 0（2023-11-15 06:15:00）" in answer
+    assert "对应的采样值为 9" in answer
+    assert ("曲线有缺测" in answer) == (case in ("gap", "compressed_gap"))
+    if case in ("aligned", "compressed_gap"):
+        block = next(f["delta"] for f in frames if "```generative_ui" in f.get("delta", ""))
+        card = json.loads(block.split("```generative_ui")[1].split("```")[0])["elements"]["card"]
+        result = card["props"]["data"]["result"]
+        if case == "compressed_gap":
+            assert "缺测（5 个点）" in answer and "含 5 个缺测点" in result["title"]
+            assert [row["datapoints"] for row in result["series"]] == [[[9, 1700000040000]], [[0, 1700000100000]]]
+        else:
+            assert "排除" in answer and len(series[0]["datapoints"]) == 5
+            assert "单位 ms" in result["title"]
+            assert result["series"][0]["datapoints"] == [[9, 1700000040000], [0, 1700000100000]]
+    assert len(rows[-1]["property"]["extra"][GENERATIVE_UI_EXTRA_KEY]) == 1
+
+
+def test_metadata_unavailable_stops_sql_and_preserves_reason(monkeypatch):
+    tool = _sample_readonly_tool("execute_sql_query", category="metrics", with_time_range=False)
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    auth_check = Mock(side_effect=obs.AuthorizationUnavailable("private details", code="bkbase_metadata_unavailable"))
+    monkeypatch.setattr(obs, "session_permission_state", auth_check)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=7)
+    for _ in range(2):
+        with pytest.raises(obs.AuthorizationUnavailable) as error:
+            session.call("execute_tool", {"tool_name": tool.name, "tool_args": {}})
+        result = obs._format_inline_error(error.value, tool.name)
+        assert result["error"] == "bkbase_metadata_unavailable" and "未执行 SQL" in result["message"]
+        assert "private details" not in str(result)
+    assert auth_check.call_count == 1
+
+
+@pytest.mark.parametrize("case", ["success", "after_trend", "denied", "wrong_id", "wrong_biz", "partial", "truncated"])
+def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypatch, case):
+    from ai_agent.services import agui_api, hermes_executor, prompt_suggestions
+    from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
+
+    _install_fake_hermes(monkeypatch)
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(hermes_executor.HermesChatExecutor, "prepare", lambda self: pytest.fail("unexpected model"))
+    user = obs.capture_user_context(request=_fake_request())
+    monkeypatch.setattr(obs, "capture_user_context", lambda **kwargs: user)
+    tool = _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}})
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(obs, "_action_display_name", lambda action: action)
+    permission = Mock(
+        return_value={
+            "state": "missing" if case == "denied" else "granted",
+            "authorization_source": "native",
+            "matched_action_id": "read",
+        }
+    )
+    monkeypatch.setattr(obs, "session_permission_state", permission)
+    dispatch = Mock(
+        return_value={
+            "id": "43" if case == "wrong_id" else "42",
+            "bk_biz_id": 8 if case == "wrong_biz" else 7,
+            "status": "RECOVERED",
+            "begin_time": 1700000000,
+            "end_time": 1700000120,
+            "is_partial": case == "partial",
+            "truncated": case == "truncated",
+            "private": "never-copy",
+        }
+    )
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+    previous = "42" if case == "after_trend" else "43"
+    rows = [
+        {"role": "user", "content": f"查看告警 {previous} 的指标趋势", "property": {"turn_id": "prior"}},
+        {"role": "assistant", "content": "旧回答"},
+        {"role": "user", "content": "查看告警 42 的时间线", "property": {"turn_id": "timeline"}},
+    ]
+    interface = Mock()
+    interface.iter_chat_session_contents.return_value = rows
+    interface.api_client.api = _fake_api(rows)
+    history, run = agui_api.prepare_history(interface, "session", "alice", bk_biz_id=7)
+    response = hermes_executor.create_chat_completion(
+        interface,
+        session_code="session",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=history,
+        agui_run=run,
+        bk_biz_id=7,
+    )
+    assert not dispatch.called
+    frames = [json.loads(line[6:]) for line in response.streaming_content if line.startswith(b"data: ")]
+    assert frames[-1]["type"] == "RUN_FINISHED"
+    assert "never-copy" not in str(frames) + str(rows)
+    assert permission.call_count == 1
+    assert permission.call_args.args[1].user.username == "alice" and permission.call_args.args[2] == 7
+    if case == "denied":
+        dispatch.assert_not_called()
+        assert "无权" in rows[-1]["content"]
+    else:
+        assert dispatch.call_count == 1
+        assert dispatch.call_args.args[0] == "get_alert_info" and dispatch.call_args.args[1]["id"] == "42"
+    if case not in ("success", "after_trend"):
+        assert "已恢复" not in rows[-1]["content"] and not any(f["type"] == "CUSTOM" for f in frames)
+        return
+    assert "持续 2 分 0 秒" in rows[-1]["content"]
+    assert frames[-2]["name"] == "monitor.report_suggestions"
+    monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
+    questions = prompt_suggestions.suggest_for_session(
+        interface, session_code="session", username="alice", agent_code="agent"
+    )
+    assert questions == frames[-2]["value"]["questions"]
+    assert len(questions) == 3
+    assert ("查看告警 42 的指标趋势" in questions) == (case != "after_trend")
+
+
+def test_timeline_separates_events_from_recovery_and_merges_equal_times():
+    from ai_agent.services.alert_timeline import alert_timeline, timeline_alert_id
+
+    assert timeline_alert_id("查看告警 42 的时间线并对比昨日") is None
+    assert timeline_alert_id("不要查看告警 42 的时间线") is None
+    data = {
+        "id": "42",
+        "bk_biz_id": 7,
+        "status": "RECOVERED",
+        "first_anomaly_time": 1700000000,
+        "begin_time": 1700000000,
+        "create_time": 1700000020,
+        "latest_time": 1700000040,
+        "end_time": 1700000120,
+    }
+
+    def show(**changes):
+        return alert_timeline({**data, **changes}, alert_id="42", bk_biz_id=7)
+
+    result = show()
+    assert result.count("06:13:20") == 1 and "首次异常、告警开始" in result
+    assert "06:13:40　创建告警" in result and "06:14:00　最近一次事件" in result
+    assert "06:15:20　告警恢复" in result
+    for end in (None, 0, True, 1700000000000, 1699999999):
+        assert "无法确认结束时间" in show(end_time=end) and "告警恢复" not in show(end_time=end)
+    assert "告警失效" in show(status="CLOSED") and "恢复" not in show(status="CLOSED")
+    assert "告警恢复" not in show(status="ABNORMAL") and "持续" not in show(status="ABNORMAL")
+    assert "恢复中" in show(status="ABNORMAL", extra_info={"is_recovering": True})
+    assert show(status="UNKNOWN") is None and show(begin_time=None) is None
+
+
+@pytest.mark.parametrize("duration", [1, 59, 60, 61, 120, 121, 86400])
+def test_alert_original_chart_includes_last_in_window_sample(settings, duration):
+    from ai_agent.services.alert_metric_query import alert_metric_query
+
+    settings.USE_TZ = True
+    alert = _trend_alert()
+    start = 1700000040
+    alert.update(begin_time=start, end_time=start + duration)
+    query = alert_metric_query(alert, alert_id="42", bk_biz_id=7)
+    window = query["time_range"]
+    bounds = [int(datetime.fromisoformat(window[key]).timestamp()) for key in ("start", "end")]
+    assert bounds[0] == start and bounds[1] - start <= 86400
+    # 与范围查询处理器一致，向下对齐后以结束时间为开区间。
+    samples = range(bounds[0] // 60 * 60, bounds[1] // 60 * 60, 60)
+    assert list(samples) == list(range(start, start + duration, 60))
+
+
+def test_graph_query_is_bound_to_host_selected_and_authorized_alert(monkeypatch, settings):
+    settings.USE_TZ = True
+    settings.BK_IAM_SYSTEM_ID = "sample"
+    user = obs.capture_user_context(request=_fake_request())
+    tool = _sample_readonly_tool("get_alert_info", with_time_range=False, extra_props={"id": {"type": "string"}})
+    monkeypatch.setattr(obs, "get_tool_registry", lambda: _FakeRegistry([tool]))
+    monkeypatch.setattr(
+        obs,
+        "session_permission_state",
+        Mock(return_value={"state": "granted", "authorization_source": "native", "matched_action_id": "read"}),
+    )
+    monkeypatch.setattr(obs, "dispatch_tool", Mock(return_value=_trend_alert()))
+    graph = Mock()
+    monkeypatch.setattr(obs, "_read_alert_graph", graph)
+    detail = {"tool_name": "get_alert_info", "tool_args": {"id": "42"}}
+    query = {"tool_name": "alert_graph_query", "tool_args": {"id": "42"}}
+    for selected in ("", "42", "43"):
+        session = obs.InlineObservabilitySession(user_ctx=user, bk_biz_id=7, direct_alert_id=selected)
+        with pytest.raises(obs.InlineObservabilityError, match="告警详情"):
+            session.call("execute_tool", query)
+        session.call("execute_tool", detail)
+        for args in ({"id": "43"}, {"id": "42", "bk_biz_id": 8}, {"id": "42", "expression": "b"}):
+            with pytest.raises(obs.InlineObservabilityError, match="告警详情"):
+                session.call("execute_tool", {**query, "tool_args": args})
+        if selected != "42":
+            with pytest.raises(obs.InlineObservabilityError, match="告警详情"):
+                session.call("execute_tool", query)
+    graph.assert_not_called()
+
+
+def test_alert_graph_reads_only_current_series(monkeypatch):
+    current = {"time_offset": "current", "datapoints": [[3, 1700000040000]]}
+    comparison = {"time_offset": "1d", "datapoints": [[7, 1700000040000]]}
+    reader = Mock(return_value={"series": [current, comparison], "trace_series": [comparison]})
+    resource = SimpleNamespace(alert_v2=SimpleNamespace(alert_graph_query=SimpleNamespace(request=reader)))
+    monkeypatch.setitem(sys.modules, "core.drf_resource", SimpleNamespace(resource=resource))
+    result = obs._read_alert_graph(alert_id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000100)
+    assert result["series"] == [current] and "trace_series" not in result
+    reader.assert_called_once_with(
+        id="42", bk_biz_id=7, start_time=1700000040, end_time=1700000100, expression="a", include_trace=False
+    )
+
+
+def test_threshold_comparison_uses_only_the_single_graph_line_and_current_window():
+    from ai_agent.services.alert_metric_query import threshold_alert_id, threshold_comparison
+
+    assert threshold_alert_id("告警 42 的峰值和触发阈值相差多少？") == "42"
+    assert threshold_alert_id("告警 42 的峰值和触发阈值相差多少？并和昨日比较") is None
+    assert threshold_alert_id("告警 42 的峰值和触发阈值相差多少？告警 43 呢") is None
+    points = [[0.3, 0], [0.2, 60000], [None, 120000], [0.3, 180000], [0.2, 300000], [0.1, 360000], [0, 420000]]
+    row = {"thresholds": [{"yAxis": 0.1}], "datapoints": points}
+    answer = threshold_comparison(row, 0.3, 60)
+    assert "峰值高出 0.2" in answer
+    assert "4 个高于阈值（分 3 段），1 个等于阈值，1 个低于阈值" in answer
+    assert "分钟" not in answer and "触发" not in answer
+    for invalid in (
+        None,
+        [],
+        [{}],
+        [{"yAxis": 0}, {"yAxis": 1}],
+        [{"yAxis": True}],
+        [{"yAxis": "3"}],
+        [{"yAxis": float("inf")}],
+    ):
+        assert threshold_comparison({**row, "thresholds": invalid}, 0.3, 60) is None
+    for peak, expected in ((-2, "峰值比阈值低 2"), (0, "峰值与阈值相等"), (2, "峰值高出 2")):
+        row = {"thresholds": [{"yAxis": 0}], "datapoints": [[peak, 0]]}
+        assert expected in threshold_comparison(row, peak, 60)
+
+
+def test_graph_unit_preserves_scale_and_ignores_untrusted_units():
+    from ai_agent.services.alert_metric_query import graph_unit, threshold_comparison
+
+    row = {"unit": "percent", "thresholds": [{"yAxis": 2}], "datapoints": [[3, 1000]]}
+    assert graph_unit(row) == "%"
+    assert "高出 1 个百分点" in threshold_comparison(row, 3, 60)
+    assert graph_unit({"unit": "percentunit"}) == "比值"
+    for raw in ("none", "unknown", "[link](example)", "missing||invalid", "a||b||c", None):
+        assert not graph_unit({"unit": raw})

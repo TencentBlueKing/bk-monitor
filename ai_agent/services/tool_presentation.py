@@ -1,9 +1,11 @@
 """Human-readable tool presentation, redaction, 6 controlled Generative UI tools, and System Prompt."""
 
 from copy import deepcopy
+from datetime import datetime, timezone
 from functools import wraps
 import json
 import re
+import time
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
@@ -20,6 +22,7 @@ from ai_agent.services.alert_diagnosis_cards import (
     normalize_event_records_data,
     normalize_log_records_data,
     normalize_metric_series_data,
+    summarize_metric_series,
 )
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_PUBLICATION_MARKER,
@@ -150,6 +153,92 @@ def _trim_large_strings(value, *, max_str_len: int):
     return value
 
 
+def _add_metric_time_ranges(data):
+    """将目录给出的秒级分段转成 execute_tool 可直接复用的时间，避免模型手算时间戳。"""
+    alert = data.get("alert")
+    window = alert.get("analysis_window") if isinstance(alert, dict) else None
+    segments = window.get("segments") if isinstance(window, dict) else None
+    if not isinstance(segments, list):
+        return
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        start, end = segment.get("start_time"), segment.get("end_time")
+        if type(start) is not int or type(end) is not int or not 0 < end - start <= 86400:
+            continue
+        try:
+            segment["time_range"] = {
+                "start": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                "end": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+            }
+        except (ValueError, OSError, OverflowError):
+            continue
+
+
+def _compact_metric_result(payload, limit):
+    """在通用截断前保留时序证据和完整表达式。只处理模型副本，不改卡片引用。"""
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    if payload.get("tool_name") == "execute_range_query" and isinstance(data.get("series"), list):
+        series = data["series"]
+        summaries = summarize_metric_series(series)
+        payload["data"] = {
+            **{k: data[k] for k in ("unit", "is_partial", "truncated") if k in data},
+            "series_count": len(series),
+            "series_summary": summaries,
+            "point_format": "[数值, 毫秒时间戳]，last_valid 为最后一个有效点，缺测不补零。",
+        }
+        payload["truncated"] = True
+        payload["truncation_hint"] = "每条曲线独立统计，不要按摘要重建曲线。"
+        # 只省略整条摘要，不裁剪标签后再把不同曲线误认为同一条。
+        while summaries and _compact_json_len(payload) > limit:
+            del summaries[len(summaries) // 2 :]
+            payload["truncation_hint"] = "曲线摘要超限，不能推断全局峰值。以 series_count 判断是否返回曲线。"
+    elif payload.get("tool_name") == "get_alert_info" and (payload.get("host_evidence") or {}).get(
+        "alert_metric_query"
+    ):
+        # 原图表达式只能整体保留或省略，避免通用字符串截断后发出错误查询。
+        payload["data"] = {k: data[k] for k in ("id", "bk_biz_id", "begin_time", "end_time", "alert_name") if k in data}
+        payload["truncated"] = True
+        payload["truncation_hint"] = "告警详情已折叠，原图查询条件保留完整。"
+    elif payload.get("tool_name") == "find_metrics" and data.get("mode") == "diagnostic":
+        payload["truncated"] = True
+        payload["truncation_hint"] = "候选未实查。保留策略表达式和候选模板，未显示的候选不能视为不存在。"
+        for key in ("related_tables", "query_meta", "budgets"):
+            data.pop(key, None)
+        fields = (
+            "metric_id",
+            "scope",
+            "entity_ref",
+            "applied_labels",
+            "missing_labels",
+            "unapplied_alert_labels",
+            "verification_status",
+            "templates",
+        )
+        for key in ("trigger_metrics", "keyword_matches", "table_metrics", "alert_object_metrics"):
+            group = data.get(key)
+            if isinstance(group, dict) and isinstance(group.get("items"), list):
+                group["items"] = [
+                    {k: item[k] for k in fields if k in item} for item in group["items"] if isinstance(item, dict)
+                ]
+        if data.get("branch") == "alert_only" and _compact_json_len(payload) > limit:
+            data.pop("alert_object_metrics", None)
+    else:
+        return None
+    if _compact_json_len(payload) <= limit:
+        return payload
+    return {
+        "truncated": True,
+        "status": payload.get("status"),
+        "tool_name": payload["tool_name"],
+        **({"host_truncation": payload["host_truncation"]} if payload.get("host_truncation") else {}),
+        **({"result_ref": payload["result_ref"]} if payload.get("result_ref") else {}),
+        "truncation_hint": "指标结果超过上限，无法完整展示。请缩小时间或候选范围，不能据此判断无数据。",
+    }
+
+
 def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref: str = ""):
     """Structured bounded truncation preserving valid JSON + total/returned metadata for LLM reasoning."""
     max_chars = int(
@@ -187,10 +276,16 @@ def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref:
         return result
 
     payload = deepcopy(result)
+    data = payload.get("data")
+    if payload.get("tool_name") == "find_metrics" and isinstance(data, dict) and data.get("mode") == "diagnostic":
+        _add_metric_time_ranges(data)
     if result_ref:
         payload["result_ref"] = result_ref
     if _compact_json_len(payload) <= max_chars:
         return payload
+
+    if compact := _compact_metric_result(payload, max_chars):
+        return compact
 
     container, list_key = _pick_primary_list_container(payload)
     if container is not None and list_key is not None:
@@ -312,6 +407,22 @@ def build_runtime_system_prompt(
             '- 查告警详情且已有明确 ID：`tool_name="get_alert_info"`，`tool_args={"id":"<告警ID>"}`，无需先查列表。\n'
             '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`，'
             "带顶层 `time_range`；只有明确要求趋势或分类统计时才传 `show_aggs:true`。\n"
+            "- 告警指标趋势：先用 get_alert_info，优先将 host_evidence.alert_metric_query 原样传给 execute_tool，"
+            "它按原始聚合与条件生成 PromQL。PromQL 的计算时刻与告警原图的采样时间可能不同，"
+            "不要把查询点当成告警事件值或当前值。监控自定义时序表不能当作 BkBase 表改用 SQL。"
+            '没有原图查询时再用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
+            "核对实体绑定、策略条件和时间分段，复用 analysis_window.segments 中的 time_range。"
+            "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
+            "series_summary 是按曲线统计的摘要，发卡用原 result_ref。空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
+            "- 告警日志：优先用 `get_alert_log_relations`（alert_id）定位索引，已知索引可直接用 `search_logs`"
+            "（index_set_id、query_string、limit、顶层 time_range）。索引集精确过滤先核对字段，再传"
+            ' conditions={"field_list":[{"field_name":"<字段>","op":"eq","value":["<值>"]}],"condition_list":[]}。'
+            "多个条件用 and 连接。row_keyword 仅过滤返回样本，不改变上游 total。"
+            "仅关键词命中时明确说是关键词匹配，不当作精确级别统计。"
+            "问告警期间日志时按详情 begin_time 到 end_time 查询，不沿用关联发现或趋势图的扩展时间。"
+            "关联索引可能由多个服务共享，核对告警目标和服务字段。未能限定服务时明确说明，"
+            "不要把其他服务或恢复后的日志归为该告警错误。\n"
+            "- `authorization_unavailable` 表示鉴权服务不可用，本轮停止重试该工具并说明原因。\n"
             '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；可用顶层 `row_keyword` 按名称筛选。\n'
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
             '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。\n'
@@ -466,6 +577,7 @@ def _publication_tool_handler(handler):
 def build_generative_ui_tools(collector: TurnPublicationCollector):
     """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
     from hermes_core import HermesTool
+    from opentelemetry import trace
 
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import AuthorizationUnavailable, session_permission_state
@@ -502,8 +614,15 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         try:
             with inprocess_request_scope(user_ctx, biz_id) as request:
                 # Check alert-read permission before reading storage. The loader binds the alert to this business.
+                span = trace.get_current_span()
+                started = time.monotonic()
                 tool = get_tool_registry().get("get_alert_info")
-                state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                ready = time.monotonic()
+                span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
+                try:
+                    state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                finally:
+                    span.set_attribute("bk.alert_analysis.permission_seconds", time.monotonic() - ready)
                 if not state["authorized"]:
                     extra = {"action_id": state.get("action_id") or tool.iam_action}
                     if state.get("apply_url"):
@@ -514,6 +633,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     bk_biz_id=biz_id,
                     components=selected,
                     username=user_ctx.username,
+                    tenant_id=user_ctx.tenant_id,
                 )
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
@@ -534,23 +654,25 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 str(status or "no_precomputed_analysis"), str(result.get("hint") or "暂无可展示的告警诊断"), extra=extra
             )
 
-        staged_refs = []
         alert_summary = result.get("alert_summary") or {}
         window = {
             key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
         }
         followup_context = {"alert_window": window} if window else {}
         try:
-            for card in result["cards"]:
-                ref = collector.publish(
-                    card["card_type"],
-                    card["data"],
-                    block_id=f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
-                    title=card.get("title") or "",
-                    source_alert_id=resolved_alert_id,
-                    query_context=followup_context,
-                )
-                staged_refs.append(ref)
+            staged_refs = collector.publish_many(
+                [
+                    {
+                        "card_type": card["card_type"],
+                        "data": card["data"],
+                        "title": card.get("title") or "",
+                        "block_id": f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
+                    }
+                    for card in result["cards"]
+                ],
+                source_alert_id=resolved_alert_id,
+                query_context=followup_context,
+            )
         except PublicationStorageError as error:
             return _err("storage_error", str(error))
         except ValueError as error:
@@ -674,6 +796,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         match_count=None,
         pattern=None,
         samples: list | None = None,
+        sample_count: int = 5,
         series: list[dict] | None = None,
     ) -> str:
         try:
@@ -681,13 +804,16 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 entry = collector.evidence_store.get(result_ref)
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
-                data, meta = extract_observability_from_evidence("log_records", entry, title=title)
+                data, meta = extract_observability_from_evidence(
+                    "log_records", entry, title=title, sample_count=sample_count
+                )
             else:
                 safe_samples = sanitize_value(samples or [])
                 data, meta = normalize_log_records_data(
                     match_count=match_count,
                     pattern=sanitize_value(pattern),
                     samples=safe_samples,
+                    sample_count=sample_count,
                     series=series or [],
                 )
             ref = collector.publish("log_records", data, title=title or "日志明细")
@@ -876,6 +1002,13 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     "result_ref": {"type": "string", "description": "本轮成功查询工具返回的引用 ID"},
                     "title": {"type": "string", "description": "可选摘要标题"},
                     "match_count": {"type": "number", "description": "查询窗口内的真实日志命中总数"},
+                    "sample_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "default": 5,
+                        "description": "展示样本数，不改变查询命中总数",
+                    },
                     "pattern": {"description": "日志聚类模式字符串或 token 数组"},
                     "samples": {"type": "array", "description": "脱敏后的代表性日志样本列表"},
                     "series": {"type": "array", "description": "可选日志分桶趋势数组"},
