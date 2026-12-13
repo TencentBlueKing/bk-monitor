@@ -724,7 +724,9 @@ def test_unconfirmed_analysis_subject_never_becomes_a_card(extra):
     assert "cards" not in result
 
 
-@pytest.mark.parametrize("status", ["running", "not_found", "missing_task", "mismatch", "failed", "denied"])
+@pytest.mark.parametrize(
+    "status", ["running", "not_found", "missing_task", "mismatch", "failed", "denied", "timeout", 503, 404, 401]
+)
 def test_direct_report_only_offers_timeline_from_verified_document(settings, monkeypatch, status):
     from contextlib import nullcontext
     from unittest.mock import Mock
@@ -760,7 +762,16 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
             "is_mock": False,
         }
     )
-    if status == "missing_task":
+    if status == "timeout":
+        from requests.exceptions import ReadTimeout
+
+        fetch.side_effect = ReadTimeout()
+    elif isinstance(status, int):
+        response = Response()
+        response.status_code = status
+        response._content = b"{}"
+        fetch.side_effect = HTTPError(response=response)
+    elif status == "missing_task":
         response = Response()
         response.status_code = 404
         response._content = json.dumps({"code": "not_found", "message": "当前告警没有分析任务，请先发起分析"}).encode()
@@ -784,7 +795,13 @@ def test_direct_report_only_offers_timeline_from_verified_document(settings, mon
     assert not collector.refs
     answer = done["content"]
     questions = report_suggestions({"question": question, "answer": answer}, {})
-    if status in ("running", "not_found", "missing_task"):
+    if status in ("timeout", 503):
+        assert public_result["is_error"] and "alert_summary" not in public_result["result"]
+        assert done["direct_answer"] and "暂时无法确认原因" in answer and "告警恢复" in answer
+        assert "没有独立分析任务" not in answer and questions
+        if status == 503:
+            assert json.loads(public_result["result"])["upstream_http_status"] == 503
+    elif status in ("running", "not_found", "missing_task"):
         assert not public_result["is_error"] and "alert_summary" not in public_result["result"]
         assert done["direct_answer"] and "持续 1 分 0 秒" in answer and "告警恢复" in answer
         assert {"running": "仍在分析", "not_found": "暂时没有", "missing_task": "还没有独立分析任务"}[status] in answer

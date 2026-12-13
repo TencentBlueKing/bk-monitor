@@ -1232,3 +1232,61 @@ def test_graph_unit_preserves_scale_and_ignores_untrusted_units():
     assert graph_unit({"unit": "percentunit"}) == "比值"
     for raw in ("none", "unknown", "[link](example)", "missing||invalid", "a||b||c", None):
         assert not graph_unit({"unit": raw})
+
+
+def test_large_trace_retains_root_error_and_slowest_child_at_both_limits():
+    from ai_agent.services.tool_presentation import bound_tool_result_for_model
+
+    rows = [
+        {
+            "span_id": "root",
+            "parent_span_id": "",
+            "resource": {"service.name": "sample"},
+            "start_time": 12345,
+            "attributes": {"large": "x" * (obs.MAX_RESPONSE_BYTES + 1)},
+        },
+        {"span_id": "child", "parent_span_id": "root", "elapsed_time": 40, "status": {"code": 2}},
+        {"span_id": "orphan", "parent_span_id": "absent", "resource": []},
+    ]
+    summary = obs._trace_detail_summary({"trace_data": rows})
+    assert summary["root_samples"] == [{"spanId": "root", "serviceName": "sample", "start_time": 12345}]
+    assert summary["error_samples"][0]["spanId"] == "child"
+    assert summary["slowest_children"][0]["duration_us"] == 40
+    result = {"tool_name": "get_trace_detail", "data": {"trace_data": rows, "trace_summary": summary}}
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=2)
+    for view in (
+        session._apply_row_keyword_and_cap(result, None),
+        bound_tool_result_for_model(result, limit=1024, result_ref="ev-1"),
+    ):
+        assert view["data"] == {"trace_summary": summary}
+        assert view["truncated"]
+    assert len(result["data"]["trace_data"]) == 3
+
+
+def test_dashboard_filter_operates_on_readable_items_instead_of_folders():
+    data = [
+        {
+            "title": "group",
+            "dashboards": [
+                {"title": "visible", "uid": "one", "has_permission": True, "tags": ["x" * 10000]},
+                {"title": "hidden", "has_permission": False},
+                {"title": "unknown"},
+            ],
+        },
+        {"dashboards": []},
+    ]
+    assert obs._dashboard_rows(data) == [{"title": "visible", "folder": "group", "uid": "one"}]
+
+
+def test_event_samples_do_not_claim_total_or_publish_unverified_counts():
+    from ai_agent.services.alert_diagnosis_cards import CardNormalizationError, extract_observability_from_evidence
+
+    data = {
+        "list": [{"time": {"value": 123}, "event_name": {"alias": "sample"}, "origin_data": {"x": 1}}],
+        "query_config": {"limit": 100},
+    }
+    view = obs._event_samples(data)
+    assert view["list"] == [{"time": 123, "event_name": "sample"}]
+    assert view["sample_count"] == 1 and view["total"] is None
+    with pytest.raises(CardNormalizationError, match="未返回事件总数"):
+        extract_observability_from_evidence("event_records", {"tool_name": "search_event_log", "data": data})

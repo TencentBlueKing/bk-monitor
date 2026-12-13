@@ -28,6 +28,8 @@ _TIMELINE_NOTES = {
     "analysis_task_missing": "这条告警还没有独立分析任务。",
     "no_precomputed_analysis": "暂时没有可展示的独立分析结论。",
     "running": "这条告警仍在分析中。",
+    "alert_analysis_timeout": "读取独立分析超时，暂时无法确认原因。",
+    "alert_analysis_upstream_error": "独立分析服务暂时不可用，暂时无法确认原因。",
 }
 REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
 
@@ -184,6 +186,11 @@ def diagnosis_events(tool, arguments, question, span):
     if component == "report" and note and timeline:
         # The user sees the timeline in the reply. Keep the tool summary free of duplicate data and model instructions.
         call.result = {"status": receipt["error"], "message": note}
+        if receipt["error"] in {"alert_analysis_timeout", "alert_analysis_upstream_error"}:
+            # 时间线来自监控，不能把分析服务失败记录成发卡成功。
+            call.result["isError"] = True
+            if code := receipt.get("upstream_http_status"):
+                call.result["upstream_http_status"] = code
         if span is not None:
             span.set_attribute("bk.turn.route", "direct_alert_report_timeline")
         answer = f"{note}{_TIMELINE_INTRO}{timeline}"

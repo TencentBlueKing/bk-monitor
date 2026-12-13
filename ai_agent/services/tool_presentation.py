@@ -284,6 +284,12 @@ def bound_tool_result_for_model(result, *, limit: int | None = None, result_ref:
     if _compact_json_len(payload) <= max_chars:
         return payload
 
+    if payload.get("tool_name") == "get_trace_detail" and isinstance(data, dict) and data.get("trace_summary"):
+        # 裁掉原始属性时仍保留入口、异常及最慢子调用，避免一条大 Span 挤掉所有证据。
+        compact = {**payload, "data": {"trace_summary": data["trace_summary"]}, "truncated": True}
+        if _compact_json_len(compact) <= max_chars:
+            return compact
+
     if compact := _compact_metric_result(payload, max_chars):
         return compact
 
@@ -423,9 +429,12 @@ def build_runtime_system_prompt(
             "关联索引可能由多个服务共享，核对告警目标和服务字段。未能限定服务时明确说明，"
             "不要把其他服务或恢复后的日志归为该告警错误。\n"
             "- `authorization_unavailable` 表示鉴权服务不可用，本轮停止重试该工具并说明原因。\n"
-            '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；可用顶层 `row_keyword` 按名称筛选。\n'
+            '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；row_keyword 匹配整行。按名称查询须再逐条核对 index_set_name，不匹配的不列出。\n'
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
-            '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。\n'
+            '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。'
+            "先看 trace_summary 的入口候选 root_samples、错误样本 error_samples 和最慢子调用，足以回答时不要再查 Span。\n"
+            "- search_event_log 未返回 total 时只列本页样本及查询时间范围，不能按样本数发卡或推断总数。\n"
+            "- get_dashboard_tree_list 按可访问的仪表盘逐条返回，直接引用 title 和 folder，未查配置时仅按名称推测用途。\n"
             "- `execute_tool` 的 `bk_biz_id` 由宿主强制绑定当前业务，切勿在 `tool_args` 中伪造或跨业务传参；"
             '含 `start_time`/`end_time` 的查询一律用顶层 `time_range`（如 `{"lookback":15,"unit":"minutes"}`），勿手算时间戳。\n'
             "- 目录结果较大时可传 `row_keyword` 过滤；遇到 `permission_denied` 直接向用户说明缺失权限与 `apply_url`，不要重试。\n"
@@ -437,6 +446,7 @@ def build_runtime_system_prompt(
         "工具使用纪律：\n"
         "- 用户询问告警、指标、日志、事件或资源状态时，先调用对应工具取得真实数据再作答，严禁凭空编造数据。\n"
         f"{inline_mcp_lines}"
+        "- 仅引用历史消息时说清是上次查询结果，不声称本轮已重查。\n"
         "- 同一轮不得用完全相同的参数重复调用同一只读工具；信息已足够回答时立即收敛并结束本轮。\n"
         "- 查询结果为空且未标记 `truncated=true` 时，只表示当前条件内未检索到记录，不代表业务无异常；不要换同义词反复试探。\n"
         "- 返回 `status=partial_result` 时，按 `partial_scopes` 说明受影响的数据，不能把不全的样本或统计当作完整结论。\n"
@@ -501,6 +511,11 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
             "用户只问单个数值、明确要纯文字，或查询结果为空时直接用文字回答。"
             "缺测值保留未知不补零，样本条数不能充当全窗口命中总数，相关性不能写成确定根因。"
         )
+
+    paragraphs.append(
+        "只在本轮发卡工具成功登记后提示用户查看卡片。发卡失败时直接概括已查到的事实，"
+        "不能宣称已展示，不能编造缺少的字段来重试。"
+    )
 
     conclusion_hint = (
         "实时查证后的告警结论可用 `publish_alert_conclusion_card` 整理发布，允许如实标注根因待确认。"

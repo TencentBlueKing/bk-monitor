@@ -94,29 +94,76 @@ def _trace_detail_summary(data: dict) -> dict | None:
     if not isinstance(rows, list) or not rows:
         return None
     spans = [row for row in rows if isinstance(row, dict)]
-    span_ids = {row.get("span_id") for row in spans if isinstance(row.get("span_id"), str)}
+    if not spans:
+        return None
+    span_ids = {row["span_id"] for row in spans if isinstance(row.get("span_id"), str) and row["span_id"]}
     children = [
         row
         for row in spans
-        if row.get("parent_span_id") in span_ids
+        if isinstance(row.get("parent_span_id"), str)
+        and row["parent_span_id"] in span_ids
         and type(row.get("elapsed_time")) in (int, float)
         and row["elapsed_time"] >= 0
     ]
     slowest = sorted(children, key=lambda row: row["elapsed_time"], reverse=True)[:8]
-    samples = [
-        {
+
+    def sample(row):
+        resource = row.get("resource")
+        status = row.get("status")
+        fields = {
             "spanId": row.get("span_id"),
             "traceId": row.get("trace_id"),
-            "serviceName": (row.get("resource") or {}).get("service.name"),
+            "serviceName": resource.get("service.name") if isinstance(resource, dict) else None,
             "spanName": row.get("span_name"),
-            "duration_us": row["elapsed_time"],
+            "start_time": row.get("start_time"),
+            "duration_us": row.get("elapsed_time"),
+            "status_code": status.get("code") if isinstance(status, dict) else None,
         }
-        for row in slowest
+        return {
+            key: value[:160] if isinstance(value, str) else value
+            for key, value in fields.items()
+            if type(value) in (str, float, int)
+        }
+
+    # 仅显式无父节点的 Span 可作为入口候选。缺失父 Span 可能是采样造成的。
+    roots = [row for row in spans if row.get("parent_span_id") in ("", "0000000000000000")]
+    errors = [row for row in spans if isinstance(row.get("status"), dict) and row["status"].get("code") in (2, "2")]
+    return {
+        "span_count": len(spans),
+        "error_count": len(errors),
+        "root_samples": [sample(row) for row in roots[:3]],
+        "error_samples": [sample(row) for row in errors[:5]],
+        "slowest_children": [sample(row) for row in slowest],
+    }
+
+
+def _dashboard_rows(folders):
+    """先展开已授权的仪表盘，再按条目过滤与截断，避免首个目录过大导致整页为空。"""
+    return [
+        {"folder": folder.get("title"), "title": item["title"], "uid": item.get("uid")}
+        for folder in folders
+        if isinstance(folder, dict) and isinstance(folder.get("dashboards"), list)
+        for item in folder["dashboards"]
+        if isinstance(item, dict) and item.get("has_permission") is True and item.get("title")
     ]
-    errors = sum(
-        (row.get("status") or {}).get("code") in (2, "2") for row in spans if isinstance(row.get("status"), dict)
-    )
-    return {"span_count": len(spans), "error_count": errors, "slowest_children": samples}
+
+
+def _event_samples(data):
+    """事件检索只返回当前页，不能用 limit、样本数或过滤后的条数推算命中总数。"""
+
+    def display(field):
+        if isinstance(field, dict):
+            return field.get("alias") or field.get("value")
+        return field
+
+    keys = ("time", "source", "event_name", "type", "target", "event.content")
+    items = [{key: display(row[key]) for key in keys if key in row} for row in data["list"] if isinstance(row, dict)]
+    return {
+        "list": items,
+        "sample_count": len(items),
+        "total": None,
+        "display_hint": "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。",
+    }
 
 
 def schema_outline(schema: dict[str, Any], *, limit: int = 3000) -> dict[str, Any]:
@@ -648,6 +695,11 @@ class InlineObservabilitySession:
             }
         if _json_size(result) <= MAX_RESPONSE_BYTES:
             return result
+        data = result.get("data")
+        if result.get("tool_name") == "get_trace_detail" and isinstance(data, dict) and data.get("trace_summary"):
+            summary = {**result, "data": {"trace_summary": data["trace_summary"]}, "truncated": True}
+            if _json_size(summary) <= MAX_RESPONSE_BYTES:
+                return summary
         rows, rebuild = _result_rows(result)
         if rows is None:
             raise InlineObservabilityError(
@@ -847,6 +899,8 @@ class InlineObservabilitySession:
             from ai_agent.services.alert_instances import project_spans
 
             data = project_spans(data)
+        if tool_name == "get_dashboard_tree_list" and isinstance(data, list):
+            data = _dashboard_rows(data)
         if tool_name == "get_trace_detail" and isinstance(data, dict):
             if trace_summary := _trace_detail_summary(data):
                 trace_summary["app_name"] = values.get("app_name", "")
@@ -1144,6 +1198,11 @@ def build_inline_observability_tools(
                         }
                     if ref_id and underlying_name == "search_logs":
                         res = _project_log_columns(res, arguments.get("tool_args") or {})
+                # 保留本轮原始证据；只给模型发送展示字段，避免重复的原始事件和查询配置挤占预算。
+                if not is_error and res.get("tool_name") == "search_event_log":
+                    data = res.get("data")
+                    if isinstance(data, dict) and data.get("total") is None and isinstance(data.get("list"), list):
+                        res = {**res, "data": _event_samples(data)}
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error
