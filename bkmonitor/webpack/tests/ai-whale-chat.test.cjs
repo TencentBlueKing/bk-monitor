@@ -931,3 +931,45 @@ test('编辑流重连时会话失效且 SDK 未回调结束，清除生成态并
   await chat.session.send('继续');
   assert.equal(state.chats.at(-1).content, '继续');
 });
+
+for (const [action, rate] of [['like', 5], ['unlike', 0]]) {
+  test('切回重发中的会话后，反馈只提交当前显示的原始提问 ' + action, async t => {
+    const { chat, main, source, other, edit, release, stream } = await beginPendingEdit(t);
+    const feedback = [];
+    main.session.postSessionFeedback = async data => feedback.push(data);
+    release.resolve();
+    await edit;
+    await chat.session.switchSession(other.sessionCode);
+    const previous = { role: 'assistant', id: 'previous-answer' };
+    main.message.list.value = [{ role: 'user', id: 'previous-user' }, previous];
+    await chat.session.switchSession(source.sessionCode);
+
+    const answer = { id: 'answer', role: 'assistant', status: 'streaming' };
+    const list = stream().message.list;
+    if (action === 'like') {
+      stream().message.plusMessage(answer);
+    } else {
+      // SDK 替换数组后，按原来的下标读取会拿到另一条提问。
+      list.value = [{ ...list.value[0], id: 'updated' }, answer];
+    }
+    chat.session.handleAgentFeedback({ id: action }, [previous], [], '');
+    chat.session.handleAgentFeedback({ id: action }, [{ ...answer }], [], '');
+    assert.deepEqual(feedback, [{
+      sessionCode: source.sessionCode, sessionContentIds: [action === 'like' ? 'saved' : 'updated'],
+      rate, labels: [], comment: '',
+    }]);
+  });
+}
+
+test('反馈忽略会话归属不符的提问', async t => {
+  const { chat, state, client } = setup(t);
+  const [, other] = seedHistory(state, client, [12, 12]);
+  await chat.session.init();
+  const { session, message } = state.helpers[0];
+  const feedback = [];
+  session.postSessionFeedback = async data => feedback.push(data);
+  const answer = { id: 'answer', role: 'assistant' };
+  message.list.value = [{ role: 'user', id: 'user', sessionCode: other.sessionCode }, answer];
+  chat.session.handleAgentFeedback({ id: 'like' }, [answer], [], '');
+  assert.deepEqual(feedback, []);
+});

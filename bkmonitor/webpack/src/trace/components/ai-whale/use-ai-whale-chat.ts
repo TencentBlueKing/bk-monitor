@@ -172,7 +172,9 @@ const createChatSession = (
 
   const currentSessionCode = computed(() => session.current.value?.sessionCode || '');
   const currentEdit = computed(() => editStreams.get(currentSessionCode.value));
-  const messages = computed(() => (currentEdit.value ?? helper).message.list.value as unknown as Message[]);
+  // 展示和操作始终读取同一份原始消息，编辑流可能在切回后替换整个列表。
+  const activeMessages = computed(() => (currentEdit.value ?? helper).message.list.value);
+  const messages = computed(() => activeMessages.value as unknown as Message[]);
   // 仅投影展示文本；原始消息仍用于鉴权追问、重发与历史持久化。
   const displayMessages = computed(() =>
     messages.value.map(item => {
@@ -292,7 +294,11 @@ const createChatSession = (
 
   const openSession = async (sessionCode: string) => {
     await session.chooseSession(sessionCode, { loadMessages: false });
-    if (editStreams.has(sessionCode)) return;
+    const editing = editStreams.get(sessionCode);
+    if (editing) {
+      message.list.value = editing.message.list.value;
+      return;
+    }
     await message.getMessages(sessionCode);
     markUnanswered();
     if (!sending.value) void loadSuggestions(sessionCode);
@@ -541,11 +547,19 @@ const createChatSession = (
         (target.id && item.id === target.id)
     );
 
+  const userAt = (index: number) => {
+    const item = activeMessages.value[index];
+    if (item?.role !== MessageRole.User || (item.sessionCode && item.sessionCode !== currentSessionCode.value)) {
+      return undefined;
+    }
+    return item;
+  };
+
   /** 回复消息组所属的用户提问 */
   const findTurnUser = (group: Message[]) => {
     const index = group.length ? indexOfMessage(group[0]) : -1;
     for (let i = index; i >= 0; i--) {
-      if (messages.value[i].role === MessageRole.User) return message.list.value[i] as IUserMessage;
+      if (activeMessages.value[i].role === MessageRole.User) return userAt(i);
     }
     return undefined;
   };
@@ -661,13 +675,13 @@ const createChatSession = (
 
   const handleUserAction = async (tool: { id?: string }, target: Message) => {
     if (tool.id !== 'delete') return;
-    const user = message.list.value[indexOfMessage(target)];
-    if (user?.role === MessageRole.User) await deleteTurn(user);
+    const user = userAt(indexOfMessage(target));
+    if (user) await deleteTurn(user);
   };
 
   const editMessage = async (target: Message, content: unknown, docSchema?: TagSchema) => {
-    const user = message.list.value[indexOfMessage(target)];
-    if (user?.role !== MessageRole.User || typeof content !== 'string') return;
+    const user = userAt(indexOfMessage(target));
+    if (!user || typeof content !== 'string') return;
     // 编辑框只展示正文。历史卡片追问仍绑定原来的选区，由后端重新校验。
     const suffix = typeof user.content === 'string' ? user.content.match(CARD_CONTEXT_SUFFIX)?.[0] : undefined;
     const text = content.replace(CARD_CONTEXT_SUFFIX, '').trimEnd();
@@ -679,8 +693,8 @@ const createChatSession = (
   };
 
   const editShortcutMessage = async (target: Message, values: ShortcutValues) => {
-    const user = message.list.value[indexOfMessage(target)];
-    if (user?.role !== MessageRole.User) return;
+    const user = userAt(indexOfMessage(target));
+    if (!user) return;
     const shortcut = shortcuts.value.find(item => item.id === user.property?.extra?.command);
     if (!shortcut) return;
     const { content, property } = buildShortcutMessage(shortcut, { ...getShortcutValues(user.property), ...values });
