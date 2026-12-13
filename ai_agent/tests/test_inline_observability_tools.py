@@ -1051,6 +1051,7 @@ def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypat
             "status": "RECOVERED",
             "begin_time": 1700000000,
             "end_time": 1700000120,
+            "duration": "1m 20s",
             "is_partial": case == "partial",
             "truncated": case == "truncated",
             "private": "never-copy",
@@ -1094,7 +1095,8 @@ def test_timeline_stream_reads_only_current_authorized_alert(settings, monkeypat
     if case not in ("success", "after_trend"):
         assert "已恢复" not in rows[-1]["content"] and not any(f["type"] == "CUSTOM" for f in frames)
         return
-    assert "持续 2 分 0 秒" in rows[-1]["content"]
+    assert "告警持续时间 1m 20s" in rows[-1]["content"]
+    assert "06:15:20　告警恢复" in rows[-1]["content"]
     assert frames[-2]["name"] == "monitor.report_suggestions"
     monkeypatch.setattr(prompt_suggestions, "_call_model", lambda *args: pytest.fail("unexpected model"))
     questions = prompt_suggestions.suggest_for_session(
@@ -1125,6 +1127,16 @@ def test_timeline_separates_events_from_recovery_and_merges_equal_times():
         return alert_timeline({**data, **changes}, alert_id="42", bk_biz_id=7)
 
     result = show()
+    assert "持续时间" not in result and "从告警开始到恢复用时 2m" in result
+    # 详情接口已格式化，文档提供秒数。两者都采用记录值，包括最短时长和关联策略。
+    for duration in (60, "1m"):
+        assert show(duration=duration) == show(duration="1m")
+        assert "告警持续时间 1m" in show(duration=duration)
+        assert "到恢复用时" not in show(duration=duration)
+    assert "告警持续时间 1h 2m" in show(duration=3723, status="ABNORMAL")
+    assert "告警持续时间 3m" in show(duration="3m", status="CLOSED")
+    for invalid in (None, False, -1, 1700000000000, "3m\nextra", "unknown", [], {}):
+        assert show(duration=invalid) == result
     assert result.count("06:13:20") == 1 and "首次异常、告警开始" in result
     assert "06:13:40　创建告警" in result and "06:14:00　最近一次事件" in result
     assert "06:15:20　告警恢复" in result
