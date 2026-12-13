@@ -324,17 +324,62 @@ test('未展开只读配置，首次诊断不等待配置也不恢复旧会话�
   assert.equal(chat.session.currentSessionCode.value, old.sessionCode);
 });
 
-test('已主动选择的会话继续诊断，切换告警不会把消息写进旧会话', async t => {
+test('同一业务从历史进入诊断时独立命名，同告警复用，换告警建新会话', async t => {
   const { chat, state, client } = setup(t);
   const [recent, selected] = seedHistory(state, client, [12, 12]);
   await chat.session.init();
   assert.equal(chat.session.currentSessionCode.value, recent.sessionCode);
   await chat.session.switchSession(selected.sessionCode);
-  await chat.ask('诊断', { alarmId: '42', bizId: 12 });
-  assert.equal(state.chats[0].sessionCode, selected.sessionCode);
+  const target = { alarmId: '42', bizId: 12 };
+  await chat.ask('诊断', target);
+  const first = state.chats[0].sessionCode;
+  assert.notEqual(first, selected.sessionCode);
+  assert.equal(chat.session.currentSession.value.sessionName, '分析告警 42');
+  assert.equal(chat.session.messages.value.length, 0);
+  await chat.ask('再次诊断', target);
+  assert.equal(state.chats[1].sessionCode, first);
   await chat.ask('诊断', { alarmId: '43', bizId: 12 });
-  assert.notEqual(state.chats[1].sessionCode, selected.sessionCode);
+  assert.notEqual(state.chats[2].sessionCode, first);
+  assert.equal(chat.session.currentSession.value.sessionName, '分析告警 43');
   assert.deepEqual(state.pages, [1]);
+});
+
+test('停靠后切到其他历史不附加当前告警，再点诊断不会写进该历史', async t => {
+  const { chat, state, client } = setup(t);
+  const [old] = seedHistory(state, client, [12]);
+  const target = { alarmId: '42', bizId: 12 };
+  await chat.session.init();
+  chat.setDockContext(target);
+  await chat.ask('诊断', target);
+  assert.notEqual(state.chats[0].sessionCode, old.sessionCode);
+  await chat.session.loadHistory();
+  await chat.session.switchSession(old.sessionCode);
+  await chat.session.send('普通提问');
+  assert.equal(state.chats[1].sessionCode, old.sessionCode);
+  assert.equal(state.chats[1].property?.extra?.context, undefined);
+  await chat.ask('诊断', target);
+  assert.notEqual(state.chats[2].sessionCode, old.sessionCode);
+  assert.deepEqual(alertFields(state.chats[2].property), { alert_id: '42', bk_biz_id: '12' });
+  await chat.session.send('追问');
+  assert.deepEqual(alertFields(state.chats[3].property), { alert_id: '42', bk_biz_id: '12' });
+});
+
+test('普通会话恢复未完成也能直接诊断，迟到的历史不会替换结果', async t => {
+  const { chat, state, client } = setup(t);
+  const [old] = seedHistory(state, client, [12]);
+  const gate = deferred();
+  state.beforeList = () => gate.promise;
+  const loading = chat.session.init();
+  await settleWindow();
+  const diagnosis = chat.ask('诊断', { alarmId: '42', bizId: 12 });
+  await settleWindow();
+  const code = chat.session.currentSessionCode.value;
+  gate.resolve();
+  await Promise.all([loading, diagnosis]);
+  assert.ok(code && code !== old.sessionCode);
+  assert.equal(chat.session.currentSessionCode.value, code);
+  assert.equal(state.chats.length, 1);
+  assert.equal(state.chats[0].sessionCode, code);
 });
 
 test('创建会话期间停止诊断，晚到的创建响应不能再触发消息和补全', async t => {
