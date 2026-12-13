@@ -1,0 +1,15 @@
+diff --git a/vue3/index.js b/vue3/index.js
+--- a/vue3/index.js
++++ b/vue3/index.js
+@@ -1534,10 +1534,7 @@
+             datapoints: d.datapoints,
+             key: d.key,
+             name: d.alias
+-          })),
+-          yAxis: {
+-            formatter: "percent"
+-          }
++          }))
+         }
+       }, null) : t("div", {
+         class: "ai-whale-chart is-empty"

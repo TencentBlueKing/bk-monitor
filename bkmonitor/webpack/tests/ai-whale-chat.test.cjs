@@ -973,3 +973,22 @@ test('反馈忽略会话归属不符的提问', async t => {
   chat.session.handleAgentFeedback({ id: 'like' }, [answer], [], '');
   assert.deepEqual(feedback, []);
 });
+
+test('指标卡保留计数原值，纵轴不强制使用百分比', async () => {
+  const { MetricSeriesCard } = await import(require.resolve('@blueking/ai-whale-cards', { paths: [dir] }));
+  const series = [{ key: 'sample', alias: 'count', datapoints: [[7, 1000], [12, 2000]] }];
+  const data = { result: { title: 'count', dimensions: [], series } };
+  const render = vue.createApp({}).runWithContext(() => MetricSeriesCard.setup({ data }, { emit() {} }));
+  function findChart(node) {
+    if (node?.props?.spec?.series) return node.props.spec;
+    if (Array.isArray(node?.children)) {
+      for (const child of node.children) {
+        const chart = findChart(child);
+        if (chart) return chart;
+      }
+    }
+  }
+  const spec = findChart(render());
+  assert.deepEqual(spec.series[0].datapoints, series[0].datapoints);
+  assert.notEqual(spec.yAxis?.formatter, 'percent');
+});
