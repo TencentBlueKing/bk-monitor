@@ -163,11 +163,31 @@ class StrategyConfigUpdater:
                 candidate.supplement_inst_target_dimension(items=[item])
                 item.normalize_query_dimensions(candidate.bk_biz_id)
                 item.align_no_data_dimensions(candidate.bk_biz_id)
+                candidate._inherit_legacy_kpi_routes(item, item.id)
 
-        if any("algorithms" in item_patch for item_patch in validated_patch.get("items", [])):
-            candidate.configure_saved_kpi_route(current)
-        elif query_item_patches:
-            candidate.configure_saved_kpi_route(current, keep_deployment=True)
+        route_item_patches = [
+            item_patch
+            for item_patch in validated_patch.get("items", [])
+            if "algorithms" in item_patch or "query_configs" in item_patch
+        ]
+        current_items = {item.id: item for item in candidate.items}
+        route_item_ids = {
+            cls._get_patch_item(candidate.items, current_items, item_patch).id for item_patch in route_item_patches
+        }
+        if route_item_ids:
+            candidate.validate_strict_kpi_routes(item_ids=route_item_ids)
+
+        if any("algorithms" in item_patch for item_patch in route_item_patches):
+            algorithm_item_ids = {
+                cls._get_patch_item(candidate.items, current_items, item_patch).id
+                for item_patch in route_item_patches
+                if "algorithms" in item_patch
+            }
+            candidate._mark_new_kpi_routes(reuse_positionally=False)
+            candidate.configure_saved_kpi_route(current, item_ids=algorithm_item_ids)
+            route_item_ids -= algorithm_item_ids
+        if route_item_ids:
+            candidate.configure_saved_kpi_route(current, keep_deployment=True, item_ids=route_item_ids)
 
         # 完整序列化器检查字段之间的约束，其默认值不用于回写。优先级分组键留到差异判断后按需计算。
         strategy_dict: dict[str, Any] = candidate.to_dict(convert_dashboard=False, generate_priority_group_key=False)

@@ -1378,6 +1378,7 @@ class QueryConfig(AbstractConfig):
         self.id = id
         self.metric_id = metric_id or ""
         self.instance = instance
+        self.intelligent_detect_in_request = "intelligent_detect" in kwargs
         # 存量脏数据自愈 + 写入兜底：custom/event 未显式提供 custom_event_name 时，按 metric_id 补齐。
         # metric_id 格式为 custom.event.<结果表>.<事件名|__INDEX__>，事件名本身可能包含点，
         # 因此必须用 result_table_id 精确剥离前缀而不能按点切分；前缀不匹配时不猜测（保持缺省）。
@@ -3193,9 +3194,17 @@ class Strategy(AbstractConfig):
         for item in self.items:
             item.normalize_query_dimensions(self.bk_biz_id)
             item.align_no_data_dimensions(self.bk_biz_id)
+        if self.id > 0:
+            persisted_item_ids = list(
+                ItemModel.objects.filter(strategy_id=self.id).order_by("id").values_list("id", flat=True)
+            )
+            item_matches = self._match_reused_ids([item.id for item in self.items], persisted_item_ids)
+            for item, persisted_item_id in zip(self.items, item_matches):
+                if persisted_item_id:
+                    self._inherit_legacy_kpi_routes(item, persisted_item_id)
+        new_kpi_queries = self._mark_new_kpi_routes() if save_algorithm and not rollback else set()
         strict_route_save = (
             self.id > 0
-            and settings.IS_ACCESS_BK_DATA
             and any(
                 algorithm.type == AlgorithmModel.AlgorithmChoices.IntelligentDetect
                 for item in self.items
@@ -3203,7 +3212,9 @@ class Strategy(AbstractConfig):
             )
         )
         if not strict_route_save:
-            need_access_aiops, algorithm_name = self.check_aiops_access(save_algorithm=save_algorithm and not rollback)
+            need_access_aiops, algorithm_name = self.check_aiops_access(
+                save_algorithm=save_algorithm and not rollback, new_kpi_queries=new_kpi_queries
+            )
         self.Serializer.validate_dynamic_alert_level(self.to_dict())
 
         if not rollback:
@@ -3233,8 +3244,10 @@ class Strategy(AbstractConfig):
                     if strict_route_save:
                         # A full save can omit the backend-owned route and delay.
                         previous = Strategy.from_models([strategy])[0]
+                        if save_algorithm and not rollback:
+                            new_kpi_queries = self._mark_new_kpi_routes(previous)
                         need_access_aiops, algorithm_name = self.check_aiops_access(
-                            previous, save_algorithm=save_algorithm and not rollback
+                            previous, save_algorithm=save_algorithm and not rollback, new_kpi_queries=new_kpi_queries
                         )
                         if history:
                             history.content = self.get_history_content()
@@ -3304,18 +3317,172 @@ class Strategy(AbstractConfig):
                 history.save(update_fields=["message"])
             raise
 
-    def check_aiops_access(self, previous_strategy=None, *, save_algorithm=False):
+    @staticmethod
+    def _match_reused_ids(current_ids, stored_ids, *, reuse_positionally=True):
+        reserved = set(current_ids) & set(stored_ids)
+        remaining = iter(record_id for record_id in stored_ids if record_id not in reserved)
+        used = set()
+        matches = []
+        for record_id in current_ids:
+            if record_id in reserved and record_id not in used:
+                matched = record_id
+            else:
+                matched = next(remaining, None) if reuse_positionally else None
+            used.add(matched)
+            matches.append(matched)
+        return matches
+
+    def _inherit_legacy_kpi_routes(self, item, item_id):
+        stored_algorithms = list(
+            AlgorithmModel.objects.filter(item_id=item_id)
+            .order_by("id")
+            .values_list("id", "type", "config")
+        )
+        algorithms_by_id = {record_id: (type_, config or {}) for record_id, type_, config in stored_algorithms}
+        algorithm_matches = self._match_reused_ids(
+            [algorithm.id for algorithm in item.algorithms], list(algorithms_by_id)
+        )
+        retained_algorithms = {
+            match
+            for algorithm, match in zip(item.algorithms, algorithm_matches)
+            if match is not None
+            and algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS
+            and algorithm.type == algorithms_by_id[match][0]
+            and (algorithm.config or {}).get("plan_id") == algorithms_by_id[match][1].get("plan_id")
+        }
+        previous_aiops = {
+            record_id for record_id, (type_, _) in algorithms_by_id.items() if type_ in AlgorithmModel.AIOPS_ALGORITHMS
+        }
+        stored_routes = list(
+            QueryConfigModel.objects.filter(item_id=item_id)
+            .order_by("id")
+            .values_list("id", "data_source_label", "data_type_label", "config")
+        )
+        routes_by_id = {
+            record_id: (source, type_, config or {}) for record_id, source, type_, config in stored_routes
+        }
+        matches = self._match_reused_ids([q.id for q in item.query_configs], list(routes_by_id))
+        for query, match in zip(item.query_configs, matches):
+            if match is None:
+                continue
+            source, type_, saved_config = routes_by_id[match]
+            saved_route = saved_config.get("intelligent_detect") or {}
+            route_plan = saved_route.get("plan_id")
+            owners = (
+                {
+                    record_id
+                    for record_id in previous_aiops
+                    if algorithms_by_id[record_id][1].get("plan_id") == route_plan
+                }
+                if route_plan is not None and len(previous_aiops) > 1
+                else previous_aiops
+            )
+            retained_algorithm = bool(owners) and owners.issubset(retained_algorithms)
+            same_metric = (
+                query.data_source_label == source
+                and query.data_type_label == type_
+                and getattr(query, "result_table_id", None) == saved_config.get("result_table_id")
+                and getattr(query, "metric_field", None) == saved_config.get("metric_field")
+            )
+            if not retained_algorithm or not same_metric:
+                current_route = getattr(query, "intelligent_detect", {}) or {}
+                copied_route = saved_route and current_route == saved_route
+                omitted_route = not current_route and not getattr(query, "intelligent_detect_in_request", False)
+                if retained_algorithm and saved_route.get("use_sdk") is True and (copied_route or omitted_route):
+                    query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+                elif copied_route:
+                    query.intelligent_detect = {}
+                continue
+            current_route = getattr(query, "intelligent_detect", {}) or {}
+            if saved_route.get("data_flow_id") and current_route.get("data_flow_id"):
+                current_route.setdefault("use_sdk", False)
+            if getattr(query, "intelligent_detect_in_request", False):
+                continue
+            if saved_route and not current_route:
+                query.intelligent_detect = copy.deepcopy(saved_route)
+                if query.intelligent_detect.get("data_flow_id"):
+                    query.intelligent_detect.setdefault("use_sdk", False)
+
+    def _mark_new_kpi_routes(self, previous_strategy=None, *, reuse_positionally=True):
+        kpi_type = AlgorithmModel.AlgorithmChoices.IntelligentDetect
+        if previous_strategy is not None:
+            persisted_items = [item.id for item in previous_strategy.items]
+            persisted_algorithms = [
+                (item.id, algorithm.id, algorithm.type)
+                for item in previous_strategy.items
+                for algorithm in item.algorithms
+            ]
+        elif self.id <= 0:
+            persisted_items = []
+            persisted_algorithms = []
+        else:
+            persisted_items = list(
+                ItemModel.objects.filter(strategy_id=self.id).order_by("id").values_list("id", flat=True)
+            )
+            persisted_algorithms = list(
+                AlgorithmModel.objects.filter(strategy_id=self.id)
+                .order_by("id")
+                .values_list("item_id", "id", "type")
+            )
+
+        algorithms_by_item: dict[int, list[tuple[int, str]]] = defaultdict(list)
+        for item_id, algorithm_id, algorithm_type in persisted_algorithms:
+            algorithms_by_item[item_id].append((algorithm_id, algorithm_type))
+
+        new_queries = set()
+        item_matches = self._match_reused_ids([item.id for item in self.items], persisted_items)
+        for item, stored_item_id in zip(self.items, item_matches):
+            available = dict(algorithms_by_item.get(stored_item_id, []))
+            algorithm_matches = self._match_reused_ids(
+                [algorithm.id for algorithm in item.algorithms], list(available), reuse_positionally=reuse_positionally
+            )
+            matches = [
+                (record_id, available[record_id]) if record_id is not None else None for record_id in algorithm_matches
+            ]
+
+            has_existing_kpi = any(
+                algorithm.type == kpi_type and matched is not None and matched[1] == kpi_type
+                for algorithm, matched in zip(item.algorithms, matches)
+            )
+            has_other_aiops_algorithm = any(
+                algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS and algorithm.type != kpi_type
+                for algorithm in item.algorithms
+            )
+            for algorithm, matched in zip(item.algorithms, matches):
+                if algorithm.type != kpi_type or (matched is not None and matched[1] == kpi_type):
+                    continue
+
+                config = dict(algorithm.config or {})
+                config["grey_to_bkfara"] = True
+                algorithm.config = config
+                shared_legacy_flow = len(item.algorithms) > 1 and any(
+                    query.data_type_label == DataTypeLabel.TIME_SERIES
+                    and (getattr(query, "intelligent_detect", {}) or {}).get("use_sdk") is not True
+                    and (
+                        (getattr(query, "intelligent_detect", {}) or {}).get("data_flow_id")
+                        or has_existing_kpi
+                        or has_other_aiops_algorithm
+                    )
+                    for query in item.query_configs
+                )
+                if shared_legacy_flow:
+                    config["grey_to_bkfara"] = False
+                    algorithm.config = config
+                    raise ValidationError(_("[R02] 新 KPI 与旧 Flow 共用查询，尚不支持独立路由"))
+                for query in item.query_configs:
+                    if query.data_type_label in (DataTypeLabel.TIME_SERIES, DataTypeLabel.LOG, DataTypeLabel.EVENT):
+                        query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+                        new_queries.add(query)
+        return new_queries
+
+    def check_aiops_access(self, previous_strategy=None, *, save_algorithm=False, new_kpi_queries=None):
         """
         检查智能监控接入配置
         (目前仅支持监控时序、计算平台时序数据)
         """
         from bkmonitor.models import AlgorithmModel
 
-        # 1. 未开启计算平台接入，则直接返回
-        if not settings.IS_ACCESS_BK_DATA:
-            return False, ""
-
-        # 2. 获取配置的智能检测算法(AIOPS)
+        # 1. 获取配置的智能检测算法(AIOPS)
         intelligent_algorithm = None
         algorithm_plan_id = None
         for algorithm in chain(*(item.algorithms for item in self.items)):
@@ -3324,20 +3491,30 @@ class Strategy(AbstractConfig):
                 algorithm_plan_id = algorithm.config.get("plan_id", 0)
                 break
 
-        # 3. 未找到配置的智能检测算法(AIOPS)，则直接返回
-        if save_algorithm and self.configure_saved_kpi_route(previous_strategy):
-            return False, intelligent_algorithm
+        if save_algorithm:
+            self.validate_strict_kpi_routes()
+            has_strict_kpi = any(
+                is_strict_kpi(algorithm.type, algorithm.config)
+                for item in self.items
+                for algorithm in item.algorithms
+                if algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS
+            )
+            if has_strict_kpi and self.configure_saved_kpi_route(previous_strategy):
+                return False, intelligent_algorithm
 
+
+        if not settings.IS_ACCESS_BK_DATA:
+            return False, ""
+
+        # 2. 未找到配置的智能检测算法(AIOPS)，则直接返回
         if not intelligent_algorithm:
             return False, ""
 
         if not save_algorithm and previous_strategy and str(self.id) not in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
             # V1 metadata edits and history replay are not a new algorithm selection.
-            if any(
-                (getattr(q, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM
-                for item in self.items
-                for q in item.query_configs
-            ):
+            if len(self.items) == 1 and len(self.items[0].query_configs) == 1 and (
+                getattr(self.items[0].query_configs[0], "intelligent_detect", {}) or {}
+            ).get(BKFARA_RESOURCE) == KPI_BKM:
                 return False, intelligent_algorithm
             if any(
                 (getattr(q, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM
@@ -3349,6 +3526,7 @@ class Strategy(AbstractConfig):
         if (
             intelligent_algorithm == AlgorithmModel.AlgorithmChoices.IntelligentDetect
             and algorithm_plan_id == KPI_STRICT_PLAN_ID
+            and len(self.items) == 1
         ):
             if self._configure_strict_kpi_route(previous_strategy):
                 return False, intelligent_algorithm
@@ -3364,20 +3542,34 @@ class Strategy(AbstractConfig):
         # 4. 遍历每个监控项的查询配置，以判断数据来源并执行相应处理逻辑
         need_access = False
         for item in self.items:
+            item_algorithm = next(
+                (algorithm for algorithm in item.algorithms if algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS), None
+            )
+            if not item_algorithm:
+                continue
+            item_algorithm_name = item_algorithm.type
+            item_algorithm_plan_id = item_algorithm.config.get("plan_id", 0)
             for query_config in item.query_configs:
-                need_access = need_access or self.check_aiops_query_config(
-                    query_config, intelligent_algorithm, algorithm_plan_id
+                if (getattr(query_config, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM:
+                    continue
+                query_needs_access = self.check_aiops_query_config(
+                    query_config,
+                    item_algorithm_name,
+                    item_algorithm_plan_id,
+                    force_preparing=bool(new_kpi_queries and query_config in new_kpi_queries),
                 )
+                need_access = need_access or query_needs_access
                 if getattr(query_config, "intelligent_detect", {}).get("use_sdk", False):
                     item.time_delay = 60
 
         return need_access, intelligent_algorithm
 
-    def _isolated_kpi_components(self):
+    def _isolated_kpi_components(self, item=None):
         # SDK init and predict consume the first query. Never switch a query shared by two SDK algorithms.
-        if len(self.items) != 1:
-            return None
-        item = self.items[0]
+        if item is None:
+            if len(self.items) != 1:
+                return None
+            item = self.items[0]
         algorithms = [a for a in item.algorithms if a.type in AlgorithmModel.AIOPS_ALGORITHMS]
         if len(algorithms) != 1 or len(item.query_configs) != 1:
             return None
@@ -3391,15 +3583,88 @@ class Strategy(AbstractConfig):
             return None
         return item, algorithm, query
 
-    def configure_saved_kpi_route(self, previous_strategy, *, keep_deployment=False):
+    def validate_strict_kpi_routes(self, *, item_ids=None):
+        if str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
+            return
+        for item in self.items:
+            if item_ids is not None and item.id not in item_ids:
+                continue
+            if any(
+                is_strict_kpi(a.type, a.config)
+                for a in item.algorithms
+                if a.type in AlgorithmModel.AIOPS_ALGORITHMS
+            ) and not self._isolated_kpi_components(item):
+                raise ValidationError(_("严格模式需要独立的时序查询和受支持的数据源"))
+
+    def configure_saved_kpi_route(self, previous_strategy, *, keep_deployment=False, item_ids=None):
         """Only explicit algorithm saves opt in; loading a strategy never selects a new deployment."""
-        if not settings.IS_ACCESS_BK_DATA or str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
+        if str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
+            return False
+        if len(self.items) == 1 and item_ids is not None and self.items[0].id not in item_ids:
+            return False
+        if len(self.items) > 1:
+            old_items = previous_strategy.items if previous_strategy else []
+            old_by_id = {item.id: item for item in old_items}
+            matches = self._match_reused_ids([getattr(item, "id", 0) for item in self.items], list(old_by_id))
+            for item, match in zip(self.items, matches):
+                if item_ids is not None and item.id not in item_ids:
+                    continue
+                if match is not None and item_ids is None:
+                    old_item = old_by_id[match]
+                    if not self._strict_kpi_item_config_changed(item, old_item):
+                        continue
+                # Apply the same route rules independently to each item.
+                scoped = copy.copy(self)
+                scoped.items = [item]
+                previous = None
+                if match is not None:
+                    previous = copy.copy(previous_strategy)
+                    previous.items = [old_by_id[match]]
+                scoped.configure_saved_kpi_route(previous, keep_deployment=keep_deployment)
             return False
         components = self._isolated_kpi_components()
         if not components:
-            for item in self.items:
-                for query in item.query_configs:
-                    if (getattr(query, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM:
+            # A strategy can contain independently routed items. Preserve a previously
+            # selected deployment only for the same persisted item and query.
+            def match_records(current, previous):
+                by_id = {getattr(record, "id", None): record for record in previous}
+                reserved = {getattr(record, "id", None) for record in current if getattr(record, "id", None) in by_id}
+                remaining = iter(record for record in previous if getattr(record, "id", None) not in reserved)
+                return [(record, by_id.get(getattr(record, "id", None)) or next(remaining, None)) for record in current]
+
+            old_items = previous_strategy.items if previous_strategy else []
+            for item, old_item in match_records(self.items, old_items):
+                algorithms = [a for a in item.algorithms if a.type in AlgorithmModel.AIOPS_ALGORITHMS]
+                old_algorithms = (
+                    [a for a in old_item.algorithms if a.type in AlgorithmModel.AIOPS_ALGORITHMS] if old_item else []
+                )
+                old_queries = old_item.query_configs if old_item else []
+                for query, old_query in match_records(item.query_configs, old_queries):
+                    route = getattr(query, "intelligent_detect", {}) or {}
+                    old_route = getattr(old_query, "intelligent_detect", {}) or {}
+                    if (
+                        old_route.get(BKFARA_RESOURCE) == KPI_BKM
+                        and len(algorithms) == 1
+                        and len(old_algorithms) == 1
+                        and is_strict_kpi(algorithms[0].type, algorithms[0].config)
+                    ):
+                        route = copy.deepcopy(old_route)
+                        if (
+                            old_item.target != item.target
+                            or old_item.functions != item.functions
+                            or old_item.expression != item.expression
+                            or self._kpi_history_query(old_query) != self._kpi_history_query(query)
+                            or not keep_deployment
+                            and old_algorithms[0].config.get("enable_week_compare", False)
+                            != algorithms[0].config.get("enable_week_compare", False)
+                        ):
+                            reset_bkm_preparation(route)
+                        query.intelligent_detect = route
+                        if not keep_deployment:
+                            algorithms[0].config.update(grey_to_bkfara=True, service_name="strict")
+                        item.time_delay = old_item.time_delay if len(item.algorithms) > 1 else 60
+                        item.persist_route_time_delay = True
+                    elif route.get(BKFARA_RESOURCE) == KPI_BKM:
                         query.intelligent_detect = {}
             return False
         item, algorithm, query = components
@@ -3464,6 +3729,28 @@ class Strategy(AbstractConfig):
         item.time_delay = (old_item.time_delay if old_item else item.time_delay) if len(item.algorithms) > 1 else 60
         item.persist_route_time_delay = True
         return True
+
+    def _strict_kpi_item_config_changed(self, item, old_item):
+        if (
+            item.target != old_item.target
+            or item.functions != old_item.functions
+            or item.expression != old_item.expression
+            or item.time_delay != old_item.time_delay
+        ):
+            return True
+
+        if [
+            (algorithm.type, algorithm.level, algorithm.config or {}) for algorithm in item.algorithms
+        ] != [
+            (algorithm.type, algorithm.level, algorithm.config or {}) for algorithm in old_item.algorithms
+        ]:
+            return True
+        if len(item.query_configs) != len(old_item.query_configs):
+            return True
+        return any(
+            self._kpi_history_query(query) != self._kpi_history_query(old_query)
+            for query, old_query in zip(item.query_configs, old_item.query_configs)
+        )
 
     @staticmethod
     def _kpi_history_query(query):
@@ -3562,7 +3849,12 @@ class Strategy(AbstractConfig):
         return True
 
     def check_aiops_query_config(
-        self, query_config: QueryConfig, algorithm_name: str = None, algorithm_plan_id: int = None
+        self,
+        query_config: QueryConfig,
+        algorithm_name: str = None,
+        algorithm_plan_id: int = None,
+        *,
+        force_preparing: bool = False,
     ):
         # 4.1 如果数据类型不是时序数据，则跳过不处理
         if query_config.data_type_label not in (DataTypeLabel.TIME_SERIES, DataTypeLabel.LOG, DataTypeLabel.EVENT):
@@ -3594,6 +3886,9 @@ class Strategy(AbstractConfig):
 
         # 4.4 如果不需要走bkbase接入流程或者配置使用SDK进行检测，则更新query_config中关于使用sdk的配置
         intelligent_detect = getattr(query_config, "intelligent_detect", {})
+        if force_preparing:
+            query_config.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.PREPARING}
+            return False
         default_switch = (
             True
             if (
@@ -3624,7 +3919,7 @@ class Strategy(AbstractConfig):
 
         return need_access
 
-    def access_aiops(self, algorithm_name: str):
+    def access_aiops(self, algorithm_name: str = None):
         """执行实际AIOPS接入逻辑
 
         :param algorithm_name: 算法名称
@@ -3636,16 +3931,34 @@ class Strategy(AbstractConfig):
         - 计算平台数据(根据用户身份配置)
             1. 直接走dataflow，根据策略配置的查询sql，创建好实时计算节点，在节点后配置好智能检测节点
         """
-        for query_config in chain(*(item.query_configs for item in self.items)):
-            self.access_algorithm_by_query_config(query_config, algorithm_name)
+        for item in self.items:
+            item_algorithm = next(
+                (algorithm for algorithm in item.algorithms if algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS), None
+            )
+            if not item_algorithm:
+                continue
+            effective_algorithm = item_algorithm
+            for query_config in item.query_configs:
+                if (getattr(query_config, "intelligent_detect", {}) or {}).get("use_sdk") is True:
+                    continue
+                if effective_algorithm:
+                    self.access_algorithm_by_query_config(query_config, effective_algorithm)
 
-    def access_algorithm_by_query_config(self, query_config: QueryConfig, algorithm_name: str):
+    def access_algorithm_by_query_config(self, query_config: QueryConfig, algorithm_name: str, *, item_id=None):
         """根据查询配置把算法对应的后台任务接入到bkbase中.
 
         :param query_config: 查询配置
         :param algorithm_name: 算法名称
         """
         from monitor_web.tasks import get_aiops_access_func
+
+        if not isinstance(algorithm_name, str):
+            algorithm_name = algorithm_name.type
+        if item_id is None:
+            item_id = next(
+                (item.id for item in self.items if query_config in item.query_configs),
+                getattr(query_config, "item_id", None),
+            )
 
         if query_config.data_type_label != DataTypeLabel.TIME_SERIES:
             return
@@ -3678,8 +3991,15 @@ class Strategy(AbstractConfig):
             # 4.3.2 仅在web运行模式下，异步接入智能检测算法
             if settings.ROLE == "web":
                 access_func = get_aiops_access_func(algorithm_name)
-                task = access_func.delay(self.id)
+                if algorithm_name == AlgorithmModel.AlgorithmChoices.IntelligentDetect:
+                    task = access_func.delay(self.id, item_id, query_config.id)
+                else:
+                    task = access_func.delay(self.id)
                 intelligent_detect["task_id"] = task.id
+                if algorithm_name == AlgorithmModel.AlgorithmChoices.IntelligentDetect:
+                    scheduled_routes = getattr(self, "_scheduled_aiops_legacy_routes", set())
+                    scheduled_routes.add((item_id, query_config.id))
+                    self._scheduled_aiops_legacy_routes = scheduled_routes
 
         query_config.intelligent_detect = intelligent_detect
         query_config.save()

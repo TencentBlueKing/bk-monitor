@@ -1684,46 +1684,47 @@ class StrategyConfigResource(Resource):
         if not settings.IS_ACCESS_BK_DATA:
             return
 
-        has_intelligent_algorithm = False
-        for algorithm in chain(*(item.algorithms for item in strategy.items)):
-            # 主机异常检测的接入逻辑跟其他智能检测不一样，因此单独接入
-            if algorithm.type == AlgorithmModel.AlgorithmChoices.HostAnomalyDetection:
-                access_host_anomaly_detect_by_strategy_id.delay(strategy.id)
-                return
+        for item in strategy.items:
+            for algorithm in item.algorithms:
+                # 主机异常检测的接入逻辑跟其他智能检测不一样
+                if algorithm.type == AlgorithmModel.AlgorithmChoices.HostAnomalyDetection:
+                    access_host_anomaly_detect_by_strategy_id.delay(strategy.id)
+                    continue
+                if algorithm.type != AlgorithmModel.AlgorithmChoices.IntelligentDetect:
+                    continue
 
-            if algorithm.type == AlgorithmModel.AlgorithmChoices.IntelligentDetect:
-                has_intelligent_algorithm = True
-                break
+                if algorithm.config.get("grey_to_bkfara") is True:
+                    continue
+                for query_config in item.query_configs:
+                    route_key = (item.id, query_config.id)
+                    scheduled_routes = getattr(strategy, "_scheduled_aiops_legacy_routes", set())
+                    if route_key in scheduled_routes:
+                        continue
+                    if query_config.data_type_label != DataTypeLabel.TIME_SERIES:
+                        continue
+                    route = getattr(query_config, "intelligent_detect", {}) or {}
+                    if route.get("use_sdk") is True or route.get(BKFARA_RESOURCE) == KPI_BKM:
+                        continue
 
-        if not has_intelligent_algorithm:
-            return
+                    # 如果查询条件中存在特殊的方法，则报错
+                    for condition in query_config.agg_condition:
+                        if condition["method"] in AdvanceConditionMethod:
+                            raise Exception(_("智能检测算法不支持这些查询条件({})".format(AdvanceConditionMethod)))
 
-        # 判断数据来源
-        for query_config in chain(*(item.query_configs for item in strategy.items)):
-            if query_config.data_type_label != DataTypeLabel.TIME_SERIES:
-                continue
+                    if query_config.data_source_label == DataSourceLabel.BK_MONITOR_COLLECTOR:
+                        access_aiops_by_strategy_id.delay(strategy.id, item.id, query_config.id)
+                        scheduled_routes.add(route_key)
+                    elif query_config.data_source_label == DataSourceLabel.BK_DATA:
+                        from bkmonitor.dataflow import auth
 
-            if (getattr(query_config, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM:
-                continue
-
-            # 如果查询条件中存在特殊的方法，则报错
-            for condition in query_config.agg_condition:
-                if condition["method"] in AdvanceConditionMethod:
-                    raise Exception(_("智能检测算法不支持这些查询条件({})".format(AdvanceConditionMethod)))
-
-            if query_config.data_source_label == DataSourceLabel.BK_MONITOR_COLLECTOR:
-                access_aiops_by_strategy_id.delay(strategy.id)
-            elif query_config.data_source_label == DataSourceLabel.BK_DATA:
-                # 1. 先授权给监控项目(以创建或更新策略的用户来请求一次授权)
-                from bkmonitor.dataflow import auth
-
-                auth.ensure_has_permission_with_rt_id(
-                    bk_username=get_global_user() or settings.BK_DATA_PROJECT_MAINTAINER,
-                    rt_id=query_config.result_table_id,
-                    project_id=settings.BK_DATA_PROJECT_ID,
-                )
-                # 2. 然后再创建异常检测的dataflow
-                access_aiops_by_strategy_id.delay(strategy.id)
+                        auth.ensure_has_permission_with_rt_id(
+                            bk_username=get_global_user() or settings.BK_DATA_PROJECT_MAINTAINER,
+                            rt_id=query_config.result_table_id,
+                            project_id=settings.BK_DATA_PROJECT_ID,
+                        )
+                        access_aiops_by_strategy_id.delay(strategy.id, item.id, query_config.id)
+                        scheduled_routes.add(route_key)
+                    strategy._scheduled_aiops_legacy_routes = scheduled_routes
 
     def perform_request(self, validated_request_data):
         strategy_dict = validated_request_data

@@ -130,3 +130,38 @@ def test_failed_initialization_does_not_mark_strategy_ready(monkeypatch):
 
     assert intelligent_detect["status"] == SDKDetectStatus.PREPARING
     update_query_config.assert_not_called()
+
+
+def test_process_prepares_sdk_routes_on_each_item_and_query(monkeypatch):
+    first_query = {"id": 101, "intelligent_detect": {"use_sdk": True, "status": SDKDetectStatus.READY}}
+    second_query = {"id": 202, "intelligent_detect": {"use_sdk": True, "status": SDKDetectStatus.PREPARING}}
+    third_query = {"id": 203, "intelligent_detect": {"use_sdk": True, "status": SDKDetectStatus.PREPARING}}
+    first_item = SimpleNamespace(id=10)
+    second_item = SimpleNamespace(id=20)
+    strategy = SimpleNamespace(
+        id=1001,
+        config={
+            "items": [
+                {"id": 10, "query_configs": [first_query]},
+                {"id": 20, "query_configs": [second_query, third_query]},
+            ]
+        },
+        items=[first_item, second_item],
+    )
+
+    @contextmanager
+    def fake_service_lock(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(processor_module, "Strategy", lambda _strategy_id: strategy)
+    monkeypatch.setattr(processor_module, "refresh_service_lock", fake_service_lock)
+    mark_ready = mock.Mock(return_value=True)
+    monkeypatch.setattr(TsDependPreparationProcess, "mark_ready", mark_ready)
+
+    process = TsDependPreparationProcess()
+    process.refresh_strategy_depend_data = mock.Mock()
+    process.process(strategy_id=1001)
+
+    process.refresh_strategy_depend_data.assert_called_once_with(strategy, set(), None, item=second_item)
+    assert first_query["intelligent_detect"]["status"] == SDKDetectStatus.READY
+    assert mark_ready.call_args_list == [mock.call(1001, second_query), mock.call(1001, third_query)]
