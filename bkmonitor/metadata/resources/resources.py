@@ -3647,6 +3647,7 @@ class SyncBkBaseRtMetaByBizIdResource(Resource):
     """
 
     class RequestSerializer(PageSerializer):
+        bk_tenant_id = TenantIdField(label="租户ID", allow_blank=True)
         bk_biz_id = serializers.CharField(label="业务ID")
 
     def perform_request(self, validated_request_data):
@@ -3655,8 +3656,18 @@ class SyncBkBaseRtMetaByBizIdResource(Resource):
         # 同步指定存储类型的数据
         storages = settings.SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES
         logger.info("SyncBkBaseRtMetaByBizIdResource: start sync bkbase meta for biz_id->[%s]", bk_biz_id)
-        bkbase_rt_meta_list = api.bkdata.bulk_list_result_table(bk_biz_id=[bk_biz_id], storages=storages)
-        sync_bkbase_result_table_meta(round_iter=0, bkbase_rt_meta_list=bkbase_rt_meta_list, biz_id_list=[bk_biz_id])
+        tenant = DEFAULT_TENANT_ID
+        if settings.ENABLE_BKBASE_RESULT_TABLE_V4:
+            tenant = (
+                validated_request_data.get("bk_tenant_id")
+                or models.Space.objects.get(space_type_id=SpaceTypes.BKCC.value, space_id=bk_biz_id).bk_tenant_id
+            )
+        bkbase_rt_meta_list = api.bkdata.bulk_list_result_table(
+            bk_tenant_id=tenant, bk_biz_id=[bk_biz_id], storages=storages
+        )
+        sync_bkbase_result_table_meta(
+            round_iter=0, bkbase_rt_meta_list=bkbase_rt_meta_list, biz_id_list=[bk_biz_id], bk_tenant_id=tenant
+        )
         logger.info("SyncBkBaseRtMetaByBizIdResource: end sync bkbase meta for biz_id->[%s]", bk_biz_id)
 
 

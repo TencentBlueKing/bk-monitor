@@ -2032,6 +2032,8 @@ METADATA_REQUEST_ES_TIMEOUT_SECONDS = 10
 
 # 是否开启计算平台RT元信息同步任务
 ENABLE_SYNC_BKBASE_META_TASK = False
+# BKBase 结果表列表与详情查询，未迁移环境沿用 v3
+ENABLE_BKBASE_RESULT_TABLE_V4 = False
 # 同步计算平台RT元信息时的黑名单业务ID列表(计算平台自身业务ID）
 SYNC_BKBASE_META_BLACK_BIZ_ID_LIST = []
 # 同步计算平台RT元信息时的单轮拉取业务ID个数
