@@ -2,7 +2,7 @@
 
 将主动 Profiling 单台主机一次采集的结果导出为 gzip 压缩的 pprof 文件，用于流水线归档或 `go tool pprof` 等离线分析。
 
-接口返回限时下载链接，请在 15 分钟内下载并按 `filename` 保存。主机须已成功结束采集且数据已入库，即 `apm_query_active_profiling_result` 返回的主机状态为 `succeed` / `partial_succeed`；状态为 `parsing` 时请继续轮询后再导出。
+接口返回限时下载链接，请在 15 分钟内下载并按 `filename` 保存。主机须已成功结束采集且数据已入库：请先用 `apm_query_active_profiling_result` 轮询到主机状态为 `succeed` / `partial_succeed` 且 `result.data_types` 非空，再调用导出。主机状态为 `parsing` 时导出会提示数据仍在入库；状态成功但数据尚未入库时导出会提示没有可导出的 Profiling 数据，请继续轮询后重试。
 
 **必须带上 `apm_start_active_profiling` 返回的 `task_id`**，否则并发下发时可能导出另一次执行的结果。
 

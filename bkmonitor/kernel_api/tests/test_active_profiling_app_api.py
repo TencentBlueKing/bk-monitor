@@ -7,11 +7,14 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
-from django.core.exceptions import PermissionDenied
-from rest_framework.exceptions import ValidationError
+from django.urls import include, path, resolve
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.test import APIRequestFactory
 
 from core.drf_resource.exceptions import CustomException
+from core.drf_resource.routers import ResourceRouter
 from core.drf_resource.viewsets import ResourceViewSet
+from kernel_api.exceptions import api_exception_handler
 from kernel_api.middlewares import authentication
 from kernel_api.resource import apm as facade
 from kernel_api.resource import apm_active_profiling as app_api
@@ -75,11 +78,10 @@ def _host(status="succeed", started_at=STARTED_AT, finished_at=FINISHED_AT, **ex
     }
 
 
-def _detail(*hosts, execution_id=TASK_ID):
+def _detail(*hosts, execution_id=TASK_ID, schedule_type="immediate"):
     return {
-        "host_columns": [{"id": "ip"}],
         "id": execution_id,
-        "schedule_type": "immediate",
+        "schedule_type": schedule_type,
         "scheduled_at": SCHEDULED_AT,
         "execution_status": "succeed",
         "status_summary": {"succeed": len(hosts) or 1},
@@ -89,32 +91,27 @@ def _detail(*hosts, execution_id=TASK_ID):
     }
 
 
-def _list_executions(bk_biz_id, start_time, end_time, filters=None, **_kwargs):
-    """业务 2 在 SCHEDULED_AT 有两次立即执行与计划 7 的一次执行；任务历史的 task_id 筛选只匹配计划"""
-    if bk_biz_id != 2 or not start_time <= SCHEDULED_AT <= end_time:
-        return {"data": []}
-    filters = filters or {}
-    if filters.get("schedule_types") == ["immediate"]:
-        return {
-            "data": [{"id": TASK_ID, "scheduled_at": SCHEDULED_AT}, {"id": OTHER_TASK_ID, "scheduled_at": SCHEDULED_AT}]
-        }
-    if filters.get("task_id") == PLAN_ID:
-        return {"data": [{"id": 40, "task_id": PLAN_ID, "scheduled_at": SCHEDULED_AT}]}
-    return {"data": []}
+def _backend_detail(bk_biz_id, scheduled_at, task_id=None, **_kwargs):
+    """后台按业务、计划时间与 task_id 精确查找：业务 2 在 SCHEDULED_AT 有两次立即执行与计划 7 的一次执行，
+    不带 task_id 时取该毫秒的第一次立即执行；查不到时抛 ValueError"""
+    if bk_biz_id != 2 or scheduled_at != SCHEDULED_AT:
+        raise ValueError("执行记录不存在")
+    if task_id is None or task_id in (TASK_ID, OTHER_TASK_ID):
+        return _detail(execution_id=task_id or TASK_ID)
+    if task_id == PLAN_ID:
+        return _detail(execution_id=40, schedule_type="cron")
+    raise ValueError("执行记录不存在")
 
 
 @pytest.fixture
 def web(monkeypatch):
-    """页面主动采集 Resource 的桩，返回值按 Resource 名称配置；执行详情默认按 task_id 区分两次立即执行"""
+    """页面主动采集 Resource 与后台执行详情的桩，返回值按名称配置；任务历史与页面执行详情不应再被调用"""
     calls = {}
-    returns = {
-        "SubmitTaskResource": {"task_id": TASK_ID},
-        "ListExecutionsResource": _list_executions,
-        "ExecutionDetailResource": lambda task_id=TASK_ID, **_kwargs: _detail(execution_id=task_id),
-    }
+    returns = {"SubmitTaskResource": {"task_id": TASK_ID}, "BackendExecutionDetail": _backend_detail}
 
     def stub(name):
-        def request(_self, **kwargs):
+        def request(_self, request_data=None, **kwargs):
+            kwargs = {**(request_data or {}), **kwargs}
             calls.setdefault(name, []).append(kwargs)
             value = returns.get(name)
             return value(**kwargs) if callable(value) else value
@@ -130,6 +127,7 @@ def web(monkeypatch):
         "ExportResultsResource",
     ):
         monkeypatch.setattr(getattr(WEB, name), "request", stub(name))
+    monkeypatch.setattr(app_api.QueryActiveProfilingExecutionDetailResource, "request", stub("BackendExecutionDetail"))
     return SimpleNamespace(calls=calls, returns=returns)
 
 
@@ -246,6 +244,43 @@ def test_gateway_app_without_business_scope_keeps_gateway_approval_only(web, cmd
     assert app_api.StartActiveProfilingAppResource().request(**{**START_ARGS, "bk_biz_id": 2})["task_id"] == TASK_ID
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "payload"),
+    [
+        ("start", {**START_ARGS, "bk_biz_id": 3}),
+        ("query_result", {"bk_biz_id": 3, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": 31}),
+        (
+            "export_result",
+            {
+                "bk_biz_id": 3,
+                "schedule_type": "immediate",
+                "scheduled_at": SCHEDULED_AT,
+                "task_id": 31,
+                "ip": "127.0.0.1",
+            },
+        ),
+    ],
+)
+def test_routes_report_unauthorized_business_as_permission_error(
+    web, cmdb, gateway_app, monkeypatch, endpoint, payload
+):
+    """经真实路由与 API 角色的异常处理，越权返回权限错误（403），流水线不会当作服务端故障重试"""
+    from kernel_api.views.v4 import apm as apm_views
+
+    monkeypatch.setattr(
+        apm_views.ApmActiveProfilingViewSet, "get_exception_handler", lambda self: api_exception_handler
+    )
+    router = ResourceRouter()
+    router.register_module(apm_views)
+    backend_path = f"/api/v4/apm_active_profiling/{endpoint}/"
+    match = resolve(backend_path, urlconf=(path("api/v4/", include(router.urls)),))
+    response = match.func(APIRequestFactory().post(backend_path, payload, format="json"), **match.kwargs)
+
+    assert response.data["result"] is False
+    assert response.data["code"] == 403
+    assert web.calls == {}
+
+
 # -------------------- 查询 -------------------- #
 
 EXECUTION_KEY = {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": TASK_ID}
@@ -265,41 +300,53 @@ def _table():
     }
 
 
-def test_query_locates_immediate_execution_by_task_id(web):
+def _backend_key(**overrides):
+    """后台执行详情的定位参数：不含执行方式，按业务、计划时间与 task_id 查找"""
+    key = {"bk_biz_id": 2, "scheduled_at": SCHEDULED_AT, "task_id": TASK_ID, **overrides}
+    return {field: value for field, value in key.items() if value is not None}
+
+
+def test_query_locates_immediate_execution_by_task_id_without_listing(web):
     result = app_api.QueryActiveProfilingAppResource().request(**{**EXECUTION_KEY, "task_id": OTHER_TASK_ID})
 
-    assert web.calls["ListExecutionsResource"][0]["filters"] == {"schedule_types": ["immediate"]}
-    assert web.calls["ExecutionDetailResource"] == [{**EXECUTION_KEY, "task_id": OTHER_TASK_ID}]
+    assert web.calls["BackendExecutionDetail"] == [_backend_key(task_id=OTHER_TASK_ID)]
+    # 不再经过任务历史分页，也不走页面执行详情
+    assert "ListExecutionsResource" not in web.calls
+    assert "ExecutionDetailResource" not in web.calls
     assert result["id"] == OTHER_TASK_ID
     assert result["result"] is None
-    assert "host_columns" not in result
 
 
-def test_query_rejects_unknown_immediate_task_id_before_detail(web):
-    with pytest.raises(ValidationError):
-        app_api.QueryActiveProfilingAppResource().request(**{**EXECUTION_KEY, "task_id": 99})
-    assert "ExecutionDetailResource" not in web.calls
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"task_id": 99},
+        # 执行不属于请求的业务时后台同样查不到
+        {"bk_biz_id": 9},
+        # 按立即执行传入计划 ID，后台按 task_id 查到计划执行，执行方式不一致按不存在处理
+        {"task_id": PLAN_ID},
+    ],
+)
+def test_query_rejects_execution_not_found_as_bad_request(web, overrides):
+    with pytest.raises(ValidationError, match="执行记录不存在"):
+        app_api.QueryActiveProfilingAppResource().request(**{**EXECUTION_KEY, **overrides})
+    assert "QueryResultDataTypesResource" not in web.calls
 
 
 def test_query_without_task_id_keeps_locating_by_time(web):
     key = {key: value for key, value in EXECUTION_KEY.items() if key != "task_id"}
     app_api.QueryActiveProfilingAppResource().request(**key)
-    assert web.calls["ExecutionDetailResource"] == [key]
+    assert web.calls["BackendExecutionDetail"] == [_backend_key(task_id=None)]
 
 
 def test_query_planned_execution_requires_task_id(web):
     with pytest.raises(CustomException, match="task_id"):
         app_api.QueryActiveProfilingAppResource().request(bk_biz_id=2, schedule_type="cron", scheduled_at=SCHEDULED_AT)
-    app_api.QueryActiveProfilingAppResource().request(
+    result = app_api.QueryActiveProfilingAppResource().request(
         bk_biz_id=2, schedule_type="cron", scheduled_at=SCHEDULED_AT, task_id=PLAN_ID
     )
-    assert web.calls["ListExecutionsResource"][-1]["filters"] == {"schedule_types": ["cron"], "task_id": PLAN_ID}
-
-
-def test_query_rejects_foreign_execution_before_detail(web):
-    with pytest.raises(ValidationError):
-        app_api.QueryActiveProfilingAppResource().request(**{**EXECUTION_KEY, "bk_biz_id": 9})
-    assert "ExecutionDetailResource" not in web.calls
+    assert web.calls["BackendExecutionDetail"] == [_backend_key(task_id=PLAN_ID)]
+    assert result["schedule_type"] == "cron"
 
 
 def test_query_succeeded_host_returns_top_functions_filtered_by_task_id(web):
@@ -338,7 +385,7 @@ def test_query_succeeded_host_returns_top_functions_filtered_by_task_id(web):
     ],
 )
 def test_query_host_without_ready_result_returns_null(web, host):
-    web.returns["ExecutionDetailResource"] = _detail(host)
+    web.returns["BackendExecutionDetail"] = _detail(host)
     result = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY, ip="127.0.0.1")
 
     assert result["hosts"][0]["status"] == host["status"]
@@ -347,7 +394,7 @@ def test_query_host_without_ready_result_returns_null(web, host):
 
 
 def test_query_hides_raw_dispatch_failure(web):
-    web.returns["ExecutionDetailResource"] = _detail(
+    web.returns["BackendExecutionDetail"] = _detail(
         _host(status="failed", error_type="dispatch_failed", message="job api error: internal detail")
     )
     host = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY)["hosts"][0]
@@ -399,7 +446,7 @@ def test_export_filters_samples_by_task_id(web, storage):
     ],
 )
 def test_export_rejects_host_without_ready_result(web, storage, host, message):
-    web.returns["ExecutionDetailResource"] = _detail(host)
+    web.returns["BackendExecutionDetail"] = _detail(host)
     with pytest.raises(ValidationError, match=message):
         app_api.ExportActiveProfilingAppResource().request(**EXECUTION_KEY, bk_host_id=1)
     assert "QueryResultDataTypesResource" not in web.calls
@@ -410,7 +457,7 @@ def test_export_requires_a_host(web, storage):
     # 请求参数校验失败由 Resource 包装为 CustomException
     with pytest.raises(CustomException, match="bk_host_id 与 ip 至少传一个"):
         app_api.ExportActiveProfilingAppResource().request(**EXECUTION_KEY)
-    assert "ExecutionDetailResource" not in web.calls
+    assert "BackendExecutionDetail" not in web.calls
 
 
 # -------------------- 路由与网关定义 -------------------- #

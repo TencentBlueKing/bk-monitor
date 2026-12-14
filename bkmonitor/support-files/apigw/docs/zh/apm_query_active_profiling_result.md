@@ -13,12 +13,20 @@
 | 主机状态                           | 含义                         | 下一步                                       |
 |--------------------------------|----------------------------|-------------------------------------------|
 | `running`                      | 采集中                        | 继续轮询                                      |
-| `parsing`                      | 采集已结束，数据仍在入库（约 30 秒），此时查不到结果 | 继续轮询，`result` 为 null                      |
-| `succeed` / `partial_succeed`  | 采集成功，数据已入库                 | 读取 `result`，或调用 `apm_export_active_profiling_result` 导出；`result.data_types` 为空表示本次没有采到样本 |
+| `parsing`                      | 采集已结束，处于入库等待窗口（结束后 30 秒内显示该状态），此时查不到结果 | 继续轮询，`result` 为 null                      |
+| `succeed` / `partial_succeed`  | 采集成功                       | `result.data_types` 非空时读取 `result`，或调用 `apm_export_active_profiling_result` 导出；为空时见下方说明 |
 | `failed` / `timeout` / `cancelled` / `unknown` | 采集未成功                | 终止轮询，原因见 `error_type` 与 `message`               |
 | `outdate`                      | 结果已超过 Profiling 数据保留期       | 终止轮询，数据已不可查                               |
 
 建议轮询间隔不小于 5 秒，并按采集时长设置整体超时。
+
+`parsing` 只是采集结束后 30 秒内的展示状态，不保证此后数据一定已入库。主机状态已是 `succeed` / `partial_succeed`、但数据仍未入库时，`result` 只有以下三个字段：
+
+```text
+{"host": {...}, "data_types": [], "items": []}
+```
+
+此时请继续轮询，直到 `result.data_types` 非空或达到整体超时；不要立即导出，也不要立即判定本次没有采到样本。达到整体超时仍为空，再按没有采到样本处理。
 
 ### 请求参数
 
@@ -97,7 +105,7 @@
 | 字段             | 类型         | 描述                                                         |
 |----------------|------------|------------------------------------------------------------|
 | host           | dict       | 主机摘要：`bk_host_id`、`ip`、`status`、`started_at`、`finished_at`、`processes` |
-| data_types     | list[str]  | 本次采集包含的全部采样类型，为空表示本次没有采到样本                                 |
+| data_types     | list[str]  | 本次采集包含的全部采样类型；为空表示暂未查到样本，可能仍在入库，处理方式见「轮询方式」              |
 | data_type      | str        | 本次返回的采样类型                                                  |
 | unit           | str        | 数值单位                                                       |
 | total          | int        | 全部样本的总量                                                    |

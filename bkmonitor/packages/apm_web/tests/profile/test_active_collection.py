@@ -976,9 +976,6 @@ def test_active_collection_routes_are_registered():
             ExecutionDetailRequestSerializer,
             {"bk_biz_id": 2, "schedule_type": "immediate", "scheduled_at": 1788310800000},
         ),
-        # 立即执行的 task_id 是执行行 id，可选传入以精确定位同一毫秒的多次立即执行
-        (ExecutionDetailRequestSerializer, {**EXECUTION_DETAIL_REQUEST, "schedule_type": "immediate"}),
-        (ExecutionCancelRequestSerializer, {**CANCEL_REQUEST, "schedule_type": "immediate"}),
         (ExecutionCancelRequestSerializer, CANCEL_REQUEST),
         (
             ExecutionCancelRequestSerializer,
@@ -1077,9 +1074,14 @@ def test_request_serializers_accept_doc_payload(serializer_cls, params):
         ),
         (
             ExecutionDetailRequestSerializer,
+            {**EXECUTION_DETAIL_REQUEST, "schedule_type": "immediate"},
+        ),
+        (
+            ExecutionDetailRequestSerializer,
             {"bk_biz_id": 2, "schedule_type": "cron", "scheduled_at": 1788310800000},
         ),
         (ExecutionCancelRequestSerializer, {**CANCEL_REQUEST, "hosts": []}),
+        (ExecutionCancelRequestSerializer, {**CANCEL_REQUEST, "schedule_type": "immediate"}),
         (ResultQueryRequestSerializer, {**RESULT_QUERY_REQUEST, "diagram_types": []}),
         (ResultQueryRequestSerializer, {**RESULT_QUERY_REQUEST, "diagram_types": ["tendency"]}),
         (ResultQueryRequestSerializer, {**RESULT_QUERY_REQUEST, "finished_at": None}),

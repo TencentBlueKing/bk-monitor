@@ -16,6 +16,7 @@ specific language governing permissions and limitations under the License.
   调用方由网关的应用权限审批与 app_code 的业务授权控制，网关请求按实际操作的业务再校验一次应用授权；
 - 写操作不需要 confirm；
 - 立即执行返回 task_id（执行行 id），查询与导出带上它精确定位，避免同一毫秒并发下发时定位到另一次执行；
+  执行详情在本进程直接调用后台接口按业务、时间与 task_id 精确查找（含 ES 回退），不经过任务历史分页；
 - 结果只在主机成功结束后查询，parsing 期间数据还未刷盘，调用方继续轮询。
 
 参数组装、目标主机解析、TopN 裁剪与 pprof 发布复用 MCP 门面的函数，门面本身不改动。
@@ -25,13 +26,13 @@ import copy
 import time
 from datetime import datetime
 
-from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apm.constants import ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED, ACTIVE_PROFILING_SUCCEED_STATUSES
+from apm.resources import QueryActiveProfilingExecutionDetailResource
 from apm_web.profile.active_collection import resources as active_collection
 from apm_web.profile.active_collection.serializers import TaskSubmitRequestSerializer
 from bkmonitor.utils.request import get_request, get_request_tenant_id
@@ -47,13 +48,10 @@ from kernel_api.resource.apm import (
     StartActiveProfilingResource,
     ensure_active_profiling_enabled,
     select_data_type,
-    strip_display_columns,
     user_facing_errors,
     validate_page_request,
 )
 
-# 按执行定位键核对归属时，同一毫秒的执行最多读这么多行
-EXECUTION_LOOKUP_LIMIT = 50
 # 只有成功结束、且已过数据刷盘窗口（parsing）的主机才有可查询的结果
 RESULT_READY_STATUSES = ACTIVE_PROFILING_SUCCEED_STATUSES
 PARSING_STATUS = "parsing"
@@ -61,7 +59,7 @@ PARSING_STATUS = "parsing"
 
 def ensure_app_can_access_business(bk_biz_id):
     """中间件按请求参数中最先出现的业务字段校验应用授权，Resource 按请求体的 bk_biz_id 执行；
-    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权"""
+    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权；拒绝时用 DRF 的 PermissionDenied，对外返回 403"""
     request = get_request(peaceful=True)
     if request and AuthenticationMiddleware.use_apigw_auth(request):
         jwt_app = getattr(getattr(request, "jwt", None), "app", None) or {}
@@ -74,7 +72,7 @@ def ensure_app_can_access_business(bk_biz_id):
 
 
 class ActiveProfilingAppMixin:
-    """要求具体业务并按该业务校验应用授权；下发前确认业务已开通，查询与导出在执行归属校验里检查开通状态"""
+    """要求具体业务并按该业务校验应用授权；下发前确认业务已开通，查询与导出在取执行详情前检查开通状态"""
 
     requires_enabled = False
 
@@ -115,35 +113,18 @@ def build_execution_key(validated_request_data):
     return key
 
 
-def ensure_execution_belongs_to_biz(execution_key):
-    """在该业务的任务历史中按定位键精确查找。任务历史的 task_id 筛选只匹配计划，
-    立即执行改为在同一毫秒的立即执行中按执行行 id 匹配"""
-    ensure_active_profiling_enabled(execution_key["bk_biz_id"])
-    filters = {"schedule_types": [execution_key["schedule_type"]]}
-    execution_id = None
-    if "task_id" in execution_key:
-        if execution_key["schedule_type"] == "immediate":
-            execution_id = execution_key["task_id"]
-        else:
-            filters["task_id"] = execution_key["task_id"]
-    rows = active_collection.ListExecutionsResource().request(
-        bk_biz_id=execution_key["bk_biz_id"],
-        start_time=execution_key["scheduled_at"],
-        end_time=execution_key["scheduled_at"],
-        filters=filters,
-        limit=EXECUTION_LOOKUP_LIMIT,
-    )["data"]
-    if execution_id is not None:
-        rows = [row for row in rows if row.get("id") == execution_id]
-    if not rows:
-        raise ValidationError({"scheduled_at": _("该执行不属于业务 {}").format(execution_key["bk_biz_id"])})
-
-
 def get_execution_detail(execution_key):
-    """校验执行属于请求的业务后返回执行详情（含全部主机）。
+    """在本进程直接调用后台执行详情，按业务、计划时间与 task_id 精确查找（MySQL 查不到时后台按 Event 回查），
+    执行不属于该业务或不存在时后台抛 ValueError，转为 400。task_id 按执行行 id 与计划 ID 共同匹配，
+    再核对执行方式，避免按立即执行传入计划 ID 时查到计划执行。
     下发失败时主机信息是作业平台的原始异常，对外只给固定说明，失败类型仍保留在 error_type"""
-    ensure_execution_belongs_to_biz(execution_key)
-    detail = strip_display_columns(active_collection.ExecutionDetailResource().request(**execution_key))
+    ensure_active_profiling_enabled(execution_key["bk_biz_id"])
+    with user_facing_errors():
+        detail = QueryActiveProfilingExecutionDetailResource().request(
+            {key: value for key, value in execution_key.items() if key != "schedule_type"}
+        )
+    if detail.get("schedule_type", execution_key["schedule_type"]) != execution_key["schedule_type"]:
+        raise ValidationError({"detail": _("执行记录不存在")})
     for host in detail["hosts"]:
         if host.get("error_type") == ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED:
             host["message"] = _("采集作业下发失败，请检查目标主机的 Agent 状态后重试")
@@ -267,7 +248,7 @@ class QueryActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
     def _query_top_n(execution_key, host, validated_request_data):
         summary, result_key, data_types = locate_result(execution_key, host, validated_request_data)
         if not data_types:
-            # 成功结束且已过刷盘窗口仍没有采样类型，即本次没有采到样本
+            # parsing 只是固定的展示窗口，成功结束后数据可能仍未入库，也可能本次没有采到样本；调用方按整体超时判断
             return {"host": summary, "data_types": [], "items": []}
 
         data_type = select_data_type(data_types, validated_request_data.get("data_type"))
