@@ -7,10 +7,9 @@ import { assembleWebIndex } from './assemble-web-index.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(scriptDir, '..');
-const v3Root = resolve(webRoot, 'packages/web-v3');
 const v2Root = resolve(webRoot, 'packages/web-v2');
 const distRoot = resolve(process.env.BKLOG_DIST_ROOT || resolve(webRoot, '../static/dist'));
-const manager = JSON.parse(readFileSync(resolve(v3Root, 'package.json'), 'utf8')).packageManager;
+const manager = JSON.parse(readFileSync(resolve(webRoot, 'package.json'), 'utf8')).packageManager;
 
 function run(command, args, { cwd, env = process.env } = {}) {
   let result = spawnSync(command, args, { cwd, env, stdio: 'inherit' });
@@ -29,19 +28,16 @@ function run(command, args, { cwd, env = process.env } = {}) {
 }
 
 function runPnpm(args, env = process.env) {
-  run(process.env.PNPM || 'pnpm', args, { cwd: v3Root, env });
+  run(process.env.PNPM || 'pnpm', args, { cwd: webRoot, env });
 }
 
-// 1) Vue3 → static/dist/v3
-for (const args of [
-  ['--ignore-workspace', 'install', '--frozen-lockfile', '--prod=false'],
-  ['--ignore-workspace', 'run', 'build'],
-]) {
-  const env = args.includes('build')
-    ? { ...process.env, NODE_ENV: 'production', BKLOG_WEB_DIST_VERSION: 'v3' }
-    : process.env;
-  runPnpm(args, env);
-}
+// 1) V3 needs its build dependencies, but not the root development tools.
+runPnpm(['--filter', '@bklog/web-v3', '--fail-if-no-match', 'install', '--frozen-lockfile', '--prod=false']);
+runPnpm(['--dir', 'packages/web-v3', 'run', 'build'], {
+  ...process.env,
+  NODE_ENV: 'production',
+  BKLOG_WEB_DIST_VERSION: 'v3',
+});
 
 // 2) Vue2 → static/dist/v2
 run('npm', ['install', '--legacy-peer-deps'], { cwd: v2Root });

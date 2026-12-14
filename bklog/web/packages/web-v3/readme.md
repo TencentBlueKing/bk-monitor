@@ -5,10 +5,10 @@
 从仓库根目录启动：
 
 ```sh
-pnpm --dir bklog/web/packages/web-v3 --ignore-workspace dev
+pnpm --dir bklog/web/packages/web-v3 dev
 ```
 
-在 `bklog/web` 中运行 `pnpm dev` 也默认启动 V3。默认地址为 `http://localhost:4175`，主机名由本地 `bklog/web/.env.local` 的 `BKLOG_DEV_HOST` 决定。代理目标与登录 Cookie 只从本地环境变量和 `.cookie` 读取，依赖按本包隔离。
+在 `bklog/web` 中运行 `pnpm dev` 也默认启动 V3。默认地址为 `http://localhost:4175`，主机名由本地 `bklog/web/.env.local` 的 `BKLOG_DEV_HOST` 决定。代理目标与登录 Cookie 只从本地环境变量和 `.cookie` 读取，依赖由 Web 根目录的 pnpm Workspace 统一安装。
 
 ## 验证与定位
 

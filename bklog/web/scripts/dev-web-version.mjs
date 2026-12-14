@@ -83,7 +83,7 @@ function ensureBuilds() {
   console.log(`[dev-web-version] ${forceBuild ? 'force ' : ''}building V2 + V3 → static/dist/{v2,v3}`);
   run(
     process.env.PNPM || 'pnpm',
-    ['--ignore-workspace', 'run', 'build'],
+    ['run', 'build'],
     join(webRoot, 'packages/web-v3'),
     { ...process.env, NODE_ENV: 'production', BKLOG_WEB_DIST_VERSION: 'v3' },
   );

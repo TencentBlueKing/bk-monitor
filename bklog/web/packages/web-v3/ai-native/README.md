@@ -5,12 +5,12 @@
 在本包目录运行（仓库根目录可加 `--dir bklog/web/packages/web-v3`）：
 
 ```sh
-pnpm --ignore-workspace ai:context --module=retrieval --limit=30
-pnpm --ignore-workspace ai:impact features/grok/services/grok.js --limit=30
-pnpm --ignore-workspace ai:index
-pnpm --ignore-workspace ai:check
-pnpm --ignore-workspace test
-pnpm --ignore-workspace build
+pnpm ai:context --module=retrieval --limit=30
+pnpm ai:impact features/grok/services/grok.js --limit=30
+pnpm ai:index
+pnpm ai:check
+pnpm test
+pnpm build
 ```
 
 `context` 返回入口优先的有界文件列表、模块描述位置、契约位置、建议验证命令和已知失败记忆；文件总数与截断状态单独输出。`impact` 反向遍历静态依赖，支持循环引用。模块描述通过 `modules.json` 索引，包含真实入口、服务定义、跨域依赖及已有测试；测试为空意味着没有专属测试，不代表通过。
@@ -31,7 +31,7 @@ pnpm --ignore-workspace build
 - **AI 实施 Skill**：[design-system/SKILL.md](skills/design-system/SKILL.md)
 - **机器可读 Token 标准**：[design-tokens-standard.json](design-tokens-standard.json)
 - **组件与页面主题规范**：[V3 组件主题规范](theme-design-spec.md)
-- **增量门禁命令**：`pnpm --ignore-workspace check:design-tokens:diff`（业务样式改动必跑）、`pnpm --ignore-workspace check:theme`（公共主题改动必跑）
+- **增量门禁命令**：`pnpm check:design-tokens:diff`（业务样式改动必跑）、`pnpm check:theme`（公共主题改动必跑）
 
 ## 弹出层与 z-index
 

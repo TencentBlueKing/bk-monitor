@@ -284,7 +284,7 @@
     "src/shared/lib/preload-import.ts": 1,
     "src/shared/ui/time-range/time-range.tsx": 1
   },
-  "command": "pnpm --ignore-workspace typecheck",
+  "command": "pnpm typecheck",
   "tests": {
     "current": 179,
     "passed": 179
