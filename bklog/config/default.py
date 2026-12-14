@@ -598,6 +598,9 @@ LOCALE_PATHS = (os.path.join(PROJECT_ROOT, "locale"),)
 # ===============================================================================
 # Authentication
 # ===============================================================================
+# Web 和 API 分别按部署注入，未配置时 Blueapps 不识别 RIO 请求。
+RIO_TOKEN = os.getenv("BKAPP_RIO_TOKEN", "").strip()
+
 AUTH_USER_MODEL = "account.User"
 AUTHENTICATION_BACKENDS = (
     "apps.middleware.api_token_middleware.ApiTokenAuthBackend",
