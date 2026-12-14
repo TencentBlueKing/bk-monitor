@@ -65,12 +65,9 @@ def tool(phase="start", *, is_error=False):
     }
 
 
-@pytest.mark.parametrize(
-    ("name", "title"),
-    [("lookup_tool_schema", "查看参数 · 查询告警列表"), ("execute_tool", "查询告警列表")],
-)
-def test_tool_title_is_display_only_in_stream_and_history(storage, name, title):
-    call = SimpleNamespace(id="call", name=name, arguments={"tool_name": "list_alerts"}, result="{}")
+def test_tool_title_is_display_only_in_stream_and_history(storage):
+    name, title = "lookup_permissions", "核验用户权限"
+    call = SimpleNamespace(id="call", name=name, arguments={"category": "alert"}, result="{}")
     stream, *_ = setup(storage, [frame("think", tool_call=public_tool_call(call, "end")), frame("done")])
     start = next(event for event in events(stream) if event["type"] == "TOOL_CALL_START")
     assert start["description"] == title and start["toolCallName"] == name
@@ -81,12 +78,6 @@ def test_tool_title_is_display_only_in_stream_and_history(storage, name, title):
     )
     assistant = next(item for item in restored if item.get("tool_calls"))
     assert assistant["tool_calls"][0]["function"] == {"name": name, "arguments": json.dumps(call.arguments)}
-
-
-@pytest.mark.parametrize("target", ["not_a_registered_tool", ["list_alerts"]])
-def test_tool_title_does_not_echo_untrusted_arguments(target):
-    call = SimpleNamespace(id="call", name="execute_tool", arguments={"tool_name": target})
-    assert public_tool_call(call, "start")["display_name"] == "执行监控查询"
 
 
 def test_text_tool_text_persists_once_and_restores_model_history(storage):

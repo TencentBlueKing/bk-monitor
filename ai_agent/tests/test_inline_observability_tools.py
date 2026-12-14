@@ -15,12 +15,27 @@ from django.conf import settings
 import pytest
 
 from ai_agent.services import observability_tools as obs
+from ai_agent.services.agui import public_tool_call
 from ai_agent.services.alert_diagnosis_cards import load_and_project_alert_diagnosis
 from ai_agent.services.generative_ui import TurnEvidenceStore, TurnPublicationCollector
 from ai_agent.services.hermes_executor import run_sync_with_timeout
 from ai_agent.services import tool_presentation
 from kernel_api.unified_mcp import permissions as auth
 from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, ToolDefinition
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "expected"),
+    [
+        ("lookup_tool_schema", "list_alerts", "查看参数 · 查询告警列表"),
+        ("execute_tool", "list_alerts", "查询告警列表"),
+        ("execute_tool", "not_a_registered_tool", "执行监控查询"),
+        ("execute_tool", ["list_alerts"], "执行监控查询"),
+    ],
+)
+def test_public_tool_title_uses_only_registered_names(name, target, expected):
+    call = SimpleNamespace(id="call", name=name, arguments={"tool_name": target})
+    assert public_tool_call(call, "start")["display_name"] == expected
 
 
 def _fake_user(username="alice", tenant_id="default", is_authenticated=True):
