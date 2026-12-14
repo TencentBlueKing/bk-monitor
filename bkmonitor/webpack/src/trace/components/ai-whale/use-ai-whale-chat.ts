@@ -175,10 +175,12 @@ const createChatSession = (
   let alertSessionCode: null | string = null;
   // 停靠目标可以随页面变化，不能据此改写已有诊断会话的告警归属。
   const sessionAlarmId = shallowRef('');
+  const isDiagnosis = () => !!alertSessionCode && currentSessionCode.value === alertSessionCode;
+  // 首次从告警入口打开还没有会话。新建或删除后即使面板还停靠着，也不再是告警入口。
+  const isAlertEntry = () => !!sessionAlarmId.value && !alertSessionCode && !currentSessionCode.value;
+  const alertTitle = (alarmId: string) => t('分析告警 {alarmId}', { alarmId });
   const currentAlert = () =>
-    currentSessionCode.value === alertSessionCode && alertContext.value?.alarmId === sessionAlarmId.value
-      ? alertContext.value
-      : null;
+    isDiagnosis() && alertContext.value?.alarmId === sessionAlarmId.value ? alertContext.value : null;
   const currentEdit = computed(() => editStreams.get(currentSessionCode.value));
   // 展示和操作始终读取同一份原始消息，编辑流可能在切回后替换整个列表。
   const activeMessages = computed(() => (currentEdit.value ?? helper).message.list.value);
@@ -353,7 +355,6 @@ const createChatSession = (
     const config = warmup();
     // 从告警进入时不恢复无关会话，历史面板首次展开再读取列表。
     if (mode === 'alert') {
-      alertSessionCode = '';
       initPromise = Promise.resolve();
       return initPromise;
     }
@@ -378,18 +379,18 @@ const createChatSession = (
   const resetView = () => {
     agent.abortChat();
     session.current.value = null;
-    if (alertSessionCode !== null) alertSessionCode = '';
+    alertSessionCode = null;
+    sessionAlarmId.value = '';
     message.list.value = [];
   };
 
   const createSession = async (isTemporary: boolean, title?: string) => {
     if (!active || bizId === null) throw new Error(t('请选择空间'));
-    const bindAlert = Boolean(title || currentAlert());
     const sessionCode = createSessionCode(bizId);
     await session.createSession({ isTemporary, sessionCode, sessionName: title || t('新会话') });
     if (!isTemporary) {
       persistentSessionCode = sessionCode;
-      if (bindAlert) alertSessionCode = sessionCode;
+      if (title) alertSessionCode = sessionCode;
       if (!title) pendingRename.add(sessionCode);
     }
     return sessionCode;
@@ -458,7 +459,8 @@ const createChatSession = (
     if (typeof content !== 'string' || !content.trim() || isGenerating.value) return;
     const extra: Record<string, unknown> = {};
     if (cite.value) extra.cite = cite.value;
-    const context = draftContext || currentAlert();
+    const entry = isAlertEntry() ? alertContext.value : null;
+    const context = draftContext || currentAlert() || entry;
     if (context) extra.context = buildAlertExtraContext(context);
     const property: Record<string, unknown> = {};
     if (Object.keys(extra).length) property.extra = extra;
@@ -472,7 +474,7 @@ const createChatSession = (
     const sent = await dispatch(content, Object.keys(property).length ? property : undefined, () =>
       followupSession
         ? Promise.resolve(followupSession === currentSessionCode.value && !loading.value ? followupSession : null)
-        : ensureSession(false)
+        : ensureSession(false, entry ? alertTitle(entry.alarmId) : undefined)
     );
     if (
       !sent &&
@@ -516,7 +518,7 @@ const createChatSession = (
       inputValue.value = content;
       return;
     }
-    const title = t('分析告警 {alarmId}', { alarmId: context.alarmId });
+    const title = alertTitle(context.alarmId);
     await dispatch(content, { extra: { context: buildAlertExtraContext(context) } }, () => ensureSession(false, title));
   };
 
@@ -835,7 +837,7 @@ const createChatSession = (
     alertContext,
     bizId,
     ask,
-    canDiagnose: () => !initPromise || (!switching.value && currentSessionCode.value === alertSessionCode),
+    canDiagnose: () => !initPromise || (!switching.value && (isDiagnosis() || isAlertEntry())),
     /** 按会话内容重新生成会话名称 */
     autoRenameSession: autoRename,
     canFillSuggestion,

@@ -557,6 +557,31 @@ test('手动停靠同业务普通会话只切换面板，正在生成的主回�
   assert.equal(alertFields(state.chats[2].property).alert_id, 'b');
 });
 
+for (const action of ['新建', '删除最后一个']) {
+  test('告警停靠后' + action + '会话，普通提问不继承告警，再诊断时独立建会话', async t => {
+    const { chat, state } = setup(t);
+    const target = { alarmId: 'a', bizId: 12 };
+    chat.setDockContext(target);
+    await chat.ask('诊断', target);
+    const session = chat.session;
+    if (action === '新建') await session.newChat();
+    else await session.deleteSession(session.currentSessionCode.value);
+    assert.equal(session.currentSessionCode.value, '');
+    assert.equal(session.canDiagnose(), false);
+    chat.setDockContext({ ...target, alarmId: 'b' });
+    assert.equal(chat.session, session);
+    chat.setDockContext(target);
+    await session.send('普通问题');
+    assert.equal(state.chats.at(-1).property?.extra?.context, undefined);
+    assert.equal(session.canDiagnose(), false);
+    const ordinary = session.currentSessionCode.value;
+    await chat.ask('重新诊断', target);
+    assert.notEqual(chat.session.currentSessionCode.value, ordinary);
+    assert.equal(chat.session.currentSession.value.sessionName, '分析告警 a');
+    assert.equal(alertFields(state.chats.at(-1).property).alert_id, 'a');
+  });
+}
+
 test('普通会话正在创建时停靠，晚到的创建结果不能变成诊断会话', async t => {
   const { chat, state } = setup(t);
   const pending = deferred();
@@ -744,6 +769,7 @@ test('点击建议直接在当前会话发送一次，保留告警上下文', as
   chat.setDockContext({ alarmId: 'example', bizId: 12 });
   await chat.session.send('查看详情');
   const session = chat.session;
+  assert.equal(session.currentSession.value.sessionName, '分析告警 example');
   const code = session.currentSessionCode.value;
   session.suggestions.value = ['下一步'];
   await Promise.all([session.sendSuggestion('下一步'), session.sendSuggestion('下一步')]);
