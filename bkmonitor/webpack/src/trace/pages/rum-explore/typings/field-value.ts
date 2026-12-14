@@ -85,6 +85,8 @@ export interface FieldRule {
   appearance?: (value: unknown, badge: boolean) => FieldAppearance;
   /** 自定义字段展示文本，返回 undefined 时使用通用格式化。 */
   formatText?: (context: ValueContext) => string | undefined;
+  /** 根据当前行上下文附加的状态样式类，与评级样式共用配色。 */
+  valueClass?: (context: ValueContext) => string;
 }
 
 /** Trace 的 kind 图标定义兼容通用的表格渲染回调。 */
@@ -110,6 +112,8 @@ export interface ValueContext {
 interface FieldModeRule {
   /** 计数下钻的目标视角和筛选字段。 */
   drillDown?: CountDrillDown;
+  /** 字段出现在复合列正文时，仅当前视角生效的文本样式类。 */
+  itemTextClass?: string;
   /** 根据当前记录判断该字段能否打开详情。 */
   canOpenDetail?: (context: ValueContext) => boolean;
   /** 在悬浮时根据当前记录和完整展示文本生成专用提示。 */
