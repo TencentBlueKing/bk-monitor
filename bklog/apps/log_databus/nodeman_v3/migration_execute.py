@@ -38,7 +38,7 @@ from apps.log_databus.nodeman_v3.constants import (
     NodeManV3OperationStatus,
     NodeManV3OperationType,
 )
-from apps.log_databus.nodeman_v3.identity import build_sub_config_name
+from apps.log_databus.nodeman_v3.identity import build_sub_config_name, sub_config_names_for_host
 from apps.log_databus.nodeman_v3.installer import NodeManV3CollectorInstaller
 from apps.log_databus.nodeman_v3.migration_plan import (
     _read_processes,
@@ -426,13 +426,19 @@ class BusinessMigration:
         mismatched = []
         for host in sorted(item["hosts"]):
             self._check_deadline("verify configuration")
-            files = {
-                row["name"]: row for row in self.client.list_config_files(host, LogPluginInfo.NAME).get("items") or []
-            }
+            files = self.client.list_config_files(host, LogPluginInfo.NAME).get("items") or []
             for name, (template, context) in expected.items():
-                row = files.get(name) or {}
+                names = sub_config_names_for_host(name, host)
+                matches = [row for row in files if row.get("name") in names]
+                if len(matches) > 1:
+                    raise CommandError(
+                        f"Ambiguous V3 configuration for collector {binding.collector_config_id}, host {host}"
+                    )
+                row = matches[0] if matches else {}
                 if (
                     row.get("md5")
+                    and row.get("bk_host_id", host) == host
+                    and not row.get("is_main_config")
                     and row.get("template_name") == template
                     and row.get("custom_config_context") == context
                 ):
@@ -508,6 +514,7 @@ class BusinessMigration:
                 {
                     "subscription_id": subscription_id,
                     "action": "disable",
+                    "no_request": True,
                     "bk_biz_id": self.biz_id,
                 },
                 bk_tenant_id=self.tenant,

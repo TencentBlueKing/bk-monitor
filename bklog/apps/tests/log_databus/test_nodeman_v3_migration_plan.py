@@ -536,6 +536,23 @@ class BusinessCutoverTest(SimpleTestCase):
         self.assertTrue(executor._config_matches(item))
         self.assertEqual(item["verified"], [(10, "collector_deploy_7.conf", "recorded-md5")])
 
+        rows = executor.client.list_config_files.return_value["items"]
+        legacy = rows[0]
+        actual = {**legacy, "name": "collector_deploy_7_host_10.conf", "bk_host_id": 10}
+        rows[:] = [
+            {**actual, "name": "collector_deploy_7_host_11.conf"},
+            {**actual, "name": "collector_deploy_8_host_10.conf"},
+        ]
+        self.assertFalse(executor._config_matches(item, strict=False))
+        rows.append({**actual, "bk_host_id": 11})
+        self.assertFalse(executor._config_matches(item, strict=False))
+        rows[-1] = actual
+        self.assertTrue(executor._config_matches(item))
+        self.assertEqual(item["verified"], [(10, "collector_deploy_7.conf", "recorded-md5")])
+        rows.append(legacy)
+        with self.assertRaisesRegex(CommandError, "Ambiguous"):
+            executor._config_matches(item, strict=False)
+
 
 class MigrationPublicationTest(TestCase):
     def test_handoff_writes_v3_binding_and_preserves_data_id_and_config(self):
@@ -635,6 +652,26 @@ class CutoverResumptionTest(SimpleTestCase):
     def setUp(self):
         with patch.object(migration_execute, "get_client"):
             self.executor = migration_execute.BusinessMigration("test-tenant", 2, 60, 5, Mock())
+
+    def test_v2_disable_and_readback_use_tenant_backend_identity_without_a_web_request(self):
+        binding = Mock()
+        binding.operations.filter.return_value.order_by.return_value.first.return_value = Mock()
+        item = {
+            "collector": SimpleNamespace(subscription_id=5),
+            "binding": binding,
+            "entry": {"v2_subscription_enabled": True},
+        }
+        with (
+            patch.object(migration_execute.NodeApi, "switch_subscription") as switch,
+            patch.object(
+                migration_plan.NodeApi, "get_subscription_info", return_value=[{"id": 5, "enable": False}]
+            ) as read,
+        ):
+            self.executor._disable_subscription(item)
+        for request in (switch, read):
+            self.assertIs(request.call_args.args[0]["no_request"], True)
+            self.assertEqual(request.call_args.kwargs["bk_tenant_id"], "test-tenant")
+            self.assertIs(request.call_args.kwargs["request_cookies"], False)
 
     def test_stopped_v2_requires_matching_per_host_receipt_before_start(self):
         journal = Mock()

@@ -61,7 +61,7 @@ def _read_v2_subscriptions(bk_tenant_id, bk_biz_id, subscription_ids):
         batch = ids[offset : offset + SUBSCRIPTION_BATCH_SIZE]
         try:
             result = NodeApi.get_subscription_info(
-                {"subscription_id_list": batch, "bk_biz_id": bk_biz_id},
+                {"subscription_id_list": batch, "bk_biz_id": bk_biz_id, "no_request": True},
                 bk_tenant_id=bk_tenant_id,
                 request_cookies=False,
             )
