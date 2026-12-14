@@ -590,6 +590,86 @@ class MigrationSafetyTest(TestCase):
             desired_scopes=migration_execute.build_scopes(2, "INSTANCE", [{"bk_host_id": 10}]),
         )
 
+    def inactive_collector(self):
+        config = migration_plan.CollectorConfig.objects.create(
+            **vars(collector(is_active=False)), collector_config_name="example"
+        )
+        binding = self.binding(config.pk, 71)
+        self.api.list_v2_processes.return_value = self.api.list_processes.return_value = {"items": [], "total": 0}
+        self.api.list_release_plugin_brief.return_value = {"items": [{"version": "1.0.0"}]}
+        source = patch.object(
+            migration_plan.NodeApi, "get_subscription_info", return_value=[subscription(enabled=False)]
+        )
+        source.start()
+        self.addCleanup(source.stop)
+        return config, binding
+
+    def test_failed_deactivation_then_deletion_retries_cleanup_on_original_hosts(self):
+        config, binding = self.inactive_collector()
+        original = binding.desired_scopes
+        self.api.update_deploy_policy.side_effect = [NodeManV3UnknownResultError(), None, None]
+        with self.assertRaises(NodeManV3UnknownResultError):
+            self.executor.run(True)
+        binding.refresh_from_db()
+        self.assertTrue(binding.is_enabled)
+        self.assertEqual(binding.desired_scopes, original)
+
+        config.is_deleted = True
+        config.save()
+        plan = migration_plan.build_business_migration_plan("test-tenant", 2)
+        self.assertEqual(plan["stale_prepared_collector_ids"], [config.pk])
+        self.api.list_config_files.side_effect = [{"items": [{"set": "deploy_policy_71"}]}, {"items": []}]
+        with self.assertRaisesRegex(CommandError, "Cannot verify removal"):
+            self.executor.run(False)
+        binding.refresh_from_db()
+        self.assertEqual(binding.desired_scopes, original)
+        self.executor.run(False)
+        self.executor.run(False)
+        binding.refresh_from_db()
+        self.assertFalse(binding.is_enabled)
+        self.assertEqual(binding.desired_scopes, [])
+        self.assertEqual(self.api.list_config_files.call_count, 2)
+        self.api.list_config_files.assert_called_with(10, LogPluginInfo.NAME)
+        self.assertEqual(self.api.update_deploy_policy.call_count, 3)
+
+    def test_inactive_collector_verifies_removal_before_publish_and_reuses_cleanup(self):
+        config, binding = self.inactive_collector()
+        self.api.list_config_files.side_effect = [{"items": [{"set": "deploy_policy_71"}]}, {"items": []}]
+        with self.assertRaisesRegex(CommandError, "Cannot verify removal"):
+            self.executor.run(False)
+        config.refresh_from_db()
+        self.assertTrue(config.subscription_id)
+        self.executor.run(True)
+        self.assertEqual(self.executor.run(False)["completed"], 1)
+        binding.refresh_from_db()
+        self.assertFalse(binding.is_enabled)
+        self.assertEqual(binding.desired_scopes, [])
+        self.assertEqual(binding.resource_type, migration_execute.RESOURCE_TYPE_COLLECTOR_CONFIG)
+        self.assertEqual(self.api.execute_deploy_policy.call_count, 2)
+        self.api.start_plugin.assert_not_called()
+
+    def test_legacy_failed_cleanup_with_lost_hosts_blocks_but_verified_empty_scope_does_not(self):
+        for collector_id, status in [(7, "failed"), (8, "success")]:
+            binding = self.binding(collector_id, collector_id * 10)
+            binding.operations.create(
+                operation_type="reconcile",
+                generation=1,
+                status="success",
+                request_summary={"scope_types": ["instance"]},
+            )
+            binding.is_enabled = False
+            binding.desired_scopes = []
+            binding.generation = 2
+            binding.save()
+            binding.operations.create(
+                operation_type="reconcile", generation=2, status=status, request_summary={"scope_types": []}
+            )
+        plan = migration_plan.build_business_migration_plan("test-tenant", 2)
+        self.assertEqual(plan["missing_cleanup_snapshot_ids"], [7])
+        with self.assertRaisesRegex(CommandError, "missing original hosts"):
+            self.executor.run(False)
+        self.api.update_deploy_policy.assert_not_called()
+
     def test_cleanup_last_deleted_collector_is_scoped_and_idempotent(self):
         stale = self.binding(7, 71)
         other = self.binding(8, 81, tenant="other")

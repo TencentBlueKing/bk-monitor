@@ -91,21 +91,20 @@ class MigrationPolicy(CollectorPolicyReconciler):
 class PreparedPolicyCleanup(PolicyReconcilerBase):
     """Only clear the existing policy's scope, without reconciling the shared plugin."""
 
-    def clear_targets(self, binding):
+    def clear_targets(self, binding, payload=None):
+        # Deleted collectors have no current spec. Only update their scope.
+        fields = None
+        if payload is None:
+            payload = {"name": binding.policy_name, "description": "", "enabled": True, "specs": [], "scopes": []}
+            fields = {"scopes": True, "specs": False}
+        fingerprint = calculate_fingerprint(payload)
         operation = binding.operations.create(
             operation_type=NodeManV3OperationType.REMOVE,
             generation=binding.generation,
             status=NodeManV3OperationStatus.PENDING,
-            request_summary={"phase": "cleanup_prepared_policy"},
+            request_summary={"phase": "cleanup_prepared_policy", "fingerprint": fingerprint},
         )
-        payload = {"name": binding.policy_name, "description": "", "enabled": True, "specs": [], "scopes": []}
-        self._dispatch(
-            binding,
-            operation,
-            payload,
-            calculate_fingerprint(payload),
-            update_fields={"scopes": True, "specs": False},
-        )
+        self._dispatch(binding, operation, payload, fingerprint, update_fields=fields)
         return operation
 
 
@@ -162,6 +161,8 @@ class BusinessMigration:
 
     def run(self, prepare_only):
         plan = build_business_migration_plan(self.tenant, self.biz_id)
+        if lost_ids := plan.get("missing_cleanup_snapshot_ids"):
+            raise CommandError(f"Cannot verify previous cleanup for collectors {lost_ids}: missing original hosts")
         pending = [item for item in plan["collectors"] if item["current_backend"] == "v2"]
         skipped = len(plan["collectors"]) - len(pending)
         for entry in plan["collectors"]:
@@ -441,14 +442,19 @@ class BusinessMigration:
         )
         if CollectorConfig.objects.filter(pk=collector_id, bk_biz_id=self.biz_id, subscription_id__gt=0).exists():
             raise CommandError(f"Collector {collector_id} is no longer stale; rerun the migration")
+        self._clear_prepared_targets(binding)
+
+    def _clear_prepared_targets(self, binding, payload=None):
+        collector_id = binding.collector_config_id
         previous = binding.operations.order_by("-created_at").first()
-        resuming_removal = False
+        removal = None
         if previous and previous.status == NodeManV3OperationStatus.RUNNING:
             self._wait_policy(previous)
-            resuming_removal = previous.operation_type == NodeManV3OperationType.REMOVE
+            if previous.operation_type == NodeManV3OperationType.REMOVE:
+                removal = previous
 
         reconciler = PreparedPolicyCleanup(self.biz_id)
-        if not binding.deploy_policy_id and binding.generation:
+        if not binding.deploy_policy_id and (binding.generation or binding.desired_scopes):
             binding.deploy_policy_id = reconciler.recover_deploy_policy_id(binding)
             if not binding.deploy_policy_id:
                 raise CommandError(f"Cannot identify staged policy for collector {collector_id}")
@@ -467,13 +473,16 @@ class BusinessMigration:
                 hosts.update(target["instance_ids"])
             if not hosts:
                 raise CommandError(f"No staged hosts to verify for collector {collector_id}")
-            if not resuming_removal:
-                self._wait_policy(reconciler.clear_targets(binding))
+            if removal is None:
+                self._check_deadline("clear prepared targets")
+                removal = reconciler.clear_targets(binding, payload)
+                self._wait_policy(removal)
             self._verify_removal(binding, hosts)
         binding.desired_scopes = []
         binding.is_enabled = False
         binding.save(update_fields=["desired_scopes", "is_enabled", "updated_at"])
         self.report(f"cleared staged targets for collector {collector_id}")
+        return removal
 
     def _verify_removal(self, binding, hosts):
         policy_id = binding.deploy_policy_id
@@ -503,6 +512,12 @@ class BusinessMigration:
         ):
             raise CommandError(f"Cannot stage a new subscription on running V3 hosts {sorted(resumed)}")
         payload = item["staged"]
+        # Normal reconciliation persists the new scope before dispatch. For a deactivation
+        # we still need the old hosts to verify removal, even if the collector is deleted next.
+        if not payload["scopes"] and binding.desired_scopes:
+            removal = self._clear_prepared_targets(binding, payload)
+            item["workflow_id"] = removal.workflows.get().parent_workflow_id
+            return
         fingerprint = calculate_fingerprint(payload)
         operation = (
             binding.operations.filter(generation=binding.generation, request_summary__has_key="fingerprint")

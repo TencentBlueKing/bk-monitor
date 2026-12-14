@@ -23,7 +23,7 @@ import copy
 from collections import Counter
 from contextlib import contextmanager
 
-from django.db.models import Q
+from django.db.models import F, Q
 
 from apps.api import NodeApi
 from apps.exceptions import ApiError
@@ -31,7 +31,12 @@ from apps.log_databus.constants import LogPluginInfo, TargetObjectTypeEnum
 from apps.log_databus.exceptions import StorageNotExistException
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.nodeman_v3.client import get_client
-from apps.log_databus.nodeman_v3.constants import RESOURCE_TYPE_COLLECTOR_CONFIG
+from apps.log_databus.nodeman_v3.constants import (
+    RESOURCE_TYPE_COLLECTOR_CONFIG,
+    SCOPE_TYPE_INSTANCE,
+    NodeManV3OperationStatus,
+    NodeManV3OperationType,
+)
 from apps.log_databus.nodeman_v3.exceptions import (
     BaseNodeManV3Exception,
     NodeManV3CapabilityBlocked,
@@ -288,17 +293,28 @@ def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
     }
     # A V2 deletion does not know about configurations staged by --prepare_only.
     pending_ids = [entry["collector_config_id"] for entry in entries if entry["current_backend"] == "v2"]
-    stale_ids = sorted(
-        NodeManV3Binding.objects.filter(
-            bk_tenant_id=bk_tenant_id,
-            bk_biz_id=bk_biz_id,
-            resource_type=MIGRATION_RESOURCE,
-            collector_config_id__gt=0,
-            is_enabled=True,
-        )
-        .exclude(collector_config_id__in=pending_ids)
-        .values_list("collector_config_id", flat=True)
+    orphan_preparations = NodeManV3Binding.objects.filter(
+        bk_tenant_id=bk_tenant_id,
+        bk_biz_id=bk_biz_id,
+        resource_type=MIGRATION_RESOURCE,
+        collector_config_id__gt=0,
+    ).exclude(collector_config_id__in=pending_ids)
+    stale_ids = sorted(orphan_preparations.filter(is_enabled=True).values_list("collector_config_id", flat=True))
+    # Older commands could discard the original hosts before the empty-scope update succeeded.
+    # Do not guess those hosts or report completion when that update is still unverified.
+    missing_snapshots = orphan_preparations.filter(
+        is_enabled=False,
+        operations__generation=F("generation"),
+        operations__operation_type=NodeManV3OperationType.RECONCILE,
+        operations__request_summary__scope_types=[],
+        operations__status__in=[
+            status for status in NodeManV3OperationStatus if status != NodeManV3OperationStatus.SUCCESS
+        ],
     )
+    missing_snapshots = missing_snapshots.filter(operations__request_summary__scope_types__0=SCOPE_TYPE_INSTANCE)
+    if lost_ids := sorted(set(missing_snapshots.values_list("collector_config_id", flat=True))):
+        plan["missing_cleanup_snapshot_ids"] = lost_ids
+        plan["issues"].append("missing_cleanup_snapshots")
     if stale_ids:
         plan["stale_prepared_collector_ids"] = stale_ids
     orphan_bindings = sorted(set(bindings) - {collector.collector_config_id for collector in collectors})
@@ -306,7 +322,7 @@ def _build_business_migration_plan(bk_tenant_id, bk_biz_id):
         plan["orphan_v3_binding_collector_ids"] = orphan_bindings
         plan["issues"].append("orphan_v3_bindings")
     if not collectors and not bindings:
-        if not stale_ids:
+        if not stale_ids and not lost_ids:
             plan["issues"].append("no_bklog_subscriptions_or_v3_bindings")
         return plan
     client = get_client(bk_biz_id, bk_tenant_id=bk_tenant_id)
